@@ -26,6 +26,7 @@
 - Fixed certain text in Super Mario 64 (PAL) appearing garbled with TASVideo.
 - Fixed scrolling dialogs having their text overflow due to improper scissor handling with TASVideo.
 - Fixed TASVideo SM64 black bars hack sometimes failing during fade transitions.  
+- Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.   
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance
