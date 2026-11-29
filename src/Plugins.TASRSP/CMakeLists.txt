@@ -5,6 +5,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 ]===]
 
 add_library(Mupen64RR_Plugins_TASRSP STATIC
+    "ADPCM.hpp"
     "Config.hpp"
     "HLE.hpp"
     "Main.hpp"
@@ -30,6 +31,11 @@ target_link_libraries(Mupen64RR_Plugins_TASRSP PRIVATE
     Mupen64RR_Plugins_Common
     nlohmann_json::nlohmann_json
 )
+
+if (MUPEN64RR_BUILD_QT6)
+    qt6_disable_unicode_defines(Mupen64RR_Plugins_TASRSP)
+endif()
+
 
 target_compile_definitions(Mupen64RR_Plugins_TASRSP PRIVATE
     PLUGIN_NAMESPACE=BuiltinTAS::TASRSP

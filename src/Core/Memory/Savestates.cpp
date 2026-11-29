@@ -4,6 +4,14 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Savestates.hpp"
+#include "Core/Types.hpp"
+#include "Memory/TLB.hpp"
+
+#include <Common/FNV1A.hpp>
+#include <Common/IOUtils.hpp>
+#include <Common/MiscHelpers.hpp>
+
 #include <Core.hpp>
 #include <Core/API.hpp>
 #include <Memory/FlashRAM.hpp>
@@ -14,6 +22,18 @@
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
+#include <algorithm>
+#include <bit>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <mutex>
+#include <vector>
 
 constexpr auto rdram_device_manuf_new_fix_bit = (1U << 31);
 
@@ -718,12 +738,14 @@ void st_do_work()
         print_queue();
     }
     g_tasks.clear();
+    g_core->st_pending_changed(false);
 }
 
 void st_on_core_stop()
 {
     std::scoped_lock lock(g_task_mutex);
     g_tasks.clear();
+    g_core->st_pending_changed(false);
     g_undo_savestate.clear();
 }
 
@@ -770,6 +792,7 @@ bool st_do_file(
         .ignore_warnings = ignore_warnings,
     };
 
+    g_core->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }
@@ -809,6 +832,7 @@ bool st_do_memory(
         .ignore_warnings = ignore_warnings,
     };
 
+    g_core->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }

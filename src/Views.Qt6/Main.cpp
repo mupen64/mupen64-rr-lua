@@ -3,9 +3,11 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+
+#include <print>
+
 #include "QtIconImageProvider.hpp"
 #include <Common/VersionNameHelpers.hpp>
-#include <Common.Views/App.hpp>
 
 #include <QApplication>
 #include <QDirIterator>
@@ -15,12 +17,23 @@
 #include <QtQml/QQmlExtensionPlugin>
 
 #include <QQuickStyle>
+#include <qbytearrayview.h>
+#include <qcoreapplication.h>
+#include <qguiapplication.h>
+#include <qhashfunctions.h>
+#include <qlatin1stringview.h>
+#include <qnamespace.h>
+#include <qobject.h>
+#include <qurl.h>
+#include <stdexcept>
 
 // Q_IMPORT_QML_PLUGIN(Mupen64ActionsPlugin)
-// Q_IMPORT_QML_PLUGIN(Mupen64CorePlugin)
 // Q_IMPORT_QML_PLUGIN(Mupen64ComponentsPlugin)
 // Q_IMPORT_QML_PLUGIN(Mupen64ConfigPlugin)
+// Q_IMPORT_QML_PLUGIN(Mupen64CorePlugin)
+// Q_IMPORT_QML_PLUGIN(Mupen64LuaPlugin)
 // Q_IMPORT_QML_PLUGIN(Mupen64UtilsPlugin)
+// Q_IMPORT_QML_PLUGIN(Mupen64ViewsPlugin)
 
 namespace
 {

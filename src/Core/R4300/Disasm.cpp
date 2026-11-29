@@ -5,7 +5,10 @@
  */
 
 #include "Disasm.hpp"
-#include <Core/API.hpp>
+
+#include <cstdarg>
+
+#include <cstdint>
 
 typedef enum INSTSETOP_t
 {

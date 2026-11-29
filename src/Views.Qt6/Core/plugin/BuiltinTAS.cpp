@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "BuiltinTAS.hpp"
+#include <Common/StrUtils.hpp>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
 
 namespace BuiltinTAS
 {

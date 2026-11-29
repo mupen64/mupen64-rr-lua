@@ -4,11 +4,31 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include <Common.Views/App.hpp>
+#include "Main.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <windows.h>
+#include <commctrl.h>
+
+#include <Common/IOUtils.hpp>
+#include <Common/StrUtils.hpp>
+#include <Common/Assert.hpp>
+#include <Core/Types.hpp>
+
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 
-#include <components/Statusbar.hpp>
 #include <components/Toasts.hpp>
 
 namespace
@@ -146,11 +166,6 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title, Co
         MessageBox(static_cast<HWND>(hwnd ? hwnd : g_main_ctx.hwnd), std::string(str).c_str(),
             title ? std::string(*title).c_str() : nullptr, icon);
     }
-}
-
-void show_statusbar(std::string_view str)
-{
-    Statusbar::post(std::string(str));
 }
 
 void show_notification(

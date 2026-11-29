@@ -4,9 +4,22 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Views/Config.hpp"
+#include "Common.Views/IDialogService.hpp"
 #include "Common.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
+#include <algorithm>
+#include <chrono>
+#include <climits>
+#include <cstdint>
+#include <format>
+#include <memory>
+#include <string>
+#include <vector>
 #include "Toasts.hpp"
-#include "Statusbar.hpp"
 
 namespace
 {
@@ -283,11 +296,6 @@ void show(const ToastData &data)
     {
     case Config::ToastMode::Window:
         g_main_ctx.dispatcher->invoke([&] { show_impl(data); });
-        return;
-    case Config::ToastMode::Statusbar:
-        Statusbar::post(data.subtitle && !data.subtitle->empty() ? std::format("{} - {}", data.content, *data.subtitle)
-                                                                 : data.content,
-            Statusbar::Section::Notification);
         return;
     case Config::ToastMode::Dialog:
         DialogService::show_dialog(fallback_content, data.title, data.tone);

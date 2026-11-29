@@ -4,20 +4,38 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Views/OptionItem.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Common/StrUtils.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <optional>
 #include <plugin/Plugin.hpp>
 #include <CaptureManager.hpp>
-#include <components/FilePicker.hpp>
 #include <Common.Win32/SettingsListView.hpp>
-#include <components/TextEditDialog.hpp>
 #include <components/ConfigDialog.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <Common.Views/Hotkey.hpp>
-#include <HotkeyUtils.hpp>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #define WM_EDIT_END (WM_USER + 19)
 #define WM_PLUGIN_DISCOVERY_FINISHED (WM_USER + 22)
@@ -585,12 +603,11 @@ std::vector<OptionGroup> get_static_option_groups()
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
         .group_id = interface_group.id,
         .name = "Toast Mode",
-        .tooltip = "The way toasts are displayed.\nWindow - Toasts are shown in non-modal windows.\nStatusbar - Toasts "
-                   "are shown in the statusbar.\nDialog - Toasts are shown in modal dialogs.",
+        .tooltip = "The way toasts are displayed.\nWindow - Toasts are shown in non-modal windows.\n"
+                   "Dialog - Toasts are shown in modal dialogs.",
         GENPROPS(int32_t, toast_mode),
         .possible_values = {
             std::make_pair("Window", (int32_t)Config::ToastMode::Window),
-            std::make_pair("Statusbar", (int32_t)Config::ToastMode::Statusbar),
             std::make_pair("Dialog", (int32_t)Config::ToastMode::Dialog),
         }});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
@@ -605,17 +622,17 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Automatically increment the save slot upon saving a state.",
         GENPROPS(int32_t, increment_slot)});
 
-    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
+    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
-        .name = "Layout",
-        .tooltip = "The statusbar layout preset.\nClassic - The legacy layout\nModern - The new layout containing "
-                   "additional information\nModern+ - The new layout, but with a section for read-only status",
-        GENPROPS(int32_t, statusbar_layout),
-        .possible_values = {
-            std::make_pair("Classic", (int32_t)Config::StatusbarLayout::Classic),
-            std::make_pair("Modern", (int32_t)Config::StatusbarLayout::Modern),
-            std::make_pair("Modern+", (int32_t)Config::StatusbarLayout::ModernWithReadOnly),
-        }});
+        .name = "Legacy statusbar",
+        .tooltip = "Use the legacy text-only statusbar instead of the default one.",
+        GENPROPS(int32_t, use_legacy_statusbar)});
+    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
+        .group_id = statusbar_group.id,
+        .name = "Show movie VIs",
+        .tooltip = "Show vertical interrupts in addition to input samples in the statusbar's movie segment.\n"
+                   "Can also be toggled by clicking the segment.",
+        GENPROPS(int32_t, statusbar_show_movie_vis)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Zero-index",

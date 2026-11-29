@@ -4,11 +4,26 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common.Views/Config.hpp"
+#include "Common.Views/Hotkey.hpp"
+#include "Common.Win32/WinUtils.hpp"
+#include "Common/Assert.hpp"
+#include "Common/IOUtils.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
 #include <ThreadPool.hpp>
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <plugin/Plugin.hpp>
 #include <CaptureManager.hpp>
 #include <components/CoreUtils.hpp>
@@ -23,11 +38,14 @@
 #include <components/RecentItems.hpp>
 #include <components/RomBrowser.hpp>
 #include <components/Seeker.hpp>
-#include <components/Statusbar.hpp>
 #include <components/UpdateChecker.hpp>
 #include <components/Validators.hpp>
 #include <lua/LuaDialog.hpp>
 #include <HotkeyUtils.hpp>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
 
 bool confirm_user_exit()
 {
@@ -371,7 +389,7 @@ static void undo_load_state()
 
         if (buf.empty())
         {
-            Statusbar::post("No load to undo");
+            DialogService::show_notification("No load to undo", std::nullopt, CoreMessageTone::Warn);
             return;
         }
 
@@ -380,7 +398,6 @@ static void undo_load_state()
             [](const CoreSTCallbackInfo &info, auto) {
                 if (info.result == CoreResult::Res_Ok)
                 {
-                    Statusbar::post("Undid load");
                     return;
                 }
 
@@ -389,7 +406,7 @@ static void undo_load_state()
                     return;
                 }
 
-                Statusbar::post("Failed to undo load");
+                DialogService::show_notification("Failed to undo load", std::nullopt, CoreMessageTone::Error);
             },
             false);
     });
@@ -508,7 +525,6 @@ static void start_movie_recording_direct(const ActionManager::action_argument_ma
         if (!CoreUtils::show_error_dialog_for_result(vcr_result))
         {
             g_config.last_movie_author = author;
-            Statusbar::post("Recording replay");
         }
     });
 }
@@ -660,8 +676,8 @@ static void show_ram_start()
 
         const auto stroop_line = std::format("<Emulator name=\"Mupen 5.0 RR\" processName=\"{}\" ramStart=\"{}\"{} "
                                              "endianness=\"little\" autoDetect=\"true\"/>",
-            exe_path.stem().string(), ram_start, dll_attribute);
-        copy_to_clipboard(g_main_ctx.hwnd, stroop_line);
+            exe_filename.string(), ram_start_str, dll_attribute);
+        copy_to_clipboard(g_main_ctx.hwnd, stroop_line, *g_view_logger);
     }
 }
 
@@ -743,12 +759,7 @@ static void start_capture_direct(const ActionManager::action_argument_map &param
     const auto path = params.at("path");
     const auto ask_preset = params.at("ask_preset") == "1";
 
-    CaptureManager::start_capture(path, (Config::EncoderType)g_config.encoder_type, ask_preset, [](const auto result) {
-        if (result)
-        {
-            Statusbar::post("Capture started...");
-        }
-    });
+    CaptureManager::start_capture(path, (Config::EncoderType)g_config.encoder_type, ask_preset);
 }
 
 static void start_capture_normal()
@@ -787,12 +798,7 @@ static void start_capture_from_preset()
 
 static void stop_capture()
 {
-    CaptureManager::stop_capture([](const auto result) {
-        if (result)
-        {
-            Statusbar::post("Capture stopped");
-        }
-    });
+    CaptureManager::stop_capture();
 }
 
 #pragma endregion

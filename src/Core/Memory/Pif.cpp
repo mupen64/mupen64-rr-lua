@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Pif.hpp"
+#include "Core/Types.hpp"
+
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <thread>
+
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
 #include <Memory/Pif.hpp>

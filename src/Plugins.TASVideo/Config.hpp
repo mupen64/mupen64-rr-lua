@@ -8,8 +8,8 @@
 
 #include <cstdint>
 #include <vector>
-#include <string>
 #include <optional>
+#include <string>
 
 enum class AspectMode : uint8_t
 {

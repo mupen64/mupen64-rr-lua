@@ -5,13 +5,22 @@
  */
 
 #include "Main.hpp"
-#include "Main_Win32.hpp"
-#include "Config.hpp"
 
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <fstream>
+
+#include "Config.hpp"
 #include "SDLBackend.hpp"
 #include <Core/Types.hpp>
 #include <Core/Plugin.hpp>
-#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace BuiltinTAS::TASAudio
 {

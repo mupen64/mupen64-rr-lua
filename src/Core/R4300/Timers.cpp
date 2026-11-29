@@ -4,6 +4,18 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Timers.hpp"
+#include "Core/Types.hpp"
+#include "R4300/Rom.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <format>
+#include <mutex>
+#include <ratio>
+#include <span>
+#include <thread>
+
 #include <Core.hpp>
 #include <R4300/Timers.hpp>
 #include <Core/API.hpp>

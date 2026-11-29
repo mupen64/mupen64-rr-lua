@@ -4,6 +4,39 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "VCR.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <initializer_list>
+#include <ios>
+#include <iterator>
+#include <mutex>
+#include <optional>
+#include <queue>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#ifdef _WIN32
+#include <cstring>
+#else
+#include <safeclib/safe_str_lib.h>
+#endif
+
+#include <Common/IOUtils.hpp>
+#include <Common/StrUtils.hpp>
+
 #include <Core/Types.hpp>
 #include <Core.hpp>
 #include <Cheats.hpp>

@@ -4,11 +4,20 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
-#include "TASVideo.hpp"
 #include "GBI.hpp"
+#include "N64.hpp"
+#include "convert.hpp"
+#include <cstdint>
+#include <cstdlib>
+
+#ifdef _WIN32
+#include <cstring>
+#else
+#include <safeclib/safe_str_lib.h>
+#endif
+
+#include "Common.hpp"
 #include "RDP.hpp"
-#include "RSP.hpp"
 #include "F3D.hpp"
 #include "F3DEX.hpp"
 #include "F3DEX2.hpp"

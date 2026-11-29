@@ -4,9 +4,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "FlashRAM.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
 #include "Memory.hpp"
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
+#include <format>
 
 int32_t use_flashram;
 

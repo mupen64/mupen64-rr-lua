@@ -5,13 +5,22 @@
  */
 
 #include "Common.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <Common/Assert.hpp>
+#include <cstddef>
+#include <cstdint>
+
+#include "Config.hpp"
+#include "Core/Graphics.hpp"
+#include "FrameBuffer.hpp"
+#include "GBI.hpp"
 #include "TASVideo.hpp"
 #include "OpenGL.hpp"
-#include "Types.hpp"
-#include "N64.hpp"
 #include "gSP.hpp"
 #include "gDP.hpp"
-#include "Textures.h"
+#include "Textures.hpp"
 #include "Combiner.hpp"
 #include "VI.hpp"
 
@@ -27,6 +36,7 @@ static M64RRSpec::GLContext *g_wsi_context;
 static GLuint g_fbo = 0;
 static GLuint g_color_rbo = 0;
 static GLuint g_aux_rbo = 0;
+static GLenum g_read_format = GL_RGBA;
 static GLuint g_vao = 0;
 static GLuint g_vbo = 0;
 
@@ -40,11 +50,9 @@ void OGL_ReadPixels()
 {
     if (!gCapturedPixels) return;
 
-    glFlush();
-    glFinish();
-
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    glReadPixels(0, 0, OGL.width, OGL.height, GL_RGBA, GL_UNSIGNED_BYTE, gCapturedPixels);
+    glReadPixels(0, 0, OGL.width, OGL.height, g_read_format, GL_UNSIGNED_BYTE, gCapturedPixels);
+    if (g_read_format == GL_BGRA) return;
 
     auto pixels = (uint8_t *)gCapturedPixels;
     const size_t count = (size_t)OGL.width * OGL.height;
@@ -140,6 +148,7 @@ void OGL_InitStates()
     glEnableVertexAttribArray(5);
 
     glPolygonOffset(-3.0f, -3.0f);
+    glEnable(GL_SCISSOR_TEST);
 }
 
 void OGL_UpdateScale()
@@ -193,6 +202,15 @@ void OGL_ResizeWindow()
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_color_rbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_aux_rbo);
+
+    g_read_format = GL_BGRA;
+    if (OGL.isGLES)
+    {
+        GLint format = 0, type = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &format);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+        if (format != GL_BGRA || type != GL_UNSIGNED_BYTE) g_read_format = GL_RGBA;
+    }
 
     // clear main buffer to black
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -322,7 +340,8 @@ static void OGL_SetRectViewport()
 
 static float OGL_AdjustRectX(float x, float rectWidth)
 {
-    if ((OGL.widescreenScale != 1.0f) && (fabs(rectWidth) < (float)VI.width * 9.0f / 10.0f))
+    const bool stretch = OGL.stretchFullscreenRects && fabs(rectWidth) >= VI.width * 9.0f / 10.0f;
+    if (OGL.widescreenScale != 1.0f && !stretch)
         return x * OGL.widescreenScale + (float)VI.width * (1.0f - OGL.widescreenScale) / 2.0f;
 
     return x;
@@ -523,7 +542,7 @@ void OGL_UpdateStates()
     gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
 }
 
-void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2)
+void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
 {
     int v[] = {v0, v1, v2};
 
@@ -539,7 +558,7 @@ void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2)
 
     for (int i = 0; i < 3; i++)
     {
-        OGL.vertices[OGL.numVertices].x = vertices[v[i]].x;
+        OGL.vertices[OGL.numVertices].x = stretch ? vertices[v[i]].originalX : vertices[v[i]].x;
         OGL.vertices[OGL.numVertices].y = vertices[v[i]].y;
         OGL.vertices[OGL.numVertices].z =
             gDP.otherMode.depthSource == G_ZS_PRIM ? gDP.primDepth.z * vertices[v[i]].w : vertices[v[i]].z;
@@ -872,17 +891,19 @@ void OGL_DrawTexturedRect(
     OGL.vertices[0].x = rect[0].x;
     OGL.vertices[0].y = rect[0].y;
 
-    OGL.vertices[1].s0 = rect[1].s0;
-    OGL.vertices[1].t0 = rect[0].t0;
-    OGL.vertices[1].s1 = rect[1].s1;
-    OGL.vertices[1].t1 = rect[0].t1;
+    const auto &right = rect[flip ? 0 : 1];
+    const auto &left = rect[flip ? 1 : 0];
+    OGL.vertices[1].s0 = right.s0;
+    OGL.vertices[1].t0 = left.t0;
+    OGL.vertices[1].s1 = right.s1;
+    OGL.vertices[1].t1 = left.t1;
     OGL.vertices[1].x = rect[1].x;
     OGL.vertices[1].y = rect[0].y;
 
-    OGL.vertices[2].s0 = rect[0].s0;
-    OGL.vertices[2].t0 = rect[1].t0;
-    OGL.vertices[2].s1 = rect[0].s1;
-    OGL.vertices[2].t1 = rect[1].t1;
+    OGL.vertices[2].s0 = left.s0;
+    OGL.vertices[2].t0 = right.t0;
+    OGL.vertices[2].s1 = left.s1;
+    OGL.vertices[2].t1 = right.t1;
     OGL.vertices[2].x = rect[0].x;
     OGL.vertices[2].y = rect[1].y;
 

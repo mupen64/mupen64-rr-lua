@@ -1,26 +1,40 @@
-# 1.5.0-9
+# 1.6.0
 
 ## ✨ Features
 
-- Added F3DEX3 microcode support to TASVideo
+- Overhauled the statusbar.
+- Added F3DEX3 microcode support to TASVideo.
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
+- Improved TASVideo widescreen support.
+- Added tooltips to the TASVideo config dialog.
 
 ## 🐞 Bugfixes
 
-- Fixed Lua-created windows turning black when unfocused under Wine
-- Fixed Lua graphics staying above other applications when Mupen is sent to the background under Wine
-- Fixed windows beeping at you when pressing keys in some cases
-- Fixed Alt and F10 not activating the main window's menu bar
-- Fixed screenshot overwriting when more than one is taken within a second
-- Fixed screenshots not respecting configured screenshot directory
-- Fixed missing dpad down button in piano roll
+- Fixed Lua-created windows turning black when unfocused under Wine.
+- Fixed Lua graphics staying above other applications when Mupen is sent to the background under Wine.
+- Fixed windows beeping at you when pressing keys in some cases.
+- Fixed Alt and F10 not activating the main window's menu bar.
+- Fixed screenshot overwriting when more than one is taken within a second.
+- Fixed screenshots not respecting configured screenshot directory.
+- Fixed missing dpad down button in piano roll.
 - Fixed Mupen sometimes staying around as a zombie process after closing.
-- Fixed multi-line subtitles in toasts causing them to fill the window horizontally
+- Fixed rombrowser entries for unreachable ROMs leaving ghost items.
+- Fixed multi-line subtitles in toasts causing them to fill the window horizontally.
+- Fixed captures started too early or right after savestate loads having buggy audio.
+- Fixed inaccurate flipped rectangle rendering in TASVideo.
+- Fixed certain text in Super Mario 64 (PAL) appearing garbled with TASVideo.
+- Fixed scrolling dialogs having their text overflow due to improper scissor handling with TASVideo.
+- Fixed TASVideo SM64 black bars hack sometimes failing during fade transitions.  
+- Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance
 
-- Improved Pure Interpreter core performance when breakpoints are present
+- Improved TASVideo performance.
+- Improved Pure Interpreter core performance when breakpoints are present.
+- Improved statusbar performance.
+- Improved game graphics presentation performance. 
+- Slightly improved TASRSP performance.
 
 # 1.5.0-8
 
