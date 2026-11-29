@@ -180,104 +180,8 @@ void gDPSetCombine(s32 muxs0, s32 muxs1)
         saAText[gDP.combine.saA1], sbAText[gDP.combine.sbA1], mAText[gDP.combine.mA1], aAText[gDP.combine.aA1]);
 }
 
-/*void RSP_UpdateColorImage()
-{
-    WORD *colorBuffer = (WORD*)&RDRAM[RDP.colorImage.address];
-    BYTE *frameBuffer = (BYTE*)malloc( OGL.width * OGL.height * 3 );
-    BYTE *framePixel;
-
-    int x, y, frameX, frameY, i;
-
-    glReadBuffer( GL_BACK );
-    glReadPixels( 0, 0, OGL.width - 1, OGL.height - 1, GL_RGB, GL_UNSIGNED_BYTE, frameBuffer );
-
-    i = 0;
-    for (y = 0; y < RDP.height; y++)
-    {
-        frameY = OGL.height - (y * OGL.scaleY);
-        for (x = 0; x < RDP.width; x++)
-        {
-            frameX = x * OGL.scaleX;
-            framePixel = &frameBuffer[(OGL.width * frameY + frameX) * 3];
-            colorBuffer[i^1] =	((framePixel[0] >> 3) << 11) |
-                                ((framePixel[1] >> 3) <<  6) |
-                                ((framePixel[2] >> 3) <<  1);
-            i++;
-        }
-    }
-    free( frameBuffer );
-}*/
-
-void gDPUpdateColorImage()
-{
-    return;
-    if ((gDP.colorImage.size == G_IM_SIZ_16b) && (gDP.colorImage.format == G_IM_FMT_RGBA))
-    {
-        auto frameBuffer = (u16 *)malloc(gDP.colorImage.width * OGL.scaleX * gDP.colorImage.height * OGL.scaleY * 2);
-        auto colorImage = (u16 *)&RDRAM[gDP.colorImage.address];
-        u32 frameX, frameY;
-        u32 i = 0;
-
-        glReadBuffer(GL_BACK);
-        glReadPixels(0, OGL.height - gDP.colorImage.height * OGL.scaleY, gDP.colorImage.width * OGL.scaleX,
-            gDP.colorImage.height * OGL.scaleY, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, frameBuffer);
-
-        for (u32 y = 0; y < gDP.colorImage.height; y++)
-        {
-            frameY = (gDP.colorImage.height - 1) * OGL.scaleY - y * OGL.scaleY;
-            for (u32 x = 0; x < gDP.colorImage.width; x++)
-            {
-                frameX = x * OGL.scaleX;
-                colorImage[i ^ 1] = frameBuffer[(u32)(gDP.colorImage.width * OGL.scaleX) * frameY + frameX];
-
-                i++;
-            }
-        }
-
-        free(frameBuffer);
-    }
-    else if ((gDP.colorImage.size == G_IM_SIZ_8b) && (gDP.colorImage.format == G_IM_FMT_I))
-    {
-        auto frameBuffer = (u8 *)malloc(gDP.colorImage.width * OGL.scaleX * gDP.colorImage.height * OGL.scaleY);
-        auto colorImage = (u8 *)&RDRAM[gDP.colorImage.address];
-        u32 frameX, frameY;
-        u32 i = 0;
-
-        glReadPixels(0, OGL.height - gDP.colorImage.height * OGL.scaleY, gDP.colorImage.width * OGL.scaleX,
-            gDP.colorImage.height * OGL.scaleY, GL_LUMINANCE, GL_UNSIGNED_BYTE, frameBuffer);
-
-        for (u32 y = 0; y < gDP.colorImage.height; y++)
-        {
-            frameY = (gDP.colorImage.height - 1) * OGL.scaleY - y * OGL.scaleY;
-            for (u32 x = 0; x < gDP.colorImage.width; x++)
-            {
-                frameX = x * OGL.scaleX;
-                colorImage[i ^ 3] = frameBuffer[(u32)(gDP.colorImage.width * OGL.scaleX) * frameY + frameX];
-
-                i++;
-            }
-        }
-
-        free(frameBuffer);
-    }
-}
-
 void gDPSetColorImage(u32 format, u32 size, u32 width, u32 address)
 {
-    /*	if (gDP.colorImage.changed &&
-    //		(gDP.colorImage.address != gDP.depthImageAddress) &&
-            (gDP.colorImage.address != RSP_SegmentToPhysical( address )))
-        {
-            gDPUpdateColorImage();
-            OGL_ClearDepthBuffer();
-            gDP.colorImage.changed = FALSE;
-            gDP.colorImage.height = 1;
-        }*/
-
-    /*	for (int i = 0; i < (gDP.colorImage.width * gDP.colorImage.height ) << gDP.colorImage.size >> 1; i++)
-        {
-            RDRAM[gDP.colorImage.address + i] = 0;
-        }*/
     address = RSP_SegmentToPhysical(address);
 
     if (gDP.colorImage.address != address)
@@ -293,7 +197,7 @@ void gDPSetColorImage(u32 format, u32 size, u32 width, u32 address)
     gDP.colorImage.format = format;
     gDP.colorImage.size = size;
     gDP.colorImage.width = width;
-    gDP.colorImage.address = RSP_SegmentToPhysical(address);
+    gDP.colorImage.address = address;
 
     DebugMsg(L"gDPSetColorImage( %s, %s, %i, 0x%08X );\n", ImageFormatText[gDP.colorImage.format],
         ImageSizeText[gDP.colorImage.size], gDP.colorImage.width, gDP.colorImage.address);
@@ -746,6 +650,19 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, f32 s, f3
 
 void gDPFullSync()
 {
+    if (OGL.framebufferWriteback)
+    {
+        auto &image = gDP.colorImage;
+        const auto end_address = image.address + static_cast<u64>(image.width) * image.height * 2;
+        if (image.changed && image.format == G_IM_FMT_RGBA && image.size == G_IM_SIZ_16b && image.width == VI.width &&
+            image.height == VI.height && image.address != gDP.depthImageAddress && end_address <= RDRAMSize)
+        {
+            if (OGL.numVertices != 0) OGL_DrawTriangles();
+            OGL_WriteColorBufferToRDRAM(image.address, image.width, image.height);
+            image.changed = FALSE;
+        }
+    }
+
     *MI_INTR |= MI_INTR_DP;
 
     DebugMsg(L"gDPFullSync();\n");

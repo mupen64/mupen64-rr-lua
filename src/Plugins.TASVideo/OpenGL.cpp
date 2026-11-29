@@ -11,11 +11,13 @@
 #include <Common/Assert.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "Config.hpp"
 #include "Core/Graphics.hpp"
 #include "FrameBuffer.hpp"
 #include "GBI.hpp"
+#include "N64.hpp"
 #include "TASVideo.hpp"
 #include "OpenGL.hpp"
 #include "gSP.hpp"
@@ -61,6 +63,35 @@ void OGL_ReadPixels()
         const uint8_t r = pixels[i * 4 + 0];
         pixels[i * 4 + 0] = pixels[i * 4 + 2];
         pixels[i * 4 + 2] = r;
+    }
+}
+
+void OGL_WriteColorBufferToRDRAM(u32 address, u32 width, u32 height)
+{
+    const auto source_x = OGL.adjustScreen ? static_cast<GLint>(OGL.adjustOffset) : 0;
+    const auto source_width =
+        OGL.adjustScreen ? static_cast<GLsizei>(OGL.width * OGL.adjustScale) : static_cast<GLsizei>(OGL.width);
+    const auto source_height = static_cast<GLsizei>(OGL.height);
+    if (g_fbo == 0 || source_width <= 0 || source_height <= 0) return;
+
+    thread_local std::vector<uint8_t> pixels;
+    pixels.resize(static_cast<size_t>(source_width) * source_height * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glReadPixels(source_x, 0, source_width, source_height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+
+    for (u32 y = 0; y < height; ++y)
+    {
+        const auto source_y = source_height - 1 - (2 * y + 1) * source_height / (2 * height);
+        const auto *row = pixels.data() + static_cast<size_t>(source_y) * source_width * 4;
+        for (u32 x = 0; x < width; ++x)
+        {
+            const auto source_column = (2 * x + 1) * source_width / (2 * width);
+            const auto *rgba = row + source_column * 4;
+            const u16 color = ((rgba[0] >> 3) << 11) | ((rgba[1] >> 3) << 6) | ((rgba[2] >> 3) << 1) | (rgba[3] >> 7);
+            const auto offset = address + (y * width + x) * 2;
+            RDRAM[offset ^ 3] = color >> 8;
+            RDRAM[(offset + 1) ^ 3] = color & 0xff;
+        }
     }
 }
 

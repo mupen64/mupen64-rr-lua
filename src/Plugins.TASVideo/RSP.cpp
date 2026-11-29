@@ -151,7 +151,8 @@ void RSP_ThreadProc()
 
 void RSP_ProcessDList()
 {
-    OGL.headless = g_plugin->frame_skipped();
+    // Yeah... we cant skip any frame when framebuffer writeback is on O_O
+    OGL.headless = g_plugin->frame_skipped() && !OGL.framebufferWriteback;
     OGL.frameHas3D = false;
 
     if (!OGL.headless)

@@ -44,6 +44,7 @@ static void Config_SetDefaults()
     OGL.aspectMode = default_aspect_mode;
     OGL.stretchBackgrounds = true;
     OGL.stretchFullscreenRects = true;
+    OGL.framebufferWriteback = false;
 }
 
 void Config_LoadConfig()
@@ -77,6 +78,7 @@ void Config_LoadConfig()
         OGL.aspectMode = to_aspect_mode(j.value("aspect_mode", (int)default_aspect_mode));
         OGL.stretchBackgrounds = j.value("stretch_backgrounds", true);
         OGL.stretchFullscreenRects = j.value("stretch_fullscreen_rects", true);
+        OGL.framebufferWriteback = j.value("framebuffer_writeback", false);
     }
     catch (const std::exception &e)
     {
@@ -102,6 +104,7 @@ void Config_SaveConfig()
         {"aspect_mode", (int)OGL.aspectMode},
         {"stretch_backgrounds", OGL.stretchBackgrounds},
         {"stretch_fullscreen_rects", OGL.stretchFullscreenRects},
+        {"framebuffer_writeback", OGL.framebufferWriteback},
     });
 
     std::ofstream ofs(get_config_path());

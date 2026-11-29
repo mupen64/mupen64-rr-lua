@@ -8,6 +8,7 @@
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
 - Added tooltips to the TASVideo config dialog.
+- Added optional TASVideo framebuffer writeback (fixes certain visual effects like the SM64 Shindou easter egg). 
 
 ## 🐞 Bugfixes
 

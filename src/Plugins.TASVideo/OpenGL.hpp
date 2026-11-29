@@ -40,6 +40,7 @@ struct GLInfo
     // Stretch 2D background geometry (e.g. skyboxes) to avoid gaps. Only relevant in widescreen mode.
     bool stretchBackgrounds{};
     bool stretchFullscreenRects{};
+    bool framebufferWriteback{};
 
     // Whether any non-orthographic geometry has been processed in the current display list.
     bool frameHas3D{};
@@ -84,6 +85,7 @@ struct GLcolor
 extern void *gCapturedPixels;
 
 void OGL_ReadPixels();
+void OGL_WriteColorBufferToRDRAM(u32 address, u32 width, u32 height);
 bool OGL_Start();
 void OGL_Stop();
 void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch = false);

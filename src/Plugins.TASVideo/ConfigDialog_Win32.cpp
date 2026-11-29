@@ -53,6 +53,7 @@ static void apply(HWND hWndDlg)
     OGL.stretchBackgrounds = (SendDlgItemMessage(hWndDlg, IDC_STRETCH_BACKGROUNDS, BM_GETCHECK, 0, 0) == BST_CHECKED);
     OGL.stretchFullscreenRects =
         (SendDlgItemMessage(hWndDlg, IDC_STRETCH_FULLSCREEN_RECTS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    OGL.framebufferWriteback = IsDlgButtonChecked(hWndDlg, IDC_FRAMEBUFFER_WRITEBACK) == BST_CHECKED;
 
     OGL.usePolygonStipple = (SendDlgItemMessage(hWndDlg, IDC_DITHEREDALPHATEST, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
@@ -122,6 +123,7 @@ BOOL CALLBACK ConfigDlgProc(HWND hWndDlg, UINT message, WPARAM wParam, LPARAM lP
             OGL.stretchBackgrounds ? (LPARAM)BST_CHECKED : (LPARAM)BST_UNCHECKED, 0);
         SendDlgItemMessage(hWndDlg, IDC_STRETCH_FULLSCREEN_RECTS, BM_SETCHECK,
             OGL.stretchFullscreenRects ? (LPARAM)BST_CHECKED : (LPARAM)BST_UNCHECKED, 0);
+        CheckDlgButton(hWndDlg, IDC_FRAMEBUFFER_WRITEBACK, OGL.framebufferWriteback ? BST_CHECKED : BST_UNCHECKED);
         update_widescreen_options_enabled(hWndDlg);
 
         select_resolution_in_combobox(cb_hwnd, OGL.windowedWidth, OGL.windowedHeight);
@@ -164,6 +166,8 @@ BOOL CALLBACK ConfigDlgProc(HWND hWndDlg, UINT message, WPARAM wParam, LPARAM lP
                                                "fill the window in Widescreen mode."},
                 {IDC_CLEAR, "Clears the color buffer to black before drawing each frame."},
                 {IDC_FOG, "Renders fog where the game uses it."},
+                {IDC_FRAMEBUFFER_WRITEBACK, "Copies RGBA16 display buffers to emulated memory for effects that read "
+                                            "rendered pixels.\nVery slow, only enable if you need the accuracy."},
                 {IDC_MSAA, "Uses 4x multisample anti-aliasing to smooth jagged geometry edges."},
                 {IDC_TEXTUREFILTER,
                     "Selects a texture upscaling filter. None keeps textures at their original resolution."},
