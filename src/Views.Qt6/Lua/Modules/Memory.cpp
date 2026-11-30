@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInternal.hpp"
+#include "../LuaInternal.hpp"
 #include "EmuContext.hpp"
 #include <Core/API.hpp>
 #include <cstdint>
@@ -123,32 +123,32 @@ int memory_write_qword(lua_State *L)
     }
     return 0;
 }
+
+const luaL_Reg memFuncs[] = {
+    {"readbyte", memory_read<uint8_t>},
+    {"readbytesigned", memory_read<int8_t>},
+    {"readword", memory_read<uint16_t>},
+    {"readwordsigned", memory_read<int16_t>},
+    {"readdword", memory_read<uint32_t>},
+    {"readdwordsigned", memory_read<int32_t>},
+    {"readqword", memory_read_qword},
+    {"readqwordsigned", memory_read_qword},
+    {"readfloat", memory_read<float>},
+    {"readdouble", memory_read<double>},
+    {"writebyte", memory_write<uint8_t>},
+    {"writeword", memory_write<uint16_t>},
+    {"writedword", memory_write<uint32_t>},
+    {"writeqword", memory_write_qword},
+    {"writefloat", memory_write<float>},
+    {"writedouble", memory_write<double>},
+    {nullptr, nullptr},
+};
+
 } // namespace
 
 void registerMemoryAPIs(lua_State *L)
 {
     lua_newtable(L);
-
-    const luaL_Reg memFuncs[] = {
-        {"readbyte", memory_read<uint8_t>},
-        {"readbytesigned", memory_read<int8_t>},
-        {"readword", memory_read<uint16_t>},
-        {"readwordsigned", memory_read<int16_t>},
-        {"readdword", memory_read<uint32_t>},
-        {"readdwordsigned", memory_read<int32_t>},
-        {"readqword", memory_read_qword},
-        {"readqwordsigned", memory_read_qword},
-        {"readfloat", memory_read<float>},
-        {"readdouble", memory_read<double>},
-        {"writebyte", memory_write<uint8_t>},
-        {"writeword", memory_write<uint16_t>},
-        {"writedword", memory_write<uint32_t>},
-        {"writeqword", memory_write_qword},
-        {"writefloat", memory_write<float>},
-        {"writedouble", memory_write<double>},
-        {nullptr, nullptr},
-    };
-
     luaL_setfuncs(L, memFuncs, 0);
     lua_setglobal(L, "memory");
 }

@@ -16,14 +16,14 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "LuaInstanceManager.hpp"
         "Resources.hpp"
 
+        "Modules/Global.cpp"
+        "Modules/Emu.cpp"
+        "Modules/Memory.cpp"
+        "Modules/Joypad.cpp"
         "LuaInstance.cpp"
         "LuaInstanceManager.cpp"
         "LuaInternal.cpp"
         "LuaInternal.hpp"
-        "LuaGlobal.cpp"
-        "LuaEmu.cpp"
-        "LuaMemory.cpp"
-        "LuaJoypad.cpp"
         "Resources.cpp"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Lua PUBLIC cxx_std_26)

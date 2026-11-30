@@ -15,19 +15,29 @@
 namespace LuaInternal
 {
 
-/// Retrieves the LuaInstance owning the given Lua state.
+/**
+ * Retrieves the LuaInstance owning the given Lua state.
+ */
 LuaInstance *getInstance(lua_State *L);
 
-/// Registers the global functions (print, console).
+/**
+ * Registers the global functions.
+ */
 void registerGlobalAPIs(lua_State *L);
 
-/// Registers the `emu` table.
+/**
+ * Registers the `emu` table.
+ */
 void registerEmuAPIs(lua_State *L);
 
-/// Registers the `memory` table.
+/**
+ * Registers the `memory` table.
+ */
 void registerMemoryAPIs(lua_State *L);
 
-/// Registers the `joypad` table.
+/**
+ * Registers the `joypad` table.
+ */
 void registerJoypadAPIs(lua_State *L);
 
 /**

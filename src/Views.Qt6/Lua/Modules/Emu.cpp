@@ -3,7 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstance.hpp"
+#include "../LuaInstance.hpp"
+#include "../LuaInternal.hpp"
 
 #include <cstring>
 #include <string>
@@ -24,7 +25,7 @@ namespace LuaInternal
 namespace
 {
 
-int register_callback_helper(lua_State *L, LuaCallbackKey key)
+int registerCallbackHelper(lua_State *L, LuaCallbackKey key)
 {
     auto *inst = getInstance(L);
     if (!inst) return 0;
@@ -48,35 +49,35 @@ int register_callback_helper(lua_State *L, LuaCallbackKey key)
 
 int emu_atvi(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::VI);
+    return registerCallbackHelper(L, LuaCallbackKey::VI);
 }
 int emu_atupdatescreen(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::UpdateScreen);
+    return registerCallbackHelper(L, LuaCallbackKey::UpdateScreen);
 }
 int emu_atpaint(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::Paint);
+    return registerCallbackHelper(L, LuaCallbackKey::Paint);
 }
 int emu_atinput(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::Input);
+    return registerCallbackHelper(L, LuaCallbackKey::Input);
 }
 int emu_atstop(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::Stop);
+    return registerCallbackHelper(L, LuaCallbackKey::Stop);
 }
 int emu_atinterval(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::Interval);
+    return registerCallbackHelper(L, LuaCallbackKey::Interval);
 }
 int emu_atreset(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::Reset);
+    return registerCallbackHelper(L, LuaCallbackKey::Reset);
 }
 int emu_atloadstate(lua_State *L)
 {
-    return register_callback_helper(L, LuaCallbackKey::LoadState);
+    return registerCallbackHelper(L, LuaCallbackKey::LoadState);
 }
 int emu_framecount(lua_State *L)
 {
@@ -247,37 +248,36 @@ int emu_get_pref(lua_State *L)
     return 1;
 }
 
+const luaL_Reg EMU_FUNCS[] = {
+    {"atvi", emu_atvi},
+    {"atupdatescreen", emu_atupdatescreen},
+    {"atpaint", emu_atpaint},
+    {"atinput", emu_atinput},
+    {"atstop", emu_atstop},
+    {"atinterval", emu_atinterval},
+    {"atreset", emu_atreset},
+    {"atloadstate", emu_atloadstate},
+    {"framecount", emu_framecount},
+    {"samplecount", emu_samplecount},
+    {"inputcount", emu_inputcount},
+    {"pause", emu_pause},
+    {"getpause", emu_getpause},
+    {"speed", emu_speed},
+    {"getspeed", emu_getspeed},
+    {"get_speed_mode", emu_get_speed_mode},
+    {"set_speed_mode", emu_set_speed_mode},
+    {"get_hint", emu_get_hint},
+    {"set_hint", emu_set_hint},
+    {"get_pref", emu_get_pref},
+    {nullptr, nullptr},
+};
+
 } // namespace
 
 void registerEmuAPIs(lua_State *L)
 {
     lua_newtable(L);
-
-    const luaL_Reg emuFuncs[] = {
-        {"atvi", emu_atvi},
-        {"atupdatescreen", emu_atupdatescreen},
-        {"atpaint", emu_atpaint},
-        {"atinput", emu_atinput},
-        {"atstop", emu_atstop},
-        {"atinterval", emu_atinterval},
-        {"atreset", emu_atreset},
-        {"atloadstate", emu_atloadstate},
-        {"framecount", emu_framecount},
-        {"samplecount", emu_samplecount},
-        {"inputcount", emu_inputcount},
-        {"pause", emu_pause},
-        {"getpause", emu_getpause},
-        {"speed", emu_speed},
-        {"getspeed", emu_getspeed},
-        {"get_speed_mode", emu_get_speed_mode},
-        {"set_speed_mode", emu_set_speed_mode},
-        {"get_hint", emu_get_hint},
-        {"set_hint", emu_set_hint},
-        {"get_pref", emu_get_pref},
-        {nullptr, nullptr},
-    };
-
-    luaL_setfuncs(L, emuFuncs, 0);
+    luaL_setfuncs(L, EMU_FUNCS, 0);
     lua_setglobal(L, "emu");
 }
 

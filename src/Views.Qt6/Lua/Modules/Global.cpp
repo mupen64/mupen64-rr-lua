@@ -3,7 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInternal.hpp"
+#include "../LuaInstance.hpp"
+#include "../LuaInternal.hpp"
 #include <cstddef>
 
 #include <QtTypes>
@@ -17,7 +18,7 @@ namespace LuaInternal
 namespace
 {
 
-int lua_global_print(lua_State *L)
+int global_print(lua_State *L)
 {
     auto *inst = getInstance(L);
     if (!inst) return 0;
@@ -37,12 +38,17 @@ int lua_global_print(lua_State *L)
     return 0;
 }
 
+const luaL_Reg GLOBAL_FUNCS[] {
+    {"print", global_print},
+};
+
 } // namespace
 
 void registerGlobalAPIs(lua_State *L)
 {
-    lua_register(L, "print", lua_global_print);
-    lua_register(L, "console", lua_global_print);
+    lua_pushglobaltable(L);
+    luaL_setfuncs(L, GLOBAL_FUNCS, 0);
+    lua_pop(L, 1);
 }
 
 } // namespace LuaInternal

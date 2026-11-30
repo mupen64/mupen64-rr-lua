@@ -29,6 +29,9 @@ CheckOptions:
   - key: readability-identifier-naming.ConstantParameterCase
     value: camelBack
 
+  - key: readability-identifier-naming.ParameterIgnoredRegexp
+    value: "^L$"
+
   # === Local Variables ===
   - key: readability-identifier-naming.VariableCase
     value: camelBack

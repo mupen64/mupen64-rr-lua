@@ -3,7 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInternal.hpp"
+#include "../LuaInstance.hpp"
+#include "../LuaInternal.hpp"
 #include "EmuContext.hpp"
 
 namespace LuaInternal
@@ -107,19 +108,19 @@ int joypad_set(lua_State *L)
     return 0;
 }
 
+const luaL_Reg JOYPAD_FUNCS[] = {
+    {"get", joypad_get},
+    {"set", joypad_set},
+    {nullptr, nullptr},
+};
+
 } // namespace
 
 void registerJoypadAPIs(lua_State *L)
 {
     lua_newtable(L);
 
-    const luaL_Reg joypadFuncs[] = {
-        {"get", joypad_get},
-        {"set", joypad_set},
-        {nullptr, nullptr},
-    };
-
-    luaL_setfuncs(L, joypadFuncs, 0);
+    luaL_setfuncs(L, JOYPAD_FUNCS, 0);
     lua_setglobal(L, "joypad");
 }
 

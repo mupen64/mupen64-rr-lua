@@ -19,4 +19,6 @@ LuaInstance *getInstance(lua_State *L)
     return inst;
 }
 
+
+
 } // namespace LuaInternal
