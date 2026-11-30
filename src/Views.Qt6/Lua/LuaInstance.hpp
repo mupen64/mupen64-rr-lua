@@ -12,7 +12,6 @@
 #include <qqmlintegration.h>
 
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -59,7 +58,7 @@ class LuaInstance : public QObject
 
     QString name() const;
     QString path() const { return m_path; }
-    void setPath(const QString &path);
+    void setPath(QStringView path);
 
     bool isRunning() const { return m_running; }
     bool isTrusted() const { return m_trusted; }
@@ -80,7 +79,7 @@ class LuaInstance : public QObject
     Q_INVOKABLE void stop();
     Q_INVOKABLE void restart();
     Q_INVOKABLE void clearLogs();
-    Q_INVOKABLE void appendLog(const QString &text);
+    Q_INVOKABLE void appendLog(QStringView text);
 
     std::string queryHint(const std::string &key) const;
     void setHint(const std::string &key, const std::string &value);
@@ -95,7 +94,7 @@ class LuaInstance : public QObject
     void dispatchLoadState();
 
     void registerCallback(LuaCallbackKey key, int luaFuncIndex);
-    void unregisterCallback(LuaCallbackKey key, int luaFuncIndex);
+    bool unregisterCallback(LuaCallbackKey key, int luaFuncIndex);
 
   signals:
     void nameChanged();
@@ -104,12 +103,17 @@ class LuaInstance : public QObject
     void trustedChanged();
     void logsChanged();
     void lastErrorChanged();
-    void logAdded(const QString &text);
-    void errorOccurred(const QString &error);
+    void logAdded(QStringView text);
+    void errorOccurred(QStringView error);
     void started();
     void stopped();
 
   private:
+    /**
+     * Invokes one of the callbacks, using the top `nargs` arguments on the Lua stack as parameters.
+     * @param key the callback key
+     * @param nargs the number of arguments
+     */
     void invokeCallback(LuaCallbackKey key, int nargs = 0);
 
     lua_State *m_l{nullptr};

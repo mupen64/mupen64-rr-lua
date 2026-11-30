@@ -15,6 +15,8 @@
 namespace LuaInternal
 {
 
+extern const char INSTANCE_KEY[];
+
 /**
  * Retrieves the LuaInstance owning the given Lua state.
  */

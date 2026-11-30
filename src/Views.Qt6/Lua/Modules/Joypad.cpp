@@ -119,7 +119,6 @@ const luaL_Reg JOYPAD_FUNCS[] = {
 void registerJoypadAPIs(lua_State *L)
 {
     lua_newtable(L);
-
     luaL_setfuncs(L, JOYPAD_FUNCS, 0);
     lua_setglobal(L, "joypad");
 }

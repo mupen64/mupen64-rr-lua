@@ -37,11 +37,11 @@ QString LuaInstance::name() const
     return tr("Untitled Script");
 }
 
-void LuaInstance::setPath(const QString &path)
+void LuaInstance::setPath(QStringView path)
 {
     if (m_path == path) return;
-    m_path = path;
-    m_name = QFileInfo(path).fileName();
+    m_path = path.toString();
+    m_name = QFileInfo(m_path).fileName();
     pathChanged();
     nameChanged();
 }
@@ -71,7 +71,7 @@ void LuaInstance::clearLogs()
     logsChanged();
 }
 
-void LuaInstance::appendLog(const QString &text)
+void LuaInstance::appendLog(QStringView text)
 {
     constexpr qsizetype MAX_LOG_LENGTH = 0x10000;
     m_logs.append(text);
@@ -97,29 +97,38 @@ void LuaInstance::setHint(const std::string &key, const std::string &value)
 void LuaInstance::registerCallback(LuaCallbackKey key, int luaFuncIndex)
 {
     if (!m_l) return;
+
+    // get a persistent reference to the function
     lua_pushvalue(m_l, luaFuncIndex);
     int ref = luaL_ref(m_l, LUA_REGISTRYINDEX);
+
+    // insert into the callback registry
     m_callbacks[key].push_back(ref);
 }
 
-void LuaInstance::unregisterCallback(LuaCallbackKey key, int luaFuncIndex)
+bool LuaInstance::unregisterCallback(LuaCallbackKey key, int luaFuncIndex)
 {
-    if (!m_l) return;
+    if (!m_l) return false;
     auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end()) return;
+    if (it == m_callbacks.end()) return false;
 
-    for (auto iter = it->second.begin(); iter != it->second.end(); ++iter)
-    {
-        lua_rawgeti(m_l, LUA_REGISTRYINDEX, *iter);
+    auto &refs = it->second;
+    if (refs.empty()) return false;
+
+    // find the callback by identicality
+    auto matchIter = std::find_if(refs.begin(), refs.end(), [&](int ref) {
+        lua_rawgeti(m_l, LUA_REGISTRYINDEX, ref);
         bool match = lua_rawequal(m_l, -1, luaFuncIndex);
         lua_pop(m_l, 1);
-        if (match)
-        {
-            luaL_unref(m_l, LUA_REGISTRYINDEX, *iter);
-            it->second.erase(iter);
-            break;
-        }
-    }
+        return match;
+    });
+    if (matchIter == refs.end()) return false;
+
+    // remove in O(1) by swap (this might break existing behaviour)
+    std::swap(*matchIter, *(refs.end() - 1));
+    refs.pop_back();
+
+    return true;
 }
 
 void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
@@ -129,32 +138,36 @@ void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
     auto it = m_callbacks.find(key);
     if (it == m_callbacks.end() || it->second.empty())
     {
+        // pop arguments off the stack
         if (nargs > 0) lua_pop(m_l, nargs);
         return;
     }
 
-    std::vector<int> refs = it->second;
+    auto &refs = it->second;
     for (int ref : refs)
     {
+        // pull ref from registry
         lua_rawgeti(m_l, LUA_REGISTRYINDEX, ref);
-        if (lua_isfunction(m_l, -1))
+
+        // skip any non-functions
+        if (!lua_isfunction(m_l, -1))
         {
-            for (int i = 0; i < nargs; ++i)
-            {
-                lua_pushvalue(m_l, -(nargs + 1));
-            }
-            if (lua_pcall(m_l, nargs, 0, 0) != LUA_OK)
-            {
-                const char *err = lua_tostring(m_l, -1);
-                appendLog(QString("[Error callback] %1\n").arg(err ? err : ""));
-                lua_pop(m_l, 1);
-            }
+            lua_pop(m_l, 1);
+            continue;
         }
-        else
+
+        // copy arguments from underneath the function to on top of it
+        for (int i = 0; i < nargs; ++i) lua_pushvalue(m_l, -(nargs + 1));
+
+        // call the function
+        if (lua_pcall(m_l, nargs, 0, 0) != LUA_OK)
         {
+            const char *err = lua_tostring(m_l, -1);
+            appendLog(QString("[Error callback] %1\n").arg(err ? err : ""));
             lua_pop(m_l, 1);
         }
     }
+    // pop arguments off the stack
     if (nargs > 0) lua_pop(m_l, nargs);
 }
 
@@ -239,8 +252,9 @@ bool LuaInstance::start()
 
     luaL_openlibs(m_l);
 
+    // store a pointer to the current instance on the registry
     lua_pushlightuserdata(m_l, this);
-    lua_setfield(m_l, LUA_REGISTRYINDEX, "__lua_instance");
+    lua_setfield(m_l, LUA_REGISTRYINDEX, LuaInternal::INSTANCE_KEY);
 
     // Mirrors LuaRealm::start() on Windows. Each step must succeed before the next one runs: in particular, the user
     // script must never run if a prelude failed, as that could compromise the sandbox.
@@ -253,8 +267,10 @@ bool LuaInstance::start()
         LuaInternal::registerMemoryAPIs(m_l);
         LuaInternal::registerJoypadAPIs(m_l);
 
+        // import inspect.lua
         if (LuaInternal::doStringView(m_l, LuaResources::inspect())) return false;
 
+        // apply compatibility shims defined in API
         lua_getglobal(m_l, "__mupen_apply_shims");
         if (!lua_isfunction(m_l, -1))
         {
@@ -262,25 +278,32 @@ bool LuaInstance::start()
             return false;
         }
         if (lua_pcall(m_l, 0, 0, 0)) return false;
+        // we don't want to expose the shim function to the script
         lua_pushnil(m_l);
         lua_setglobal(m_l, "__mupen_apply_shims");
 
+        // apply sandbox.lua if not trusted
         if (!m_trusted && LuaInternal::doStringView(m_l, LuaResources::sandbox())) return false;
 
+        // QByteArray always has a trailing null, so this is OK
         return luaL_dofile(m_l, localPath.toUtf8().constData()) == LUA_OK;
     }();
 
     if (!ok)
     {
+        // log the error
         const char *msg = lua_tostring(m_l, -1);
         QString err = QString::fromUtf8(msg ? msg : "Unknown Lua error");
         appendLog(QString("[Error] %1\n").arg(err));
         setLastError(err);
+
+        // stop the engine completely
         errorOccurred(err);
         stop();
         return false;
     }
 
+    // mark the script as running
     m_running = true;
     runningChanged();
     started();
@@ -296,15 +319,14 @@ void LuaInstance::stop()
     {
         invokeCallback(LuaCallbackKey::Stop);
 
+        // free all ref'd callbacks
         for (auto &[key, refs] : m_callbacks)
         {
-            for (int ref : refs)
-            {
-                luaL_unref(m_l, LUA_REGISTRYINDEX, ref);
-            }
+            for (int ref : refs) luaL_unref(m_l, LUA_REGISTRYINDEX, ref);
         }
         m_callbacks.clear();
 
+        // free the Lua state
         lua_close(m_l);
         m_l = nullptr;
     }

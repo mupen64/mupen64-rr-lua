@@ -11,9 +11,11 @@
 namespace LuaInternal
 {
 
+const char INSTANCE_KEY[] = "__lua_instance";
+
 LuaInstance *getInstance(lua_State *L)
 {
-    lua_getfield(L, LUA_REGISTRYINDEX, "__lua_instance");
+    lua_getfield(L, LUA_REGISTRYINDEX, INSTANCE_KEY);
     auto *inst = static_cast<LuaInstance *>(lua_touserdata(L, -1));
     lua_pop(L, 1);
     return inst;
