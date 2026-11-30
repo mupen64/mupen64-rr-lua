@@ -248,6 +248,10 @@ extern "C"
     typedef void(CALL *PtrProcessRDPList)();
     typedef void(CALL *PtrReadVideo)(void *buffer, int32_t *width, int32_t *height);
 
+    typedef void(CALL *PtrFBRead)(uint32_t addr);
+    typedef void(CALL *PtrFBWrite)(uint32_t addr, uint32_t size);
+    typedef void(CALL *PtrFBGetFrameBufferInfo)(CoreFBInfo info[6]);
+
     typedef void(CALL *PtrAIDacrateChanged)(CoreSystemType system_type);
     typedef void(CALL *PtrAILenChanged)();
 
@@ -318,6 +322,25 @@ EXPORT void CALL M64RRProcessRDPList(void);
  * \param height The height of the video. Can be `nullptr`.
  */
 EXPORT void CALL M64RRReadVideo(void *buffer, int32_t *width, int32_t *height);
+
+/**
+ * \brief Notifies the plugin of a framebuffer read.
+ * \param addr The address being read.
+ */
+EXPORT void CALL M64RRFBRead(uint32_t addr);
+
+/**
+ * \brief Notifies the plugin of a framebuffer write.
+ * \param addr The address being written.
+ * \param size The size of the write in bytes.
+ */
+EXPORT void CALL M64RRFBWrite(uint32_t addr, uint32_t size);
+
+/**
+ * \brief Retrieves information about up to six framebuffers.
+ * \param info The array to receive framebuffer information.
+ */
+EXPORT void CALL M64RRFBGetFrameBufferInfo(::CoreFBInfo info[6]);
 
 /**
  * \brief Called when the audio DAC rate changes.
