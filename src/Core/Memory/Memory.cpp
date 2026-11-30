@@ -1191,8 +1191,8 @@ void update_SP()
                         int32_t end =
                             start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size -
                             1;
-                        int32_t start1 = start;
-                        int32_t end1 = end;
+                        const int32_t first_page = start >> 12;
+                        const int32_t last_page = end >> 12;
                         start >>= 16;
                         end >>= 16;
                         for (j = start; j <= end; j++)
@@ -1214,15 +1214,7 @@ void update_SP()
                             writememd[0x8000 + j] = write_rdramFBd;
                             writememd[0xa000 + j] = write_rdramFBd;
                         }
-                        start <<= 4;
-                        end <<= 4;
-                        for (j = start; j <= end; j++)
-                        {
-                            if (j >= start1 && j <= end1)
-                                framebufferRead[j] = 1;
-                            else
-                                framebufferRead[j] = 0;
-                        }
+                        for (j = first_page; j <= last_page; j++) framebufferRead[j] = 1;
                         if (firstFrameBufferSetting)
                         {
                             firstFrameBufferSetting = 0;
