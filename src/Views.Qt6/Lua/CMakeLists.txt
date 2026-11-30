@@ -44,10 +44,24 @@ target_link_libraries(Mupen64RR_Views_Qt6_Lua PUBLIC
 # add Lua resources; disable compression to allow zero-copy loading at runtime
 set(lua_dir "${PROJECT_SOURCE_DIR}/src/Lua")
 set(lua_inspect "${PROJECT_SOURCE_DIR}/vendor/lua-modules/inspect.lua")
-set_source_files_properties("${lua_inspect}" PROPERTIES QT_RESOURCE_ALIAS "inspect.lua")
-qt_add_resources(Mupen64RR_Views_Qt6_Lua "Mupen64RR_Views_Qt6_Lua_Scripts"
+set(lua_files
+    "${lua_dir}/sandbox.lua"
+    "${lua_dir}/api.lua"
+    "${lua_inspect}"
+)
+
+set_source_files_properties("${lua_inspect}" PROPERTIES
+    QT_RESOURCE_ALIAS "inspect.lua"
+)
+qt_add_resources(Mupen64RR_Views_Qt6_Lua Mupen64RR_Views_Qt6_Lua_Scripts
+    OUTPUT_TARGETS script_res_targets
     PREFIX "/lua"
     BASE "${lua_dir}"
-    FILES "${lua_dir}/sandbox.lua" "${lua_dir}/api.lua" "${lua_inspect}"
+    FILES ${lua_files}
     OPTIONS "-no-compress"
+)
+
+# i18n: don't check Lua files for translatable text
+set_target_properties(Mupen64RR_Views_Qt6_Lua PROPERTIES
+    QT_EXCLUDE_SOURCES_FROM_TRANSLATION "${lua_files}"
 )

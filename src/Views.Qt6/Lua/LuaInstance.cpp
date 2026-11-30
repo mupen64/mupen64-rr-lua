@@ -34,7 +34,8 @@ QString LuaInstance::name() const
 {
     if (!m_name.isEmpty()) return m_name;
     if (!m_path.isEmpty()) return QFileInfo(m_path).fileName();
-    return tr("Untitled Script");
+    //% "Untitled Script"
+    return qtTrId("lua.noScriptTitle");
 }
 
 void LuaInstance::setPath(QStringView path)
@@ -219,13 +220,16 @@ bool LuaInstance::start()
 {
     if (m_running) return false;
 
-    // a new attempt starts clean: stale errors must not linger in the UI
+    // remove any previously set error (it isn't applicable)
     setLastError(QString());
+
+    // reset any local state
     m_inputCount = 0;
 
     if (m_path.isEmpty())
     {
-        QString err = tr("Script path is empty");
+        //% "Script path is empty"
+        QString err = qtTrId("lua.error.emptyScriptPath");
         appendLog(err + "\n");
         setLastError(err);
         return false;
@@ -235,7 +239,8 @@ bool LuaInstance::start()
 
     if (!QFile::exists(localPath))
     {
-        QString err = tr("Script file does not exist: %1").arg(localPath);
+        //% "Script file does not exist: %1"
+        QString err = qtTrId("lua.error.scriptDoesNotExist").arg(localPath);
         appendLog(err + "\n");
         setLastError(err);
         return false;
@@ -244,7 +249,8 @@ bool LuaInstance::start()
     m_l = luaL_newstate();
     if (!m_l)
     {
-        QString err = tr("Failed to allocate Lua state");
+        //% "Failed to allocate Lua state"
+        QString err = qtTrId("lua.error.allocStateFailed");
         appendLog(err + "\n");
         setLastError(err);
         return false;
@@ -307,7 +313,8 @@ bool LuaInstance::start()
     m_running = true;
     runningChanged();
     started();
-    appendLog(tr("Script started: %1\n").arg(name()));
+    //% "Script started: %1"
+    appendLog(qtTrId("lua.info.scriptStarted").arg(name()) + u'\n');
     return true;
 }
 
@@ -333,10 +340,12 @@ void LuaInstance::stop()
 
     if (m_running)
     {
+        // mark the script as stopped
         m_running = false;
         runningChanged();
         stopped();
-        appendLog(tr("Script stopped: %1\n").arg(name()));
+        //% "Script stopped: %1"
+        appendLog(qtTrId("lua.info.scriptStopped").arg(name()) + u'\n');
     }
 }
 
