@@ -324,6 +324,25 @@ EXPORT void CALL M64RRProcessRDPList(void);
 EXPORT void CALL M64RRReadVideo(void *buffer, int32_t *width, int32_t *height);
 
 /**
+ * \brief Notifies the plugin of a framebuffer read.
+ * \param addr The address being read.
+ */
+EXPORT void CALL M64RRFBRead(uint32_t addr);
+
+/**
+ * \brief Notifies the plugin of a framebuffer write.
+ * \param addr The address being written.
+ * \param size The size of the write in bytes.
+ */
+EXPORT void CALL M64RRFBWrite(uint32_t addr, uint32_t size);
+
+/**
+ * \brief Retrieves information about up to six framebuffers.
+ * \param info The array to receive framebuffer information.
+ */
+EXPORT void CALL M64RRFBGetFrameBufferInfo(::CoreFBInfo info[6]);
+
+/**
  * \brief Called when the audio DAC rate changes.
  * \param system_type The system type.
  */
