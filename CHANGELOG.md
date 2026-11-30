@@ -27,6 +27,7 @@
 - Fixed scrolling dialogs having their text overflow due to improper scissor handling with TASVideo.
 - Fixed TASVideo SM64 black bars hack sometimes failing during fade transitions.  
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.   
+- Fixed issues with framebuffer staleness related to savestates. 
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance

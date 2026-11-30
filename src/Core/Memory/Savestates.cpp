@@ -92,6 +92,7 @@ void get_paths_for_task(const SavestateTask &task, std::filesystem::path &st_pat
 
 void load_memory_from_buffer(uint8_t *p)
 {
+    sync_rdram_framebuffers();
     MiscHelpers::memread(&p, &rdram_register, sizeof(CoreRDRAMReg));
     if (rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
     {
@@ -156,6 +157,7 @@ void load_memory_from_buffer(uint8_t *p)
  */
 static std::vector<uint8_t> generate_savestate(bool pure)
 {
+    sync_rdram_framebuffers();
     std::vector<uint8_t> b;
 
     b.reserve(0xB624F0);
