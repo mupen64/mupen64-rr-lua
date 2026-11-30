@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <lua.hpp>
+#include <sol/sol.hpp>
 
 #include <Core/Types.hpp>
 

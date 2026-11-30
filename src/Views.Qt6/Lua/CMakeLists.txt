@@ -39,6 +39,7 @@ target_link_libraries(Mupen64RR_Views_Qt6_Lua PUBLIC
     Qt6::Quick
     Qt6::QuickControls2
     Lua::Lua
+    vendor::sol3_single
 )
 
 # add Lua resources; disable compression to allow zero-copy loading at runtime
