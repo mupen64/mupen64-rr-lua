@@ -248,6 +248,10 @@ extern "C"
     typedef void(CALL *PtrProcessRDPList)();
     typedef void(CALL *PtrReadVideo)(void *buffer, int32_t *width, int32_t *height);
 
+    typedef void(CALL *PtrFBRead)(uint32_t addr);
+    typedef void(CALL *PtrFBWrite)(uint32_t addr, uint32_t size);
+    typedef void(CALL *PtrFBGetFrameBufferInfo)(CoreFBInfo info[6]);
+
     typedef void(CALL *PtrAIDacrateChanged)(CoreSystemType system_type);
     typedef void(CALL *PtrAILenChanged)();
 

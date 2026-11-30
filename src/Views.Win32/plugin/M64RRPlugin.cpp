@@ -35,6 +35,7 @@ static M64RRSpec::PtrGetWindows g_mupenrr_video_get_windows_fn = nullptr;
 static M64RRSpec::PtrProcessDList g_mupenrr_process_dlist_fn = nullptr;
 static M64RRSpec::PtrProcessRDPList g_mupenrr_process_rdplist_fn = nullptr;
 static M64RRSpec::PtrReadVideo g_mupenrr_read_video_fn = nullptr;
+static M64RRSpec::PtrFBGetFrameBufferInfo g_mupenrr_fb_info_fn = nullptr;
 
 static M64RRSpec::PtrProcessEvent g_mupenrr_audio_event_fn = nullptr;
 static M64RRSpec::PtrGetWindows g_mupenrr_audio_get_windows_fn = nullptr;
@@ -380,9 +381,20 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
         funcs.video_move_screen = [](int32_t, int32_t) {};
         funcs.video_capture_screen = [](char *) {};
         funcs.video_read_screen = nullptr;
-        funcs.video_fb_read = [](uint32_t) {};
-        funcs.video_fb_write = [](uint32_t, uint32_t) {};
-        funcs.video_fb_get_frame_buffer_info = [](ZESpec::FBInfo *) {};
+        const auto fb_read = reinterpret_cast<M64RRSpec::PtrFBRead>(get_proc("M64RRFBRead"));
+        const auto fb_write = reinterpret_cast<M64RRSpec::PtrFBWrite>(get_proc("M64RRFBWrite"));
+        LOOKUP_MUPENRR_FN(g_mupenrr_fb_info_fn, M64RRSpec::PtrFBGetFrameBufferInfo, "M64RRFBGetFrameBufferInfo");
+        funcs.video_fb_read = fb_read ? fb_read : +[](uint32_t) {};
+        funcs.video_fb_write = fb_write ? fb_write : +[](uint32_t, uint32_t) {};
+        funcs.video_fb_get_frame_buffer_info = [](ZESpec::FBInfo *info) {
+            if (!g_mupenrr_fb_info_fn) return;
+
+            CoreFBInfo buffers[6]{};
+            g_mupenrr_fb_info_fn(buffers);
+            for (size_t i = 0; i < 6; ++i)
+                info[i] = {buffers[i].addr, buffers[i].size, buffers[i].width, buffers[i].height};
+        };
+        if (!fb_read || !fb_write) g_mupenrr_fb_info_fn = nullptr;
         funcs.video_dll_crt_free = PluginUtil::get_free_function_in_module(m_module);
 
         break;
