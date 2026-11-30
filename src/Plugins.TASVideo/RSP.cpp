@@ -33,11 +33,7 @@ RSPInfo RSP;
 
 RSPInfo::~RSPInfo()
 {
-    if (thread)
-    {
-        RSP_SendMessage(RSPMSG_CLOSE);
-        thread->join();
-    }
+    RSP_StopWorker();
 }
 
 void RSP_LoadMatrix(f32 mtx[4][4], u32 address)
@@ -65,30 +61,45 @@ void RSP_LoadMatrix(f32 mtx[4][4], u32 address)
     }
 }
 
-void RSP_PostMessage(u32 command)
+void RSP_StartWorker(bool framebuffer_emulation)
 {
+    std::lock_guard lifecycle(RSP.lifecycle_mutex);
     {
         std::lock_guard lock(RSP.mutex);
-        RSP.messages.emplace_back(command);
+        if (!RSP.thread) RSP.thread = std::make_unique<std::jthread>(RSP_ThreadProc);
+        RSP.accepting = true;
     }
-    RSP.msg_available.notify_one();
+    RSP_SendMessage(RSPStart{framebuffer_emulation});
 }
 
-void RSP_SendMessage(u32 command)
+void RSP_StopWorker()
+{
+    std::lock_guard lifecycle(RSP.lifecycle_mutex);
+    if (!RSP.thread) return;
+    RSP_SendMessage(RSPMSG_CLOSE);
+    RSP.thread->join();
+    RSP.thread.reset();
+}
+
+void RSP_SendMessage(RSPRequest request)
 {
     std::future<void> completed;
     {
         std::lock_guard lock(RSP.mutex);
-        auto &message = RSP.messages.emplace_back(command);
+        if (!RSP.accepting) return;
+        auto &message = RSP.messages.emplace_back(request);
         completed = message.completed.get_future();
+        if (const auto *command = std::get_if<RSPCommand>(&request); command && *command == RSPMSG_CLOSE)
+            RSP.accepting = false;
     }
     RSP.msg_available.notify_one();
-    completed.wait();
+    completed.get();
 }
 
 void RSP_ThreadProc()
 {
     hqxInit();
+    bool present_from_ram = false;
 
     while (true)
     {
@@ -100,58 +111,84 @@ void RSP_ThreadProc()
             RSP.messages.pop_front();
         }
 
-        const auto command = message.command;
-        if (command == RSPMSG_CLOSE)
+        if (const auto *start = std::get_if<RSPStart>(&message.request))
         {
-            OGL_Stop();
-            OGL_DestroyContext();
-            message.completed.set_value();
-            return;
-        }
-
-        switch (command)
-        {
-        case RSPMSG_START:
+            if (OGL.context_initialized) OGL_Stop();
+            FrameBuffer_SetEnabled(start->framebuffer_emulation);
+            present_from_ram = start->framebuffer_emulation;
+            if (start->framebuffer_emulation)
+            {
+                gDP = {};
+                gSP = {};
+                std::fill(std::begin(TMEM), std::end(TMEM), 0);
+            }
             RSP_Init();
-            OGL_ResizeWindow();
-            break;
-        case RSPMSG_RESTART:
-            OGL_Stop();
-            OGL_DestroyContext();
-            OGL_Start();
-            OGL_ResizeWindow();
-            break;
-        case RSPMSG_PROCESSDLIST:
-            RSP_ProcessDList();
-            break;
-        case RSPMSG_DESTROYTEXTURES:
-            Combiner_Destroy();
-            FrameBuffer_Destroy();
-            TextureCache_Destroy();
-            break;
-        case RSPMSG_INITTEXTURES:
-            FrameBuffer_Init();
-            TextureCache_Init();
-            Combiner_Init();
-            gSP.changed = gDP.changed = 0xFFFFFFFF;
-            break;
-        case RSPMSG_READPIXELS:
-            OGL_ReadPixels();
-            break;
-        case RSPMSG_BLACKOUT:
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            break;
-        default:
-            break;
+            if (OGL.context_initialized) OGL_ResizeWindow();
         }
+        else if (const auto *capture = std::get_if<RSPReadPixels>(&message.request))
+        {
+            if (OGL.context_initialized) OGL_ReadPixels(capture->buffer);
+        }
+        else if (const auto *read = std::get_if<RSPFramebufferRead>(&message.request))
+        {
+            FrameBuffer_Read(read->address);
+        }
+        else if (const auto *write = std::get_if<RSPFramebufferWrite>(&message.request))
+        {
+            FrameBuffer_Write(write->address, write->size);
+        }
+        else
+            switch (std::get<RSPCommand>(message.request))
+            {
+            case RSPMSG_CLOSE:
+                OGL_Stop();
+                if (OGL.context_initialized) OGL_DestroyContext();
+                GBI_Destroy();
+                DepthBuffer_Destroy();
+                FrameBuffer_SetEnabled(false);
+                message.completed.set_value();
+                return;
+            case RSPMSG_RESTART:
+                OGL_Stop();
+                if (OGL.context_initialized) OGL_DestroyContext();
+                if (OGL_Start()) OGL_ResizeWindow();
+                present_from_ram = FrameBuffer_Enabled();
+                break;
+            case RSPMSG_PROCESSDLIST:
+                if (OGL.context_initialized) RSP_ProcessDList();
+                break;
+            case RSPMSG_BLACKOUT:
+                FrameBuffer_Discard();
+                FrameBuffer_SetEnabled(false);
+                if (OGL.context_initialized) OGL_ClearOutput();
+                break;
+            case RSPMSG_RESTORE:
+                FrameBuffer_Discard();
+                if (OGL.context_initialized)
+                {
+                    OGL_ClearOutput();
+                    OGL_Present(true);
+                }
+                gDP.changed = gSP.changed = 0xffffffff;
+                break;
+            case RSPMSG_PRESENT:
+                if (OGL.context_initialized && FrameBuffer_Enabled())
+                {
+                    OGL_Present(present_from_ram);
+                    present_from_ram = false;
+                }
+                break;
+            default:
+                break;
+            }
         message.completed.set_value();
     }
 }
 
 void RSP_ProcessDList()
 {
-    OGL.headless = g_plugin->frame_skipped();
+    const bool framebuffer_emulation = FrameBuffer_Enabled();
+    OGL.headless = g_plugin->frame_skipped() && !framebuffer_emulation;
     OGL.frameHas3D = false;
 
     if (!OGL.headless)
@@ -159,14 +196,7 @@ void RSP_ProcessDList()
         VI_UpdateSize();
         OGL_UpdateScale();
 
-        if (OGL.clear_override)
-        {
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-            glDisable(GL_SCISSOR_TEST);
-            glClear(GL_COLOR_BUFFER_BIT);
-            if (scissor) glEnable(GL_SCISSOR_TEST);
-        }
+        if (OGL.clear_override) OGL_ClearOutput();
     }
 
     RSP.PC[0] = *(u32 *)&DMEM[0x0FF0];
@@ -230,6 +260,13 @@ void RSP_ProcessDList()
         *g_plugin->rcp_counter += 1;
     }
 
+    if (framebuffer_emulation)
+    {
+        if (OGL.numVertices) OGL_DrawTriangles();
+        // DMA, Lua and plugins can access the raw RDRAM pointer between graphics tasks.
+        FrameBuffer_Commit();
+        FrameBuffer_Publish();
+    }
     RSP.busy = FALSE;
     RSP.DList++;
     gSP.changed |= CHANGED_COLORBUFFER;
@@ -243,7 +280,9 @@ void RSP_Init()
     gDP.loadTile = &gDP.tiles[7];
     gSP.textureTile[0] = &gDP.tiles[0];
     gSP.textureTile[1] = &gDP.tiles[1];
+    DepthBuffer_Destroy();
     DepthBuffer_Init();
+    GBI_Destroy();
     GBI_Init();
     OGL_Start();
 }

@@ -20,6 +20,7 @@
 #include <R4300/R4300.hpp>
 #include <R4300/Recomph.hpp>
 #include <R4300/Timers.hpp>
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -107,6 +108,7 @@ static uint32_t *readdps[0x10000];
 static CoreFBInfo frameBufferInfos[6];
 static char framebufferRead[0x800];
 static int32_t firstFrameBufferSetting;
+static void protect_rdram_framebuffers();
 
 static const int32_t MemoryMaxCount = 0x10000;
 
@@ -1006,7 +1008,8 @@ int32_t init_memory()
     use_flashram = 0;
     init_flashram();
 
-    frameBufferInfos[0].addr = 0;
+    std::ranges::fill(frameBufferInfos, CoreFBInfo{});
+    std::ranges::fill(framebufferRead, 0);
     fast_memory = 1;
     firstFrameBufferSetting = 1;
 
@@ -1099,44 +1102,7 @@ void update_SP()
         int32_t save_pc = rsp_register.rsp_pc & ~0xFFF;
         if (SP_DMEM[0xFC0 / 4] == 1)
         {
-            // unprotecting old frame buffers
-            if (g_core->video_fb_get_frame_buffer_info && g_core->video_fb_read && g_core->video_fb_write &&
-                frameBufferInfos[0].addr)
-            {
-                int32_t i;
-                for (i = 0; i < 6; i++)
-                {
-                    if (frameBufferInfos[i].addr)
-                    {
-                        int32_t j;
-                        int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-                        int32_t end =
-                            start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size -
-                            1;
-                        start = start >> 16;
-                        end = end >> 16;
-                        for (j = start; j <= end; j++)
-                        {
-                            readmem[0x8000 + j] = read_rdram;
-                            readmem[0xa000 + j] = read_rdram;
-                            readmemb[0x8000 + j] = read_rdramb;
-                            readmemb[0xa000 + j] = read_rdramb;
-                            readmemh[0x8000 + j] = read_rdramh;
-                            readmemh[0xa000 + j] = read_rdramh;
-                            readmemd[0x8000 + j] = read_rdramd;
-                            readmemd[0xa000 + j] = read_rdramd;
-                            writemem[0x8000 + j] = write_rdram;
-                            writemem[0xa000 + j] = write_rdram;
-                            writememb[0x8000 + j] = write_rdramb;
-                            writememb[0xa000 + j] = write_rdramb;
-                            writememh[0x8000 + j] = write_rdramh;
-                            writememh[0xa000 + j] = write_rdramh;
-                            writememd[0x8000 + j] = write_rdramd;
-                            writememd[0xa000 + j] = write_rdramd;
-                        }
-                    }
-                }
-            }
+            reset_rdram_framebuffers();
 
             // processDList();
             rsp_register.rsp_pc &= 0xFFF;
@@ -1170,60 +1136,8 @@ void update_SP()
             add_interrupt_event(SP_INT, sp_int_delay);
             add_interrupt_event(DP_INT, g_core->cfg->accurate_rdp_completion ? dp_int_accurate_delay : sp_int_delay);
 
+            protect_rdram_framebuffers();
             g_core->callbacks.frame();
-
-            // protecting new frame buffers
-            if (g_core->video_fb_get_frame_buffer_info && g_core->video_fb_read && g_core->video_fb_write)
-            {
-                g_core->video_fb_get_frame_buffer_info(frameBufferInfos);
-            }
-
-            if (g_core->video_fb_get_frame_buffer_info && g_core->video_fb_read && g_core->video_fb_write &&
-                frameBufferInfos[0].addr)
-            {
-                int32_t i;
-                for (i = 0; i < 6; i++)
-                {
-                    if (frameBufferInfos[i].addr)
-                    {
-                        int32_t j;
-                        int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-                        int32_t end =
-                            start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size -
-                            1;
-                        const int32_t first_page = start >> 12;
-                        const int32_t last_page = end >> 12;
-                        start >>= 16;
-                        end >>= 16;
-                        for (j = start; j <= end; j++)
-                        {
-                            readmem[0x8000 + j] = read_rdramFB;
-                            readmem[0xa000 + j] = read_rdramFB;
-                            readmemb[0x8000 + j] = read_rdramFBb;
-                            readmemb[0xa000 + j] = read_rdramFBb;
-                            readmemh[0x8000 + j] = read_rdramFBh;
-                            readmemh[0xa000 + j] = read_rdramFBh;
-                            readmemd[0x8000 + j] = read_rdramFBd;
-                            readmemd[0xa000 + j] = read_rdramFBd;
-                            writemem[0x8000 + j] = write_rdramFB;
-                            writemem[0xa000 + j] = write_rdramFB;
-                            writememb[0x8000 + j] = write_rdramFBb;
-                            writememb[0xa000 + j] = write_rdramFBb;
-                            writememh[0x8000 + j] = write_rdramFBh;
-                            writememh[0xa000 + j] = write_rdramFBh;
-                            writememd[0x8000 + j] = write_rdramFBd;
-                            writememd[0xa000 + j] = write_rdramFBd;
-                        }
-                        for (j = first_page; j <= last_page; j++) framebufferRead[j] = 1;
-                        if (firstFrameBufferSetting)
-                        {
-                            firstFrameBufferSetting = 0;
-                            fast_memory = 0;
-                            for (j = 0; j < 0x100000; j++) invalid_code[j] = 1;
-                        }
-                    }
-                }
-            }
         }
         else if (SP_DMEM[0xFC0 / 4] == 2)
         {
@@ -1403,6 +1317,65 @@ void read_rdramd()
               ((*(uint32_t *)(rdramb + (address & 0xFFFFFF) + 4)));
 }
 
+// Descriptor width, height and pixel size come from plugins. Bound the calculation before multiplying.
+static uint32_t framebuffer_end(const CoreFBInfo &buffer)
+{
+    if (!buffer.addr || !buffer.width || !buffer.size || !buffer.height) return 0;
+    const auto start = buffer.addr & core_addr_mask;
+    const uint64_t stride = uint64_t{buffer.width} * buffer.size;
+    if (stride > (core_rdram_size - start) / buffer.height) return 0;
+    return start + stride * buffer.height;
+}
+
+static void set_framebuffer_handlers(const CoreFBInfo &buffer, bool protect)
+{
+    const auto end = framebuffer_end(buffer);
+    if (!end) return;
+    const auto start = buffer.addr & core_addr_mask;
+    // A wide access can start just before a protected 64 KiB region.
+    const auto first_region = (start - std::min(start, 7u)) >> 16;
+    const auto last_region = (end - 1) >> 16;
+    for (const auto alias : {0x8000u, 0xa000u})
+        for (auto region = first_region; region <= last_region; ++region)
+        {
+            const auto i = alias + region;
+            readmem[i] = protect ? read_rdramFB : read_rdram;
+            readmemb[i] = protect ? read_rdramFBb : read_rdramb;
+            readmemh[i] = protect ? read_rdramFBh : read_rdramh;
+            readmemd[i] = protect ? read_rdramFBd : read_rdramd;
+            writemem[i] = protect ? write_rdramFB : write_rdram;
+            writememb[i] = protect ? write_rdramFBb : write_rdramb;
+            writememh[i] = protect ? write_rdramFBh : write_rdramh;
+            writememd[i] = protect ? write_rdramFBd : write_rdramd;
+        }
+    if (protect) std::fill(framebufferRead + (start >> 12), framebufferRead + ((end - 1) >> 12) + 1, 1);
+}
+
+void reset_rdram_framebuffers()
+{
+    if (std::ranges::none_of(frameBufferInfos, [](const CoreFBInfo &buffer) { return buffer.addr != 0; })) return;
+    for (const auto &buffer : frameBufferInfos) set_framebuffer_handlers(buffer, false);
+    std::ranges::fill(frameBufferInfos, CoreFBInfo{});
+    std::ranges::fill(framebufferRead, 0);
+}
+
+static void protect_rdram_framebuffers()
+{
+    if (!g_core->video_fb_read || !g_core->video_fb_write || !g_core->video_fb_get_frame_buffer_info) return;
+    g_core->video_fb_get_frame_buffer_info(frameBufferInfos);
+    for (const auto &buffer : frameBufferInfos)
+    {
+        if (!framebuffer_end(buffer)) continue;
+        set_framebuffer_handlers(buffer, true);
+        if (firstFrameBufferSetting)
+        {
+            firstFrameBufferSetting = 0;
+            fast_memory = 0;
+            std::fill_n(invalid_code, 0x100000, 1);
+        }
+    }
+}
+
 void sync_rdram_framebuffers()
 {
     if (!g_core->video_fb_read || !g_core->video_fb_write || !g_core->video_fb_get_frame_buffer_info) return;
@@ -1411,91 +1384,57 @@ void sync_rdram_framebuffers()
     g_core->video_fb_get_frame_buffer_info(buffers);
     for (const auto &buffer : buffers)
     {
-        const auto start = buffer.addr & addr_mask;
-        const auto end = start + static_cast<uint64_t>(buffer.width) * buffer.height * buffer.size;
-        if (!buffer.addr || end <= start || end > core_rdram_size) continue;
+        const auto start = buffer.addr & core_addr_mask;
+        const auto end = framebuffer_end(buffer);
 
         for (auto addr = start; addr < end; addr = (addr & ~0xFFFU) + 0x1000) g_core->video_fb_read(addr | 0x80000000);
     }
 }
 
-void read_rdramFB()
+static void notify_framebuffer_read(uint32_t size)
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
+    const auto start = address & core_addr_mask;
+    const auto end = std::min(start + size, core_rdram_size);
+    for (auto pos = start; pos < end; pos = (pos & ~0xFFFu) + 0x1000)
     {
-        if (frameBufferInfos[i].addr)
+        auto &armed = framebufferRead[pos >> 12];
+        if (!armed) continue;
+
+        const auto page_end = (pos & ~0xFFFu) + 0x1000;
+        for (const auto &buffer : frameBufferInfos)
         {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end &&
-                framebufferRead[(address & 0x7FFFFF) >> 12])
-            {
-                g_core->video_fb_read(address);
-                framebufferRead[(address & 0x7FFFFF) >> 12] = 0;
-            }
+            const auto buffer_start = buffer.addr & core_addr_mask;
+            const auto buffer_end = framebuffer_end(buffer);
+            const auto overlap = std::max(pos, buffer_start);
+            if (overlap >= std::min({buffer_end, page_end, end})) continue;
+            g_core->video_fb_read((address & ~core_addr_mask) | overlap);
+            armed = 0;
+            break;
         }
     }
+}
+
+void read_rdramFB()
+{
+    notify_framebuffer_read(4);
     read_rdram();
 }
 
 void read_rdramFBb()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end &&
-                framebufferRead[(address & 0x7FFFFF) >> 12])
-            {
-                g_core->video_fb_read(address);
-                framebufferRead[(address & 0x7FFFFF) >> 12] = 0;
-            }
-        }
-    }
+    notify_framebuffer_read(1);
     read_rdramb();
 }
 
 void read_rdramFBh()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end &&
-                framebufferRead[(address & 0x7FFFFF) >> 12])
-            {
-                g_core->video_fb_read(address);
-                framebufferRead[(address & 0x7FFFFF) >> 12] = 0;
-            }
-        }
-    }
+    notify_framebuffer_read(2);
     read_rdramh();
 }
 
 void read_rdramFBd()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end &&
-                framebufferRead[(address & 0x7FFFFF) >> 12])
-            {
-                g_core->video_fb_read(address);
-                framebufferRead[(address & 0x7FFFFF) >> 12] = 0;
-            }
-        }
-    }
+    notify_framebuffer_read(8);
     read_rdramd();
 }
 
@@ -1520,63 +1459,39 @@ void write_rdramd()
     *((uint32_t *)(rdramb + (address & 0xFFFFFF) + 4)) = dword & 0xFFFFFFFF;
 }
 
+static void notify_framebuffer_write(uint32_t size, uint32_t lane_xor)
+{
+    const auto start = address & core_addr_mask;
+    for (const auto &buffer : frameBufferInfos)
+    {
+        const auto buffer_start = buffer.addr & core_addr_mask;
+        if (framebuffer_end(buffer) <= start || buffer_start >= start + size) continue;
+        g_core->video_fb_write(address ^ lane_xor, size);
+        break;
+    }
+}
+
 void write_rdramFB()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end) g_core->video_fb_write(address, 4);
-        }
-    }
+    notify_framebuffer_write(4, 0);
     write_rdram();
 }
 
 void write_rdramFBb()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end) g_core->video_fb_write(address ^ S8, 1);
-        }
-    }
+    notify_framebuffer_write(1, S8);
     write_rdramb();
 }
 
 void write_rdramFBh()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end) g_core->video_fb_write(address ^ S16, 2);
-        }
-    }
+    notify_framebuffer_write(2, S16);
     write_rdramh();
 }
 
 void write_rdramFBd()
 {
-    int32_t i;
-    for (i = 0; i < 6; i++)
-    {
-        if (frameBufferInfos[i].addr)
-        {
-            int32_t start = frameBufferInfos[i].addr & 0x7FFFFF;
-            int32_t end = start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size - 1;
-            if ((address & 0x7FFFFF) >= start && (address & 0x7FFFFF) <= end) g_core->video_fb_write(address, 8);
-        }
-    }
+    notify_framebuffer_write(8, 0);
     write_rdramd();
 }
 

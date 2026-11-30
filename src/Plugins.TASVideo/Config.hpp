@@ -63,3 +63,5 @@ inline std::optional<ResolutionPreset> get_preset_by_resolution(uint32_t width, 
 
 void Config_LoadConfig();
 void Config_SaveConfig();
+
+extern bool framebuffer_emulation;

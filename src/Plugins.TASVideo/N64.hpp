@@ -42,4 +42,4 @@
 #define RDRAM (BuiltinTAS::TASVideo::g_plugin->rdram)
 
 inline u64 TMEM[512];
-inline u32 RDRAMSize = 0x800000;
+inline constexpr u32 RDRAMSize = 0x800000;

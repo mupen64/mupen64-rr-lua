@@ -21,7 +21,6 @@
 #define TEXTUREMODE_NORMAL 0
 #define TEXTUREMODE_TEXRECT 1
 #define TEXTUREMODE_BGIMAGE 2
-#define TEXTUREMODE_FRAMEBUFFER 3
 
 #define LOADTYPE_BLOCK 0
 #define LOADTYPE_TILE 1
@@ -83,7 +82,6 @@ struct gDPTile
         };
     };
 
-    FrameBuffer *frameBuffer;
     u32 maskt, masks;
     u32 shiftt, shifts;
     f32 fuls, fult, flrs, flrt;
@@ -171,6 +169,7 @@ struct gDPInfo
         f32 r, g, b, a;
         f32 z, dz;
     } fillColor;
+    u32 fillColorWord;
 
     struct
     {
@@ -197,6 +196,7 @@ struct gDPInfo
     } colorImage;
 
     u32 depthImageAddress;
+    bool depthImageSet;
 
     struct
     {

@@ -6,33 +6,21 @@
 
 #pragma once
 
+#include <Core/Types.hpp>
 #include "Types.hpp"
-#include "Textures.hpp"
 
-struct FrameBuffer
-{
-    FrameBuffer *higher, *lower;
-
-    CachedTexture *texture;
-
-    u32 startAddress, endAddress;
-    u32 size, width, height, changed;
-    float scaleX, scaleY;
-};
-
-struct FrameBufferInfo
-{
-    FrameBuffer *top, *bottom, *current;
-    int numBuffers;
-};
-
-extern FrameBufferInfo frameBuffer;
-
-void FrameBuffer_Init();
-void FrameBuffer_Destroy();
-void FrameBuffer_SaveBuffer(u32 address, u16 size, u16 width, u16 height);
-void FrameBuffer_RenderBuffer(u32 address);
-void FrameBuffer_RestoreBuffer(u32 address, u16 size, u16 width);
-void FrameBuffer_RemoveBuffer(u32 address);
-FrameBuffer *FrameBuffer_FindBuffer(u32 address);
-void FrameBuffer_ActivateBufferTexture(s16 t, FrameBuffer *buffer);
+bool FrameBuffer_Enabled();
+void FrameBuffer_SetEnabled(bool enabled);
+void FrameBuffer_Discard();
+void FrameBuffer_Commit();
+void FrameBuffer_Publish();
+void FrameBuffer_GetInfo(CoreFBInfo info[6]);
+void FrameBuffer_Read(u32 address);
+void FrameBuffer_Write(u32 address, u32 size);
+void FrameBuffer_Resolve(u32 address, u32 size);
+void FrameBuffer_SetColorImage();
+bool FrameBuffer_BindColor(u32 rows, u32 &width, u32 &height);
+bool FrameBuffer_ClearDepth(u32 width, u32 height, int left, int top, int right, int bottom);
+void FrameBuffer_Drawn();
+void FrameBuffer_Fill(u32 left, u32 top, u32 width, u32 height, u32 value);
+void FrameBuffer_Present(u32 output, int left, int right, int height, bool restore_from_ram);

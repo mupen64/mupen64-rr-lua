@@ -351,6 +351,8 @@ void PluginUtil::start_plugins()
     g_main_ctx.core.video_vi_status_changed = g_plugin_funcs.video_vi_status_changed;
     g_main_ctx.core.video_vi_width_changed = g_plugin_funcs.video_vi_width_changed;
     g_main_ctx.core.video_get_video_size = g_plugin_funcs.video_get_video_size;
+    g_main_ctx.core.video_rdram_restored = g_plugin_funcs.video_rdram_restored;
+    g_main_ctx.core.video_present = g_plugin_funcs.video_present;
     g_main_ctx.core.video_fb_read = g_plugin_funcs.video_fb_read;
     g_main_ctx.core.video_fb_write = g_plugin_funcs.video_fb_write;
     g_main_ctx.core.video_fb_get_frame_buffer_info = [](CoreFBInfo info[6]) {

@@ -202,6 +202,12 @@ extern "C"
 
             // Emulation has stopped.
             RomClosed,
+
+            // Savestate RAM and VI registers have been restored.
+            RdramRestored,
+
+            // The core is presenting the current VI output.
+            Present,
         };
 
         struct InitiateEvent

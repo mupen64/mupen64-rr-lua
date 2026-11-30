@@ -256,6 +256,8 @@ extern "C"
         std::function<void(uint32_t)> video_fb_read;
         std::function<void(uint32_t addr, uint32_t size)> video_fb_write;
         std::function<void(CoreFBInfo[6])> video_fb_get_frame_buffer_info;
+        std::function<void()> video_rdram_restored;
+        std::function<void()> video_present;
 
         std::function<void(CoreSystemType system_type)> audio_ai_dacrate_changed;
         std::function<void()> audio_ai_len_changed;
