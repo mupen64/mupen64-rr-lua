@@ -163,9 +163,20 @@ void Plugin::bind_functions(CoreParams &params)
 {
     switch (m_type)
     {
-    case M64RRSpec::PluginType::Video:
+    case M64RRSpec::PluginType::Video: {
         load_core_function<M64RRSpec::PtrProcessDList>(*this, "M64RRProcessDList", params.video_process_dlist);
+        const auto fb_read = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
+        const auto fb_write = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
+        const auto fb_info =
+            reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(load_symbol("M64RRFBGetFrameBufferInfo"));
+        if (fb_read && fb_write && fb_info)
+        {
+            params.video_fb_read = fb_read;
+            params.video_fb_write = fb_write;
+            params.video_fb_get_frame_buffer_info = fb_info;
+        }
         break;
+    }
     case M64RRSpec::PluginType::Audio:
         load_core_function<M64RRSpec::PtrAIDacrateChanged>(
             *this, "M64RRAIDacrateChanged", params.audio_ai_dacrate_changed);
