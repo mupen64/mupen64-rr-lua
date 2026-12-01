@@ -1189,8 +1189,8 @@ void update_SP()
                         int32_t end =
                             start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size -
                             1;
-                        int32_t start1 = start;
-                        int32_t end1 = end;
+                        const int32_t first_page = start >> 12;
+                        const int32_t last_page = end >> 12;
                         start >>= 16;
                         end >>= 16;
                         for (j = start; j <= end; j++)
@@ -1212,15 +1212,7 @@ void update_SP()
                             writememd[0x8000 + j] = write_rdramFBd;
                             writememd[0xa000 + j] = write_rdramFBd;
                         }
-                        start <<= 4;
-                        end <<= 4;
-                        for (j = start; j <= end; j++)
-                        {
-                            if (j >= start1 && j <= end1)
-                                framebufferRead[j] = 1;
-                            else
-                                framebufferRead[j] = 0;
-                        }
+                        for (j = first_page; j <= last_page; j++) framebufferRead[j] = 1;
                         if (firstFrameBufferSetting)
                         {
                             firstFrameBufferSetting = 0;
@@ -1404,6 +1396,22 @@ void read_rdramd()
 {
     *rdword = ((uint64_t)(*(uint32_t *)(rdramb + (address & 0xFFFFFF))) << 32) |
               ((*(uint32_t *)(rdramb + (address & 0xFFFFFF) + 4)));
+}
+
+void sync_rdram_framebuffers()
+{
+    if (!g_core->video_fb_read || !g_core->video_fb_write || !g_core->video_fb_get_frame_buffer_info) return;
+
+    CoreFBInfo buffers[6]{};
+    g_core->video_fb_get_frame_buffer_info(buffers);
+    for (const auto &buffer : buffers)
+    {
+        const auto start = buffer.addr & addr_mask;
+        const auto end = start + static_cast<uint64_t>(buffer.width) * buffer.height * buffer.size;
+        if (!buffer.addr || end <= start || end > core_rdram_size) continue;
+
+        for (auto addr = start; addr < end; addr = (addr & ~0xFFFU) + 0x1000) g_core->video_fb_read(addr | 0x80000000);
+    }
 }
 
 void read_rdramFB()

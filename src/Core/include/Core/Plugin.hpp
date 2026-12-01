@@ -247,6 +247,10 @@ extern "C"
     typedef uint64_t(CALL *PtrGetVideoSequence)();
     typedef void(CALL *PtrVerticalInterrupt)();
 
+    typedef void(CALL *PtrFBRead)(uint32_t addr);
+    typedef void(CALL *PtrFBWrite)(uint32_t addr, uint32_t size);
+    typedef void(CALL *PtrFBGetFrameBufferInfo)(CoreFBInfo info[6]);
+
     typedef void(CALL *PtrAIDacrateChanged)(CoreSystemType system_type);
     typedef void(CALL *PtrAILenChanged)();
 
@@ -323,6 +327,25 @@ EXPORT uint64_t CALL M64RRGetVideoSequence(void);
  * \brief Called on VI.
  */
 EXPORT void CALL M64RRVerticalInterrupt(void);
+
+/**
+ * \brief Notifies the plugin of a framebuffer read.
+ * \param addr The address being read.
+ */
+EXPORT void CALL M64RRFBRead(uint32_t addr);
+
+/**
+ * \brief Notifies the plugin of a framebuffer write.
+ * \param addr The address being written.
+ * \param size The size of the write in bytes.
+ */
+EXPORT void CALL M64RRFBWrite(uint32_t addr, uint32_t size);
+
+/**
+ * \brief Retrieves information about up to six framebuffers.
+ * \param info The array to receive framebuffer information.
+ */
+EXPORT void CALL M64RRFBGetFrameBufferInfo(::CoreFBInfo info[6]);
 
 /**
  * \brief Called when the audio DAC rate changes.
