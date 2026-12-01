@@ -479,6 +479,7 @@ void update_pif_read()
                             {
                                 --g_r4300.frame_advance_outstanding;
                                 vr_update_effective_speed_mode();
+                                g_core->callbacks.frame_advance_completed();
                                 g_ctx.vr_pause_emu();
                             }
                             else if (g_r4300.frame_advance_outstanding > 1)

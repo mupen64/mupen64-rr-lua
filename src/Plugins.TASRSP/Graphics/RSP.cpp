@@ -60,7 +60,7 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
     if (!gDP.loadTile) Graphics_Reset();
     graphics_plugin = plugin;
     VI_UpdateSize();
-    DrawList_Begin(draw_sink != nullptr);
+    DrawList_Begin(draw_sink != nullptr && plugin->get_effective_speed_mode() != CoreSpeedMode::UltraFastForward);
     RSP.PC[0] = *(u32 *)&DMEM[0x0FF0];
     RSP.PCi = 0;
 

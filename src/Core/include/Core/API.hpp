@@ -36,6 +36,7 @@ extern "C"
         std::function<void()> load_state = [](const auto &...) {};
         std::function<void()> reset = [](const auto &...) {};
         std::function<void()> seek_completed = [](const auto &...) {};
+        std::function<void()> frame_advance_completed = [] {};
         std::function<void(bool)> core_executing_changed = [](const auto &...) {};
         std::function<void(bool)> emu_paused_changed = [](const auto &...) {};
         std::function<void(bool)> emu_launched_changed = [](const auto &...) {};

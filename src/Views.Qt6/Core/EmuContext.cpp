@@ -116,7 +116,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         m_fn_read_video = nullptr;
         m_fn_vertical_interrupt = nullptr;
     };
-    m_core_params->callbacks.vi = [&](bool) {
+    m_core_params->callbacks.frame_advance_completed = [&] {
         if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
     };
 
@@ -176,7 +176,10 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->callbacks.core_executing_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::coreExecutingChanged, value);
     };
-    m_core_params->callbacks.vi = [&](bool) { QMetaObject::invokeMethod(this, &EmuContext::luaVI); };
+    m_core_params->callbacks.vi = [&](bool) {
+        if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
+        QMetaObject::invokeMethod(this, &EmuContext::luaVI);
+    };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
         // apply any pending joypad.set() override and stash the input on the core thread
         luaApplyControllerInput(index, input);

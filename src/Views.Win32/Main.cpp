@@ -919,6 +919,9 @@ static CoreResult init_core()
         Messenger::broadcast<Messenger::Message::SeekCompleted>();
         LuaRealmManager::instance().call_seek_completed();
     };
+    g_main_ctx.core.callbacks.frame_advance_completed = [] {
+        if (PluginUtil::video_reads_on_demand()) PluginUtil::update_screen();
+    };
     g_main_ctx.core.callbacks.core_executing_changed = [](bool value) {
         Messenger::broadcast<Messenger::Message::CoreExecutingChanged>(value);
     };
