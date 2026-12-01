@@ -33,7 +33,7 @@ void registerEmuAPIs(lua_State *L);
 /**
  * Registers the `memory` table.
  */
-void registerMemoryAPIs(lua_State *L);
+void registerMemoryAPIs(sol::state_view& lua);
 
 /**
  * Registers the `joypad` table.
