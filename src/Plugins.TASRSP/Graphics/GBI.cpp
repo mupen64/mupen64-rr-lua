@@ -119,8 +119,6 @@ MicrocodeInfo *GBI_AddMicrocode()
 
     GBI.top = newtop;
 
-    GBI.numMicrocodes++;
-
     return newtop;
 }
 
@@ -129,7 +127,6 @@ void GBI_Init()
     GBI.top = NULL;
     GBI.bottom = NULL;
     GBI.current = NULL;
-    GBI.numMicrocodes = 0;
 
     for (u32 i = 0; i <= 0xFF; i++) GBI.cmd[i] = GBI_Unknown;
 }
@@ -147,30 +144,18 @@ void GBI_Destroy()
         GBI.bottom = newBottom;
 
         if (GBI.bottom) GBI.bottom->lower = NULL;
-
-        GBI.numMicrocodes--;
     }
 }
 
 MicrocodeInfo *GBI_DetectMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
 {
-    MicrocodeInfo *current;
-
-    for (int i = 0; i < GBI.numMicrocodes; i++)
+    for (auto *current = GBI.top; current; current = current->lower)
     {
-        current = GBI.top;
-
-        while (current)
-        {
-            if ((current->address == uc_start) && (current->dataAddress == uc_dstart) &&
-                (current->dataSize == uc_dsize))
-                return current;
-
-            current = current->lower;
-        }
+        if (current->address == uc_start && current->dataAddress == uc_dstart && current->dataSize == uc_dsize)
+            return current;
     }
 
-    current = GBI_AddMicrocode();
+    auto *current = GBI_AddMicrocode();
 
     current->address = uc_start;
     current->dataAddress = uc_dstart;

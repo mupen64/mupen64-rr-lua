@@ -30,6 +30,12 @@ struct RenderMessage
     std::promise<void> completed;
 };
 
+struct DPDrawState : DPPipelineState
+{
+    gDPTile *loadTile;
+    u32 changed;
+};
+
 // The graphics tasks between two vertical interrupts, in submission order.
 using DrawFrame = std::vector<std::shared_ptr<const DrawTask>>;
 
@@ -50,7 +56,7 @@ struct Renderer
 };
 extern Renderer renderer;
 extern SPDrawState render_sp;
-extern gDPInfo render_dp;
+extern DPDrawState render_dp;
 extern VIInfo render_vi;
 extern std::array<u64, 512> render_tmem;
 void Render_ThreadProc();

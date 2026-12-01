@@ -649,7 +649,7 @@ struct GBIInfo
 {
     GBIFunc cmd[256];
 
-    u32 PCStackSize, numMicrocodes;
+    u32 PCStackSize;
     MicrocodeInfo *current, *top, *bottom;
 };
 

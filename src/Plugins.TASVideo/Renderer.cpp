@@ -20,6 +20,12 @@ struct DrawTriangles
     u32 first, count;
 };
 
+struct DrawLine
+{
+    u32 first;
+    f32 width;
+};
+
 using DrawCommand = std::variant<DrawUseState, DrawTmemWrite, DrawBackground, DrawControl, DrawTriangles, DrawLine,
     DrawRect, DrawTexturedRect>;
 
@@ -32,7 +38,7 @@ struct DrawList
 
 Renderer renderer;
 SPDrawState render_sp;
-gDPInfo render_dp;
+DPDrawState render_dp;
 VIInfo render_vi{320, 240};
 std::array<u64, 512> render_tmem;
 
@@ -84,7 +90,8 @@ static void diff(const DrawPipelineState &previous, const DrawPipelineState &sta
         previous.tile1 != state.tile1)
         sp_changed |= CHANGED_TEXTURE;
     if (differs(c.viewport, d.viewport)) sp_changed |= CHANGED_VIEWPORT;
-    if (c.geometryMode != d.geometryMode || previous.cull_both != state.cull_both || previous.cull_back != state.cull_back)
+    if (c.geometryMode != d.geometryMode || previous.cull_both != state.cull_both ||
+        previous.cull_back != state.cull_back)
         sp_changed |= CHANGED_GEOMETRYMODE;
 }
 
@@ -248,18 +255,17 @@ static void append_triangle(DrawList &list, DrawVertex a, DrawVertex b, DrawVert
 static void append_triangle(
     DrawList &list, const DrawTask &task, const DrawInputTriangle &triangle, const DrawPipelineState &state)
 {
-    const auto vertices = std::span(task.vertices).subspan(triangle.first, 3);
-    if (triangle.mode != DrawTriangleMode::ClampNearPlane ||
-        std::ranges::none_of(vertices, [](const auto &v) { return v.zClip < 0.0f; }))
+    const auto &a = task.vertices[triangle.vertices[0]];
+    const auto &b = task.vertices[triangle.vertices[1]];
+    const auto &c = task.vertices[triangle.vertices[2]];
+    if (triangle.mode != DrawTriangleMode::ClampNearPlane || !(a.zClip < 0.0f || b.zClip < 0.0f || c.zClip < 0.0f))
     {
-        const auto &a = vertices[0];
-        const auto &b = vertices[1];
-        const auto &c = vertices[2];
         const bool fullscreen = triangle.mode != DrawTriangleMode::Sprite && is_fullscreen(a, b, c, state.sp, task);
         append_triangle(list, a.vertex, b.vertex, c.vertex, fullscreen);
         return;
     }
 
+    const std::array vertices{&a, &b, &c};
     std::array<DrawVertex, 4> clipped_vertices{}, near_vertices{};
     size_t clipped_count = 0, near_count = 0;
     const auto append_near = [&](DrawVertex vertex) {
@@ -268,18 +274,18 @@ static void append_triangle(
     };
     for (size_t i = 0; i < vertices.size(); ++i)
     {
-        const auto &a = vertices[i];
-        const auto &b = vertices[(i + 1) % vertices.size()];
-        if ((a.zClip < 0.0f && b.zClip >= 0.0f) || (a.zClip >= 0.0f && b.zClip < 0.0f))
+        const auto &from = *vertices[i];
+        const auto &to = *vertices[(i + 1) % vertices.size()];
+        if ((from.zClip < 0.0f && to.zClip >= 0.0f) || (from.zClip >= 0.0f && to.zClip < 0.0f))
         {
-            const auto edge = interpolate(a.vertex, b.vertex);
+            const auto edge = interpolate(from.vertex, to.vertex);
             clipped_vertices[clipped_count++] = edge;
             append_near(edge);
         }
-        if (b.zClip >= 0.0f && (a.zClip < 0.0f || a.zClip >= 0.0f))
-            clipped_vertices[clipped_count++] = b.vertex;
+        if (to.zClip >= 0.0f && (from.zClip < 0.0f || from.zClip >= 0.0f))
+            clipped_vertices[clipped_count++] = to.vertex;
         else
-            append_near(b.vertex);
+            append_near(to.vertex);
     }
 
     append_triangle(list, clipped_vertices[0], clipped_vertices[1], clipped_vertices[2]);
@@ -302,11 +308,11 @@ static void Build_DrawList(const DrawTask &task, DrawList &list)
                 using T = std::decay_t<decltype(value)>;
                 if constexpr (std::is_same_v<T, DrawInputTriangle>)
                     append_triangle(list, task, value, task.states[state_index]);
-                else if constexpr (std::is_same_v<T, DrawLine>)
+                else if constexpr (std::is_same_v<T, DrawInputLine>)
                 {
                     const auto first = u32(list.vertices.size());
-                    list.vertices.push_back(task.vertices[value.first].vertex);
-                    list.vertices.push_back(task.vertices[value.first + 1].vertex);
+                    list.vertices.push_back(task.vertices[value.vertices[0]].vertex);
+                    list.vertices.push_back(task.vertices[value.vertices[1]].vertex);
                     list.commands.emplace_back(DrawLine{first, value.width});
                 }
                 else

@@ -246,8 +246,6 @@ void F3D_SetOtherMode_H(u32 w0, u32 w1)
         DrawList_StateChanged();
         gDP.otherMode.h &= ~mask;
         gDP.otherMode.h |= w1 & mask;
-
-        gDP.changed |= CHANGED_CYCLETYPE;
         break;
     }
 }
@@ -273,8 +271,6 @@ void F3D_SetOtherMode_L(u32 w0, u32 w1)
         DrawList_StateChanged();
         gDP.otherMode.l &= ~mask;
         gDP.otherMode.l |= w1 & mask;
-
-        gDP.changed |= CHANGED_RENDERMODE | CHANGED_ALPHACOMPARE;
         break;
     }
 }

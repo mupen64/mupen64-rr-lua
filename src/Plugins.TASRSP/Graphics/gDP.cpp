@@ -29,8 +29,6 @@ void gDPSetOtherMode(u32 mode0, u32 mode1)
     gDP.otherMode.h = mode0;
     gDP.otherMode.l = mode1;
 
-    gDP.changed |= CHANGED_RENDERMODE | CHANGED_CYCLETYPE | CHANGED_ALPHACOMPARE;
-
     DebugMsg(
         L"gDPSetOtherMode( %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s, %s | %s | %s%s%s%s%s | %s | %s%s%s );",
         AlphaDitherText[gDP.otherMode.alphaDither], ColorDitherText[gDP.otherMode.colorDither],
@@ -68,8 +66,6 @@ void gDPSetCycleType(u32 type)
 {
     DrawList_StateChanged();
     gDP.otherMode.cycleType = type;
-
-    gDP.changed |= CHANGED_CYCLETYPE;
 
     DebugMsg(L"gDPSetCycleType( %s );\n", CycleTypeText[gDP.otherMode.cycleType]);
 }
@@ -151,8 +147,6 @@ void gDPSetAlphaCompare(u32 mode)
     DrawList_StateChanged();
     gDP.otherMode.alphaCompare = mode;
 
-    gDP.changed |= CHANGED_ALPHACOMPARE;
-
     DebugMsg(L"gDPSetAlphaCompare( %s );\n", AlphaCompareText[gDP.otherMode.alphaCompare]);
 }
 
@@ -170,8 +164,6 @@ void gDPSetRenderMode(u32 mode1, u32 mode2)
     gDP.otherMode.l &= 0x00000007;
     gDP.otherMode.l |= mode1 | mode2;
 
-    gDP.changed |= CHANGED_RENDERMODE;
-
     // THIS IS INCOMPLETE!!!
     DebugMsg(L"gDPSetRenderMode( %s%s%s%s%s | %s | %s%s%s );\n", gDP.otherMode.AAEnable ? "AA_EN | " : "",
         gDP.otherMode.depthCompare ? "Z_CMP | " : "", gDP.otherMode.depthUpdate ? "Z_UPD | " : "",
@@ -185,8 +177,6 @@ void gDPSetCombine(s32 muxs0, s32 muxs1)
     DrawList_StateChanged();
     gDP.combine.muxs0 = muxs0;
     gDP.combine.muxs1 = muxs1;
-
-    gDP.changed |= CHANGED_COMBINE;
 
     DebugMsg(L"gDPSetCombine( %s, %s, %s, %s, %s, %s, %s, %s,\n", saRGBText[gDP.combine.saRGB0],
         sbRGBText[gDP.combine.sbRGB0], mRGBText[gDP.combine.mRGB0], aRGBText[gDP.combine.aRGB0],
@@ -256,8 +246,6 @@ void gDPSetEnvColor(u32 r, u32 g, u32 b, u32 a)
     gDP.envColor.b = b * 0.0039215689f;
     gDP.envColor.a = a * 0.0039215689f;
 
-    gDP.changed |= CHANGED_COMBINE_COLORS;
-
     DebugMsg(L"gDPSetEnvColor( %i, %i, %i, %i );\n", r, g, b, a);
 }
 
@@ -279,8 +267,6 @@ void gDPSetFogColor(u32 r, u32 g, u32 b, u32 a)
     gDP.fogColor.g = g * 0.0039215689f;
     gDP.fogColor.b = b * 0.0039215689f;
     gDP.fogColor.a = a * 0.0039215689f;
-
-    gDP.changed |= CHANGED_FOGCOLOR;
 
     DebugMsg(L"gDPSetFogColor( %i, %i, %i, %i );\n", r, g, b, a);
 }
@@ -308,8 +294,6 @@ void gDPSetPrimColor(u32 m, u32 l, u32 r, u32 g, u32 b, u32 a)
     gDP.primColor.g = g * 0.0039215689f;
     gDP.primColor.b = b * 0.0039215689f;
     gDP.primColor.a = a * 0.0039215689f;
-
-    gDP.changed |= CHANGED_COMBINE_COLORS;
 
     DebugMsg(L"gDPSetPrimColor( %i, %i, %i, %i, %i, %i );\n", m, l, r, g, b, a);
 }
@@ -353,8 +337,6 @@ void gDPSetTileSize(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
     gDP.tiles[tile].fult = _FIXED2FLOAT(ult, 2);
     gDP.tiles[tile].flrs = _FIXED2FLOAT(lrs, 2);
     gDP.tiles[tile].flrt = _FIXED2FLOAT(lrt, 2);
-
-    gDP.changed |= CHANGED_TILE;
 
     DebugMsg(L"gDPSetTileSize( %i, %.2f, %.2f, %.2f, %.2f );\n", tile, gDP.tiles[tile].fuls, gDP.tiles[tile].fult,
         gDP.tiles[tile].flrs, gDP.tiles[tile].flrt);
@@ -414,7 +396,6 @@ void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_TILE;
     DrawList_TmemWritten(gDP.loadTile->tmem, gDP.loadTile->tmem + (height - 1) * line + std::max(line, (bpl + 7) / 8));
-    gDP.changed |= CHANGED_TMEM;
 
     DebugMsg(L"gDPLoadTile( %i, %i, %i, %i, %i );\n", tile, gDP.loadTile->uls, gDP.loadTile->ult, gDP.loadTile->lrs,
         gDP.loadTile->lrt);
@@ -464,7 +445,6 @@ void gDPLoadBlock(u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt)
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_BLOCK;
     DrawList_TmemWritten(gDP.loadTile->tmem, u32(dest - TMEM) + (dxt > 0 ? 0 : (bytes + 7) / 8));
-    gDP.changed |= CHANGED_TMEM;
 
     DebugMsg(L"gDPLoadBlock( %i, %i, %i, %i, %i );\n", tile, uls, ult, lrs, dxt);
 }
@@ -514,7 +494,6 @@ void gDPLoadTLUT(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
     gDP.paletteCRC256 = CRC_Calculate(0xFFFFFFFF, gDP.paletteCRC16, 64);
 
     DrawList_TmemWritten(tmem, tmem + count);
-    gDP.changed |= CHANGED_TMEM;
 
     DebugMsg(L"gDPLoadTLUT( %i, %i, %i, %i, %i );\n", tile, gDP.tiles[tile].uls, gDP.tiles[tile].ult,
         gDP.tiles[tile].lrs, gDP.tiles[tile].lrt);
@@ -528,8 +507,6 @@ void gDPSetScissor(u32 mode, f32 ulx, f32 uly, f32 lrx, f32 lry)
     gDP.scissor.uly = uly;
     gDP.scissor.lrx = lrx;
     gDP.scissor.lry = lry;
-
-    gDP.changed |= CHANGED_SCISSOR;
 
     DebugMsg(L"gDPSetScissor( %s, %.2f, %.2f, %.2f, %.2f );\n", ScissorModeText[gDP.scissor.mode], gDP.scissor.ulx,
         gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry);

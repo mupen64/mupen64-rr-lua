@@ -12,7 +12,7 @@
 #include "gSP.hpp"
 struct RSPInfo
 {
-    u32 PC[18], PCi, halt, cmd, count;
+    u32 PC[18], PCi, halt;
     bool frameHas3D;
 };
 extern RSPInfo RSP;

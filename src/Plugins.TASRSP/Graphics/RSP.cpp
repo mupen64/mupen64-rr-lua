@@ -63,7 +63,6 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
     DrawList_Begin(draw_sink != nullptr);
     RSP.PC[0] = *(u32 *)&DMEM[0x0FF0];
     RSP.PCi = 0;
-    RSP.count = 0;
 
     RSP.halt = FALSE;
     RSP.frameHas3D = false;
@@ -101,24 +100,24 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
     gDPSetCycleType(G_CYC_1CYCLE);
     gDPPipelineMode(G_PM_NPRIMITIVE);
 
+    const auto *rdram = plugin->rdram;
+    size_t command_count = 0;
     while (!RSP.halt)
     {
-        if (RSP.PC[RSP.PCi] > RDRAMSize - 8)
+        auto &pc = RSP.PC[RSP.PCi];
+        if (pc > RDRAMSize - 8)
         {
             DebugMsg(L"ATTEMPTING TO EXECUTE RSP COMMAND AT INVALID RDRAM LOCATION\n");
             break;
         }
 
-        u32 w0 = *(u32 *)&RDRAM[RSP.PC[RSP.PCi]];
-        u32 w1 = *(u32 *)&RDRAM[RSP.PC[RSP.PCi] + 4];
-        RSP.cmd = _SHIFTR(w0, 24, 8);
-
-        RSP.PC[RSP.PCi] += 8;
-
-        GBI.cmd[RSP.cmd](w0, w1);
-
-        *graphics_plugin->rcp_counter += 1;
+        const u32 w0 = *reinterpret_cast<const u32 *>(rdram + pc);
+        const u32 w1 = *reinterpret_cast<const u32 *>(rdram + pc + 4);
+        pc += 8;
+        GBI.cmd[w0 >> 24](w0, w1);
+        ++command_count;
     }
 
+    if (command_count) *plugin->rcp_counter += command_count;
     DrawList_End(VI.width, VI.height);
 }

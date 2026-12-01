@@ -231,7 +231,6 @@ struct gDPInfo : DPPipelineState
 
     u32 half_1, half_2;
     gDPTile *loadTile;
-    u32 changed;
 };
 
 extern gDPInfo gDP;

@@ -346,8 +346,9 @@ void gSPVertex(u32 v, u32 n, u32 v0)
 
     auto vertex = (Vertex *)&RDRAM[address];
 
-    if ((n + v0) < (80))
+    if (v0 < 80 && n < 80 - v0)
     {
+        DrawList_VerticesChanged(v0, n);
         for (int i = v0; i < n + v0; i++)
         {
             gSP.vertices[i].x = vertex->x;
@@ -410,8 +411,9 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
 
     auto vertex = (PDVertex *)&RDRAM[address];
 
-    if ((n + v0) < (80))
+    if (v0 < 80 && n < 80 - v0)
     {
+        DrawList_VerticesChanged(v0, n);
         for (int i = v0; i < n + v0; i++)
         {
             gSP.vertices[i].x = vertex->x;
@@ -460,8 +462,9 @@ void gSPDMAVertex(u32 v, u32 n, u32 v0)
         return;
     }
 
-    if ((n + v0) < (80))
+    if (v0 < 80 && n < 80 - v0)
     {
+        DrawList_VerticesChanged(v0, n);
         for (int i = v0; i < n + v0; i++)
         {
             gSP.vertices[i].x = *(s16 *)&RDRAM[address ^ 2];
@@ -608,7 +611,7 @@ void gSPSprite2DBase(u32 base)
 
 void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
 {
-    if ((v0 < 80) && (v1 < 80) && (v2 < 80))
+    if (u32(v0) < 80 && u32(v1) < 80 && u32(v2) < 80)
     {
         // Video applies its horizontal projection before clipping. Geometry beyond
         // the native left and right planes can still be visible in widescreen.
@@ -621,7 +624,7 @@ void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
         if (DrawList_IsRecording())
         {
             const auto mode = GBI.current->NoN ? DrawTriangleMode::ClampNearPlane : DrawTriangleMode::Normal;
-            Draw_Triangle(gSP.vertices, v0, v1, v2, mode);
+            Draw_Triangle(v0, v1, v2, mode);
         }
 
         // Framebuffer bookkeeping still uses the native clip volume.
@@ -694,12 +697,15 @@ void gSPDMATriangles(u32 tris, u32 n)
         }
         gSP.changed |= CHANGED_GEOMETRYMODE;
 
+        DrawList_VerticesChanged(triangles->v0);
         gSP.vertices[triangles->v0].s = _FIXED2FLOAT(triangles->s0, 5);
         gSP.vertices[triangles->v0].t = _FIXED2FLOAT(triangles->t0, 5);
 
+        DrawList_VerticesChanged(triangles->v1);
         gSP.vertices[triangles->v1].s = _FIXED2FLOAT(triangles->s1, 5);
         gSP.vertices[triangles->v1].t = _FIXED2FLOAT(triangles->t1, 5);
 
+        DrawList_VerticesChanged(triangles->v2);
         gSP.vertices[triangles->v2].s = _FIXED2FLOAT(triangles->s2, 5);
         gSP.vertices[triangles->v2].t = _FIXED2FLOAT(triangles->t2, 5);
 
@@ -915,6 +921,7 @@ void gSPModifyVertex(u32 vtx, u32 where, u32 val)
     switch (where)
     {
     case G_MWO_POINT_RGBA:
+        DrawList_VerticesChanged(vtx);
         gSP.vertices[vtx].r = _SHIFTR(val, 24, 8) * 0.0039215689f;
         gSP.vertices[vtx].g = _SHIFTR(val, 16, 8) * 0.0039215689f;
         gSP.vertices[vtx].b = _SHIFTR(val, 8, 8) * 0.0039215689f;
@@ -922,6 +929,7 @@ void gSPModifyVertex(u32 vtx, u32 where, u32 val)
         DebugMsg(L"gSPModifyVertex( %i, %s, 0x%08X );\n", vtx, MWOPointText[(where - 0x10) >> 2], val);
         break;
     case G_MWO_POINT_ST:
+        DrawList_VerticesChanged(vtx);
         gSP.vertices[vtx].s = _FIXED2FLOAT((s16)_SHIFTR(val, 16, 16), 5);
         gSP.vertices[vtx].t = _FIXED2FLOAT((s16)_SHIFTR(val, 0, 16), 5);
         DebugMsg(L"gSPModifyVertex( %i, %s, 0x%08X );\n", vtx, MWOPointText[(where - 0x10) >> 2], val);
@@ -1057,14 +1065,14 @@ void gSPClearGeometryMode(u32 mode)
 
 void gSPLine3D(s32 v0, s32 v1, s32 flag)
 {
-    Draw_Line(gSP.vertices, v0, v1, 1.5f);
+    Draw_Line(v0, v1, 1.5f);
 
     DebugMsg(L"gSPLine3D( %i, %i, %i );\n", v0, v1, flag);
 }
 
 void gSPLineW3D(s32 v0, s32 v1, s32 wd, s32 flag)
 {
-    Draw_Line(gSP.vertices, v0, v1, 1.5f + wd * 0.5f);
+    Draw_Line(v0, v1, 1.5f + wd * 0.5f);
     DebugMsg(L"gSPLineW3D( %i, %i, %i, %i );\n", v0, v1, wd, flag);
 }
 
@@ -1105,7 +1113,6 @@ void gSPBgRect1Cyc(u32 bg)
     f32 frameT1 = imageY + std::min((imageH - imageY) * scaleH, frameH * scaleH);
 
     gDP.otherMode.cycleType = G_CYC_1CYCLE;
-    gDP.changed |= CHANGED_CYCLETYPE;
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
     gDPTextureRectangle(frameX0, frameY0, frameX1 - 1, frameY1 - 1, 0, frameS0 - 1, frameT0 - 1, scaleW, scaleH);
 
@@ -1244,6 +1251,7 @@ void gSPObjSprite(u32 sp)
     f32 x1 = objX + imageW / scaleW - 1;
     f32 y1 = objY + imageH / scaleH - 1;
 
+    DrawList_VerticesChanged(0, 4);
     gSP.vertices[0].x = gSP.objMatrix.A * x0 + gSP.objMatrix.B * y0 + gSP.objMatrix.X;
     gSP.vertices[0].y = gSP.objMatrix.C * x0 + gSP.objMatrix.D * y0 + gSP.objMatrix.Y;
     gSP.vertices[0].z = 0.0f;
@@ -1278,8 +1286,8 @@ void gSPObjSprite(u32 sp)
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
 
     Draw_Control(DrawControl::SpriteProjection);
-    Draw_Triangle(gSP.vertices, 0, 1, 2, DrawTriangleMode::Sprite);
-    Draw_Triangle(gSP.vertices, 0, 2, 3, DrawTriangleMode::Sprite);
+    Draw_Triangle(0, 1, 2, DrawTriangleMode::Sprite);
+    Draw_Triangle(0, 2, 3, DrawTriangleMode::Sprite);
     Draw_Control(DrawControl::IdentityProjection);
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
