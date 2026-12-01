@@ -28,7 +28,7 @@ void registerGlobalAPIs(sol::state_view& lua);
 /**
  * Registers the `emu` table.
  */
-void registerEmuAPIs(lua_State *L);
+void registerEmuAPIs(sol::state_view& lua);
 
 /**
  * Registers the `memory` table.

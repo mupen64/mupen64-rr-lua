@@ -83,8 +83,8 @@ class LuaInstance : public QObject
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE void appendLog(QStringView text);
 
-    std::string queryHint(const std::string &key) const;
-    void setHint(const std::string &key, const std::string &value);
+    std::string queryHint(std::string_view key) const;
+    void setHint(std::string_view key, std::string_view value);
 
     void dispatchUpdateScreen();
     void dispatchPaint();

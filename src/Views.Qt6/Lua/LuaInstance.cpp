@@ -86,7 +86,7 @@ void LuaInstance::appendLog(QStringView text)
     logsChanged();
 }
 
-std::string LuaInstance::queryHint(const std::string &key) const
+std::string LuaInstance::queryHint(std::string_view key) const
 {
     auto it = m_hints.find(key);
     return (it != m_hints.end()) ? it->second : "";

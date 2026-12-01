@@ -47,6 +47,7 @@ https://sol2.readthedocs.io/en/latest/safety.html ! You can also pass them throu
 the build system, or the command line options of your compiler.
 
 */
+#define SOL_SAFE_FUNCTION_CALLS 1
 
 // end of sol/config.hpp
 
