@@ -60,8 +60,7 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
     if (!gDP.loadTile) Graphics_Reset();
     graphics_plugin = plugin;
     VI_UpdateSize();
-    const bool skip_frame = plugin->frame_skipped && plugin->frame_skipped();
-    DrawList_Begin(draw_sink != nullptr && !skip_frame);
+    DrawList_Begin(draw_sink != nullptr);
     RSP.PC[0] = *(u32 *)&DMEM[0x0FF0];
     RSP.PCi = 0;
     RSP.count = 0;

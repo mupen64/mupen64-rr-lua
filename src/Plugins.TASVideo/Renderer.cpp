@@ -13,6 +13,23 @@
 #include <cstring>
 #include <utility>
 
+namespace
+{
+struct DrawTriangles
+{
+    u32 first, count;
+};
+
+using DrawCommand = std::variant<DrawUseState, DrawTmemWrite, DrawBackground, DrawControl, DrawTriangles, DrawLine,
+    DrawRect, DrawTexturedRect>;
+
+struct DrawList
+{
+    std::vector<DrawCommand> commands;
+    std::vector<DrawVertex> vertices;
+};
+} // namespace
+
 Renderer renderer;
 SPDrawState renderSP;
 gDPInfo renderDP;
@@ -104,16 +121,16 @@ static void process(const DrawPipelineState &state)
     renderDP.changed |= dpChanged;
     renderSP.changed |= spChanged;
 }
-static void process(const DrawList &list, const DrawTmemWrite &write)
+static void process(const DrawTask &task, const DrawTmemWrite &write)
 {
     flush();
-    std::copy_n(list.tmem.begin() + write.data, write.count, renderTMEM.begin() + write.offset);
+    std::copy_n(task.tmem.begin() + write.data, write.count, renderTMEM.begin() + write.offset);
     renderDP.changed |= CHANGED_TMEM;
 }
-static void process(const DrawList &list, const DrawBackground &background)
+static void process(const DrawTask &task, const DrawBackground &background)
 {
     flush();
-    renderer.background = std::span(list.bytes).subspan(background.offset, background.size);
+    renderer.background = std::span(task.bytes).subspan(background.offset, background.size);
     renderSP.changed |= CHANGED_TEXTURE;
 }
 static bool spriteProjection;
@@ -183,20 +200,141 @@ static void process(const DrawTexturedRect &rect)
     flush();
     OGL_DrawTexturedRect(rect.x0, rect.y0, rect.x1, rect.y1, rect.s, rect.t, rect.lrs, rect.lrt, rect.flip);
 }
-static void Render_List(const DrawList &list, bool first)
+static bool isFullscreen(const DrawInputVertex &a, const DrawInputVertex &b, const DrawInputVertex &c,
+    const SPPipelineState &sp, const DrawTask &task)
 {
-    renderVI = {list.width, list.height};
-    renderer.listNumber = list.number;
+    if ((sp.geometryMode & G_ZBUFFER) || !a.widescreenAdjusted2D || !b.widescreenAdjusted2D || !c.widescreenAdjusted2D)
+        return false;
+
+    const auto [left, right] = std::minmax({a.vertex.x, b.vertex.x, c.vertex.x});
+    const auto [bottom, top] = std::minmax({a.vertex.y, b.vertex.y, c.vertex.y});
+    const auto isCorner = [&](const DrawVertex &v) {
+        return (v.x == left || v.x == right) && (v.y == bottom || v.y == top);
+    };
+    if (!isCorner(a.vertex) || !isCorner(b.vertex) || !isCorner(c.vertex)) return false;
+
+    const auto &viewport = sp.viewport;
+    constexpr float tolerance = 1.0f;
+    const float visibleLeft = viewport.x + (std::max(left, -1.0f) + 1.0f) * viewport.width * 0.5f;
+    const float visibleRight = viewport.x + (std::min(right, 1.0f) + 1.0f) * viewport.width * 0.5f;
+    const float visibleTop = viewport.y + (1.0f - std::min(top, 1.0f)) * viewport.height * 0.5f;
+    const float visibleBottom = viewport.y + (1.0f - std::max(bottom, -1.0f)) * viewport.height * 0.5f;
+    return visibleLeft <= tolerance && visibleRight >= task.width - tolerance && visibleTop <= tolerance &&
+           visibleBottom >= task.height - tolerance;
+}
+
+static DrawVertex interpolate(const DrawVertex &a, const DrawVertex &b)
+{
+    const f32 percent = (-a.w - a.z) / ((b.z - a.z) + (b.w - a.w));
+    const auto between = [percent](f32 first, f32 second) { return first + percent * (second - first); };
+    return {between(a.x, b.x), between(a.y, b.y), between(a.z, b.z), between(a.w, b.w), between(a.r, b.r),
+        between(a.g, b.g), between(a.b, b.b), between(a.a, b.a), between(a.s, b.s), between(a.t, b.t),
+        a.background && b.background, false};
+}
+
+static void appendTriangle(DrawList &list, DrawVertex a, DrawVertex b, DrawVertex c, bool fullscreen = false)
+{
+    const auto first = u32(list.vertices.size());
+    a.fullscreen = b.fullscreen = c.fullscreen = fullscreen;
+    list.vertices.push_back(a);
+    list.vertices.push_back(b);
+    list.vertices.push_back(c);
+    if (auto *batch = list.commands.empty() ? nullptr : std::get_if<DrawTriangles>(&list.commands.back()))
+        batch->count += 3;
+    else
+        list.commands.emplace_back(DrawTriangles{first, 3});
+}
+
+static void appendTriangle(
+    DrawList &list, const DrawTask &task, const DrawInputTriangle &triangle, const DrawPipelineState &state)
+{
+    const auto vertices = std::span(task.vertices).subspan(triangle.first, 3);
+    if (triangle.mode != DrawTriangleMode::ClampNearPlane ||
+        std::ranges::none_of(vertices, [](const auto &v) { return v.zClip < 0.0f; }))
+    {
+        const auto &a = vertices[0];
+        const auto &b = vertices[1];
+        const auto &c = vertices[2];
+        const bool fullscreen = triangle.mode != DrawTriangleMode::Sprite && isFullscreen(a, b, c, state.sp, task);
+        appendTriangle(list, a.vertex, b.vertex, c.vertex, fullscreen);
+        return;
+    }
+
+    std::array<DrawVertex, 4> clippedVertices{}, nearVertices{};
+    size_t clippedCount = 0, nearCount = 0;
+    const auto appendNear = [&](DrawVertex vertex) {
+        vertex.z = -vertex.w;
+        nearVertices[nearCount++] = vertex;
+    };
+    for (size_t i = 0; i < vertices.size(); ++i)
+    {
+        const auto &a = vertices[i];
+        const auto &b = vertices[(i + 1) % vertices.size()];
+        if ((a.zClip < 0.0f && b.zClip >= 0.0f) || (a.zClip >= 0.0f && b.zClip < 0.0f))
+        {
+            const auto edge = interpolate(a.vertex, b.vertex);
+            clippedVertices[clippedCount++] = edge;
+            appendNear(edge);
+        }
+        if (b.zClip >= 0.0f && (a.zClip < 0.0f || a.zClip >= 0.0f))
+            clippedVertices[clippedCount++] = b.vertex;
+        else
+            appendNear(b.vertex);
+    }
+
+    appendTriangle(list, clippedVertices[0], clippedVertices[1], clippedVertices[2]);
+    if (clippedCount == 4) appendTriangle(list, clippedVertices[0], clippedVertices[2], clippedVertices[3]);
+    list.commands.emplace_back(DrawControl::DisableOffset);
+    appendTriangle(list, nearVertices[0], nearVertices[1], nearVertices[2]);
+    if (nearCount == 4) appendTriangle(list, nearVertices[0], nearVertices[2], nearVertices[3]);
+    if (state.dp.otherMode.depthMode == ZMODE_DEC) list.commands.emplace_back(DrawControl::EnableOffset);
+}
+
+static void Build_DrawList(const DrawTask &task, DrawList &list)
+{
+    list.commands.clear();
+    list.vertices.clear();
+    size_t stateIndex = 0;
+    for (const auto &command : task.commands)
+    {
+        std::visit(
+            [&](const auto &value) {
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, DrawInputTriangle>)
+                    appendTriangle(list, task, value, task.states[stateIndex]);
+                else if constexpr (std::is_same_v<T, DrawLine>)
+                {
+                    const auto first = u32(list.vertices.size());
+                    list.vertices.push_back(task.vertices[value.first].vertex);
+                    list.vertices.push_back(task.vertices[value.first + 1].vertex);
+                    list.commands.emplace_back(DrawLine{first, value.width});
+                }
+                else
+                {
+                    if constexpr (std::is_same_v<T, DrawUseState>) stateIndex = value.index;
+                    list.commands.emplace_back(value);
+                }
+            },
+            command);
+    }
+}
+
+static void Render_List(const DrawTask &task, const DrawList &list, bool first)
+{
+    renderVI = {task.width, task.height};
+    renderer.listNumber = task.number;
     currentState = nullptr;
     OGL_UpdateScale();
     if (first && OGL.clear_override) OGL_ClearFramebuffer(GL_COLOR_BUFFER_BIT);
     for (const auto &command : list.commands)
     {
         std::visit(
-            [&list](const auto &value) {
+            [&task, &list](const auto &value) {
                 using T = std::decay_t<decltype(value)>;
                 if constexpr (std::is_same_v<T, DrawUseState>)
-                    process(list.states[value.index]);
+                    process(task.states[value.index]);
+                else if constexpr (requires { process(task, value); })
+                    process(task, value);
                 else if constexpr (requires { process(list, value); })
                     process(list, value);
                 else
@@ -208,11 +346,15 @@ static void Render_List(const DrawList &list, bool first)
     renderer.background = {};
 }
 
-static void Render_Frame(const DrawFrame &frame)
+static void Render_Frame(const DrawFrame &frame, DrawList &list)
 {
     if (!OGL.context_initialized) return;
     // Later tasks may build on earlier ones (e.g. by sampling what they rendered), so all of them are replayed.
-    for (size_t i = 0; i < frame.size(); ++i) Render_List(*frame[i], i == 0);
+    for (size_t i = 0; i < frame.size(); ++i)
+    {
+        Build_DrawList(*frame[i], list);
+        Render_List(*frame[i], list, i == 0);
+    }
 }
 
 void Render_SendMessage(u32 command, void *pixels)
@@ -227,20 +369,20 @@ void Render_SendMessage(u32 command, void *pixels)
     completed.wait();
 }
 
-static void recycle(DrawList *list)
+static void recycle(DrawTask *task)
 {
     // Enough for a few graphics tasks per frame across the pending, published and rendering frames.
     constexpr size_t max_pooled = 8;
     std::lock_guard lock(renderer.poolMutex);
     if (renderer.pool.size() < max_pooled)
-        renderer.pool.emplace_back(list);
+        renderer.pool.emplace_back(task);
     else
-        delete list;
+        delete task;
 }
 
-void Render_Submit(DrawList &list)
+void Render_Submit(DrawTask &task)
 {
-    std::unique_ptr<DrawList> next;
+    std::unique_ptr<DrawTask> next;
     {
         std::lock_guard lock(renderer.poolMutex);
         if (!renderer.pool.empty())
@@ -249,9 +391,9 @@ void Render_Submit(DrawList &list)
             renderer.pool.pop_back();
         }
     }
-    if (!next) next = std::make_unique<DrawList>();
+    if (!next) next = std::make_unique<DrawTask>();
 
-    std::swap(*next, list);
+    std::swap(*next, task);
     renderer.pending.emplace_back(next.release(), recycle);
 
     constexpr size_t max_pending = 32;
@@ -269,6 +411,7 @@ void Render_ThreadProc()
 {
     hqxInit();
     std::weak_ptr<const DrawFrame> rendered;
+    DrawList list;
 
     while (true)
     {
@@ -319,7 +462,7 @@ void Render_ThreadProc()
             const auto frame = renderer.latest.load();
             if (frame && frame != rendered.lock())
             {
-                Render_Frame(*frame);
+                Render_Frame(*frame, list);
                 rendered = frame;
             }
             OGL_ReadPixels(message.pixels);

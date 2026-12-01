@@ -11,8 +11,8 @@
 #include <cstring>
 #include <optional>
 
-void (*draw_sink)(DrawList &);
-static DrawList list;
+void (*draw_sink)(DrawTask &);
+static DrawTask list;
 static u32 listNumber;
 static bool recording;
 static bool stateChanged;
@@ -120,9 +120,9 @@ static void captureState()
     }
 }
 
-static DrawVertex toDrawVertex(const SPVertex &v, bool fullscreen)
+static DrawInputVertex toInputVertex(const SPVertex &v)
 {
-    return {v.x, v.y, v.z, v.w, v.r, v.g, v.b, v.a, v.s, v.t, v.background, fullscreen};
+    return {{v.x, v.y, v.z, v.w, v.r, v.g, v.b, v.a, v.s, v.t, v.background, false}, v.zClip, v.widescreenAdjusted2D};
 }
 
 void Draw_Control(DrawControl control)
@@ -131,29 +131,23 @@ void Draw_Control(DrawControl control)
     if (control == DrawControl::ClearDepth) captureState();
     list.commands.emplace_back(control);
 }
-void Draw_Triangle(const SPVertex *v, int a, int b, int c, bool fullscreen)
+void Draw_Triangle(const SPVertex *v, int a, int b, int c, DrawTriangleMode mode)
 {
     if (!recording) return;
     captureState();
     const auto first = u32(list.vertices.size());
-    list.vertices.push_back(toDrawVertex(v[a], fullscreen));
-    list.vertices.push_back(toDrawVertex(v[b], fullscreen));
-    list.vertices.push_back(toDrawVertex(v[c], fullscreen));
-    if (auto *batch = list.commands.empty() ? nullptr : std::get_if<DrawTriangles>(&list.commands.back());
-        batch && batch->first + batch->count == first)
-    {
-        batch->count += 3;
-        return;
-    }
-    list.commands.emplace_back(DrawTriangles{first, 3});
+    list.vertices.push_back(toInputVertex(v[a]));
+    list.vertices.push_back(toInputVertex(v[b]));
+    list.vertices.push_back(toInputVertex(v[c]));
+    list.commands.emplace_back(DrawInputTriangle{first, mode});
 }
 void Draw_Line(const SPVertex *v, int a, int b, float width)
 {
     if (!recording) return;
     captureState();
     const auto first = u32(list.vertices.size());
-    list.vertices.push_back(toDrawVertex(v[a], false));
-    list.vertices.push_back(toDrawVertex(v[b], false));
+    list.vertices.push_back(toInputVertex(v[a]));
+    list.vertices.push_back(toInputVertex(v[b]));
     list.commands.emplace_back(DrawLine{first, width});
 }
 void Draw_Rect(int x0, int y0, int x1, int y1, const float *color)

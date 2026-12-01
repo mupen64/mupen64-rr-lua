@@ -18,7 +18,6 @@
 #include "3DMath.hpp"
 #include "DrawList.hpp"
 #include "S2DEX.hpp"
-#include "VI.hpp"
 #include "DepthBuffer.hpp"
 
 gSPInfo gSP;
@@ -607,126 +606,6 @@ void gSPSprite2DBase(u32 base)
 {
 }
 
-void gSPCopyVertex(SPVertex *dest, SPVertex *src)
-{
-    dest->background = src->background;
-    dest->x = src->x;
-    dest->y = src->y;
-    dest->z = src->z;
-    dest->w = src->w;
-    dest->r = src->r;
-    dest->g = src->g;
-    dest->b = src->b;
-    dest->a = src->a;
-    dest->s = src->s;
-    dest->t = src->t;
-}
-
-void gSPInterpolateVertex(SPVertex *dest, f32 percent, SPVertex *first, SPVertex *second)
-{
-    dest->background = first->background && second->background;
-    dest->x = first->x + percent * (second->x - first->x);
-    dest->y = first->y + percent * (second->y - first->y);
-    dest->z = first->z + percent * (second->z - first->z);
-    dest->w = first->w + percent * (second->w - first->w);
-    dest->r = first->r + percent * (second->r - first->r);
-    dest->g = first->g + percent * (second->g - first->g);
-    dest->b = first->b + percent * (second->b - first->b);
-    dest->a = first->a + percent * (second->a - first->a);
-    dest->s = first->s + percent * (second->s - first->s);
-    dest->t = first->t + percent * (second->t - first->t);
-}
-
-static bool gSPIsFullscreenRectTriangle(const SPVertex &a, const SPVertex &b, const SPVertex &c)
-{
-    if ((gSP.geometryMode & G_ZBUFFER) || !a.widescreenAdjusted2D || !b.widescreenAdjusted2D || !c.widescreenAdjusted2D)
-        return false;
-
-    // An axis-aligned quad can arrive as two separate triangles.
-    const auto [left, right] = std::minmax({a.x, b.x, c.x});
-    const auto [bottom, top] = std::minmax({a.y, b.y, c.y});
-    const auto is_corner = [&](const SPVertex &v) {
-        return (v.x == left || v.x == right) && (v.y == bottom || v.y == top);
-    };
-    if (!is_corner(a) || !is_corner(b) || !is_corner(c)) return false;
-
-    const auto &viewport = gSP.viewport;
-    // Allow one source pixel for fixed-point projection rounding at each edge.
-    constexpr float tolerance = 1.0f;
-    const float visibleLeft = viewport.x + (std::max(left, -1.0f) + 1.0f) * viewport.width * 0.5f;
-    const float visibleRight = viewport.x + (std::min(right, 1.0f) + 1.0f) * viewport.width * 0.5f;
-    const float visibleTop = viewport.y + (1.0f - std::min(top, 1.0f)) * viewport.height * 0.5f;
-    const float visibleBottom = viewport.y + (1.0f - std::max(bottom, -1.0f)) * viewport.height * 0.5f;
-    return visibleLeft <= tolerance && visibleRight >= VI.width - tolerance && visibleTop <= tolerance &&
-           visibleBottom >= VI.height - tolerance;
-}
-
-static void queueTriangle(s32 v0, s32 v1, s32 v2)
-{
-    // NoN work-around, clips triangles, and draws the clipped-off parts with clamped z
-    if (GBI.current->NoN &&
-        ((gSP.vertices[v0].zClip < 0.0f) || (gSP.vertices[v1].zClip < 0.0f) || (gSP.vertices[v2].zClip < 0.0f)))
-    {
-        SPVertex nearVertices[4]{};
-        SPVertex clippedVertices[4]{};
-        s32 numNearTris = 0;
-        s32 numClippedTris = 0;
-        s32 nearIndex = 0;
-        s32 clippedIndex = 0;
-
-        s32 v[3] = {v0, v1, v2};
-
-        for (s32 i = 0; i < 3; i++)
-        {
-            s32 j = i + 1;
-            if (j == 3) j = 0;
-
-            if (((gSP.vertices[v[i]].zClip < 0.0f) && (gSP.vertices[v[j]].zClip >= 0.0f)) ||
-                ((gSP.vertices[v[i]].zClip >= 0.0f) && (gSP.vertices[v[j]].zClip < 0.0f)))
-            {
-                f32 percent =
-                    (-gSP.vertices[v[i]].w - gSP.vertices[v[i]].z) /
-                    ((gSP.vertices[v[j]].z - gSP.vertices[v[i]].z) + (gSP.vertices[v[j]].w - gSP.vertices[v[i]].w));
-
-                gSPInterpolateVertex(&clippedVertices[clippedIndex], percent, &gSP.vertices[v[i]], &gSP.vertices[v[j]]);
-
-                gSPCopyVertex(&nearVertices[nearIndex], &clippedVertices[clippedIndex]);
-                nearVertices[nearIndex].z = -nearVertices[nearIndex].w;
-
-                clippedIndex++;
-                nearIndex++;
-            }
-
-            if (((gSP.vertices[v[i]].zClip < 0.0f) && (gSP.vertices[v[j]].zClip >= 0.0f)) ||
-                ((gSP.vertices[v[i]].zClip >= 0.0f) && (gSP.vertices[v[j]].zClip >= 0.0f)))
-            {
-                gSPCopyVertex(&clippedVertices[clippedIndex], &gSP.vertices[v[j]]);
-                clippedIndex++;
-            }
-            else
-            {
-                gSPCopyVertex(&nearVertices[nearIndex], &gSP.vertices[v[j]]);
-                nearVertices[nearIndex].z = -nearVertices[nearIndex].w; // + 0.00001f;
-                nearIndex++;
-            }
-        }
-
-        Draw_Triangle(clippedVertices, 0, 1, 2);
-
-        if (clippedIndex == 4) Draw_Triangle(clippedVertices, 0, 2, 3);
-
-        Draw_Control(DrawControl::DisableOffset);
-
-        Draw_Triangle(nearVertices, 0, 1, 2);
-        if (nearIndex == 4) Draw_Triangle(nearVertices, 0, 2, 3);
-
-        if (gDP.otherMode.depthMode == ZMODE_DEC) Draw_Control(DrawControl::EnableOffset);
-    }
-    else
-        Draw_Triangle(gSP.vertices, v0, v1, v2,
-            gSPIsFullscreenRectTriangle(gSP.vertices[v0], gSP.vertices[v1], gSP.vertices[v2]));
-}
-
 void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
 {
     if ((v0 < 80) && (v1 < 80) && (v2 < 80))
@@ -739,7 +618,11 @@ void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
             ((gSP.vertices[v0].zClip < -0.1f) && (gSP.vertices[v1].zClip < -0.1f) && (gSP.vertices[v2].zClip < -0.1f)))
             return;
 
-        if (DrawList_IsRecording()) queueTriangle(v0, v1, v2);
+        if (DrawList_IsRecording())
+        {
+            const auto mode = GBI.current->NoN ? DrawTriangleMode::ClampNearPlane : DrawTriangleMode::Normal;
+            Draw_Triangle(gSP.vertices, v0, v1, v2, mode);
+        }
 
         // Framebuffer bookkeeping still uses the native clip volume.
         if ((gSP.vertices[v0].xClip < 0 && gSP.vertices[v1].xClip < 0 && gSP.vertices[v2].xClip < 0) ||
@@ -1395,8 +1278,8 @@ void gSPObjSprite(u32 sp)
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
 
     Draw_Control(DrawControl::SpriteProjection);
-    Draw_Triangle(gSP.vertices, 0, 1, 2);
-    Draw_Triangle(gSP.vertices, 0, 2, 3);
+    Draw_Triangle(gSP.vertices, 0, 1, 2, DrawTriangleMode::Sprite);
+    Draw_Triangle(gSP.vertices, 0, 2, 3, DrawTriangleMode::Sprite);
     Draw_Control(DrawControl::IdentityProjection);
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;

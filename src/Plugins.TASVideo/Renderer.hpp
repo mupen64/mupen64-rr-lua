@@ -30,13 +30,13 @@ struct RenderMessage
     std::promise<void> completed;
 };
 
-// The draw lists of all graphics tasks between two vertical interrupts, in submission order.
-using DrawFrame = std::vector<std::shared_ptr<const DrawList>>;
+// The graphics tasks between two vertical interrupts, in submission order.
+using DrawFrame = std::vector<std::shared_ptr<const DrawTask>>;
 
 struct Renderer
 {
     std::mutex poolMutex;
-    std::vector<std::unique_ptr<DrawList>> pool;
+    std::vector<std::unique_ptr<DrawTask>> pool;
     DrawFrame pending;
     std::atomic<std::shared_ptr<const DrawFrame>> latest;
     std::atomic<u64> sequence{};
@@ -55,5 +55,5 @@ extern VIInfo renderVI;
 extern std::array<u64, 512> renderTMEM;
 void Render_ThreadProc();
 void Render_SendMessage(u32 command, void *pixels = nullptr);
-void Render_Submit(DrawList &list);
+void Render_Submit(DrawTask &task);
 void Render_VerticalInterrupt();

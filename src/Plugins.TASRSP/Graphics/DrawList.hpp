@@ -32,6 +32,13 @@ struct DrawVertex
     bool fullscreen;
 };
 
+struct DrawInputVertex
+{
+    DrawVertex vertex;
+    f32 zClip;
+    bool widescreenAdjusted2D;
+};
+
 // Switches to states[index].
 struct DrawUseState
 {
@@ -48,10 +55,18 @@ struct DrawBackground
 {
     u32 offset, size;
 };
-// Draws vertices[first, first + count) as a triangle list.
-struct DrawTriangles
+enum class DrawTriangleMode : u8
 {
-    u32 first, count;
+    Normal,
+    ClampNearPlane,
+    Sprite,
+};
+
+// Three consecutive input vertices.
+struct DrawInputTriangle
+{
+    u32 first;
+    DrawTriangleMode mode;
 };
 // Draws a line between vertices[first] and vertices[first + 1].
 struct DrawLine
@@ -70,8 +85,8 @@ struct DrawTexturedRect
     bool flip;
 };
 
-using DrawCommand = std::variant<DrawUseState, DrawTmemWrite, DrawBackground, DrawControl, DrawTriangles, DrawLine,
-    DrawRect, DrawTexturedRect>;
+using DrawInputCommand = std::variant<DrawUseState, DrawTmemWrite, DrawBackground, DrawControl, DrawInputTriangle,
+    DrawLine, DrawRect, DrawTexturedRect>;
 
 struct DrawPipelineState
 {
@@ -81,12 +96,13 @@ struct DrawPipelineState
     int loadTile, tile0, tile1;
 };
 
-struct DrawList
+// Owns the render inputs captured while the graphics task executes.
+struct DrawTask
 {
     u32 width, height, number;
-    std::vector<DrawCommand> commands;
+    std::vector<DrawInputCommand> commands;
     std::vector<DrawPipelineState> states;
-    std::vector<DrawVertex> vertices;
+    std::vector<DrawInputVertex> vertices;
     std::vector<u64> tmem;
     std::vector<u8> bytes;
 
@@ -100,7 +116,7 @@ struct DrawList
     }
 };
 
-extern void (*draw_sink)(DrawList &);
+extern void (*draw_sink)(DrawTask &);
 void DrawList_Reset();
 void DrawList_StateChanged();
 void DrawList_TmemWritten(u32 begin, u32 end);
@@ -108,7 +124,7 @@ void DrawList_Begin(bool record);
 bool DrawList_IsRecording();
 void DrawList_End(u32 width, u32 height);
 void Draw_Control(DrawControl control);
-void Draw_Triangle(const SPVertex *vertices, int a, int b, int c, bool fullscreen = false);
+void Draw_Triangle(const SPVertex *vertices, int a, int b, int c, DrawTriangleMode mode);
 void Draw_Line(const SPVertex *vertices, int a, int b, float width);
 void Draw_Rect(int x0, int y0, int x1, int y1, const float *color);
 void Draw_TexturedRect(float x0, float y0, float x1, float y1, float s, float t, float lrs, float lrt, bool flip);
