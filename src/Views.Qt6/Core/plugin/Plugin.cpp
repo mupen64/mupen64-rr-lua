@@ -139,7 +139,6 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_init_data->rcp_counter = ctx->rcp_counter;
 
     m_init_data->get_effective_speed_mode = []() { return EmuContext::rawContext()->vr_get_effective_speed_mode(); };
-    m_init_data->frame_skipped = []() { return EmuContext::rawContext()->vr_get_frame_skipped(); };
     m_init_data->config_path = get_config_path;
 
     m_init_data->request_size = nullptr;

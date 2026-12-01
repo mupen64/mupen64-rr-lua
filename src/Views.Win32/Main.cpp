@@ -872,8 +872,6 @@ static void render_thread_proc(const std::stop_token &stop)
     auto next = clock::now();
     while (!stop.stop_requested())
     {
-        g_main_ctx.core_ctx->vr_invalidate_visuals();
-        PluginUtil::invalidate_screen();
         PluginUtil::refresh_screen();
         MGECompositor::present();
 

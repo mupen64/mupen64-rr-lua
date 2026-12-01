@@ -154,14 +154,9 @@ ApplicationWindow {
         }
     }
 
-    // invalidateVisuals() must be called on each UI frame to
-    // request a new frame from the core, which is then read on demand
     FrameAnimation {
         running: core.launched
-        onTriggered: {
-            core.invalidateVisuals();
-            coreDisplay.readPixels();
-        }
+        onTriggered: coreDisplay.readPixels()
     }
 
     // Settings objects

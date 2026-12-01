@@ -295,7 +295,6 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
     init->dps_register = g_main_ctx.core_ctx->dps_register;
 
     init->get_effective_speed_mode = [](void) { return g_main_ctx.core_ctx->vr_get_effective_speed_mode(); };
-    init->frame_skipped = [](void) { return g_main_ctx.core_ctx->vr_get_frame_skipped(); };
     init->config_path = get_config_path;
     init->rcp_counter = g_main_ctx.core_ctx->rcp_counter;
     init->request_size = Main::request_size;

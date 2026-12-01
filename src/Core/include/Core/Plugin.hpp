@@ -142,11 +142,6 @@ extern "C"
         CoreSpeedMode (*get_effective_speed_mode)();
 
         /**
-         * \brief See `CoreCtx::vr_get_frame_skipped`.
-         */
-        bool (*frame_skipped)();
-
-        /**
          * @brief Gets the path to the configuration directory, as a UTF-8 string.
          *
          * Writes the path to the configuration directory to `data`, provided that there is
@@ -318,7 +313,8 @@ EXPORT void CALL M64RRReadVideo(void *buffer, int32_t *width, int32_t *height);
 
 /**
  * \brief Gets a number that changes whenever the frame `M64RRReadVideo` would return changes.
- * \note Lets the frontend skip reading back unchanged frames and tell frames produced after a point in time (e.g. a savestate load) apart from older ones.
+ * \note Lets the frontend skip reading back unchanged frames and tell frames produced after a point in time (e.g. a
+ * savestate load) apart from older ones.
  * \threadsafe This function is thread-safe.
  */
 EXPORT uint64_t CALL M64RRGetVideoSequence(void);

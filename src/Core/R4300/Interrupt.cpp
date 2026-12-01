@@ -461,7 +461,7 @@ void gen_interrupt()
     case VI_INT: {
         lag_count++;
 
-        // The next graphics task starts a new frame. See the frame_counted comment in dma_sp_write's caller.
+        // Count the next graphics task as a new frame.
         g_r4300.frame_counted = false;
 
         // Detecting when a new frame is being presented requires checking if the VI origin changed.

@@ -116,16 +116,6 @@ FILE *g_mpak_file;
     if (!invalid_code[address >> 12])                                                                                  \
         if (blocks[address >> 12]->block[(address & 0xFFF) / 4].ops != NOTCOMPILED) invalid_code[address >> 12] = 1;
 
-void vr_invalidate_visuals()
-{
-    g_r4300.screen_invalidated_frame = true;
-}
-
-bool vr_get_frame_skipped()
-{
-    return g_r4300.frame_skipped;
-}
-
 bool vr_is_ceqs_effectively_accurate()
 {
     if (g_core->cfg->core_type != 1) return true;
@@ -237,7 +227,8 @@ void critical_stop(std::string_view message)
 
 void vr_update_effective_speed_mode()
 {
-    const auto max_ff = g_core->cfg->render_throttling ? CoreSpeedMode::UltraFastForward : CoreSpeedMode::FastForward;
+    const auto max_ff =
+        g_core->cfg->allow_ultra_fast_forward ? CoreSpeedMode::UltraFastForward : CoreSpeedMode::FastForward;
 
     if (g_r4300.frame_advance_outstanding > 1)
     {
@@ -257,7 +248,7 @@ void vr_update_effective_speed_mode()
     if (g_r4300.desired_speed_mode != CoreSpeedMode::Normal)
     {
         auto desired = g_r4300.desired_speed_mode.load();
-        if (desired == CoreSpeedMode::UltraFastForward && !g_core->cfg->render_throttling)
+        if (desired == CoreSpeedMode::UltraFastForward && !g_core->cfg->allow_ultra_fast_forward)
             desired = CoreSpeedMode::FastForward;
 
         g_r4300.effective_speed_mode.store(desired);

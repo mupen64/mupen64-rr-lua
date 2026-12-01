@@ -247,11 +247,6 @@ void EmuContext::resetROM(bool resetSaveData, bool stopVCR)
     });
 }
 
-void EmuContext::invalidateVisuals()
-{
-    m_core_ctx->vr_invalidate_visuals();
-}
-
 void EmuContext::frameAdvance(size_t frames)
 {
     m_core_ctx->vr_frame_advance(frames);

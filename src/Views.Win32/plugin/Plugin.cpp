@@ -162,16 +162,10 @@ std::optional<uint64_t> PluginUtil::get_video_sequence()
     return g_plugin_funcs.video_get_video_sequence();
 }
 
-static std::atomic<bool> g_screen_invalidated{true};
 // Whether the video is read on demand from the render thread rather than on VI. Only false for ZE video plugins.
 static std::atomic<bool> g_video_on_demand{false};
 // Held while reading the video on demand, so that the video plugin isn't stopped mid-read.
 static std::mutex g_refresh_mutex;
-
-void PluginUtil::invalidate_screen()
-{
-    g_screen_invalidated = true;
-}
 
 bool PluginUtil::video_reads_on_demand()
 {
@@ -189,14 +183,6 @@ void PluginUtil::update_screen()
     if (g_plugin_funcs.video_vertical_interrupt) g_plugin_funcs.video_vertical_interrupt();
 
     if (g_video_on_demand) return;
-
-    if (g_config.core.render_throttling)
-    {
-        const auto core = g_main_ctx.core_ctx;
-        const bool needs_update = g_screen_invalidated || core->vr_get_frame_advance() == 1;
-        if (!needs_update || core->vr_get_frame_skipped()) return;
-    }
-    g_screen_invalidated = false;
 
     if (PluginUtil::mge_available())
         MGECompositor::update_screen();

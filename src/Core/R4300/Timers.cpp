@@ -90,7 +90,7 @@ void timer_on_speed_modifier_changed()
     timer.vi_deltas_ptr = 0;
 }
 
-bool timer_new_frame()
+void timer_new_frame()
 {
     const auto current_frame_time = std::chrono::high_resolution_clock::now();
 
@@ -100,28 +100,6 @@ bool timer_new_frame()
     timer.frame_deltas_ptr = (timer.frame_deltas_ptr + 1) % core_timer_max_deltas;
 
     timer.last_frame_time = std::chrono::high_resolution_clock::now();
-
-    if (!g_core->cfg->render_throttling) return false;
-
-    // The last frame of a frame advance is always rendered, so that its graphics are guaranteed to be visible.
-    if (g_r4300.frame_advance_outstanding == 1)
-    {
-        g_r4300.screen_invalidated_frame = false;
-        return false;
-    }
-
-    // If the screen isn't invalidated, we skip the frame outright.
-    if (!g_r4300.screen_invalidated_frame) return true;
-
-    // In normal and ff modes, we want to just do standard throttling.
-    if (g_r4300.effective_speed_mode == CoreSpeedMode::Normal ||
-        g_r4300.effective_speed_mode == CoreSpeedMode::FastForward)
-    {
-        g_r4300.screen_invalidated_frame = false;
-        return false;
-    }
-
-    return true;
 }
 
 static void timer_sleep(std::chrono::time_point<std::chrono::high_resolution_clock> &current_vi_time)

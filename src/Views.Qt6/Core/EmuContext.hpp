@@ -83,9 +83,6 @@ class EmuContext : public QQuickItem
     // -> vr_reset_rom
     Q_INVOKABLE void resetROM(bool resetSaveData, bool stopVCR);
 
-    // -> vr_invalidate_visuals
-    Q_INVOKABLE void invalidateVisuals();
-
     // -> vr_frame_advance
     Q_INVOKABLE void frameAdvance(size_t frames);
 

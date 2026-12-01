@@ -250,15 +250,9 @@ void read_video(void *buffer);
  */
 std::optional<uint64_t> get_video_sequence();
 /**
- * \brief Called on the emulator thread on every VI. Updates the screen when the video isn't read on demand, subject to
- * render throttling.
+ * \brief Called on the emulator thread on every VI. Updates the screen when the video isn't read on demand.
  */
 void update_screen();
-
-/**
- * \brief Marks the screen as needing an update. Called once per UI frame from the render thread.
- */
-void invalidate_screen();
 
 /**
  * \brief Gets whether the video plugin's output is read on demand from the render thread instead of on VI.

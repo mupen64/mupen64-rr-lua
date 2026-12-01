@@ -271,8 +271,8 @@ bool stop_capture_impl()
     });
 
     m_capturing = false;
-    g_config.core.render_throttling = true;
-    g_main_ctx.core_ctx->vr_on_render_throttling_changed();
+    g_config.core.allow_ultra_fast_forward = true;
+    g_main_ctx.core_ctx->vr_on_allow_ultra_fast_forward_changed();
 
     Messenger::broadcast<Messenger::Message::CapturingChanged>(false);
 
@@ -346,8 +346,8 @@ bool start_capture_impl(
     }
 
     m_capturing = true;
-    g_config.core.render_throttling = false;
-    g_main_ctx.core_ctx->vr_on_render_throttling_changed();
+    g_config.core.allow_ultra_fast_forward = false;
+    g_main_ctx.core_ctx->vr_on_allow_ultra_fast_forward_changed();
 
     Messenger::broadcast<Messenger::Message::CapturingChanged>(true);
 
