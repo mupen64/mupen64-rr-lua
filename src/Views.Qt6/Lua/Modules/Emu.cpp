@@ -35,14 +35,16 @@ int registerCallbackHelper(lua_State *L, LuaCallbackKey key)
         return luaL_error(L, "callback must be a function");
     }
 
+    // must come after the check above, since luaL_error may skip C++ destructors
+    const sol::main_reference func(L, 1);
     bool unregister = lua_toboolean(L, 2);
     if (unregister)
     {
-        inst->unregisterCallback(key, 1);
+        inst->unregisterCallback(key, func);
     }
     else
     {
-        inst->registerCallback(key, 1);
+        inst->registerCallback(key, func);
     }
     return 0;
 }

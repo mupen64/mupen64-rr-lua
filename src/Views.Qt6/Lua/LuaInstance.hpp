@@ -12,6 +12,7 @@
 #include <qqmlintegration.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -71,7 +72,7 @@ class LuaInstance : public QObject
 
     static LuaInstance *fromState(lua_State *L);
 
-    lua_State *state() const { return m_l; }
+    lua_State *state() const { return m_lua ? m_lua->lua_state() : nullptr; }
 
     // Input polls seen by this instance (emu.inputcount).
     quint64 inputCount() const { return m_inputCount; }
@@ -94,8 +95,8 @@ class LuaInstance : public QObject
     void dispatchSaveState();
     void dispatchLoadState();
 
-    void registerCallback(LuaCallbackKey key, int luaFuncIndex);
-    bool unregisterCallback(LuaCallbackKey key, int luaFuncIndex);
+    void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
+    bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
 
   signals:
     void nameChanged();
@@ -117,7 +118,12 @@ class LuaInstance : public QObject
      */
     void invokeCallback(LuaCallbackKey key, int nargs = 0);
 
-    lua_State *m_l{nullptr};
+    // m_lua must be declared before anything holding Lua references, so that they are destroyed before the state.
+    std::optional<sol::state> m_lua;
+    // Saved before any script runs, as scripts can overwrite sol's default handler.
+    sol::reference m_errorHandler;
+    std::unordered_map<LuaCallbackKey, std::vector<sol::main_protected_function>> m_callbacks;
+
     QString m_path;
     QString m_name;
     bool m_running{false};
@@ -126,6 +132,5 @@ class LuaInstance : public QObject
     QString m_logs;
     QString m_lastError;
 
-    std::unordered_map<LuaCallbackKey, std::vector<int>> m_callbacks;
     std::unordered_map<std::string, std::string> m_hints;
 };

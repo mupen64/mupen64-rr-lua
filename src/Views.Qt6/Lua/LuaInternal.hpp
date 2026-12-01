@@ -10,12 +10,10 @@
 
 #include "LuaInstance.hpp"
 
-#include <string_view>
-
 namespace LuaInternal
 {
 
-extern const char INSTANCE_KEY[];
+inline constexpr const char *INSTANCE_KEY = "__lua_instance";
 
 /**
  * Retrieves the LuaInstance owning the given Lua state.
@@ -41,14 +39,5 @@ void registerMemoryAPIs(lua_State *L);
  * Registers the `joypad` table.
  */
 void registerJoypadAPIs(lua_State *L);
-
-/**
- * Executes a std::string_view, much like `luaL_dostring`.
- */
-inline int doStringView(lua_State *L, std::string_view str)
-{
-    // analogous to luaL_loadstring() || lua_pcall()
-    return luaL_loadbuffer(L, str.data(), str.size(), nullptr) || lua_pcall(L, 0, LUA_MULTRET, 0);
-}
 
 } // namespace LuaInternal
