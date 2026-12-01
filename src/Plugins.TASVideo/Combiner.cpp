@@ -27,7 +27,7 @@ void Combiner_Init()
 void Combiner_UpdateCombineColors()
 {
     GLSLCombiner_UpdateColors((GLSLProgram *)combiner.current->compiled);
-    renderDP.changed &= ~CHANGED_COMBINE_COLORS;
+    render_dp.changed &= ~CHANGED_COMBINE_COLORS;
 }
 
 void Combiner_SimplifyCycle(CombineCycle *cc, CombinerStage *stage)
@@ -188,7 +188,7 @@ CachedCombiner *Combiner_Compile(u64 mux)
 
     Combiner color, alpha;
 
-    if (renderDP.otherMode.cycleType == G_CYC_2CYCLE)
+    if (render_dp.otherMode.cycleType == G_CYC_2CYCLE)
     {
         numCycles = 2;
         color.numStages = 2;
@@ -280,7 +280,7 @@ void Combiner_EndTextureUpdate()
 void Combiner_SelectCombine(u64 mux)
 {
     // Hack for the Banjo-Tooie shadow (framebuffer textures must be enabled too)
-    if ((renderDP.otherMode.cycleType == G_CYC_1CYCLE) && (mux == 0x00ffe7ffffcf9fcf) &&
+    if ((render_dp.otherMode.cycleType == G_CYC_1CYCLE) && (mux == 0x00ffe7ffffcf9fcf) &&
         (cache.current[0]->frameBufferTexture))
     {
         mux = EncodeCombineMode(0, 0, 0, 0, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, 0, TEXEL0, 0, PRIMITIVE, 0);
@@ -315,7 +315,7 @@ void Combiner_SelectCombine(u64 mux)
 
     combiner.current = current;
 
-    renderDP.changed |= CHANGED_COMBINE_COLORS;
+    render_dp.changed |= CHANGED_COMBINE_COLORS;
 }
 
 void Combiner_SetCombineStates()

@@ -151,8 +151,8 @@ void FrameBuffer_RenderBuffer(u32 address)
 
             FrameBuffer_MoveToTop(current);
 
-            renderSP.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT;
-            renderDP.changed |= CHANGED_COMBINE;
+            render_sp.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT;
+            render_dp.changed |= CHANGED_COMBINE;
             return;
         }
         current = current->lower;
@@ -169,8 +169,8 @@ void FrameBuffer_RestoreBuffer(u32 address, u16 size, u16 width)
         {
             FrameBuffer_MoveToTop(current);
 
-            renderSP.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT;
-            renderDP.changed |= CHANGED_COMBINE;
+            render_sp.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT;
+            render_dp.changed |= CHANGED_COMBINE;
             return;
         }
         current = current->lower;
@@ -195,31 +195,31 @@ void FrameBuffer_ActivateBufferTexture(s16 t, FrameBuffer *buffer)
     buffer->texture->scaleS = OGL.scaleX / (float)buffer->texture->realWidth;
     buffer->texture->scaleT = OGL.scaleY / (float)buffer->texture->realHeight;
 
-    if (renderSP.textureTile[t]->shifts > 10)
-        buffer->texture->shiftScaleS = (float)(1 << (16 - renderSP.textureTile[t]->shifts));
-    else if (renderSP.textureTile[t]->shifts > 0)
-        buffer->texture->shiftScaleS = 1.0f / (float)(1 << renderSP.textureTile[t]->shifts);
+    if (render_sp.textureTile[t]->shifts > 10)
+        buffer->texture->shiftScaleS = (float)(1 << (16 - render_sp.textureTile[t]->shifts));
+    else if (render_sp.textureTile[t]->shifts > 0)
+        buffer->texture->shiftScaleS = 1.0f / (float)(1 << render_sp.textureTile[t]->shifts);
     else
         buffer->texture->shiftScaleS = 1.0f;
 
-    if (renderSP.textureTile[t]->shiftt > 10)
-        buffer->texture->shiftScaleT = (float)(1 << (16 - renderSP.textureTile[t]->shiftt));
-    else if (renderSP.textureTile[t]->shiftt > 0)
-        buffer->texture->shiftScaleT = 1.0f / (float)(1 << renderSP.textureTile[t]->shiftt);
+    if (render_sp.textureTile[t]->shiftt > 10)
+        buffer->texture->shiftScaleT = (float)(1 << (16 - render_sp.textureTile[t]->shiftt));
+    else if (render_sp.textureTile[t]->shiftt > 0)
+        buffer->texture->shiftScaleT = 1.0f / (float)(1 << render_sp.textureTile[t]->shiftt);
     else
         buffer->texture->shiftScaleT = 1.0f;
 
-    if (renderDP.loadType == LOADTYPE_TILE)
+    if (render_dp.loadType == LOADTYPE_TILE)
     {
-        buffer->texture->offsetS = renderDP.loadTile->uls;
+        buffer->texture->offsetS = render_dp.loadTile->uls;
         buffer->texture->offsetT =
-            (float)buffer->height - (renderDP.loadTile->ult + (renderDP.textureImage.address - buffer->startAddress) /
+            (float)buffer->height - (render_dp.loadTile->ult + (render_dp.textureImage.address - buffer->startAddress) /
                                                                   (buffer->width << buffer->size >> 1));
     }
     else
     {
         buffer->texture->offsetS = 0.0f;
-        buffer->texture->offsetT = (float)buffer->height - (renderDP.textureImage.address - buffer->startAddress) /
+        buffer->texture->offsetT = (float)buffer->height - (render_dp.textureImage.address - buffer->startAddress) /
                                                                (buffer->width << buffer->size >> 1);
     }
 

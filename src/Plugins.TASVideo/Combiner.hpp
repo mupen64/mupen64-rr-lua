@@ -239,29 +239,29 @@ extern struct CombinerInfo
     switch (color)                                                                                                     \
     {                                                                                                                  \
     case PRIMITIVE:                                                                                                    \
-        constant.r = renderDP.primColor.r;                                                                             \
-        constant.g = renderDP.primColor.g;                                                                             \
-        constant.b = renderDP.primColor.b;                                                                             \
+        constant.r = render_dp.primColor.r;                                                                             \
+        constant.g = render_dp.primColor.g;                                                                             \
+        constant.b = render_dp.primColor.b;                                                                             \
         break;                                                                                                         \
     case ENVIRONMENT:                                                                                                  \
-        constant.r = renderDP.envColor.r;                                                                              \
-        constant.g = renderDP.envColor.g;                                                                              \
-        constant.b = renderDP.envColor.b;                                                                              \
+        constant.r = render_dp.envColor.r;                                                                              \
+        constant.g = render_dp.envColor.g;                                                                              \
+        constant.b = render_dp.envColor.b;                                                                              \
         break;                                                                                                         \
     case PRIMITIVE_ALPHA:                                                                                              \
-        constant.r = renderDP.primColor.a;                                                                             \
-        constant.g = renderDP.primColor.a;                                                                             \
-        constant.b = renderDP.primColor.a;                                                                             \
+        constant.r = render_dp.primColor.a;                                                                             \
+        constant.g = render_dp.primColor.a;                                                                             \
+        constant.b = render_dp.primColor.a;                                                                             \
         break;                                                                                                         \
     case ENV_ALPHA:                                                                                                    \
-        constant.r = renderDP.envColor.a;                                                                              \
-        constant.g = renderDP.envColor.a;                                                                              \
-        constant.b = renderDP.envColor.a;                                                                              \
+        constant.r = render_dp.envColor.a;                                                                              \
+        constant.g = render_dp.envColor.a;                                                                              \
+        constant.b = render_dp.envColor.a;                                                                              \
         break;                                                                                                         \
     case PRIM_LOD_FRAC:                                                                                                \
-        constant.r = renderDP.primColor.l;                                                                             \
-        constant.g = renderDP.primColor.l;                                                                             \
-        constant.b = renderDP.primColor.l;                                                                             \
+        constant.r = render_dp.primColor.l;                                                                             \
+        constant.g = render_dp.primColor.l;                                                                             \
+        constant.b = render_dp.primColor.l;                                                                             \
         break;                                                                                                         \
     case ONE:                                                                                                          \
         constant.r = 1.0f;                                                                                             \
@@ -278,13 +278,13 @@ extern struct CombinerInfo
     switch (alpha)                                                                                                     \
     {                                                                                                                  \
     case PRIMITIVE_ALPHA:                                                                                              \
-        constant.a = renderDP.primColor.a;                                                                             \
+        constant.a = render_dp.primColor.a;                                                                             \
         break;                                                                                                         \
     case ENV_ALPHA:                                                                                                    \
-        constant.a = renderDP.envColor.a;                                                                              \
+        constant.a = render_dp.envColor.a;                                                                              \
         break;                                                                                                         \
     case PRIM_LOD_FRAC:                                                                                                \
-        constant.a = renderDP.primColor.l;                                                                             \
+        constant.a = render_dp.primColor.l;                                                                             \
         break;                                                                                                         \
     case ONE:                                                                                                          \
         constant.a = 1.0f;                                                                                             \

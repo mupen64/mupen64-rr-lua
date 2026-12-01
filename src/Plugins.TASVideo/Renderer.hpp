@@ -35,7 +35,7 @@ using DrawFrame = std::vector<std::shared_ptr<const DrawTask>>;
 
 struct Renderer
 {
-    std::mutex poolMutex;
+    std::mutex pool_mutex;
     std::vector<std::unique_ptr<DrawTask>> pool;
     DrawFrame pending;
     std::atomic<std::shared_ptr<const DrawFrame>> latest;
@@ -44,15 +44,15 @@ struct Renderer
     std::condition_variable msg_available;
     std::unique_ptr<std::jthread> thread;
     std::deque<RenderMessage> messages;
-    u32 listNumber{}, cullBoth{}, cullBack{};
+    u32 list_number{}, cull_both{}, cull_back{};
     std::span<const u8> background;
     ~Renderer();
 };
 extern Renderer renderer;
-extern SPDrawState renderSP;
-extern gDPInfo renderDP;
-extern VIInfo renderVI;
-extern std::array<u64, 512> renderTMEM;
+extern SPDrawState render_sp;
+extern gDPInfo render_dp;
+extern VIInfo render_vi;
+extern std::array<u64, 512> render_tmem;
 void Render_ThreadProc();
 void Render_SendMessage(u32 command, void *pixels = nullptr);
 void Render_Submit(DrawTask &task);

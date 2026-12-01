@@ -92,7 +92,7 @@ struct DrawPipelineState
 {
     DPPipelineState dp;
     SPPipelineState sp;
-    u32 cullBoth, cullBack;
+    u32 cull_both, cull_back;
     int loadTile, tile0, tile1;
 };
 

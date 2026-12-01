@@ -13,9 +13,9 @@
 
 void (*draw_sink)(DrawTask &);
 static DrawTask list;
-static u32 listNumber;
+static u32 list_number;
 static bool recording;
-static bool stateChanged;
+static bool state_changed;
 struct BackgroundSource
 {
     u32 address;
@@ -23,18 +23,18 @@ struct BackgroundSource
 
     bool operator==(const BackgroundSource &) const = default;
 };
-static std::optional<BackgroundSource> lastBackground;
+static std::optional<BackgroundSource> last_background;
 
 static constexpr u32 TMEM_WORDS = sizeof(TMEM) / sizeof(TMEM[0]);
 
-static void writeTmem(u32 begin, u32 end)
+static void write_tmem(u32 begin, u32 end)
 {
     list.commands.emplace_back(DrawTmemWrite{u16(begin), u16(end - begin), u32(list.tmem.size())});
     list.tmem.insert(list.tmem.end(), TMEM + begin, TMEM + end);
 }
 
 // RDRAM is stored as native 32-bit words, so byte `a` lives at RDRAM[a ^ 3].
-static void copyRdram(u8 *dst, u32 address, size_t size)
+static void copy_rdram(u8 *dst, u32 address, size_t size)
 {
     size_t i = 0;
     for (; i < size && ((address + i) & 3); ++i) dst[i] = RDRAM[(address + i) ^ 3];
@@ -50,28 +50,28 @@ static void copyRdram(u8 *dst, u32 address, size_t size)
 
 void DrawList_StateChanged()
 {
-    stateChanged = true;
+    state_changed = true;
 }
 
 void DrawList_TmemWritten(u32 begin, u32 end)
 {
     if (!recording) return;
     end = std::min(end, TMEM_WORDS);
-    if (begin < end) writeTmem(begin, end);
+    if (begin < end) write_tmem(begin, end);
 }
 
 void DrawList_Reset()
 {
     list = {};
-    listNumber = 0;
+    list_number = 0;
 }
 void DrawList_Begin(bool record)
 {
     recording = record;
     list.clear();
-    lastBackground.reset();
-    stateChanged = true;
-    if (recording) writeTmem(0, TMEM_WORDS);
+    last_background.reset();
+    state_changed = true;
+    if (recording) write_tmem(0, TMEM_WORDS);
 }
 bool DrawList_IsRecording()
 {
@@ -81,13 +81,13 @@ void DrawList_End(u32 width, u32 height)
 {
     list.width = width;
     list.height = height;
-    list.number = listNumber++;
+    list.number = list_number++;
     if (recording) draw_sink(list);
 }
 
-static void captureState()
+static void capture_state()
 {
-    if (stateChanged)
+    if (state_changed)
     {
         const DrawPipelineState state{gDP, gSP, G_CULL_BOTH, G_CULL_BACK, int(gDP.loadTile - gDP.tiles),
             int(gSP.textureTile[0] - gDP.tiles), int(gSP.textureTile[1] - gDP.tiles)};
@@ -96,7 +96,7 @@ static void captureState()
             list.commands.emplace_back(DrawUseState{u32(list.states.size())});
             list.states.push_back(state);
         }
-        stateChanged = false;
+        state_changed = false;
     }
     if (gDP.textureMode == TEXTUREMODE_BGIMAGE)
     {
@@ -105,7 +105,7 @@ static void captureState()
             image.size <= G_IM_SIZ_32b ? (uint64_t(image.width) * image.height << image.size) >> 1 : 0;
         const BackgroundSource source{image.address, size};
         // Graphics tasks read RDRAM synchronously, so the same range can be reused within this list.
-        if (lastBackground == source) return;
+        if (last_background == source) return;
 
         const auto offset = u32(list.bytes.size());
         u32 copied = 0;
@@ -113,14 +113,14 @@ static void captureState()
         {
             copied = u32(size);
             list.bytes.resize(offset + copied);
-            copyRdram(list.bytes.data() + offset, source.address, copied);
+            copy_rdram(list.bytes.data() + offset, source.address, copied);
         }
         list.commands.emplace_back(DrawBackground{offset, copied});
-        lastBackground = source;
+        last_background = source;
     }
 }
 
-static DrawInputVertex toInputVertex(const SPVertex &v)
+static DrawInputVertex to_input_vertex(const SPVertex &v)
 {
     return {{v.x, v.y, v.z, v.w, v.r, v.g, v.b, v.a, v.s, v.t, v.background, false}, v.zClip, v.widescreenAdjusted2D};
 }
@@ -128,37 +128,37 @@ static DrawInputVertex toInputVertex(const SPVertex &v)
 void Draw_Control(DrawControl control)
 {
     if (!recording) return;
-    if (control == DrawControl::ClearDepth) captureState();
+    if (control == DrawControl::ClearDepth) capture_state();
     list.commands.emplace_back(control);
 }
 void Draw_Triangle(const SPVertex *v, int a, int b, int c, DrawTriangleMode mode)
 {
     if (!recording) return;
-    captureState();
+    capture_state();
     const auto first = u32(list.vertices.size());
-    list.vertices.push_back(toInputVertex(v[a]));
-    list.vertices.push_back(toInputVertex(v[b]));
-    list.vertices.push_back(toInputVertex(v[c]));
+    list.vertices.push_back(to_input_vertex(v[a]));
+    list.vertices.push_back(to_input_vertex(v[b]));
+    list.vertices.push_back(to_input_vertex(v[c]));
     list.commands.emplace_back(DrawInputTriangle{first, mode});
 }
 void Draw_Line(const SPVertex *v, int a, int b, float width)
 {
     if (!recording) return;
-    captureState();
+    capture_state();
     const auto first = u32(list.vertices.size());
-    list.vertices.push_back(toInputVertex(v[a]));
-    list.vertices.push_back(toInputVertex(v[b]));
+    list.vertices.push_back(to_input_vertex(v[a]));
+    list.vertices.push_back(to_input_vertex(v[b]));
     list.commands.emplace_back(DrawLine{first, width});
 }
 void Draw_Rect(int x0, int y0, int x1, int y1, const float *color)
 {
     if (!recording) return;
-    captureState();
+    capture_state();
     list.commands.emplace_back(DrawRect{x0, y0, x1, y1, {color[0], color[1], color[2], color[3]}});
 }
 void Draw_TexturedRect(float x0, float y0, float x1, float y1, float s, float t, float lrs, float lrt, bool flip)
 {
     if (!recording) return;
-    captureState();
+    capture_state();
     list.commands.emplace_back(DrawTexturedRect{x0, y0, x1, y1, s, t, lrs, lrt, flip});
 }
