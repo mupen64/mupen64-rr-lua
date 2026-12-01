@@ -11,6 +11,7 @@
 #include <QObject>
 
 #include <lua.hpp>
+#include <sol/sol.hpp>
 
 namespace LuaInternal
 {
@@ -18,37 +19,31 @@ namespace LuaInternal
 namespace
 {
 
-int global_print(lua_State *L)
+void print(sol::this_state L, sol::variadic_args args)
 {
     auto *inst = getInstance(L);
-    if (!inst) return 0;
 
-    int n = lua_gettop(L);
     QString out;
-    for (int i = 1; i <= n; ++i)
+    size_t len = 0;
+
+    const int start_idx = args.stack_index();
+    for (int i = start_idx; i <= args.top(); i++)
     {
-        if (i > 1) out += '\t';
-        size_t len = 0;
-        const char *s = luaL_tolstring(L, i, &len);
-        if (s) out += QString::fromUtf8(s, static_cast<qsizetype>(len));
+        if (i != start_idx) out += '\t';
+
+        const char* data = luaL_tolstring(L, i, &len);
+        if (data) out += QString::fromUtf8(data, static_cast<qsizetype>(len));
         lua_pop(L, 1);
     }
     out += '\n';
     inst->appendLog(out);
-    return 0;
 }
-
-const luaL_Reg GLOBAL_FUNCS[] {
-    {"print", global_print},
-};
 
 } // namespace
 
-void registerGlobalAPIs(lua_State *L)
+void registerGlobalAPIs(sol::state_view& lua)
 {
-    lua_pushglobaltable(L);
-    luaL_setfuncs(L, GLOBAL_FUNCS, 0);
-    lua_pop(L, 1);
+    lua.set_function("print", print);
 }
 
 } // namespace LuaInternal

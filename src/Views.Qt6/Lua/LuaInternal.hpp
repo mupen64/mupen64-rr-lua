@@ -23,7 +23,7 @@ LuaInstance *getInstance(lua_State *L);
 /**
  * Registers the global functions.
  */
-void registerGlobalAPIs(lua_State *L);
+void registerGlobalAPIs(sol::state_view& lua);
 
 /**
  * Registers the `emu` table.
