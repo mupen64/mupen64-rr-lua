@@ -86,7 +86,6 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     {
         connect(m_context, &EmuContext::updateScreen, this, [this]() {
             dispatchUpdateScreen();
-            dispatchPaint();
         });
 
         connect(m_context, &EmuContext::luaVI, this, [this]() { dispatchVI(); });
@@ -233,14 +232,6 @@ void LuaInstanceManager::dispatchUpdateScreen()
     for (auto *inst : m_instances)
     {
         if (inst->isRunning()) inst->dispatchUpdateScreen();
-    }
-}
-
-void LuaInstanceManager::dispatchPaint()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchPaint();
     }
 }
 

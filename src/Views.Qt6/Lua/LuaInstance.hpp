@@ -24,8 +24,7 @@
 
 enum class LuaCallbackKey : uint8_t
 {
-    UpdateScreen,
-    Paint,
+    UpdateScreen = 0,
     VI,
     Input,
     Stop,
@@ -38,7 +37,9 @@ enum class LuaCallbackKey : uint8_t
     SeekCompleted,
     Key,
     Mouse,
-    _Count
+
+    //
+    NumKeys,
 };
 
 class LuaInstance : public QObject
@@ -87,7 +88,6 @@ class LuaInstance : public QObject
     void setHint(std::string_view key, std::string_view value);
 
     void dispatchUpdateScreen();
-    void dispatchPaint();
     void dispatchVI();
     void dispatchInput(int controllerIndex);
     void dispatchInterval();

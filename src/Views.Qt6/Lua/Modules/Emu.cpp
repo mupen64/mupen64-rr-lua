@@ -24,18 +24,20 @@ namespace LuaInternal
 namespace
 {
 
-template <LuaCallbackKey Key>
-void handleCallback(sol::this_state L, sol::main_protected_function f, std::optional<bool> unregister_in)
+void handleCallbackImpl(sol::this_state L, LuaCallbackKey key, const sol::main_protected_function& f, bool unregister = false)
 {
     auto *inst = getInstance(L);
     if (!inst) return;
 
-    const bool unregister = unregister_in.value_or(false);
-
     if (unregister)
-        inst->unregisterCallback(Key, f);
+        inst->unregisterCallback(key, f);
     else
-        inst->registerCallback(Key, f);
+        inst->registerCallback(key, f);
+}
+template <LuaCallbackKey key>
+void handleCallback(sol::this_state L, const sol::main_protected_function& f, std::optional<bool> unregisterIn)
+{
+    handleCallbackImpl(L, key, f, unregisterIn.value_or(false));
 }
 
 int32_t frameCount()
@@ -95,14 +97,14 @@ std::optional<std::string> getHint(sol::this_state L, std::string_view key)
     return inst->queryHint(key);
 }
 
-void setHint(sol::this_state L, std::string_view key, std::optional<std::string_view> value)
+void setHint(sol::this_state L, std::string_view key, const std::optional<std::string_view>& value)
 {
-    using namespace std::string_view_literals;
+    using namespace std::literals;
 
     auto *inst = getInstance(L);
     if (!inst) return;
 
-    inst->setHint(key, value.value_or(""sv));
+    inst->setHint(key, value.value_or(""s));
 }
 
 sol::object getPref(sol::this_state L, std::string_view pref)
@@ -147,11 +149,11 @@ void registerEmuAPIs(sol::state_view &lua)
     lua.create_named_table("emu",
         "atvi", handleCallback<LuaCallbackKey::VI>,
         "atupdatescreen", handleCallback<LuaCallbackKey::UpdateScreen>,
-        "atpaint", handleCallback<LuaCallbackKey::Paint>,
         "atinput", handleCallback<LuaCallbackKey::Input>,
         "atstop", handleCallback<LuaCallbackKey::Stop>,
         "atinterval", handleCallback<LuaCallbackKey::Interval>,
         "atreset", handleCallback<LuaCallbackKey::Reset>,
+        "atsavestate", handleCallback<LuaCallbackKey::SaveState>,
         "atloadstate", handleCallback<LuaCallbackKey::LoadState>,
         "framecount", frameCount,
         "samplecount", sampleCount,

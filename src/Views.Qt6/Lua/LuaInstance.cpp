@@ -95,7 +95,12 @@ std::string LuaInstance::queryHint(std::string_view key) const
 
 void LuaInstance::setHint(std::string_view key, std::string_view value)
 {
-    m_hints.insert_or_assign(key, value);
+    auto it = m_hints.find(key);
+    if (it != m_hints.end()) {
+        it->second = value;
+        return;
+    }
+    m_hints.emplace(key, value);
 }
 
 void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)
@@ -159,11 +164,6 @@ void LuaInstance::dispatchVI()
 void LuaInstance::dispatchUpdateScreen()
 {
     invokeCallback(LuaCallbackKey::UpdateScreen);
-}
-
-void LuaInstance::dispatchPaint()
-{
-    invokeCallback(LuaCallbackKey::Paint);
 }
 
 void LuaInstance::dispatchInput(int controllerIndex)
