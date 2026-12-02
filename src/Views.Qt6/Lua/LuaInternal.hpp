@@ -38,6 +38,6 @@ void registerMemoryAPIs(sol::state_view& lua);
 /**
  * Registers the `joypad` table.
  */
-void registerJoypadAPIs(lua_State *L);
+void registerJoypadAPIs(sol::state_view& state);
 
 } // namespace LuaInternal

@@ -132,5 +132,5 @@ class LuaInstance : public QObject
     QString m_logs;
     QString m_lastError;
 
-    std::unordered_map<std::string, std::string> m_hints;
+    StrUtils::unordered_string_map<std::string> m_hints;
 };

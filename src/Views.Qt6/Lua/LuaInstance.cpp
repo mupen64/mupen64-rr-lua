@@ -88,13 +88,14 @@ void LuaInstance::appendLog(QStringView text)
 
 std::string LuaInstance::queryHint(std::string_view key) const
 {
+    using namespace std::string_literals;
     auto it = m_hints.find(key);
-    return (it != m_hints.end()) ? it->second : "";
+    return (it != m_hints.end()) ? it->second : ""s;
 }
 
-void LuaInstance::setHint(const std::string &key, const std::string &value)
+void LuaInstance::setHint(std::string_view key, std::string_view value)
 {
-    m_hints[key] = value;
+    m_hints.insert_or_assign(key, value);
 }
 
 void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)

@@ -13,114 +13,104 @@ namespace LuaInternal
 namespace
 {
 
-/** Returns the current controller state of a port, as a Lua table (joypad.get). */
-void pushJoypad(lua_State *L, int port)
+sol::table get(sol::this_state L, std::optional<int> portIn)
 {
-    CoreButtons buttons{};
-    if (auto *ctx = EmuContext::instance())
-    {
-        buttons = ctx->luaControllerInput(port);
-    }
+    const int port = portIn.value_or(1) - 1;
+    if (port < 0 || port >= 4) throw std::invalid_argument("port: 1-4");
 
+    CoreButtons buttons = EmuContext::instance()->luaControllerInput(port);
+
+    // use stack to manually handle setting fields; sol can't do this
+    // properly with bitfields.
     lua_newtable(L);
-#define P(a, s)                                                                                                        \
-    lua_pushboolean(L, buttons.a);                                                                                     \
-    lua_setfield(L, -2, s)
-    P(dr, "right");
-    P(dl, "left");
-    P(dd, "down");
-    P(du, "up");
-    P(start, "start");
-    P(z, "Z");
-    P(b, "B");
-    P(a, "A");
-    P(cr, "Cright");
-    P(cl, "Cleft");
-    P(cd, "Cdown");
-    P(cu, "Cup");
-    P(r, "R");
-    P(l, "L");
-#undef P
-    lua_pushinteger(L, buttons.y);
-    lua_setfield(L, -2, "Y");
-    lua_pushinteger(L, buttons.x);
-    lua_setfield(L, -2, "X");
-}
-
-/** Records a controller state from a Lua table, to be applied on the next input callback (joypad.set). */
-void setJoypad(lua_State *L, int port)
-{
-    CoreButtons keys{};
-#define P(a, s)                                                                                                        \
-    lua_getfield(L, -1, s);                                                                                            \
-    keys.a = static_cast<unsigned>(lua_toboolean(L, -1));                                                              \
-    lua_pop(L, 1)
-    P(dr, "right");
-    P(dl, "left");
-    P(dd, "down");
-    P(du, "up");
-    P(start, "start");
-    P(z, "Z");
-    P(b, "B");
-    P(a, "A");
-    P(cr, "Cright");
-    P(cl, "Cleft");
-    P(cd, "Cdown");
-    P(cu, "Cup");
-    P(r, "R");
-    P(l, "L");
-#undef P
-    lua_getfield(L, -1, "Y");
-    keys.y = static_cast<signed>(lua_tointeger(L, -1));
-    lua_pop(L, 1);
-    lua_getfield(L, -1, "X");
-    keys.x = static_cast<signed>(lua_tointeger(L, -1));
+    {
+        const auto btn = [&](const char* key, bool value) {
+            sol::stack::push(L, value);
+            lua_setfield(L, -2, key);
+        };
+        const auto axis = [&](const char* key, int axis) {
+            sol::stack::push(L, axis);
+            lua_setfield(L, -2, key);
+        };
+        btn("right", buttons.dr);
+        btn("left", buttons.dl);
+        btn("down", buttons.dd);
+        btn("up", buttons.du);
+        btn("start", buttons.start);
+        btn("Z", buttons.z);
+        btn("B", buttons.b);
+        btn("A", buttons.a);
+        btn("Cright", buttons.cr);
+        btn("Cleft", buttons.cl);
+        btn("Cdown", buttons.cd);
+        btn("Cup", buttons.cu);
+        btn("R", buttons.r);
+        btn("L", buttons.l);
+        axis("x", buttons.x);
+        axis("y", buttons.y);
+    }
+    // move the table to the registry to return to sol
+    auto result = sol::table(L, -1);
     lua_pop(L, 1);
 
-    if (auto *ctx = EmuContext::instance())
-    {
-        ctx->luaSetControllerInput(port, keys);
-    }
+    return result;
 }
-
-int joypad_get(lua_State *L)
+void set(sol::this_state L, const sol::table& value, std::optional<int> portIn)
 {
-    int port = static_cast<int>(luaL_optinteger(L, 1, 1)) - 1;
-    if (port < 0 || port >= 4) return luaL_error(L, "port: 1-4");
-    pushJoypad(L, port);
-    return 1;
-}
+    const int port = portIn.value_or(1) - 1;
+    if (port < 0 || port >= 4) throw std::invalid_argument("port: 1-4");
 
-int joypad_set(lua_State *L)
-{
-    int port;
-    if (lua_type(L, 1) == LUA_TTABLE)
-    {
-        port = 0;
-    }
-    else
-    {
-        port = static_cast<int>(luaL_optinteger(L, 1, 1)) - 1;
-    }
-    if (port < 0 || port >= 4) return luaL_error(L, "port: 1-4");
-    if (!lua_istable(L, -1)) return luaL_error(L, "table expected");
-    setJoypad(L, port);
-    return 0;
-}
+    CoreButtons keys {};
 
-const luaL_Reg JOYPAD_FUNCS[] = {
-    {"get", joypad_get},
-    {"set", joypad_set},
-    {nullptr, nullptr},
-};
+    // use stack to manually handle reading fields; sol can't do this
+    // properly with bitfields.
+    value.push();
+    {
+        const auto btn = [&](const char* key) {
+            lua_getfield(L, -1, key);
+            bool value = sol::stack::get<bool>(L, -1);
+            lua_pop(L, 1);
+            return value;
+        };
+        const auto axis = [&](const char* key) {
+            lua_getfield(L, -1, key);
+            int value = sol::stack::get<int>(L, -1);
+            lua_pop(L, 1);
+            return value;
+        };
+        keys.dr = btn("right");
+        keys.dl = btn("left");
+        keys.dd = btn("down");
+        keys.du = btn("up");
+        keys.start = btn("start");
+        keys.z = btn("Z");
+        keys.b = btn("B");
+        keys.a = btn("A");
+        keys.cr = btn("Cright");
+        keys.cl = btn("Cleft");
+        keys.cd = btn("Cdown");
+        keys.cu = btn("Cup");
+        keys.r = btn("R");
+        keys.l = btn("L");
+        keys.x = axis("x");
+        keys.y = axis("y");
+    }
+    lua_pop(L, 1);
+    // clang-format on
+
+    EmuContext::instance()->luaSetControllerInput(port, keys);
+}
 
 } // namespace
 
-void registerJoypadAPIs(lua_State *L)
+void registerJoypadAPIs(sol::state_view& state)
 {
-    lua_newtable(L);
-    luaL_setfuncs(L, JOYPAD_FUNCS, 0);
-    lua_setglobal(L, "joypad");
+    // clang-format on
+    state.create_named_table("joypad",
+        "get", get,
+        "set", set
+    );
+    // clang-format off
 }
 
 } // namespace LuaInternal
