@@ -20,6 +20,7 @@
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
+#include <Common/StrUtils.hpp>
 #include <Core/Types.hpp>
 
 enum class LuaCallbackKey : uint8_t

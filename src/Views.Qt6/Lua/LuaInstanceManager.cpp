@@ -84,9 +84,7 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
 
     if (m_context)
     {
-        connect(m_context, &EmuContext::updateScreen, this, [this]() {
-            dispatchUpdateScreen();
-        });
+        connect(m_context, &EmuContext::updateScreen, this, [this]() { dispatchUpdateScreen(); });
 
         connect(m_context, &EmuContext::luaVI, this, [this]() { dispatchVI(); });
         connect(

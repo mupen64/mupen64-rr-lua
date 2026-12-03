@@ -24,7 +24,8 @@ namespace LuaInternal
 namespace
 {
 
-void handleCallbackImpl(sol::this_state L, LuaCallbackKey key, const sol::main_protected_function& f, bool unregister = false)
+void handleCallbackImpl(
+    sol::this_state L, LuaCallbackKey key, const sol::main_protected_function &f, bool unregister = false)
 {
     auto *inst = getInstance(L);
     if (!inst) return;
@@ -35,7 +36,7 @@ void handleCallbackImpl(sol::this_state L, LuaCallbackKey key, const sol::main_p
         inst->registerCallback(key, f);
 }
 template <LuaCallbackKey key>
-void handleCallback(sol::this_state L, const sol::main_protected_function& f, std::optional<bool> unregisterIn)
+void handleCallback(sol::this_state L, const sol::main_protected_function &f, std::optional<bool> unregisterIn)
 {
     handleCallbackImpl(L, key, f, unregisterIn.value_or(false));
 }
@@ -97,7 +98,7 @@ std::optional<std::string> getHint(sol::this_state L, std::string_view key)
     return inst->queryHint(key);
 }
 
-void setHint(sol::this_state L, std::string_view key, const std::optional<std::string_view>& value)
+void setHint(sol::this_state L, std::string_view key, const std::optional<std::string_view> &value)
 {
     using namespace std::literals;
 
@@ -110,8 +111,7 @@ void setHint(sol::this_state L, std::string_view key, const std::optional<std::s
 sol::object getPref(sol::this_state L, std::string_view pref)
 {
     using namespace std::string_view_literals;
-    if (!qGuiApp)
-        throw std::runtime_error("Qt not initialized!");
+    if (!qGuiApp) throw std::runtime_error("Qt not initialized!");
     if (pref == "theme"sv)
     {
         bool isDark = qGuiApp->palette().color(QPalette::Window).lightness() < 128;
@@ -120,13 +120,8 @@ sol::object getPref(sol::this_state L, std::string_view pref)
     if (pref == "accent_color"sv)
     {
         QColor accent = qGuiApp->palette().color(QPalette::Highlight);
-        sol::table result {L, sol::new_table {0, 4}};
-        result.set(
-            "r", accent.redF(),
-            "g", accent.greenF(),
-            "b", accent.blueF(),
-            "a", accent.alphaF()
-        );
+        sol::table result{L, sol::new_table{0, 4}};
+        result.set("r", accent.redF(), "g", accent.greenF(), "b", accent.blueF(), "a", accent.alphaF());
         return result;
     }
     if (pref == "reduced_motion"sv)

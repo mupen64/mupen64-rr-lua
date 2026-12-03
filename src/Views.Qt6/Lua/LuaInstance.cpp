@@ -96,7 +96,8 @@ std::string LuaInstance::queryHint(std::string_view key) const
 void LuaInstance::setHint(std::string_view key, std::string_view value)
 {
     auto it = m_hints.find(key);
-    if (it != m_hints.end()) {
+    if (it != m_hints.end())
+    {
         it->second = value;
         return;
     }

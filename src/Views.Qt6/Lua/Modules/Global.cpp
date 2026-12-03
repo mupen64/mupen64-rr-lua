@@ -31,7 +31,7 @@ void print(sol::this_state L, sol::variadic_args args)
     {
         if (i != start_idx) out += '\t';
 
-        const char* data = luaL_tolstring(L, i, &len);
+        const char *data = luaL_tolstring(L, i, &len);
         if (data) out += QString::fromUtf8(data, static_cast<qsizetype>(len));
         lua_pop(L, 1);
     }
@@ -41,7 +41,7 @@ void print(sol::this_state L, sol::variadic_args args)
 
 } // namespace
 
-void registerGlobalAPIs(sol::state_view& lua)
+void registerGlobalAPIs(sol::state_view &lua)
 {
     lua.set_function("print", print);
 }

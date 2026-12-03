@@ -23,21 +23,21 @@ LuaInstance *getInstance(lua_State *L);
 /**
  * Registers the global functions.
  */
-void registerGlobalAPIs(sol::state_view& lua);
+void registerGlobalAPIs(sol::state_view &lua);
 
 /**
  * Registers the `emu` table.
  */
-void registerEmuAPIs(sol::state_view& lua);
+void registerEmuAPIs(sol::state_view &lua);
 
 /**
  * Registers the `memory` table.
  */
-void registerMemoryAPIs(sol::state_view& lua);
+void registerMemoryAPIs(sol::state_view &lua);
 
 /**
  * Registers the `joypad` table.
  */
-void registerJoypadAPIs(sol::state_view& state);
+void registerJoypadAPIs(sol::state_view &state);
 
 } // namespace LuaInternal
