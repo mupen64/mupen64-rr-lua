@@ -22,7 +22,7 @@ class LuaRealmManager
     void rebuild_realm_map();
     void add_realm(std::shared_ptr<LuaRealm> env);
     void remove_realm(const LuaRealm *env);
-    void register_functions(lua_State *L, bool trusted);
+    void register_functions(lua_State *L);
 
     friend class LuaRealm;
 

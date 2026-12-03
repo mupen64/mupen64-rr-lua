@@ -6,18 +6,14 @@
 
 #include "lua/LuaRealmManager.hpp"
 
-#include <cstddef>
 #include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <lua.hpp>
-#include <fmt/args.h>
-#include <fmt/format.h>
 
 #include "Common/Assert.hpp"
-#include "Common/I18n.hpp"
 #include "Common/StrUtils.hpp"
 
 #include <lua/LuaWindow.hpp>
@@ -29,6 +25,7 @@
 #include <lua/modules/Emu.hpp>
 #include <lua/modules/Global.hpp>
 #include <lua/modules/Hotkey.hpp>
+#include <lua/modules/I18n.hpp>
 #include <lua/modules/IOHelper.hpp>
 #include <lua/modules/Input.hpp>
 #include <lua/modules/Joypad.hpp>
@@ -37,78 +34,6 @@
 #include <lua/modules/Movie.hpp>
 #include <lua/modules/Savestate.hpp>
 #include <lua/modules/WGUI.hpp>
-
-namespace
-{
-std::string_view i18n_string(lua_State *L, int index)
-{
-    size_t length = 0;
-    const char *value = luaL_checklstring(L, index, &length);
-    return {value, length};
-}
-
-template <bool Trusted> int i18n_add(lua_State *L)
-{
-    const auto key = i18n_string(L, 1);
-    if (!Trusted && key.starts_with("mupen64."))
-        return luaL_argerror(L, 1, "writing to mupen64.* requires Trusted Mode");
-
-    const auto value = i18n_string(L, 2);
-    const auto locale = i18n_string(L, 3);
-    I18n::get().add(std::string(key), std::string(value), std::string(locale));
-    return 0;
-}
-
-int i18n_get(lua_State *L)
-{
-    const auto key = i18n_string(L, 1);
-    const auto value = lua_isnoneornil(L, 2) ? I18n::get().get(key) : I18n::get().get(key, i18n_string(L, 2));
-    lua_pushlstring(L, value.data(), value.size());
-    return 1;
-}
-
-int i18n_has(lua_State *L)
-{
-    lua_pushboolean(L, I18n::get().has(i18n_string(L, 1)));
-    return 1;
-}
-
-int i18n_format(lua_State *L)
-{
-    const auto key = i18n_string(L, 1);
-    const auto translation = I18n::get().get(key);
-    if (translation == key)
-    {
-        lua_pushlstring(L, key.data(), key.size());
-        return 1;
-    }
-    fmt::dynamic_format_arg_store<fmt::format_context> args;
-    for (int i = 2; i <= lua_gettop(L); ++i)
-    {
-        switch (lua_type(L, i))
-        {
-        case LUA_TSTRING: args.push_back(std::string(i18n_string(L, i))); break;
-        case LUA_TNUMBER:
-            if (lua_isinteger(L, i)) args.push_back(static_cast<long long>(lua_tointeger(L, i)));
-            else args.push_back(static_cast<double>(lua_tonumber(L, i)));
-            break;
-        case LUA_TBOOLEAN: args.push_back(lua_toboolean(L, i) != 0); break;
-        default: return luaL_argerror(L, i, "expected a string, number, or boolean");
-        }
-    }
-    try
-    {
-        const auto result = fmt::vformat(translation, args);
-        lua_pushlstring(L, result.data(), result.size());
-        return 1;
-    }
-    catch (const fmt::format_error &error)
-    {
-        return luaL_error(L, "%s", error.what());
-    }
-}
-
-} // namespace
 
 const luaL_Reg GLOBAL_FUNCS[] = {{"print", LuaCore::Global::print}, {"tostringex", LuaCore::Global::tostringexs},
     {"stop", LuaCore::Global::StopScript}, {NULL, NULL}};
@@ -235,6 +160,9 @@ const luaL_Reg CLIPBOARD_FUNCS[] = {{"get", LuaCore::Clipboard::get},
 
 const luaL_Reg DIALOGS_FUNCS[] = {{"show_notification", LuaCore::Dialogs::show_notification}, {NULL, NULL}};
 
+const luaL_Reg I18N_FUNCS[] = {{"add", LuaCore::I18n::add}, {"get", LuaCore::I18n::get}, {"has", LuaCore::I18n::has},
+    {"format", LuaCore::I18n::format}, {nullptr, nullptr}};
+
 const std::pair<std::string, lua_CFunction> OVERRIDE_FUNCS[] = {{"os.exit", LuaCore::Global::Exit}};
 
 static void register_as_package(lua_State *lua_state, const char *name, const luaL_Reg *regs)
@@ -270,15 +198,12 @@ static void register_function(lua_State *L, const std::string &name, const lua_C
     lua_pop(L, 1);
 }
 
-void LuaRealmManager::register_functions(lua_State *L, bool trusted)
+void LuaRealmManager::register_functions(lua_State *L)
 {
     luaL_openlibs(L);
 
-    const luaL_Reg i18n_funcs[] = {{"add", trusted ? i18n_add<true> : i18n_add<false>}, {"get", i18n_get},
-        {"has", i18n_has}, {"format", i18n_format}, {nullptr, nullptr}};
-
     register_as_package(L, nullptr, GLOBAL_FUNCS);
-    register_as_package(L, "i18n", i18n_funcs);
+    register_as_package(L, "i18n", I18N_FUNCS);
     register_as_package(L, "emu", EMU_FUNCS);
     register_as_package(L, "memory", MEMORY_FUNCS);
     register_as_package(L, "debugger", DEBUGGER_FUNCS);
