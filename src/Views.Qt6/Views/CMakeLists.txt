@@ -13,7 +13,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Views
         "ConfigHotkeysPage.qml"
         "ConfigWindow.qml"
         "DialogService.qml"
-        "LuaScriptManager.qml"
+        "LuaScriptWindow.qml"
         "MainWindow.qml"
         "MovieDialog.qml"
         "RomBrowser.qml"
