@@ -167,6 +167,11 @@ ApplicationWindow {
         onTriggered: core.invalidateVisuals()
     }
 
+    LuaInstanceManager {
+        id: luaManager
+        context: core
+    }
+
     // Settings objects
     // =====================================
 
@@ -201,12 +206,7 @@ ApplicationWindow {
         settingsPaths: settingsPaths
     }
 
-    LuaInstanceManager {
-        id: luaManager
-        context: core
-    }
-
-    LuaScriptManager {
+    LuaScriptWindow {
         id: diaLuaManager
         instanceManager: luaManager
     }

@@ -13,7 +13,9 @@
 #include <QFileInfo>
 #include <qobject.h>
 #include <qtypes.h>
+#include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 LuaInstance::LuaInstance(QObject *parent) : QObject(parent)
@@ -34,14 +36,15 @@ QString LuaInstance::name() const
 {
     if (!m_name.isEmpty()) return m_name;
     if (!m_path.isEmpty()) return QFileInfo(m_path).fileName();
-    return tr("Untitled Script");
+    //% "Untitled Script"
+    return qtTrId("lua.noScriptTitle");
 }
 
-void LuaInstance::setPath(const QString &path)
+void LuaInstance::setPath(QStringView path)
 {
     if (m_path == path) return;
-    m_path = path;
-    m_name = QFileInfo(path).fileName();
+    m_path = path.toString();
+    m_name = QFileInfo(m_path).fileName();
     pathChanged();
     nameChanged();
 }
@@ -71,7 +74,7 @@ void LuaInstance::clearLogs()
     logsChanged();
 }
 
-void LuaInstance::appendLog(const QString &text)
+void LuaInstance::appendLog(QStringView text)
 {
     constexpr qsizetype MAX_LOG_LENGTH = 0x10000;
     m_logs.append(text);
@@ -83,79 +86,75 @@ void LuaInstance::appendLog(const QString &text)
     logsChanged();
 }
 
-std::string LuaInstance::queryHint(const std::string &key) const
+std::string LuaInstance::queryHint(std::string_view key) const
+{
+    using namespace std::string_literals;
+    auto it = m_hints.find(key);
+    return (it != m_hints.end()) ? it->second : ""s;
+}
+
+void LuaInstance::setHint(std::string_view key, std::string_view value)
 {
     auto it = m_hints.find(key);
-    return (it != m_hints.end()) ? it->second : "";
-}
-
-void LuaInstance::setHint(const std::string &key, const std::string &value)
-{
-    m_hints[key] = value;
-}
-
-void LuaInstance::registerCallback(LuaCallbackKey key, int luaFuncIndex)
-{
-    if (!m_l) return;
-    lua_pushvalue(m_l, luaFuncIndex);
-    int ref = luaL_ref(m_l, LUA_REGISTRYINDEX);
-    m_callbacks[key].push_back(ref);
-}
-
-void LuaInstance::unregisterCallback(LuaCallbackKey key, int luaFuncIndex)
-{
-    if (!m_l) return;
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end()) return;
-
-    for (auto iter = it->second.begin(); iter != it->second.end(); ++iter)
+    if (it != m_hints.end())
     {
-        lua_rawgeti(m_l, LUA_REGISTRYINDEX, *iter);
-        bool match = lua_rawequal(m_l, -1, luaFuncIndex);
-        lua_pop(m_l, 1);
-        if (match)
-        {
-            luaL_unref(m_l, LUA_REGISTRYINDEX, *iter);
-            it->second.erase(iter);
-            break;
-        }
+        it->second = value;
+        return;
     }
+    m_hints.emplace(key, value);
+}
+
+void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)
+{
+    if (!m_lua) return;
+    m_callbacks[key].emplace_back(state(), func, m_errorHandler);
+}
+
+bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_reference &func)
+{
+    if (!m_lua) return false;
+
+    auto it = m_callbacks.find(key);
+    if (it == m_callbacks.end()) return false;
+
+    // find the callback by identicality
+    auto &callbacks = it->second;
+    auto match = std::ranges::find_if(callbacks, [&](const auto &callback) { return callback == func; });
+    if (match == callbacks.end()) return false;
+
+    callbacks.erase(match);
+    return true;
 }
 
 void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
 {
-    if (!m_l || !m_running) return;
+    if (!m_lua || !m_running) return;
+    lua_State *L = state();
 
     auto it = m_callbacks.find(key);
     if (it == m_callbacks.end() || it->second.empty())
     {
-        if (nargs > 0) lua_pop(m_l, nargs);
+        // pop arguments off the stack
+        sol::stack::remove(L, -nargs, nargs);
         return;
     }
 
-    std::vector<int> refs = it->second;
-    for (int ref : refs)
+    // refers to the arguments on the stack; each call pushes its own copy of them
+    const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
+
+    // iterate over a copy, because callbacks can register or unregister callbacks while they run
+    const auto callbacks = it->second;
+    for (const auto &callback : callbacks)
     {
-        lua_rawgeti(m_l, LUA_REGISTRYINDEX, ref);
-        if (lua_isfunction(m_l, -1))
+        sol::protected_function_result result = callback(args);
+        if (!result.valid())
         {
-            for (int i = 0; i < nargs; ++i)
-            {
-                lua_pushvalue(m_l, -(nargs + 1));
-            }
-            if (lua_pcall(m_l, nargs, 0, 0) != LUA_OK)
-            {
-                const char *err = lua_tostring(m_l, -1);
-                appendLog(QString("[Error callback] %1\n").arg(err ? err : ""));
-                lua_pop(m_l, 1);
-            }
-        }
-        else
-        {
-            lua_pop(m_l, 1);
+            sol::error err = result;
+            appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
         }
     }
-    if (nargs > 0) lua_pop(m_l, nargs);
+    // pop arguments off the stack
+    sol::stack::remove(L, -nargs, nargs);
 }
 
 void LuaInstance::dispatchVI()
@@ -168,17 +167,12 @@ void LuaInstance::dispatchUpdateScreen()
     invokeCallback(LuaCallbackKey::UpdateScreen);
 }
 
-void LuaInstance::dispatchPaint()
-{
-    invokeCallback(LuaCallbackKey::Paint);
-}
-
 void LuaInstance::dispatchInput(int controllerIndex)
 {
-    if (!m_l || !m_running) return;
+    if (!m_lua || !m_running) return;
     ++m_inputCount;
     // the official API passes a 0-based controller index (see emu.atinput)
-    lua_pushinteger(m_l, controllerIndex);
+    sol::stack::push(state(), controllerIndex);
     invokeCallback(LuaCallbackKey::Input, 1);
 }
 
@@ -206,115 +200,122 @@ bool LuaInstance::start()
 {
     if (m_running) return false;
 
-    // a new attempt starts clean: stale errors must not linger in the UI
+    // remove any previously set error (it isn't applicable)
     setLastError(QString());
+
+    // reset any local state
     m_inputCount = 0;
 
     if (m_path.isEmpty())
     {
-        QString err = tr("Script path is empty");
+        //% "Script path is empty"
+        QString err = qtTrId("lua.error.emptyScriptPath");
         appendLog(err + "\n");
         setLastError(err);
         return false;
     }
 
-    const QString &localPath = m_path;
-
-    if (!QFile::exists(localPath))
+    if (!QFile::exists(m_path))
     {
-        QString err = tr("Script file does not exist: %1").arg(localPath);
+        //% "Script file does not exist: %1"
+        QString err = qtTrId("lua.error.scriptDoesNotExist").arg(m_path);
         appendLog(err + "\n");
         setLastError(err);
         return false;
     }
 
-    m_l = luaL_newstate();
-    if (!m_l)
-    {
-        QString err = tr("Failed to allocate Lua state");
-        appendLog(err + "\n");
-        setLastError(err);
+    sol::state &lua = m_lua.emplace();
+    lua.open_libraries();
+    m_errorHandler = sol::main_protected_function::get_default_handler(lua);
+
+    // store a pointer to the current instance on the registry
+    lua.registry()[LuaInternal::INSTANCE_KEY] = sol::lightuserdata_value(this);
+
+    QString error;
+    const auto check = [&error](sol::protected_function_result result) {
+        if (result.valid()) return true;
+        sol::error err = result;
+        error = QString::fromUtf8(err.what());
         return false;
-    }
-
-    luaL_openlibs(m_l);
-
-    lua_pushlightuserdata(m_l, this);
-    lua_setfield(m_l, LUA_REGISTRYINDEX, "__lua_instance");
+    };
 
     // Mirrors LuaRealm::start() on Windows. Each step must succeed before the next one runs: in particular, the user
     // script must never run if a prelude failed, as that could compromise the sandbox.
     const bool ok = [&] {
         // API definitions and stubs; the native functions registered below replace them.
-        if (LuaInternal::doStringView(m_l, LuaResources::api())) return false;
+        if (!check(lua.safe_script(LuaResources::api(), sol::script_pass_on_error, "=api.lua"))) return false;
 
-        LuaInternal::registerGlobalAPIs(m_l);
-        LuaInternal::registerEmuAPIs(m_l);
-        LuaInternal::registerMemoryAPIs(m_l);
-        LuaInternal::registerJoypadAPIs(m_l);
+        LuaInternal::registerGlobalAPIs(lua);
+        LuaInternal::registerEmuAPIs(lua);
+        LuaInternal::registerMemoryAPIs(lua);
+        LuaInternal::registerJoypadAPIs(lua);
 
-        if (LuaInternal::doStringView(m_l, LuaResources::inspect())) return false;
+        // import inspect.lua
+        if (!check(lua.safe_script(LuaResources::inspect(), sol::script_pass_on_error, "=inspect.lua"))) return false;
 
-        lua_getglobal(m_l, "__mupen_apply_shims");
-        if (!lua_isfunction(m_l, -1))
+        // apply compatibility shims defined in API
+        sol::optional<sol::protected_function> applyShims = lua["__mupen_apply_shims"];
+        if (!applyShims)
         {
-            lua_pushstring(m_l, "__mupen_apply_shims is not defined");
+            error = QStringLiteral("__mupen_apply_shims is not defined");
             return false;
         }
-        if (lua_pcall(m_l, 0, 0, 0)) return false;
-        lua_pushnil(m_l);
-        lua_setglobal(m_l, "__mupen_apply_shims");
+        if (!check((*applyShims)())) return false;
+        // we don't want to expose the shim function to the script
+        lua["__mupen_apply_shims"] = sol::lua_nil;
 
-        if (!m_trusted && LuaInternal::doStringView(m_l, LuaResources::sandbox())) return false;
+        // apply sandbox.lua if not trusted
+        if (!m_trusted && !check(lua.safe_script(LuaResources::sandbox(), sol::script_pass_on_error, "=sandbox.lua")))
+            return false;
 
-        return luaL_dofile(m_l, localPath.toUtf8().constData()) == LUA_OK;
+        return check(lua.safe_script_file(m_path.toStdString(), sol::script_pass_on_error));
     }();
 
     if (!ok)
     {
-        const char *msg = lua_tostring(m_l, -1);
-        QString err = QString::fromUtf8(msg ? msg : "Unknown Lua error");
-        appendLog(QString("[Error] %1\n").arg(err));
-        setLastError(err);
-        errorOccurred(err);
+        // log the error
+        appendLog(QString("[Error] %1\n").arg(error));
+        setLastError(error);
+
+        // stop the engine completely
+        errorOccurred(error);
         stop();
         return false;
     }
 
+    // mark the script as running
     m_running = true;
     runningChanged();
     started();
-    appendLog(tr("Script started: %1\n").arg(name()));
+    //% "Script started: %1"
+    appendLog(qtTrId("lua.info.scriptStarted").arg(name()) + u'\n');
     return true;
 }
 
 void LuaInstance::stop()
 {
-    if (!m_running && !m_l) return;
+    if (!m_running && !m_lua) return;
 
-    if (m_l)
+    if (m_lua)
     {
         invokeCallback(LuaCallbackKey::Stop);
 
-        for (auto &[key, refs] : m_callbacks)
-        {
-            for (int ref : refs)
-            {
-                luaL_unref(m_l, LUA_REGISTRYINDEX, ref);
-            }
-        }
+        // references must be released before their state closes
         m_callbacks.clear();
+        m_errorHandler.reset();
 
-        lua_close(m_l);
-        m_l = nullptr;
+        // free the Lua state; m_lua is emptied first so finalizers can't register callbacks on the closing state
+        auto closing = std::exchange(m_lua, std::nullopt);
     }
 
     if (m_running)
     {
+        // mark the script as stopped
         m_running = false;
         runningChanged();
         stopped();
-        appendLog(tr("Script stopped: %1\n").arg(name()));
+        //% "Script stopped: %1"
+        appendLog(qtTrId("lua.info.scriptStopped").arg(name()) + u'\n');
     }
 }
 

@@ -69,61 +69,6 @@ if (MSVC)
     target_link_options(Mupen64RR_Views_Qt6 PRIVATE "/MANIFESTUAC:NO")
 endif()
 
-# QML FILES
-# ===================================
-
-# set(qml_sources
-#     "Views/ConfigWindow.qml"
-#     "Views/DialogService.qml"
-#     "Views/MainWindow.qml"
-#     "Views/RomBrowser.qml"
-#     "Views/RomBrowserCell.qml"
-# )
-# set(qml_settings_sources
-#     "Views/Settings/Actions.qml"
-#     "Views/Settings/Core.qml"
-#     "Views/Settings/Paths.qml"
-# )
-# set(qml_config_pages
-#     "Views/Config/EmulationPage.qml"
-#     "Views/Config/FoldersPage.qml"
-#     "Views/Config/HotkeysPage.qml"
-# )
-# # rename settings pages and mark singletons
-# foreach(item IN LISTS qml_settings_sources)
-#     string(REGEX REPLACE
-#         "Views/Settings/(.+)\\.qml" "Settings\\1" page_typename
-#         "${item}"
-#     )
-#     set_source_files_properties("${item}" PROPERTIES
-#         QT_QML_SOURCE_TYPENAME "${page_typename}"
-#     )
-# endforeach()
-# # rename config type names
-# foreach(item IN LISTS qml_config_pages)
-#     string(REGEX REPLACE
-#         "Views/Config/(.+)\\.qml" "Config\\1" page_typename
-#         "${item}"
-#     )
-#     # message(STATUS "${item} -> ${page_typename}")
-#     set_source_files_properties("${item}" PROPERTIES
-#         QT_QML_SOURCE_TYPENAME "${page_typename}"
-#     )
-# endforeach()
-
-# qt_add_qml_module(Mupen64RR_Views_Qt6
-#     URI "Mupen64"
-#     IMPORTS
-#         TARGET Mupen64RR_Views_Qt6_Actions
-#         TARGET Mupen64RR_Views_Qt6_Components
-#         TARGET Mupen64RR_Views_Qt6_Config
-#         TARGET Mupen64RR_Views_Qt6_Core
-#         TARGET Mupen64RR_Views_Qt6_Utils
-#         TARGET Mupen64RR_Views_Qt6_Views
-#     SOURCES
-#         "Main.cpp"
-# )
-
 # ASSETS
 # ===================================
 
