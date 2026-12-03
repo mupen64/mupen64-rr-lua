@@ -37,6 +37,14 @@ retest.attach_coverage(
 )
 
 retest.describe('i18n', function()
+    retest.it('allows reads of built-in translations and rejects untrusted writes to reserved keys', function()
+        local key = 'mupen64.statusbar.state.loading'
+        retest.expect(i18n.get(key, 'en-us')).to.equal('Loading')
+        retest.expect((pcall(i18n.add, key, 'Replaced', 'en-us'))).to.equal(false)
+        retest.expect(i18n.get(key, 'en-us')).to.equal('Loading')
+        retest.expect((pcall(i18n.add, 'mupen64.lua_test_new', 'New', 'lua_test_en'))).to.equal(false)
+    end)
+
     retest.it('registers, looks up, and formats translations', function()
         i18n.add('lua_test_greeting', 'Hello, {}!', 'lua_test_en')
         i18n.add('lua_test_greeting', 'Bonjour', 'lua_test_fr')

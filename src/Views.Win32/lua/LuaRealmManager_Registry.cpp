@@ -47,9 +47,12 @@ std::string_view i18n_string(lua_State *L, int index)
     return {value, length};
 }
 
-int i18n_add(lua_State *L)
+template <bool Trusted> int i18n_add(lua_State *L)
 {
     const auto key = i18n_string(L, 1);
+    if (!Trusted && key.starts_with("mupen64."))
+        return luaL_argerror(L, 1, "writing to mupen64.* requires Trusted Mode");
+
     const auto value = i18n_string(L, 2);
     const auto locale = i18n_string(L, 3);
     I18n::get().add(std::string(key), std::string(value), std::string(locale));
@@ -105,8 +108,6 @@ int i18n_format(lua_State *L)
     }
 }
 
-const luaL_Reg I18N_FUNCS[] = {{"add", i18n_add}, {"get", i18n_get},
-    {"has", i18n_has}, {"format", i18n_format}, {nullptr, nullptr}};
 } // namespace
 
 const luaL_Reg GLOBAL_FUNCS[] = {{"print", LuaCore::Global::print}, {"tostringex", LuaCore::Global::tostringexs},
@@ -269,12 +270,15 @@ static void register_function(lua_State *L, const std::string &name, const lua_C
     lua_pop(L, 1);
 }
 
-void LuaRealmManager::register_functions(lua_State *L)
+void LuaRealmManager::register_functions(lua_State *L, bool trusted)
 {
     luaL_openlibs(L);
 
+    const luaL_Reg i18n_funcs[] = {{"add", trusted ? i18n_add<true> : i18n_add<false>}, {"get", i18n_get},
+        {"has", i18n_has}, {"format", i18n_format}, {nullptr, nullptr}};
+
     register_as_package(L, nullptr, GLOBAL_FUNCS);
-    register_as_package(L, "i18n", I18N_FUNCS);
+    register_as_package(L, "i18n", i18n_funcs);
     register_as_package(L, "emu", EMU_FUNCS);
     register_as_package(L, "memory", MEMORY_FUNCS);
     register_as_package(L, "debugger", DEBUGGER_FUNCS);

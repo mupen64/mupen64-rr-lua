@@ -2909,6 +2909,7 @@ function __mupen_apply_shims()
 end
 
 ---Register or replace a translation for a locale.
+---Overwriting `mupen64.*` requires trusted mode.
 ---@param key string
 ---@param value string
 ---@param locale string

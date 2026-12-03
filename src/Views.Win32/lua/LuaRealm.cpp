@@ -82,7 +82,7 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
         goto fail;
     }
 
-    LuaRealmManager::instance().register_functions(env->l());
+    LuaRealmManager::instance().register_functions(env->l(), trusted);
 
     if (luaL_dostring(env->l(), inspect_lua_code().c_str()))
     {

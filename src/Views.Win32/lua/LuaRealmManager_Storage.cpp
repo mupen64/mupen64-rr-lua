@@ -65,6 +65,6 @@ void LuaRealmManager::add(const std::shared_ptr<LuaRealm> &env)
         DialogService::show_dialog(message, "Lua", CoreMessageTone::Error);
         return 0;
     });
-    LuaRealmManager::instance().register_functions(env->l());
+    LuaRealmManager::instance().register_functions(env->l(), false);
     env->renderer.initialize();
 }
