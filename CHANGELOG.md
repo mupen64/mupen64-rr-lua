@@ -30,6 +30,7 @@
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.   
 - Fixed issues with framebuffer staleness related to savestates. 
 - Fixed a framebuffer emulation inaccuracy.
+- Fixed assigning certain non-ASCII hotkeys (like `ä`) not working as expected.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance
