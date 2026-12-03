@@ -10,6 +10,7 @@
 #include "OpenGL.hpp"
 #include "RSP.hpp"
 #include "Config.hpp"
+#include "FrameBuffer.hpp"
 #include <cstdint>
 #include <cwchar>
 #include <format>
@@ -28,20 +29,6 @@ static void log_shim(const wchar_t *str)
 
 M64RRSpec::PluginInit *g_plugin;
 const M64RRSpec::WindowingAPI *g_wsi;
-
-static bool init_rsp_thread()
-{
-    if (RSP.thread)
-    {
-        RSP_SendMessage(RSPMSG_START);
-        return true;
-    }
-
-    RSP.halt = FALSE;
-    RSP.thread = std::make_unique<std::jthread>(RSP_ThreadProc);
-    RSP_SendMessage(RSPMSG_START);
-    return true;
-}
 
 EXPORT void CALL M64RRGetMetadata(M64RRSpec::PluginMetadata *metadata)
 {
@@ -79,17 +66,20 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         init_count--;
         if (init_count > 0) break;
 
-        if (!RSP.thread) break;
-        if (RSP.busy) RSP.halt = TRUE;
-        RSP_SendMessage(RSPMSG_CLOSE);
-        RSP.thread->join();
-        RSP.thread.reset();
+        RSP_StopWorker();
         break;
     case M64RRSpec::Event::Type::RomOpened:
-        init_rsp_thread();
+        Config_LoadConfig();
+        RSP_StartWorker(framebuffer_emulation);
         break;
     case M64RRSpec::Event::Type::RomClosed:
         RSP_SendMessage(RSPMSG_BLACKOUT);
+        break;
+    case M64RRSpec::Event::Type::RdramRestored:
+        if (FrameBuffer_Enabled()) RSP_SendMessage(RSPMSG_RESTORE);
+        break;
+    case M64RRSpec::Event::Type::Present:
+        if (FrameBuffer_Enabled()) RSP_SendMessage(RSPMSG_PRESENT);
         break;
     default:
         break;
@@ -98,24 +88,29 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
 
 EXPORT void CALL M64RRProcessDList(void)
 {
-    if (RSP.thread)
-    {
-        RSP_SendMessage(RSPMSG_PROCESSDLIST);
-    }
+    RSP_SendMessage(RSPMSG_PROCESSDLIST);
 }
 
 EXPORT void CALL M64RRReadVideo(void *buffer, int32_t *width, int32_t *height)
 {
     if (width) *width = OGL.width;
     if (height) *height = OGL.height;
-    if (buffer)
-    {
-        gCapturedPixels = buffer;
-        if (RSP.thread)
-        {
-            RSP_SendMessage(RSPMSG_READPIXELS);
-        }
-    }
+    if (buffer) RSP_SendMessage(RSPReadPixels{buffer});
+}
+
+EXPORT void CALL M64RRFBRead(uint32_t address)
+{
+    if (FrameBuffer_Enabled()) RSP_SendMessage(RSPFramebufferRead{address});
+}
+
+EXPORT void CALL M64RRFBWrite(uint32_t address, uint32_t size)
+{
+    if (FrameBuffer_Enabled()) RSP_SendMessage(RSPFramebufferWrite{address, size});
+}
+
+EXPORT void CALL M64RRFBGetFrameBufferInfo(CoreFBInfo info[6])
+{
+    FrameBuffer_GetInfo(info);
 }
 
 #ifndef _WIN32

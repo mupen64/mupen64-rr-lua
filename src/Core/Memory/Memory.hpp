@@ -14,6 +14,7 @@
 
 int32_t init_memory();
 void sync_rdram_framebuffers();
+void reset_rdram_framebuffers();
 constexpr uint32_t addr_mask = 0x7FFFFF;
 #define read_word_in_memory() readmem[address >> 16]()
 #define read_byte_in_memory() readmemb[address >> 16]()

@@ -689,6 +689,8 @@ void CoreUtil::clear_plugin_funcs(CoreParams &params)
     params.video_vi_status_changed = [](auto...) {};
     params.video_vi_width_changed = [](auto...) {};
     params.video_get_video_size = [](auto...) {};
+    params.video_rdram_restored = {};
+    params.video_present = {};
     params.video_fb_read = [](auto...) {};
     params.video_fb_write = [](auto...) {};
     params.video_fb_get_frame_buffer_info = [](auto...) {};

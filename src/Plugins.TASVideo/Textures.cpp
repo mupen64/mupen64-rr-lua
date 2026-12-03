@@ -289,7 +289,6 @@ void TextureCache_Init()
     cache.dummy->crc = 0;
     cache.dummy->format = 0;
     cache.dummy->size = 0;
-    cache.dummy->frameBufferTexture = FALSE;
     cache.dummy->width = 2;
     cache.dummy->height = 2;
     cache.dummy->realWidth = 0;
@@ -392,8 +391,6 @@ void TextureCache_RemoveBottom()
 
     glDeleteTextures(1, &cache.bottom->glName);
     cache.cachedBytes -= cache.bottom->textureBytes;
-
-    if (cache.bottom->frameBufferTexture) FrameBuffer_RemoveBuffer(cache.bottom->address);
 
     if (cache.bottom == cache.top) cache.top = NULL;
 
@@ -729,6 +726,7 @@ void TextureCache_UpdateBackground()
     u32 numBytes = gSP.bgImage.width * gSP.bgImage.height << gSP.bgImage.size >> 1;
     u32 crc;
 
+    FrameBuffer_Resolve(gSP.bgImage.address, numBytes);
     crc = CRC_Calculate(0xFFFFFFFF, &RDRAM[gSP.bgImage.address], numBytes);
 
     if (gSP.bgImage.format == G_IM_FMT_CI)
@@ -784,7 +782,6 @@ void TextureCache_UpdateBackground()
     cache.current[0]->line = 0;
     cache.current[0]->tMem = 0;
     cache.current[0]->lastDList = RSP.DList;
-    cache.current[0]->frameBufferTexture = FALSE;
 
     cache.current[0]->realWidth = pow2(gSP.bgImage.width);
     cache.current[0]->realHeight = pow2(gSP.bgImage.height);
@@ -812,11 +809,6 @@ void TextureCache_Update(u32 t)
     if (gDP.textureMode == TEXTUREMODE_BGIMAGE)
     {
         TextureCache_UpdateBackground();
-        return;
-    }
-    else if (gDP.textureMode == TEXTUREMODE_FRAMEBUFFER)
-    {
-        FrameBuffer_ActivateBufferTexture(t, gDP.loadTile->frameBuffer);
         return;
     }
 
@@ -903,12 +895,6 @@ void TextureCache_Update(u32 t)
         else
             height = lineHeight;
     }
-
-    /*	if (gDP.loadTile->frameBuffer)
-        {
-            FrameBuffer_ActivateBufferTexture( t, gDP.loadTile->frameBuffer );
-            return;
-        }*/
 
     clampWidth = gSP.textureTile[t]->clamps ? tileWidth : width;
     clampHeight = gSP.textureTile[t]->clampt ? tileHeight : height;
@@ -997,7 +983,6 @@ void TextureCache_Update(u32 t)
     cache.current[t]->line = gSP.textureTile[t]->line;
     cache.current[t]->tMem = gSP.textureTile[t]->tmem;
     cache.current[t]->lastDList = RSP.DList;
-    cache.current[t]->frameBufferTexture = FALSE;
 
     /*	if (cache.current[t]->clampS)
             cache.current[t]->realWidth = pow2( clampWidth );

@@ -38,6 +38,7 @@ static void apply(HWND hWndDlg)
     OGL.filterScale = SendDlgItemMessage(hWndDlg, IDC_FSCALE, TBM_GETPOS, 0, 0);
     OGL.fog = (SendDlgItemMessage(hWndDlg, IDC_FOG, BM_GETCHECK, 0, 0) == BST_CHECKED);
     OGL.msaa = (SendDlgItemMessage(hWndDlg, IDC_MSAA, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 4 : 0;
+    framebuffer_emulation = IsDlgButtonChecked(hWndDlg, IDC_FRAMEBUFFER_EMULATION) == BST_CHECKED;
     OGL.originAdjust = (OGL.textureFilter == TextureFilter::SaI ? 0.25 : 0.50);
     OGL.ignoreScissor = (SendDlgItemMessage(hWndDlg, IDC_SCISSOR, BM_GETCHECK, 0, 0) == BST_CHECKED);
     OGL.clear_override = (SendDlgItemMessage(hWndDlg, IDC_CLEAR, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -66,7 +67,7 @@ static void apply(HWND hWndDlg)
         OGL.windowedWidth != prev_OGL.windowedWidth || OGL.windowedHeight != prev_OGL.windowedHeight ||
         OGL.usePolygonStipple != prev_OGL.usePolygonStipple;
 
-    if (RSP.thread && needs_restart)
+    if (needs_restart)
     {
         RSP_SendMessage(RSPMSG_RESTART);
     }
@@ -118,6 +119,7 @@ BOOL CALLBACK ConfigDlgProc(HWND hWndDlg, UINT message, WPARAM wParam, LPARAM lP
         }
         ComboBox_SetCurSel(GetDlgItem(hWndDlg, IDC_ASPECT), (int)OGL.aspectMode);
 
+        CheckDlgButton(hWndDlg, IDC_FRAMEBUFFER_EMULATION, framebuffer_emulation ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessage(hWndDlg, IDC_STRETCH_BACKGROUNDS, BM_SETCHECK,
             OGL.stretchBackgrounds ? (LPARAM)BST_CHECKED : (LPARAM)BST_UNCHECKED, 0);
         SendDlgItemMessage(hWndDlg, IDC_STRETCH_FULLSCREEN_RECTS, BM_SETCHECK,

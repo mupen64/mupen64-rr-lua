@@ -21,6 +21,8 @@ struct ZESpecFuncs
     ZESpec::VISTATUSCHANGED video_vi_status_changed;
     ZESpec::VIWIDTHCHANGED video_vi_width_changed;
     ZESpec::GETVIDEOSIZE video_get_video_size;
+    void (*video_rdram_restored)();
+    void (*video_present)();
     ZESpec::FBREAD video_fb_read;
     ZESpec::FBWRITE video_fb_write;
     ZESpec::FBGETFRAMEBUFFERINFO video_fb_get_frame_buffer_info;

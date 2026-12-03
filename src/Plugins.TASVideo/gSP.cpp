@@ -51,7 +51,7 @@ void gSPLoadUcodeEx(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
     if (ucode->type != NONE)
         GBI_MakeCurrent(ucode);
     else
-        RSP_PostMessage(RSPMSG_CLOSE);
+        RSP.halt = TRUE;
 
     DebugMsg(L"gSPLoadUcodeEx( 0x%08X, 0x%08X, %i );\n", uc_start, uc_dstart, uc_dsize);
 }
@@ -88,6 +88,7 @@ void gSPProcessVertex(u32 v)
 
     if (gSP.matrix.billboard)
     {
+        gSP.vertices[v].originalX += gSP.vertices[0].originalX;
         gSP.vertices[v].x += gSP.vertices[0].x;
         gSP.vertices[v].y += gSP.vertices[0].y;
         gSP.vertices[v].z += gSP.vertices[0].z;
@@ -1404,11 +1405,8 @@ void gSPObjSprite(u32 sp)
     gDPSetTileSize(0, 0, 0, (imageW - 1) << 2, (imageH - 1) << 2);
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
 
-    OGL_SetOrthoProjection(0.0f, VI.width, VI.height, 0.0f, 0.0f, 32767.0f);
-    OGL_AddTriangle(gSP.vertices, 0, 1, 2);
-    OGL_AddTriangle(gSP.vertices, 0, 2, 3);
-    OGL_DrawTriangles();
-    OGL_SetIdentityProjection();
+    for (int i = 0; i < 4; ++i) gSP.vertices[i].originalX = gSP.vertices[i].x;
+    OGL_DrawSprite(gSP.vertices);
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
     gDP.colorImage.changed = TRUE;

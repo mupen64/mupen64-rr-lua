@@ -26,14 +26,13 @@
 
 GLInfo OGL{};
 
-void *gCapturedPixels; // pointer to buffer to fill
-
 // static SDL_Window *g_sdl_window;
 // static SDL_GLContext g_sdl_context;
 
 static M64RRSpec::GLContext *g_wsi_context;
 
 static GLuint g_fbo = 0;
+static u32 native_width, native_height;
 static GLuint g_color_rbo = 0;
 static GLuint g_aux_rbo = 0;
 static GLenum g_read_format = GL_RGBA;
@@ -46,15 +45,15 @@ static void OGL_UploadVertices(GLsizei count)
     glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(GLVertex), OGL.vertices);
 }
 
-void OGL_ReadPixels()
+void OGL_ReadPixels(void *pixels_buffer)
 {
-    if (!gCapturedPixels) return;
+    if (!pixels_buffer) return;
 
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
-    glReadPixels(0, 0, OGL.width, OGL.height, g_read_format, GL_UNSIGNED_BYTE, gCapturedPixels);
+    glReadPixels(0, 0, OGL.width, OGL.height, g_read_format, GL_UNSIGNED_BYTE, pixels_buffer);
     if (g_read_format == GL_BGRA) return;
 
-    auto pixels = (uint8_t *)gCapturedPixels;
+    auto pixels = (uint8_t *)pixels_buffer;
     const size_t count = (size_t)OGL.width * OGL.height;
     for (size_t i = 0; i < count; i++)
     {
@@ -310,7 +309,6 @@ bool OGL_Start()
     if (!OGL.context_initialized && !OGL_InitContext()) return FALSE;
 
     TextureCache_Init();
-    FrameBuffer_Init();
     Combiner_Init();
 
     gSP.changed = gDP.changed = 0xFFFFFFFF;
@@ -321,18 +319,88 @@ bool OGL_Start()
 
 void OGL_Stop()
 {
+    if (!OGL.context_initialized) return;
+    native_width = native_height = 0;
     Combiner_Destroy();
-    FrameBuffer_Destroy();
+    FrameBuffer_Commit();
+    FrameBuffer_Discard();
     TextureCache_Destroy();
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
 
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glFinish();
 }
 
+void OGL_ClearOutput()
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    const auto scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+}
+
+void OGL_Present(bool restore_from_ram)
+{
+    VI_UpdateSize();
+    OGL_UpdateScale();
+    FrameBuffer_Present(
+        g_fbo, OGL.adjustOffset, OGL.adjustOffset + OGL.width * OGL.adjustScale, OGL.height, restore_from_ram);
+}
+
+static bool OGL_BindDrawTarget(float bottom)
+{
+    if (!FrameBuffer_Enabled())
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+        return false;
+    }
+
+    const float clipped = std::clamp(std::min(bottom, gDP.scissor.lry), 1.0f, 4096.0f);
+    const u32 rows = static_cast<u32>(std::ceil(clipped));
+    if (native_height && rows > native_height && OGL.numVertices) OGL_DrawTriangles();
+
+    u32 width = 0, height = 0;
+    const bool native = FrameBuffer_BindColor(rows, width, height);
+    if (!native) glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    if (native_width != width || native_height != height)
+    {
+        native_width = width;
+        native_height = height;
+        gSP.changed |= CHANGED_VIEWPORT;
+        gDP.changed |= CHANGED_SCISSOR;
+    }
+    return native;
+}
+
+static float OGL_DrawWidth()
+{
+    return native_width ? float(native_width) : VI.width;
+}
+static float OGL_DrawHeight()
+{
+    return native_height ? float(native_height) : VI.height;
+}
+
+static float OGL_PrimitiveBottom(SPVertex *vertices, const int *indices, int count)
+{
+    float bottom = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const auto &v = vertices[indices[i]];
+        if (v.w <= 0) return gSP.viewport.y + gSP.viewport.height;
+        bottom = std::max(bottom, gSP.viewport.y + (1.0f - v.y / v.w) * gSP.viewport.height * 0.5f);
+    }
+    return std::min(bottom, gSP.viewport.y + gSP.viewport.height);
+}
+
 static void OGL_SetRectViewport()
 {
-    if (OGL.adjustScreen)
+    if (native_height)
+        glViewport(0, 0, native_width, native_height);
+    else if (OGL.adjustScreen)
         glViewport((GLint)OGL.adjustOffset, 0, (GLint)((float)OGL.width * OGL.adjustScale), (GLint)OGL.height);
     else
         glViewport(0, 0, (GLint)OGL.width, (GLint)OGL.height);
@@ -340,6 +408,7 @@ static void OGL_SetRectViewport()
 
 static float OGL_AdjustRectX(float x, float rectWidth)
 {
+    if (native_width) return x;
     const bool stretch = OGL.stretchFullscreenRects && fabs(rectWidth) >= VI.width * 9.0f / 10.0f;
     if (OGL.widescreenScale != 1.0f && !stretch)
         return x * OGL.widescreenScale + (float)VI.width * (1.0f - OGL.widescreenScale) / 2.0f;
@@ -364,11 +433,13 @@ void OGL_UpdateCullFace()
 
 void OGL_UpdateViewport()
 {
-    const float viewportX =
-        OGL.adjustScreen ? OGL.adjustOffset + (gSP.viewport.x * OGL.scaleX) : (gSP.viewport.x * OGL.scaleX);
-    const float viewportY = (VI.height - (gSP.viewport.y + gSP.viewport.height)) * OGL.scaleY;
-    const float viewportWidth = gSP.viewport.width * OGL.scaleX;
-    const float viewportHeight = gSP.viewport.height * OGL.scaleY;
+    const float scale_x = native_width ? 1.0f : OGL.scaleX;
+    const float scale_y = native_height ? 1.0f : OGL.scaleY;
+    const float viewportX = (!native_width && OGL.adjustScreen) ? OGL.adjustOffset + (gSP.viewport.x * scale_x)
+                                                                : (gSP.viewport.x * scale_x);
+    const float viewportY = (OGL_DrawHeight() - (gSP.viewport.y + gSP.viewport.height)) * scale_y;
+    const float viewportWidth = gSP.viewport.width * scale_x;
+    const float viewportHeight = gSP.viewport.height * scale_y;
 
     glViewport((GLint)viewportX, (GLint)viewportY, (GLint)viewportWidth, (GLint)viewportHeight);
     OGL_DepthRange(0.0f, 1.0f); // gSP.viewport.nearz, gSP.viewport.farz );
@@ -431,11 +502,13 @@ void OGL_UpdateStates()
 
     if (gDP.changed & CHANGED_SCISSOR)
     {
-        const float scissorX =
-            OGL.adjustScreen ? OGL.adjustOffset + (gDP.scissor.ulx * OGL.scaleX) : (gDP.scissor.ulx * OGL.scaleX);
-        const float scissorY = (VI.height - gDP.scissor.lry) * OGL.scaleY;
-        const float scissorWidth = (gDP.scissor.lrx - gDP.scissor.ulx) * OGL.scaleX;
-        const float scissorHeight = (gDP.scissor.lry - gDP.scissor.uly) * OGL.scaleY;
+        const float scale_x = native_width ? 1.0f : OGL.scaleX;
+        const float scale_y = native_height ? 1.0f : OGL.scaleY;
+        const float scissorX = (!native_width && OGL.adjustScreen) ? OGL.adjustOffset + (gDP.scissor.ulx * scale_x)
+                                                                   : (gDP.scissor.ulx * scale_x);
+        const float scissorY = (OGL_DrawHeight() - gDP.scissor.lry) * scale_y;
+        const float scissorWidth = (gDP.scissor.lrx - gDP.scissor.ulx) * scale_x;
+        const float scissorHeight = (gDP.scissor.lry - gDP.scissor.uly) * scale_y;
 
         glScissor((GLint)scissorX, (GLint)scissorY, (GLint)scissorWidth, (GLint)scissorHeight);
     }
@@ -542,9 +615,8 @@ void OGL_UpdateStates()
     gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
 }
 
-void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
+static void OGL_QueueTriangle(SPVertex *vertices, const int (&v)[3], bool stretch)
 {
-    int v[] = {v0, v1, v2};
 
     if (gSP.changed || gDP.changed) OGL_UpdateStates();
 
@@ -558,7 +630,7 @@ void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
 
     for (int i = 0; i < 3; i++)
     {
-        OGL.vertices[OGL.numVertices].x = stretch ? vertices[v[i]].originalX : vertices[v[i]].x;
+        OGL.vertices[OGL.numVertices].x = (stretch || native_width) ? vertices[v[i]].originalX : vertices[v[i]].x;
         OGL.vertices[OGL.numVertices].y = vertices[v[i]].y;
         OGL.vertices[OGL.numVertices].z =
             gDP.otherMode.depthSource == G_ZS_PRIM ? gDP.primDepth.z * vertices[v[i]].w : vertices[v[i]].z;
@@ -588,79 +660,22 @@ void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
 
         if (combiner.usesT0)
         {
-            if (cache.current[0]->frameBufferTexture)
-            {
-                /*				OGL.vertices[OGL.numVertices].s0 = (cache.current[0]->offsetS + (vertices[v[i]].s *
-                   cache.current[0]->shiftScaleS * gSP.texture.scales - gSP.textureTile[0]->fuls)) *
-                   cache.current[0]->scaleS; OGL.vertices[OGL.numVertices].t0 = (cache.current[0]->offsetT -
-                   (vertices[v[i]].t * cache.current[0]->shiftScaleT * gSP.texture.scalet - gSP.textureTile[0]->fult)) *
-                   cache.current[0]->scaleT;*/
-
-                if (gSP.textureTile[0]->masks)
-                    OGL.vertices[OGL.numVertices].s0 =
-                        (cache.current[0]->offsetS +
-                            (vertices[v[i]].s * cache.current[0]->shiftScaleS * gSP.texture.scales -
-                                fmod(gSP.textureTile[0]->fuls, 1 << gSP.textureTile[0]->masks))) *
-                        cache.current[0]->scaleS;
-                else
-                    OGL.vertices[OGL.numVertices].s0 =
-                        (cache.current[0]->offsetS +
-                            (vertices[v[i]].s * cache.current[0]->shiftScaleS * gSP.texture.scales -
-                                gSP.textureTile[0]->fuls)) *
-                        cache.current[0]->scaleS;
-
-                if (gSP.textureTile[0]->maskt)
-                    OGL.vertices[OGL.numVertices].t0 =
-                        (cache.current[0]->offsetT -
-                            (vertices[v[i]].t * cache.current[0]->shiftScaleT * gSP.texture.scalet -
-                                fmod(gSP.textureTile[0]->fult, 1 << gSP.textureTile[0]->maskt))) *
-                        cache.current[0]->scaleT;
-                else
-                    OGL.vertices[OGL.numVertices].t0 =
-                        (cache.current[0]->offsetT -
-                            (vertices[v[i]].t * cache.current[0]->shiftScaleT * gSP.texture.scalet -
-                                gSP.textureTile[0]->fult)) *
-                        cache.current[0]->scaleT;
-            }
-            else
-            {
-                OGL.vertices[OGL.numVertices].s0 =
-                    (vertices[v[i]].s * cache.current[0]->shiftScaleS * gSP.texture.scales - gSP.textureTile[0]->fuls +
-                        cache.current[0]->offsetS) *
-                    cache.current[0]->scaleS;
-                OGL.vertices[OGL.numVertices].t0 =
-                    (vertices[v[i]].t * cache.current[0]->shiftScaleT * gSP.texture.scalet - gSP.textureTile[0]->fult +
-                        cache.current[0]->offsetT) *
-                    cache.current[0]->scaleT;
-            }
+            OGL.vertices[OGL.numVertices].s0 = (vertices[v[i]].s * cache.current[0]->shiftScaleS * gSP.texture.scales -
+                                                   gSP.textureTile[0]->fuls + cache.current[0]->offsetS) *
+                                               cache.current[0]->scaleS;
+            OGL.vertices[OGL.numVertices].t0 = (vertices[v[i]].t * cache.current[0]->shiftScaleT * gSP.texture.scalet -
+                                                   gSP.textureTile[0]->fult + cache.current[0]->offsetT) *
+                                               cache.current[0]->scaleT;
         }
 
         if (combiner.usesT1)
         {
-            if (cache.current[0]->frameBufferTexture)
-            {
-                OGL.vertices[OGL.numVertices].s1 =
-                    (cache.current[1]->offsetS +
-                        (vertices[v[i]].s * cache.current[1]->shiftScaleS * gSP.texture.scales -
-                            gSP.textureTile[1]->fuls)) *
-                    cache.current[1]->scaleS;
-                OGL.vertices[OGL.numVertices].t1 =
-                    (cache.current[1]->offsetT -
-                        (vertices[v[i]].t * cache.current[1]->shiftScaleT * gSP.texture.scalet -
-                            gSP.textureTile[1]->fult)) *
-                    cache.current[1]->scaleT;
-            }
-            else
-            {
-                OGL.vertices[OGL.numVertices].s1 =
-                    (vertices[v[i]].s * cache.current[1]->shiftScaleS * gSP.texture.scales - gSP.textureTile[1]->fuls +
-                        cache.current[1]->offsetS) *
-                    cache.current[1]->scaleS;
-                OGL.vertices[OGL.numVertices].t1 =
-                    (vertices[v[i]].t * cache.current[1]->shiftScaleT * gSP.texture.scalet - gSP.textureTile[1]->fult +
-                        cache.current[1]->offsetT) *
-                    cache.current[1]->scaleT;
-            }
+            OGL.vertices[OGL.numVertices].s1 = (vertices[v[i]].s * cache.current[1]->shiftScaleS * gSP.texture.scales -
+                                                   gSP.textureTile[1]->fuls + cache.current[1]->offsetS) *
+                                               cache.current[1]->scaleS;
+            OGL.vertices[OGL.numVertices].t1 = (vertices[v[i]].t * cache.current[1]->shiftScaleT * gSP.texture.scalet -
+                                                   gSP.textureTile[1]->fult + cache.current[1]->offsetT) *
+                                               cache.current[1]->scaleT;
         }
         OGL.numVertices++;
     }
@@ -669,24 +684,49 @@ void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
     if (OGL.numVertices >= 255) OGL_DrawTriangles();
 }
 
+void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
+{
+    const int v[]{v0, v1, v2};
+    if (FrameBuffer_Enabled()) OGL_BindDrawTarget(OGL_PrimitiveBottom(vertices, v, 3));
+    OGL_QueueTriangle(vertices, v, stretch);
+}
+
+void OGL_DrawSprite(SPVertex *vertices)
+{
+    if (FrameBuffer_Enabled() && OGL.numVertices) OGL_DrawTriangles();
+    const float bottom = std::max({vertices[0].y, vertices[1].y, vertices[2].y, vertices[3].y});
+    const bool native = FrameBuffer_Enabled() && OGL_BindDrawTarget(bottom);
+    OGL_SetOrthoProjection(0.0f, OGL_DrawWidth(), OGL_DrawHeight(), 0.0f, 0.0f, 32767.0f);
+    OGL_QueueTriangle(vertices, {0, 1, 2}, false);
+    OGL_QueueTriangle(vertices, {0, 2, 3}, false);
+    if (native) OGL_SetRectViewport();
+    OGL_DrawTriangles();
+    OGL_SetIdentityProjection();
+    if (native) OGL_UpdateViewport();
+}
+
 void OGL_DrawTriangles()
 {
+    if (!OGL.numVertices) return;
     if (OGL.usePolygonStipple && (gDP.otherMode.alphaCompare == G_AC_DITHER) && !(gDP.otherMode.alphaCvgSel))
         Combiner_UpdateDither(gDP.envColor.a);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    const bool native = OGL_BindDrawTarget(native_height ? float(native_height) : 1.0f);
     OGL_UploadVertices(OGL.numVertices);
     glDrawArrays(GL_TRIANGLES, 0, OGL.numVertices);
+    if (native) FrameBuffer_Drawn();
     OGL.numTriangles = OGL.numVertices = 0;
 }
 
 void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width)
 {
     int v[] = {v0, v1};
+    if (FrameBuffer_Enabled() && OGL.numVertices) OGL_DrawTriangles();
+    const bool native = FrameBuffer_Enabled() && OGL_BindDrawTarget(OGL_PrimitiveBottom(vertices, v, 2));
 
     if (gSP.changed || gDP.changed) OGL_UpdateStates();
 
-    glLineWidth(OGL.isGLES ? width * OGL.scaleX : 1.0f);
+    glLineWidth(OGL.isGLES ? width * (native ? 1.0f : OGL.scaleX) : 1.0f);
 
     for (int i = 0; i < 2; i++)
     {
@@ -700,7 +740,7 @@ void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width)
         OGL.vertices[i].secondaryColor.b = 0.0f;
         OGL.vertices[i].secondaryColor.a = 1.0f;
 
-        OGL.vertices[i].x = vertices[v[i]].x;
+        OGL.vertices[i].x = native ? vertices[v[i]].originalX : vertices[v[i]].x;
         OGL.vertices[i].y = vertices[v[i]].y;
         OGL.vertices[i].z = vertices[v[i]].z;
         OGL.vertices[i].w = vertices[v[i]].w;
@@ -708,15 +748,34 @@ void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width)
     }
     OGL_UploadVertices(2);
     glDrawArrays(GL_LINES, 0, 2);
+    if (native) FrameBuffer_Drawn();
+}
+
+bool OGL_FillNativeRect(int left, int top, int right, int bottom, u32 value)
+{
+    if (!FrameBuffer_Enabled()) return false;
+    if (OGL.numVertices) OGL_DrawTriangles();
+    if (!OGL_BindDrawTarget(bottom)) return false;
+
+    left = std::max({left, 0, static_cast<int>(gDP.scissor.ulx)});
+    top = std::max({top, 0, static_cast<int>(gDP.scissor.uly)});
+    right = std::min({right, static_cast<int>(native_width), static_cast<int>(gDP.scissor.lrx)});
+    bottom = std::min({bottom, static_cast<int>(native_height), static_cast<int>(gDP.scissor.lry)});
+    if (right <= left || bottom <= top) return true;
+
+    FrameBuffer_Fill(left, top, right - left, bottom - top, value);
+    return true;
 }
 
 void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
 {
+    if (FrameBuffer_Enabled() && OGL.numVertices) OGL_DrawTriangles();
+    const bool native = OGL_BindDrawTarget(lry);
     OGL_UpdateStates();
 
-    glDisable(GL_SCISSOR_TEST);
+    if (!native) glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
-    OGL_SetOrthoProjection(0.0f, VI.width, VI.height, 0.0f, 1.0f, -1.0f);
+    OGL_SetOrthoProjection(0.0f, OGL_DrawWidth(), OGL_DrawHeight(), 0.0f, 1.0f, -1.0f);
 
     OGL_SetRectViewport();
     OGL_DepthRange(0.0f, 1.0f);
@@ -751,9 +810,9 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
         OGL.vertices[i].fog = 0.0f;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     OGL_UploadVertices(6);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (native) FrameBuffer_Drawn();
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
@@ -773,10 +832,12 @@ void OGL_DrawTexturedRect(
             {1.0f, 1.0f, 1.0f, 1.0f}, lrs, lrt, lrs, lrt, 0.0f},
     };
 
+    if (FrameBuffer_Enabled() && OGL.numVertices) OGL_DrawTriangles();
+    const bool native = OGL_BindDrawTarget(lry);
     OGL_UpdateStates();
 
     glDisable(GL_CULL_FACE);
-    OGL_SetOrthoProjection(0.0f, VI.width, VI.height, 0.0f, 1.0f, -1.0f);
+    OGL_SetOrthoProjection(0.0f, OGL_DrawWidth(), OGL_DrawHeight(), 0.0f, 1.0f, -1.0f);
 
     OGL_SetRectViewport();
 
@@ -803,14 +864,6 @@ void OGL_DrawTexturedRect(
         {
             rect[1].t0 -= rect[0].t0;
             rect[0].t0 = 0.0f;
-        }
-
-        if (cache.current[0]->frameBufferTexture)
-        {
-            rect[0].s0 = cache.current[0]->offsetS + rect[0].s0;
-            rect[0].t0 = cache.current[0]->offsetT - rect[0].t0;
-            rect[1].s0 = cache.current[0]->offsetS + rect[1].s0;
-            rect[1].t0 = cache.current[0]->offsetT - rect[1].t0;
         }
 
         glActiveTexture(GL_TEXTURE0);
@@ -852,14 +905,6 @@ void OGL_DrawTexturedRect(
         {
             rect[1].t1 -= rect[0].t1;
             rect[0].t1 = 0.0f;
-        }
-
-        if (cache.current[1]->frameBufferTexture)
-        {
-            rect[0].s1 = cache.current[1]->offsetS + rect[0].s1;
-            rect[0].t1 = cache.current[1]->offsetT - rect[0].t1;
-            rect[1].s1 = cache.current[1]->offsetS + rect[1].s1;
-            rect[1].t1 = cache.current[1]->offsetT - rect[1].t1;
         }
 
         glActiveTexture(GL_TEXTURE1);
@@ -923,9 +968,9 @@ void OGL_DrawTexturedRect(
         OGL.vertices[i].secondaryColor = rect[0].secondaryColor;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     OGL_UploadVertices(4);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (native) FrameBuffer_Drawn();
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
@@ -934,6 +979,18 @@ void OGL_DrawTexturedRect(
 
 void OGL_ClearDepthBuffer()
 {
+    if (FrameBuffer_Enabled())
+    {
+        if (OGL.numVertices) OGL_DrawTriangles();
+        const int right = std::max(0.0f, gDP.scissor.lrx);
+        const int bottom = std::max(0.0f, gDP.scissor.lry);
+        if (FrameBuffer_ClearDepth(gDP.colorImage.width, bottom, gDP.scissor.ulx, gDP.scissor.uly, right, bottom))
+        {
+            OGL_UpdateDepthUpdate();
+            return;
+        }
+        OGL_BindDrawTarget(bottom);
+    }
     OGL_UpdateStates();
     glDepthMask(TRUE);
     //	glEnable( GL_DEPTH_TEST );
@@ -944,6 +1001,10 @@ void OGL_ClearDepthBuffer()
 
 void OGL_ClearColorBuffer(float *color)
 {
+    if (FrameBuffer_Enabled() && OGL.numVertices) OGL_DrawTriangles();
+    const bool native = OGL_BindDrawTarget(gDP.scissor.lry);
+    if (native) OGL_UpdateStates();
     glClearColor(color[0], color[1], color[2], color[3]);
     glClear(GL_COLOR_BUFFER_BIT);
+    if (native) FrameBuffer_Drawn();
 }

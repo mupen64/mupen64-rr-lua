@@ -174,6 +174,15 @@ void Plugin::bind_functions(CoreParams &params)
             params.video_fb_read = fb_read;
             params.video_fb_write = fb_write;
             params.video_fb_get_frame_buffer_info = fb_info;
+            if (m_process_event == BuiltinTAS::TASVideo::M64RRProcessEvent)
+            {
+                params.video_rdram_restored = [event = m_process_event] {
+                    event(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RdramRestored});
+                };
+                params.video_present = [event = m_process_event] {
+                    event(M64RRSpec::Event{.type = M64RRSpec::Event::Type::Present});
+                };
+            }
         }
         break;
     }
