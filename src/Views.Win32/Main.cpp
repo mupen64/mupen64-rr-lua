@@ -665,7 +665,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_NOTIFY: {
         if (wParam == IDC_ROMLIST)
         {
-            RomBrowser::notify(lParam);
+            return RomBrowser::notify(lParam);
         }
         return 0;
     }
