@@ -13,8 +13,11 @@
 #include <vector>
 
 #include <lua.hpp>
+#include <fmt/args.h>
+#include <fmt/format.h>
 
 #include "Common/Assert.hpp"
+#include "Common/I18n.hpp"
 #include "Common/StrUtils.hpp"
 
 #include <lua/LuaWindow.hpp>
@@ -34,6 +37,77 @@
 #include <lua/modules/Movie.hpp>
 #include <lua/modules/Savestate.hpp>
 #include <lua/modules/WGUI.hpp>
+
+namespace
+{
+std::string_view i18n_string(lua_State *L, int index)
+{
+    size_t length = 0;
+    const char *value = luaL_checklstring(L, index, &length);
+    return {value, length};
+}
+
+int i18n_add(lua_State *L)
+{
+    const auto key = i18n_string(L, 1);
+    const auto value = i18n_string(L, 2);
+    const auto locale = i18n_string(L, 3);
+    I18n::get().add(std::string(key), std::string(value), std::string(locale));
+    return 0;
+}
+
+int i18n_get(lua_State *L)
+{
+    const auto key = i18n_string(L, 1);
+    const auto value = lua_isnoneornil(L, 2) ? I18n::get().get(key) : I18n::get().get(key, i18n_string(L, 2));
+    lua_pushlstring(L, value.data(), value.size());
+    return 1;
+}
+
+int i18n_has(lua_State *L)
+{
+    lua_pushboolean(L, I18n::get().has(i18n_string(L, 1)));
+    return 1;
+}
+
+int i18n_format(lua_State *L)
+{
+    const auto key = i18n_string(L, 1);
+    const auto translation = I18n::get().get(key);
+    if (translation == key)
+    {
+        lua_pushlstring(L, key.data(), key.size());
+        return 1;
+    }
+    fmt::dynamic_format_arg_store<fmt::format_context> args;
+    for (int i = 2; i <= lua_gettop(L); ++i)
+    {
+        switch (lua_type(L, i))
+        {
+        case LUA_TSTRING: args.push_back(std::string(i18n_string(L, i))); break;
+        case LUA_TNUMBER:
+            if (lua_isinteger(L, i)) args.push_back(static_cast<long long>(lua_tointeger(L, i)));
+            else args.push_back(static_cast<double>(lua_tonumber(L, i)));
+            break;
+        case LUA_TBOOLEAN: args.push_back(lua_toboolean(L, i) != 0); break;
+        default: return luaL_argerror(L, i, "expected a string, number, or boolean");
+        }
+    }
+    try
+    {
+        const auto result = fmt::vformat(translation, args);
+        lua_pushlstring(L, result.data(), result.size());
+        return 1;
+    }
+    catch (const fmt::format_error &error)
+    {
+        return luaL_error(L, "%s", error.what());
+    }
+}
+
+const luaL_Reg I18N_FUNCS[] = {{"add", i18n_add}, {"get", i18n_get},
+    {"has", i18n_has}, {"format", i18n_format}, {nullptr, nullptr}};
+} // namespace
 
 const luaL_Reg GLOBAL_FUNCS[] = {{"print", LuaCore::Global::print}, {"tostringex", LuaCore::Global::tostringexs},
     {"stop", LuaCore::Global::StopScript}, {NULL, NULL}};
@@ -200,6 +274,7 @@ void LuaRealmManager::register_functions(lua_State *L)
     luaL_openlibs(L);
 
     register_as_package(L, nullptr, GLOBAL_FUNCS);
+    register_as_package(L, "i18n", I18N_FUNCS);
     register_as_package(L, "emu", EMU_FUNCS);
     register_as_package(L, "memory", MEMORY_FUNCS);
     register_as_package(L, "debugger", DEBUGGER_FUNCS);

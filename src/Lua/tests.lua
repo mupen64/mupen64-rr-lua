@@ -18,6 +18,7 @@ package.cpath = testlib_path .. (is_windows and "?.dll;" or "lib?.so;") .. packa
 
 retest.attach_coverage(
     {
+        { "i18n",      i18n },
         { "emu",       emu },
         { "memory",    memory },
         { "wgui",      wgui },
@@ -34,6 +35,18 @@ retest.attach_coverage(
         { "dialogs",   dialogs },
     }
 )
+
+retest.describe('i18n', function()
+    retest.it('registers, looks up, and formats translations', function()
+        i18n.add('lua_test_greeting', 'Hello, {}!', 'lua_test_en')
+        i18n.add('lua_test_greeting', 'Bonjour', 'lua_test_fr')
+        retest.expect(i18n.get('lua_test_greeting', 'lua_test_en')).to.equal('Hello, {}!')
+        retest.expect(i18n.get('lua_test_greeting', 'lua_test_fr')).to.equal('Bonjour')
+        retest.expect(i18n.get('lua_test_missing')).to.equal('lua_test_missing')
+        retest.expect(i18n.format('lua_test_missing', 'unused')).to.equal('lua_test_missing')
+        retest.expect(i18n.has('lua_test_missing')).to.equal(false)
+    end)
+end)
 
 retest.describe('mupen64', function()
     retest.describe('printx', function()

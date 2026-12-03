@@ -6,6 +6,7 @@
 
 ---@meta
 
+i18n = {}
 emu = {}
 memory = {}
 debugger = {}
@@ -2906,3 +2907,27 @@ function __mupen_apply_shims()
         return { width = image.w, height = image.h }
     end
 end
+
+---Register or replace a translation for a locale.
+---@param key string
+---@param value string
+---@param locale string
+function i18n.add(key, value, locale) end
+
+---Get a translation, or the key if it is missing.
+---@param key string
+---@param locale? string Uses the current locale when omitted.
+---@return string
+function i18n.get(key, locale) end
+
+---Check whether a translation exists in the current locale.
+---@param key string
+---@return boolean
+function i18n.has(key) end
+
+---Format the current locale's translation using brace-style format fields.
+---Returns the unformatted key when no translation exists.
+---@param key string
+---@param ... string|number|boolean
+---@return string
+function i18n.format(key, ...) end
