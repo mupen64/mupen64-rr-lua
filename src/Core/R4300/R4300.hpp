@@ -22,10 +22,7 @@ struct r4300
 {
     std::atomic<CoreSpeedMode> desired_speed_mode{CoreSpeedMode::Normal};
     std::atomic<CoreSpeedMode> effective_speed_mode{CoreSpeedMode::Normal};
-    std::atomic<bool> screen_invalidated_vi{true};
-    std::atomic<bool> screen_invalidated_frame{true};
     std::atomic<size_t> frame_advance_outstanding{0};
-    bool frame_skipped{false};
     /**
      * Whether a graphics task has already been counted as a frame since the last VI interrupt.
      * Games may submit several RSP graphics tasks per frame, but only the first one starts a new frame.
@@ -96,7 +93,7 @@ void vr_frame_advance(size_t count);
 void vr_pause_emu();
 void vr_resume_emu();
 bool vr_get_paused();
-bool vr_get_frame_advance();
+size_t vr_get_frame_advance();
 void vr_wait_increment();
 void vr_wait_decrement();
 CoreResult vr_start_rom(std::filesystem::path path);
@@ -107,8 +104,6 @@ CoreSpeedMode vr_get_effective_speed_mode();
 void vr_set_speed_mode(CoreSpeedMode mode);
 bool vr_get_gs_button();
 void vr_set_gs_button(bool value);
-void vr_invalidate_visuals();
-bool vr_get_frame_skipped();
 bool vr_is_ceqs_effectively_accurate();
 
 #define jump_to(a)                                                                                                     \

@@ -8,6 +8,7 @@
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
 - Added tooltips to the TASVideo config dialog.
+- Increased game refresh rate to match the monitor's when using TAS Video.
 
 ## 🐞 Bugfixes
 
@@ -33,10 +34,9 @@
 
 ## ⚡ Performance
 
-- Improved TASVideo performance.
+- Greatly improved emulation, TAS Video plugin, and graphics presentation performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
-- Improved game graphics presentation performance. 
 - Slightly improved TASRSP performance.
 
 # 1.5.0-8

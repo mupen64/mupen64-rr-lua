@@ -199,8 +199,7 @@ enum class CoreSpeedMode
 
     /**
      * \brief Ultra fast forward speed mode. The speed cap is not affected by the FPS modifier.
-     * Achieves maximum performance by unconditionally skipping invalidation, RSP, and potentially other miscellaneous
-     * steps.
+     * Achieves maximum performance by unconditionally skipping certain aspects of emulation, like audio.
      * May affect video or audio fidelity.
      */
     UltraFastForward = 2
@@ -349,9 +348,9 @@ struct CoreCfg
     int32_t max_lag = 480;
 
     /// <summary>
-    /// Throttles game rendering to 60 FPS.
+    /// Allows UltraFastForward. Capture disables it to keep audio output.
     /// </summary>
-    int32_t render_throttling = 1;
+    int32_t allow_ultra_fast_forward = 1;
 
     bool operator==(const CoreCfg &) const = default;
 };

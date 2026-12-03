@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "Common.hpp"
+#include "Renderer.hpp"
 #include "glsl_combiner.hpp"
 #include "Combiner.hpp"
 #include "OpenGL.hpp"
@@ -554,17 +555,22 @@ void GLSLCombiner_UpdateColors(GLSLProgram *program)
 {
     glUseProgram(program->program);
 
-    glUniform4f(program->locPrimColor, gDP.primColor.r, gDP.primColor.g, gDP.primColor.b, gDP.primColor.a);
-    glUniform4f(program->locEnvColor, gDP.envColor.r, gDP.envColor.g, gDP.envColor.b, gDP.envColor.a);
-    glUniform4f(program->locCenterColor, gDP.key.center.r, gDP.key.center.g, gDP.key.center.b, gDP.key.center.a);
-    glUniform4f(program->locScaleColor, gDP.key.scale.r, gDP.key.scale.g, gDP.key.scale.b, gDP.key.scale.a);
-    glUniform4f(program->locFogColor, gDP.fogColor.r, gDP.fogColor.g, gDP.fogColor.b, gDP.fogColor.a);
+    glUniform4f(
+        program->locPrimColor, render_dp.primColor.r, render_dp.primColor.g, render_dp.primColor.b, render_dp.primColor.a);
+    glUniform4f(
+        program->locEnvColor, render_dp.envColor.r, render_dp.envColor.g, render_dp.envColor.b, render_dp.envColor.a);
+    glUniform4f(program->locCenterColor, render_dp.key.center.r, render_dp.key.center.g, render_dp.key.center.b,
+        render_dp.key.center.a);
+    glUniform4f(
+        program->locScaleColor, render_dp.key.scale.r, render_dp.key.scale.g, render_dp.key.scale.b, render_dp.key.scale.a);
+    glUniform4f(
+        program->locFogColor, render_dp.fogColor.r, render_dp.fogColor.g, render_dp.fogColor.b, render_dp.fogColor.a);
 
-    glUniform1f(program->locLodFrac, gDP.primColor.l);
-    glUniform1f(program->locPrimLodFrac, gDP.primColor.l);
+    glUniform1f(program->locLodFrac, render_dp.primColor.l);
+    glUniform1f(program->locPrimLodFrac, render_dp.primColor.l);
 
-    glUniform1f(program->locK4, gDP.convert.k4 / 255.0f);
-    glUniform1f(program->locK5, gDP.convert.k5 / 255.0f);
+    glUniform1f(program->locK4, render_dp.convert.k4 / 255.0f);
+    glUniform1f(program->locK5, render_dp.convert.k5 / 255.0f);
 
     glUniform1f(program->locNoise, 0.5f);
 }

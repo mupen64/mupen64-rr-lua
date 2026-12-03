@@ -36,6 +36,7 @@ extern "C"
         std::function<void()> load_state = [](const auto &...) {};
         std::function<void()> reset = [](const auto &...) {};
         std::function<void()> seek_completed = [](const auto &...) {};
+        std::function<void()> frame_advance_completed = [] {};
         std::function<void(bool)> core_executing_changed = [](const auto &...) {};
         std::function<void(bool)> emu_paused_changed = [](const auto &...) {};
         std::function<void(bool)> emu_launched_changed = [](const auto &...) {};
@@ -193,11 +194,6 @@ extern "C"
             [](const auto &...) {};
 
         /**
-         * \brief Notifies the host that new video data is available and the screen should be updated.
-         */
-        std::function<void()> update_screen = [](const auto &...) {};
-
-        /**
          * \brief Writes the MGE compositor's current emulation front buffer into the destination buffer.
          * \param buffer The video buffer. Must be at least of size <c>width * height * 4</c>, as acquired by
          * <c>plugin_funcs.get_video_size</c>.
@@ -247,7 +243,6 @@ extern "C"
          */
         std::function<void(bool)> st_pending_changed = [](bool) {};
 
-        std::function<void()> video_process_dlist;
         std::function<void()> video_process_rdp_list;
         std::function<void()> video_show_cfb;
         std::function<void()> video_vi_status_changed;
@@ -323,9 +318,9 @@ extern "C"
         std::function<bool()> vr_get_launched;
 
         /**
-         * \brief Gets whether the core is currently frame-advancing.
+         * \brief Gets the number of frames left in the current frame advance, or 0 if the core isn't frame-advancing.
          */
-        std::function<bool()> vr_get_frame_advance;
+        std::function<size_t()> vr_get_frame_advance;
 
         /**
          * \brief Gets whether the core is currently paused.
@@ -405,12 +400,6 @@ extern "C"
         std::function<void(CoreSpeedMode mode)> vr_set_speed_mode;
 
         /**
-         * \brief Gets whether the current frame is visually skipped.
-         * \remarks The return value of this function is only guaranteed to be valid during a `rsp_do_rsp_cycles` call.
-         */
-        std::function<bool()> vr_get_frame_skipped;
-
-        /**
          * \brief Gets the GS button state.
          */
         std::function<bool()> vr_get_gs_button;
@@ -454,15 +443,10 @@ extern "C"
         std::function<void()> vr_on_speed_modifier_changed;
 
         /**
-         * \brief Updates internal state after `cfg->render_throttling` changes.
+         * \brief Updates internal state after `cfg->allow_ultra_fast_forward` changes.
          * Must be called from a thread that's not coupled to the emulator thread (or the emulator thread itself).
          */
-        std::function<void()> vr_on_render_throttling_changed;
-
-        /**
-         * \brief Invalidates the visuals, allowing an updateScreen call to happen.
-         */
-        std::function<void()> vr_invalidate_visuals;
+        std::function<void()> vr_on_allow_ultra_fast_forward_changed;
 
         /**
          * \brief Invalidates the dynarec code cache for the block containing the specified address.
