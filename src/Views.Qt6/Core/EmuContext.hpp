@@ -231,22 +231,22 @@ class EmuContext : public QQuickItem
     void launchedChanged(bool value);
 
     // -> callbacks.vi
-    void luaVI();
+    void newVI();
 
     // -> callbacks.input
-    void luaInput(int32_t index);
+    void overrideInput(int32_t index);
 
     // -> callbacks.interval
-    void luaInterval();
+    void interval();
 
     // -> callbacks.save_state
-    void luaSaveState();
+    void stateSaved();
 
     // -> callbacks.load_state
-    void luaLoadState();
+    void stateLoaded();
 
     // -> callbacks.reset
-    void luaReset();
+    void emuReset();
 
     // -> callbacks.emu_paused_changed
     void pausedChanged(bool value);

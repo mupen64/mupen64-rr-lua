@@ -88,16 +88,18 @@ class LuaInstance : public QObject
     std::string queryHint(std::string_view key) const;
     void setHint(std::string_view key, std::string_view value);
 
-    void dispatchUpdateScreen();
-    void dispatchVI();
-    void dispatchInput(int controllerIndex);
-    void dispatchInterval();
-    void dispatchReset();
-    void dispatchSaveState();
-    void dispatchLoadState();
+    // void dispatchUpdateScreen();
+    // void dispatchVI();
+    // void dispatchInput(int controllerIndex);
+    // void dispatchInterval();
+    // void dispatchReset();
+    // void dispatchSaveState();
+    // void dispatchLoadState();
 
     void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
     bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
+
+    template <LuaCallbackKey Key, class... Args> void dispatchCallback(Args &&...args);
 
   signals:
     void nameChanged();
@@ -135,3 +137,17 @@ class LuaInstance : public QObject
 
     StrUtils::unordered_string_map<std::string> m_hints;
 };
+
+template <LuaCallbackKey Key, class... Args> void LuaInstance::dispatchCallback(Args &&...args) {
+    if (!m_lua || !m_running) return;
+
+    // pre-callback behaviour for specific callbacks
+    if constexpr (Key == LuaCallbackKey::Input)
+    {
+        ++m_inputCount;
+    }
+
+    // invoke arguments
+    sol::stack::multi_push(*m_lua, std::forward<Args>(args)...);
+    invokeCallback(Key, sizeof...(args));
+}

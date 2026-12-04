@@ -6,12 +6,21 @@
 #include "LuaInstanceManager.hpp"
 #include "EmuContext.hpp"
 #include <qabstractitemmodel.h>
-#include <qhash.h>
-#include <qhashfunctions.h>
-#include <qobject.h>
-#include <qstringview.h>
+#include <QHash>
+#include <QHashFunctions>
+#include <QObject>
+#include <QStringView>
 #include <qtmetamacros.h>
-#include <qvariant.h>
+#include <QVariant>
+
+namespace
+{
+template <LuaCallbackKey Key, class... Args> struct Dispatch
+{
+    LuaInstanceManager *self;
+    void operator()(Args... args) const { self->dispatchCallback<Key>(args...); }
+};
+} // namespace
 
 LuaInstanceManager::LuaInstanceManager(QObject *parent) : QAbstractListModel(parent)
 {
@@ -84,18 +93,16 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
 
     if (m_context)
     {
-        connect(m_context, &EmuContext::updateScreen, this, [this]() { dispatchUpdateScreen(); });
-
-        connect(m_context, &EmuContext::luaVI, this, [this]() { dispatchVI(); });
-        connect(
-            m_context, &EmuContext::luaInput, this, [this](int32_t index) { dispatchInput(static_cast<int>(index)); });
-        connect(m_context, &EmuContext::luaInterval, this, [this]() { dispatchInterval(); });
-        connect(m_context, &EmuContext::luaSaveState, this, [this]() { dispatchSaveState(); });
-        connect(m_context, &EmuContext::luaLoadState, this, [this]() { dispatchLoadState(); });
-        connect(m_context, &EmuContext::luaReset, this, [this]() { dispatchReset(); });
+        connect(m_context, &EmuContext::updateScreen, this, Dispatch<LuaCallbackKey::UpdateScreen>{this});
+        connect(m_context, &EmuContext::newVI, this, Dispatch<LuaCallbackKey::VI>{this});
+        connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaCallbackKey::UpdateScreen, int32_t>{this});
+        connect(m_context, &EmuContext::interval, this, Dispatch<LuaCallbackKey::Interval>{this});
+        connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaCallbackKey::SaveState>{this});
+        connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaCallbackKey::LoadState>{this});
+        connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaCallbackKey::Reset>{this});
     }
 
-    emit contextChanged();
+    contextChanged();
 }
 
 void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
@@ -105,7 +112,7 @@ void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
         if (r >= 0)
         {
             QModelIndex idx = index(r);
-            emit dataChanged(idx, idx);
+            dataChanged(idx, idx);
         }
     };
 
@@ -128,9 +135,9 @@ LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart
 
     endInsertRows();
 
-    emit countChanged();
-    emit instancesChanged();
-    emit instanceAdded(inst);
+    countChanged();
+    instancesChanged();
+    instanceAdded(inst);
 
     if (autoStart)
     {
@@ -152,9 +159,9 @@ void LuaInstanceManager::removeInstance(int index)
 
     endRemoveRows();
 
-    emit countChanged();
-    emit instancesChanged();
-    emit instanceRemoved(inst);
+    countChanged();
+    instancesChanged();
+    instanceRemoved(inst);
 
     inst->deleteLater();
 }
@@ -215,68 +222,12 @@ void LuaInstanceManager::clearAll()
     for (auto *inst : m_instances)
     {
         inst->stop();
-        emit instanceRemoved(inst);
+        instanceRemoved(inst);
         inst->deleteLater();
     }
     m_instances.clear();
     endResetModel();
 
-    emit countChanged();
-    emit instancesChanged();
-}
-
-void LuaInstanceManager::dispatchUpdateScreen()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchUpdateScreen();
-    }
-}
-
-void LuaInstanceManager::dispatchVI()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchVI();
-    }
-}
-
-void LuaInstanceManager::dispatchInput(int controllerIndex)
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchInput(controllerIndex);
-    }
-}
-
-void LuaInstanceManager::dispatchInterval()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchInterval();
-    }
-}
-
-void LuaInstanceManager::dispatchReset()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchReset();
-    }
-}
-
-void LuaInstanceManager::dispatchSaveState()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchSaveState();
-    }
-}
-
-void LuaInstanceManager::dispatchLoadState()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchLoadState();
-    }
+    countChanged();
+    instancesChanged();
 }

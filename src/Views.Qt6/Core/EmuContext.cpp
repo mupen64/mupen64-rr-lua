@@ -171,17 +171,17 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->callbacks.core_executing_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::coreExecutingChanged, value);
     };
-    m_core_params->callbacks.vi = [&](bool) { QMetaObject::invokeMethod(this, &EmuContext::luaVI); };
+    m_core_params->callbacks.vi = [&](bool) { QMetaObject::invokeMethod(this, &EmuContext::newVI); };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
         // apply any pending joypad.set() override and stash the input on the core thread
         luaApplyControllerInput(index, input);
         luaStashControllerInput(index, *input);
-        QMetaObject::invokeMethod(this, &EmuContext::luaInput, static_cast<int32_t>(index));
+        QMetaObject::invokeMethod(this, &EmuContext::overrideInput, static_cast<int32_t>(index));
     };
-    m_core_params->callbacks.interval = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaInterval); };
-    m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaSaveState); };
-    m_core_params->callbacks.load_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaLoadState); };
-    m_core_params->callbacks.reset = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaReset); };
+    m_core_params->callbacks.interval = [&] { QMetaObject::invokeMethod(this, &EmuContext::interval); };
+    m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateSaved); };
+    m_core_params->callbacks.load_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateLoaded); };
+    m_core_params->callbacks.reset = [&] { QMetaObject::invokeMethod(this, &EmuContext::emuReset); };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
     };
