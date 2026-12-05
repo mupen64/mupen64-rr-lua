@@ -88,14 +88,6 @@ class LuaInstance : public QObject
     std::string queryHint(std::string_view key) const;
     void setHint(std::string_view key, std::string_view value);
 
-    // void dispatchUpdateScreen();
-    // void dispatchVI();
-    // void dispatchInput(int controllerIndex);
-    // void dispatchInterval();
-    // void dispatchReset();
-    // void dispatchSaveState();
-    // void dispatchLoadState();
-
     void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
     bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
 

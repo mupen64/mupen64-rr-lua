@@ -157,45 +157,6 @@ void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
     sol::stack::remove(L, -nargs, nargs);
 }
 
-// void LuaInstance::dispatchVI()
-// {
-//     invokeCallback(LuaCallbackKey::VI);
-// }
-//
-// void LuaInstance::dispatchUpdateScreen()
-// {
-//     invokeCallback(LuaCallbackKey::UpdateScreen);
-// }
-//
-// void LuaInstance::dispatchInput(int controllerIndex)
-// {
-//     if (!m_lua || !m_running) return;
-//     ++m_inputCount;
-//     // the official API passes a 0-based controller index (see emu.atinput)
-//     sol::stack::push(state(), controllerIndex);
-//     invokeCallback(LuaCallbackKey::Input, 1);
-// }
-//
-// void LuaInstance::dispatchInterval()
-// {
-//     invokeCallback(LuaCallbackKey::Interval);
-// }
-//
-// void LuaInstance::dispatchReset()
-// {
-//     invokeCallback(LuaCallbackKey::Reset);
-// }
-//
-// void LuaInstance::dispatchSaveState()
-// {
-//     invokeCallback(LuaCallbackKey::SaveState);
-// }
-//
-// void LuaInstance::dispatchLoadState()
-// {
-//     invokeCallback(LuaCallbackKey::LoadState);
-// }
-
 bool LuaInstance::start()
 {
     if (m_running) return false;
