@@ -146,10 +146,10 @@ std::string get_mupen_name(bool simple)
 
     if (simple)
     {
-        return BASE_NAME CURRENT_VERSION VERSION_SUFFIX;
+        return BASE_NAME MUPEN64RR_DISPLAY_VERSION;
     }
 
-    return BASE_NAME CURRENT_VERSION VERSION_SUFFIX ARCH_INFO BUILD_TARGET_INFO;
+    return BASE_NAME MUPEN64RR_DISPLAY_VERSION ARCH_INFO BUILD_TARGET_INFO;
 }
 
 std::filesystem::path get_summercart_path()
