@@ -21,6 +21,8 @@
 using BuiltinTAS::TASVideo::g_plugin;
 using nlohmann::json;
 
+bool framebuffer_emulation{};
+
 #define CONFIG_FILE_NAME "TASVideo.json"
 
 static std::filesystem::path get_config_path()
@@ -33,6 +35,7 @@ static std::filesystem::path get_config_path()
 
 static void Config_SetDefaults()
 {
+    framebuffer_emulation = false;
     OGL.smoothing = 0;
     OGL.fog = TRUE;
     OGL.msaa = 0;
@@ -63,6 +66,7 @@ void Config_LoadConfig()
     try
     {
         ifs >> j;
+        framebuffer_emulation = j.value("framebuffer_emulation", false);
         OGL.windowedWidth = j["windowed_width"];
         OGL.windowedHeight = j["windowed_height"];
         OGL.smoothing = j["smoothing"];
@@ -95,6 +99,7 @@ void Config_SaveConfig()
         {"filter_scale", OGL.filterScale},
         {"enable_fog", (bool)OGL.fog},
         {"msaa", OGL.msaa},
+        {"framebuffer_emulation", framebuffer_emulation},
         {"texture_cache_size", cache.maxBytes / 1048576},
         {"dithered_alpha_testing", (bool)OGL.usePolygonStipple},
         {"ignore_scissor", (bool)OGL.ignoreScissor},

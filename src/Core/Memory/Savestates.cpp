@@ -147,6 +147,9 @@ void load_memory_from_buffer(uint8_t *p)
     MiscHelpers::memread(&p, &next_interrupt, 4);
     MiscHelpers::memread(&p, &next_vi, 4);
     MiscHelpers::memread(&p, &vi_field, 4);
+
+    reset_rdram_framebuffers();
+    if (g_core->video_rdram_restored) g_core->video_rdram_restored();
 }
 
 /**

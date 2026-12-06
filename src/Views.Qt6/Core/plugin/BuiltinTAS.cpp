@@ -32,6 +32,9 @@ static std::array<StrUtils::unordered_string_map<void *>, (size_t)PluginID::NumP
         {"M64RRProcessEvent", (void *)TASVideo::M64RRProcessEvent},
         {"M64RRProcessDList", (void *)TASVideo::M64RRProcessDList},
         {"M64RRReadVideo", (void *)TASVideo::M64RRReadVideo},
+        {"M64RRFBRead", (void *)TASVideo::M64RRFBRead},
+        {"M64RRFBWrite", (void *)TASVideo::M64RRFBWrite},
+        {"M64RRFBGetFrameBufferInfo", (void *)TASVideo::M64RRFBGetFrameBufferInfo},
         {"M64RRShowConfig", (void *)TASVideo::M64RRShowConfig},
     },
     // TASAudio

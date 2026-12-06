@@ -475,6 +475,7 @@ void gen_interrupt()
 
         if (update)
         {
+            if (g_core->video_present) g_core->video_present();
             g_core->update_screen();
             g_r4300.screen_invalidated_vi = false;
         }

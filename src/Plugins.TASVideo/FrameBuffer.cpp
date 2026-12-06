@@ -4,293 +4,598 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
-#include "N64.hpp"
-#include "OpenGL.hpp"
 #include "FrameBuffer.hpp"
-#include "Textures.hpp"
-#include "Types.hpp"
+#include "Common.hpp"
+#include "GBI.hpp"
+#include "N64.hpp"
+#include "VI.hpp"
 #include "gDP.hpp"
-#include "gSP.hpp"
-#include <cstddef>
-#include <cstdlib>
 
-FrameBufferInfo frameBuffer;
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bitset>
+#include <cmath>
+#include <list>
+#include <mutex>
+#include <vector>
 
-void FrameBuffer_Init()
+namespace
 {
-    frameBuffer.current = NULL;
-    frameBuffer.top = NULL;
-    frameBuffer.bottom = NULL;
-    frameBuffer.numBuffers = 0;
-}
+constexpr u32 page_size = 4096;
+constexpr u32 image_limit = 6;
+constexpr u32 depth_limit = 6;
+constexpr u32 max_dimension = 4096;
 
-void FrameBuffer_RemoveBottom()
+struct Bindings
 {
-    FrameBuffer *newBottom = frameBuffer.bottom->higher;
+    GLint read, draw, texture, renderbuffer;
 
-    TextureCache_Remove(frameBuffer.bottom->texture);
-
-    if (frameBuffer.bottom == frameBuffer.top) frameBuffer.top = NULL;
-
-    free(frameBuffer.bottom);
-
-    frameBuffer.bottom = newBottom;
-
-    if (frameBuffer.bottom != NULL) frameBuffer.bottom->lower = NULL;
-
-    frameBuffer.numBuffers--;
-}
-
-void FrameBuffer_Remove(FrameBuffer *buffer)
-{
-    if ((buffer == frameBuffer.bottom) && (buffer == frameBuffer.top))
+    Bindings()
     {
-        frameBuffer.top = NULL;
-        frameBuffer.bottom = NULL;
-    }
-    else if (buffer == frameBuffer.bottom)
-    {
-        frameBuffer.bottom = buffer->higher;
-
-        if (frameBuffer.bottom) frameBuffer.bottom->lower = NULL;
-    }
-    else if (buffer == frameBuffer.top)
-    {
-        frameBuffer.top = buffer->lower;
-
-        if (frameBuffer.top) frameBuffer.top->higher = NULL;
-    }
-    else
-    {
-        buffer->higher->lower = buffer->lower;
-        buffer->lower->higher = buffer->higher;
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &renderbuffer);
     }
 
-    if (buffer->texture) TextureCache_Remove(buffer->texture);
-
-    free(buffer);
-
-    frameBuffer.numBuffers--;
-}
-
-void FrameBuffer_RemoveBuffer(u32 address)
-{
-    FrameBuffer *current = frameBuffer.bottom;
-
-    while (current != NULL)
+    ~Bindings()
     {
-        if (current->startAddress == address)
-        {
-            current->texture = NULL;
-            FrameBuffer_Remove(current);
-            return;
-        }
-        current = current->higher;
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
     }
+};
+
+struct Image
+{
+    u32 address, width, height, bytes;
+    GLuint fbo{}, texture{};
+    std::vector<u8> packed;
+    std::bitset<RDRAMSize / page_size> dirty;
+    bool staged{};
+    bool ram_checked{};
+
+    u32 end() const { return address + width * height * bytes; }
+};
+
+struct Depth
+{
+    u32 address, width, height;
+    GLuint fbo{}, buffer{};
+};
+
+std::atomic_bool enabled{};
+std::mutex info_mutex;
+std::array<CoreFBInfo, image_limit> published{};
+std::list<Image> images;
+std::list<Depth> depths;
+Image *current{};
+
+u32 physical(u32 address)
+{
+    return address & 0x1fffffff;
 }
 
-FrameBuffer *FrameBuffer_AddTop()
+u32 lane(u32 address)
 {
-    auto newtop = (FrameBuffer *)malloc(sizeof(FrameBuffer));
-
-    newtop->texture = TextureCache_AddTop();
-
-    newtop->lower = frameBuffer.top;
-    newtop->higher = NULL;
-
-    if (frameBuffer.top) frameBuffer.top->higher = newtop;
-
-    if (!frameBuffer.bottom) frameBuffer.bottom = newtop;
-
-    frameBuffer.top = newtop;
-
-    frameBuffer.numBuffers++;
-
-    return newtop;
+    return address ^ 3;
 }
 
-void FrameBuffer_MoveToTop(FrameBuffer *newtop)
+u16 pack5551(const u8 *rgba)
 {
-    if (newtop == frameBuffer.top) return;
+    return ((rgba[0] >> 3) << 11) | ((rgba[1] >> 3) << 6) | ((rgba[2] >> 3) << 1) | (rgba[3] >> 7);
+}
 
-    if (newtop == frameBuffer.bottom)
+void pack_pixels(Image &image, const std::vector<u8> &rgba)
+{
+    const u32 stride = image.width * 4;
+    for (u32 y = 0; y < image.height; ++y)
     {
-        frameBuffer.bottom = newtop->higher;
-        frameBuffer.bottom->lower = NULL;
-    }
-    else
-    {
-        newtop->higher->lower = newtop->lower;
-        newtop->lower->higher = newtop->higher;
-    }
-
-    newtop->higher = NULL;
-    newtop->lower = frameBuffer.top;
-    frameBuffer.top->higher = newtop;
-    frameBuffer.top = newtop;
-
-    TextureCache_MoveToTop(newtop->texture);
-}
-
-void FrameBuffer_Destroy()
-{
-    while (frameBuffer.bottom) FrameBuffer_RemoveBottom();
-}
-
-void FrameBuffer_SaveBuffer(u32 address, u16 size, u16 width, u16 height)
-{
-    FrameBuffer *current = frameBuffer.top;
-
-    // Search through saved frame buffers
-    while (current != NULL)
-    {
-        if ((current->startAddress == address) && (current->width == width) && (current->height == height) &&
-            (current->size == size))
-        {
-            if ((current->scaleX != OGL.scaleX) || (current->scaleY != OGL.scaleY))
+        const auto *src = rgba.data() + (image.height - 1 - y) * stride;
+        auto *dst = image.packed.data() + y * image.width * image.bytes;
+        if (image.bytes == 4)
+            std::copy_n(src, stride, dst);
+        else
+            for (u32 x = 0; x < image.width; ++x)
             {
-                FrameBuffer_Remove(current);
-                break;
+                const u16 pixel = pack5551(src + x * 4);
+                dst[x * 2] = pixel >> 8;
+                dst[x * 2 + 1] = pixel & 0xff;
             }
-
-            glBindTexture(GL_TEXTURE_2D, current->texture->glName);
-            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, OGL.height - current->texture->height,
-                current->texture->width, current->texture->height);
-            *(u32 *)&RDRAM[current->startAddress] = current->startAddress;
-
-            current->changed = TRUE;
-
-            FrameBuffer_MoveToTop(current);
-
-            gSP.changed |= CHANGED_TEXTURE;
-            return;
-        }
-        current = current->lower;
     }
-
-    // Wasn't found, create a new one
-    current = FrameBuffer_AddTop();
-
-    current->startAddress = address;
-    current->endAddress = address + ((width * height << size >> 1) - 1);
-    current->width = width;
-    current->height = height;
-    current->size = size;
-    current->scaleX = OGL.scaleX;
-    current->scaleY = OGL.scaleY;
-
-    current->texture->width = current->width * OGL.scaleX;
-    current->texture->height = current->height * OGL.scaleY;
-    current->texture->clampS = 1;
-    current->texture->clampT = 1;
-    current->texture->address = current->startAddress;
-    current->texture->clampWidth = current->width;
-    current->texture->clampHeight = current->height;
-    current->texture->frameBufferTexture = TRUE;
-    current->texture->maskS = 0;
-    current->texture->maskT = 0;
-    current->texture->mirrorS = 0;
-    current->texture->mirrorT = 0;
-    current->texture->realWidth = pow2(current->width * OGL.scaleX);
-    current->texture->realHeight = pow2(current->height * OGL.scaleY);
-    current->texture->textureBytes = current->texture->realWidth * current->texture->realHeight * 4;
-    cache.cachedBytes += current->texture->textureBytes;
-
-    glBindTexture(GL_TEXTURE_2D, current->texture->glName);
-    glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, OGL.height - current->texture->height, current->texture->realWidth,
-        current->texture->realHeight, 0);
-    *(u32 *)&RDRAM[current->startAddress] = current->startAddress;
-
-    current->changed = TRUE;
-
-    gSP.changed |= CHANGED_TEXTURE;
 }
 
-void FrameBuffer_RenderBuffer(u32 address)
+void stage(Image &image)
 {
-    FrameBuffer *current = frameBuffer.top;
+    if (image.staged) return;
 
-    while (current != NULL)
+    std::vector<u8> rgba(image.width * image.height * 4);
+    Bindings bindings;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, image.fbo);
+    glReadPixels(0, 0, image.width, image.height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    pack_pixels(image, rgba);
+    image.staged = true;
+}
+
+void materialize(Image &image, u32 begin, u32 end)
+{
+    begin = std::max(begin, image.address);
+    end = std::min(end, image.end());
+    while (begin < end)
     {
-        if ((current->startAddress <= address) && (current->endAddress >= address))
+        const u32 page = begin / page_size;
+        const u32 next = std::min(end, (page + 1) * page_size);
+        if (image.dirty.test(page))
         {
-            current->changed = FALSE;
-
-            FrameBuffer_MoveToTop(current);
-
-            gSP.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT;
-            gDP.changed |= CHANGED_COMBINE;
-            return;
+            stage(image);
+            for (u32 addr = begin; addr < next; ++addr) RDRAM[lane(addr)] = image.packed[addr - image.address];
+            image.dirty.reset(page);
         }
-        current = current->lower;
+        begin = next;
     }
 }
 
-void FrameBuffer_RestoreBuffer(u32 address, u16 size, u16 width)
+void resolve_pages(u32 begin, u32 end)
 {
-    FrameBuffer *current = frameBuffer.top;
+    if (begin >= end) return;
+    begin &= ~(page_size - 1);
+    end = (end + page_size - 1) & ~(page_size - 1);
+    for (auto &image : images) materialize(image, begin, end);
+}
 
-    while (current != NULL)
+void release(Image &image)
+{
+    glDeleteFramebuffers(1, &image.fbo);
+    glDeleteTextures(1, &image.texture);
+}
+
+void release(Depth &depth)
+{
+    glDeleteFramebuffers(1, &depth.fbo);
+    glDeleteRenderbuffers(1, &depth.buffer);
+}
+
+void resolve_overlaps(u32 start, u32 end, const Image *keep)
+{
+    if (start >= end) return;
+    for (auto it = images.begin(); it != images.end();)
     {
-        if ((current->startAddress == address) && (current->width == width) && (current->size == size))
+        if (&*it == keep || it->end() <= start || it->address >= end)
         {
-            FrameBuffer_MoveToTop(current);
+            ++it;
+            continue;
+        }
+        materialize(*it, it->address, it->end());
+        if (current == &*it) current = nullptr;
+        release(*it);
+        it = images.erase(it);
+    }
+}
 
-            gSP.changed |= CHANGED_TEXTURE | CHANGED_VIEWPORT;
-            gDP.changed |= CHANGED_COMBINE;
+u32 height_limit(u32 address, u32 width, u32 bytes)
+{
+    if (width == 0 || width > max_dimension || address >= RDRAMSize) return 0;
+    return std::min<uint64_t>(max_dimension, (RDRAMSize - address) / (uint64_t{width} * bytes));
+}
+
+// Raw RDRAM users can change clean pages without an FBWrite callback.
+void upload(Image &image, bool allocate)
+{
+    if (!allocate && image.ram_checked) return;
+    if (!allocate) materialize(image, image.address, image.end());
+    image.ram_checked = true;
+    const u32 stride = image.width * image.bytes;
+    u32 first = image.height;
+    u32 last = 0;
+    for (u32 row = 0; row < image.height; ++row)
+    {
+        const u32 offset = row * stride;
+        for (u32 i = offset; i < offset + stride; ++i)
+        {
+            const u32 addr = image.address + i;
+            const u8 value = RDRAM[lane(addr)];
+            if (!allocate && image.packed[i] == value) continue;
+            image.packed[i] = value;
+            first = std::min(first, row);
+            last = row + 1;
+        }
+    }
+    if (first == image.height) return;
+
+    Bindings bindings;
+    glBindTexture(GL_TEXTURE_2D, image.texture);
+    const auto upload_rows = [&](auto &pixels, GLenum type, GLint format) {
+        if (allocate)
+            glTexImage2D(GL_TEXTURE_2D, 0, format, image.width, image.height, 0, GL_RGBA, type, pixels.data());
+        else
+            glTexSubImage2D(
+                GL_TEXTURE_2D, 0, 0, image.height - last, image.width, last - first, GL_RGBA, type, pixels.data());
+    };
+
+    if (image.bytes == 2)
+    {
+        std::vector<u16> pixels(image.width * (last - first));
+        for (u32 row = first; row < last; ++row)
+            for (u32 x = 0; x < image.width; ++x)
+            {
+                const u32 i = row * stride + x * 2;
+                pixels[(last - 1 - row) * image.width + x] = (u16{image.packed[i]} << 8) | image.packed[i + 1];
+            }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        upload_rows(pixels, GL_UNSIGNED_SHORT_5_5_5_1, GL_RGB5_A1);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+    else
+    {
+        std::vector<u8> pixels(stride * (last - first));
+        for (u32 row = first; row < last; ++row)
+            std::copy_n(image.packed.data() + row * stride, stride, pixels.data() + (last - 1 - row) * stride);
+        upload_rows(pixels, GL_UNSIGNED_BYTE, GL_RGBA8);
+    }
+    image.staged = false;
+}
+
+bool resize(Image &image, u32 height)
+{
+    materialize(image, image.address, image.end());
+    const u32 end = image.address + image.width * height * image.bytes;
+
+    Bindings bindings;
+    image.height = height;
+    image.packed.resize(end - image.address);
+    if (!image.texture)
+    {
+        glGenTextures(1, &image.texture);
+        glBindTexture(GL_TEXTURE_2D, image.texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &image.fbo);
+    }
+    upload(image, true);
+    glBindFramebuffer(GL_FRAMEBUFFER, image.fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.texture, 0);
+    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+Depth &get_depth(u32 address, u32 width, u32 height)
+{
+    const auto exact = std::ranges::find_if(depths,
+        [&](const Depth &depth) { return depth.address == address && depth.width == width && depth.height == height; });
+    if (exact != depths.end())
+    {
+        depths.splice(depths.begin(), depths, exact);
+        return depths.front();
+    }
+
+    Bindings bindings;
+    const auto previous = std::ranges::find_if(
+        depths, [&](const Depth &depth) { return depth.address == address && depth.width == width; });
+    auto &depth = depths.emplace_front(address, width, height);
+    glGenRenderbuffers(1, &depth.buffer);
+    glBindRenderbuffer(GL_RENDERBUFFER, depth.buffer);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+    glGenFramebuffers(1, &depth.fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, depth.fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth.buffer);
+    const GLenum none = GL_NONE;
+    glDrawBuffers(1, &none);
+    glReadBuffer(GL_NONE);
+
+    const auto scissor = glIsEnabled(GL_SCISSOR_TEST);
+    const auto mask = [] {
+        GLboolean value;
+        glGetBooleanv(GL_DEPTH_WRITEMASK, &value);
+        return value;
+    }();
+    glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    if (previous != depths.end())
+    {
+        const u32 rows = std::min(height, previous->height);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, previous->fbo);
+        glBlitFramebuffer(0, previous->height - rows, width, previous->height, 0, height - rows, width, height,
+            GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        // Keep one authoritative attachment for this address and stride.
+        release(*previous);
+        depths.erase(previous);
+    }
+    glDepthMask(mask);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+
+    if (depths.size() > depth_limit)
+    {
+        release(depths.back());
+        depths.pop_back();
+    }
+    return depth;
+}
+
+bool is_color()
+{
+    return gDP.colorImage.format == G_IM_FMT_RGBA &&
+           (gDP.colorImage.size == G_IM_SIZ_16b || gDP.colorImage.size == G_IM_SIZ_32b) &&
+           (!gDP.depthImageSet || gDP.depthImageAddress != gDP.colorImage.address);
+}
+
+bool display_sized()
+{
+    return gDP.colorImage.width == *VI_WIDTH || gDP.colorImage.width == VI.width;
+}
+} // namespace
+
+bool FrameBuffer_Enabled()
+{
+    return enabled;
+}
+
+void FrameBuffer_SetEnabled(bool value)
+{
+    enabled = value;
+}
+
+void FrameBuffer_Discard()
+{
+    for (auto &image : images) release(image);
+    for (auto &depth : depths) release(depth);
+    images.clear();
+    depths.clear();
+    current = nullptr;
+    FrameBuffer_Publish();
+}
+
+void FrameBuffer_Commit()
+{
+    for (auto &image : images)
+    {
+        materialize(image, image.address, image.end());
+        image.ram_checked = false;
+    }
+}
+
+void FrameBuffer_Publish()
+{
+    std::lock_guard lock(info_mutex);
+    published.fill({});
+    if (!enabled) return;
+    auto slot = published.begin();
+    const auto publish = [&](const Image &image) {
+        if (image.address) *slot++ = {image.address, image.bytes, image.width, image.height};
+    };
+    if (current) publish(*current);
+    for (const auto &image : images)
+        if (&image != current) publish(image);
+}
+
+void FrameBuffer_GetInfo(CoreFBInfo info[6])
+{
+    std::lock_guard lock(info_mutex);
+    std::copy(published.begin(), published.end(), info);
+}
+
+void FrameBuffer_Read(u32 address)
+{
+    const u32 start = physical(address) & ~(page_size - 1);
+    if (start < RDRAMSize) resolve_pages(start, start + page_size);
+}
+
+void FrameBuffer_Write(u32 address, u32 size)
+{
+    if (size != 1 && size != 2 && size != 4 && size != 8) return;
+    const u32 start = physical(address) ^ (size == 1 ? 3 : size == 2 ? 2 : 0);
+    if (start >= RDRAMSize) return;
+    // The core stores after this callback. Clean pages are compared with the packed shadow on use.
+    const u32 end = std::min(start + size, RDRAMSize);
+    resolve_pages(start, end);
+    for (auto &image : images)
+        if (image.address < end && image.end() > start) image.ram_checked = false;
+}
+
+void FrameBuffer_Resolve(u32 address, u32 size)
+{
+    if (!enabled || !size || address >= RDRAMSize) return;
+    const u32 end = address + std::min(size, RDRAMSize - address);
+    resolve_pages(address, end);
+    const auto used =
+        std::ranges::find_if(images, [&](const Image &image) { return image.address < end && image.end() > address; });
+    if (used != images.end()) images.splice(images.begin(), images, used);
+}
+
+static bool select_color(u32 rows);
+
+void FrameBuffer_SetColorImage()
+{
+    current = nullptr;
+    if (!enabled) return;
+    if (!is_color())
+    {
+        select_color(1);
+        return;
+    }
+    const auto &color = gDP.colorImage;
+    const u32 bytes = 1u << (color.size - 1);
+    const auto match = std::ranges::find_if(images, [&](const Image &image) {
+        return image.address == color.address && image.bytes == bytes && image.width == color.width;
+    });
+    if (match != images.end())
+    {
+        images.splice(images.begin(), images, match);
+        current = &images.front();
+    }
+    select_color(1);
+}
+
+static bool select_color(u32 rows)
+{
+    if (!enabled) return false;
+    const auto &color = gDP.colorImage;
+    if (!is_color())
+    {
+        const uint64_t stride = ((uint64_t{color.width} << color.size) + 1) / 2;
+        if (color.address < RDRAMSize && (!gDP.depthImageSet || color.address != gDP.depthImageAddress))
+            resolve_overlaps(
+                color.address, color.address + std::min<uint64_t>(stride * rows, RDRAMSize - color.address), nullptr);
+        return false;
+    }
+
+    const u32 bytes = 1u << (color.size - 1);
+    if (display_sized()) rows = std::max(rows, std::clamp(VI.height, 1u, max_dimension));
+    rows = std::min(rows, height_limit(color.address, color.width, bytes));
+    if (!rows) return false;
+
+    if (!current) current = &images.emplace_front(color.address, color.width, 0, bytes);
+    if (rows > current->height)
+    {
+        images.splice(images.begin(), images,
+            std::ranges::find_if(images, [&](const Image &image) { return &image == current; }));
+        resolve_overlaps(color.address, color.address + color.width * rows * bytes, current);
+        if (!resize(*current, rows))
+        {
+            release(*current);
+            images.pop_front();
+            current = nullptr;
+            return false;
+        }
+    }
+
+    if (images.size() > image_limit)
+    {
+        auto &old = images.back();
+        materialize(old, old.address, old.end());
+        release(old);
+        images.pop_back();
+    }
+
+    return true;
+}
+
+bool FrameBuffer_BindColor(u32 rows, u32 &width, u32 &height)
+{
+    if (!select_color(rows)) return false;
+    upload(*current, false);
+    width = current->width;
+    height = current->height;
+    const auto &depth = get_depth(gDP.depthImageSet ? gDP.depthImageAddress : UINT32_MAX, width, height);
+    glBindFramebuffer(GL_FRAMEBUFFER, current->fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth.buffer);
+    return true;
+}
+
+bool FrameBuffer_ClearDepth(u32 width, u32 height, int left, int top, int right, int bottom)
+{
+    if (!enabled || !width || width > max_dimension || !height || height > max_dimension) return false;
+    if (gDP.depthImageSet && gDP.colorImage.address == gDP.depthImageAddress && gDP.depthImageAddress < RDRAMSize)
+    {
+        const u32 length = std::min(width * height * 2, RDRAMSize - gDP.depthImageAddress);
+        resolve_overlaps(gDP.depthImageAddress, gDP.depthImageAddress + length, nullptr);
+    }
+
+    const auto &depth = get_depth(gDP.depthImageSet ? gDP.depthImageAddress : UINT32_MAX, width, height);
+    Bindings bindings;
+    GLint box[4];
+    GLboolean depth_mask;
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_mask);
+    const auto scissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, depth.fbo);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(left, int(height) - bottom, std::max(right - left, 0), std::max(bottom - top, 0));
+    glDepthMask(GL_TRUE);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDepthMask(depth_mask);
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!scissor) glDisable(GL_SCISSOR_TEST);
+    return true;
+}
+
+void FrameBuffer_Drawn()
+{
+    if (!current) return;
+    for (u32 page = current->address / page_size; page <= (current->end() - 1) / page_size; ++page)
+        current->dirty.set(page);
+    current->staged = false;
+}
+
+void FrameBuffer_Fill(u32 left, u32 top, u32 width, u32 height, u32 value)
+{
+    auto &image = *current;
+    Bindings bindings;
+    glBindTexture(GL_TEXTURE_2D, image.texture);
+    const u32 bottom = image.height - top - height;
+    if (image.bytes == 4)
+    {
+        const std::array<u8, 4> color{static_cast<u8>(value >> 24), static_cast<u8>(value >> 16),
+            static_cast<u8>(value >> 8), static_cast<u8>(value)};
+        std::vector<std::array<u8, 4>> pixels(width * height, color);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, left, bottom, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    }
+    else
+    {
+        const u16 colors[]{static_cast<u16>(value >> 16), static_cast<u16>(value)};
+        std::vector<u16> pixels(width * height);
+        for (u32 y = 0; y < height; ++y)
+        {
+            const u32 first = image.address / 2 + (top + height - 1 - y) * image.width + left;
+            for (u32 x = 0; x < width; ++x) pixels[y * width + x] = colors[(first + x) & 1];
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(
+            GL_TEXTURE_2D, 0, left, bottom, width, height, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, pixels.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    }
+    FrameBuffer_Drawn();
+}
+
+void FrameBuffer_Present(u32 output, int left, int right, int height, bool restore_from_ram)
+{
+    if (!enabled) return;
+    const u32 origin = *VI_ORIGIN & 0x00ffffff;
+    const u32 bytes = (*VI_STATUS & 3) == 2 ? 2 : (*VI_STATUS & 3) == 3 ? 4 : 0;
+    const auto it = std::ranges::find_if(images,
+        [&](const Image &image) { return image.bytes == bytes && origin >= image.address && origin < image.end(); });
+    Image restored{origin, *VI_WIDTH, 0, bytes};
+    if (it == images.end())
+    {
+        if (!restore_from_ram || !bytes) return;
+        const u32 rows = std::min(VI.height, height_limit(origin, restored.width, bytes));
+        if (!rows) return;
+        if (!resize(restored, rows))
+        {
+            release(restored);
             return;
         }
-        current = current->lower;
-    }
-}
-
-FrameBuffer *FrameBuffer_FindBuffer(u32 address)
-{
-    FrameBuffer *current = frameBuffer.top;
-
-    while (current)
-    {
-        if ((current->startAddress <= address) && (current->endAddress >= address)) return current;
-        current = current->lower;
-    }
-
-    return NULL;
-}
-
-void FrameBuffer_ActivateBufferTexture(s16 t, FrameBuffer *buffer)
-{
-    buffer->texture->scaleS = OGL.scaleX / (float)buffer->texture->realWidth;
-    buffer->texture->scaleT = OGL.scaleY / (float)buffer->texture->realHeight;
-
-    if (gSP.textureTile[t]->shifts > 10)
-        buffer->texture->shiftScaleS = (float)(1 << (16 - gSP.textureTile[t]->shifts));
-    else if (gSP.textureTile[t]->shifts > 0)
-        buffer->texture->shiftScaleS = 1.0f / (float)(1 << gSP.textureTile[t]->shifts);
-    else
-        buffer->texture->shiftScaleS = 1.0f;
-
-    if (gSP.textureTile[t]->shiftt > 10)
-        buffer->texture->shiftScaleT = (float)(1 << (16 - gSP.textureTile[t]->shiftt));
-    else if (gSP.textureTile[t]->shiftt > 0)
-        buffer->texture->shiftScaleT = 1.0f / (float)(1 << gSP.textureTile[t]->shiftt);
-    else
-        buffer->texture->shiftScaleT = 1.0f;
-
-    if (gDP.loadType == LOADTYPE_TILE)
-    {
-        buffer->texture->offsetS = gDP.loadTile->uls;
-        buffer->texture->offsetT =
-            (float)buffer->height - (gDP.loadTile->ult + (gDP.textureImage.address - buffer->startAddress) /
-                                                             (buffer->width << buffer->size >> 1));
     }
     else
     {
-        buffer->texture->offsetS = 0.0f;
-        buffer->texture->offsetT = (float)buffer->height - (gDP.textureImage.address - buffer->startAddress) /
-                                                               (buffer->width << buffer->size >> 1);
+        images.splice(images.begin(), images, it);
+        it->ram_checked = false;
+        upload(*it, false);
+        it->ram_checked = false;
     }
+    const auto &image = it == images.end() ? restored : *it;
 
-    FrameBuffer_MoveToTop(buffer);
-    TextureCache_ActivateTexture(t, buffer->texture);
+    const u32 offset = (origin - image.address) / image.bytes;
+    const int x = offset % image.width;
+    const int y = image.height - offset / image.width;
+    const int width = std::clamp<int>(VI.width, 1, image.width - x);
+    const int rows = std::clamp<int>(VI.height, 1, y);
+
+    {
+        Bindings bindings;
+        const auto scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, output);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, image.fbo);
+        glBlitFramebuffer(x, y - rows, x + width, y, left, 0, right, height, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+    }
+    if (restored.fbo) release(restored);
 }

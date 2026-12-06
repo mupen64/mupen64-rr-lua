@@ -169,6 +169,9 @@ std::pair<std::string, std::unique_ptr<Plugin>> M64RRPlugin::create_builtin(Type
         add("M64RRProcessEvent", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRProcessEvent));
         add("M64RRProcessDList", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRProcessDList));
         add("M64RRReadVideo", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRReadVideo));
+        add("M64RRFBRead", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRFBRead));
+        add("M64RRFBWrite", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRFBWrite));
+        add("M64RRFBGetFrameBufferInfo", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRFBGetFrameBufferInfo));
         add("M64RRShowConfig", reinterpret_cast<FARPROC>(BuiltinTAS::TASVideo::M64RRShowConfig));
         break;
     case Plugin::Type::Audio:
@@ -395,6 +398,17 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
                 info[i] = {buffers[i].addr, buffers[i].size, buffers[i].width, buffers[i].height};
         };
         if (!fb_read || !fb_write) g_mupenrr_fb_info_fn = nullptr;
+        funcs.video_rdram_restored = nullptr;
+        funcs.video_present = nullptr;
+        if (g_mupenrr_video_event_fn == BuiltinTAS::TASVideo::M64RRProcessEvent)
+        {
+            funcs.video_rdram_restored = [] {
+                g_mupenrr_video_event_fn(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RdramRestored});
+            };
+            funcs.video_present = [] {
+                g_mupenrr_video_event_fn(M64RRSpec::Event{.type = M64RRSpec::Event::Type::Present});
+            };
+        }
         funcs.video_dll_crt_free = PluginUtil::get_free_function_in_module(m_module);
 
         break;

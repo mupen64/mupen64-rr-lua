@@ -8,6 +8,7 @@
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
 - Added tooltips to the TASVideo config dialog.
+- Added framebuffer emulation to TASVideo.
 
 ## 🐞 Bugfixes
 

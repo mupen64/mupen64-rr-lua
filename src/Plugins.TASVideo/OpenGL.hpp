@@ -8,6 +8,7 @@
 
 #include "Config.hpp"
 #include "gSP.hpp"
+#include "Textures.hpp"
 
 struct GLVertex
 {
@@ -81,13 +82,14 @@ struct GLcolor
     float r{}, g{}, b{}, a{};
 };
 
-extern void *gCapturedPixels;
-
-void OGL_ReadPixels();
+void OGL_ReadPixels(void *pixels_buffer);
+void OGL_ClearOutput();
+void OGL_Present(bool restore_from_ram = false);
 bool OGL_Start();
 void OGL_Stop();
 void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch = false);
 void OGL_DrawTriangles();
+void OGL_DrawSprite(SPVertex *vertices);
 void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width);
 void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color);
 void OGL_DrawTexturedRect(
@@ -97,5 +99,6 @@ void OGL_SetIdentityProjection();
 void OGL_SetOrthoProjection(float left, float right, float bottom, float top, float znear, float zfar);
 void OGL_ClearDepthBuffer();
 void OGL_ClearColorBuffer(float *color);
+bool OGL_FillNativeRect(int left, int top, int right, int bottom, u32 value);
 void OGL_ResizeWindow();
 bool OGL_DestroyContext();

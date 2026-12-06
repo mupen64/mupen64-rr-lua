@@ -17,25 +17,51 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <variant>
 
-#define RSPMSG_CLOSE 0
-#define RSPMSG_START 1
-#define RSPMSG_PROCESSDLIST 3
-#define RSPMSG_DESTROYTEXTURES 5
-#define RSPMSG_INITTEXTURES 6
-#define RSPMSG_READPIXELS 7
-#define RSPMSG_RESTART 8
-#define RSPMSG_BLACKOUT 9
+enum RSPCommand
+{
+    RSPMSG_CLOSE,
+    RSPMSG_PROCESSDLIST,
+    RSPMSG_RESTART,
+    RSPMSG_BLACKOUT,
+    RSPMSG_RESTORE,
+    RSPMSG_PRESENT,
+};
+
+struct RSPStart
+{
+    bool framebuffer_emulation;
+};
+
+struct RSPReadPixels
+{
+    void *buffer;
+};
+
+struct RSPFramebufferRead
+{
+    u32 address;
+};
+
+struct RSPFramebufferWrite
+{
+    u32 address, size;
+};
+
+using RSPRequest = std::variant<RSPCommand, RSPStart, RSPReadPixels, RSPFramebufferRead, RSPFramebufferWrite>;
 
 struct RSPMessage
 {
-    u32 command;
+    RSPRequest request;
     std::promise<void> completed;
 };
 
 struct RSPInfo
 {
+    std::mutex lifecycle_mutex;
     std::mutex mutex;
+    bool accepting{};
     std::condition_variable msg_available;
     std::unique_ptr<std::jthread> thread;
     std::deque<RSPMessage> messages;
@@ -52,6 +78,7 @@ extern RSPInfo RSP;
 void RSP_Init();
 void RSP_ProcessDList();
 void RSP_ThreadProc();
-void RSP_PostMessage(u32 message);
-void RSP_SendMessage(u32 message);
+void RSP_StartWorker(bool framebuffer_emulation);
+void RSP_StopWorker();
+void RSP_SendMessage(RSPRequest request);
 void RSP_LoadMatrix(f32 mtx[4][4], u32 address);
