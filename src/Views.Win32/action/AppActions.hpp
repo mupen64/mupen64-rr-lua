@@ -66,6 +66,7 @@ const std::string CREATE_MOVIE_BACKUP = APP + "Movie > Create Movie Backup ---";
 const std::string RECENT_MOVIES = APP + "Movie > Recent Movies ---";
 const std::string LOOP_MOVIE_PLAYBACK = APP + "Movie > Loop Movie Playback";
 const std::string READONLY = APP + "Movie > Read-Only";
+const std::string OVERWRITE_IN_PLACE = APP + "Movie > Overwrite in-place";
 const std::string WAIT_AT_MOVIE_END = APP + "Movie > Wait at Movie End";
 
 const std::string COMMAND_PALETTE = APP + "Utilities > Command Palette ---";

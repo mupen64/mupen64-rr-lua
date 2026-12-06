@@ -220,6 +220,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_3", "vcr_on_control
 
 TEST_CASE_METHOD(VcrFixture, "record_appends_input", "vcr_on_controller_poll")
 {
+    g_cfg.vcr_overwrite_in_place = GENERATE(false, true);
     const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
 
     vcr.inputs = inputs;
@@ -232,6 +233,73 @@ TEST_CASE_METHOD(VcrFixture, "record_appends_input", "vcr_on_controller_poll")
     vcr_on_controller_poll(0, &input);
 
     REQUIRE(vcr.inputs.back().value == 0xDEAD);
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_overwrites_only_the_current_input_sample", "vcr_on_controller_poll")
+{
+    g_cfg.vcr_overwrite_in_place = true;
+    g_core_params.input_get_keys = [](int32_t, CoreButtons *input) { input->value = 0x10; };
+    g_core_params.callbacks.input = [](CoreButtons *input, int32_t) { input->value |= 0x20; };
+
+    vcr.task = CoreVCRTask::Recording;
+    vcr.current_sample = 1;
+    vcr.inputs = {{1}, {2}, {3}, {4}};
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(2);
+    vcr.seek_savestates = {{0, {}}, {1, {}}, {3, {}}};
+
+    CoreButtons input{};
+    vcr_on_controller_poll(2, &input);
+
+    REQUIRE(input.value == 0x30);
+    REQUIRE(vcr.current_sample == 2);
+    REQUIRE(vcr.inputs.size() == 4);
+    REQUIRE(vcr.hdr.length_samples == 4);
+    CHECK(vcr.inputs[0].value == 1);
+    CHECK(vcr.inputs[1].value == 0x30);
+    CHECK(vcr.inputs[2].value == 3);
+    CHECK(vcr.inputs[3].value == 4);
+    REQUIRE(vcr.seek_savestates.size() == 1);
+    CHECK(vcr.seek_savestates.contains(0));
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_replays_existing_input_when_overwrite_is_blocked", "vcr_on_controller_poll")
+{
+    vcr.task = CoreVCRTask::Recording;
+    vcr.current_sample = 1;
+    vcr.inputs = {{1}, {2}, {3}};
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    g_core_params.input_get_keys = [](int32_t, CoreButtons *input) { input->value = 0x10; };
+    g_core_params.callbacks.input = [](CoreButtons *input, int32_t) { input->value = 0x20; };
+
+    SECTION("Overwrite is off")
+    {
+    }
+
+    SECTION("Read-Only is on")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        g_cfg.vcr_readonly = true;
+    }
+
+    SECTION("Seeking")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        vcr.seek_to_frame = 2;
+    }
+
+    SECTION("Completing a seek")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        vcr.seek_to_frame = 1;
+    }
+
+    CoreButtons input{};
+    vcr_on_controller_poll(0, &input);
+
+    REQUIRE(input.value == 2);
+    CHECK(vcr.inputs[1].value == 2);
 }
 
 TEST_CASE_METHOD(VcrFixture, "seek_continues_when_end_not_reached", "vcr_on_controller_poll")

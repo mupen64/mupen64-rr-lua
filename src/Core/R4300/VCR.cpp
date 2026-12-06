@@ -500,6 +500,24 @@ CoreResult vcr_write_backup()
     return result ? CoreResult::Res_Ok : CoreResult::VCR_BadFile;
 }
 
+static void vcr_invalidate_seek_savestates(
+    size_t first_invalid_sample, std::queue<std::function<void()>> &post_unlock_callbacks)
+{
+    for (auto it = vcr.seek_savestates.begin(); it != vcr.seek_savestates.end();)
+    {
+        const auto sample = it->first;
+        if (sample < first_invalid_sample)
+        {
+            ++it;
+            continue;
+        }
+
+        g_core->log_info(std::format("[VCR] Erasing now-invalidated seek savestate at frame {}...", sample));
+        it = vcr.seek_savestates.erase(it);
+        post_unlock_callbacks.emplace([=] { g_core->callbacks.seek_savestate_changed(sample); });
+    }
+}
+
 void vcr_create_n_frame_savestate(size_t frame)
 {
     assert(vcr.current_sample == frame);
@@ -632,19 +650,20 @@ void vcr_handle_starting_tasks(int32_t index, CoreButtons *input)
     }
 }
 
-void vcr_handle_recording(int32_t index, CoreButtons *input)
+void vcr_handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
 {
     if (vcr.task != CoreVCRTask::Recording)
     {
         return;
     }
 
-    // When the movie has more frames after the current one than the buffer has, we need to use the buffer data instead
-    // of the plugin
-    const auto effective_index = vcr.current_sample + index;
-    bool use_inputs_from_buffer = vcr.inputs.size() > effective_index || vcr.warp_modify_active;
+    // The movie buffer advances once per controller poll, regardless of controller port.
+    const auto sample = vcr.current_sample;
+    const bool has_buffered_input = static_cast<size_t>(sample) < vcr.inputs.size();
+    const bool overwrite = has_buffered_input && g_core->cfg->vcr_overwrite_in_place && !g_core->cfg->vcr_readonly &&
+                           !was_seeking && !vcr.seek_to_frame && !vcr.warp_modify_active;
+    const bool append = !has_buffered_input && !vcr.warp_modify_active;
 
-    // Regular recording: the recording input source is the input plugin (along with the reset override)
     if (vcr.reset_requested)
     {
         *input = {
@@ -652,37 +671,35 @@ void vcr_handle_recording(int32_t index, CoreButtons *input)
             .reserved_2 = 1,
         };
     }
+    else if (append || overwrite)
+    {
+        g_core->input_get_keys(index, input);
+
+        vcr_anti_lock bypass;
+        g_core->callbacks.input(input, index);
+    }
     else
     {
-        if (use_inputs_from_buffer)
-        {
-            *input = vcr.inputs[effective_index];
-            auto dummy_input = *input;
+        *input = has_buffered_input ? vcr.inputs[sample] : CoreButtons{};
+        auto dummy_input = *input;
 
-            {
-                vcr_anti_lock bypass;
-                g_core->callbacks.input(&dummy_input, index);
-            }
-        }
-        else
-        {
-            g_core->input_get_keys(index, input);
-
-            {
-                vcr_anti_lock bypass;
-                g_core->callbacks.input(input, index);
-            }
-        }
+        vcr_anti_lock bypass;
+        g_core->callbacks.input(&dummy_input, index);
     }
 
-    // The VCR state might have changed while the mutex was unlocked. Account for that here.
-    // FIXME: Is this enough?
-    if (vcr.task != CoreVCRTask::Recording)
+    // The input callback can stop recording or move the playhead while the mutex is unlocked.
+    if (vcr.task != CoreVCRTask::Recording || vcr.current_sample != sample || vcr.seek_savestate_loading)
     {
         return;
     }
 
-    if (!use_inputs_from_buffer)
+    if (overwrite && static_cast<size_t>(sample) < vcr.inputs.size() && !vcr.seek_to_frame && !vcr.warp_modify_active &&
+        vcr.inputs[sample].value != input->value)
+    {
+        vcr.inputs[sample] = *input;
+        vcr_invalidate_seek_savestates(sample, vcr.post_controller_poll_callbacks);
+    }
+    else if (append)
     {
         vcr.inputs.push_back(*input);
         vcr.hdr.length_samples++;
@@ -915,6 +932,8 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
         return;
     }
 
+    // A seek can finish on this poll, which still needs the recorded input.
+    const bool was_seeking = vcr.seek_to_frame.has_value();
     vcr_stop_seek_if_needed();
 
     // We need to handle start tasks first, as logic after it depends on the task being modified
@@ -922,7 +941,7 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
 
     vcr_create_seek_savestates();
 
-    vcr_handle_recording(index, input);
+    vcr_handle_recording(index, input, was_seeking);
 
     vcr_handle_playback(index, input);
 
@@ -1817,20 +1836,7 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         // inputs prior to them
         if (!g_core->cfg->vcr_readonly)
         {
-            std::vector<size_t> to_erase;
-            for (const auto &[sample, _] : vcr.seek_savestates)
-            {
-                if (sample >= target_sample)
-                {
-                    to_erase.push_back(sample);
-                }
-            }
-            for (const auto sample : to_erase)
-            {
-                g_core->log_info(std::format("[VCR] Erasing now-invalidated seek savestate at frame {}...", sample));
-                vcr.seek_savestates.erase(sample);
-                post_unlock_callbacks.push([=] { g_core->callbacks.seek_savestate_changed(sample); });
-            }
+            vcr_invalidate_seek_savestates(target_sample, post_unlock_callbacks);
         }
 
         const auto closest_key = vcr_find_closest_savestate_before_frame(target_sample);

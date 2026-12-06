@@ -498,6 +498,18 @@ void EmuContext::setVcrReadonly(bool value)
     vcrReadonlyChanged(value);
 }
 
+// -> .vcr_overwrite_in_place
+bool EmuContext::isVcrOverwriteInPlace() const
+{
+    return m_core_cfg->vcr_overwrite_in_place;
+}
+void EmuContext::setVcrOverwriteInPlace(bool value)
+{
+    if (m_core_cfg->vcr_overwrite_in_place == value) return;
+    m_core_cfg->vcr_overwrite_in_place = value;
+    vcrOverwriteInPlaceChanged(value);
+}
+
 // -> .is_movie_loop_enabled
 bool EmuContext::isMovieLoopEnabled() const
 {

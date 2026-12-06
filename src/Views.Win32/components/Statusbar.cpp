@@ -36,7 +36,7 @@ namespace
 HWND statusbar_hwnd;
 std::atomic_bool starting{}, state_pending{};
 std::atomic_uint64_t rerecords{};
-std::array<wil::unique_hicon, 16> icons{};
+std::array<wil::unique_hicon, 18> icons{};
 bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
@@ -176,10 +176,10 @@ void refresh()
             g_config.statusbar_show_movie_vis ? "statusbar.movie.vis.tooltip" : "statusbar.movie.tooltip")),
         IOUtils::to_wide_string(I18n::get().get("statusbar.rerecords.tooltip"))};
 
-    std::array<BetterStatusbar::Part, 11> parts;
+    std::array<BetterStatusbar::Part, 12> parts;
     for (size_t i = 0; i < next.size(); ++i)
     {
-        const auto part_index = i < 2 ? i : i + 4;
+        const auto part_index = i < 2 ? i : i + 5;
         parts[part_index].text = std::move(next[i]);
         parts[part_index].tooltip = std::move(next_tips[i]);
     }
@@ -189,29 +189,38 @@ void refresh()
         {"statusbar.state.emulating", "statusbar.state.playing", "statusbar.state.recording", "statusbar.state.seeking",
             "statusbar.state.modifying", "statusbar.state.loading", "statusbar.state.stopped"})
         parts[0].sizing_labels.push_back(IOUtils::to_wide_string(I18n::get().get(key)));
-    parts[7].width = 165;
+    parts[8].width = 165;
 
     parts[1].icon = icons[readonly ? 5 : 6].get();
     parts[1].reserve_icon = true;
     parts[1].padding = 5;
     parts[1].on_click = [] { ActionManager::invoke(AppActions::READONLY); };
-    parts[9].on_click = [] { g_config.statusbar_show_movie_vis ^= 1; };
+    const bool overwrite_in_place = g_config.core.vcr_overwrite_in_place;
     parts[2].reserve_icon = true;
     parts[2].padding = 5;
-    parts[2].icon = icons[g_config.core.is_movie_loop_enabled ? 9 : 8].get();
-    parts[2].tooltip = IOUtils::to_wide_string(I18n::get().format(
-        g_config.core.is_movie_loop_enabled ? "statusbar.loop.tooltip" : "statusbar.loop.disabled.tooltip",
-        shortcut(AppActions::LOOP_MOVIE_PLAYBACK, "statusbar.shortcut.loop")));
-    parts[2].on_click = [] { ActionManager::invoke(AppActions::LOOP_MOVIE_PLAYBACK); };
-    const bool capturing = CaptureManager::is_capturing();
+    parts[2].icon = icons[overwrite_in_place ? 17 : 16].get();
+    parts[2].tooltip =
+        IOUtils::to_wide_string(I18n::get().format(overwrite_in_place ? "statusbar.overwrite_in_place.enabled.tooltip"
+                                                                      : "statusbar.overwrite_in_place.disabled.tooltip",
+            shortcut(AppActions::OVERWRITE_IN_PLACE, "statusbar.shortcut.switch_mode")));
+    parts[2].on_click = [] { ActionManager::invoke(AppActions::OVERWRITE_IN_PLACE); };
+    parts[10].on_click = [] { g_config.statusbar_show_movie_vis ^= 1; };
     parts[3].reserve_icon = true;
     parts[3].padding = 5;
-    parts[3].icon = icons[capturing ? 10 : 11].get();
-    parts[3].tooltip = IOUtils::to_wide_string(
+    parts[3].icon = icons[g_config.core.is_movie_loop_enabled ? 9 : 8].get();
+    parts[3].tooltip = IOUtils::to_wide_string(I18n::get().format(
+        g_config.core.is_movie_loop_enabled ? "statusbar.loop.tooltip" : "statusbar.loop.disabled.tooltip",
+        shortcut(AppActions::LOOP_MOVIE_PLAYBACK, "statusbar.shortcut.loop")));
+    parts[3].on_click = [] { ActionManager::invoke(AppActions::LOOP_MOVIE_PLAYBACK); };
+    const bool capturing = CaptureManager::is_capturing();
+    parts[4].reserve_icon = true;
+    parts[4].padding = 5;
+    parts[4].icon = icons[capturing ? 10 : 11].get();
+    parts[4].tooltip = IOUtils::to_wide_string(
         I18n::get().format(capturing ? "statusbar.capture.active.tooltip" : "statusbar.capture.inactive.tooltip",
             shortcut(AppActions::VIDEO_CAPTURE_START, "statusbar.shortcut.capture.start"),
             shortcut(AppActions::VIDEO_CAPTURE_STOP, "statusbar.shortcut.capture.stop")));
-    parts[3].on_click = [capturing] {
+    parts[4].on_click = [capturing] {
         ActionManager::invoke(capturing ? AppActions::VIDEO_CAPTURE_STOP : AppActions::VIDEO_CAPTURE_START);
     };
     const auto speed = g_config.core.fps_modifier / 100.0;
@@ -221,25 +230,25 @@ void refresh()
         const auto base_vis = core->vr_get_vis_per_second(core->vr_get_rom_header()->Country_code);
         target_rate = I18n::get().format("statusbar.speed.target", base_vis * speed) + "\n\n";
     }
-    parts[5].text = IOUtils::to_wide_string(I18n::get().format("statusbar.speed", speed));
-    parts[5].icon = icons[g_config.core.fps_modifier == 100 ? 12 : 13].get();
-    parts[5].tooltip = IOUtils::to_wide_string(I18n::get().format("statusbar.speed.tooltip", target_rate,
+    parts[6].text = IOUtils::to_wide_string(I18n::get().format("statusbar.speed", speed));
+    parts[6].icon = icons[g_config.core.fps_modifier == 100 ? 12 : 13].get();
+    parts[6].tooltip = IOUtils::to_wide_string(I18n::get().format("statusbar.speed.tooltip", target_rate,
         shortcut(AppActions::SPEED_UP, "statusbar.shortcut.speed.up"),
         shortcut(AppActions::SPEED_DOWN, "statusbar.shortcut.speed.down"),
         shortcut(AppActions::SPEED_RESET, "statusbar.shortcut.speed.reset")));
-    parts[5].on_click = [] { ActionManager::invoke(AppActions::SPEED_RESET); };
+    parts[6].on_click = [] { ActionManager::invoke(AppActions::SPEED_RESET); };
     const bool cheats_active = core->cht_has_active();
-    parts[4].reserve_icon = true;
-    parts[4].padding = 5;
-    parts[4].icon = icons[cheats_active ? 14 : 15].get();
+    parts[5].reserve_icon = true;
+    parts[5].padding = 5;
+    parts[5].icon = icons[cheats_active ? 14 : 15].get();
     auto cheats_tooltip =
         I18n::get().get(cheats_active ? "statusbar.cheats.active.tooltip" : "statusbar.cheats.inactive.tooltip");
     if (core->cht_has_override()) cheats_tooltip += "\n\n" + I18n::get().get("statusbar.cheats.override.tooltip");
     if (launched) cheats_tooltip += "\n\n" + I18n::get().get("statusbar.cheats.open.tooltip");
     cheats_tooltip += "\n\n" + shortcut(AppActions::CHEATS, "statusbar.shortcut.cheats");
-    parts[4].tooltip = IOUtils::to_wide_string(cheats_tooltip);
-    parts[4].on_click = [] { ActionManager::invoke(AppActions::CHEATS); };
-    BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), active ? 11 : 9),
+    parts[5].tooltip = IOUtils::to_wide_string(cheats_tooltip);
+    parts[5].on_click = [] { ActionManager::invoke(AppActions::CHEATS); };
+    BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), active ? 12 : 10),
         g_config.statusbar_scale_down, g_config.statusbar_scale_up);
 }
 
@@ -339,6 +348,14 @@ void Statusbar::create()
     translations.add("statusbar.readwrite.tooltip",
         "Read-Write Mode\n\nLoading a savestate from a currently playing movie will begin recording from that "
         "frame.\n\n{}",
+        "en-us");
+    translations.add("statusbar.overwrite_in_place.enabled.tooltip",
+        "Overwrite in-place is enabled.\n\nWith Read-Only off, live input replaces existing samples when "
+        "recording and not at the last frame.\n\nClick to toggle.\n\n{}",
+        "en-us");
+    translations.add("statusbar.overwrite_in_place.disabled.tooltip",
+        "Overwrite in-place is disabled.\n\nExisting samples are replayed while "
+        "recording and not at the last frame.\n\nClick to toggle.\n\n{}",
         "en-us");
     translations.add("statusbar.slot.tooltip",
         "The current state slot is {}.\n\nSaving and loading states will use this slot.\n\n{}\n{}", "en-us");

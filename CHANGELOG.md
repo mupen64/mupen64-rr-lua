@@ -9,6 +9,7 @@
 - Improved TASVideo widescreen support.
 - Added tooltips to the TASVideo config dialog.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
+- Added an Overwrite in-place movie toggle for recording over existing input samples.
 
 ## 🐞 Bugfixes
 

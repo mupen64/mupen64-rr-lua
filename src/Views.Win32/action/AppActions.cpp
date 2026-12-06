@@ -647,6 +647,12 @@ static void toggle_wait_at_movie_end()
     ActionManager::notify_active_changed(AppActions::WAIT_AT_MOVIE_END);
 }
 
+static void toggle_overwrite_in_place()
+{
+    g_config.core.vcr_overwrite_in_place = !g_config.core.vcr_overwrite_in_place;
+    ActionManager::notify_active_changed(AppActions::OVERWRITE_IN_PLACE);
+}
+
 #pragma endregion
 
 #pragma region Utilities
@@ -1170,6 +1176,8 @@ void AppActions::add()
         always_enabled, [] { return g_config.core.is_movie_loop_enabled; });
     add_action(READONLY, Hotkey(*HotkeyUtils::vk_to_trigger('R'), false, true), toggle_readonly, always_enabled,
         [] { return g_config.core.vcr_readonly; });
+    add_action(OVERWRITE_IN_PLACE, Hotkey::make_empty(), toggle_overwrite_in_place, always_enabled,
+        [] { return g_config.core.vcr_overwrite_in_place; });
     add_action(WAIT_AT_MOVIE_END, Hotkey::make_empty(), toggle_wait_at_movie_end, always_enabled,
         [] { return g_config.core.wait_at_movie_end; });
 

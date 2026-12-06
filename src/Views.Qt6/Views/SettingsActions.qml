@@ -349,6 +349,12 @@ ActionManager {
         checkable: true
     }
     EmuAction {
+        id: actVcrOverwriteInPlace
+        //% "Overwrite in-place"
+        key: QT_TRID_NOOP("menu.movie.overwriteInPlace")
+        checkable: true
+    }
+    EmuAction {
         id: actVcrWaitAtEnd
         //% "Wait at End"
         key: QT_TRID_NOOP("menu.movie.waitAtEnd")
@@ -444,6 +450,7 @@ ActionManager {
         root.core.gsButton: actGSButton.checked
         root.core.speedMode: (actFastForward.checked)? CoreSpeedMode.FastForward : CoreSpeedMode.Normal
         root.core.vcrReadonly: actVcrReadonly.checked
+        root.core.vcrOverwriteInPlace: actVcrOverwriteInPlace.checked
         root.core.movieLoopEnabled: actVcrLoopPlayback.checked
         root.core.waitAtMovieEnd: actVcrWaitAtEnd.checked
 

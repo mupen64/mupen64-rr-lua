@@ -48,6 +48,8 @@ class EmuContext : public QQuickItem
     // CoreCfg properties
     Q_PROPERTY(int32_t speedModifier READ speedModifier WRITE setSpeedModifier NOTIFY speedModifierChanged)
     Q_PROPERTY(bool vcrReadonly READ isVcrReadonly WRITE setVcrReadonly NOTIFY vcrReadonlyChanged)
+    Q_PROPERTY(bool vcrOverwriteInPlace READ isVcrOverwriteInPlace WRITE setVcrOverwriteInPlace NOTIFY
+            vcrOverwriteInPlaceChanged)
     Q_PROPERTY(bool movieLoopEnabled READ isMovieLoopEnabled WRITE setMovieLoopEnabled NOTIFY movieLoopEnabledChanged)
     Q_PROPERTY(bool waitAtMovieEnd READ isWaitAtMovieEnd WRITE setWaitAtMovieEnd NOTIFY waitAtMovieEndChanged)
 
@@ -159,6 +161,10 @@ class EmuContext : public QQuickItem
     // -> .vcr_readonly
     bool isVcrReadonly() const;
     void setVcrReadonly(bool value);
+
+    // -> .vcr_overwrite_in_place
+    bool isVcrOverwriteInPlace() const;
+    void setVcrOverwriteInPlace(bool value);
 
     // -> .is_movie_loop_enabled
     bool isMovieLoopEnabled() const;
@@ -274,6 +280,9 @@ class EmuContext : public QQuickItem
 
     // -> .vcr_readonly
     void vcrReadonlyChanged(bool value);
+
+    // -> .vcr_overwrite_in_place
+    void vcrOverwriteInPlaceChanged(bool value);
 
     // -> .wait_at_movie_end
     void waitAtMovieEndChanged(bool value);

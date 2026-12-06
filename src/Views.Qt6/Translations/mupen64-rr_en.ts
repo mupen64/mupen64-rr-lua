@@ -200,6 +200,11 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Read-Only</source>
         <translation>Read-Only</translation>
     </message>
+    <message id="menu.movie.overwriteInPlace">
+        <location filename="../Views/SettingsActions.qml" line="354"/>
+        <source>Overwrite in-place</source>
+        <translation>Overwrite in-place</translation>
+    </message>
     <message id="menu.movie.waitAtEnd">
         <location filename="../Views/SettingsActions.qml" line="354"/>
         <source>Wait at End</source>
