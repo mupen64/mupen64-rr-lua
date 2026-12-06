@@ -389,7 +389,8 @@ static void undo_load_state()
 
         if (buf.empty())
         {
-            DialogService::show_notification("No load to undo", std::nullopt, CoreMessageTone::Warn);
+            DialogService::show_notification(
+                ViewNotificationId::undo_load_unavailable, "No load to undo", std::nullopt, CoreMessageTone::Warn);
             return;
         }
 
@@ -406,7 +407,8 @@ static void undo_load_state()
                     return;
                 }
 
-                DialogService::show_notification("Failed to undo load", std::nullopt, CoreMessageTone::Error);
+                DialogService::show_notification(
+                    ViewNotificationId::undo_load_failed, "Failed to undo load", std::nullopt, CoreMessageTone::Error);
             },
             false);
     });

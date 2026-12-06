@@ -482,14 +482,15 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         vcr.task = CoreVCRTask::Playback;
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    g_core->callbacks.task_changed(vcr.task);
-    g_core->callbacks.current_sample_changed(vcr.current_sample);
-    g_core->callbacks.rerecords_changed(get_rerecord_count());
-    g_core->callbacks.frame();
-    g_core->callbacks.unfreeze_completed();
-}
+finish:
+    {
+        vcr_anti_lock bypass;
+        g_core->callbacks.task_changed(vcr.task);
+        g_core->callbacks.current_sample_changed(vcr.current_sample);
+        g_core->callbacks.rerecords_changed(get_rerecord_count());
+        g_core->callbacks.frame();
+        g_core->callbacks.unfreeze_completed();
+    }
     return CoreResult::Res_Ok;
 }
 
@@ -541,8 +542,9 @@ void vcr_create_n_frame_savestate(size_t frame)
 
             if (info.result != CoreResult::Res_Ok)
             {
-                g_core->show_notification(std::format("Failed to save seek savestate at frame {}.", frame).c_str(),
-                    "VCR", CoreMessageTone::Error);
+                g_core->show_notification(CoreNotificationId::vcr_seek_savestate_failed,
+                    std::format("Failed to save seek savestate at frame {}.", frame).c_str(), "VCR",
+                    CoreMessageTone::Error);
                 return;
             }
 
@@ -1015,7 +1017,8 @@ CoreResult vcr_start_record(std::filesystem::path path, uint16_t flags, std::str
     {
         if (Present && RawData)
         {
-            g_core->show_notification(rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
             break;
         }
     }
@@ -1234,7 +1237,7 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
         }
         if (g_core->controls[i].present && !(header.controller_flags & CONTROLLER_X_PRESENT(i)))
         {
-            g_core->show_notification(
+            g_core->show_notification(CoreNotificationId::vcr_extra_controller,
                 std::format(controller_on_off_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
         }
         else
@@ -1242,19 +1245,19 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::Mempak) &&
                 header.controller_flags & CONTROLLER_X_MEMPAK(i))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_missing_mempak,
                     std::format(controller_mempak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::Rumblepak) &&
                 header.controller_flags & CONTROLLER_X_RUMBLE(i))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_missing_rumblepak,
                     std::format(controller_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::None) &&
                 !(header.controller_flags & (CONTROLLER_X_MEMPAK(i) | CONTROLLER_X_RUMBLE(i))))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_extra_controller_pak,
                     std::format(controller_mempak_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
         }
@@ -1430,7 +1433,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     {
         if (!Present || !RawData) continue;
 
-        g_core->show_notification(rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+        g_core->show_notification(
+            CoreNotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
         break;
     }
 
@@ -1443,14 +1447,16 @@ CoreResult vcr_start_playback(std::filesystem::path path)
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
     if (!sync_data)
-        g_core->show_notification(extended_format_from_future, "VCR", CoreMessageTone::Warn);
+        g_core->show_notification(
+            CoreNotificationId::vcr_newer_movie_format, extended_format_from_future, "VCR", CoreMessageTone::Warn);
     else
     {
         const auto warnings = vcr_get_sync_warnings(*sync_data);
 
         // Suspicious! Someone shoved data where it didn't belong...
         if (header.extended_version == 0 && header.extended_flags.data != 0)
-            g_core->show_notification(old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(CoreNotificationId::vcr_unexpected_extended_flags,
+                old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
 
         if (!warnings.empty())
         {
@@ -1460,7 +1466,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
                 warning += w + "\n";
             }
             warning += "Playback might desynchronize.";
-            g_core->show_notification(warning.c_str(), "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
         }
     }
 
@@ -1500,7 +1507,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
         }
         else
         {
-            g_core->show_notification(cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_cheat_load_failed, cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
         }
     }
     else
@@ -1859,18 +1867,19 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         });
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    while (!post_unlock_callbacks.empty())
+finish:
     {
-        post_unlock_callbacks.front()();
-        post_unlock_callbacks.pop();
-    }
+        vcr_anti_lock bypass;
+        while (!post_unlock_callbacks.empty())
+        {
+            post_unlock_callbacks.front()();
+            post_unlock_callbacks.pop();
+        }
 
-    vr_update_effective_speed_mode();
-    g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
-    g_core->callbacks.seek_status_changed();
-}
+        vr_update_effective_speed_mode();
+        g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
+        g_core->callbacks.seek_status_changed();
+    }
     return CoreResult::Res_Ok;
 }
 

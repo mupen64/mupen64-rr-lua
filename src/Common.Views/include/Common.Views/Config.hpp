@@ -286,6 +286,9 @@ struct Config
     // The mode in which toasts are displayed.
     int32_t toast_mode = (int32_t)ToastMode::Window;
 
+    // Whether each notification ID is silenced for the current session.
+    std::map<std::string, bool> silenced_notifications;
+
     /// <summary>
     /// The width of rombrowser columns by index
     /// </summary>

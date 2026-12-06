@@ -271,6 +271,9 @@ static bool weak_compare(const Config &a, const Config &b)
     lhs.core.total_rerecords = 0;
     rhs.core.total_rerecords = 0;
 
+    lhs.silenced_notifications.clear();
+    rhs.silenced_notifications.clear();
+
     return lhs == rhs;
 }
 
@@ -1457,6 +1460,7 @@ void ConfigDialog::show_app_settings()
 
     if (cancelled)
     {
+        g_prev_config.silenced_notifications = std::move(g_config.silenced_notifications);
         g_config = g_prev_config;
     }
 

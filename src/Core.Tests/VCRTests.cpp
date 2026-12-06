@@ -19,6 +19,7 @@
 #include <ios>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include <Common/IOUtils.hpp>
@@ -27,6 +28,7 @@
 #include <vector>
 
 static CoreCfg g_cfg{};
+static std::string g_last_notification_id{};
 static std::string g_last_notification_message{};
 static std::string g_last_notification_title{};
 static CoreMessageTone g_last_notification_tone{};
@@ -365,9 +367,12 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     movie.close();
     REQUIRE(movie.good());
 
+    g_last_notification_id.clear();
     g_last_notification_message.clear();
     g_last_notification_title.clear();
-    g_core_params.show_notification = [](const char *message, const char *title, CoreMessageTone tone) {
+    g_core_params.show_notification = [](std::string_view id, const char *message, const char *title,
+                                          CoreMessageTone tone) {
+        g_last_notification_id = id;
         g_last_notification_message = message;
         g_last_notification_title = title;
         g_last_notification_tone = tone;
@@ -380,6 +385,7 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     g_core_params.show_notification = [](const auto &...) {};
 
     REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(g_last_notification_id == "vcr_newer_movie_format");
     REQUIRE(g_last_notification_message == VCR::extended_format_from_future);
     REQUIRE(g_last_notification_title == "VCR");
     REQUIRE(g_last_notification_tone == CoreMessageTone::Warn);

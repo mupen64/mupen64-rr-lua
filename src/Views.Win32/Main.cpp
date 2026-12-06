@@ -186,11 +186,14 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
             case CoreResult::Res_Ok:
             case CoreResult::Res_Cancelled:
                 break;
-            default:
-                DialogService::show_notification(
-                    std::format("Failed to {} slot {}", info.job == CoreSTJob::Save ? "save" : "load", slot + 1),
-                    std::nullopt, CoreMessageTone::Error);
+            default: {
+                const bool saving = info.job == CoreSTJob::Save;
+                DialogService::show_notification(saving ? ViewNotificationId::savestate_slot_save_failed
+                                                        : ViewNotificationId::savestate_slot_load_failed,
+                    std::format("Failed to {} slot {}", saving ? "save" : "load", slot + 1), std::nullopt,
+                    CoreMessageTone::Error);
                 break;
+            }
             }
             return;
         }
@@ -743,6 +746,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
         return 0;
     case WM_DESTROY:
+        g_config.silenced_notifications.clear();
         KillTimer(hwnd, sdl_timer_id);
         PostQuitMessage(0);
         return 0;
@@ -937,8 +941,9 @@ static CoreResult init_core()
     g_main_ctx.core.show_dialog = [](const char *str, const char *title, CoreMessageTone type) {
         DialogService::show_dialog(str, title ? std::make_optional(title) : std::nullopt, type);
     };
-    g_main_ctx.core.show_notification = [](const char *str, const char *title, CoreMessageTone tone) {
-        DialogService::show_notification(str, title ? std::make_optional(title) : std::nullopt, tone);
+    g_main_ctx.core.show_notification = [](std::string_view id, const char *str, const char *title,
+                                            CoreMessageTone tone) {
+        DialogService::show_notification(id, str, title ? std::make_optional(title) : std::nullopt, tone);
     };
     g_main_ctx.core.update_screen = PluginUtil::update_screen;
     g_main_ctx.core.copy_video = MGECompositor::copy_video;

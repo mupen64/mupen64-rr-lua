@@ -185,12 +185,13 @@ extern "C"
 
         /**
          * \brief Shows a notification.
+         * \param id The id for this kind of notification.
          * \param str The notification content.
          * \param title The notification title.
          * \param tone The notification's tone.
          */
-        std::function<void(const char *str, const char *title, CoreMessageTone tone)> show_notification =
-            [](const auto &...) {};
+        std::function<void(std::string_view id, const char *str, const char *title, CoreMessageTone tone)>
+            show_notification = [](const auto &...) {};
 
         /**
          * \brief Notifies the host that new video data is available and the screen should be updated.

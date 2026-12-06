@@ -168,9 +168,13 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title, Co
     }
 }
 
-void show_notification(
-    std::string str, std::optional<std::string> title, CoreMessageTone type, std::optional<std::string> subtitle)
+void show_notification(std::string_view id, std::string str, std::optional<std::string> title, CoreMessageTone type,
+    std::optional<std::string> subtitle)
 {
-    Toasts::show({.content = str, .title = title, .tone = type, .subtitle = subtitle});
+    Toasts::show({.id = std::string(id),
+        .content = std::move(str),
+        .title = std::move(title),
+        .tone = type,
+        .subtitle = std::move(subtitle)});
 }
 } // namespace DialogService
