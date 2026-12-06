@@ -942,9 +942,9 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
         .name = "Accurate C.EQ.S",
-        .tooltip = "Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler "
-                   "core.\nThe legacy behaviour is `(NaN == any) == true`, but this option is kept for "
-                   "backwards-compatibility.",
+        .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
+                   "option for legacy compatibility, where those comparisons return true.\n"
+                   "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
         GENPROPS(int32_t, core.c_eq_s_nan_accurate),
         .get_readonly_reason = readonly_when_emu_running,
     });

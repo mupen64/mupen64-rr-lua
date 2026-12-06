@@ -1314,8 +1314,8 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config", "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = true;
+    g_cfg.core_type = GENERATE(0, 1, 2);
+    g_cfg.c_eq_s_nan_accurate = g_cfg.core_type == 1;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 1.0;
@@ -1333,7 +1333,17 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
 
     REQUIRE(warnings.size() == 3);
     REQUIRE(warnings[0] == "WiiVC mode enabled in movie, but disabled in emulator.");
-    REQUIRE(warnings[1] == "C.EQ.S correctness disabled in movie, but enabled in emulator.");
+    const std::string ceqs_warning = "C.EQ.S correctness disabled in movie, but enabled in emulator.";
+    if (g_cfg.core_type == 1)
+    {
+        REQUIRE(warnings[1] == ceqs_warning);
+    }
+    else
+    {
+        REQUIRE(
+            warnings[1] ==
+            ceqs_warning + " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.");
+    }
     REQUIRE(warnings[2] == "RDP completion accuracy enabled in movie, but disabled in emulator.");
 }
 
