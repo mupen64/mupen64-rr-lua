@@ -19,7 +19,7 @@
             processorArchitecture="*"
             version="1.0.0.0"
             type="win32"/>
-    <description>Mupen 64 Windows</description>
+    <description>Mupen64</description>
     <dependency>
         <dependentAssembly>
             <assemblyIdentity

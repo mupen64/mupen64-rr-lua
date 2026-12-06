@@ -9,6 +9,7 @@
 #include <Core/Types.hpp>
 #include <Common.Views/Hotkey.hpp>
 #include <map>
+#include <string_view>
 
 struct Config
 {
@@ -350,6 +351,11 @@ struct Config
     std::map<std::string, std::string> silent_mode_dialog_choices;
 
     /// <summary>
+    /// Remembered "Don't show again" answers, keyed by dialog ID.
+    /// </summary>
+    std::map<std::string, size_t, std::less<>> dont_ask_again_dialog_choices;
+
+    /// <summary>
     /// A map of trusted Lua script paths. If a Lua script path is present in this map, it will be trusted.
     /// </summary>
     std::map<std::string, std::string> trusted_lua_paths;
@@ -387,6 +393,11 @@ void init();
  * \brief Saves the current config state to the config file.
  */
 void save();
+
+/**
+ * \brief Whether the remembered answer for a dialog is saved across sessions.
+ */
+bool is_persistent_dialog_choice(std::string_view id);
 
 /**
  * \brief Applies the current config state and saves it to the config file.

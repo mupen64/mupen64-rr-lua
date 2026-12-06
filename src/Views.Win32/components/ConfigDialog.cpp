@@ -274,6 +274,9 @@ static bool weak_compare(const Config &a, const Config &b)
     lhs.silenced_notifications.clear();
     rhs.silenced_notifications.clear();
 
+    lhs.dont_ask_again_dialog_choices.clear();
+    rhs.dont_ask_again_dialog_choices.clear();
+
     return lhs == rhs;
 }
 
@@ -1461,6 +1464,7 @@ void ConfigDialog::show_app_settings()
     if (cancelled)
     {
         g_prev_config.silenced_notifications = std::move(g_config.silenced_notifications);
+        g_prev_config.dont_ask_again_dialog_choices = std::move(g_config.dont_ask_again_dialog_choices);
         g_config = g_prev_config;
     }
 

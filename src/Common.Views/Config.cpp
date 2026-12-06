@@ -12,10 +12,12 @@
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/ConfigLegacy.hpp>
+#include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
 #include <Core/API.hpp>
 #include <Common.Views/ActionManager.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +54,17 @@ static std::unordered_map<std::string, size_t> get_merged_silent_mode_dialog_cho
     for (const auto &pair : BASE_CHOICES) choices.insert(pair);
     for (const auto &pair : get_silent_mode_dialog_choices()) choices.insert(pair);
     return choices;
+}
+
+bool AppConfig::is_persistent_dialog_choice(std::string_view id)
+{
+    constexpr std::array<std::string_view, 1> allowed_ids = {DialogService::movie_association_id};
+    return std::ranges::find(allowed_ids, id) != allowed_ids.end();
+}
+
+static void remove_session_dialog_choices(decltype(Config::dont_ask_again_dialog_choices) &choices)
+{
+    std::erase_if(choices, [](const auto &choice) { return !AppConfig::is_persistent_dialog_choice(choice.first); });
 }
 
 #pragma region JSON file parsing
@@ -216,6 +229,8 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(seeker_value)
     FRONTEND_VALUE(multi_frame_advance_count)
     FRONTEND_VALUE(silent_mode_dialog_choices)
+    FRONTEND_VALUE(dont_ask_again_dialog_choices)
+    remove_session_dialog_choices(g_config.dont_ask_again_dialog_choices);
     FRONTEND_VALUE(trusted_lua_paths)
     FRONTEND_VALUE(lua_paths)
     FRONTEND_VALUE(hotkeys)
@@ -322,6 +337,10 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(lua_paths)
     FRONTEND_VALUE(hotkeys)
     FRONTEND_VALUE(inital_hotkeys)
+
+    auto persistent_choices = g_config.dont_ask_again_dialog_choices;
+    remove_session_dialog_choices(persistent_choices);
+    j["frontend"]["dont_ask_again_dialog_choices"] = convert_to_json(persistent_choices);
 
 #undef CORE_VALUE
 #undef FRONTEND_VALUE

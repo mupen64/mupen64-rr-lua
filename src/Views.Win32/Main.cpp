@@ -1029,6 +1029,49 @@ static bool is_running_under_wine()
     return GetProcAddress(ntdll, "wine_get_version") != nullptr;
 }
 
+static void prompt_for_movie_association()
+{
+    if (g_config.silent_mode || g_main_ctx.wine) return;
+    if (g_config.dont_ask_again_dialog_choices.contains(DialogService::movie_association_id)) return;
+
+    std::wstring exe_path(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, exe_path.data(), static_cast<DWORD>(exe_path.size()));
+    if (size == 0 || size == exe_path.size()) return;
+    exe_path.resize(size);
+
+    constexpr FileAssociationRegistration movie_association = {
+        .extension = L".m64",
+        .prog_id = L"Mupen64RR.Movie",
+        .file_type_name = L"Mupen64 Movie",
+        .app_name = L"Mupen64",
+        .app_description = L"Advanced N64 TASing emulator",
+        .capabilities_key = L"Software\\Mupen64RR\\Capabilities",
+    };
+
+    if (is_default_file_handler(movie_association.extension, exe_path)) return;
+    if (!DialogService::show_ask_dialog(DialogService::movie_association_id,
+            "Make Mupen64 the default app for .m64 movie files?\n\n"
+            "Choose Mupen64 for .m64 in Windows Default Apps.",
+            "Mupen64 Movie Files"))
+    {
+        return;
+    }
+
+    if (!register_file_association(movie_association, exe_path, *g_view_logger))
+    {
+        DialogService::show_dialog(
+            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", CoreMessageTone::Error);
+        return;
+    }
+
+    if (!open_default_apps_settings(g_main_ctx.hwnd, movie_association.app_name))
+    {
+        DialogService::show_dialog(
+            "Could not open Windows Default Apps. Open it from Windows Settings and choose Mupen64 for .m64.",
+            "Mupen64 Movie Files", CoreMessageTone::Error);
+    }
+}
+
 std::unordered_map<std::string, size_t> get_silent_mode_dialog_choices()
 {
     return {
@@ -1199,6 +1242,8 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     }
 
     WinDarkMode::attach(g_main_ctx.hwnd);
+
+    prompt_for_movie_association();
 
     MSG msg{};
 

@@ -17,6 +17,8 @@
  */
 namespace DialogService
 {
+inline constexpr auto movie_association_id = "VIEW_DLG_MOVIE_ASSOCIATION";
+
 /**
  * \brief Prompts the user to select from a provided collection of choices.
  * \param id The dialog's unique identifier. Used for correlating a user's choice with a dialog.
