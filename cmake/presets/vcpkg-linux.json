@@ -1,0 +1,39 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Kitware/CMake/refs/heads/master/Help/manual/presets/schema.json",
+  "version": 9,
+  "include": [
+    "sys-linux.json"
+  ],
+  "configurePresets": [
+    {
+      "name": "vcpkg-linux",
+      "description": "Linux: build for host architecture, dependencies from vcpkg",
+
+      "inherits": "sys-linux",
+      "cacheVariables": {
+        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_OVERLAY_TRIPLETS": "${sourceDir}/cmake/triplets",
+        "VCPKG_TARGET_TRIPLET": "x64-linux-portable",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT_DIR}"
+      }
+    },
+    {
+      "name": "vcpkg-linux-release",
+      "description": "Linux: build for host architecture, dependencies from vcpkg (release)",
+
+      "inherits": "vcpkg-linux",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "vcpkg-linux-appimage",
+      "description": "Linux: build for host architecture, dependencies from vcpkg (build for release only)",
+
+      "inherits": "vcpkg-linux-release",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-linux-appimage"
+      }
+    }
+  ]
+}
