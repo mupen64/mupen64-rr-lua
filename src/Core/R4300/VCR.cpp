@@ -1245,7 +1245,7 @@ CoreVCRSeekInfo vcr_get_seek_info()
     return info;
 }
 
-bool show_controller_warning(const CoreVCRMovieHeader &header)
+static bool check_controller_compatibility(const CoreVCRMovieHeader &header)
 {
     for (const auto &controller : g_core->controls)
     {
@@ -1296,28 +1296,31 @@ static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
 {
     const auto sync_data = vcr_get_sync_data_from_header(header);
     if (!sync_data)
+    {
         g_core->show_notification(
             CoreNotificationId::vcr_newer_movie_format, extended_format_from_future, "VCR", CoreMessageTone::Warn);
-    else
+        return;
+    }
+
+    const auto warnings = vcr_get_sync_warnings(*sync_data);
+
+    // Suspicious! Someone shoved data where it didn't belong...
+    if (header.extended_version == 0 && header.extended_flags.data != 0)
     {
-        const auto warnings = vcr_get_sync_warnings(*sync_data);
+        g_core->show_notification(CoreNotificationId::vcr_unexpected_extended_flags,
+            old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
+    }
 
-        // Suspicious! Someone shoved data where it didn't belong...
-        if (header.extended_version == 0 && header.extended_flags.data != 0)
-            g_core->show_notification(CoreNotificationId::vcr_unexpected_extended_flags,
-                old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
-
-        if (!warnings.empty())
+    if (!warnings.empty())
+    {
+        std::string warning = "The movie has different synchronization characteristics than expected:\n";
+        for (const auto &w : warnings)
         {
-            std::string warning = "The movie has different synchronization characteristics than expected:\n";
-            for (const auto &w : warnings)
-            {
-                warning += w + "\n";
-            }
-            warning += "Playback might desynchronize.";
-            g_core->show_notification(
-                CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
+            warning += w + "\n";
         }
+        warning += "Playback might desynchronize.";
+        g_core->show_notification(
+            CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
     }
 }
 
@@ -1349,26 +1352,19 @@ static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &hea
     if (StrUtils::c_icmp(header.rom_name, (const char *)ROM_HEADER.nom) != 0)
     {
         const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)ROM_HEADER.nom);
-        const auto result = ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message);
-        if (result.has_value()) return result.value();
+        return ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message);
     }
-    else
+    if (header.rom_country != ROM_HEADER.Country_code)
     {
-        if (header.rom_country != ROM_HEADER.Country_code)
-        {
-            const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
-            const auto current_country_name = g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code);
-            const auto ask_message =
-                std::format(rom_country_warning_message, source_country_name, current_country_name);
-            const auto result = ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
-            if (result.has_value()) return result.value();
-        }
-        else if (header.rom_crc1 != ROM_HEADER.CRC1)
-        {
-            const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, ROM_HEADER.CRC1);
-            const auto result = ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message);
-            if (result.has_value()) return result.value();
-        }
+        const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
+        const auto current_country_name = g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code);
+        const auto ask_message = std::format(rom_country_warning_message, source_country_name, current_country_name);
+        return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
+    }
+    if (header.rom_crc1 != ROM_HEADER.CRC1)
+    {
+        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, ROM_HEADER.CRC1);
+        return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message);
     }
 
     return std::nullopt;
@@ -1511,7 +1507,7 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
         sizeof(CoreButtons) * header.length_samples);
 
-    if (!show_controller_warning(header))
+    if (!check_controller_compatibility(header))
     {
         return CoreResult::VCR_InvalidControllers;
     }
