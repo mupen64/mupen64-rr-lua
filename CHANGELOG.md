@@ -42,6 +42,7 @@
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
 - Improved game graphics presentation performance.
+- Improved performance of the dynamic recompiler core (better code generation).
 - Slightly improved TASRSP performance.
 
 # 1.5.0-8
