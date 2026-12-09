@@ -14,6 +14,7 @@
 #include <Common.Views/Messages.hpp>
 #include <Common/I18n.hpp>
 #include <Common.Views/ActionManager.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <action/AppActions.hpp>
 #include <algorithm>
 #include <components/Statusbar.hpp>
@@ -165,9 +166,10 @@ void refresh()
         IOUtils::to_wide_string(
             I18n::get().format(readonly ? "statusbar.readonly.tooltip" : "statusbar.readwrite.tooltip",
                 shortcut(AppActions::READONLY, "statusbar.shortcut.switch_mode"))),
-        IOUtils::to_wide_string(I18n::get().format("statusbar.slot.tooltip", slot,
-            shortcut(AppActions::SAVE_CURRENT_SLOT, "statusbar.shortcut.save_slot"),
-            shortcut(AppActions::LOAD_CURRENT_SLOT, "statusbar.shortcut.load_slot"))),
+        IOUtils::to_wide_string(
+            I18n::get().format("statusbar.slot.tooltip", slot, g_config.st_slot / SavestateSlots::slots_per_row + 1,
+                shortcut(AppActions::SAVE_CURRENT_SLOT, "statusbar.shortcut.save_slot"),
+                shortcut(AppActions::LOAD_CURRENT_SLOT, "statusbar.shortcut.load_slot"))),
         IOUtils::to_wide_string(I18n::get().get("statusbar.timings.tooltip")),
         IOUtils::to_wide_string(
             I18n::get().format(count < 0 ? "statusbar.mfa.rewind.tooltip" : "statusbar.mfa.advance.tooltip", magnitude,
@@ -358,7 +360,7 @@ void Statusbar::create()
         "recording and not at the last frame.\n\nClick to toggle.\n\n{}",
         "en-us");
     translations.add("statusbar.slot.tooltip",
-        "The current state slot is {}.\n\nSaving and loading states will use this slot.\n\n{}\n{}", "en-us");
+        "The current state slot is {} on row {}.\n\nSaving and loading states will use this slot.\n\n{}\n{}", "en-us");
     translations.add("statusbar.timings.tooltip", "Frames per second and vertical interrupts per second.", "en-us");
     translations.add("statusbar.mfa.rewind.tooltip", "Multi-Frame Advance will rewind by {} frames.\n\n{}", "en-us");
     translations.add("statusbar.mfa.advance.tooltip", "Multi-Frame Advance will advance by {} frames.\n\n{}", "en-us");

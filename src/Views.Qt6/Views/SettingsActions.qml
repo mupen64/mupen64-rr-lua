@@ -29,6 +29,7 @@ ActionManager {
     QtObject {
         id: priv
         property bool opened: false
+        property int currentSlot: 0
         function findBaseItemIndex(menu, target) {
             return menu.contentChildren.findIndex(item => item == target) + 1
         }
@@ -189,6 +190,7 @@ ActionManager {
         key: QT_TRID_NOOP("menu.emu.saveState.currentSlot")
         defaultShortcut: "I"
         enabled: root.core.launched
+        onTriggered: root.core.saveSlot(priv.currentSlot)
     }
     EmuAction {
         //% "Save as File..."
@@ -205,13 +207,14 @@ ActionManager {
             required property int index
             key: `menu.emu.saveState.slot${index}`
             //% "Slot %1"
-            text: qsTrId("menu.emu.saveState.slot").arg(index + 1)
+            text: qsTrId("menu.emu.saveState.slot").arg(root.core.savestateSlotOffset + index + 1)
             defaultShortcut: "Shift+" + [
                 "1", "2", "3", "4", "5",
                 "6", "7", "8", "9", "0"
             ][index]
             enabled: root.core.launched
             onTriggered: {
+                priv.currentSlot = index;
                 root.core.saveSlot(index);
             }
         }
@@ -226,10 +229,7 @@ ActionManager {
         key: QT_TRID_NOOP("menu.emu.loadState.currentSlot")
         enabled: root.core.launched
         defaultShortcut: "P"
-        onTriggered: {
-            let currSlot = groupCurrentSlot.index;
-            root.core.saveSlot(currSlot);
-        }
+        onTriggered: root.core.loadSlot(priv.currentSlot)
     }
     EmuAction {
         //% "Load from File..."
@@ -246,13 +246,14 @@ ActionManager {
             required property int index
             key: `menu.emu.loadState.slot${index}`
             //% "Slot %1"
-            text: qsTrId("menu.emu.loadState.slot").arg(index + 1)
+            text: qsTrId("menu.emu.loadState.slot").arg(root.core.savestateSlotOffset + index + 1)
             defaultShortcut: [
                 "F1", "F2", "F3", "F4", "F5",
                 "F6", "F7", "F8", "F9", "F10"
             ][index]
             enabled: root.core.launched
             onTriggered: {
+                priv.currentSlot = index;
                 root.core.loadSlot(index);
             }
         }
@@ -263,7 +264,6 @@ ActionManager {
     }
     ActionGroup {
         id: groupCurrentSlot
-        readonly property int index: checkedAction.index // qmllint disable missing-property
     }
     ActionRepeater {
         parent: root
@@ -272,22 +272,34 @@ ActionManager {
         delegate: EmuAction {
             required property int index
             ActionGroup.group: groupCurrentSlot
-
             checkable: true
+            checked: index === priv.currentSlot
             key: `menu.emu.currentSlot.slot${index}`
             //% "Slot %1"
-            text: qsTrId("menu.emu.currentState.slot").arg(index + 1)
+            text: qsTrId("menu.emu.currentState.slot").arg(root.core.savestateSlotOffset + index + 1)
             defaultShortcut: [
                 "1", "2", "3", "4", "5",
                 "6", "7", "8", "9", "0"
             ][index]
             enabled: root.core.launched
 
-            Component.onCompleted: {
-                // select slot 1 by default
-                checked = (index == 0);
-            }
+            onTriggered: priv.currentSlot = index
+            addSeparator: index === 9
         }
+    }
+    EmuAction {
+        //% "Savestate Row Down"
+        key: QT_TRID_NOOP("menu.emu.currentSlot.rowDown")
+        defaultShortcut: "Shift+Down"
+        enabled: root.core.launched
+        onTriggered: root.core.moveSavestateRow(true)
+    }
+    EmuAction {
+        //% "Savestate Row Up"
+        key: QT_TRID_NOOP("menu.emu.currentSlot.rowUp")
+        defaultShortcut: "Shift+Up"
+        enabled: root.core.launched
+        onTriggered: root.core.moveSavestateRow(false)
     }
 
     EmuMenu {
@@ -396,7 +408,7 @@ ActionManager {
         title: qsTrId("dialogs.loadState.title")
         fileMode: Dialogs.FileDialog.OpenFile
         //% "Savestates"
-        nameFilters: [`${qsTrId("formats.state")} (*.st *.savestate)`]
+        nameFilters: [`${qsTrId("formats.state")} (*.st *.savestate *.st? *.st??)`]
         onAccepted: {
             let path = Paths.toLocalFile(selectedFile);
             root.core.loadFile(path);
