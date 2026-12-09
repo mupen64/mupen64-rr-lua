@@ -14,6 +14,7 @@
 #include <Common.Views/Messages.hpp>
 #include <Common/I18n.hpp>
 #include <Common.Views/ActionManager.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <action/AppActions.hpp>
 #include <algorithm>
 #include <components/Statusbar.hpp>
@@ -135,6 +136,8 @@ void refresh()
 
     const bool readonly = g_config.core.vcr_readonly;
     const auto slot = g_config.st_slot + 1;
+    const auto slot_in_row = g_config.st_slot % SavestateSlots::slots_per_row + 1;
+    const auto slot_row = g_config.st_slot / SavestateSlots::slots_per_row + 1;
     const auto count = static_cast<int64_t>(g_config.multi_frame_advance_count);
     const auto magnitude = count < 0 ? -count : count;
     static ULONGLONG last_timing_update{};
@@ -165,9 +168,11 @@ void refresh()
         IOUtils::to_wide_string(
             I18n::get().format(readonly ? "statusbar.readonly.tooltip" : "statusbar.readwrite.tooltip",
                 shortcut(AppActions::READONLY, "statusbar.shortcut.switch_mode"))),
-        IOUtils::to_wide_string(I18n::get().format("statusbar.slot.tooltip", slot,
+        IOUtils::to_wide_string(I18n::get().format("statusbar.slot.tooltip", slot_in_row, slot_row,
             shortcut(AppActions::SAVE_CURRENT_SLOT, "statusbar.shortcut.save_slot"),
-            shortcut(AppActions::LOAD_CURRENT_SLOT, "statusbar.shortcut.load_slot"))),
+            shortcut(AppActions::LOAD_CURRENT_SLOT, "statusbar.shortcut.load_slot"),
+            shortcut(AppActions::SAVESTATE_ROW_UP, "statusbar.shortcut.row_up"),
+            shortcut(AppActions::SAVESTATE_ROW_DOWN, "statusbar.shortcut.row_down"))),
         IOUtils::to_wide_string(I18n::get().get("statusbar.timings.tooltip")),
         IOUtils::to_wide_string(
             I18n::get().format(count < 0 ? "statusbar.mfa.rewind.tooltip" : "statusbar.mfa.advance.tooltip", magnitude,
@@ -307,6 +312,8 @@ void Statusbar::create()
     translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");
     translations.add("statusbar.shortcut.save_slot", "Save slot", "en-us");
     translations.add("statusbar.shortcut.load_slot", "Load slot", "en-us");
+    translations.add("statusbar.shortcut.row_up", "Savestate Row Up", "en-us");
+    translations.add("statusbar.shortcut.row_down", "Savestate Row Down", "en-us");
     translations.add("statusbar.shortcut.mfa", "Multi-Frame Advance", "en-us");
     translations.add("statusbar.shortcut.loop", "Toggle movie loop", "en-us");
     translations.add("statusbar.shortcut.cheats", "Open Cheats", "en-us");
@@ -358,7 +365,8 @@ void Statusbar::create()
         "recording and not at the last frame.\n\nClick to toggle.\n\n{}",
         "en-us");
     translations.add("statusbar.slot.tooltip",
-        "The current state slot is {}.\n\nSaving and loading states will use this slot.\n\n{}\n{}", "en-us");
+        "The current state slot is {} on row {}.\n\nSaving and loading states will use this slot.\n\n{}\n{}\n{}\n{}",
+        "en-us");
     translations.add("statusbar.timings.tooltip", "Frames per second and vertical interrupts per second.", "en-us");
     translations.add("statusbar.mfa.rewind.tooltip", "Multi-Frame Advance will rewind by {} frames.\n\n{}", "en-us");
     translations.add("statusbar.mfa.advance.tooltip", "Multi-Frame Advance will advance by {} frames.\n\n{}", "en-us");

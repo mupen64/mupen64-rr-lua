@@ -3,6 +3,7 @@
 ## ✨ Features
 
 - Overhauled the statusbar.
+- Added ten rows of savestate slots (total of 100 slots).
 - Added F3DEX3 microcode support to TASVideo.
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).

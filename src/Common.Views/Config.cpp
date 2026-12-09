@@ -14,6 +14,7 @@
 #include <Common.Views/ConfigLegacy.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <Core/API.hpp>
 #include <Common.Views/ActionManager.hpp>
 #include <algorithm>
@@ -358,6 +359,8 @@ static std::filesystem::path get_config_path()
  */
 static void config_patch(Config &cfg)
 {
+    if (cfg.st_slot < 0 || cfg.st_slot >= SavestateSlots::slot_count) cfg.st_slot = AppConfig::default_config().st_slot;
+
     if (cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Window) &&
         cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Dialog))
         cfg.toast_mode = AppConfig::default_config().toast_mode;
