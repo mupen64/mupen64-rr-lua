@@ -3,12 +3,16 @@
 ## ✨ Features
 
 - Overhauled the statusbar.
+- Added ten rows of savestate slots (total of 100 slots).
 - Added F3DEX3 microcode support to TASVideo.
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
 - Added tooltips to the TASVideo config dialog.
 - Increased game refresh rate to match the monitor's when using TAS Video.
+- Added a "Don't show again" button that silences toasts of a given type until a restart.
+- Added an Overwrite in-place movie toggle for recording over existing input samples.
+- Added a prompt to make Mupen64 the default app for .m64 movie files.
 
 ## 🐞 Bugfixes
 
@@ -21,15 +25,17 @@
 - Fixed missing dpad down button in piano roll.
 - Fixed Mupen sometimes staying around as a zombie process after closing.
 - Fixed rombrowser entries for unreachable ROMs leaving ghost items.
+- Fixed typing to select and highlight ROMs by name in the rombrowser.
 - Fixed multi-line subtitles in toasts causing them to fill the window horizontally.
 - Fixed captures started too early or right after savestate loads having buggy audio.
 - Fixed inaccurate flipped rectangle rendering in TASVideo.
 - Fixed certain text in Super Mario 64 (PAL) appearing garbled with TASVideo.
 - Fixed scrolling dialogs having their text overflow due to improper scissor handling with TASVideo.
-- Fixed TASVideo SM64 black bars hack sometimes failing during fade transitions.  
-- Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.   
-- Fixed issues with framebuffer staleness related to savestates. 
+- Fixed TASVideo SM64 black bars hack sometimes failing during fade transitions.
+- Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.
+- Fixed issues with framebuffer staleness related to savestates.
 - Fixed a framebuffer emulation inaccuracy.
+- Fixed assigning certain non-ASCII hotkeys (like `ä`) not working as expected.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance
@@ -37,6 +43,9 @@
 - Greatly improved emulation, TAS Video plugin, and graphics presentation performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
+- Improved game graphics presentation performance.
+- Improved performance of the dynamic recompiler core (better code generation).
+- Improved state save and load performance.
 - Slightly improved TASRSP performance.
 
 # 1.5.0-8

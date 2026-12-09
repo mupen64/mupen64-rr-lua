@@ -271,6 +271,12 @@ static bool weak_compare(const Config &a, const Config &b)
     lhs.core.total_rerecords = 0;
     rhs.core.total_rerecords = 0;
 
+    lhs.silenced_notifications.clear();
+    rhs.silenced_notifications.clear();
+
+    lhs.dont_ask_again_dialog_choices.clear();
+    rhs.dont_ask_again_dialog_choices.clear();
+
     return lhs == rhs;
 }
 
@@ -939,9 +945,9 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
         .name = "Accurate C.EQ.S",
-        .tooltip = "Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler "
-                   "core.\nThe legacy behaviour is `(NaN == any) == true`, but this option is kept for "
-                   "backwards-compatibility.",
+        .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
+                   "option for legacy compatibility, where those comparisons return true.\n"
+                   "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
         GENPROPS(int32_t, core.c_eq_s_nan_accurate),
         .get_readonly_reason = readonly_when_emu_running,
     });
@@ -1457,6 +1463,8 @@ void ConfigDialog::show_app_settings()
 
     if (cancelled)
     {
+        g_prev_config.silenced_notifications = std::move(g_config.silenced_notifications);
+        g_prev_config.dont_ask_again_dialog_choices = std::move(g_config.dont_ask_again_dialog_choices);
         g_config = g_prev_config;
     }
 

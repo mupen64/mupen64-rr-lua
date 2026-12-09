@@ -23,12 +23,14 @@
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <clocale>
 #include <cstddef>
 #include <cstdint>
@@ -151,10 +153,10 @@ std::string get_mupen_name(bool simple)
 
     if (simple)
     {
-        return BASE_NAME CURRENT_VERSION VERSION_SUFFIX;
+        return BASE_NAME MUPEN64RR_DISPLAY_VERSION;
     }
 
-    return BASE_NAME CURRENT_VERSION VERSION_SUFFIX ARCH_INFO BUILD_TARGET_INFO;
+    return BASE_NAME MUPEN64RR_DISPLAY_VERSION ARCH_INFO BUILD_TARGET_INFO;
 }
 
 std::filesystem::path get_summercart_path()
@@ -164,10 +166,7 @@ std::filesystem::path get_summercart_path()
 
 std::filesystem::path get_st_with_slot_path(const size_t slot)
 {
-    const auto hdr = g_main_ctx.core_ctx->vr_get_rom_header();
-    const auto fname = std::format("{} {}.st{}", IOUtils::rom_name_to_string((const char *)hdr->nom),
-        g_main_ctx.core_ctx->vr_country_code_to_country_name(hdr->Country_code), slot);
-    return AppConfig::save_directory() / fname;
+    return AppConfig::save_directory() / SavestateSlots::filename_for_slot(*g_main_ctx.core_ctx, slot);
 }
 
 void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
@@ -179,23 +178,21 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
     if (info.medium == CoreSTMedium::Path)
     {
-        const auto &fname = info.params.path.filename().string();
-        const bool is_slot = fname.find(".st") != std::string::npos && std::isdigit(fname.back());
-
-        if (is_slot)
+        if (const auto slot = SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
-            const size_t slot = std::stoul(fname.substr(fname.size() - 1));
-
             switch (info.result)
             {
             case CoreResult::Res_Ok:
             case CoreResult::Res_Cancelled:
                 break;
-            default:
-                DialogService::show_notification(
-                    std::format("Failed to {} slot {}", info.job == CoreSTJob::Save ? "save" : "load", slot + 1),
-                    std::nullopt, CoreMessageTone::Error);
+            default: {
+                const bool saving = info.job == CoreSTJob::Save;
+                DialogService::show_notification(saving ? ViewNotificationId::savestate_slot_save_failed
+                                                        : ViewNotificationId::savestate_slot_load_failed,
+                    std::format("Failed to {} slot {}", saving ? "save" : "load", *slot + 1), std::nullopt,
+                    CoreMessageTone::Error);
                 break;
+            }
             }
             return;
         }
@@ -610,9 +607,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
                 CoreUtils::show_error_dialog_for_result(result);
             });
         }
-        else if (extension == ".st" || extension == ".savestate" || extension == ".st0" || extension == ".st1" ||
-                 extension == ".st2" || extension == ".st3" || extension == ".st4" || extension == ".st5" ||
-                 extension == ".st6" || extension == ".st7" || extension == ".st8" || extension == ".st9")
+        else if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
         {
             if (!g_main_ctx.core_ctx->vr_get_launched()) break;
             g_main_ctx.core_ctx->vr_wait_increment();
@@ -670,7 +665,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_NOTIFY: {
         if (wParam == IDC_ROMLIST)
         {
-            RomBrowser::notify(lParam);
+            return RomBrowser::notify(lParam);
         }
         return 0;
     }
@@ -753,6 +748,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
         return 0;
     case WM_DESTROY:
+        g_config.silenced_notifications.clear();
         KillTimer(hwnd, sdl_timer_id);
         PostQuitMessage(0);
         return 0;
@@ -993,8 +989,9 @@ static CoreResult init_core()
     g_main_ctx.core.show_dialog = [](const char *str, const char *title, CoreMessageTone type) {
         DialogService::show_dialog(str, title ? std::make_optional(title) : std::nullopt, type);
     };
-    g_main_ctx.core.show_notification = [](const char *str, const char *title, CoreMessageTone tone) {
-        DialogService::show_notification(str, title ? std::make_optional(title) : std::nullopt, tone);
+    g_main_ctx.core.show_notification = [](std::string_view id, const char *str, const char *title,
+                                            CoreMessageTone tone) {
+        DialogService::show_notification(id, str, title ? std::make_optional(title) : std::nullopt, tone);
     };
     g_main_ctx.core.copy_video = MGECompositor::copy_video;
     g_main_ctx.core.find_available_rom = RomBrowser::find_available_rom;
@@ -1077,6 +1074,49 @@ static bool is_running_under_wine()
     if (!ntdll) return false;
 
     return GetProcAddress(ntdll, "wine_get_version") != nullptr;
+}
+
+static void prompt_for_movie_association()
+{
+    if (g_config.silent_mode || g_main_ctx.wine) return;
+    if (g_config.dont_ask_again_dialog_choices.contains(DialogService::movie_association_id)) return;
+
+    std::wstring exe_path(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, exe_path.data(), static_cast<DWORD>(exe_path.size()));
+    if (size == 0 || size == exe_path.size()) return;
+    exe_path.resize(size);
+
+    constexpr FileAssociationRegistration movie_association = {
+        .extension = L".m64",
+        .prog_id = L"Mupen64RR.Movie",
+        .file_type_name = L"Mupen64 Movie",
+        .app_name = L"Mupen64",
+        .app_description = L"Advanced N64 TASing emulator",
+        .capabilities_key = L"Software\\Mupen64RR\\Capabilities",
+    };
+
+    if (is_default_file_handler(movie_association.extension, exe_path)) return;
+    if (!DialogService::show_ask_dialog(DialogService::movie_association_id,
+            "Make Mupen64 the default app for .m64 movie files?\n\n"
+            "Choose Mupen64 for .m64 in Windows Default Apps.",
+            "Mupen64 Movie Files"))
+    {
+        return;
+    }
+
+    if (!register_file_association(movie_association, exe_path, *g_view_logger))
+    {
+        DialogService::show_dialog(
+            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", CoreMessageTone::Error);
+        return;
+    }
+
+    if (!open_default_apps_settings(g_main_ctx.hwnd, movie_association.app_name))
+    {
+        DialogService::show_dialog(
+            "Could not open Windows Default Apps. Open it from Windows Settings and choose Mupen64 for .m64.",
+            "Mupen64 Movie Files", CoreMessageTone::Error);
+    }
 }
 
 std::unordered_map<std::string, size_t> get_silent_mode_dialog_choices()
@@ -1244,6 +1284,8 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     g_render_thread = std::jthread(render_thread_proc);
 
     WinDarkMode::attach(g_main_ctx.hwnd);
+
+    prompt_for_movie_association();
 
     MSG msg{};
 

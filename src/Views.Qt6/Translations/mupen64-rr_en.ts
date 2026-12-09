@@ -154,6 +154,14 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Slot %1</source>
         <translation>Slot %1</translation>
     </message>
+    <message id="menu.emu.currentSlot.rowDown">
+        <source>Savestate Row Down</source>
+        <translation>Savestate Row Down</translation>
+    </message>
+    <message id="menu.emu.currentSlot.rowUp">
+        <source>Savestate Row Up</source>
+        <translation>Savestate Row Up</translation>
+    </message>
     <message id="menu.opts">
         <location filename="../Views/SettingsActions.qml" line="295"/>
         <source>Options</source>
@@ -199,6 +207,11 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <location filename="../Views/SettingsActions.qml" line="347"/>
         <source>Read-Only</source>
         <translation>Read-Only</translation>
+    </message>
+    <message id="menu.movie.overwriteInPlace">
+        <location filename="../Views/SettingsActions.qml" line="354"/>
+        <source>Overwrite in-place</source>
+        <translation>Overwrite in-place</translation>
     </message>
     <message id="menu.movie.waitAtEnd">
         <location filename="../Views/SettingsActions.qml" line="354"/>
@@ -358,22 +371,22 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Recording (no modifiers)...</translation>
     </message>
     <message id="misc.units.MiB">
-        <location filename="../Core/RomManager.cpp" line="98"/>
+        <location filename="../Core/RomManager.cpp" line="115"/>
         <source>%1 MB</source>
         <translation>%1 MB</translation>
     </message>
     <message id="romBrowser.headers.romName">
-        <location filename="../Core/RomManager.cpp" line="116"/>
+        <location filename="../Core/RomManager.cpp" line="133"/>
         <source>ROM Name</source>
         <translation>ROM Name</translation>
     </message>
     <message id="romBrowser.headers.filename">
-        <location filename="../Core/RomManager.cpp" line="119"/>
+        <location filename="../Core/RomManager.cpp" line="136"/>
         <source>Filename</source>
         <translation>Filename</translation>
     </message>
     <message id="romBrowser.headers.size">
-        <location filename="../Core/RomManager.cpp" line="122"/>
+        <location filename="../Core/RomManager.cpp" line="139"/>
         <source>Size</source>
         <translation>Size</translation>
     </message>
@@ -403,12 +416,12 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>No gamepad connected</translation>
     </message>
     <message id="core.dialog.movieOverwriteWarning.title">
-        <location filename="../Core/EmuContext.cpp" line="298"/>
+        <location filename="../Core/EmuContext.cpp" line="361"/>
         <source>Overwrite Movie</source>
         <translation>Overwrite Movie</translation>
     </message>
     <message id="core.dialog.movieOverwriteWarning">
-        <location filename="../Core/EmuContext.cpp" line="301"/>
+        <location filename="../Core/EmuContext.cpp" line="364"/>
         <source>The specified movie file (or one of its accompanying files) already exists. Do you want to overwrite it?</source>
         <translation>The specified movie file (or one of its accompanying files) already exists. Do you want to overwrite it?</translation>
     </message>
@@ -463,12 +476,12 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Mupen64 Movie</translation>
     </message>
     <message id="dialogs.movie.tableHeaders.name">
-        <location filename="../Core/MovieMetadata.cpp" line="127"/>
+        <location filename="../Core/MovieMetadata.cpp" line="149"/>
         <source>Name</source>
         <translation>Name</translation>
     </message>
     <message id="dialogs.movie.tableHeaders.value">
-        <location filename="../Core/MovieMetadata.cpp" line="130"/>
+        <location filename="../Core/MovieMetadata.cpp" line="152"/>
         <source>Value</source>
         <translation>Value</translation>
     </message>
@@ -537,42 +550,35 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Clear Output</source>
         <translation>Clear Output</translation>
     </message>
-</context>
-<context>
-    <name>LuaInstance</name>
-    <message>
-        <location filename="../Lua/LuaInstance.cpp" line="30"/>
+    <message id="lua.noScriptTitle">
+        <location filename="../Lua/LuaInstance.cpp" line="38"/>
         <source>Untitled Script</source>
         <translation>Untitled Script</translation>
     </message>
-    <message>
-        <location filename="../Lua/LuaInstance.cpp" line="174"/>
+    <message id="lua.error.emptyScriptPath">
+        <location filename="../Lua/LuaInstance.cpp" line="232"/>
         <source>Script path is empty</source>
         <translation>Script path is empty</translation>
     </message>
-    <message>
-        <location filename="../Lua/LuaInstance.cpp" line="184"/>
+    <message id="lua.error.scriptDoesNotExist">
+        <location filename="../Lua/LuaInstance.cpp" line="243"/>
         <source>Script file does not exist: %1</source>
         <translation>Script file does not exist: %1</translation>
     </message>
-    <message>
-        <location filename="../Lua/LuaInstance.cpp" line="193"/>
+    <message id="lua.error.allocStateFailed">
+        <location filename="../Lua/LuaInstance.cpp" line="253"/>
         <source>Failed to allocate Lua state</source>
         <translation>Failed to allocate Lua state</translation>
     </message>
-    <message>
-        <location filename="../Lua/LuaInstance.cpp" line="228"/>
-        <source>Script started: %1
-</source>
-        <translation>Script started: %1
-</translation>
+    <message id="lua.info.scriptStarted">
+        <location filename="../Lua/LuaInstance.cpp" line="317"/>
+        <source>Script started: %1</source>
+        <translation>Script started: %1</translation>
     </message>
-    <message>
-        <location filename="../Lua/LuaInstance.cpp" line="258"/>
-        <source>Script stopped: %1
-</source>
-        <translation>Script stopped: %1
-</translation>
+    <message id="lua.info.scriptStopped">
+        <location filename="../Lua/LuaInstance.cpp" line="348"/>
+        <source>Script stopped: %1</source>
+        <translation>Script stopped: %1</translation>
     </message>
 </context>
 </TS>

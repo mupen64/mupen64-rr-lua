@@ -12,19 +12,20 @@
 #include <qqmlintegration.h>
 
 #include <cstdint>
-#include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include <lua.hpp>
+#include <sol/sol.hpp>
 
+#include <Common/StrUtils.hpp>
 #include <Core/Types.hpp>
 
 enum class LuaCallbackKey : uint8_t
 {
-    UpdateScreen,
-    Paint,
+    UpdateScreen = 0,
     VI,
     Input,
     Stop,
@@ -37,7 +38,9 @@ enum class LuaCallbackKey : uint8_t
     SeekCompleted,
     Key,
     Mouse,
-    _Count
+
+    //
+    NumKeys,
 };
 
 class LuaInstance : public QObject
@@ -59,7 +62,7 @@ class LuaInstance : public QObject
 
     QString name() const;
     QString path() const { return m_path; }
-    void setPath(const QString &path);
+    void setPath(QStringView path);
 
     bool isRunning() const { return m_running; }
     bool isTrusted() const { return m_trusted; }
@@ -71,7 +74,7 @@ class LuaInstance : public QObject
 
     static LuaInstance *fromState(lua_State *L);
 
-    lua_State *state() const { return m_l; }
+    lua_State *state() const { return m_lua ? m_lua->lua_state() : nullptr; }
 
     // Input polls seen by this instance (emu.inputcount).
     quint64 inputCount() const { return m_inputCount; }
@@ -80,13 +83,12 @@ class LuaInstance : public QObject
     Q_INVOKABLE void stop();
     Q_INVOKABLE void restart();
     Q_INVOKABLE void clearLogs();
-    Q_INVOKABLE void appendLog(const QString &text);
+    Q_INVOKABLE void appendLog(QStringView text);
 
-    std::string queryHint(const std::string &key) const;
-    void setHint(const std::string &key, const std::string &value);
+    std::string queryHint(std::string_view key) const;
+    void setHint(std::string_view key, std::string_view value);
 
     void dispatchUpdateScreen();
-    void dispatchPaint();
     void dispatchVI();
     void dispatchInput(int controllerIndex);
     void dispatchInterval();
@@ -94,8 +96,8 @@ class LuaInstance : public QObject
     void dispatchSaveState();
     void dispatchLoadState();
 
-    void registerCallback(LuaCallbackKey key, int luaFuncIndex);
-    void unregisterCallback(LuaCallbackKey key, int luaFuncIndex);
+    void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
+    bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
 
   signals:
     void nameChanged();
@@ -104,15 +106,25 @@ class LuaInstance : public QObject
     void trustedChanged();
     void logsChanged();
     void lastErrorChanged();
-    void logAdded(const QString &text);
-    void errorOccurred(const QString &error);
+    void logAdded(QStringView text);
+    void errorOccurred(QStringView error);
     void started();
     void stopped();
 
   private:
+    /**
+     * Invokes one of the callbacks, using the top `nargs` arguments on the Lua stack as parameters.
+     * @param key the callback key
+     * @param nargs the number of arguments
+     */
     void invokeCallback(LuaCallbackKey key, int nargs = 0);
 
-    lua_State *m_l{nullptr};
+    // m_lua must be declared before anything holding Lua references, so that they are destroyed before the state.
+    std::optional<sol::state> m_lua;
+    // Saved before any script runs, as scripts can overwrite sol's default handler.
+    sol::reference m_errorHandler;
+    std::unordered_map<LuaCallbackKey, std::vector<sol::main_protected_function>> m_callbacks;
+
     QString m_path;
     QString m_name;
     bool m_running{false};
@@ -121,6 +133,5 @@ class LuaInstance : public QObject
     QString m_logs;
     QString m_lastError;
 
-    std::unordered_map<LuaCallbackKey, std::vector<int>> m_callbacks;
-    std::unordered_map<std::string, std::string> m_hints;
+    StrUtils::unordered_string_map<std::string> m_hints;
 };

@@ -119,18 +119,6 @@ const std::unordered_map<uint32_t, SDL_Keycode> WIN_TO_SDL_KEYCODE = {
     {VK_INSERT, SDLK_INSERT},
     {VK_DELETE, SDLK_DELETE},
 
-    {VK_OEM_1, SDLK_SEMICOLON},
-    {VK_OEM_PLUS, SDLK_EQUALS},
-    {VK_OEM_COMMA, SDLK_COMMA},
-    {VK_OEM_MINUS, SDLK_MINUS},
-    {VK_OEM_PERIOD, SDLK_PERIOD},
-    {VK_OEM_2, SDLK_SLASH},
-    {VK_OEM_3, SDLK_GRAVE},
-    {VK_OEM_4, SDLK_LEFTBRACKET},
-    {VK_OEM_5, SDLK_BACKSLASH},
-    {VK_OEM_6, SDLK_RIGHTBRACKET},
-    {VK_OEM_7, SDLK_APOSTROPHE},
-
     {VK_BACK, SDLK_BACKSPACE},
     {VK_TAB, SDLK_TAB},
     {VK_CLEAR, SDLK_CLEAR},
@@ -167,10 +155,31 @@ const std::unordered_map<uint32_t, SDL_Keycode> WIN_TO_SDL_KEYCODE = {
 
     {VK_SELECT, SDLK_SELECT},
     {VK_EXECUTE, SDLK_EXECUTE},
-
-    {VK_OEM_102, SDLK_BACKSLASH},
-
 };
+
+static constexpr std::pair<uint32_t, SDL_Keycode> OEM_KEY_FALLBACKS[] = {
+    {VK_OEM_1, SDLK_SEMICOLON},
+    {VK_OEM_PLUS, SDLK_EQUALS},
+    {VK_OEM_COMMA, SDLK_COMMA},
+    {VK_OEM_MINUS, SDLK_MINUS},
+    {VK_OEM_PERIOD, SDLK_PERIOD},
+    {VK_OEM_2, SDLK_SLASH},
+    {VK_OEM_3, SDLK_GRAVE},
+    {VK_OEM_4, SDLK_LEFTBRACKET},
+    {VK_OEM_5, SDLK_BACKSLASH},
+    {VK_OEM_6, SDLK_RIGHTBRACKET},
+    {VK_OEM_7, SDLK_APOSTROPHE},
+    {VK_OEM_8, SDLK_UNKNOWN},
+    {VK_OEM_102, SDLK_BACKSLASH},
+};
+
+static std::optional<SDL_Keycode> oem_key_to_keycode(uint32_t vk, HKL layout, SDL_Keycode fallback)
+{
+    const auto character = LOWORD(MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout));
+    if (character >= 0x20 && character != SDLK_DELETE && (character < 0xD800 || character > 0xDFFF)) return character;
+    if (fallback != SDLK_UNKNOWN) return fallback;
+    return std::nullopt;
+}
 
 struct DialogParams
 {
@@ -181,6 +190,10 @@ struct DialogParams
 std::optional<SDL_Keycode> HotkeyUtils::vk_to_keycode(uint32_t vk)
 {
     if (const auto it = WIN_TO_SDL_KEYCODE.find(vk); it != WIN_TO_SDL_KEYCODE.end()) return it->second;
+    for (const auto &[oem_vk, fallback] : OEM_KEY_FALLBACKS)
+    {
+        if (oem_vk == vk) return oem_key_to_keycode(vk, GetKeyboardLayout(0), fallback);
+    }
     return std::nullopt;
 }
 
@@ -205,6 +218,11 @@ std::optional<uint32_t> HotkeyUtils::keycode_to_vk(SDL_Keycode keycode)
     for (const auto &[win, sdl] : WIN_TO_SDL_KEYCODE)
     {
         if (sdl == keycode) return win;
+    }
+    const auto layout = GetKeyboardLayout(0);
+    for (const auto &[vk, fallback] : OEM_KEY_FALLBACKS)
+    {
+        if (oem_key_to_keycode(vk, layout, fallback) == keycode) return vk;
     }
     return std::nullopt;
 }

@@ -61,7 +61,6 @@ class LuaInstanceManager : public QAbstractListModel
     Q_INVOKABLE void clearAll();
 
     void dispatchUpdateScreen();
-    void dispatchPaint();
     void dispatchVI();
     void dispatchInput(int controllerIndex);
     void dispatchInterval();

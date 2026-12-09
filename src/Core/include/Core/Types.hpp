@@ -326,6 +326,11 @@ struct CoreCfg
     int32_t vcr_readonly;
 
     /// <summary>
+    /// Whether recording replaces existing movie input samples in place
+    /// </summary>
+    int32_t vcr_overwrite_in_place = 0;
+
+    /// <summary>
     /// Whether VCR creates movie backups
     /// </summary>
     int32_t vcr_backups = 1;

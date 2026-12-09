@@ -10,33 +10,34 @@
 
 #include "LuaInstance.hpp"
 
-#include <string_view>
-
 namespace LuaInternal
 {
 
-/// Retrieves the LuaInstance owning the given Lua state.
-LuaInstance *getInstance(lua_State *L);
-
-/// Registers the global functions (print, console).
-void registerGlobalAPIs(lua_State *L);
-
-/// Registers the `emu` table.
-void registerEmuAPIs(lua_State *L);
-
-/// Registers the `memory` table.
-void registerMemoryAPIs(lua_State *L);
-
-/// Registers the `joypad` table.
-void registerJoypadAPIs(lua_State *L);
+inline constexpr const char *INSTANCE_KEY = "__lua_instance";
 
 /**
- * Executes a std::string_view, much like `luaL_dostring`.
+ * Retrieves the LuaInstance owning the given Lua state.
  */
-inline int doStringView(lua_State *L, std::string_view str)
-{
-    // analogous to luaL_loadstring() || lua_pcall()
-    return luaL_loadbuffer(L, str.data(), str.size(), nullptr) || lua_pcall(L, 0, LUA_MULTRET, 0);
-}
+LuaInstance *getInstance(lua_State *L);
+
+/**
+ * Registers the global functions.
+ */
+void registerGlobalAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `emu` table.
+ */
+void registerEmuAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `memory` table.
+ */
+void registerMemoryAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `joypad` table.
+ */
+void registerJoypadAPIs(sol::state_view &state);
 
 } // namespace LuaInternal

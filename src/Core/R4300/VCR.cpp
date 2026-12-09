@@ -482,14 +482,15 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         vcr.task = CoreVCRTask::Playback;
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    g_core->callbacks.task_changed(vcr.task);
-    g_core->callbacks.current_sample_changed(vcr.current_sample);
-    g_core->callbacks.rerecords_changed(get_rerecord_count());
-    g_core->callbacks.frame();
-    g_core->callbacks.unfreeze_completed();
-}
+finish:
+    {
+        vcr_anti_lock bypass;
+        g_core->callbacks.task_changed(vcr.task);
+        g_core->callbacks.current_sample_changed(vcr.current_sample);
+        g_core->callbacks.rerecords_changed(get_rerecord_count());
+        g_core->callbacks.frame();
+        g_core->callbacks.unfreeze_completed();
+    }
     return CoreResult::Res_Ok;
 }
 
@@ -497,6 +498,24 @@ CoreResult vcr_write_backup()
 {
     const auto result = write_backup_impl();
     return result ? CoreResult::Res_Ok : CoreResult::VCR_BadFile;
+}
+
+static void vcr_invalidate_seek_savestates(
+    size_t first_invalid_sample, std::queue<std::function<void()>> &post_unlock_callbacks)
+{
+    for (auto it = vcr.seek_savestates.begin(); it != vcr.seek_savestates.end();)
+    {
+        const auto sample = it->first;
+        if (sample < first_invalid_sample)
+        {
+            ++it;
+            continue;
+        }
+
+        g_core->log_info(std::format("[VCR] Erasing now-invalidated seek savestate at frame {}...", sample));
+        it = vcr.seek_savestates.erase(it);
+        post_unlock_callbacks.emplace([=] { g_core->callbacks.seek_savestate_changed(sample); });
+    }
 }
 
 void vcr_create_n_frame_savestate(size_t frame)
@@ -541,8 +560,9 @@ void vcr_create_n_frame_savestate(size_t frame)
 
             if (info.result != CoreResult::Res_Ok)
             {
-                g_core->show_notification(std::format("Failed to save seek savestate at frame {}.", frame).c_str(),
-                    "VCR", CoreMessageTone::Error);
+                g_core->show_notification(CoreNotificationId::vcr_seek_savestate_failed,
+                    std::format("Failed to save seek savestate at frame {}.", frame).c_str(), "VCR",
+                    CoreMessageTone::Error);
                 return;
             }
 
@@ -630,19 +650,20 @@ void vcr_handle_starting_tasks(int32_t index, CoreButtons *input)
     }
 }
 
-void vcr_handle_recording(int32_t index, CoreButtons *input)
+void vcr_handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
 {
     if (vcr.task != CoreVCRTask::Recording)
     {
         return;
     }
 
-    // When the movie has more frames after the current one than the buffer has, we need to use the buffer data instead
-    // of the plugin
-    const auto effective_index = vcr.current_sample + index;
-    bool use_inputs_from_buffer = vcr.inputs.size() > effective_index || vcr.warp_modify_active;
+    // The movie buffer advances once per controller poll, regardless of controller port.
+    const auto sample = vcr.current_sample;
+    const bool has_buffered_input = static_cast<size_t>(sample) < vcr.inputs.size();
+    const bool overwrite = has_buffered_input && g_core->cfg->vcr_overwrite_in_place && !g_core->cfg->vcr_readonly &&
+                           !was_seeking && !vcr.seek_to_frame && !vcr.warp_modify_active;
+    const bool append = !has_buffered_input && !vcr.warp_modify_active;
 
-    // Regular recording: the recording input source is the input plugin (along with the reset override)
     if (vcr.reset_requested)
     {
         *input = {
@@ -650,37 +671,35 @@ void vcr_handle_recording(int32_t index, CoreButtons *input)
             .reserved_2 = 1,
         };
     }
+    else if (append || overwrite)
+    {
+        g_core->input_get_keys(index, input);
+
+        vcr_anti_lock bypass;
+        g_core->callbacks.input(input, index);
+    }
     else
     {
-        if (use_inputs_from_buffer)
-        {
-            *input = vcr.inputs[effective_index];
-            auto dummy_input = *input;
+        *input = has_buffered_input ? vcr.inputs[sample] : CoreButtons{};
+        auto dummy_input = *input;
 
-            {
-                vcr_anti_lock bypass;
-                g_core->callbacks.input(&dummy_input, index);
-            }
-        }
-        else
-        {
-            g_core->input_get_keys(index, input);
-
-            {
-                vcr_anti_lock bypass;
-                g_core->callbacks.input(input, index);
-            }
-        }
+        vcr_anti_lock bypass;
+        g_core->callbacks.input(&dummy_input, index);
     }
 
-    // The VCR state might have changed while the mutex was unlocked. Account for that here.
-    // FIXME: Is this enough?
-    if (vcr.task != CoreVCRTask::Recording)
+    // The input callback can stop recording or move the playhead while the mutex is unlocked.
+    if (vcr.task != CoreVCRTask::Recording || vcr.current_sample != sample || vcr.seek_savestate_loading)
     {
         return;
     }
 
-    if (!use_inputs_from_buffer)
+    if (overwrite && static_cast<size_t>(sample) < vcr.inputs.size() && !vcr.seek_to_frame && !vcr.warp_modify_active &&
+        vcr.inputs[sample].value != input->value)
+    {
+        vcr.inputs[sample] = *input;
+        vcr_invalidate_seek_savestates(sample, vcr.post_controller_poll_callbacks);
+    }
+    else if (append)
     {
         vcr.inputs.push_back(*input);
         vcr.hdr.length_samples++;
@@ -913,6 +932,8 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
         return;
     }
 
+    // A seek can finish on this poll, which still needs the recorded input.
+    const bool was_seeking = vcr.seek_to_frame.has_value();
     vcr_stop_seek_if_needed();
 
     // We need to handle start tasks first, as logic after it depends on the task being modified
@@ -920,7 +941,7 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
 
     vcr_create_seek_savestates();
 
-    vcr_handle_recording(index, input);
+    vcr_handle_recording(index, input, was_seeking);
 
     vcr_handle_playback(index, input);
 
@@ -1015,7 +1036,8 @@ CoreResult vcr_start_record(std::filesystem::path path, uint16_t flags, std::str
     {
         if (Present && RawData)
         {
-            g_core->show_notification(rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
             break;
         }
     }
@@ -1234,7 +1256,7 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
         }
         if (g_core->controls[i].present && !(header.controller_flags & CONTROLLER_X_PRESENT(i)))
         {
-            g_core->show_notification(
+            g_core->show_notification(CoreNotificationId::vcr_extra_controller,
                 std::format(controller_on_off_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
         }
         else
@@ -1242,19 +1264,19 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::Mempak) &&
                 header.controller_flags & CONTROLLER_X_MEMPAK(i))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_missing_mempak,
                     std::format(controller_mempak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::Rumblepak) &&
                 header.controller_flags & CONTROLLER_X_RUMBLE(i))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_missing_rumblepak,
                     std::format(controller_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::None) &&
                 !(header.controller_flags & (CONTROLLER_X_MEMPAK(i) | CONTROLLER_X_RUMBLE(i))))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_extra_controller_pak,
                     std::format(controller_mempak_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
         }
@@ -1377,7 +1399,12 @@ std::vector<std::string> vcr_get_sync_warnings(const SyncData &sync_data)
     };
 
     append_warning_bool("WiiVC mode", sync_data.wii_vc, g_core->cfg->wii_vc_emulation);
+    const auto warnings_before_ceqs = warnings.size();
     append_warning_bool("C.EQ.S correctness", sync_data.c_eq_s_accurate, vr_is_ceqs_effectively_accurate());
+    if (warnings.size() > warnings_before_ceqs && g_core->cfg->core_type != 1)
+    {
+        warnings.back() += " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.";
+    }
     append_warning_bool(
         "RDP completion accuracy", sync_data.accurate_rdp_completion, g_core->cfg->accurate_rdp_completion);
     append_warning_double("CPU counter factor", sync_data.cpu_cf, g_core->cfg->cpu_cf);
@@ -1430,7 +1457,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     {
         if (!Present || !RawData) continue;
 
-        g_core->show_notification(rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+        g_core->show_notification(
+            CoreNotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
         break;
     }
 
@@ -1443,14 +1471,16 @@ CoreResult vcr_start_playback(std::filesystem::path path)
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
     if (!sync_data)
-        g_core->show_notification(extended_format_from_future, "VCR", CoreMessageTone::Warn);
+        g_core->show_notification(
+            CoreNotificationId::vcr_newer_movie_format, extended_format_from_future, "VCR", CoreMessageTone::Warn);
     else
     {
         const auto warnings = vcr_get_sync_warnings(*sync_data);
 
         // Suspicious! Someone shoved data where it didn't belong...
         if (header.extended_version == 0 && header.extended_flags.data != 0)
-            g_core->show_notification(old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(CoreNotificationId::vcr_unexpected_extended_flags,
+                old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
 
         if (!warnings.empty())
         {
@@ -1460,7 +1490,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
                 warning += w + "\n";
             }
             warning += "Playback might desynchronize.";
-            g_core->show_notification(warning.c_str(), "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
         }
     }
 
@@ -1500,7 +1531,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
         }
         else
         {
-            g_core->show_notification(cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_cheat_load_failed, cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
         }
     }
     else
@@ -1809,20 +1841,7 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         // inputs prior to them
         if (!g_core->cfg->vcr_readonly)
         {
-            std::vector<size_t> to_erase;
-            for (const auto &[sample, _] : vcr.seek_savestates)
-            {
-                if (sample >= target_sample)
-                {
-                    to_erase.push_back(sample);
-                }
-            }
-            for (const auto sample : to_erase)
-            {
-                g_core->log_info(std::format("[VCR] Erasing now-invalidated seek savestate at frame {}...", sample));
-                vcr.seek_savestates.erase(sample);
-                post_unlock_callbacks.push([=] { g_core->callbacks.seek_savestate_changed(sample); });
-            }
+            vcr_invalidate_seek_savestates(target_sample, post_unlock_callbacks);
         }
 
         const auto closest_key = vcr_find_closest_savestate_before_frame(target_sample);
@@ -1859,18 +1878,19 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         });
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    while (!post_unlock_callbacks.empty())
+finish:
     {
-        post_unlock_callbacks.front()();
-        post_unlock_callbacks.pop();
-    }
+        vcr_anti_lock bypass;
+        while (!post_unlock_callbacks.empty())
+        {
+            post_unlock_callbacks.front()();
+            post_unlock_callbacks.pop();
+        }
 
-    vr_update_effective_speed_mode();
-    g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
-    g_core->callbacks.seek_status_changed();
-}
+        vr_update_effective_speed_mode();
+        g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
+        g_core->callbacks.seek_status_changed();
+    }
     return CoreResult::Res_Ok;
 }
 

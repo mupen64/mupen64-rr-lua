@@ -12,10 +12,13 @@
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/ConfigLegacy.hpp>
+#include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <Core/API.hpp>
 #include <Common.Views/ActionManager.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +55,17 @@ static std::unordered_map<std::string, size_t> get_merged_silent_mode_dialog_cho
     for (const auto &pair : BASE_CHOICES) choices.insert(pair);
     for (const auto &pair : get_silent_mode_dialog_choices()) choices.insert(pair);
     return choices;
+}
+
+bool AppConfig::is_persistent_dialog_choice(std::string_view id)
+{
+    constexpr std::array<std::string_view, 1> allowed_ids = {DialogService::movie_association_id};
+    return std::ranges::find(allowed_ids, id) != allowed_ids.end();
+}
+
+static void remove_session_dialog_choices(decltype(Config::dont_ask_again_dialog_choices) &choices)
+{
+    std::erase_if(choices, [](const auto &choice) { return !AppConfig::is_persistent_dialog_choice(choice.first); });
 }
 
 #pragma region JSON file parsing
@@ -151,6 +165,7 @@ static void json_read_file(json &j)
     CORE_VALUE(is_audio_delay_enabled)
     CORE_VALUE(is_compiled_jump_enabled)
     CORE_VALUE(vcr_readonly)
+    CORE_VALUE(vcr_overwrite_in_place)
     CORE_VALUE(vcr_backups)
     CORE_VALUE(vcr_write_extended_format)
     CORE_VALUE(wait_at_movie_end)
@@ -215,6 +230,8 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(seeker_value)
     FRONTEND_VALUE(multi_frame_advance_count)
     FRONTEND_VALUE(silent_mode_dialog_choices)
+    FRONTEND_VALUE(dont_ask_again_dialog_choices)
+    remove_session_dialog_choices(g_config.dont_ask_again_dialog_choices);
     FRONTEND_VALUE(trusted_lua_paths)
     FRONTEND_VALUE(lua_paths)
     FRONTEND_VALUE(hotkeys)
@@ -252,6 +269,7 @@ static void json_write_file(json &j)
     CORE_VALUE(is_audio_delay_enabled)
     CORE_VALUE(is_compiled_jump_enabled)
     CORE_VALUE(vcr_readonly)
+    CORE_VALUE(vcr_overwrite_in_place)
     CORE_VALUE(vcr_backups)
     CORE_VALUE(vcr_write_extended_format)
     CORE_VALUE(wait_at_movie_end)
@@ -321,6 +339,10 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(hotkeys)
     FRONTEND_VALUE(inital_hotkeys)
 
+    auto persistent_choices = g_config.dont_ask_again_dialog_choices;
+    remove_session_dialog_choices(persistent_choices);
+    j["frontend"]["dont_ask_again_dialog_choices"] = convert_to_json(persistent_choices);
+
 #undef CORE_VALUE
 #undef FRONTEND_VALUE
 }
@@ -337,6 +359,8 @@ static std::filesystem::path get_config_path()
  */
 static void config_patch(Config &cfg)
 {
+    if (cfg.st_slot < 0 || cfg.st_slot >= SavestateSlots::slot_count) cfg.st_slot = AppConfig::default_config().st_slot;
+
     if (cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Window) &&
         cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Dialog))
         cfg.toast_mode = AppConfig::default_config().toast_mode;

@@ -49,7 +49,7 @@ void load_flashram_infos(char *buf)
     memcpy(&write_pointer, buf + 20, 4);
 }
 
-bool check_flashram_infos(uint8_t *buf)
+bool check_flashram_infos(const uint8_t *buf)
 {
     uint32_t erase_offset, write_pointer;
     memcpy(&erase_offset, buf + 16, 4);
