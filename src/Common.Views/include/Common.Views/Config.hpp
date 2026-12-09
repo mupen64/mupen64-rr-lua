@@ -75,7 +75,7 @@ struct Config
     int32_t theme = 2;
 
     /// <summary>
-    /// The current savestate slot index (0-9).
+    /// The current savestate slot index across all rows (0-99).
     /// </summary>
     int32_t st_slot;
 

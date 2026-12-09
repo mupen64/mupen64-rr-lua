@@ -154,6 +154,14 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Slot %1</source>
         <translation>Slot %1</translation>
     </message>
+    <message id="menu.emu.currentSlot.rowDown">
+        <source>Savestate Row Down</source>
+        <translation>Savestate Row Down</translation>
+    </message>
+    <message id="menu.emu.currentSlot.rowUp">
+        <source>Savestate Row Up</source>
+        <translation>Savestate Row Up</translation>
+    </message>
     <message id="menu.opts">
         <location filename="../Views/SettingsActions.qml" line="295"/>
         <source>Options</source>

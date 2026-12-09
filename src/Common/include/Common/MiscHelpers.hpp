@@ -167,26 +167,44 @@ inline std::vector<uint8_t> compress(Compressor compressor, std::span<const uint
 }
 
 /**
+ * \brief Automatically decompresses the given buffer using caller-provided storage.
+ * \param vec The buffer to decompress.
+ * \param initial_size The initial size of the output buffer. Set it to a reasonable value to avoid unnecessary
+ * reallocations.
+ * \param[out] storage Receives the decoded bytes for gzip or LZ4 input, or an empty vector on decompression failure.
+ * \return A reference to storage for gzip or LZ4 input, or to vec for raw input. The referenced vector must outlive
+ * any use of the result.
+ */
+inline const std::vector<uint8_t> &auto_decompress(
+    const std::vector<uint8_t> &vec, const size_t initial_size, std::vector<uint8_t> &storage)
+{
+    if (vec.size() < 8) return vec;
+
+    if (vec[0] == 0x1F && vec[1] == 0x8B)
+        storage = details::decompress_gzip(vec, initial_size);
+    else if (vec[0] == 0x04 && vec[1] == 0x22 && vec[2] == 0x4D && vec[3] == 0x18)
+        storage = details::decompress_lz4(vec, initial_size);
+    else
+        return vec;
+
+    return storage;
+}
+
+/**
  * \brief Automatically decompresses the given buffer using the appropriate decompression algorithm.
  * \param vec The buffer to decompress.
  * \param initial_size The initial size of the output buffer. Set it to a reasonable value to avoid unnecessary
  * reallocations.
- * \return The decompressed buffer, or an empty vector on failure.
+ * \return The decompressed buffer, a copy of raw input, or an empty vector on failure.
  */
 inline std::vector<uint8_t> auto_decompress(const std::vector<uint8_t> &vec, const size_t initial_size)
 {
-    // Unsure...
-    if (vec.size() < 8) return vec;
-
-    if (vec[0] == 0x1F && vec[1] == 0x8B) return details::decompress_gzip(vec, initial_size);
-    if (vec[0] == 0x04 && vec[1] == 0x22 && vec[2] == 0x4D && vec[3] == 0x18)
-        return details::decompress_lz4(vec, initial_size);
-
-    // Uncompressed probably
-    return vec;
+    std::vector<uint8_t> storage;
+    if (&auto_decompress(vec, initial_size, storage) == &vec) return vec;
+    return storage;
 }
 
-inline void memread(uint8_t **src, void *dest, const unsigned int len)
+inline void memread(const uint8_t **src, void *dest, const unsigned int len)
 {
     memcpy(dest, *src, len);
     *src += len;

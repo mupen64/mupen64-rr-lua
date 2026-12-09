@@ -3,6 +3,7 @@
 ## ✨ Features
 
 - Overhauled the statusbar.
+- Added ten rows of savestate slots (total of 100 slots).
 - Added F3DEX3 microcode support to TASVideo.
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
@@ -43,6 +44,7 @@
 - Improved statusbar performance.
 - Improved game graphics presentation performance.
 - Improved performance of the dynamic recompiler core (better code generation).
+- Improved state save and load performance.
 - Slightly improved TASRSP performance.
 
 # 1.5.0-8

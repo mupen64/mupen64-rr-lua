@@ -59,9 +59,8 @@ class EmuContext : public QQuickItem
     // extra properties
     Q_PROPERTY(EmuOptions *options READ options)
     Q_PROPERTY(EmuPaths *paths READ paths)
+    Q_PROPERTY(int savestateSlotOffset READ savestateSlotOffset NOTIFY savestateSlotOffsetChanged)
   public:
-    static constexpr size_t num_save_slots = 10;
-
     EmuContext(QQuickItem *parent = nullptr);
     virtual ~EmuContext();
 
@@ -94,13 +93,16 @@ class EmuContext : public QQuickItem
     // st_* functions
     // ==========================
 
+    int savestateSlotOffset() const { return m_savestate_slot_offset; }
+    Q_INVOKABLE void moveSavestateRow(bool down);
+
     // -> st_do_file (to save slot)
     Q_INVOKABLE void saveSlot(uint32_t index);
 
     // -> st_do_file
     Q_INVOKABLE void saveFile(const QString &path);
 
-    // -> st_do_file (to save slot)
+    // -> st_do_file (to load slot)
     Q_INVOKABLE void loadSlot(uint32_t index);
 
     // -> st_do_file
@@ -291,6 +293,7 @@ class EmuContext : public QQuickItem
     // ==========================
 
     void romManagerChanged();
+    void savestateSlotOffsetChanged();
 
     // Graphics signals
     // ============================================
@@ -347,6 +350,9 @@ class EmuContext : public QQuickItem
     int registerDialog(std::move_only_function<void(int)> finish);
     void cancelPendingDialogs();
     void startDialogForCoreResult(CoreResult result);
+    void queueSavestateJob(const std::filesystem::path &path, CoreSTJob job);
+    void queueSavestateSlotJob(uint32_t index, CoreSTJob job);
+    int m_savestate_slot_offset = 0;
 
     // Lua-related state
     // ============================================
