@@ -12,6 +12,7 @@
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
 - Added an Overwrite in-place movie toggle for recording over existing input samples.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
+- Hid the Lua Presenter setting from the config dialog. DirectComposition is still autoselected on Windows, with GDI under Wine.
 
 ## 🐞 Bugfixes
 

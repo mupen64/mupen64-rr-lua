@@ -482,16 +482,15 @@ void LuaRenderer::ensure_d2d_renderer_created()
 
     g_view_logger->trace("[Lua] Creating D2D renderer...");
 
-    if (g_config.presenter_type != (int32_t)Config::PresenterType::GDI)
-        presenter = std::make_unique<DCompPresenter>();
-    else
+    // Wine's DirectComposition implementation is incomplete.
+    if (g_main_ctx.wine)
         presenter = std::make_unique<GDIPresenter>(m_lua_gdi_color_mask);
+    else
+        presenter = std::make_unique<DCompPresenter>();
 
     if (!presenter->init(m_d2d_overlay_hwnd))
     {
-        DialogService::show_dialog(
-            "Failed to initialize presenter.\r\nVerify that your system supports the selected presenter.", "Lua",
-            CoreMessageTone::Error);
+        DialogService::show_dialog("Failed to initialize the Lua graphics presenter.", "Lua", CoreMessageTone::Error);
         return;
     }
 

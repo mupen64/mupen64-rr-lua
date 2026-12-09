@@ -904,20 +904,6 @@ std::vector<OptionGroup> get_static_option_groups()
     });
 
     lua_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Enum,
-        .group_id = lua_group.id,
-        .name = "Presenter",
-        .tooltip =
-            "The presenter type to use for displaying and capturing Lua graphics.\nRecommended: DirectComposition",
-        GENPROPS(int32_t, presenter_type),
-        .possible_values =
-            {
-                std::make_pair("DirectComposition", (int32_t)Config::PresenterType::DirectComposition),
-                std::make_pair("GDI", (int32_t)Config::PresenterType::GDI),
-            },
-        .get_readonly_reason = readonly_when_lua_active,
-    });
-    lua_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = lua_group.id,
         .name = "Lazy Renderer Initialization",
