@@ -160,20 +160,7 @@ std::filesystem::path get_summercart_path()
 
 std::filesystem::path get_st_with_slot_path(const size_t slot)
 {
-    return AppConfig::save_directory() / SavestateSlots::filename(*g_main_ctx.core_ctx, slot);
-}
-
-static std::optional<int> get_st_slot_from_extension(std::string_view extension)
-{
-    if (!extension.starts_with(".st")) return std::nullopt;
-    extension.remove_prefix(3);
-
-    int slot{};
-    const auto end = extension.data() + extension.size();
-    const auto result = std::from_chars(extension.data(), end, slot);
-    if (result.ec != std::errc{} || result.ptr != end || slot < 0 || slot >= SavestateSlots::slot_count)
-        return std::nullopt;
-    return slot;
+    return AppConfig::save_directory() / SavestateSlots::filename_for_slot(*g_main_ctx.core_ctx, slot);
 }
 
 void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
@@ -185,7 +172,7 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
     if (info.medium == CoreSTMedium::Path)
     {
-        if (const auto slot = get_st_slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
+        if (const auto slot = SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
             switch (info.result)
             {
@@ -614,7 +601,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
                 CoreUtils::show_error_dialog_for_result(result);
             });
         }
-        else if (extension == ".st" || extension == ".savestate" || get_st_slot_from_extension(extension))
+        else if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
         {
             if (!g_main_ctx.core_ctx->vr_get_launched()) break;
             g_main_ctx.core_ctx->vr_wait_increment();

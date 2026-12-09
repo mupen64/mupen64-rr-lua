@@ -298,7 +298,7 @@ void EmuContext::queueSavestateSlotJob(uint32_t index, CoreSTJob job)
 {
     if (!isLaunched() || index >= SavestateSlots::slots_per_row) return;
     const auto path =
-        m_paths->saveDirStdPath() / SavestateSlots::filename(*m_core_ctx, m_savestate_slot_offset + index);
+        m_paths->saveDirStdPath() / SavestateSlots::filename_for_slot(*m_core_ctx, m_savestate_slot_offset + index);
     queueSavestateJob(path, job);
 }
 
