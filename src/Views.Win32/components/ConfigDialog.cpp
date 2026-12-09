@@ -29,7 +29,6 @@
 #include <CaptureManager.hpp>
 #include <Common.Win32/SettingsListView.hpp>
 #include <components/ConfigDialog.hpp>
-#include <lua/LuaRealmManager.hpp>
 #include <Common.Views/Hotkey.hpp>
 #include <string>
 #include <thread>
@@ -81,13 +80,6 @@ static std::optional<std::string> readonly_when_vcr_active()
 static std::optional<std::string> readonly_when_capturing()
 {
     if (CaptureManager::is_capturing()) return "The capture needs to be stopped before changing this option";
-    return std::nullopt;
-}
-
-static std::optional<std::string> readonly_when_lua_active()
-{
-    if (!LuaRealmManager::instance().realms().empty())
-        return "All Lua scripts need to be stopped before changing this option";
     return std::nullopt;
 }
 
@@ -535,8 +527,6 @@ std::vector<OptionGroup> get_static_option_groups()
 
     OptionGroup vcr_group = {.id = id++, .name = "VCR"};
 
-    OptionGroup lua_group = {.id = id++, .name = "Lua"};
-
     OptionGroup debug_group = {.id = id++, .name = "Debug"};
 
 #define RPROP(T, x) OptionItem::ReadableProp([] { return AppConfig::default_config().x; })
@@ -903,16 +893,6 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(int32_t, core.is_reset_recording_enabled),
     });
 
-    lua_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Bool,
-        .group_id = lua_group.id,
-        .name = "Lazy Renderer Initialization",
-        .tooltip =
-            "Enables lazy Lua renderer initialization. Greatly speeds up start and stop times for certain scripts.",
-        GENPROPS(int32_t, lazy_renderer_init),
-        .get_readonly_reason = readonly_when_lua_active,
-    });
-
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
@@ -950,7 +930,7 @@ std::vector<OptionGroup> get_static_option_groups()
     });
 
     return {folders_group, interface_group, statusbar_group, piano_roll_group, seek_group, capture_group, core_group,
-        vcr_group, lua_group, debug_group};
+        vcr_group, debug_group};
 }
 
 LRESULT CALLBACK inline_edit_subclass_proc(
@@ -1406,13 +1386,6 @@ void ConfigDialog::show_app_settings()
         .pszTitle = "Capture",
         .pfnDlgProc = generic_tab_proc,
         .lParam = (LPARAM) new TabContext({.tab_index = psp.size(), .groups = {"Capture"}}),
-    });
-
-    psp.push_back({
-        .pszTemplate = MAKEINTRESOURCE(IDD_SETTINGS_GENERAL),
-        .pszTitle = "Lua",
-        .pfnDlgProc = generic_tab_proc,
-        .lParam = (LPARAM) new TabContext({.tab_index = psp.size(), .groups = {"Lua"}}),
     });
 
     std::vector<std::string> hotkey_groups;

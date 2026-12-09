@@ -147,11 +147,6 @@ struct Config
     int32_t stop_capture_at_movie_end;
 
     /// <summary>
-    /// Enables lazy Lua renderer initialization. Greatly speeds up start and stop times for certain scripts.
-    /// </summary>
-    int32_t lazy_renderer_init = 1;
-
-    /// <summary>
     /// The encoder to use for capturing.
     /// </summary>
     int32_t encoder_type = (int32_t)EncoderType::FFmpeg;

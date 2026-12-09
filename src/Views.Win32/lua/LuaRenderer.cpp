@@ -418,12 +418,6 @@ void LuaRenderer::initialize(HWND parent)
 
     present_gdi_content();
 
-    if (!g_config.lazy_renderer_init)
-    {
-        ensure_d2d_renderer_created();
-        mark_gdi_content_present();
-    }
-
     create_loadscreen();
 }
 
