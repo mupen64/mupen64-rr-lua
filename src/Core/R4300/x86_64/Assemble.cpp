@@ -180,13 +180,14 @@ uintptr_t g_dynarec_base = (uintptr_t)&g_dynarec_base_anchor;
 // Emit `<opcode> reg, [r15 + disp32]` for fixed address `addr` (p66 = 0x66 prefix, rex_w = REX.W;
 // REX.B always set for r15). Returns false WITHOUT emitting if `addr` is out of signed-32-bit range
 // -> caller falls back to mov_r11_imm64 (correct for any target).
-static bool try_r15_mem(const void *addr, int32_t reg, bool rex_w, uint8_t opcode, bool p66)
+static bool try_r15_mem(const void *addr, int32_t reg, bool rex_w, uint16_t opcode, bool p66)
 {
     int64_t disp = (int64_t)(uintptr_t)addr - (int64_t)g_dynarec_base;
     if (disp < INT32_MIN || disp > INT32_MAX) return false;
     if (p66) put8(0x66);
     put8(0x41 | (rex_w ? 0x08 : 0) | (((reg >> 3) & 1) << 2)); // REX.B (r15) [+ W] [+ R]
-    put8(opcode);
+    if (opcode > UINT8_MAX) put8(opcode >> 8);
+    put8(static_cast<uint8_t>(opcode));
     put8(0x80 | ((reg & 7) << 3) | 0x07); // mod=10, reg, rm=111 (r15+disp32)
     put32((uint32_t)(int32_t)disp);
     return true;
@@ -195,14 +196,17 @@ static bool try_r15_mem(const void *addr, int32_t reg, bool rex_w, uint8_t opcod
 // Like try_r15_mem but scaled-indexed: `<opcode> reg, [r15 + index*scale + disp32]` (scale = SIB
 // field: 0=x1, 3=x8). Returns false (-> fallback) if addr is out of range or index is RSP (4),
 // whose SIB encoding means "no index".
-static bool try_r15_mem_idx(const void *addr, int32_t reg, int32_t index, uint8_t scale, bool rex_w, uint8_t opcode)
+static bool try_r15_mem_idx(
+    const void *addr, int32_t reg, int32_t index, uint8_t scale, bool rex_w, uint16_t opcode, bool p66 = false)
 {
     if (index == 4) // ESP/RSP in the SIB index field means "no index" — not usable here
         return false;
     int64_t disp = (int64_t)(uintptr_t)addr - (int64_t)g_dynarec_base;
     if (disp < INT32_MIN || disp > INT32_MAX) return false;
+    if (p66) put8(0x66);
     put8(0x41 | (rex_w ? 0x08 : 0) | (((index >> 3) & 1) << 1) | (((reg >> 3) & 1) << 2)); // REX.B [+W][+X][+R]
-    put8(opcode);
+    if (opcode > UINT8_MAX) put8(opcode >> 8);
+    put8(static_cast<uint8_t>(opcode));
     put8(0x80 | ((reg & 7) << 3) | 0x04);           // mod=10, reg, rm=100 (SIB follows)
     put8((scale << 6) | ((index & 7) << 3) | 0x07); // scale, index, base=111 (r15)
     put32((uint32_t)(int32_t)disp);
@@ -228,10 +232,9 @@ void mov_eax_memoffs32(void *_memoffs32)
     put8(0x03);
 }
 
-// NOT converted to [r15+disp32]: its size is baked into hardcoded jump displacements
-// (gencheck_interrupt_reg's ja_rj(70)). Fixed-size until those use dynamic patching.
 void mov_memoffs32_eax(void *_memoffs32)
 {
+    if (try_r15_mem(_memoffs32, EAX, false, 0x89, false)) return;
     mov_r11_imm64((uintptr_t)(_memoffs32));
     put8(0x41);
     put8(0x89);
@@ -274,11 +277,25 @@ void mov_memoffs8_al(unsigned char *memoffs8)
 
 void mov_m8_imm8(unsigned char *m8, unsigned char imm8)
 {
-    mov_r11_imm64((uintptr_t)(m8));
-    put8(0x41);
-    put8(0xC6);
-    put8(0x03);
+    if (!try_r15_mem(m8, 0, false, 0xC6, false))
+    {
+        mov_r11_imm64((uintptr_t)m8);
+        put8(0x41);
+        put8(0xC6);
+        put8(0x03);
+    }
     put8(imm8);
+}
+
+void set_m8_cc(uint8_t *m8, X64Condition condition)
+{
+    const auto opcode = static_cast<uint8_t>(condition);
+    if (try_r15_mem(m8, 0, false, 0x0F00 | opcode, false)) return;
+    mov_r11_imm64((uintptr_t)m8);
+    put8(0x41);
+    put8(0x0F);
+    put8(opcode);
+    put8(0x03);
 }
 
 void mov_m8_reg8(unsigned char *m8, int32_t reg8)
@@ -337,9 +354,13 @@ void cmp_preg32pimm32_imm8(int32_t reg32, uint32_t imm32, unsigned char imm8)
     put8(imm8);
 }
 
-// x64: cmp byte [r11], imm8 — after mov_r11_imm64 + add r11, reg32
 void cmp_preg32pimm32_imm8_r11(int32_t reg32, uintptr_t addr64, unsigned char imm8)
 {
+    if (try_r15_mem_idx((const void *)addr64, 7, reg32, 0, false, 0x80))
+    {
+        put8(imm8);
+        return;
+    }
     mov_r11_imm64(addr64);
     // add r11, reg32 (64-bit)
     put8(0x49 | (((reg32 >> 3) & 1) << 2));
@@ -799,6 +820,29 @@ void add_reg32_imm32(uint32_t reg32, uint32_t imm32)
     put32(imm32);
 }
 
+void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index)
+{
+    // The register cache supplies only legacy GPRs and excludes ESP.
+    // An EBP base with mod=00 would encode no base, so use a zero disp8.
+    const bool disp8 = base == EBP;
+    put8(0x8D);
+    put8((disp8 ? 0x40 : 0) | (dst << 3) | 4);
+    put8((index << 3) | base);
+    if (disp8) put8(0);
+}
+
+void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp)
+{
+    const bool disp8 = disp >= INT8_MIN && disp <= INT8_MAX;
+    put8(0x8D);
+    put8((disp8 ? 0x40 : 0x80) | (dst << 3) | base);
+    if (base == ESP) put8(0x24);
+    if (disp8)
+        put8(static_cast<uint8_t>(disp));
+    else
+        put32(static_cast<uint32_t>(disp));
+}
+
 void inc_m32(void *_m32)
 {
     mov_r11_imm64((uintptr_t)(_m32));
@@ -827,10 +871,13 @@ void cmp_m32_imm8(void *_m32, unsigned char imm8)
 
 void cmp_m8_imm8(unsigned char *m8, unsigned char imm8)
 {
-    mov_r11_imm64((uintptr_t)(m8));
-    put8(0x41);
-    put8(0x80);
-    put8(0x3B);
+    if (!try_r15_mem(m8, 7, false, 0x80, false))
+    {
+        mov_r11_imm64((uintptr_t)m8);
+        put8(0x41);
+        put8(0x80);
+        put8(0x3B);
+    }
     put8(imm8);
 }
 
@@ -888,19 +935,18 @@ void cmp_rax_imm64(uintptr_t imm64)
     cmp_rax_r11();
 }
 
-// NOT converted to [r15+disp32]: its 17-byte size is baked into hardcoded jump displacements
-// (gencheck_interrupt_out's ja_rj(74), GRegImm *_test jge/jl_rj(19)+jmp_imm_short(17)).
 void mov_m32_imm32(void *_m32, uint32_t imm32)
 {
-    mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
-    put8(0xC7);
-    put8(0x03);
+    if (!try_r15_mem(_m32, 0, false, 0xC7, false))
+    {
+        mov_r11_imm64((uintptr_t)_m32);
+        put8(0x41);
+        put8(0xC7);
+        put8(0x03);
+    }
     put32(imm32);
 }
 
-// NOT converted to [r15+disp32]: its 23-byte size is baked into hardcoded jump displacements
-// (gencheck_interrupt/_out/_reg). Fixed-size until those use dynamic patching.
 void mov_m64_imm64(void *_m64, uintptr_t imm64)
 {
     mov_r11_imm64((uintptr_t)(_m64));
@@ -998,7 +1044,7 @@ void call_reg64(uint32_t reg32)
     // Stack layout (X := entry RSP, %16==8):
     //   push r11           ; RSP = X-8  (save r11 + align)
     //   lea rcx, [rsp-8]   ; rcx = X-16 (retaddr slot)
-    //   mov r11,&return_address ; mov [r11],rcx  (publish slot)
+    //   mov [return_address], rcx (publish slot)
     //   call reg32         ; RSP = X-16 in callee (ABI-correct)
     //   (normal return) pop r11  ; RSP = X
 
@@ -1013,13 +1059,7 @@ void call_reg64(uint32_t reg32)
     put8(0x24);
     put8(0xF8);
 
-    // mov r11, imm64(&return_address)
-    mov_r11_imm64((uintptr_t)&return_address);
-
-    // mov [r11], rcx (49 89 0B) -- publish the slot
-    put8(0x49);
-    put8(0x89);
-    put8(0x0B);
+    mov_m64_reg64(&return_address, ECX);
 
     // call reg64
     call_reg64_impl(reg32);
@@ -1369,9 +1409,10 @@ void mov_preg32pimm32_reg8(int32_t reg32, uint32_t imm32, int32_t reg8)
     put32(imm32);
 }
 
-// x64: mov [r11], reg8 — after mov_r11_imm64(addr64) + add r11, reg32
 void mov_preg32pimm32_reg8_r11(int32_t reg32, uintptr_t addr64, int32_t reg8)
 {
+    // Like the absolute fallback, this REX encoding uses low-byte registers.
+    if (try_r15_mem_idx((const void *)addr64, reg8, reg32, 0, false, 0x88)) return;
     mov_r11_imm64(addr64);
     // add r11, reg32 (64-bit)
     put8(0x49 | (((reg32 >> 3) & 1) << 2));
@@ -1414,9 +1455,9 @@ void mov_preg32pimm32_reg16(int32_t reg32, uint32_t imm32, int32_t reg16)
     put32(imm32);
 }
 
-// x64: mov word [r11], reg16 — after mov_r11_imm64(addr64) + add r11, reg32
 void mov_preg32pimm32_reg16_r11(int32_t reg32, uintptr_t addr64, int32_t reg16)
 {
+    if (try_r15_mem_idx((const void *)addr64, reg16, reg32, 0, false, 0x89, true)) return;
     mov_r11_imm64(addr64);
     // add r11, reg32 (64-bit)
     put8(0x49 | (((reg32 >> 3) & 1) << 2));
@@ -1436,9 +1477,9 @@ void mov_preg32pimm32_reg32(int32_t reg1, uint32_t imm32, int32_t reg2)
     put32(imm32);
 }
 
-// x64: mov [r11], reg2 — after mov_r11_imm64(addr64) + add r11, reg1
 void mov_preg32pimm32_reg32_r11(int32_t reg1, uintptr_t addr64, int32_t reg2)
 {
+    if (try_r15_mem_idx((const void *)addr64, reg2, reg1, 0, false, 0x89)) return;
     mov_r11_imm64(addr64);
     // add r11, reg1 (64-bit)
     put8(0x49 | (((reg1 >> 3) & 1) << 2));
@@ -1614,9 +1655,9 @@ void movsx_reg32_8preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
     put32(imm32);
 }
 
-// x64: movsx reg1, byte [r11] — after mov_r11_imm64(addr64) + add r11, reg2
 void movsx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
 {
+    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0FBE)) return;
     mov_r11_imm64(addr64);
     // add r11, reg2 (64-bit)
     put8(0x49 | (((reg2 >> 3) & 1) << 2));
@@ -1637,9 +1678,9 @@ void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
     put32(imm32);
 }
 
-// x64: movsx reg1, word [r11] — after mov_r11_imm64(addr64) + add r11, reg2
 void movsx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
 {
+    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0FBF)) return;
     mov_r11_imm64(addr64);
     // add r11, reg2 (64-bit)
     put8(0x49 | (((reg2 >> 3) & 1) << 2));
