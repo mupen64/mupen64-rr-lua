@@ -4,10 +4,22 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Summercart.hpp"
+#include "Core/Types.hpp"
+
+#include <Common/IOUtils.hpp>
+
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
 #include <Memory/Summercart.hpp>
 #include <R4300/Rom.hpp>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
 
 struct vhd
 {

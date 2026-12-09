@@ -5,10 +5,30 @@
  */
 
 #include "Common.hpp"
+#include "Core/API.hpp"
+#include "Core/Types.hpp"
+#include "R4300/Rom.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+
+#include <Common/IOUtils.hpp>
 #include <Core/R4300/VCR.hpp>
 #include <Core/R4300/R4300.hpp>
+#include <vector>
 
 static CoreCfg g_cfg{};
+static std::string g_last_notification_id{};
 static std::string g_last_notification_message{};
 static std::string g_last_notification_title{};
 static CoreMessageTone g_last_notification_tone{};
@@ -200,6 +220,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_3", "vcr_on_control
 
 TEST_CASE_METHOD(VcrFixture, "record_appends_input", "vcr_on_controller_poll")
 {
+    g_cfg.vcr_overwrite_in_place = GENERATE(false, true);
     const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
 
     vcr.inputs = inputs;
@@ -212,6 +233,73 @@ TEST_CASE_METHOD(VcrFixture, "record_appends_input", "vcr_on_controller_poll")
     vcr_on_controller_poll(0, &input);
 
     REQUIRE(vcr.inputs.back().value == 0xDEAD);
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_overwrites_only_the_current_input_sample", "vcr_on_controller_poll")
+{
+    g_cfg.vcr_overwrite_in_place = true;
+    g_core_params.input_get_keys = [](int32_t, CoreButtons *input) { input->value = 0x10; };
+    g_core_params.callbacks.input = [](CoreButtons *input, int32_t) { input->value |= 0x20; };
+
+    vcr.task = CoreVCRTask::Recording;
+    vcr.current_sample = 1;
+    vcr.inputs = {{1}, {2}, {3}, {4}};
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(2);
+    vcr.seek_savestates = {{0, {}}, {1, {}}, {3, {}}};
+
+    CoreButtons input{};
+    vcr_on_controller_poll(2, &input);
+
+    REQUIRE(input.value == 0x30);
+    REQUIRE(vcr.current_sample == 2);
+    REQUIRE(vcr.inputs.size() == 4);
+    REQUIRE(vcr.hdr.length_samples == 4);
+    CHECK(vcr.inputs[0].value == 1);
+    CHECK(vcr.inputs[1].value == 0x30);
+    CHECK(vcr.inputs[2].value == 3);
+    CHECK(vcr.inputs[3].value == 4);
+    REQUIRE(vcr.seek_savestates.size() == 1);
+    CHECK(vcr.seek_savestates.contains(0));
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_replays_existing_input_when_overwrite_is_blocked", "vcr_on_controller_poll")
+{
+    vcr.task = CoreVCRTask::Recording;
+    vcr.current_sample = 1;
+    vcr.inputs = {{1}, {2}, {3}};
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    g_core_params.input_get_keys = [](int32_t, CoreButtons *input) { input->value = 0x10; };
+    g_core_params.callbacks.input = [](CoreButtons *input, int32_t) { input->value = 0x20; };
+
+    SECTION("Overwrite is off")
+    {
+    }
+
+    SECTION("Read-Only is on")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        g_cfg.vcr_readonly = true;
+    }
+
+    SECTION("Seeking")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        vcr.seek_to_frame = 2;
+    }
+
+    SECTION("Completing a seek")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        vcr.seek_to_frame = 1;
+    }
+
+    CoreButtons input{};
+    vcr_on_controller_poll(0, &input);
+
+    REQUIRE(input.value == 2);
+    CHECK(vcr.inputs[1].value == 2);
 }
 
 TEST_CASE_METHOD(VcrFixture, "seek_continues_when_end_not_reached", "vcr_on_controller_poll")
@@ -347,9 +435,12 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     movie.close();
     REQUIRE(movie.good());
 
+    g_last_notification_id.clear();
     g_last_notification_message.clear();
     g_last_notification_title.clear();
-    g_core_params.show_notification = [](const char *message, const char *title, CoreMessageTone tone) {
+    g_core_params.show_notification = [](std::string_view id, const char *message, const char *title,
+                                          CoreMessageTone tone) {
+        g_last_notification_id = id;
         g_last_notification_message = message;
         g_last_notification_title = title;
         g_last_notification_tone = tone;
@@ -362,6 +453,7 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     g_core_params.show_notification = [](const auto &...) {};
 
     REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(g_last_notification_id == "vcr_newer_movie_format");
     REQUIRE(g_last_notification_message == VCR::extended_format_from_future);
     REQUIRE(g_last_notification_title == "VCR");
     REQUIRE(g_last_notification_tone == CoreMessageTone::Warn);
@@ -1222,8 +1314,8 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config", "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = true;
+    g_cfg.core_type = GENERATE(0, 1, 2);
+    g_cfg.c_eq_s_nan_accurate = g_cfg.core_type == 1;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 1.0;
@@ -1241,7 +1333,17 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
 
     REQUIRE(warnings.size() == 3);
     REQUIRE(warnings[0] == "WiiVC mode enabled in movie, but disabled in emulator.");
-    REQUIRE(warnings[1] == "C.EQ.S correctness disabled in movie, but enabled in emulator.");
+    const std::string ceqs_warning = "C.EQ.S correctness disabled in movie, but enabled in emulator.";
+    if (g_cfg.core_type == 1)
+    {
+        REQUIRE(warnings[1] == ceqs_warning);
+    }
+    else
+    {
+        REQUIRE(
+            warnings[1] ==
+            ceqs_warning + " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.");
+    }
     REQUIRE(warnings[2] == "RDP completion accuracy enabled in movie, but disabled in emulator.");
 }
 

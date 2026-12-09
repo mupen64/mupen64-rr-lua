@@ -4,19 +4,23 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Core/API.hpp"
+#include "Core/Types.hpp"
+#include "R4300/Recomp.hpp"
 #include <Core.hpp>
+
 #include <Memory/Memory.hpp>
 #include <Memory/Pif.hpp>
 #include <Memory/Savestates.hpp>
 #include <Memory/ParityChecker.hpp>
 #include <R4300/Debug.hpp>
-#include <R4300/Disasm.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Timers.hpp>
 #include <R4300/Tracelog.hpp>
 #include <R4300/VCR.hpp>
 #include <Cheats.hpp>
+#include <string_view>
 
 CoreParams *g_core{};
 CoreCtx g_ctx{};
@@ -102,6 +106,8 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vr_get_gs_button = vr_get_gs_button;
     g_ctx.vr_set_gs_button = vr_set_gs_button;
     g_ctx.vr_get_vis_per_second = rom_get_vis_per_second;
+    g_ctx.vr_system_type_for_country_code = rom_system_type_for_country_code;
+    g_ctx.vr_get_audio_sample_rate = rom_get_audio_sample_rate;
     g_ctx.vr_get_rom_header = rom_get_rom_header;
     g_ctx.vr_country_code_to_country_name = rom_country_code_to_country_name;
     g_ctx.vr_on_speed_modifier_changed = timer_on_speed_modifier_changed;
@@ -149,6 +155,8 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.cht_compile = cht_compile;
     g_ctx.cht_get_override_stack = cht_get_override_stack;
     g_ctx.cht_get_list = cht_get_list;
+    g_ctx.cht_has_active = cht_has_active;
+    g_ctx.cht_has_override = cht_has_override;
     g_ctx.cht_set_list = cht_set_list;
 
     *ctx = &g_ctx;

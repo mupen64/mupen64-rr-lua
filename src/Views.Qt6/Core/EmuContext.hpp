@@ -5,9 +5,14 @@
  */
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <future>
+#include <mutex>
+#include <unordered_map>
 
 #include <QObject>
+#include <QPointer>
 #include <QQuickItem>
 #include <QUrl>
 #include <qqmlintegration.h>
@@ -38,9 +43,15 @@ class EmuContext : public QQuickItem
     Q_PROPERTY(bool coreExecuting READ isCoreExecuting NOTIFY coreExecutingChanged)
     Q_PROPERTY(bool gsButton READ isGSButton WRITE setGSButton NOTIFY gsButtonChanged)
     Q_PROPERTY(QmlCoreSpeedMode::Value speedMode READ speedMode WRITE setSpeedMode NOTIFY speedModeChanged)
+    Q_PROPERTY(QmlCoreVCRTask::Value vcrTask READ vcrTask NOTIFY vcrTaskChanged)
 
     // CoreCfg properties
     Q_PROPERTY(int32_t speedModifier READ speedModifier WRITE setSpeedModifier NOTIFY speedModifierChanged)
+    Q_PROPERTY(bool vcrReadonly READ isVcrReadonly WRITE setVcrReadonly NOTIFY vcrReadonlyChanged)
+    Q_PROPERTY(bool vcrOverwriteInPlace READ isVcrOverwriteInPlace WRITE setVcrOverwriteInPlace NOTIFY
+            vcrOverwriteInPlaceChanged)
+    Q_PROPERTY(bool movieLoopEnabled READ isMovieLoopEnabled WRITE setMovieLoopEnabled NOTIFY movieLoopEnabledChanged)
+    Q_PROPERTY(bool waitAtMovieEnd READ isWaitAtMovieEnd WRITE setWaitAtMovieEnd NOTIFY waitAtMovieEndChanged)
 
     // Auxiliary services
     Q_PROPERTY(RomManager *romManager READ romManager WRITE setRomManager NOTIFY romManagerChanged REQUIRED)
@@ -48,9 +59,8 @@ class EmuContext : public QQuickItem
     // extra properties
     Q_PROPERTY(EmuOptions *options READ options)
     Q_PROPERTY(EmuPaths *paths READ paths)
+    Q_PROPERTY(int savestateSlotOffset READ savestateSlotOffset NOTIFY savestateSlotOffsetChanged)
   public:
-    static constexpr size_t num_save_slots = 10;
-
     EmuContext(QQuickItem *parent = nullptr);
     virtual ~EmuContext();
 
@@ -83,17 +93,39 @@ class EmuContext : public QQuickItem
     // st_* functions
     // ==========================
 
+    int savestateSlotOffset() const { return m_savestate_slot_offset; }
+    Q_INVOKABLE void moveSavestateRow(bool down);
+
     // -> st_do_file (to save slot)
     Q_INVOKABLE void saveSlot(uint32_t index);
 
     // -> st_do_file
     Q_INVOKABLE void saveFile(const QString &path);
 
-    // -> st_do_file (to save slot)
+    // -> st_do_file (to load slot)
     Q_INVOKABLE void loadSlot(uint32_t index);
 
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
+
+    // vcr_* functions
+    // ==========================
+
+    // -> vcr_start_playback
+    Q_INVOKABLE void vcrStartPlayback(const QString &path, const QVariant &author, const QVariant &description);
+
+    // -> vcr_start_recording
+    Q_INVOKABLE void vcrStartRecording(
+        const QString &path, uint32_t flags, const QString &author, const QString &description);
+
+    // -> vcr_continue_recording
+    Q_INVOKABLE void vcrContinueRecording();
+
+    // -> vcr_stop_all
+    Q_INVOKABLE void vcrStopAll();
+
+    // -> vcr_write_backup
+    Q_INVOKABLE void vcrWriteBackup();
 
     // vr_* properties
     // ==========================
@@ -119,12 +151,30 @@ class EmuContext : public QQuickItem
     // -> vr_set_speed_mode
     void setSpeedMode(QmlCoreSpeedMode::Value speedMode);
 
+    QmlCoreVCRTask::Value vcrTask() const;
+
     // CoreCfg properties
     // ==========================
 
     // -> .fps_modifier
-    int32_t speedModifier();
+    int32_t speedModifier() const;
     void setSpeedModifier(int32_t value);
+
+    // -> .vcr_readonly
+    bool isVcrReadonly() const;
+    void setVcrReadonly(bool value);
+
+    // -> .vcr_overwrite_in_place
+    bool isVcrOverwriteInPlace() const;
+    void setVcrOverwriteInPlace(bool value);
+
+    // -> .is_movie_loop_enabled
+    bool isMovieLoopEnabled() const;
+    void setMovieLoopEnabled(bool value);
+
+    // -> .wait_at_movie_end
+    bool isWaitAtMovieEnd() const;
+    void setWaitAtMovieEnd(bool value);
 
     // Misc. functions
     // ==========================
@@ -149,6 +199,20 @@ class EmuContext : public QQuickItem
      */
     void readVideoOutput(QImage &image);
 
+    // Lua-related state
+    // ============================================
+
+    /**
+     * @brief Queues a controller input override, to be applied by the next `callbacks.input` invocation.
+     * Used by Lua scripts (joypad.set).
+     */
+    void luaSetControllerInput(int32_t controller, CoreButtons keys);
+
+    /**
+     * @brief Returns the last controller input observed by the Lua engine for a port (joypad.get).
+     */
+    CoreButtons luaControllerInput(int32_t controller) const;
+
     // Dialog service
     // ============================================
 
@@ -157,6 +221,8 @@ class EmuContext : public QQuickItem
 
     std::future<bool> startAskDialog(QAnyStringView title, QAnyStringView content, QmlCoreMessageTone::Value type);
     std::future<void> startInfoDialog(QAnyStringView title, QAnyStringView content, QmlCoreMessageTone::Value type);
+
+    Q_INVOKABLE void finishDialog(int id, int result);
 
     // Misc. properties
     // ==========================
@@ -172,6 +238,24 @@ class EmuContext : public QQuickItem
     // -> callbacks.emu_launched_changed
     void launchedChanged(bool value);
 
+    // -> callbacks.vi
+    void luaVI();
+
+    // -> callbacks.input
+    void luaInput(int32_t index);
+
+    // -> callbacks.interval
+    void luaInterval();
+
+    // -> callbacks.save_state
+    void luaSaveState();
+
+    // -> callbacks.load_state
+    void luaLoadState();
+
+    // -> callbacks.reset
+    void luaReset();
+
     // -> callbacks.emu_paused_changed
     void pausedChanged(bool value);
 
@@ -184,16 +268,32 @@ class EmuContext : public QQuickItem
     // -> set_speed_mode() called
     void speedModeChanged(QmlCoreSpeedMode::Value value);
 
+    // -> callbacks.task_changed
+    void vcrTaskChanged(QmlCoreVCRTask::Value value);
+
     // CoreCfg properties
     // ==========================
 
     // -> .fps_modifier changed
     void speedModifierChanged(int32_t value);
 
+    // -> .is_movie_loop_enabled
+    void movieLoopEnabledChanged(bool value);
+
+    // -> .vcr_readonly
+    void vcrReadonlyChanged(bool value);
+
+    // -> .vcr_overwrite_in_place
+    void vcrOverwriteInPlaceChanged(bool value);
+
+    // -> .wait_at_movie_end
+    void waitAtMovieEndChanged(bool value);
+
     // extra properties
     // ==========================
 
     void romManagerChanged();
+    void savestateSlotOffsetChanged();
 
     // Graphics signals
     // ============================================
@@ -217,49 +317,78 @@ class EmuContext : public QQuickItem
     /**
      * @brief Opens a multiple-choice dialog.
      *
-     * @param done (type: `void(size_t)`) Function to be called when finished.
+     * @param id The dialog request ID.
      * @param title The dialog's title.
      * @param content The dialog's content text.
      * @param choices A list of choices to use for the bottom buttons.
      * @param type The dialog's type. Used to display an icon next to the text.
      */
-    void openMultiDialog(QJSValue done, QAnyStringView title, QAnyStringView content, const QList<QString> &choices,
-        QmlCoreMessageTone::Value type);
+    void openMultiDialog(
+        int id, QString title, QString content, const QList<QString> &choices, QmlCoreMessageTone::Value type);
 
     /**
      * @brief Opens a yes/no dialog.
      *
-     * @param done (type: `void(bool result)`) Function to be called when finished.
+     * @param id The dialog request ID.
      * @param title The dialog's title.
      * @param content The dialog's content text.
      * @param type The dialog's type. Used to display an icon next to the text.
      */
-    void openAskDialog(QJSValue done, QAnyStringView title, QAnyStringView content, QmlCoreMessageTone::Value type);
+    void openAskDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
     /**
      * @brief Opens an info dialog.
      *
-     * @param done (type: `void()`) Function to be called when finished.
+     * @param id The dialog request ID.
      * @param title The dialog's title.
      * @param content The dialog's content text.
      * @param type The dialog's type. Used to display an icon next to the text.
      */
-    void openInfoDialog(QJSValue done, QAnyStringView title, QAnyStringView content, QmlCoreMessageTone::Value type);
+    void openInfoDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
   private:
+    int registerDialog(std::move_only_function<void(int)> finish);
+    void cancelPendingDialogs();
     void startDialogForCoreResult(CoreResult result);
+    void queueSavestateJob(const std::filesystem::path &path, CoreSTJob job);
+    void queueSavestateSlotJob(uint32_t index, CoreSTJob job);
+    int m_savestate_slot_offset = 0;
+
+    // Lua-related state
+    // ============================================
+
+    /** Applies a pending Lua controller input override on the core thread (see LuaInstance::setJoypad()). */
+    bool luaApplyControllerInput(int32_t controller, CoreButtons *input);
+    /** Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
+    void luaStashControllerInput(int32_t controller, const CoreButtons &input);
 
     CoreCfg *m_core_cfg;
     CoreParams *m_core_params;
     CoreCtx *m_core_ctx;
 
+    mutable std::mutex m_read_video_mutex;
+
+    // Lua controller overrides (joypad.set), protected against the core thread
+    mutable std::mutex m_lua_controller_mutex;
+    CoreButtons m_lua_controller_data[4]{};
+    bool m_lua_controller_overwrite[4]{};
+    CoreButtons m_lua_last_controller_data[4]{};
+
     std::optional<PluginSet> m_plugins;
     M64RRSpec::PtrReadVideo m_fn_read_video;
 
-    RomManager *m_rom_manager;
+    QPointer<RomManager> m_rom_manager;
 
     EmuOptions *m_options;
     EmuPaths *m_paths;
+
+    struct PendingDialog
+    {
+        std::move_only_function<void(int)> finish;
+    };
+
+    std::unordered_map<int, PendingDialog> m_pending_dialogs;
+    int m_next_dialog_id = 0;
 };
 
 /**

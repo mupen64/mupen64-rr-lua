@@ -4,18 +4,24 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
 #include <ThreadPool.hpp>
 #include <argh.h>
-#include <nlohmann/json.hpp>
 #include <CaptureManager.hpp>
 #include <components/CoreUtils.hpp>
 #include <components/CLI.hpp>
 #include <components/Dispatcher.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <lua/LuaDialog.hpp>
+#include <sstream>
+#include <string>
 
 struct CLIParams
 {
@@ -65,12 +71,12 @@ static void start_rom()
     ThreadPool::submit_task([] {
         if (!cli_state.rom_is_movie)
         {
-            const auto result = g_main_ctx.CoreCtx->vr_start_rom(cli_params.rom);
+            const auto result = g_main_ctx.core_ctx->vr_start_rom(cli_params.rom);
             CoreUtils::show_error_dialog_for_result(result);
             return;
         }
 
-        const auto result = g_main_ctx.CoreCtx->vcr_start_playback(cli_params.rom);
+        const auto result = g_main_ctx.core_ctx->vcr_start_playback(cli_params.rom);
         CoreUtils::show_error_dialog_for_result(result);
     });
 }
@@ -80,12 +86,12 @@ static void play_movie()
     if (cli_params.m64.empty()) return;
 
     g_config.core.vcr_readonly = true;
-    auto result = g_main_ctx.CoreCtx->vcr_start_playback(cli_params.m64);
+    auto result = g_main_ctx.core_ctx->vcr_start_playback(cli_params.m64);
     CoreUtils::show_error_dialog_for_result(result);
 
     if (cli_params.parity_check)
     {
-        g_main_ctx.CoreCtx->pc_start(cli_params.parity_check_interval);
+        g_main_ctx.core_ctx->pc_start(cli_params.parity_check_interval);
     }
 }
 
@@ -96,7 +102,7 @@ static void load_st()
         return;
     }
 
-    g_main_ctx.CoreCtx->st_do_file(cli_params.st.c_str(), CoreSTJob::Load, nullptr, false);
+    g_main_ctx.core_ctx->st_do_file(cli_params.st.c_str(), CoreSTJob::Load, nullptr, false);
 }
 
 static void start_lua()
@@ -147,7 +153,7 @@ static void on_movie_playback_stop()
 
     if (cli_params.parity_check)
     {
-        g_main_ctx.CoreCtx->pc_stop();
+        g_main_ctx.core_ctx->pc_stop();
         PostMessage(g_main_ctx.hwnd, WM_CLOSE, 0, 0);
     }
 }
@@ -275,15 +281,15 @@ void CLI::init()
     // EmuLaunchedChanged. The work is started, but then the rom is reset. At that point, the dacrate changes and breaks
     // the capture in some cases. To avoid this, we store the movie's start flag prior to doing anything, and ignore the
     // first EmuLaunchedChanged if it's set.
-    const auto movie_path = (cli_params.rom.extension().compare(".m64") == 0) ? cli_params.rom : cli_params.m64;
+    cli_state.rom_is_movie =
+        CompareStringOrdinal(cli_params.rom.extension().c_str(), -1, L".m64", -1, TRUE) == CSTR_EQUAL;
+    const auto &movie_path = cli_state.rom_is_movie ? cli_params.rom : cli_params.m64;
     if (!movie_path.empty())
     {
         CoreVCRMovieHeader hdr{};
-        g_main_ctx.CoreCtx->vcr_parse_header(movie_path, &hdr);
+        g_main_ctx.core_ctx->vcr_parse_header(movie_path, &hdr);
         cli_state.is_movie_from_start = hdr.start_flags & MOVIE_START_FROM_NOTHING;
     }
-
-    cli_state.rom_is_movie = cli_params.rom.extension().compare(".m64") == 0;
 
     log_cli_params(cli_params);
 }

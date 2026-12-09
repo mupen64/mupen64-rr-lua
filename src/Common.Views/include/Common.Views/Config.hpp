@@ -9,6 +9,7 @@
 #include <Core/Types.hpp>
 #include <Common.Views/Hotkey.hpp>
 #include <map>
+#include <string_view>
 
 struct Config
 {
@@ -45,24 +46,15 @@ struct Config
         FFmpeg
     };
 
-    enum class StatusbarLayout
-    {
-        Classic,
-        Modern,
-        ModernWithReadOnly
-    };
-
     /**
      * \brief Describes how toasts are shown.
      */
     enum class ToastMode : uint8_t
     {
         // Toasts are shown in non-modal windows.
-        Window,
-        // Toasts are shown in the statusbar.
-        Statusbar,
+        Window = 0,
         // Toasts are shown in modal dialogs.
-        Dialog
+        Dialog = 2
     };
 
     /// <summary>
@@ -83,7 +75,7 @@ struct Config
     int32_t theme = 2;
 
     /// <summary>
-    /// The current savestate slot index (0-9).
+    /// The current savestate slot index across all rows (0-99).
     /// </summary>
     int32_t st_slot;
 
@@ -108,9 +100,14 @@ struct Config
     int32_t statusbar_scale_up;
 
     /// <summary>
-    /// The statusbar layout.
+    /// Whether to use the legacy text-only statusbar instead of the default one.
     /// </summary>
-    int32_t statusbar_layout = (int32_t)StatusbarLayout::Modern;
+    int32_t use_legacy_statusbar = 0;
+
+    /// <summary>
+    /// Whether the statusbar's movie segment shows vertical interrupts in addition to input samples.
+    /// </summary>
+    int32_t statusbar_show_movie_vis = 0;
 
     std::string rom_directory = ".\\roms\\";
     std::string plugins_directory = ".\\plugin\\";
@@ -290,6 +287,9 @@ struct Config
     // The mode in which toasts are displayed.
     int32_t toast_mode = (int32_t)ToastMode::Window;
 
+    // Whether each notification ID is silenced for the current session.
+    std::map<std::string, bool> silenced_notifications;
+
     /// <summary>
     /// The width of rombrowser columns by index
     /// </summary>
@@ -351,6 +351,11 @@ struct Config
     std::map<std::string, std::string> silent_mode_dialog_choices;
 
     /// <summary>
+    /// Remembered "Don't show again" answers, keyed by dialog ID.
+    /// </summary>
+    std::map<std::string, size_t, std::less<>> dont_ask_again_dialog_choices;
+
+    /// <summary>
     /// A map of trusted Lua script paths. If a Lua script path is present in this map, it will be trusted.
     /// </summary>
     std::map<std::string, std::string> trusted_lua_paths;
@@ -388,6 +393,11 @@ void init();
  * \brief Saves the current config state to the config file.
  */
 void save();
+
+/**
+ * \brief Whether the remembered answer for a dialog is saved across sessions.
+ */
+bool is_persistent_dialog_choice(std::string_view id);
 
 /**
  * \brief Applies the current config state and saves it to the config file.

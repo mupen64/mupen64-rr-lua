@@ -27,6 +27,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "components/RomBrowser.hpp"
     "components/Seeker.hpp"
     "components/Statusbar.hpp"
+    "components/StatusbarOld.hpp"
     "components/FilePicker.hpp"
     "components/CLI.hpp"
     "components/HotkeyTracker.hpp"
@@ -40,6 +41,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "Main.hpp"
     "lua/LuaTypes.hpp"
     "lua/LuaRealm.hpp"
+    "lua/LuaWindow.hpp"
     "lua/LuaRealmManager.hpp"
 
     "lua/LuaRenderer.hpp"
@@ -92,6 +94,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "components/RomBrowser.cpp"
     "components/Seeker.cpp"
     "components/Statusbar.cpp"
+    "components/StatusbarOld.cpp"
     "components/UpdateChecker.cpp"
     "components/FilePicker.cpp"
     "components/CLI.cpp"
@@ -110,6 +113,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/LuaRealmManager_Storage.cpp"
     "lua/LuaRealmManager_Registry.cpp"
     "lua/LuaRenderer.cpp"
+    "lua/LuaWindow.cpp"
     "lua/LuaDialog.cpp"
     "lua/presenters/DCompPresenter.cpp"
     "lua/presenters/GDIPresenter.cpp"
@@ -129,6 +133,9 @@ set_target_properties(Mupen64RR_Views_Win32 PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${MUPEN64RR_OUT_DIR}"
     PDB_OUTPUT_DIRECTORY "${MUPEN64RR_OUT_DIR}"
 )
+if (MUPEN64RR_BUILD_QT6)
+    qt6_disable_unicode_defines(Mupen64RR_Views_Win32)
+endif()
 mupen64rr_copy_vcpkg_deps(Mupen64RR_Views_Win32)
 mupen64rr_copy_mingw_runtime(Mupen64RR_Views_Win32)
 mupen64rr_copy_msvc_runtime(Mupen64RR_Views_Win32)
@@ -141,7 +148,7 @@ add_custom_command(TARGET Mupen64RR_Views_Win32 POST_BUILD
 # Dependencies of the resource file. These are specified manually,
 # but it wouldn't be impossible to write a scanner to gather this info automagically.
 set_source_files_properties(Resource.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/api.lua;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/sandbox.lua;${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/lua-modules/inspect.lua"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest;${PROJECT_BINARY_DIR}/generated/Common/VersionNameHelpers.hpp;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/api.lua;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/sandbox.lua;${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/lua-modules/inspect.lua"
 )
 target_include_directories(Mupen64RR_Views_Win32 PRIVATE ".")
 target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
@@ -192,10 +199,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
 
 target_compile_definitions(Mupen64RR_Views_Win32 PRIVATE
     "MINI_CASE_SENSITIVE"
-    "VERSION_SUFFIX=\"${MUPEN64RR_VERSION_SUFFIX}\""
-    "MUPEN64RR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}"
-    "MUPEN64RR_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
-    "MUPEN64RR_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
     "$<$<BOOL:${MUPEN64RR_NIGHTLY}>:NIGHTLY>"
 )
 

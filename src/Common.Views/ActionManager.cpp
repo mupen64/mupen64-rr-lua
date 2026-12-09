@@ -4,12 +4,24 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/Hotkey.hpp"
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/App.hpp>
+
+#include <Common/Assert.hpp>
+#include <Common/StrUtils.hpp>
 
 #include <Common.Views/Messages.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common/LRUCache.hpp>
+#include <algorithm>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
 
 using ActionParam = ActionManager::ActionParam;
 using ActionAddParams = ActionManager::ActionAddParams;
@@ -693,5 +705,6 @@ bool ActionManager::is_hotkey_locked(const Hotkey &hotkey)
 {
     if (!g_mgr.lock_hotkeys) return false;
     if (g_mgr.locked_hotkeys.empty()) return true;
-    return std::ranges::find(g_mgr.locked_hotkeys, hotkey) != g_mgr.locked_hotkeys.end();
+    return std::ranges::any_of(
+        g_mgr.locked_hotkeys, [&](const Hotkey &locked) { return locked.conflicts_with(hotkey); });
 }

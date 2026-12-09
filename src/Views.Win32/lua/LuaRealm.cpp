@@ -4,10 +4,24 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Views/LuaHelpers.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Main.hpp"
+#include <cstddef>
+#include <expected>
+#include <filesystem>
+#include <lua.hpp>
+#include <lua/LuaRealm.hpp>
+
+#include <Common/Assert.hpp>
+
 #include <Common.Views/ActionManager.hpp>
 #include <lua/LuaRealmManager.hpp>
-#include <lua/LuaRendererManager.hpp>
+#include <memory>
+#include <string>
+#include <utility>
 
 static const std::string &mupen_api_lua_code()
 {
@@ -102,7 +116,8 @@ fail:
     {
         size_t message_len = 0;
         const char *message = lua_tolstring(env->l(), -1, &message_len);
-        const std::string error = message ? std::string(message, message_len) : "(unknown error in script's global scope, not of type string or number)";
+        const std::string error = message ? std::string(message, message_len)
+                                          : "(unknown error in script's global scope, not of type string or number)";
         env->stop();
         return std::unexpected(error);
     }
@@ -114,13 +129,18 @@ fail:
 void LuaRealm::stop()
 {
     const auto env = shared_from_this();
+    if (env->is_stopping) return;
+    env->is_stopping = true;
     need(env->l(), "LuaRealm::stop: Lua realm is already stopped");
 
     LuaRealmManager::instance().call_by_key(env.get(), LuaRealmManager::REG_ATSTOP);
 
+    for (const auto &window : env->windows) window->close();
+
     env->stopping(env.get());
 
     env->renderer.pre_shutdown();
+    for (const auto &window : env->windows) window->renderer->pre_shutdown();
 
     ActionManager::begin_batch_work();
     for (const auto &action : env->registered_actions)
@@ -131,7 +151,7 @@ void LuaRealm::stop()
 
     for (const auto &pair : env->active_breakpoints)
     {
-        g_main_ctx.CoreCtx->dbg_remove_breakpoint(pair.first);
+        g_main_ctx.core_ctx->dbg_remove_breakpoint(pair.first);
         lua_freecallback(env->l(), pair.second);
     }
 
@@ -161,6 +181,12 @@ void LuaRealm::stop()
     }
 
     LuaRealmManager::instance().remove_realm(env.get());
+    for (const auto &window : env->windows)
+    {
+        window->close();
+        window->renderer->shutdown();
+        DestroyWindow(window->hwnd);
+    }
     env->renderer.shutdown();
 
     g_view_logger->info("Lua destroyed");

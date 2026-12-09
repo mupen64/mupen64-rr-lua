@@ -13,6 +13,7 @@
 #include <R4300/Recomph.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
+#include <cstdint>
 
 void gensll()
 {
@@ -661,28 +662,28 @@ void genddivu()
     gencallinterp((uintptr_t)DDIVU, 0);
 }
 
+#if !defined(INTERPRET_ADD) || !defined(INTERPRET_ADDU)
+static void genadd32()
+{
+    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
+    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+
+    if (rd == rs)
+        add_reg32_reg32(rd, rt);
+    else if (rd == rt)
+        add_reg32_reg32(rd, rs);
+    else
+        lea_reg32_reg32_reg32(rd, rs, rt);
+}
+#endif
+
 void genadd()
 {
 #ifdef INTERPRET_ADD
     gencallinterp((uintptr_t)ADD, 0);
 #else
-    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rt != rd && rs != rd)
-    {
-        mov_reg32_reg32(rd, rs);
-        add_reg32_reg32(rd, rt);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs);
-        add_reg32_reg32(temp, rt);
-        mov_reg32_reg32(rd, temp);
-    }
+    genadd32();
 #endif
 }
 
@@ -691,23 +692,7 @@ void genaddu()
 #ifdef INTERPRET_ADDU
     gencallinterp((uintptr_t)ADDU, 0);
 #else
-    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rt != rd && rs != rd)
-    {
-        mov_reg32_reg32(rd, rs);
-        add_reg32_reg32(rd, rt);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs);
-        add_reg32_reg32(temp, rt);
-        mov_reg32_reg32(rd, temp);
-    }
+    genadd32();
 #endif
 }
 

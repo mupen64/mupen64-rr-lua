@@ -6,12 +6,12 @@
 
 -- Draws the peppers test image with different tints.
 
-dofile(debug.getinfo(1).source:sub(2):gsub("\\[^\\]+\\[^\\]+$", "") .. '\\test_prelude.lua')
+dofile(assert(debug.getinfo(1).source:sub(2):gsub("\\", "/"):match("^(.-)manual/[^/]+$")) .. "test_prelude.lua")
 
 local img = assert(painter.load_image(
     debug.getinfo(1).source:sub(2):gsub("\\[^\\]+\\[^\\]+$", "") .. '\\peppers.png'))
 
-emu.atpaint(function()
+emu.main_window():atpaint(function()
     local p = painter.current()
     local w = img.w
     local h = img.h

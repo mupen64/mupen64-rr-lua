@@ -4,6 +4,14 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Savestates.hpp"
+#include "Core/Types.hpp"
+#include "Memory/TLB.hpp"
+
+#include <Common/FNV1A.hpp>
+#include <Common/IOUtils.hpp>
+#include <Common/MiscHelpers.hpp>
+
 #include <Core.hpp>
 #include <Core/API.hpp>
 #include <Memory/FlashRAM.hpp>
@@ -14,6 +22,18 @@
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
+#include <algorithm>
+#include <bit>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <mutex>
+#include <vector>
 
 constexpr auto rdram_device_manuf_new_fix_bit = (1U << 31);
 
@@ -32,7 +52,7 @@ struct SavestateTask
     /// The savestate's source or target medium.
     CoreSTMedium medium;
 
-    /// Callback to invoke when the task finishes. Mustn't be null.
+    /// Callback to invoke when the task finishes. Unused for internal undo captures.
     CoreSTCallback callback;
 
     /// The task's parameters. Only one field in the struct is valid at a time.
@@ -42,6 +62,7 @@ struct SavestateTask
     bool ignore_warnings;
 
     bool pure{};
+    bool undo_point{};
 };
 
 // The task vector mutex. Locked when accessing the task vector.
@@ -59,8 +80,7 @@ char g_flashram_buf[1024]{};
 // Buffer used for storing event queue data during loading
 char g_event_queue_buf[1024]{};
 
-// Buffer used for storing st data up to event queue
-uint8_t g_first_block[0xA02BB4 - 32]{};
+constexpr size_t first_block_size = 0xA02BB4 - 32;
 
 // The undo savestate buffer.
 std::vector<uint8_t> g_undo_savestate;
@@ -70,8 +90,9 @@ void get_paths_for_task(const SavestateTask &task, std::filesystem::path &st_pat
     sd_path.replace_extension(".vhd");
 }
 
-void load_memory_from_buffer(uint8_t *p)
+void load_memory_from_buffer(const uint8_t *p)
 {
+    sync_rdram_framebuffers();
     MiscHelpers::memread(&p, &rdram_register, sizeof(CoreRDRAMReg));
     if (rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
     {
@@ -136,6 +157,7 @@ void load_memory_from_buffer(uint8_t *p)
  */
 static std::vector<uint8_t> generate_savestate(bool pure)
 {
+    sync_rdram_framebuffers();
     std::vector<uint8_t> b;
 
     b.reserve(0xB624F0);
@@ -244,7 +266,13 @@ void savestates_save_immediate_impl(const SavestateTask &task)
 {
     // TODO: Reimplement timing
 
-    const auto st = generate_savestate(task.pure);
+    auto st = generate_savestate(task.pure);
+    if (task.undo_point)
+    {
+        g_undo_savestate = std::move(st);
+        g_core->callbacks.save_state();
+        return;
+    }
 
     if (task.medium == CoreSTMedium::Path)
     {
@@ -301,19 +329,9 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
     if (g_core->cfg->use_summercart) load_summercart(new_sd_path);
 
-    std::vector<uint8_t> st_buf;
-
-    switch (task.medium)
-    {
-    case CoreSTMedium::Path:
-        st_buf = IOUtils::read_entire_file(new_st_path);
-        break;
-    case CoreSTMedium::Memory:
-        st_buf = task.params.buffer;
-        break;
-    default:
-        assert(false);
-    }
+    std::vector<uint8_t> file_buf;
+    if (task.medium == CoreSTMedium::Path) file_buf = IOUtils::read_entire_file(new_st_path);
+    const auto &st_buf = task.medium == CoreSTMedium::Path ? file_buf : task.params.buffer;
 
     if (st_buf.empty())
     {
@@ -324,9 +342,10 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         return;
     }
 
-    std::vector<uint8_t> decompressed_buf = MiscHelpers::auto_decompress(st_buf, 0xB624F0);
+    std::vector<uint8_t> decoded_storage;
+    const auto &decompressed_buf = MiscHelpers::auto_decompress(st_buf, 0xB624F0, decoded_storage);
 
-    if (decompressed_buf.empty())
+    if (decompressed_buf.size() < 32 + first_block_size)
     {
         task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_DecompressionError,
                           .job = task.job,
@@ -336,8 +355,6 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         return;
     }
 
-    // BUG (PRONE): we arent allowed to hold on to a vector element pointer
-    // find another way of doing this
     auto ptr = decompressed_buf.data();
 
     // compare current rom hash with one stored in state
@@ -363,13 +380,13 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         }
     }
 
-    // new version does one bigass gzread for first part of .st (static size)
-    MiscHelpers::memread(&ptr, g_first_block, sizeof(g_first_block));
+    const auto first_block = std::span(ptr, first_block_size);
+    ptr += first_block.size();
 
     CoreSIReg si_reg;
-    std::memcpy(&si_reg, &g_first_block[0xDC - 0x20], sizeof(si_reg));
+    std::memcpy(&si_reg, &first_block[0xDC - 0x20], sizeof(si_reg));
     const bool si_register_valid = check_register_validity(&si_reg);
-    const bool flashram_infos_valid = check_flashram_infos(&g_first_block[0x8021F0 - 0x20]);
+    const bool flashram_infos_valid = check_flashram_infos(&first_block[0x8021F0 - 0x20]);
     assert(si_register_valid && flashram_infos_valid && "Savestate contains invalid DMA register contents");
     if (!si_register_valid || !flashram_infos_valid)
     {
@@ -509,7 +526,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
         // so far loading success! overwrite memory
         load_eventqueue_infos(g_event_queue_buf);
-        load_memory_from_buffer(g_first_block);
+        load_memory_from_buffer(first_block.data());
 
         // NOTE: We don't want to restore screen buffer while seeking, since it creates a int16_t ugly flicker when the
         // movie restarts by loading state
@@ -585,6 +602,7 @@ void savestates_simplify_tasks()
         }
     }
 
+    if (duplicate_indicies.empty()) return;
     g_tasks = MiscHelpers::erase_indices(g_tasks, duplicate_indicies);
 }
 
@@ -643,7 +661,7 @@ void savestates_log_tasks()
 }
 
 /**
- * Inserts a save operation at the start of the queue (whose callback assigns the undo savestate buffer) if the task
+ * Inserts a save operation at the start of the queue (which populates the undo savestate buffer) if the task
  * queue contains one or more load operations.
  */
 void savestates_create_undo_point()
@@ -667,21 +685,8 @@ void savestates_create_undo_point()
     const SavestateTask task = {
         .job = CoreSTJob::Save,
         .medium = CoreSTMedium::Memory,
-        .callback =
-            [](const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
-                if (info.result != CoreResult::Res_Ok)
-                {
-                    return;
-                }
-
-                std::scoped_lock lock(g_task_mutex);
-                g_undo_savestate = buffer;
-            },
-        .params =
-            {
-                .buffer = {},
-            },
         .ignore_warnings = true,
+        .undo_point = true,
     };
 
     g_tasks.insert(g_tasks.begin(), task);
@@ -718,12 +723,14 @@ void st_do_work()
         print_queue();
     }
     g_tasks.clear();
+    g_core->st_pending_changed(false);
 }
 
 void st_on_core_stop()
 {
     std::scoped_lock lock(g_task_mutex);
     g_tasks.clear();
+    g_core->st_pending_changed(false);
     g_undo_savestate.clear();
 }
 
@@ -770,6 +777,7 @@ bool st_do_file(
         .ignore_warnings = ignore_warnings,
     };
 
+    g_core->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }
@@ -809,6 +817,7 @@ bool st_do_memory(
         .ignore_warnings = ignore_warnings,
     };
 
+    g_core->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }

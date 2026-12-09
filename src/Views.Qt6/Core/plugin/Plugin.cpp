@@ -5,8 +5,33 @@
  */
 
 #include "Plugin.hpp"
+#include "Core/API.hpp"
+#include "Core/Plugin.hpp"
+#include "plugin/BuiltinTAS.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <print>
+#include <qobjectdefs.h>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#ifndef _WIN32
+#include <safeclib/safe_str_lib.h>
+#endif
+
+#include <QDir>
+#include <QStandardPaths>
 
 #include <decan.hpp>
+
+#include <Common/MiscHelpers.hpp>
 
 #include "Windowing.hpp"
 #include "EmuContext.hpp"
@@ -15,12 +40,25 @@ template <class T>
 static inline void load_core_function(Plugin &plugin, const char *symbol, std::function<std::remove_pointer_t<T>> &func)
 {
     auto pointer = (T)plugin.load_symbol(symbol);
-    if (pointer != nullptr) func = pointer;
+    if (pointer != nullptr)
+    {
+        // std::println("found symbol {}", symbol);
+        func = pointer;
+    }
+    else
+    {
+        // std::println("missing symbol {}", symbol);
+    }
 }
 
 static size_t get_config_path(char *data, size_t size)
 {
-    static const std::u8string config_path = std::filesystem::absolute(IOUtils::config_path()).u8string();
+    static const std::string config_path =
+        QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation).toStdString();
+
+    auto dir = QDir();
+    auto config_qstr = QString::fromStdString(config_path);
+    if (!dir.exists(config_qstr)) dir.mkpath(config_qstr);
 
     if (data == nullptr) return config_path.size() + 1;
     if (size < config_path.size() + 1) return 0;
@@ -74,6 +112,9 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
 
     m_init_data.reset(new M64RRSpec::PluginInit);
 
+    m_init_data->main_window = EmuContext::instance()->window();
+    m_init_data->platform = M64RRSpec::Platform::Qt6;
+
     m_init_data->rom = ctx->rom;
     m_init_data->rdram = (uint8_t *)ctx->rdram;
     m_init_data->dmem = (uint8_t *)ctx->sp_dmem;
@@ -100,11 +141,6 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     auto *video_process_dlist_ptr = (M64RRSpec::PtrProcessDList)load_symbol("M64RRProcessDList");
     m_init_data->process_dlist = video_process_dlist_ptr;
 
-    m_init_data->log_error = [](const char *msg) { std::println(stderr, "[ERROR] {}", msg); };
-    m_init_data->log_warn = [](const char *msg) { std::println(stderr, "[WARN]  {}", msg); };
-    m_init_data->log_info = [](const char *msg) { std::println(stderr, "[INFO]  {}", msg); };
-    m_init_data->log_trace = [](const char *msg) { std::println(stderr, "[TRACE] {}", msg); };
-
     m_init_data->get_effective_speed_mode = []() { return EmuContext::rawContext()->vr_get_effective_speed_mode(); };
     m_init_data->frame_skipped = []() { return EmuContext::rawContext()->vr_get_frame_skipped(); };
     m_init_data->config_path = get_config_path;
@@ -127,9 +163,20 @@ void Plugin::bind_functions(CoreParams &params)
 {
     switch (m_type)
     {
-    case M64RRSpec::PluginType::Video:
+    case M64RRSpec::PluginType::Video: {
         load_core_function<M64RRSpec::PtrProcessDList>(*this, "M64RRProcessDList", params.video_process_dlist);
+        const auto fb_read = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
+        const auto fb_write = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
+        const auto fb_info =
+            reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(load_symbol("M64RRFBGetFrameBufferInfo"));
+        if (fb_read && fb_write && fb_info)
+        {
+            params.video_fb_read = fb_read;
+            params.video_fb_write = fb_write;
+            params.video_fb_get_frame_buffer_info = fb_info;
+        }
         break;
+    }
     case M64RRSpec::PluginType::Audio:
         load_core_function<M64RRSpec::PtrAIDacrateChanged>(
             *this, "M64RRAIDacrateChanged", params.audio_ai_dacrate_changed);

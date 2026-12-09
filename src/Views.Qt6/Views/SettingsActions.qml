@@ -9,16 +9,18 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Dialogs as Dialogs
 
-import Actions
-import Core
-import Utils
+import Mupen64.Actions
+import Mupen64.Core
+import Mupen64.Utils
 
 ActionManager {
     id: root
 
     required property EmuContext core
+    required property SettingsCore settingsCore
     required property DialogService dialogService
     required property ConfigWindow winConfig
+    property ApplicationWindow winLua: null
 
     property bool menuOpen: false
 
@@ -27,6 +29,7 @@ ActionManager {
     QtObject {
         id: priv
         property bool opened: false
+        property int currentSlot: 0
         function findBaseItemIndex(menu, target) {
             return menu.contentChildren.findIndex(item => item == target) + 1
         }
@@ -36,7 +39,7 @@ ActionManager {
                 return;
 
             let title = `${message.module} Error ${result}`;
-            root.dialogService.queueInfoDialog(null, title, message.error, CoreMessageTone.Error);
+            root.dialogService.queueInfoDialog(-1, title, message.error, CoreMessageTone.Error);
         }
     }
 
@@ -65,7 +68,7 @@ ActionManager {
         key: QT_TRID_NOOP("menu.file.resetROM")
         defaultShortcut: "Ctrl+R"
         enabled: root.core.launched
-        onTriggered: root.core.resetROM()
+        onTriggered: root.core.resetROM(false, true)
     }
 
     // EMULATION (PAUSE/SPEED)
@@ -187,6 +190,7 @@ ActionManager {
         key: QT_TRID_NOOP("menu.emu.saveState.currentSlot")
         defaultShortcut: "I"
         enabled: root.core.launched
+        onTriggered: root.core.saveSlot(priv.currentSlot)
     }
     EmuAction {
         //% "Save as File..."
@@ -203,13 +207,14 @@ ActionManager {
             required property int index
             key: `menu.emu.saveState.slot${index}`
             //% "Slot %1"
-            text: qsTrId("menu.emu.saveState.slot").arg(index + 1)
+            text: qsTrId("menu.emu.saveState.slot").arg(root.core.savestateSlotOffset + index + 1)
             defaultShortcut: "Shift+" + [
                 "1", "2", "3", "4", "5",
                 "6", "7", "8", "9", "0"
             ][index]
             enabled: root.core.launched
             onTriggered: {
+                priv.currentSlot = index;
                 root.core.saveSlot(index);
             }
         }
@@ -224,10 +229,7 @@ ActionManager {
         key: QT_TRID_NOOP("menu.emu.loadState.currentSlot")
         enabled: root.core.launched
         defaultShortcut: "P"
-        onTriggered: {
-            let currSlot = groupCurrentSlot.index;
-            root.core.saveSlot(currSlot);
-        }
+        onTriggered: root.core.loadSlot(priv.currentSlot)
     }
     EmuAction {
         //% "Load from File..."
@@ -244,13 +246,14 @@ ActionManager {
             required property int index
             key: `menu.emu.loadState.slot${index}`
             //% "Slot %1"
-            text: qsTrId("menu.emu.loadState.slot").arg(index + 1)
+            text: qsTrId("menu.emu.loadState.slot").arg(root.core.savestateSlotOffset + index + 1)
             defaultShortcut: [
                 "F1", "F2", "F3", "F4", "F5",
                 "F6", "F7", "F8", "F9", "F10"
             ][index]
             enabled: root.core.launched
             onTriggered: {
+                priv.currentSlot = index;
                 root.core.loadSlot(index);
             }
         }
@@ -261,7 +264,6 @@ ActionManager {
     }
     ActionGroup {
         id: groupCurrentSlot
-        readonly property int index: checkedAction.index // qmllint disable missing-property
     }
     ActionRepeater {
         parent: root
@@ -270,22 +272,34 @@ ActionManager {
         delegate: EmuAction {
             required property int index
             ActionGroup.group: groupCurrentSlot
-
             checkable: true
+            checked: index === priv.currentSlot
             key: `menu.emu.currentSlot.slot${index}`
             //% "Slot %1"
-            text: qsTrId("menu.emu.currentState.slot").arg(index + 1)
+            text: qsTrId("menu.emu.currentState.slot").arg(root.core.savestateSlotOffset + index + 1)
             defaultShortcut: [
                 "1", "2", "3", "4", "5",
                 "6", "7", "8", "9", "0"
             ][index]
             enabled: root.core.launched
 
-            Component.onCompleted: {
-                // select slot 1 by default
-                checked = (index == 0);
-            }
+            onTriggered: priv.currentSlot = index
+            addSeparator: index === 9
         }
+    }
+    EmuAction {
+        //% "Savestate Row Down"
+        key: QT_TRID_NOOP("menu.emu.currentSlot.rowDown")
+        defaultShortcut: "Shift+Down"
+        enabled: root.core.launched
+        onTriggered: root.core.moveSavestateRow(true)
+    }
+    EmuAction {
+        //% "Savestate Row Up"
+        key: QT_TRID_NOOP("menu.emu.currentSlot.rowUp")
+        defaultShortcut: "Shift+Up"
+        enabled: root.core.launched
+        onTriggered: root.core.moveSavestateRow(false)
     }
 
     EmuMenu {
@@ -297,6 +311,80 @@ ActionManager {
         key: QT_TRID_NOOP("menu.opts.settings")
         defaultShortcut: "Ctrl+S"
         onTriggered: root.winConfig.show()
+    }
+
+    EmuMenu {
+        //% "Movie"
+        key: QT_TRID_NOOP("menu.movie")
+    }
+    EmuAction {
+        //% "Start Movie Recording"
+        key: QT_TRID_NOOP("menu.movie.startRecording")
+        defaultShortcut: "Ctrl+Shift+R"
+        enabled: root.core.launched
+        onTriggered: diaMovieRecord.show()
+    }
+    EmuAction {
+        //% "Start Movie Playback"
+        key: QT_TRID_NOOP("menu.movie.startPlayback")
+        addSeparator: true
+        defaultShortcut: "Ctrl+Shift+P"
+        onTriggered: diaMoviePlayback.show()
+    }
+    EmuAction {
+        //% "Stop Movie"
+        key: QT_TRID_NOOP("menu.movie.stopMovie")
+        defaultShortcut: "Ctrl+Shift+C"
+        enabled: root.core.launched
+        onTriggered: root.core.vcrStopAll()
+    }
+    EmuAction {
+        //% "Create Movie Backup"
+        key: QT_TRID_NOOP("menu.movie.createBackup")
+        addSeparator: true
+        defaultShortcut: "Ctrl+Shift+B"
+        enabled: root.core.launched
+        onTriggered: root.core.vcrWriteBackup()
+    }
+    EmuAction {
+        id: actVcrLoopPlayback
+        //% "Loop Movie Playback"
+        key: QT_TRID_NOOP("menu.movie.loopPlayback")
+        defaultShortcut: "Shift+L"
+        checkable: true
+    }
+    EmuAction {
+        id: actVcrReadonly
+        //% "Read-Only"
+        key: QT_TRID_NOOP("menu.movie.readOnly")
+        defaultShortcut: "Shift+R"
+        checkable: true
+    }
+    EmuAction {
+        id: actVcrOverwriteInPlace
+        //% "Overwrite in-place"
+        key: QT_TRID_NOOP("menu.movie.overwriteInPlace")
+        checkable: true
+    }
+    EmuAction {
+        id: actVcrWaitAtEnd
+        //% "Wait at End"
+        key: QT_TRID_NOOP("menu.movie.waitAtEnd")
+        checkable: true
+    }
+
+    EmuMenu {
+        //% "Lua"
+        key: QT_TRID_NOOP("menu.lua")
+    }
+    EmuAction {
+        //% "Script Manager..."
+        key: QT_TRID_NOOP("menu.lua.manageScripts")
+        defaultShortcut: "Ctrl+L"
+        onTriggered: {
+            if (root.winLua)
+                root.winLua.show();
+        }
     }
 
     // Dialogs
@@ -320,7 +408,7 @@ ActionManager {
         title: qsTrId("dialogs.loadState.title")
         fileMode: Dialogs.FileDialog.OpenFile
         //% "Savestates"
-        nameFilters: [`${qsTrId("formats.state")} (*.st *.savestate)`]
+        nameFilters: [`${qsTrId("formats.state")} (*.st *.savestate *.st? *.st??)`]
         onAccepted: {
             let path = Paths.toLocalFile(selectedFile);
             root.core.loadFile(path);
@@ -338,6 +426,20 @@ ActionManager {
         }
     }
 
+    MovieDialog {
+        id: diaMovieRecord
+        forPlayback: false
+
+        onAccepted: root.core.vcrStartRecording(currentPath, currentStartFlags, currentAuthor, currentDescription)
+    }
+
+    MovieDialog {
+        id: diaMoviePlayback
+        forPlayback: true
+
+        onAccepted: root.core.vcrStartPlayback(currentPath, currentAuthor, currentDescription)
+    }
+
     // Bindings
     // ================================
 
@@ -349,15 +451,21 @@ ActionManager {
             root.menuOpen,
             diaLoadState.visible,
             diaSaveState.visible,
+            diaMovieRecord.visible,
+            diaMoviePlayback.visible,
             // config dialog
-            root.winConfig.visible
+            root.winConfig.visible,
+            root.winLua?.visible ?? false
         ].some(value => value)
 
-        // Tie GS button state to the GSButton item
+        // Tie relevant core states to their UI actions
         root.core.gsButton: actGSButton.checked
-
-        // Tie fast-forward state to the checked item
         root.core.speedMode: (actFastForward.checked)? CoreSpeedMode.FastForward : CoreSpeedMode.Normal
+        root.core.vcrReadonly: actVcrReadonly.checked
+        root.core.vcrOverwriteInPlace: actVcrOverwriteInPlace.checked
+        root.core.movieLoopEnabled: actVcrLoopPlayback.checked
+        root.core.waitAtMovieEnd: actVcrWaitAtEnd.checked
+
     }
     Connections {
         target: root.core

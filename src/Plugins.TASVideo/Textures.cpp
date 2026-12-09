@@ -6,9 +6,10 @@
 
 #include "Common.hpp"
 #include "OpenGL.hpp"
-#include "Textures.h"
+#include "Textures.hpp"
 #include "GBI.hpp"
 #include "RSP.hpp"
+#include "Types.hpp"
 #include "gDP.hpp"
 #include "gSP.hpp"
 #include "N64.hpp"
@@ -16,6 +17,13 @@
 #include "convert.hpp"
 #include "2xSAI.hpp"
 #include "FrameBuffer.hpp"
+#include "hqx.h"
+#include "xbrz.h"
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
 
 TextureCache cache;
 

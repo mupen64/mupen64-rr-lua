@@ -4,20 +4,38 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Views/OptionItem.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Common/StrUtils.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <optional>
 #include <plugin/Plugin.hpp>
 #include <CaptureManager.hpp>
-#include <components/FilePicker.hpp>
 #include <Common.Win32/SettingsListView.hpp>
-#include <components/TextEditDialog.hpp>
 #include <components/ConfigDialog.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <Common.Views/Hotkey.hpp>
-#include <HotkeyUtils.hpp>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #define WM_EDIT_END (WM_USER + 19)
 #define WM_PLUGIN_DISCOVERY_FINISHED (WM_USER + 22)
@@ -49,13 +67,13 @@ struct TabContext
 
 static std::optional<std::string> readonly_when_emu_running()
 {
-    if (g_main_ctx.CoreCtx->vr_get_core_executing()) return "The ROM needs to be closed before changing this option";
+    if (g_main_ctx.core_ctx->vr_get_core_executing()) return "The ROM needs to be closed before changing this option";
     return std::nullopt;
 }
 
 static std::optional<std::string> readonly_when_vcr_active()
 {
-    if (g_main_ctx.CoreCtx->vcr_get_task() != CoreVCRTask::Idle)
+    if (g_main_ctx.core_ctx->vcr_get_task() != CoreVCRTask::Idle)
         return "The movie needs to be stopped before changing this option";
     return std::nullopt;
 }
@@ -253,6 +271,12 @@ static bool weak_compare(const Config &a, const Config &b)
     lhs.core.total_rerecords = 0;
     rhs.core.total_rerecords = 0;
 
+    lhs.silenced_notifications.clear();
+    rhs.silenced_notifications.clear();
+
+    lhs.dont_ask_again_dialog_choices.clear();
+    rhs.dont_ask_again_dialog_choices.clear();
+
     return lhs == rhs;
 }
 
@@ -387,10 +411,10 @@ INT_PTR CALLBACK plugins_cfg(const HWND hwnd, const UINT message, const WPARAM w
             IDRSPABOUT,
         };
 
-        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_GFX), !g_main_ctx.CoreCtx->vr_get_launched());
-        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_INPUT), !g_main_ctx.CoreCtx->vr_get_launched());
-        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_SOUND), !g_main_ctx.CoreCtx->vr_get_launched());
-        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_RSP), !g_main_ctx.CoreCtx->vr_get_launched());
+        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_GFX), !g_main_ctx.core_ctx->vr_get_launched());
+        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_INPUT), !g_main_ctx.core_ctx->vr_get_launched());
+        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_SOUND), !g_main_ctx.core_ctx->vr_get_launched());
+        EnableWindow(GetDlgItem(hwnd, IDC_COMBO_RSP), !g_main_ctx.core_ctx->vr_get_launched());
 
         for (const auto &id : ids_to_enable)
         {
@@ -585,12 +609,11 @@ std::vector<OptionGroup> get_static_option_groups()
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
         .group_id = interface_group.id,
         .name = "Toast Mode",
-        .tooltip = "The way toasts are displayed.\nWindow - Toasts are shown in non-modal windows.\nStatusbar - Toasts "
-                   "are shown in the statusbar.\nDialog - Toasts are shown in modal dialogs.",
+        .tooltip = "The way toasts are displayed.\nWindow - Toasts are shown in non-modal windows.\n"
+                   "Dialog - Toasts are shown in modal dialogs.",
         GENPROPS(int32_t, toast_mode),
         .possible_values = {
             std::make_pair("Window", (int32_t)Config::ToastMode::Window),
-            std::make_pair("Statusbar", (int32_t)Config::ToastMode::Statusbar),
             std::make_pair("Dialog", (int32_t)Config::ToastMode::Dialog),
         }});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
@@ -605,17 +628,17 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Automatically increment the save slot upon saving a state.",
         GENPROPS(int32_t, increment_slot)});
 
-    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
+    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
-        .name = "Layout",
-        .tooltip = "The statusbar layout preset.\nClassic - The legacy layout\nModern - The new layout containing "
-                   "additional information\nModern+ - The new layout, but with a section for read-only status",
-        GENPROPS(int32_t, statusbar_layout),
-        .possible_values = {
-            std::make_pair("Classic", (int32_t)Config::StatusbarLayout::Classic),
-            std::make_pair("Modern", (int32_t)Config::StatusbarLayout::Modern),
-            std::make_pair("Modern+", (int32_t)Config::StatusbarLayout::ModernWithReadOnly),
-        }});
+        .name = "Legacy statusbar",
+        .tooltip = "Use the legacy text-only statusbar instead of the default one.",
+        GENPROPS(int32_t, use_legacy_statusbar)});
+    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
+        .group_id = statusbar_group.id,
+        .name = "Show movie VIs",
+        .tooltip = "Show vertical interrupts in addition to input samples in the statusbar's movie segment.\n"
+                   "Can also be toggled by clicking the segment.",
+        GENPROPS(int32_t, statusbar_show_movie_vis)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Zero-index",
@@ -922,9 +945,9 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
         .name = "Accurate C.EQ.S",
-        .tooltip = "Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler "
-                   "core.\nThe legacy behaviour is `(NaN == any) == true`, but this option is kept for "
-                   "backwards-compatibility.",
+        .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
+                   "option for legacy compatibility, where those comparisons return true.\n"
+                   "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
         GENPROPS(int32_t, core.c_eq_s_nan_accurate),
         .get_readonly_reason = readonly_when_emu_running,
     });
@@ -1440,6 +1463,8 @@ void ConfigDialog::show_app_settings()
 
     if (cancelled)
     {
+        g_prev_config.silenced_notifications = std::move(g_config.silenced_notifications);
+        g_prev_config.dont_ask_again_dialog_choices = std::move(g_config.dont_ask_again_dialog_choices);
         g_config = g_prev_config;
     }
 

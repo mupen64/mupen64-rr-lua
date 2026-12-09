@@ -4,7 +4,20 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include "lua/LuaRealmManager.hpp"
+
+#include <cstddef>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <lua.hpp>
+
+#include "Common/Assert.hpp"
+#include "Common/StrUtils.hpp"
+
+#include <lua/LuaWindow.hpp>
 #include <lua/modules/AVI.hpp>
 #include <lua/modules/Action.hpp>
 #include <lua/modules/Clipboard.hpp>
@@ -26,18 +39,16 @@ const luaL_Reg GLOBAL_FUNCS[] = {{"print", LuaCore::Global::print}, {"tostringex
     {"stop", LuaCore::Global::StopScript}, {NULL, NULL}};
 
 const luaL_Reg EMU_FUNCS[] = {{"console", LuaCore::Emu::ConsoleWriteLua}, {"statusbar", LuaCore::Emu::StatusbarWrite},
-    {"get_hint", LuaCore::Emu::get_hint}, {"set_hint", LuaCore::Emu::set_hint},
-    {"get_pref", LuaCore::Emu::get_pref},
+    {"get_hint", LuaCore::Emu::get_hint}, {"set_hint", LuaCore::Emu::set_hint}, {"get_pref", LuaCore::Emu::get_pref},
 
     {"atvi", LuaCore::Emu::subscribe_atvi}, {"atupdatescreen", LuaCore::Emu::subscribe_atupdatescreen},
-    {"atpaint", LuaCore::Emu::subscribe_atpaint}, {"atinput", LuaCore::Emu::subscribe_atinput},
-    {"atstop", LuaCore::Emu::subscribe_atstop}, {"atwindowmessage", LuaCore::Emu::subscribe_atwindowmessage},
-    {"atinterval", LuaCore::Emu::subscribe_atinterval}, {"atplaymovie", LuaCore::Emu::subscribe_atplaymovie},
-    {"atstopmovie", LuaCore::Emu::subscribe_atstopmovie}, {"atloadstate", LuaCore::Emu::subscribe_atloadstate},
-    {"atsavestate", LuaCore::Emu::subscribe_atsavestate}, {"atreset", LuaCore::Emu::subscribe_atreset},
-    {"atseekcompleted", LuaCore::Emu::subscribe_atseekcompleted},
+    {"atinput", LuaCore::Emu::subscribe_atinput}, {"atstop", LuaCore::Emu::subscribe_atstop},
+    {"atwindowmessage", LuaCore::Emu::subscribe_atwindowmessage}, {"atinterval", LuaCore::Emu::subscribe_atinterval},
+    {"atplaymovie", LuaCore::Emu::subscribe_atplaymovie}, {"atstopmovie", LuaCore::Emu::subscribe_atstopmovie},
+    {"atloadstate", LuaCore::Emu::subscribe_atloadstate}, {"atsavestate", LuaCore::Emu::subscribe_atsavestate},
+    {"atreset", LuaCore::Emu::subscribe_atreset}, {"atseekcompleted", LuaCore::Emu::subscribe_atseekcompleted},
     {"atwarpmodifystatuschanged", LuaCore::Emu::subscribe_atwarpmodifystatuschanged},
-    {"atkey", LuaCore::Emu::subscribe_atkey}, {"atmouse", LuaCore::Emu::subscribe_atmouse},
+    {"create_window", LuaCore::Window::create}, {"main_window", LuaCore::Window::main},
 
     {"framecount", LuaCore::Emu::GetVICount}, {"samplecount", LuaCore::Emu::GetSampleCount},
     {"inputcount", LuaCore::Emu::GetInputCount},
@@ -96,8 +107,7 @@ const luaL_Reg WGUI_FUNCS[] = {{"setbrush", LuaCore::Wgui::set_brush}, {"setpen"
     {"loadscreenreset", LuaCore::Wgui::LoadScreenReset}, {"getimageinfo", LuaCore::Wgui::GetImageInfo},
     /*</GDIPlus*/
     {"ellipse", LuaCore::Wgui::DrawEllipse}, {"polygon", LuaCore::Wgui::DrawPolygon}, {"line", LuaCore::Wgui::DrawLine},
-    {"info", LuaCore::Wgui::GetGUIInfo}, {"resize", LuaCore::Wgui::ResizeWindow}, {"setclip", LuaCore::Wgui::SetClip},
-    {"resetclip", LuaCore::Wgui::ResetClip}, {NULL, NULL}};
+    {"setclip", LuaCore::Wgui::SetClip}, {"resetclip", LuaCore::Wgui::ResetClip}, {NULL, NULL}};
 
 const luaL_Reg PAINTER_FUNCS[] = {{"current", LuaCore::Painter::current}, {"new_image", LuaCore::Painter::new_image},
     {"load_image", LuaCore::Painter::load_image}, {"decode_image", LuaCore::Painter::decode_image},
@@ -195,6 +205,7 @@ void LuaRealmManager::register_functions(lua_State *L)
     register_as_package(L, "debugger", DEBUGGER_FUNCS);
     register_as_package(L, "wgui", WGUI_FUNCS);
     LuaCore::Painter::register_types(L);
+    LuaCore::Window::register_types(L);
     register_as_package(L, "painter", PAINTER_FUNCS);
     register_as_package(L, "input", INPUT_FUNCS);
     register_as_package(L, "joypad", JOYPAD_FUNCS);

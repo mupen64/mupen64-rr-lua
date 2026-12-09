@@ -5,7 +5,26 @@
  */
 
 #include "EmuContext.hpp"
+#include "Common.Views/SavestateSlots.hpp"
+#include "Core/API.hpp"
+#include "Core/Plugin.hpp"
+#include "Core/Types.hpp"
+#include "CoreEnums.hpp"
+#include "RomManager.hpp"
+#include "plugin/BuiltinTAS.hpp"
+#include "plugin/Plugin.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <functional>
+#include <future>
+#include <mutex>
+#include <optional>
 #include <print>
 
 #include <QIcon>
@@ -13,8 +32,20 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QUrl>
-
-#include <QJSInterop.hpp>
+#include <qimage.h>
+#include <qlist.h>
+#include <qobject.h>
+#include <qobjectdefs.h>
+#include <qpointer.h>
+#include <qquickitem.h>
+#include <qttranslation.h>
+#include <qvariant.h>
+#include <ranges>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 static std::atomic<EmuContext *> g_core_instance = nullptr;
 
@@ -80,6 +111,7 @@ EmuContext::EmuContext(QQuickItem *parent)
 
     m_core_params->callbacks.emu_starting = [&] { m_plugins.value().emu_started(*m_core_params); };
     m_core_params->callbacks.emu_stopped = [&] {
+        std::lock_guard lock(m_read_video_mutex);
         m_plugins.value().emu_stopped(*m_core_params);
         m_plugins.reset();
         m_fn_read_video = nullptr;
@@ -90,8 +122,9 @@ EmuContext::EmuContext(QQuickItem *parent)
         {
             auto video_plugin = Plugin(BuiltinTAS::PluginID::TASVideo);
             auto audio_plugin = Plugin(BuiltinTAS::PluginID::TASAudio);
-            auto input_plugin = Plugin(BuiltinTAS::PluginID::DummyInput);
+            auto input_plugin = Plugin(BuiltinTAS::PluginID::TASInput);
             auto rsp_plugin = Plugin(BuiltinTAS::PluginID::TASRSP);
+            std::lock_guard lock(m_read_video_mutex);
             m_plugins.emplace(
                 std::move(video_plugin), std::move(audio_plugin), std::move(input_plugin), std::move(rsp_plugin));
 
@@ -115,6 +148,7 @@ EmuContext::EmuContext(QQuickItem *parent)
                                                      const char *str, const char *title,
                                                      CoreMessageTone type) -> size_t {
         auto qt_choices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
+        std::println("fire! {}", id);
         return this->startMultiDialog(title, str, qt_choices, QmlCoreMessageTone::from_core(type)).get();
     };
     m_core_params->show_ask_dialog = [&](std::string_view id, const char *str, const char *title,
@@ -138,6 +172,20 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->callbacks.core_executing_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::coreExecutingChanged, value);
     };
+    m_core_params->callbacks.vi = [&](bool) { QMetaObject::invokeMethod(this, &EmuContext::luaVI); };
+    m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
+        // apply any pending joypad.set() override and stash the input on the core thread
+        luaApplyControllerInput(index, input);
+        luaStashControllerInput(index, *input);
+        QMetaObject::invokeMethod(this, &EmuContext::luaInput, static_cast<int32_t>(index));
+    };
+    m_core_params->callbacks.interval = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaInterval); };
+    m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaSaveState); };
+    m_core_params->callbacks.load_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaLoadState); };
+    m_core_params->callbacks.reset = [&] { QMetaObject::invokeMethod(this, &EmuContext::luaReset); };
+    m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
+        QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
+    };
 
     // propagate signals to core
     connect(
@@ -149,8 +197,11 @@ EmuContext::EmuContext(QQuickItem *parent)
 
 EmuContext::~EmuContext()
 {
+    cancelPendingDialogs();
+
     // ensure ROM is closed
     m_core_ctx->vr_close_rom(true);
+    g_core_instance.store(nullptr);
 }
 
 EmuContext *EmuContext::instance()
@@ -164,25 +215,31 @@ EmuContext *EmuContext::instance()
 void EmuContext::startROM(const QString &pathIn)
 {
     std::filesystem::path path = std::u16string_view{pathIn};
-    QThreadPool::globalInstance()->start([=, this] {
-        auto result = m_core_ctx->vr_start_rom(path);
-        this->startDialogForCoreResult(result);
+    QPointer<EmuContext> self(this);
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start([self, coreCtx, path] {
+        auto result = coreCtx->vr_start_rom(path);
+        if (self) self->startDialogForCoreResult(result);
     });
 }
 
 void EmuContext::closeROM(bool resetVCR)
 {
-    QThreadPool::globalInstance()->start([=, this] {
-        auto result = m_core_ctx->vr_close_rom(resetVCR);
-        this->startDialogForCoreResult(result);
+    QPointer<EmuContext> self(this);
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start([self, coreCtx, resetVCR] {
+        auto result = coreCtx->vr_close_rom(resetVCR);
+        if (self) self->startDialogForCoreResult(result);
     });
 }
 
 void EmuContext::resetROM(bool resetSaveData, bool stopVCR)
 {
-    QThreadPool::globalInstance()->start([=, this] {
-        auto result = m_core_ctx->vr_reset_rom(resetSaveData, stopVCR);
-        this->startDialogForCoreResult(result);
+    QPointer<EmuContext> self(this);
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start([self, coreCtx, resetSaveData, stopVCR] {
+        auto result = coreCtx->vr_reset_rom(resetSaveData, stopVCR);
+        if (self) self->startDialogForCoreResult(result);
     });
 }
 
@@ -196,48 +253,167 @@ void EmuContext::frameAdvance(size_t frames)
     m_core_ctx->vr_frame_advance(frames);
 }
 
+// Lua-related state
+// ============================================
+
+void EmuContext::luaSetControllerInput(int32_t controller, CoreButtons keys)
+{
+    if (controller < 0 || controller >= 4) return;
+
+    std::lock_guard lock(m_lua_controller_mutex);
+    m_lua_controller_data[controller] = keys;
+    m_lua_controller_overwrite[controller] = true;
+}
+
+CoreButtons EmuContext::luaControllerInput(int32_t controller) const
+{
+    if (controller < 0 || controller >= 4) return {};
+
+    std::lock_guard lock(m_lua_controller_mutex);
+    return m_lua_last_controller_data[controller];
+}
+
 // st_* functions
 // ==========================
 
-// -> st_do_memory (to save slot)
-void EmuContext::saveSlot(uint32_t index)
+void EmuContext::moveSavestateRow(bool down)
 {
-    if (index >= num_save_slots) return;
-    // TODO implement based on config directories
+    const int delta = down ? -SavestateSlots::slots_per_row : SavestateSlots::slots_per_row;
+    m_savestate_slot_offset =
+        (m_savestate_slot_offset + delta + SavestateSlots::slot_count) % SavestateSlots::slot_count;
+    emit savestateSlotOffsetChanged();
 }
 
-// -> st_do_file
+void EmuContext::saveSlot(uint32_t index)
+{
+    queueSavestateSlotJob(index, CoreSTJob::Save);
+}
+
+void EmuContext::loadSlot(uint32_t index)
+{
+    queueSavestateSlotJob(index, CoreSTJob::Load);
+}
+
+void EmuContext::queueSavestateSlotJob(uint32_t index, CoreSTJob job)
+{
+    if (!isLaunched() || index >= SavestateSlots::slots_per_row) return;
+    const auto path =
+        m_paths->saveDirStdPath() / SavestateSlots::filename_for_slot(*m_core_ctx, m_savestate_slot_offset + index);
+    queueSavestateJob(path, job);
+}
+
 void EmuContext::saveFile(const QString &pathIn)
 {
-    std::filesystem::path path = std::u16string_view{pathIn};
-    std::println("saving to {}", path.string());
+    queueSavestateJob(std::u16string_view{pathIn}, CoreSTJob::Save);
+}
 
-    // Save operations must be issued asynchronously as they lock a mutex.
-    // To keep operations from running on the wrong frame, we also block the core from
-    // advancing until the operation is queued.
+void EmuContext::loadFile(const QString &pathIn)
+{
+    queueSavestateJob(std::u16string_view{pathIn}, CoreSTJob::Load);
+}
+
+void EmuContext::queueSavestateJob(const std::filesystem::path &path, CoreSTJob job)
+{
     m_core_ctx->vr_wait_increment();
-    QThreadPool::globalInstance()->start([=, this] {
-        m_core_ctx->vr_wait_decrement();
-        m_core_ctx->st_do_file(path, CoreSTJob::Save, nullptr, false);
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start([coreCtx, path, job] {
+        coreCtx->vr_wait_decrement();
+        coreCtx->st_do_file(path, job, nullptr, false);
     });
 }
 
-// -> st_do_memory (to save slot)
-void EmuContext::loadSlot(uint32_t index)
+// vcr_* functions
+// ==========================
+
+// -> vcr_start_playback
+void EmuContext::vcrStartPlayback(const QString &path, const QVariant &author, const QVariant &description)
 {
-    if (index >= num_save_slots) return;
-    // TODO implement based on config directories
+    QThreadPool::globalInstance()->start(
+        [self = QPointer<EmuContext>(this), path = (std::filesystem::path)(std::u16string_view)path,
+            author = author.isNull() ? std::nullopt : std::make_optional(author.toString().toStdString()),
+            description =
+                description.isNull() ? std::nullopt : std::make_optional(description.toString().toStdString())] {
+            self->m_core_ctx->vcr_replace_author_info(path, author, description);
+            const auto result = self->m_core_ctx->vcr_start_playback(path);
+            if (result != CoreResult::Res_Ok) self->startDialogForCoreResult(result);
+        });
 }
 
-// -> st_do_file
-void EmuContext::loadFile(const QString &pathIn)
+// -> vcr_start_recording
+void EmuContext::vcrStartRecording(
+    const QString &path_qstr, uint32_t flags_quint, const QString &author_qstr, const QString &description_qstr)
 {
-    std::filesystem::path path = std::u16string_view{pathIn};
-    // see saveFile()
+    if (path_qstr.isEmpty()) return;
+
+    // operation needs to be executed asynchronously to avoid blocking the UI thread
+    QThreadPool::globalInstance()->start(
+        [self = QPointer<EmuContext>(this), path = (std::filesystem::path)(std::u16string_view)path_qstr,
+            flags = (uint16_t)flags_quint, author = author_qstr.toStdString(),
+            description = description_qstr.toStdString()
+
+    ] {
+            const auto file_info = self->m_core_ctx->vcr_get_generated_file_info(path, flags);
+            const auto any_file_exists = std::filesystem::exists(file_info.movie_path) ||
+                                         (!file_info.st_path.empty() && std::filesystem::exists(file_info.st_path)) ||
+                                         (!file_info.cht_path.empty() && std::filesystem::exists(file_info.cht_path));
+
+            // show warning if *any* files could be overwritten
+            if (any_file_exists)
+            {
+                //% "Overwrite Movie"
+                auto title = qtTrId("core.dialog.movieOverwriteWarning.title");
+                //% "The specified movie file (or one of its accompanying files) already exists."
+                //% " Do you want to overwrite it?"
+                auto content = qtTrId("core.dialog.movieOverwriteWarning");
+                const auto overwrite = self->startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
+
+                if (!overwrite) return;
+            }
+
+            self->m_core_ctx->vr_wait_increment();
+            auto vcr_result = self->m_core_ctx->vcr_start_record(path, flags, author, description);
+            self->m_core_ctx->vr_wait_decrement();
+            if (vcr_result != CoreResult::Res_Ok)
+            {
+                self->startDialogForCoreResult(vcr_result);
+                return;
+            }
+        });
+}
+
+// -> vcr_continue_recording
+void EmuContext::vcrContinueRecording()
+{
+    QPointer<EmuContext> self(this);
+    CoreCtx *coreCtx = m_core_ctx;
+
+    coreCtx->vr_wait_increment();
+    QThreadPool::globalInstance()->start([self, coreCtx] {
+        auto result = coreCtx->vcr_continue_recording();
+        coreCtx->vr_wait_decrement();
+        if (self) self->startDialogForCoreResult(result);
+    });
+}
+
+// -> vcr_stop_all
+void EmuContext::vcrStopAll()
+{
     m_core_ctx->vr_wait_increment();
-    QThreadPool::globalInstance()->start([=, this] {
-        m_core_ctx->vr_wait_decrement();
-        m_core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start([coreCtx] {
+        coreCtx->vcr_stop_all();
+        coreCtx->vr_wait_decrement();
+    });
+}
+
+// -> vcr_write_backup
+void EmuContext::vcrWriteBackup()
+{
+    QPointer<EmuContext> self(this);
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start([self, coreCtx] {
+        auto result = coreCtx->vcr_write_backup();
+        if (self) self->startDialogForCoreResult(result);
     });
 }
 
@@ -292,9 +468,14 @@ void EmuContext::setSpeedMode(QmlCoreSpeedMode::Value speedMode)
     }
 }
 
+QmlCoreVCRTask::Value EmuContext::vcrTask() const
+{
+    return QmlCoreVCRTask::from_core(m_core_ctx->vcr_get_task());
+}
+
 // CoreCfg properties
 // ==========================
-int32_t EmuContext::speedModifier()
+int32_t EmuContext::speedModifier() const
 {
     return m_core_cfg->fps_modifier;
 }
@@ -308,6 +489,54 @@ void EmuContext::setSpeedModifier(int32_t valueIn)
     }
 }
 
+// -> .vcr_readonly
+bool EmuContext::isVcrReadonly() const
+{
+    return m_core_cfg->vcr_readonly;
+}
+void EmuContext::setVcrReadonly(bool value)
+{
+    if (m_core_cfg->vcr_readonly == value) return;
+    m_core_cfg->vcr_readonly = value;
+    vcrReadonlyChanged(value);
+}
+
+// -> .vcr_overwrite_in_place
+bool EmuContext::isVcrOverwriteInPlace() const
+{
+    return m_core_cfg->vcr_overwrite_in_place;
+}
+void EmuContext::setVcrOverwriteInPlace(bool value)
+{
+    if (m_core_cfg->vcr_overwrite_in_place == value) return;
+    m_core_cfg->vcr_overwrite_in_place = value;
+    vcrOverwriteInPlaceChanged(value);
+}
+
+// -> .is_movie_loop_enabled
+bool EmuContext::isMovieLoopEnabled() const
+{
+    return (bool)m_core_cfg->is_movie_loop_enabled;
+}
+void EmuContext::setMovieLoopEnabled(bool value)
+{
+    if (m_core_cfg->is_movie_loop_enabled == value) return;
+    m_core_cfg->is_movie_loop_enabled = value;
+    movieLoopEnabledChanged(value);
+}
+
+// -> .wait_at_movie_end
+bool EmuContext::isWaitAtMovieEnd() const
+{
+    return (bool)m_core_cfg->wait_at_movie_end;
+}
+void EmuContext::setWaitAtMovieEnd(bool value)
+{
+    if (m_core_cfg->wait_at_movie_end == value) return;
+    m_core_cfg->wait_at_movie_end = value;
+    waitAtMovieEndChanged(value);
+}
+
 std::future<size_t> EmuContext::startMultiDialog(
     QAnyStringView title, QAnyStringView content, const QList<QString> &choices, QmlCoreMessageTone::Value type)
 {
@@ -316,11 +545,9 @@ std::future<size_t> EmuContext::startMultiDialog(
 
     QMetaObject::invokeMethod(this, [=, this, promise = std::move(promise), title = title.toString(),
                                         content = content.toString(), choices = choices] mutable {
-        // JS objects should be instantiated on the event thread
-        auto done_callback = QJSFunctions::toJSFunction(
-            qmlEngine(this), [promise = std::move(promise)](uint32_t result) mutable { promise.set_value(result); });
-
-        openMultiDialog(done_callback, title, content, choices, type);
+        const int id = registerDialog(
+            [promise = std::move(promise)](int result) mutable { promise.set_value(static_cast<size_t>(result)); });
+        openMultiDialog(id, title, content, choices, type);
     });
 
     return future;
@@ -334,11 +561,9 @@ std::future<bool> EmuContext::startAskDialog(
 
     QMetaObject::invokeMethod(
         this, [=, this, promise = std::move(promise), title = title.toString(), content = content.toString()] mutable {
-            // JS objects should be instantiated on the event thread
-            auto done_callback = QJSFunctions::toJSFunction(qmlEngine(this),
-                [promise = std::move(promise)](uint32_t result) mutable { promise.set_value(result); });
-
-            openAskDialog(done_callback, title, content, type);
+            const int id =
+                registerDialog([promise = std::move(promise)](int result) mutable { promise.set_value(result == 1); });
+            openAskDialog(id, title, content, type);
         });
 
     return future;
@@ -351,14 +576,21 @@ std::future<void> EmuContext::startInfoDialog(
 
     QMetaObject::invokeMethod(
         this, [=, this, promise = std::move(promise), title = title.toString(), content = content.toString()] mutable {
-            // JS objects should be instantiated on the event thread
-            auto done_callback = QJSFunctions::toJSFunction(
-                qmlEngine(this), [promise = std::move(promise)] mutable { promise.set_value(); });
-
-            openInfoDialog(done_callback, title, content, type);
+            const int id = registerDialog([promise = std::move(promise)](int) mutable { promise.set_value(); });
+            openInfoDialog(id, title, content, type);
         });
 
     return future;
+}
+
+void EmuContext::finishDialog(int id, int result)
+{
+    auto it = m_pending_dialogs.find(id);
+    if (it == m_pending_dialogs.end()) return;
+
+    auto finish = std::move(it->second.finish);
+    m_pending_dialogs.erase(it);
+    finish(result);
 }
 
 // Misc. functions
@@ -375,6 +607,9 @@ EmuPaths *EmuContext::paths()
 
 void EmuContext::readVideoOutput(QImage &image)
 {
+    std::lock_guard lock(m_read_video_mutex);
+    if (m_fn_read_video == nullptr) return;
+
     int32_t width = 0;
     int32_t height = 0;
     m_fn_read_video(nullptr, &width, &height);
@@ -382,7 +617,7 @@ void EmuContext::readVideoOutput(QImage &image)
     // reallocate if needed
     if (image.width() != width || image.height() != height)
     {
-        image = QImage(width, height, QImage::Format_ARGB32);
+        image = QImage(width, height, QImage::Format_RGB32);
         // make the image orange in case read_video isn't working
         image.fill(0x00FF8000);
     }
@@ -408,6 +643,21 @@ void EmuContext::setRomManager(RomManager *value)
 // Internal utilities
 // ==========================
 
+int EmuContext::registerDialog(std::move_only_function<void(int)> finish)
+{
+    const int id = m_next_dialog_id++;
+    m_pending_dialogs.emplace(id, PendingDialog{std::move(finish)});
+    return id;
+}
+
+void EmuContext::cancelPendingDialogs()
+{
+    auto pending = std::move(m_pending_dialogs);
+    m_pending_dialogs.clear();
+
+    for (auto &entry : pending) entry.second.finish(-1);
+}
+
 void EmuContext::startDialogForCoreResult(CoreResult result)
 {
     using namespace Qt::Literals;
@@ -421,6 +671,29 @@ void EmuContext::startDialogForCoreResult(CoreResult result)
 
     auto title = u"%1 Error %2"_s.arg(module, static_cast<int32_t>(result));
     this->startInfoDialog(title, error, QmlCoreMessageTone::Error);
+}
+
+// Lua-related state
+// ============================================
+
+bool EmuContext::luaApplyControllerInput(int32_t controller, CoreButtons *input)
+{
+    if (controller < 0 || controller >= 4) return false;
+
+    std::lock_guard lock(m_lua_controller_mutex);
+    if (!m_lua_controller_overwrite[controller]) return false;
+
+    *input = m_lua_controller_data[controller];
+    m_lua_controller_overwrite[controller] = false;
+    return true;
+}
+
+void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &input)
+{
+    if (controller < 0 || controller >= 4) return;
+
+    std::lock_guard lock(m_lua_controller_mutex);
+    m_lua_last_controller_data[controller] = input;
 }
 
 void CoreUtil::clear_plugin_funcs(CoreParams &params)

@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Pif.hpp"
+#include "Core/Types.hpp"
+
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <thread>
+
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
 #include <Memory/Pif.hpp>
@@ -477,7 +488,7 @@ void update_pif_read()
                             }
                         }
 
-                        while (g_wait_counter)
+                        while (g_wait_counter && !stop)
                         {
                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
                             if (stAllowed)
@@ -486,7 +497,7 @@ void update_pif_read()
                             }
                         }
 
-                        while (emu_paused)
+                        while (emu_paused && !stop)
                         {
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
 

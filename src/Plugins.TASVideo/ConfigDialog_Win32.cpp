@@ -4,18 +4,22 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
 #include "ConfigDialog_Win32.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
+#include <Common.Win32/WinUtils.hpp>
+#include <WinDarkMode.h>
+#include <nlohmann/json_fwd.hpp>
+#include <string>
+
 #include "Config.hpp"
-#include "TASVideo.hpp"
 #include "Resource.h"
-#include "GBI.hpp"
 #include "OpenGL.hpp"
 #include "RSP.hpp"
-#include "Textures.h"
-#include <Common.Win32/Common.hpp>
-#include <nlohmann/json.hpp>
-#include <WinDarkMode.h>
+#include "Textures.hpp"
 using nlohmann::json;
 
 static void apply(HWND hWndDlg)
@@ -46,6 +50,9 @@ static void apply(HWND hWndDlg)
 
     OGL.smoothing = ComboBox_GetCurSel(GetDlgItem(hWndDlg, IDC_SMOOTHING));
     OGL.aspectMode = to_aspect_mode(ComboBox_GetCurSel(GetDlgItem(hWndDlg, IDC_ASPECT)));
+    OGL.stretchBackgrounds = (SendDlgItemMessage(hWndDlg, IDC_STRETCH_BACKGROUNDS, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    OGL.stretchFullscreenRects =
+        (SendDlgItemMessage(hWndDlg, IDC_STRETCH_FULLSCREEN_RECTS, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
     OGL.usePolygonStipple = (SendDlgItemMessage(hWndDlg, IDC_DITHEREDALPHATEST, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
@@ -63,6 +70,13 @@ static void apply(HWND hWndDlg)
     {
         RSP_SendMessage(RSPMSG_RESTART);
     }
+}
+
+static void update_widescreen_options_enabled(HWND hWndDlg)
+{
+    const auto aspect_mode = to_aspect_mode(ComboBox_GetCurSel(GetDlgItem(hWndDlg, IDC_ASPECT)));
+    EnableWindow(GetDlgItem(hWndDlg, IDC_STRETCH_BACKGROUNDS), aspect_mode == AspectMode::Widescreen);
+    EnableWindow(GetDlgItem(hWndDlg, IDC_STRETCH_FULLSCREEN_RECTS), aspect_mode == AspectMode::Widescreen);
 }
 
 static void select_resolution_in_combobox(HWND cb_hwnd, uint32_t width, uint32_t height)
@@ -104,6 +118,12 @@ BOOL CALLBACK ConfigDlgProc(HWND hWndDlg, UINT message, WPARAM wParam, LPARAM lP
         }
         ComboBox_SetCurSel(GetDlgItem(hWndDlg, IDC_ASPECT), (int)OGL.aspectMode);
 
+        SendDlgItemMessage(hWndDlg, IDC_STRETCH_BACKGROUNDS, BM_SETCHECK,
+            OGL.stretchBackgrounds ? (LPARAM)BST_CHECKED : (LPARAM)BST_UNCHECKED, 0);
+        SendDlgItemMessage(hWndDlg, IDC_STRETCH_FULLSCREEN_RECTS, BM_SETCHECK,
+            OGL.stretchFullscreenRects ? (LPARAM)BST_CHECKED : (LPARAM)BST_UNCHECKED, 0);
+        update_widescreen_options_enabled(hWndDlg);
+
         select_resolution_in_combobox(cb_hwnd, OGL.windowedWidth, OGL.windowedHeight);
 
         SendDlgItemMessage(hWndDlg, IDC_WINDOWED_X, WM_SETTEXT, 0, (LPARAM)std::to_string(OGL.windowedWidth).c_str());
@@ -135,6 +155,24 @@ BOOL CALLBACK ConfigDlgProc(HWND hWndDlg, UINT message, WPARAM wParam, LPARAM lP
         SendMessage(hWndDlg, WM_COMMAND, MAKEWPARAM(IDC_TEXTUREFILTER, CBN_SELCHANGE),
             (LPARAM)GetDlgItem(hWndDlg, IDC_TEXTUREFILTER));
 
+        set_dlg_item_tooltips(hWndDlg,
+            {
+                {IDC_SCISSOR, "Removes the top and bottom borders in Super Mario 64. This option is experimental."},
+                {IDC_STRETCH_BACKGROUNDS, "Stretches eligible 2D backgrounds to fill the window in Widescreen mode."},
+                {IDC_DITHEREDALPHATEST, "Uses a stipple pattern to approximate the N64's dithered alpha test."},
+                {IDC_STRETCH_FULLSCREEN_RECTS, "Stretches eligible full-screen effects (mostly rectangles or quads) to "
+                                               "fill the window in Widescreen mode."},
+                {IDC_CLEAR, "Clears the color buffer to black before drawing each frame."},
+                {IDC_FOG, "Renders fog where the game uses it."},
+                {IDC_MSAA, "Uses 4x multisample anti-aliasing to smooth jagged geometry edges."},
+                {IDC_TEXTUREFILTER,
+                    "Selects a texture upscaling filter. None keeps textures at their original resolution."},
+                {IDC_SMOOTHING,
+                    "Uses the game's texture sampling with Default, or forces linear or nearest neighbor sampling."},
+                {IDC_ASPECT, "Pillarbox keeps the original proportions with side bars. Stretch fills the window. "
+                             "Widescreen widens the 3D view while preserving its proportions."},
+            },
+            {IDC_STRETCH_BACKGROUNDS, IDC_STRETCH_FULLSCREEN_RECTS});
         WinDarkMode::attach(hWndDlg, {.is_dialog = true});
         return TRUE;
     }
@@ -157,6 +195,12 @@ BOOL CALLBACK ConfigDlgProc(HWND hWndDlg, UINT message, WPARAM wParam, LPARAM lP
                 const auto &preset = RESOLUTION_PRESETS[index];
                 Edit_SetText(GetDlgItem(hWndDlg, IDC_WINDOWED_X), std::to_string(preset.width).c_str());
                 Edit_SetText(GetDlgItem(hWndDlg, IDC_WINDOWED_Y), std::to_string(preset.height).c_str());
+            }
+            break;
+        case IDC_ASPECT:
+            if (HIWORD(wParam) == CBN_SELCHANGE)
+            {
+                update_widescreen_options_enabled(hWndDlg);
             }
             break;
         case IDC_WINDOWED_X:

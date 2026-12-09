@@ -5,7 +5,9 @@
  */
 
 #pragma once
+#include <Core/Plugin.hpp>
 
-#define CURRENT_VERSION "1.5.0-9"
-
-#define VERSION_NAME_HELPER_GEN_NAME(base_name) base_name
+namespace BuiltinTAS::TASInput_Qt6
+{
+extern M64RRSpec::PluginInit *g_plugin;
+}

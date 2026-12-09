@@ -12,6 +12,7 @@
 
 #include <Core/Types.hpp>
 #include <optional>
+#include <stack>
 
 #ifdef __cplusplus
 extern "C"
@@ -183,18 +184,14 @@ extern "C"
             [](const auto &...) {};
 
         /**
-         * \brief Shows text in the notification section of the statusbar.
-         */
-        std::function<void(const char *str)> show_statusbar = [](const auto &...) {};
-
-        /**
          * \brief Shows a notification.
+         * \param id The id for this kind of notification.
          * \param str The notification content.
          * \param title The notification title.
          * \param tone The notification's tone.
          */
-        std::function<void(const char *str, const char *title, CoreMessageTone tone)> show_notification =
-            [](const auto &...) {};
+        std::function<void(std::string_view id, const char *str, const char *title, CoreMessageTone tone)>
+            show_notification = [](const auto &...) {};
 
         /**
          * \brief Notifies the host that new video data is available and the screen should be updated.
@@ -245,6 +242,11 @@ extern "C"
          */
         std::function<void(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer)> st_pre_callback =
             [](const CoreSTCallbackInfo &, const std::vector<uint8_t> &) {};
+
+        /*
+         * \brief Reports whether savestate operations are pending.
+         */
+        std::function<void(bool)> st_pending_changed = [](bool) {};
 
         std::function<void()> video_process_dlist;
         std::function<void()> video_process_rdp_list;
@@ -424,6 +426,17 @@ extern "C"
          * \return The maximum amount of VIs per second intended.
          */
         std::function<uint32_t(uint16_t country_code)> vr_get_vis_per_second;
+
+        /**
+         * \param country_code A rom's country code.
+         * \return The rom's system type. Unknown country codes are treated as PAL.
+         */
+        std::function<CoreSystemType(uint16_t country_code)> vr_system_type_for_country_code;
+
+        /**
+         * \return The current audio sample rate, or zero if the DAC rate is uninitialized.
+         */
+        std::function<uint32_t()> vr_get_audio_sample_rate;
 
         /**
          * \breif Gets the rom header.
@@ -789,6 +802,18 @@ extern "C"
          * overrides.
          */
         std::function<void(std::vector<CoreCheat> &)> cht_get_list;
+
+        /**
+         * \brief Gets whether the effective cheat list contains an active cheat.
+         * \remarks This function is thread-safe.
+         */
+        std::function<bool()> cht_has_active;
+
+        /**
+         * \brief Gets whether the effective cheat list is managed by a core override.
+         * \remarks This function is thread-safe.
+         */
+        std::function<bool()> cht_has_override;
 
         /**
          * \brief Sets the cheat list.

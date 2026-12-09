@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #define EAX 0
 #define ECX 1
 #define EDX 2
@@ -45,7 +47,17 @@ typedef struct
     int32_t jump_thunk_need_map;
 } reg_cache_struct;
 
-extern int32_t branch_taken;
+extern uint8_t branch_taken;
+
+enum class X64Condition : uint8_t
+{
+    Equal = 0x94,
+    NotEqual = 0x95,
+    Less = 0x9C,
+    GreaterEqual = 0x9D,
+    LessEqual = 0x9E,
+    Greater = 0x9F,
+};
 
 // Base kept in r15 across recompiled code (see Assemble.cpp / dyna_start trampoline). Runtime const.
 extern uintptr_t g_dynarec_base;
@@ -87,6 +99,9 @@ void add_reg32_imm8(uint32_t reg32, unsigned char imm8);
 void inc_m32(void *_m32);
 void cmp_m32_imm32(void *_m32, uint32_t imm32);
 void mov_m32_imm32(void *_m32, uint32_t imm32);
+void set_m8_cc(uint8_t *m8, X64Condition condition);
+void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index);
+void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp);
 void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void je_rj(unsigned char saut);
 void jmp(uint32_t mi_addr);
