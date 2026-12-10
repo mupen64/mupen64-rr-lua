@@ -136,7 +136,7 @@ inline HWND create_impl(const SettingsListviewContext &ctx)
     SetWindowSubclass(lvhwnd, list_view_proc, 0, (DWORD_PTR)ctx2);
 
     HIMAGELIST image_list = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 2, 0);
-    ImageList_AddMaskedFromBitmap(image_list, ctx.hinstance, IDB_DENY);
+    ImageList_AddMaskedFromBitmap(image_list, ctx.hinstance, IDB_CHANGED_DARK);
     ImageList_AddMaskedFromBitmap(image_list, ctx.hinstance, IDB_CHANGED);
     ListView_SetImageList(lvhwnd, image_list, LVSIL_SMALL);
 

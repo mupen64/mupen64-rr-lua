@@ -1249,7 +1249,8 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
 
             auto get_item_image = [=](size_t i) {
                 const auto &global_item = g_option_items[ctx->item_index_map.at(i)];
-                return global_item.initial_value.get() == global_item.current_value.get() ? I_IMAGENONE : 1;
+                if (global_item.initial_value.get() == global_item.current_value.get()) return I_IMAGENONE;
+                return WinDarkMode::effective_theme() == WinDarkMode::EffectiveTheme::Dark ? 0 : 1;
             };
 
             auto get_item_text = [=](size_t i, size_t subitem) {
