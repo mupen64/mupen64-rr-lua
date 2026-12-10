@@ -57,7 +57,7 @@ packages=(
 sudo apt-get install "${packages[@]}"
 ```
 
-The presets expect `clang`/`clang++` to be at their default paths, which is not true for the Ubuntu packages listed above. You can get around this by manually specifying `CMAKE_C_COMPILER`/`CMAKE_CXX_COMPILER` or a CMake user preset:
+The presets expect `clang`/`clang++` to be at their default paths, which is not true for the Ubuntu packages listed above. You can get around this by manually specifying `CMAKE_C_COMPILER`/`CMAKE_CXX_COMPILER`:
 ```
 cmake --preset vcpkg-linux -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
 ```
@@ -127,17 +127,15 @@ Compile and build using the provided `mingw-linux-*` presets. MinGW runtime DLLs
 
 ## Major dependencies
 
-If you need to include a large cross-platform library, it should be found via `find_package`. By platform:
-  - **Windows**: add the dependency to `vcpkg.json`
-  - **Linux**: rely on the system package.
+If you need to include a large cross-platform library, it should be found via `find_package`. 
 
-> **Note:** Qt is an exception on Windows, as it should be provided by a Qt installation.
+- Add it to `vcpkg.json`; be sure to specify platform restrictions if they are necessary. 
+- Restrict versions to those available in the **latest Ubuntu** and **latest Fedora**.
+  - These are updated every 6 months; it should be a decent baseline for not requiring bundled packages.
 
-Dependencies should be provided in this fashion if a package is available for it on both **the latest Ubuntu release** (currently 26.10 "stonking") and **the latest Fedora release**.
+> **Note:** This excludes Qt; Qt should be provided by a Qt installation.
 
-Ensure that dependencies specific to a frontend and/or plugins are wrapped inside an `if()` block.
-
-> **Note:** the Windows GUI components are gated behind `MUPEN64RR_BUILD_WIN32`. 
+Ensure that dependencies specific to a frontend and/or certain plugins are wrapped inside an `if()` block.
 
 ```cmake
 # example: GLEW and SDL3 are specifically for the windows
