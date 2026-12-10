@@ -29,7 +29,7 @@
 
       "inherits": "vcpkg-linux-release",
       "cacheVariables": {
-        "VCPKG_TARGET_TRIPLET": "x64-linux-appimage"
+        "VCPKG_TARGET_TRIPLET": "x64-linux-release"
       }
     }
   ]

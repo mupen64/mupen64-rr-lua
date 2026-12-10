@@ -93,3 +93,46 @@ jobs:
       run: |
         pwd_escaped=$(sed -E 's/[\\.+?]/\\\0/g' <<< "$PWD")
         run-clang-tidy -p build -checks='-*,misc-include-cleaner' -quiet "$pwd_escaped/src/.+\.(c|h|cpp|hpp)"
+
+
+  test-linux-appimage:
+    name: Linux (AppImage environment)
+    strategy:
+      matrix:
+        build_type: [debug, release]
+
+    # Build in a 22.04 container so the binaries keep 22.04's glibc baseline
+    # (the ubuntu-22.04 runner image is being retired).
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - name: Install git (needed by actions/checkout)
+      run: apt-get update && apt-get install -y git
+
+    - uses: actions/checkout@v6
+
+    - uses: ./.github/actions/setup-ubuntu-appimage
+
+    - name: CMake configure
+      run: |
+        cmake_debug="Debug"
+        cmake_release="RelWithDebInfo"
+        cmake --preset vcpkg-linux \
+          "-DCMAKE_BUILD_TYPE=$cmake_${{ matrix.build_type }}" \
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+
+    - name: CMake build
+      run: cmake --build build
+
+    - name: CMake test
+      run: ctest --test-dir build
+
+    - name: clang-tidy check includes
+      run: |
+        pwd_escaped=$(sed -E 's/[\\.+?]/\\\0/g' <<< "$PWD")
+        run-clang-tidy -p build -checks='-*,misc-include-cleaner' -quiet "$pwd_escaped/src/.+\.(c|h|cpp|hpp)"
