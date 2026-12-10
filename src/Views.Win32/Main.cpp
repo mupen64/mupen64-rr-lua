@@ -251,8 +251,8 @@ static void update_titlebar()
 void on_script_started(std::filesystem::path value)
 {
     g_main_ctx.dispatcher->invoke([=] {
-        RecentMenu::add(AppActions::RECENT_SCRIPTS, g_config.recent_lua_script_paths, value.string(),
-            g_config.is_recent_scripts_frozen);
+        RecentMenu::add(
+            AppActions::RECENT_SCRIPTS, g_config.recent_lua_script_paths, value, g_config.is_recent_scripts_frozen);
     });
 }
 
@@ -265,8 +265,8 @@ void on_task_changed(CoreVCRTask value)
             task_is_playback(value) && !task_is_playback(previous_value) &&
                 !g_main_ctx.core_ctx->vcr_get_path().empty())
         {
-            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths,
-                g_main_ctx.core_ctx->vcr_get_path().string(), g_config.is_recent_movie_paths_frozen);
+            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths, g_main_ctx.core_ctx->vcr_get_path(),
+                g_config.is_recent_movie_paths_frozen);
         }
 
         update_titlebar();
@@ -309,8 +309,8 @@ void on_emu_launched_changed(bool value)
             const auto rom_path = g_main_ctx.core_ctx->vr_get_rom_path();
             if (!rom_path.empty())
             {
-                RecentMenu::add(AppActions::RECENT_ROMS, g_config.recent_rom_paths, rom_path.string(),
-                    g_config.is_recent_rom_paths_frozen);
+                RecentMenu::add(
+                    AppActions::RECENT_ROMS, g_config.recent_rom_paths, rom_path, g_config.is_recent_rom_paths_frozen);
             }
 
             LuaDialog::restore();
@@ -378,9 +378,9 @@ void on_config_loaded()
     RomBrowser::build();
 
     WinDarkMode::Theme theme = WinDarkMode::Theme::System;
-    if (g_config.theme == 0)
+    if (g_config.theme == Config::Theme::Light)
         theme = WinDarkMode::Theme::Light;
-    else if (g_config.theme == 1)
+    else if (g_config.theme == Config::Theme::Dark)
         theme = WinDarkMode::Theme::Dark;
 
     if (g_main_ctx.wine)

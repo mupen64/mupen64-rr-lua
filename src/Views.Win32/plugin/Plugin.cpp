@@ -307,7 +307,7 @@ PluginDiscoveryResult PluginUtil::discover_plugins(const std::filesystem::path &
     for (const auto &file : {g_config.selected_video_plugin, g_config.selected_audio_plugin,
              g_config.selected_input_plugin, g_config.selected_rsp_plugin})
     {
-        if (file.empty() || file.starts_with("<builtin>/")) continue;
+        if (file.empty() || file.begin()->native() == L"<builtin>") continue;
 
         auto it = std::find_if(results.begin(), results.end(), [&](const auto &pair) {
             std::error_code ec;
@@ -419,10 +419,10 @@ bool PluginUtil::load_plugins()
         input_plugin.reset();
         rsp_plugin.reset();
 
-        g_view_logger->trace("Loading video plugin: {}", g_config.selected_video_plugin);
-        g_view_logger->trace("Loading audio plugin: {}", g_config.selected_audio_plugin);
-        g_view_logger->trace("Loading input plugin: {}", g_config.selected_input_plugin);
-        g_view_logger->trace("Loading RSP plugin: {}", g_config.selected_rsp_plugin);
+        g_view_logger->trace("Loading video plugin: {}", g_config.selected_video_plugin.string());
+        g_view_logger->trace("Loading audio plugin: {}", g_config.selected_audio_plugin.string());
+        g_view_logger->trace("Loading input plugin: {}", g_config.selected_input_plugin.string());
+        g_view_logger->trace("Loading RSP plugin: {}", g_config.selected_rsp_plugin.string());
 
         Main::init_sdl();
 

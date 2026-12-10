@@ -77,7 +77,7 @@ static void update_config_paths()
 
     for (const auto &ctx : g_lua_instance_wnd_ctxs)
     {
-        g_config.lua_paths.insert(g_config.lua_paths.begin(), ctx->typed_path.string());
+        g_config.lua_paths.insert(g_config.lua_paths.begin(), ctx->typed_path);
     }
 }
 
@@ -676,7 +676,7 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
 
 void LuaDialog::init()
 {
-    const auto paths = std::vector<std::filesystem::path>(g_config.lua_paths.begin(), g_config.lua_paths.end());
+    const auto paths = g_config.lua_paths;
     add_instances(paths);
 }
 

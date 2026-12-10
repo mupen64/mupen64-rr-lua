@@ -147,10 +147,10 @@ static void log_crash(const std::string &additional_exception_info)
     g_view_logger->critical(get_mupen_name());
     g_view_logger->critical(std::format("{:02}/{:02}/{} {:02}:{:02}:{:02}", time.wDay, time.wMonth, time.wYear,
         time.wHour, time.wMinute, time.wSecond));
-    g_view_logger->critical("Video: {}", g_config.selected_video_plugin);
-    g_view_logger->critical("Audio: {}", g_config.selected_audio_plugin);
-    g_view_logger->critical("Input: {}", g_config.selected_input_plugin);
-    g_view_logger->critical("RSP: {}", g_config.selected_rsp_plugin);
+    g_view_logger->critical("Video: {}", g_config.selected_video_plugin.string());
+    g_view_logger->critical("Audio: {}", g_config.selected_audio_plugin.string());
+    g_view_logger->critical("Input: {}", g_config.selected_input_plugin.string());
+    g_view_logger->critical("RSP: {}", g_config.selected_rsp_plugin.string());
     g_view_logger->critical("VCR Task: {}", static_cast<int>(g_main_ctx.core_ctx->vcr_get_task()));
     g_view_logger->critical("Core Executing: {}", g_main_ctx.core_ctx->vr_get_launched());
     g_view_logger->critical(additional_exception_info);
