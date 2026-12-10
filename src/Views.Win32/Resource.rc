@@ -83,7 +83,7 @@ IDB_CURRENT             BITMAP                  "icons/BMPs/current.bmp"
 
 IDB_MARKER              BITMAP                  "icons/BMPs/marker.bmp"
 
-IDB_DENY                BITMAP                  "icons/BMPs/deny.bmp"
+IDB_CHANGED_DARK        BITMAP                  "icons/BMPs/changed-dark.bmp"
 
 IDB_CHANGED             BITMAP                  "icons/BMPs/changed.bmp"
 
@@ -340,8 +340,6 @@ IDI_SPAIN               ICON                    "icons/flag_sp.ico"
 IDI_UNKNOWN             ICON                    "icons/flag_unknown.ico"
 
 IDI_USA                 ICON                    "icons/flag_us.ico"
-
-IDI_DENY                ICON                    "icons/deny.ico"
 
 IDI_CHANGED             ICON                    "icons/changed.ico"
 

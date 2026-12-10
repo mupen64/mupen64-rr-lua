@@ -192,8 +192,6 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(is_rombrowser_recursion_enabled)
     FRONTEND_VALUE(capture_mode)
     FRONTEND_VALUE(stop_capture_at_movie_end)
-    FRONTEND_VALUE(presenter_type)
-    FRONTEND_VALUE(lazy_renderer_init)
     FRONTEND_VALUE(encoder_type)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
@@ -296,8 +294,6 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(is_rombrowser_recursion_enabled)
     FRONTEND_VALUE(capture_mode)
     FRONTEND_VALUE(stop_capture_at_movie_end)
-    FRONTEND_VALUE(presenter_type)
-    FRONTEND_VALUE(lazy_renderer_init)
     FRONTEND_VALUE(encoder_type)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
@@ -395,8 +391,6 @@ static void config_patch(Config &cfg)
             cfg.silent_mode_dialog_choices[key] = std::to_string(pair.second);
         }
     }
-
-    Messenger::broadcast<Messenger::Message::ConfigNeedsPatching>(cfg);
 
     cfg.core.cpu_cf = std::isfinite(cfg.core.cpu_cf) ? std::max(cfg.core.cpu_cf, 0.0) : 0.0;
     cfg.core.rcp_lag_factor = std::isfinite(cfg.core.rcp_lag_factor) ? std::max(cfg.core.rcp_lag_factor, 0.0) : 0.0;

@@ -178,7 +178,8 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
     if (info.medium == CoreSTMedium::Path)
     {
-        if (const auto slot = SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
+        if (const auto slot =
+                SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
             switch (info.result)
             {
@@ -395,12 +396,6 @@ void on_config_loaded()
     }
 
     WinDarkMode::set(theme);
-}
-
-void on_config_needs_patching(Config &cfg)
-{
-    // HACK: Wine doesn't implement DComp well enough yet, so force GDI
-    if (g_main_ctx.wine) cfg.presenter_type = (int32_t)Config::PresenterType::GDI;
 }
 
 void on_seek_completed()
@@ -1261,7 +1256,6 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     Messenger::subscribe<Messenger::Message::ScriptStarted>(on_script_started);
     Messenger::subscribe<Messenger::Message::LagLimitExceeded>(on_vis_since_input_poll_exceeded);
     Messenger::subscribe<Messenger::Message::ConfigLoaded>(on_config_loaded);
-    Messenger::subscribe<Messenger::Message::ConfigNeedsPatching>(on_config_needs_patching);
     Messenger::subscribe<Messenger::Message::SeekCompleted>(on_seek_completed);
     Messenger::subscribe<Messenger::Message::WarpModifyStatusChanged>(on_warp_modify_status_changed);
     Messenger::subscribe<Messenger::Message::FastForwardNeedsUpdate>([] { AppActions::update_core_fast_forward(); });
@@ -1271,7 +1265,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     RomBrowser::create();
     AppActions::update_core_fast_forward();
 
-    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+    Statusbar::set_visible(g_config.is_statusbar_enabled);
     Messenger::broadcast<Messenger::Message::MovieLoopChanged>((bool)g_config.core.is_movie_loop_enabled);
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
     Messenger::broadcast<Messenger::Message::EmuLaunchedChanged>(false);

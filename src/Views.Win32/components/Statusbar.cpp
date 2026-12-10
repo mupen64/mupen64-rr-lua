@@ -228,20 +228,28 @@ void refresh()
     parts[4].on_click = [capturing] {
         ActionManager::invoke(capturing ? AppActions::VIDEO_CAPTURE_STOP : AppActions::VIDEO_CAPTURE_START);
     };
+    auto &speed_part = parts[6];
+    const bool fast_forwarding = launched && core->vr_get_effective_speed_mode() != CoreSpeedMode::Normal;
     const auto speed = g_config.core.fps_modifier / 100.0;
-    std::string target_rate;
-    if (launched)
+    std::string speed_detail;
+    if (fast_forwarding)
+    {
+        speed_detail = I18n::get().get("statusbar.speed.fast_forward.active") + "\n\n";
+    }
+    else if (launched)
     {
         const auto base_vis = core->vr_get_vis_per_second(core->vr_get_rom_header()->Country_code);
-        target_rate = I18n::get().format("statusbar.speed.target", base_vis * speed) + "\n\n";
+        speed_detail = I18n::get().format("statusbar.speed.target", base_vis * speed) + "\n\n";
     }
-    parts[6].text = IOUtils::to_wide_string(I18n::get().format("statusbar.speed", speed));
-    parts[6].icon = icons[g_config.core.fps_modifier == 100 ? 12 : 13].get();
-    parts[6].tooltip = IOUtils::to_wide_string(I18n::get().format("statusbar.speed.tooltip", target_rate,
+    speed_part.text = IOUtils::to_wide_string(fast_forwarding ? I18n::get().get("statusbar.speed.fast_forward")
+                                                              : I18n::get().format("statusbar.speed", speed));
+    speed_part.tooltip = IOUtils::to_wide_string(I18n::get().format("statusbar.speed.tooltip", speed_detail,
         shortcut(AppActions::SPEED_UP, "statusbar.shortcut.speed.up"),
         shortcut(AppActions::SPEED_DOWN, "statusbar.shortcut.speed.down"),
-        shortcut(AppActions::SPEED_RESET, "statusbar.shortcut.speed.reset")));
-    parts[6].on_click = [] { ActionManager::invoke(AppActions::SPEED_RESET); };
+        shortcut(AppActions::SPEED_RESET, "statusbar.shortcut.speed.reset"),
+        shortcut(AppActions::FAST_FORWARD, "statusbar.shortcut.speed.fast_forward")));
+    speed_part.icon = icons[fast_forwarding || g_config.core.fps_modifier != 100 ? 13 : 12].get();
+    speed_part.on_click = [] { ActionManager::invoke(AppActions::SPEED_RESET); };
     const bool cheats_active = core->cht_has_active();
     parts[5].reserve_icon = true;
     parts[5].padding = 5;
@@ -276,18 +284,22 @@ void destroy_bar()
     statusbar_hwnd = nullptr;
 }
 
-void recreate(const bool visible)
+} // namespace
+
+void Statusbar::set_visible(const bool visible)
 {
     destroy_bar();
     StatusbarOld::destroy_window();
     legacy_active = g_config.use_legacy_statusbar;
-    if (!visible) return;
-    if (legacy_active)
-        StatusbarOld::create_window();
-    else
-        create_bar();
+    if (visible)
+    {
+        if (legacy_active)
+            StatusbarOld::create_window();
+        else
+            create_bar();
+    }
+    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>(visible);
 }
-} // namespace
 
 void Statusbar::create()
 {
@@ -323,9 +335,12 @@ void Statusbar::create()
         "statusbar.cheats.override.tooltip", "Cheats are currently managed by the core and can't be changed.", "en-us");
     translations.add("statusbar.cheats.open.tooltip", "Click to open the Cheats dialog.", "en-us");
     translations.add("statusbar.speed", "{:g}x", "en-us");
+    translations.add("statusbar.speed.fast_forward", "FF", "en-us");
+    translations.add("statusbar.speed.fast_forward.active", "Fast-forward is active.", "en-us");
     translations.add("statusbar.speed.tooltip",
-        "Emulator speed multiplier.\n\n{}Click to reset speed to 1x.\n\n{}\n{}\n{}", "en-us");
+        "Emulator speed.\n\n{}Click to reset the speed multiplier to 1x.\n\n{}\n{}\n{}\n{}", "en-us");
     translations.add("statusbar.speed.target", "Target rate: {:.1f} VI/s", "en-us");
+    translations.add("statusbar.shortcut.speed.fast_forward", "Fast-forward", "en-us");
     translations.add("statusbar.shortcut.speed.up", "Speed up", "en-us");
     translations.add("statusbar.shortcut.speed.down", "Speed down", "en-us");
     translations.add("statusbar.shortcut.speed.reset", "Reset speed", "en-us");
@@ -377,13 +392,11 @@ void Statusbar::create()
         "en-us");
     translations.add("statusbar.rerecords.tooltip", "Movie rerecord count.", "en-us");
     StatusbarOld::init();
-    recreate(true);
     Messenger::subscribe<Messenger::Message::EmuStartingChanged>([](bool value) { starting = value; });
     Messenger::subscribe<Messenger::Message::RerecordsChanged>([](uint64_t value) { rerecords = value; });
-    Messenger::subscribe<Messenger::Message::StatusbarVisibilityChanged>(recreate);
     Messenger::subscribe<Messenger::Message::ConfigLoaded>([] {
         if (static_cast<bool>(g_config.use_legacy_statusbar) == legacy_active) return;
-        Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+        set_visible(g_config.is_statusbar_enabled);
     });
     // Core callbacks may run off the UI thread; the timer consumes only this atomic flag.
     g_main_ctx.core.st_pending_changed = [](bool value) { state_pending = value; };
