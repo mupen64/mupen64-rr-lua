@@ -127,7 +127,8 @@ inline HWND create_impl(const SettingsListviewContext &ctx)
     *ctx2 = ctx;
 
     HWND lvhwnd = CreateWindowEx(WS_EX_CLIENTEDGE, WC_LISTVIEW, NULL,
-        WS_TABSTOP | WS_VISIBLE | WS_CHILD | LVS_SINGLESEL | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_ALIGNTOP,
+        WS_TABSTOP | WS_VISIBLE | WS_CHILD | WS_CLIPCHILDREN | LVS_SINGLESEL | LVS_REPORT | LVS_SHOWSELALWAYS |
+            LVS_ALIGNTOP,
         ctx.rect.left, ctx.rect.top, ctx.rect.right - ctx.rect.left, ctx.rect.bottom - ctx.rect.top, ctx.dlg_hwnd,
         (HMENU)IDC_SETTINGS_LV, ctx.hinstance, NULL);
 

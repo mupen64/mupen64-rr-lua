@@ -36,7 +36,6 @@
 #include <utility>
 #include <vector>
 
-#define WM_EDIT_END (WM_USER + 19)
 #define WM_PLUGIN_DISCOVERY_FINISHED (WM_USER + 22)
 
 PluginDiscoveryResult plugin_discovery_result;
@@ -933,42 +932,105 @@ std::vector<OptionGroup> get_static_option_groups()
         vcr_group, debug_group};
 }
 
-LRESULT CALLBACK inline_edit_subclass_proc(
+static void position_inline_edit(const TabContext &ctx)
+{
+    if (!ctx.edit_hwnd) return;
+
+    RECT cell{};
+    if (!ListView_GetSubItemRect(ctx.lv_hwnd, ctx.edit_option_item_index, 1, LVIR_BOUNDS, &cell)) return;
+
+    SetWindowPos(ctx.edit_hwnd, nullptr, cell.left, cell.top, cell.right - cell.left, cell.bottom - cell.top,
+        SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+static void finish_inline_edit(TabContext &ctx, bool commit)
+{
+    const auto editor = std::exchange(ctx.edit_hwnd, nullptr);
+    if (!editor) return;
+
+    const auto index = ctx.edit_option_item_index;
+    if (commit)
+    {
+        const auto &item = g_option_items[ctx.item_index_map.at(index)];
+        if (const auto text = get_window_text(editor))
+        {
+            try
+            {
+                item.current_value.set(OptionUtils::parse_number_value(*text, item.current_value.get()));
+            }
+            catch (...)
+            {
+            }
+        }
+    }
+
+    DestroyWindow(editor);
+    ListView_Update(ctx.lv_hwnd, index);
+}
+
+static LRESULT CALLBACK inline_edit_subclass_proc(
     HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
 {
+    auto &ctx = *reinterpret_cast<TabContext *>(ref_data);
     switch (msg)
     {
-    case WM_GETDLGCODE: {
-        if (wparam == VK_RETURN)
+    case WM_GETDLGCODE:
+        if (wparam == VK_RETURN || wparam == VK_ESCAPE)
+            return DefSubclassProc(hwnd, msg, wparam, lparam) | DLGC_WANTMESSAGE;
+        break;
+    case WM_CHAR:
+        if (wparam == VK_RETURN || wparam == VK_ESCAPE)
         {
-            goto apply;
-        }
-        if (wparam == VK_ESCAPE)
-        {
-            DestroyWindow(hwnd);
+            finish_inline_edit(ctx, wparam == VK_RETURN);
+            SetFocus(ctx.lv_hwnd);
+            return 0;
         }
         break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        return SendMessage(ctx.lv_hwnd, msg, wparam, lparam);
+    case WM_KILLFOCUS: {
+        const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (ctx.edit_hwnd == hwnd) finish_inline_edit(ctx, true);
+        return result;
     }
-    case WM_KILLFOCUS:
-        goto apply;
     case WM_NCDESTROY:
+        if (ctx.edit_hwnd == hwnd) ctx.edit_hwnd = nullptr;
         RemoveWindowSubclass(hwnd, inline_edit_subclass_proc, id);
         break;
     default:
         break;
     }
 
-def:
     return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
 
-apply:
-
-    const auto text = get_window_text(hwnd).value_or("");
-    SendMessage(GetParent(hwnd), WM_EDIT_END, 0, (LPARAM)text.c_str());
-
-    DestroyWindow(hwnd);
-
-    goto def;
+static LRESULT CALLBACK settings_list_subclass_proc(
+    HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
+{
+    auto &ctx = *reinterpret_cast<TabContext *>(ref_data);
+    switch (msg)
+    {
+    case WM_CTLCOLOREDIT:
+        if (reinterpret_cast<HWND>(lparam) == ctx.edit_hwnd) return SendMessage(ctx.hwnd, msg, wparam, lparam);
+        break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+    case LVM_SCROLL:
+    case WM_WINDOWPOSCHANGED: {
+        const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        position_inline_edit(ctx);
+        return result;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, settings_list_subclass_proc, id);
+        break;
+    default:
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
 /**
@@ -1031,30 +1093,6 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         ctx->hwnd = hwnd;
         WinDarkMode::attach(hwnd);
         return TRUE;
-    }
-    case WM_EDIT_END: {
-        auto option_item = g_option_items[ctx->item_index_map.at(ctx->edit_option_item_index)];
-        auto str = reinterpret_cast<char *>(l_param);
-
-        if (option_item.type == OptionItem::Type::Number)
-        {
-            try
-            {
-                option_item.current_value.set(OptionUtils::parse_number_value(str, option_item.current_value.get()));
-            }
-            catch (...)
-            {
-                // ignored
-            }
-        }
-        else
-        {
-            option_item.current_value.set(std::string(str));
-        }
-
-        ListView_Update(ctx->lv_hwnd, ctx->edit_option_item_index);
-
-        break;
     }
     case WM_CONTEXTMENU: {
         int32_t i = ListView_GetNextItem(ctx->lv_hwnd, -1, LVNI_SELECTED);
@@ -1163,7 +1201,16 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         delete ctx;
         ctx = nullptr;
         break;
+    case WM_DESTROY:
+        if (ctx) finish_inline_edit(*ctx, true);
+        break;
     case WM_NOTIFY: {
+        if (lpnmhdr->code == LVN_ENDSCROLL && ctx && lpnmhdr->hwndFrom == ctx->lv_hwnd)
+        {
+            position_inline_edit(*ctx);
+            return FALSE;
+        }
+
         if (lpnmhdr->code == NM_CUSTOMDRAW && ctx && lpnmhdr->hwndFrom == ctx->lv_hwnd)
         {
             const auto draw = reinterpret_cast<NMLVCUSTOMDRAW *>(l_param);
@@ -1255,35 +1302,30 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                     return true;
                 }
 
-                if (ctx->edit_hwnd)
-                {
-                    DestroyWindow(ctx->edit_hwnd);
-                }
-
+                finish_inline_edit(*ctx, true);
+                ListView_EnsureVisible(ctx->lv_hwnd, i, FALSE);
                 ctx->edit_option_item_index = i;
 
-                RECT item_rect{};
-                ListView_GetSubItemRect(ctx->lv_hwnd, i, 1, LVIR_LABEL, &item_rect);
-
-                RECT lv_rect{};
-                GetClientRect(ctx->lv_hwnd, &lv_rect);
-
-                item_rect.right = lv_rect.right;
-
-                ctx->edit_hwnd = CreateWindowEx(WS_EX_CLIENTEDGE, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                    item_rect.left, item_rect.top, item_rect.right - item_rect.left, item_rect.bottom - item_rect.top,
-                    ctx->hwnd, 0, g_main_ctx.hinst, 0);
-                SendMessage(ctx->edit_hwnd, WM_SETFONT, (WPARAM)SendMessage(ctx->lv_hwnd, WM_GETFONT, 0, 0), 0);
-
-                SetWindowSubclass(ctx->edit_hwnd, inline_edit_subclass_proc, 0, 0);
-                WinDarkMode::attach(ctx->edit_hwnd);
-
                 const auto value = global_item.current_value.get();
-                Edit_SetText(ctx->edit_hwnd, OptionUtils::to_str_default(OptionUtils::get_number_value(value)).c_str());
+                const auto text = OptionUtils::to_str_default(OptionUtils::get_number_value(value));
+                const auto editor =
+                    CreateWindowEx(WS_EX_CLIENTEDGE, "EDIT", text.c_str(), WS_CHILD | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+                        0, 0, 0, 0, ctx->lv_hwnd, nullptr, g_main_ctx.hinst, nullptr);
+                if (!editor) return false;
+                if (!SetWindowSubclass(editor, inline_edit_subclass_proc, 0, reinterpret_cast<DWORD_PTR>(ctx)))
+                {
+                    DestroyWindow(editor);
+                    return false;
+                }
 
-                PostMessage(ctx->hwnd, WM_NEXTDLGCTL, (WPARAM)ctx->edit_hwnd, TRUE);
-
-                ListView_RedrawItems(ctx->lv_hwnd, 0, ListView_GetItemCount(ctx->lv_hwnd));
+                ctx->edit_hwnd = editor;
+                SendMessage(editor, WM_SETFONT, SendMessage(ctx->lv_hwnd, WM_GETFONT, 0, 0), FALSE);
+                WinDarkMode::attach(editor);
+                position_inline_edit(*ctx);
+                SetWindowPos(
+                    editor, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetFocus(editor);
+                Edit_SetSel(editor, 0, -1);
                 return true;
             };
 
@@ -1315,12 +1357,14 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                 .get_item_text = get_item_text,
                 .get_item_image = get_item_image,
             });
+            SetWindowSubclass(ctx->lv_hwnd, settings_list_subclass_proc, 0, reinterpret_cast<DWORD_PTR>(ctx));
         }
 
         if (lpnmhdr->code == PSN_KILLACTIVE)
         {
+            finish_inline_edit(*ctx, true);
             if (ctx->lv_hwnd) DestroyWindow(ctx->lv_hwnd);
-            if (ctx->edit_hwnd) DestroyWindow(ctx->edit_hwnd);
+            ctx->lv_hwnd = nullptr;
         }
 
         return SettingsListView::notify(hwnd, ctx->lv_hwnd, l_param, w_param);
