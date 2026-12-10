@@ -983,6 +983,36 @@ void advance_listview_selection(HWND lvhwnd)
     ListView_EnsureVisible(lvhwnd, i + 1, false);
 }
 
+static void draw_option_checkbox(HWND lv_hwnd, const NMCUSTOMDRAW &draw, bool checked, bool readonly)
+{
+    RECT cell{};
+    if (!ListView_GetSubItemRect(lv_hwnd, draw.dwItemSpec, 1, LVIR_BOUNDS, &cell)) return;
+
+    const auto dpi = GetDpiForWindow(lv_hwnd);
+    const auto theme = OpenThemeData(GetParent(lv_hwnd), L"BUTTON");
+    const auto state = readonly ? (checked ? CBS_CHECKEDDISABLED : CBS_UNCHECKEDDISABLED)
+                                : (checked ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL);
+
+    SIZE size{};
+    if (!theme || FAILED(GetThemePartSize(theme, draw.hdc, BP_CHECKBOX, state, nullptr, TS_TRUE, &size)))
+    {
+        size = {GetSystemMetricsForDpi(SM_CXMENUCHECK, dpi), GetSystemMetricsForDpi(SM_CYMENUCHECK, dpi)};
+    }
+
+    const auto left = cell.left + MulDiv(6, dpi, 96);
+    const auto top = cell.top + (cell.bottom - cell.top - size.cy) / 2;
+    RECT glyph{left, top, left + size.cx, top + size.cy};
+    if (glyph.right <= cell.right && glyph.top >= cell.top)
+    {
+        if (!theme || FAILED(DrawThemeBackground(theme, draw.hdc, BP_CHECKBOX, state, &glyph, &cell)))
+        {
+            const auto flags = DFCS_BUTTONCHECK | (checked ? DFCS_CHECKED : 0) | (readonly ? DFCS_INACTIVE : 0);
+            DrawFrameControl(draw.hdc, &glyph, DFC_BUTTON, flags);
+        }
+    }
+    if (theme) CloseThemeData(theme);
+}
+
 INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPARAM w_param, const LPARAM l_param)
 {
     const auto lpnmhdr = reinterpret_cast<LPNMHDR>(l_param);
@@ -1151,6 +1181,16 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                     draw->clrText = GetSysColor(COLOR_GRAYTEXT);
                     result = CDRF_NEWFONT;
                 }
+                if (item.type == OptionItem::Type::Bool) result |= CDRF_NOTIFYPOSTPAINT;
+            }
+            else if (draw->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT && draw->dwItemType == LVCDI_ITEM)
+            {
+                const auto &item = g_option_items[ctx->item_index_map.at(draw->nmcd.lItemlParam)];
+                if (item.type == OptionItem::Type::Bool)
+                {
+                    draw_option_checkbox(ctx->lv_hwnd, draw->nmcd, std::get<int32_t>(item.current_value.get()) != 0,
+                        item.get_readonly_reason().has_value());
+                }
             }
 
             SetWindowLongPtr(hwnd, DWLP_MSGRESULT, result);
@@ -1261,7 +1301,7 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                     return global_item.get_name();
                 }
 
-                return global_item.get_value_name();
+                return global_item.type == OptionItem::Type::Bool ? std::string{} : global_item.get_value_name();
             };
 
             ctx->lv_hwnd = SettingsListView::create({

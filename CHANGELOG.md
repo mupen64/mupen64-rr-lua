@@ -14,6 +14,7 @@
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
 - Hid Lua presenter and lazy renderer initialization settings from the config dialog.
 - Changed readonly option items in the config dialog to be grayed out instead of accompanied by a "deny" icon.
+- Replaced on/off option item text in the config dialog with checkboxes.
 
 ## 🐞 Bugfixes
 
