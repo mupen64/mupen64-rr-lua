@@ -79,7 +79,7 @@ jobs:
 
     - uses: actions/checkout@v6
 
-    - uses: ./.github/actions/setup-ubuntu-appimage
+    - uses: ./.github/actions/setup-ubuntu-vcpkg
 
     - name: CMake configure
       run: |

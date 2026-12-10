@@ -15,22 +15,37 @@ inputs:
       If unspecified or empty, omits the suffix entirely.
     required: false
     default: ""
+  llvm_version:
+    description: "LLVM major version to install from apt.llvm.org (clang, lld, clang-tidy)."
+    required: false
+    default: "22"
+  gcc_version:
+    description: "GCC major version to install from the ubuntu-toolchain-r PPA (provides libstdc++)."
+    required: false
+    default: "16"
+  qt_version:
+    description: "Qt version to install via install-qt-action."
+    required: false
+    default: "6.12.1"
 
 runs:
   using: composite
   steps:
-    # Versions are pinned here so the environment matches the reference 22.04 distrobox.
+    # Defaults are pinned so the environment matches the reference 22.04 distrobox.
     - name: Set environment variables
       shell: bash
       run: |
-        qt_version=6.12.1
         {
-          echo "SETUP_LLVM_VERSION=22"
-          echo "SETUP_GCC_VERSION=16"
-          echo "SETUP_QT_VERSION=$qt_version"
-          echo "SETUP_QT_MODULES=qtcanvaspainter qttasktree"
+          # Stop debconf from waiting on prompts (e.g. tzdata) in non-interactive CI.
+          echo "DEBIAN_FRONTEND=noninteractive"
+
+          # Settings for aqtinstall.
           echo "SETUP_AQT_VERSION=3.3.0"
+          echo "SETUP_QT_MODULES=qtcanvaspainter qttasktree"
+
+          # Settings for vcpkg.
           echo "SETUP_VCPKG_COMMIT=a06f181f28277b10436c3d239af078d6d0c1bc32"
+
           # Paths come from the shell (not ${{ github.workspace }}/${{ runner.temp }}),
           # because those expressions give host paths when running in a container.
           echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg"
@@ -48,6 +63,8 @@ runs:
 
     - name: Add third-party apt repositories
       shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.llvm_version }}
       run: |
         SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
         . /etc/os-release
@@ -56,7 +73,7 @@ runs:
         # LLVM (clang)
         curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
           | $SUDO tee /etc/apt/keyrings/llvm.asc > /dev/null
-        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$SETUP_LLVM_VERSION main" \
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_VERSION main" \
           | $SUDO tee /etc/apt/sources.list.d/llvm.list > /dev/null
 
         # Kitware (CMake >= 3.30, required by CMakePresets.json v9)
@@ -72,6 +89,9 @@ runs:
 
     - name: Install packages
       shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.llvm_version }}
+        GCC_VERSION: ${{ inputs.gcc_version }}
       run: |
         SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
         packages=(
@@ -84,8 +104,8 @@ runs:
           python3 python3-pip python3-venv
 
           # Compiler and C++ standard library
-          "clang-$SETUP_LLVM_VERSION" "lld-$SETUP_LLVM_VERSION" "clang-tidy-$SETUP_LLVM_VERSION"
-          "gcc-$SETUP_GCC_VERSION" "libstdc++-$SETUP_GCC_VERSION-dev"
+          "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION"
+          "gcc-$GCC_VERSION" "libstdc++-$GCC_VERSION-dev"
 
           # System libraries not provided by vcpkg
           libgl1-mesa-dev libvulkan-dev libxkbcommon-dev libsafec-dev
@@ -100,12 +120,14 @@ runs:
 
     - name: Symlink LLVM tools to unversioned paths
       shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.llvm_version }}
       run: |
         SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
-        $SUDO update-alternatives --install /usr/bin/clang clang "/usr/bin/clang-$SETUP_LLVM_VERSION" 100 \
-          --slave /usr/bin/clang++ clang++ "/usr/bin/clang++-$SETUP_LLVM_VERSION" \
-          --slave /usr/bin/clang-tidy clang-tidy "/usr/bin/clang-tidy-$SETUP_LLVM_VERSION" \
-          --slave /usr/bin/run-clang-tidy run-clang-tidy "/usr/bin/run-clang-tidy-$SETUP_LLVM_VERSION"
+        $SUDO update-alternatives --install /usr/bin/clang clang "/usr/bin/clang-$LLVM_VERSION" 100 \
+          --slave /usr/bin/clang++ clang++ "/usr/bin/clang++-$LLVM_VERSION" \
+          --slave /usr/bin/clang-tidy clang-tidy "/usr/bin/clang-tidy-$LLVM_VERSION" \
+          --slave /usr/bin/run-clang-tidy run-clang-tidy "/usr/bin/run-clang-tidy-$LLVM_VERSION"
         clang --version
         clang-tidy --version
         cmake --version
@@ -114,7 +136,7 @@ runs:
       uses: jurplel/install-qt-action@v4
       with:
         dir: ${{ env.SETUP_QT_DIR }}
-        version: ${{ env.SETUP_QT_VERSION }}
+        version: ${{ inputs.qt_version }}
         arch: linux_gcc_64
         modules: ${{ env.SETUP_QT_MODULES }}
         aqtversion: ==${{ env.SETUP_AQT_VERSION }}

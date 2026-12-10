@@ -15,16 +15,19 @@ Install Visual Studio 2026 with:
 Most of these are included by default on the **Desktop Development with C++** workload.
 
 ### Qt frontend 
-You'll also need a Qt installation to build the Qt frontend; install with:
-- MSVC *(note: these are the Qt libraries as built for MSVC)*
+Install Qt via the official installer. When prompted, select the **MSVC** libraries and the following modules:
+- Qt Canvas Painter
+- Qt Task Tree
 
-Set the environment variable `CMAKE_PREFIX_PATH` to `C:\Qt\6.11.1\msvc2022_64`. If you installed Qt to a directory other than `C:\Qt`, change that path accordingly.
+Add `C:\Qt\[version]\msvc2022_64` to your `CMAKE_PREFIX_PATH` (it's a semicolon-separated list). Adjust accordingly if your Qt installation is at a different path.
 
-If you want to save space, you can skip installing Qt Creator, CMake, Ninja; the only thing needed from the Qt install is the prebuilt libraries.
+If you want to save space, you can skip installing Qt Creator, CMake, and Ninja; the only thing needed from the Qt install is the prebuilt libraries.
 
 ## Linux dependencies
+There are two ways you can provide dependencies for Linux: from your system, or from vcpkg.
 
-Arch (and relatives):
+### System packages
+For distros where dependencies are reasonably up-to-date (e.g. latest Ubuntu, latest Fedora, Arch). On Arch, these are the necessary packages:
 ```sh
 # core dependencies
 sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua glew
@@ -32,13 +35,50 @@ yay -S --needed libsafec
 
 # Qt frontend
 sudo pacman -S --needed qt6-base qt6-declarative qt6-tools
+```
 
-# MinGW cross-compilation
+Find equivalent packages for your distro as needed.
+
+### vcpkg + manual Qt install
+For distros tracking LTS releases (e.g. Debian stable, Linux Mint). You will still need some newer tooling and libraries, some from external repositories:
+```sh
+packages=(
+    # Build tools (project + vcpkg ports)
+    build-essential ninja-build pkg-config
+    autoconf autoconf-archive automake libtool nasm
+    python3 python3-pip python3-venv
+    # Newer CMake (from https://apt.kitware.com)
+    cmake
+    # Newer Clang (from https://apt.llvm.org)
+    clang-22 lld-22 clang-tidy-22
+    # Newer GCC/libstdc++ (from ppa:ubuntu-toolchain-r/test)
+    gcc-16 libstdc++-16-dev
+)
+sudo apt-get install "${packages[@]}"
+```
+
+The presets expect `clang`/`clang++` to be at their default paths, which is not true for the Ubuntu packages listed above. You can get around this by manually specifying `CMAKE_C_COMPILER`/`CMAKE_CXX_COMPILER` or a CMake user preset:
+```
+cmake --preset vcpkg-linux -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
+```
+
+Install Qt via the official installer. When prompted, add the following modules:
+- Qt Canvas Painter
+- Qt Task Tree
+
+Add `/opt/Qt/[version]/gcc_64` to your `CMAKE_PREFIX_PATH` (it's a colon-separated list). Adjust accordingly if your Qt installation is at a different path.
+
+Install vcpkg to a folder of your choice. Ensure the vcpkg binary is available on your `PATH`.
+
+### Cross-compiling from Linux to Windows via MinGW
+It is possible to cross-compile the Windows frontend from Linux. On Arch, these are the necessary packages:
+```sh
+# only for cross-compiling to Windows via MinGW
 sudo pacman -S mingw-w64-gcc vcpkg
 source /etc/profile.d/vcpkg.sh
 ```
 
-Find equivalent packages for your distro if it isn't listed here.
+Note that this is not entirely supported.
 
 ## CMake Presets and Options
 Compiling is as easy as using one of the provided configure presets. All platforms generally use `clang` as the compiler and `Ninja` as the generator. All presets have release-build counterparts bearing a `-release` suffix (`vcpkg-win64-x64-release`, `sys-linux-release`, etc.).
@@ -48,6 +88,7 @@ Compiling is as easy as using one of the provided configure presets. All platfor
 |`vcpkg-win64-x64`|**64-bit target** on **64-bit Windows** host, dependencies via `vcpkg`|
 |`vcpkg-win64-x86`|**32-bit** target on **64-bit Windows** host, dependencies via `vcpkg`|
 |`sys-linux`|compile for **Linux** host, dependencies via system|
+|`vcpkg-linux`|compile for **Linux** host, dependencies via `vcpkg`|
 |`mingw-linux-x64`|**64-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|
 |`mingw-linux-x86`|**32-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|
 
@@ -92,7 +133,7 @@ If you need to include a large cross-platform library, it should be found via `f
 
 > **Note:** Qt is an exception on Windows, as it should be provided by a Qt installation.
 
-Dependencies should be provided in this fashion if a package is available for it on both **the latest Ubuntu LTS** (currently 26.04 "resolute") and **the latest Fedora release**.
+Dependencies should be provided in this fashion if a package is available for it on both **the latest Ubuntu release** (currently 26.10 "stonking") and **the latest Fedora release**.
 
 Ensure that dependencies specific to a frontend and/or plugins are wrapped inside an `if()` block.
 
