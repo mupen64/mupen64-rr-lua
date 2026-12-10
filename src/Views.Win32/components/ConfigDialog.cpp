@@ -1134,6 +1134,29 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         ctx = nullptr;
         break;
     case WM_NOTIFY: {
+        if (lpnmhdr->code == NM_CUSTOMDRAW && ctx && lpnmhdr->hwndFrom == ctx->lv_hwnd)
+        {
+            const auto draw = reinterpret_cast<NMLVCUSTOMDRAW *>(l_param);
+            LRESULT result = CDRF_DODEFAULT;
+
+            if (draw->nmcd.dwDrawStage == CDDS_PREPAINT)
+            {
+                result = CDRF_NOTIFYITEMDRAW;
+            }
+            else if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT && draw->dwItemType == LVCDI_ITEM)
+            {
+                const auto &item = g_option_items[ctx->item_index_map.at(draw->nmcd.lItemlParam)];
+                if (item.get_readonly_reason().has_value())
+                {
+                    draw->clrText = GetSysColor(COLOR_GRAYTEXT);
+                    result = CDRF_NEWFONT;
+                }
+            }
+
+            SetWindowLongPtr(hwnd, DWLP_MSGRESULT, result);
+            return TRUE;
+        }
+
         if (lpnmhdr->code == PSN_SETACTIVE)
         {
             g_config.settings_tab = ctx->tab_index;
@@ -1179,7 +1202,6 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
             auto edit_start = [=](size_t i) {
                 auto &global_item = g_option_items[ctx->item_index_map.at(i)];
 
-                // TODO: Perhaps gray out readonly values too?
                 if (global_item.get_readonly_reason().has_value())
                 {
                     return false;
@@ -1227,15 +1249,7 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
 
             auto get_item_image = [=](size_t i) {
                 const auto &global_item = g_option_items[ctx->item_index_map.at(i)];
-
-                int32_t image = global_item.initial_value.get() == global_item.current_value.get() ? 50 : 1;
-
-                if (global_item.get_readonly_reason().has_value())
-                {
-                    image = 0;
-                }
-
-                return image;
+                return global_item.initial_value.get() == global_item.current_value.get() ? I_IMAGENONE : 1;
             };
 
             auto get_item_text = [=](size_t i, size_t subitem) {
@@ -1250,6 +1264,7 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
             };
 
             ctx->lv_hwnd = SettingsListView::create({
+                .hinstance = g_main_ctx.hinst,
                 .dlg_hwnd = hwnd,
                 .rect = grid_rect,
                 .on_edit_start = edit_start,
