@@ -59,51 +59,14 @@ jobs:
 
 
   test-linux:
-    name: Linux
+    name: Ubuntu 22.04 + vcpkg
     strategy:
       matrix:
         build_type: [debug, release]
 
+    # Build against Ubuntu 22.04; we'll switch over to Ubuntu 24.04 once
+    # Ubuntu 22.04 LTS hits EOS (May 2027).
     runs-on: ubuntu-latest
-
-    steps:
-    - uses: actions/checkout@v6
-
-    - uses: ./.github/actions/setup-ubuntu
-
-    - name: CMake configure
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: |
-        cmake_debug="Debug"
-        cmake_release="RelWithDebInfo"
-        cmake --preset sys-linux \
-          "-DCMAKE_BUILD_TYPE=$cmake_${{ matrix.build_type }}" \
-          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
-
-    - name: CMake build
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: cmake --build build
-
-    - name: CMake test
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: ctest --test-dir build
-
-    - name: clang-tidy check includes
-      working-directory: ${{env.GITHUB_WORKSPACE}}
-      run: |
-        pwd_escaped=$(sed -E 's/[\\.+?]/\\\0/g' <<< "$PWD")
-        run-clang-tidy -p build -checks='-*,misc-include-cleaner' -quiet "$pwd_escaped/src/.+\.(c|h|cpp|hpp)"
-
-
-  test-linux-appimage:
-    name: Linux (AppImage environment)
-    strategy:
-      matrix:
-        build_type: [debug, release]
-
-    # Build in a 22.04 container so the binaries keep 22.04's glibc baseline
-    # (the ubuntu-22.04 runner image is being retired).
-    runs-on: ubuntu-24.04
     container: ubuntu:22.04
 
     defaults:
