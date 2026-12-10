@@ -39,6 +39,7 @@
 #include <components/RecentItems.hpp>
 #include <components/RomBrowser.hpp>
 #include <components/Seeker.hpp>
+#include <components/Statusbar.hpp>
 #include <components/UpdateChecker.hpp>
 #include <components/Validators.hpp>
 #include <lua/LuaDialog.hpp>
@@ -497,7 +498,7 @@ static void show_rsp_plugin_settings()
 static void toggle_statusbar()
 {
     g_config.is_statusbar_enabled ^= true;
-    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+    Statusbar::set_visible(g_config.is_statusbar_enabled);
 }
 
 static void show_settings_dialog()

@@ -172,7 +172,8 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
     if (info.medium == CoreSTMedium::Path)
     {
-        if (const auto slot = SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
+        if (const auto slot =
+                SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
             switch (info.result)
             {
@@ -1208,7 +1209,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     RomBrowser::create();
     AppActions::update_core_fast_forward();
 
-    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+    Statusbar::set_visible(g_config.is_statusbar_enabled);
     Messenger::broadcast<Messenger::Message::MovieLoopChanged>((bool)g_config.core.is_movie_loop_enabled);
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
     Messenger::broadcast<Messenger::Message::EmuLaunchedChanged>(false);

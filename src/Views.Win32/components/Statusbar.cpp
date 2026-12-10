@@ -276,18 +276,22 @@ void destroy_bar()
     statusbar_hwnd = nullptr;
 }
 
-void recreate(const bool visible)
+} // namespace
+
+void Statusbar::set_visible(const bool visible)
 {
     destroy_bar();
     StatusbarOld::destroy_window();
     legacy_active = g_config.use_legacy_statusbar;
-    if (!visible) return;
-    if (legacy_active)
-        StatusbarOld::create_window();
-    else
-        create_bar();
+    if (visible)
+    {
+        if (legacy_active)
+            StatusbarOld::create_window();
+        else
+            create_bar();
+    }
+    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>(visible);
 }
-} // namespace
 
 void Statusbar::create()
 {
@@ -377,13 +381,11 @@ void Statusbar::create()
         "en-us");
     translations.add("statusbar.rerecords.tooltip", "Movie rerecord count.", "en-us");
     StatusbarOld::init();
-    recreate(true);
     Messenger::subscribe<Messenger::Message::EmuStartingChanged>([](bool value) { starting = value; });
     Messenger::subscribe<Messenger::Message::RerecordsChanged>([](uint64_t value) { rerecords = value; });
-    Messenger::subscribe<Messenger::Message::StatusbarVisibilityChanged>(recreate);
     Messenger::subscribe<Messenger::Message::ConfigLoaded>([] {
         if (static_cast<bool>(g_config.use_legacy_statusbar) == legacy_active) return;
-        Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+        set_visible(g_config.is_statusbar_enabled);
     });
     // Core callbacks may run off the UI thread; the timer consumes only this atomic flag.
     g_main_ctx.core.st_pending_changed = [](bool value) { state_pending = value; };
