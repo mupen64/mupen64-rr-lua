@@ -737,21 +737,6 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(int32_t, stop_capture_at_movie_end),
     });
     capture_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Enum,
-        .group_id = capture_group.id,
-        .name = "Sync",
-        .tooltip = "The strategy to use for synchronizing video and audio during capture.\nNone - No "
-                   "synchronization\nAudio - Audio is synchronized to video\nVideo - Video is synchronized to audio",
-        GENPROPS(int32_t, synchronization_mode),
-        .possible_values =
-            {
-                std::make_pair("None", 0),
-                std::make_pair("Audio", 1),
-                std::make_pair("Video", 2),
-            },
-        .get_readonly_reason = readonly_when_capturing,
-    });
-    capture_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::String,
         .group_id = capture_group.id,
         .name = "FFmpeg Path",

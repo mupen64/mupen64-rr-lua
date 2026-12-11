@@ -7,7 +7,6 @@
 #include <Common.Views/App.hpp>
 #include <Common.Views/WinFFmpegEncoder.hpp>
 #include <Common.Views/Config.hpp>
-#include <Common.Views/IDialogService.hpp>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -74,11 +73,6 @@ std::optional<std::string> WinFFmpegEncoder::start(Params params)
     m_params = params;
     m_video_pts = 0;
     m_audio_pts = 0;
-    m_video_frame = 0;
-    m_audio_frame = 0.0;
-    m_in_sample = 0;
-    m_dropped_frames = 0;
-    m_last_write_was_video = false;
 
     m_pipe = CreateNamedPipe(NUT_PIPE_NAME.c_str(), PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
         PIPE_TYPE_BYTE | PIPE_WAIT, 1,
@@ -206,6 +200,7 @@ bool WinFFmpegEncoder::stop()
         avio_flush(m_avio_ctx);
     }
 
+    FlushFileBuffers(m_pipe);
     DisconnectNamedPipe(m_pipe);
     CloseHandle(m_pipe);
     CloseHandle(m_pipe_write_event);
@@ -228,39 +223,29 @@ bool WinFFmpegEncoder::stop()
         m_fmt_ctx = nullptr;
     }
 
-    if (m_dropped_frames > 0)
-    {
-        DialogService::show_dialog(std::format("{} frames were dropped during capture due to low memory.\n"
-                                               "The capture might contain empty frames.",
-                                       m_dropped_frames),
-            "FFmpeg");
-    }
-
     return true;
 }
 
-bool WinFFmpegEncoder::write_av_packet(int stream_index, uint8_t *data, int size, int64_t pts, int64_t duration)
+bool WinFFmpegEncoder::write_av_packet(int stream_index, const uint8_t *data, int size, int64_t pts, int64_t duration)
 {
     AVPacket *pkt = av_packet_alloc();
-    pkt->data = data;
+    if (!pkt) return false;
+
+    pkt->data = const_cast<uint8_t *>(data);
     pkt->size = size;
     pkt->stream_index = stream_index;
     pkt->pts = pts;
     pkt->dts = pts;
     pkt->duration = duration;
 
-    int ret = av_write_frame(m_fmt_ctx, pkt);
-
-    // Prevent av_packet_free from freeing externally-owned data
-    pkt->data = nullptr;
-    pkt->size = 0;
+    const int ret = av_interleaved_write_frame(m_fmt_ctx, pkt);
     av_packet_free(&pkt);
 
     if (ret < 0)
     {
         char errbuf[128];
         av_strerror(ret, errbuf, sizeof(errbuf));
-        g_view_logger->error("[WinFFmpegEncoder] av_write_frame failed: {}", errbuf);
+        g_view_logger->error("[WinFFmpegEncoder] av_interleaved_write_frame failed: {}", errbuf);
         return false;
     }
     return true;
@@ -268,72 +253,33 @@ bool WinFFmpegEncoder::write_av_packet(int stream_index, uint8_t *data, int size
 
 bool WinFFmpegEncoder::append_video(uint8_t *image)
 {
-    const auto sync = static_cast<Config::Sync>(g_config.synchronization_mode);
     const auto frame_bytes = static_cast<int>(m_params.width * m_params.height * 4);
     const AVRational fps_tb = {1, static_cast<int>(m_params.fps)};
     const int64_t frame_dur = av_rescale_q(1, fps_tb, m_video_stream->time_base);
 
-    if (sync == Config::Sync::Video || sync == Config::Sync::None)
-    {
-        const int64_t pts = av_rescale_q(m_video_pts++, fps_tb, m_video_stream->time_base);
-        if (!write_av_packet(m_video_stream->index, image, frame_bytes, pts, frame_dur)) return false;
-        m_video_frame++;
-    }
-    else // Audio sync
-    {
-        const double drift = m_audio_frame - static_cast<double>(m_video_frame);
-        constexpr double drift_threshold = 3.0;
-
-        // Video is ahead of audio, drop frame
-        if (drift < -drift_threshold)
-        {
-            return true;
-        }
-
-        const int64_t pts = av_rescale_q(m_video_pts++, fps_tb, m_video_stream->time_base);
-        if (!write_av_packet(m_video_stream->index, image, frame_bytes, pts, frame_dur)) return false;
-        m_video_frame++;
-
-        // Audio is ahead of video, duplicate frame
-        if (drift > drift_threshold)
-        {
-            const int64_t pts2 = av_rescale_q(m_video_pts++, fps_tb, m_video_stream->time_base);
-            if (!write_av_packet(m_video_stream->index, image, frame_bytes, pts2, frame_dur)) return false;
-            m_video_frame++;
-        }
-    }
-
-    m_last_write_was_video = true;
+    const int64_t pts = av_rescale_q(m_video_pts, fps_tb, m_video_stream->time_base);
+    if (!write_av_packet(m_video_stream->index, image, frame_bytes, pts, frame_dur)) return false;
+    ++m_video_pts;
     return true;
 }
 
-bool WinFFmpegEncoder::append_audio(uint8_t *audio, size_t length, uint8_t, uint32_t source_rate)
+bool WinFFmpegEncoder::append_audio(std::span<const int16_t> pcm, uint32_t source_rate)
 {
-    if (length < 4) return true;
-
     if (source_rate != audio_output_rate || m_resampler.active())
     {
-        const std::span input(reinterpret_cast<const short *>(audio), length / sizeof(short));
-        if (!m_resampler.process(input, source_rate, audio_output_rate, false)) return false;
-
-        auto output = m_resampler.output();
-        if (output.empty()) return true;
-        audio = reinterpret_cast<uint8_t *>(output.data());
-        length = output.size_bytes();
+        if (!m_resampler.process(pcm, source_rate, audio_output_rate)) return false;
+        pcm = m_resampler.output();
     }
+    if (pcm.empty()) return true;
 
     const AVRational arate_tb = {1, static_cast<int>(audio_output_rate)};
-
-    m_in_sample += length / 4;
-    m_audio_frame = static_cast<double>(m_in_sample) * m_params.fps / audio_output_rate;
-
-    const auto nb_samples = static_cast<int64_t>(length / 4);
+    const auto nb_samples = static_cast<int64_t>(pcm.size() / 2);
     const int64_t pts = av_rescale_q(m_audio_pts, arate_tb, m_audio_stream->time_base);
     const int64_t dur = av_rescale_q(nb_samples, arate_tb, m_audio_stream->time_base);
-    if (!write_av_packet(m_audio_stream->index, audio, static_cast<int>(length), pts, dur)) return false;
+    if (!write_av_packet(m_audio_stream->index, reinterpret_cast<const uint8_t *>(pcm.data()),
+            static_cast<int>(pcm.size_bytes()), pts, dur))
+        return false;
     m_audio_pts += nb_samples;
-
-    m_last_write_was_video = false;
     return true;
 }
 
