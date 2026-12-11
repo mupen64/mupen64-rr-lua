@@ -15,6 +15,7 @@
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <ThreadPool.hpp>
 #include <algorithm>
 #include <cstddef>
@@ -38,6 +39,7 @@
 #include <components/RecentItems.hpp>
 #include <components/RomBrowser.hpp>
 #include <components/Seeker.hpp>
+#include <components/Statusbar.hpp>
 #include <components/UpdateChecker.hpp>
 #include <components/Validators.hpp>
 #include <lua/LuaDialog.hpp>
@@ -320,27 +322,47 @@ static bool gs_button_active()
     return g_main_ctx.core_ctx->vr_get_gs_button();
 }
 
-static void save_slot()
+static int savestate_row_offset()
+{
+    return g_config.st_slot / SavestateSlots::slots_per_row * SavestateSlots::slots_per_row;
+}
+
+static void set_save_slot(int slot)
+{
+    g_config.st_slot = slot;
+    Messenger::broadcast<Messenger::Message::SlotChanged>(static_cast<size_t>(slot));
+}
+
+static void move_savestate_row(int direction)
+{
+    set_save_slot((g_config.st_slot + direction * SavestateSlots::slots_per_row + SavestateSlots::slot_count) %
+                  SavestateSlots::slot_count);
+    ActionManager::notify_display_name_changed(AppActions::APP + "Emulation > *");
+}
+
+static void queue_slot_job(int slot, CoreSTJob job)
 {
     g_main_ctx.core_ctx->vr_wait_increment();
-    if (g_config.increment_slot)
-    {
-        g_config.st_slot >= 9 ? g_config.st_slot = 0 : g_config.st_slot++;
-        Messenger::broadcast<Messenger::Message::SlotChanged>((size_t)g_config.st_slot);
-    }
     ThreadPool::submit_task([=] {
         g_main_ctx.core_ctx->vr_wait_decrement();
-        g_main_ctx.core_ctx->st_do_file(get_st_with_slot_path(g_config.st_slot), CoreSTJob::Save, nullptr, false);
+        g_main_ctx.core_ctx->st_do_file(get_st_with_slot_path(slot), job, nullptr, false);
     });
+}
+
+static void save_slot()
+{
+    auto slot = g_config.st_slot;
+    if (g_config.increment_slot)
+    {
+        slot = savestate_row_offset() + (slot + 1) % SavestateSlots::slots_per_row;
+        set_save_slot(slot);
+    }
+    queue_slot_job(slot, CoreSTJob::Save);
 }
 
 static void load_slot()
 {
-    g_main_ctx.core_ctx->vr_wait_increment();
-    ThreadPool::submit_task([=] {
-        g_main_ctx.core_ctx->vr_wait_decrement();
-        g_main_ctx.core_ctx->st_do_file(get_st_with_slot_path(g_config.st_slot), CoreSTJob::Load, nullptr, false);
-    });
+    queue_slot_job(g_config.st_slot, CoreSTJob::Load);
 }
 
 static void save_state_as()
@@ -364,8 +386,7 @@ static void load_state_as()
 {
     BetterEmulationLock lock;
 
-    const auto path = FilePicker::show_open_dialog("o_state", g_main_ctx.hwnd,
-        "*.st;*.savestate;*.st0;*.st1;*.st2;*.st3;*.st4;*.st5;*.st6;*.st7;*.st8;*.st9,*.st10");
+    const auto path = FilePicker::show_open_dialog("o_state", g_main_ctx.hwnd, "*.st;*.savestate;*.st?;*.st??");
     if (path.empty())
     {
         return;
@@ -440,12 +461,6 @@ static void multi_frame_advance_reset()
     Messenger::broadcast<Messenger::Message::MultiFrameAdvanceCountChanged>();
 }
 
-static void set_save_slot(const size_t slot)
-{
-    g_config.st_slot = slot;
-    Messenger::broadcast<Messenger::Message::SlotChanged>(static_cast<size_t>(g_config.st_slot));
-}
-
 #pragma endregion
 
 #pragma region Options
@@ -483,7 +498,7 @@ static void show_rsp_plugin_settings()
 static void toggle_statusbar()
 {
     g_config.is_statusbar_enabled ^= true;
-    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+    Statusbar::set_visible(g_config.is_statusbar_enabled);
 }
 
 static void show_settings_dialog()
@@ -1099,45 +1114,48 @@ void AppActions::add()
     add_action(SAVE_STATE_FILE, Hotkey::make_empty(), save_state_as, enable_when_emu_launched);
     add_action(LOAD_CURRENT_SLOT, Hotkey(*HotkeyUtils::vk_to_trigger('P')), load_slot, enable_when_emu_launched);
     add_action(LOAD_STATE_FILE, Hotkey::make_empty(), load_state_as, enable_when_emu_launched);
-    for (size_t i = 0; i < 10; ++i)
+    for (int i = 0; i < SavestateSlots::slots_per_row; ++i)
     {
         const int32_t save_key = i < 9 ? '1' + i : '0';
         const int32_t load_key = VK_F1 + i;
 
         const auto do_work = [=](const CoreSTJob job) {
-            g_main_ctx.core_ctx->vr_wait_increment();
-
-            g_config.st_slot = i;
-            Messenger::broadcast<Messenger::Message::SlotChanged>((size_t)g_config.st_slot);
-
-            ThreadPool::submit_task([=] {
-                g_main_ctx.core_ctx->vr_wait_decrement();
-                g_main_ctx.core_ctx->st_do_file(get_st_with_slot_path(i), job, nullptr, false);
-            });
+            const auto slot = savestate_row_offset() + i;
+            set_save_slot(slot);
+            queue_slot_job(slot, job);
         };
 
         const auto save = [=] { do_work(CoreSTJob::Save); };
 
         const auto load = [=] { do_work(CoreSTJob::Load); };
 
-        size_t visual_slot = i + 1;
+        auto visual_slot = i + 1;
         add_action(std::vformat(SAVE_SLOT_X, std::make_format_args(visual_slot)),
-            Hotkey(*HotkeyUtils::vk_to_trigger(save_key), false, true), save, enable_when_emu_launched);
+            Hotkey(*HotkeyUtils::vk_to_trigger(save_key), false, true), save, enable_when_emu_launched, {},
+            [=] { return std::format("Save Slot {}", savestate_row_offset() + visual_slot); });
         add_action(std::vformat(LOAD_SLOT_X, std::make_format_args(visual_slot)),
-            Hotkey(*HotkeyUtils::vk_to_trigger(load_key)), load, enable_when_emu_launched);
+            Hotkey(*HotkeyUtils::vk_to_trigger(load_key)), load, enable_when_emu_launched, {},
+            [=] { return std::format("Load Slot {}", savestate_row_offset() + visual_slot); });
     }
-    for (size_t i = 0; i < 10; ++i)
+    for (int i = 0; i < SavestateSlots::slots_per_row; ++i)
     {
         const int32_t key = i < 9 ? '1' + i : '0';
 
-        const auto get_active = [=] { return g_config.st_slot == i; };
+        const auto get_active = [=] { return g_config.st_slot % SavestateSlots::slots_per_row == i; };
 
-        const auto set_slot = [=] { set_save_slot(i); };
+        const auto set_slot = [=] { set_save_slot(savestate_row_offset() + i); };
 
-        size_t visual_slot = i + 1;
+        auto visual_slot = i + 1;
         add_action(std::vformat(SELECT_SLOT_X, std::make_format_args(visual_slot)),
-            Hotkey(*HotkeyUtils::vk_to_trigger(key)), set_slot, enable_when_emu_launched, get_active);
+            Hotkey(*HotkeyUtils::vk_to_trigger(key)), set_slot, enable_when_emu_launched, get_active,
+            [=] { return std::format("Slot {}", savestate_row_offset() + visual_slot); });
     }
+    add_action(
+        SAVESTATE_ROW_DOWN, Hotkey(*HotkeyUtils::vk_to_trigger(VK_DOWN), false, true), [] { move_savestate_row(-1); },
+        enable_when_emu_launched);
+    add_action(
+        SAVESTATE_ROW_UP, Hotkey(*HotkeyUtils::vk_to_trigger(VK_UP), false, true), [] { move_savestate_row(1); },
+        enable_when_emu_launched);
     add_action(
         UNDO_LOAD_STATE, Hotkey(*HotkeyUtils::vk_to_trigger('Z'), true), undo_load_state, enable_when_emu_launched);
     add_action(VIDEO_SETTINGS, Hotkey::make_empty(), show_video_plugin_settings);

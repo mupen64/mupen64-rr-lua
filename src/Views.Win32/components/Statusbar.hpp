@@ -12,9 +12,14 @@
 namespace Statusbar
 {
 /**
- * \brief Creates the statusbar.
+ * \brief Initializes the statusbar module.
  */
 void create();
+
+/**
+ * \brief Applies the configured statusbar style and visibility, then notifies listeners.
+ */
+void set_visible(bool visible);
 
 /**
  * \brief Gets the statusbar handle

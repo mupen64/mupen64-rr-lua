@@ -23,11 +23,12 @@
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
 #include <array>
-#include <cctype>
+#include <charconv>
 #include <clocale>
 #include <cstddef>
 #include <cstdint>
@@ -159,10 +160,7 @@ std::filesystem::path get_summercart_path()
 
 std::filesystem::path get_st_with_slot_path(const size_t slot)
 {
-    const auto hdr = g_main_ctx.core_ctx->vr_get_rom_header();
-    const auto fname = std::format("{} {}.st{}", IOUtils::rom_name_to_string((const char *)hdr->nom),
-        g_main_ctx.core_ctx->vr_country_code_to_country_name(hdr->Country_code), slot);
-    return AppConfig::save_directory() / fname;
+    return AppConfig::save_directory() / SavestateSlots::filename_for_slot(*g_main_ctx.core_ctx, slot);
 }
 
 void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
@@ -174,13 +172,9 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
     if (info.medium == CoreSTMedium::Path)
     {
-        const auto &fname = info.params.path.filename().string();
-        const bool is_slot = fname.find(".st") != std::string::npos && std::isdigit(fname.back());
-
-        if (is_slot)
+        if (const auto slot =
+                SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
-            const size_t slot = std::stoul(fname.substr(fname.size() - 1));
-
             switch (info.result)
             {
             case CoreResult::Res_Ok:
@@ -190,7 +184,7 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
                 const bool saving = info.job == CoreSTJob::Save;
                 DialogService::show_notification(saving ? ViewNotificationId::savestate_slot_save_failed
                                                         : ViewNotificationId::savestate_slot_load_failed,
-                    std::format("Failed to {} slot {}", saving ? "save" : "load", slot + 1), std::nullopt,
+                    std::format("Failed to {} slot {}", saving ? "save" : "load", *slot + 1), std::nullopt,
                     CoreMessageTone::Error);
                 break;
             }
@@ -398,12 +392,6 @@ void on_config_loaded()
     WinDarkMode::set(theme);
 }
 
-void on_config_needs_patching(Config &cfg)
-{
-    // HACK: Wine doesn't implement DComp well enough yet, so force GDI
-    if (g_main_ctx.wine) cfg.presenter_type = (int32_t)Config::PresenterType::GDI;
-}
-
 void on_seek_completed()
 {
     LuaRealmManager::instance().call_seek_completed();
@@ -608,9 +596,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
                 CoreUtils::show_error_dialog_for_result(result);
             });
         }
-        else if (extension == ".st" || extension == ".savestate" || extension == ".st0" || extension == ".st1" ||
-                 extension == ".st2" || extension == ".st3" || extension == ".st4" || extension == ".st5" ||
-                 extension == ".st6" || extension == ".st7" || extension == ".st8" || extension == ".st9")
+        else if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
         {
             if (!g_main_ctx.core_ctx->vr_get_launched()) break;
             g_main_ctx.core_ctx->vr_wait_increment();
@@ -1214,7 +1200,6 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     Messenger::subscribe<Messenger::Message::ScriptStarted>(on_script_started);
     Messenger::subscribe<Messenger::Message::LagLimitExceeded>(on_vis_since_input_poll_exceeded);
     Messenger::subscribe<Messenger::Message::ConfigLoaded>(on_config_loaded);
-    Messenger::subscribe<Messenger::Message::ConfigNeedsPatching>(on_config_needs_patching);
     Messenger::subscribe<Messenger::Message::SeekCompleted>(on_seek_completed);
     Messenger::subscribe<Messenger::Message::WarpModifyStatusChanged>(on_warp_modify_status_changed);
     Messenger::subscribe<Messenger::Message::FastForwardNeedsUpdate>([] { AppActions::update_core_fast_forward(); });
@@ -1224,7 +1209,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     RomBrowser::create();
     AppActions::update_core_fast_forward();
 
-    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+    Statusbar::set_visible(g_config.is_statusbar_enabled);
     Messenger::broadcast<Messenger::Message::MovieLoopChanged>((bool)g_config.core.is_movie_loop_enabled);
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
     Messenger::broadcast<Messenger::Message::EmuLaunchedChanged>(false);

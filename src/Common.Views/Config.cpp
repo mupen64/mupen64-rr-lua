@@ -14,6 +14,7 @@
 #include <Common.Views/ConfigLegacy.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <Core/API.hpp>
 #include <Common.Views/ActionManager.hpp>
 #include <algorithm>
@@ -191,8 +192,6 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(is_rombrowser_recursion_enabled)
     FRONTEND_VALUE(capture_mode)
     FRONTEND_VALUE(stop_capture_at_movie_end)
-    FRONTEND_VALUE(presenter_type)
-    FRONTEND_VALUE(lazy_renderer_init)
     FRONTEND_VALUE(encoder_type)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
@@ -295,8 +294,6 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(is_rombrowser_recursion_enabled)
     FRONTEND_VALUE(capture_mode)
     FRONTEND_VALUE(stop_capture_at_movie_end)
-    FRONTEND_VALUE(presenter_type)
-    FRONTEND_VALUE(lazy_renderer_init)
     FRONTEND_VALUE(encoder_type)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
@@ -358,6 +355,8 @@ static std::filesystem::path get_config_path()
  */
 static void config_patch(Config &cfg)
 {
+    if (cfg.st_slot < 0 || cfg.st_slot >= SavestateSlots::slot_count) cfg.st_slot = AppConfig::default_config().st_slot;
+
     if (cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Window) &&
         cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Dialog))
         cfg.toast_mode = AppConfig::default_config().toast_mode;
@@ -392,8 +391,6 @@ static void config_patch(Config &cfg)
             cfg.silent_mode_dialog_choices[key] = std::to_string(pair.second);
         }
     }
-
-    Messenger::broadcast<Messenger::Message::ConfigNeedsPatching>(cfg);
 
     cfg.core.cpu_cf = std::isfinite(cfg.core.cpu_cf) ? std::max(cfg.core.cpu_cf, 0.0) : 0.0;
     cfg.core.rcp_lag_factor = std::isfinite(cfg.core.rcp_lag_factor) ? std::max(cfg.core.rcp_lag_factor, 0.0) : 0.0;

@@ -29,7 +29,6 @@
 #include <CaptureManager.hpp>
 #include <Common.Win32/SettingsListView.hpp>
 #include <components/ConfigDialog.hpp>
-#include <lua/LuaRealmManager.hpp>
 #include <Common.Views/Hotkey.hpp>
 #include <string>
 #include <thread>
@@ -37,7 +36,6 @@
 #include <utility>
 #include <vector>
 
-#define WM_EDIT_END (WM_USER + 19)
 #define WM_PLUGIN_DISCOVERY_FINISHED (WM_USER + 22)
 
 PluginDiscoveryResult plugin_discovery_result;
@@ -81,13 +79,6 @@ static std::optional<std::string> readonly_when_vcr_active()
 static std::optional<std::string> readonly_when_capturing()
 {
     if (CaptureManager::is_capturing()) return "The capture needs to be stopped before changing this option";
-    return std::nullopt;
-}
-
-static std::optional<std::string> readonly_when_lua_active()
-{
-    if (!LuaRealmManager::instance().realms().empty())
-        return "All Lua scripts need to be stopped before changing this option";
     return std::nullopt;
 }
 
@@ -535,8 +526,6 @@ std::vector<OptionGroup> get_static_option_groups()
 
     OptionGroup vcr_group = {.id = id++, .name = "VCR"};
 
-    OptionGroup lua_group = {.id = id++, .name = "Lua"};
-
     OptionGroup debug_group = {.id = id++, .name = "Debug"};
 
 #define RPROP(T, x) OptionItem::ReadableProp([] { return AppConfig::default_config().x; })
@@ -903,30 +892,6 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(int32_t, core.is_reset_recording_enabled),
     });
 
-    lua_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Enum,
-        .group_id = lua_group.id,
-        .name = "Presenter",
-        .tooltip =
-            "The presenter type to use for displaying and capturing Lua graphics.\nRecommended: DirectComposition",
-        GENPROPS(int32_t, presenter_type),
-        .possible_values =
-            {
-                std::make_pair("DirectComposition", (int32_t)Config::PresenterType::DirectComposition),
-                std::make_pair("GDI", (int32_t)Config::PresenterType::GDI),
-            },
-        .get_readonly_reason = readonly_when_lua_active,
-    });
-    lua_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Bool,
-        .group_id = lua_group.id,
-        .name = "Lazy Renderer Initialization",
-        .tooltip =
-            "Enables lazy Lua renderer initialization. Greatly speeds up start and stop times for certain scripts.",
-        GENPROPS(int32_t, lazy_renderer_init),
-        .get_readonly_reason = readonly_when_lua_active,
-    });
-
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
@@ -964,45 +929,108 @@ std::vector<OptionGroup> get_static_option_groups()
     });
 
     return {folders_group, interface_group, statusbar_group, piano_roll_group, seek_group, capture_group, core_group,
-        vcr_group, lua_group, debug_group};
+        vcr_group, debug_group};
 }
 
-LRESULT CALLBACK inline_edit_subclass_proc(
+static void position_inline_edit(const TabContext &ctx)
+{
+    if (!ctx.edit_hwnd) return;
+
+    RECT cell{};
+    if (!ListView_GetSubItemRect(ctx.lv_hwnd, ctx.edit_option_item_index, 1, LVIR_BOUNDS, &cell)) return;
+
+    SetWindowPos(ctx.edit_hwnd, nullptr, cell.left, cell.top, cell.right - cell.left, cell.bottom - cell.top,
+        SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+static void finish_inline_edit(TabContext &ctx, bool commit)
+{
+    const auto editor = std::exchange(ctx.edit_hwnd, nullptr);
+    if (!editor) return;
+
+    const auto index = ctx.edit_option_item_index;
+    if (commit)
+    {
+        const auto &item = g_option_items[ctx.item_index_map.at(index)];
+        if (const auto text = get_window_text(editor))
+        {
+            try
+            {
+                item.current_value.set(OptionUtils::parse_number_value(*text, item.current_value.get()));
+            }
+            catch (...)
+            {
+            }
+        }
+    }
+
+    DestroyWindow(editor);
+    ListView_Update(ctx.lv_hwnd, index);
+}
+
+static LRESULT CALLBACK inline_edit_subclass_proc(
     HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
 {
+    auto &ctx = *reinterpret_cast<TabContext *>(ref_data);
     switch (msg)
     {
-    case WM_GETDLGCODE: {
-        if (wparam == VK_RETURN)
+    case WM_GETDLGCODE:
+        if (wparam == VK_RETURN || wparam == VK_ESCAPE)
+            return DefSubclassProc(hwnd, msg, wparam, lparam) | DLGC_WANTMESSAGE;
+        break;
+    case WM_CHAR:
+        if (wparam == VK_RETURN || wparam == VK_ESCAPE)
         {
-            goto apply;
-        }
-        if (wparam == VK_ESCAPE)
-        {
-            DestroyWindow(hwnd);
+            finish_inline_edit(ctx, wparam == VK_RETURN);
+            SetFocus(ctx.lv_hwnd);
+            return 0;
         }
         break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+        return SendMessage(ctx.lv_hwnd, msg, wparam, lparam);
+    case WM_KILLFOCUS: {
+        const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (ctx.edit_hwnd == hwnd) finish_inline_edit(ctx, true);
+        return result;
     }
-    case WM_KILLFOCUS:
-        goto apply;
     case WM_NCDESTROY:
+        if (ctx.edit_hwnd == hwnd) ctx.edit_hwnd = nullptr;
         RemoveWindowSubclass(hwnd, inline_edit_subclass_proc, id);
         break;
     default:
         break;
     }
 
-def:
     return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
 
-apply:
-
-    const auto text = get_window_text(hwnd).value_or("");
-    SendMessage(GetParent(hwnd), WM_EDIT_END, 0, (LPARAM)text.c_str());
-
-    DestroyWindow(hwnd);
-
-    goto def;
+static LRESULT CALLBACK settings_list_subclass_proc(
+    HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
+{
+    auto &ctx = *reinterpret_cast<TabContext *>(ref_data);
+    switch (msg)
+    {
+    case WM_CTLCOLOREDIT:
+        if (reinterpret_cast<HWND>(lparam) == ctx.edit_hwnd) return SendMessage(ctx.hwnd, msg, wparam, lparam);
+        break;
+    case WM_MOUSEWHEEL:
+    case WM_MOUSEHWHEEL:
+    case WM_VSCROLL:
+    case WM_HSCROLL:
+    case LVM_SCROLL:
+    case WM_WINDOWPOSCHANGED: {
+        const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        position_inline_edit(ctx);
+        return result;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, settings_list_subclass_proc, id);
+        break;
+    default:
+        break;
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
 /**
@@ -1015,6 +1043,36 @@ void advance_listview_selection(HWND lvhwnd)
     ListView_SetItemState(lvhwnd, i, 0, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_SetItemState(lvhwnd, i + 1, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_EnsureVisible(lvhwnd, i + 1, false);
+}
+
+static void draw_option_checkbox(HWND lv_hwnd, const NMCUSTOMDRAW &draw, bool checked, bool readonly)
+{
+    RECT cell{};
+    if (!ListView_GetSubItemRect(lv_hwnd, draw.dwItemSpec, 1, LVIR_BOUNDS, &cell)) return;
+
+    const auto dpi = GetDpiForWindow(lv_hwnd);
+    const auto theme = OpenThemeData(GetParent(lv_hwnd), L"BUTTON");
+    const auto state = readonly ? (checked ? CBS_CHECKEDDISABLED : CBS_UNCHECKEDDISABLED)
+                                : (checked ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL);
+
+    SIZE size{};
+    if (!theme || FAILED(GetThemePartSize(theme, draw.hdc, BP_CHECKBOX, state, nullptr, TS_TRUE, &size)))
+    {
+        size = {GetSystemMetricsForDpi(SM_CXMENUCHECK, dpi), GetSystemMetricsForDpi(SM_CYMENUCHECK, dpi)};
+    }
+
+    const auto left = cell.left + MulDiv(6, dpi, 96);
+    const auto top = cell.top + (cell.bottom - cell.top - size.cy) / 2;
+    RECT glyph{left, top, left + size.cx, top + size.cy};
+    if (glyph.right <= cell.right && glyph.top >= cell.top)
+    {
+        if (!theme || FAILED(DrawThemeBackground(theme, draw.hdc, BP_CHECKBOX, state, &glyph, &cell)))
+        {
+            const auto flags = DFCS_BUTTONCHECK | (checked ? DFCS_CHECKED : 0) | (readonly ? DFCS_INACTIVE : 0);
+            DrawFrameControl(draw.hdc, &glyph, DFC_BUTTON, flags);
+        }
+    }
+    if (theme) CloseThemeData(theme);
 }
 
 INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPARAM w_param, const LPARAM l_param)
@@ -1035,30 +1093,6 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         ctx->hwnd = hwnd;
         WinDarkMode::attach(hwnd);
         return TRUE;
-    }
-    case WM_EDIT_END: {
-        auto option_item = g_option_items[ctx->item_index_map.at(ctx->edit_option_item_index)];
-        auto str = reinterpret_cast<char *>(l_param);
-
-        if (option_item.type == OptionItem::Type::Number)
-        {
-            try
-            {
-                option_item.current_value.set(OptionUtils::parse_number_value(str, option_item.current_value.get()));
-            }
-            catch (...)
-            {
-                // ignored
-            }
-        }
-        else
-        {
-            option_item.current_value.set(std::string(str));
-        }
-
-        ListView_Update(ctx->lv_hwnd, ctx->edit_option_item_index);
-
-        break;
     }
     case WM_CONTEXTMENU: {
         int32_t i = ListView_GetNextItem(ctx->lv_hwnd, -1, LVNI_SELECTED);
@@ -1167,7 +1201,49 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         delete ctx;
         ctx = nullptr;
         break;
+    case WM_DESTROY:
+        if (ctx) finish_inline_edit(*ctx, true);
+        break;
     case WM_NOTIFY: {
+        if (lpnmhdr->code == LVN_ENDSCROLL && ctx && lpnmhdr->hwndFrom == ctx->lv_hwnd)
+        {
+            position_inline_edit(*ctx);
+            return FALSE;
+        }
+
+        if (lpnmhdr->code == NM_CUSTOMDRAW && ctx && lpnmhdr->hwndFrom == ctx->lv_hwnd)
+        {
+            const auto draw = reinterpret_cast<NMLVCUSTOMDRAW *>(l_param);
+            LRESULT result = CDRF_DODEFAULT;
+
+            if (draw->nmcd.dwDrawStage == CDDS_PREPAINT)
+            {
+                result = CDRF_NOTIFYITEMDRAW;
+            }
+            else if (draw->nmcd.dwDrawStage == CDDS_ITEMPREPAINT && draw->dwItemType == LVCDI_ITEM)
+            {
+                const auto &item = g_option_items[ctx->item_index_map.at(draw->nmcd.lItemlParam)];
+                if (item.get_readonly_reason().has_value())
+                {
+                    draw->clrText = GetSysColor(COLOR_GRAYTEXT);
+                    result = CDRF_NEWFONT;
+                }
+                if (item.type == OptionItem::Type::Bool) result |= CDRF_NOTIFYPOSTPAINT;
+            }
+            else if (draw->nmcd.dwDrawStage == CDDS_ITEMPOSTPAINT && draw->dwItemType == LVCDI_ITEM)
+            {
+                const auto &item = g_option_items[ctx->item_index_map.at(draw->nmcd.lItemlParam)];
+                if (item.type == OptionItem::Type::Bool)
+                {
+                    draw_option_checkbox(ctx->lv_hwnd, draw->nmcd, std::get<int32_t>(item.current_value.get()) != 0,
+                        item.get_readonly_reason().has_value());
+                }
+            }
+
+            SetWindowLongPtr(hwnd, DWLP_MSGRESULT, result);
+            return TRUE;
+        }
+
         if (lpnmhdr->code == PSN_SETACTIVE)
         {
             g_config.settings_tab = ctx->tab_index;
@@ -1213,7 +1289,6 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
             auto edit_start = [=](size_t i) {
                 auto &global_item = g_option_items[ctx->item_index_map.at(i)];
 
-                // TODO: Perhaps gray out readonly values too?
                 if (global_item.get_readonly_reason().has_value())
                 {
                     return false;
@@ -1227,49 +1302,37 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                     return true;
                 }
 
-                if (ctx->edit_hwnd)
-                {
-                    DestroyWindow(ctx->edit_hwnd);
-                }
-
+                finish_inline_edit(*ctx, true);
+                ListView_EnsureVisible(ctx->lv_hwnd, i, FALSE);
                 ctx->edit_option_item_index = i;
 
-                RECT item_rect{};
-                ListView_GetSubItemRect(ctx->lv_hwnd, i, 1, LVIR_LABEL, &item_rect);
-
-                RECT lv_rect{};
-                GetClientRect(ctx->lv_hwnd, &lv_rect);
-
-                item_rect.right = lv_rect.right;
-
-                ctx->edit_hwnd = CreateWindowEx(WS_EX_CLIENTEDGE, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                    item_rect.left, item_rect.top, item_rect.right - item_rect.left, item_rect.bottom - item_rect.top,
-                    ctx->hwnd, 0, g_main_ctx.hinst, 0);
-                SendMessage(ctx->edit_hwnd, WM_SETFONT, (WPARAM)SendMessage(ctx->lv_hwnd, WM_GETFONT, 0, 0), 0);
-
-                SetWindowSubclass(ctx->edit_hwnd, inline_edit_subclass_proc, 0, 0);
-                WinDarkMode::attach(ctx->edit_hwnd);
-
                 const auto value = global_item.current_value.get();
-                Edit_SetText(ctx->edit_hwnd, OptionUtils::to_str_default(OptionUtils::get_number_value(value)).c_str());
+                const auto text = OptionUtils::to_str_default(OptionUtils::get_number_value(value));
+                const auto editor =
+                    CreateWindowEx(WS_EX_CLIENTEDGE, "EDIT", text.c_str(), WS_CHILD | WS_CLIPSIBLINGS | ES_AUTOHSCROLL,
+                        0, 0, 0, 0, ctx->lv_hwnd, nullptr, g_main_ctx.hinst, nullptr);
+                if (!editor) return false;
+                if (!SetWindowSubclass(editor, inline_edit_subclass_proc, 0, reinterpret_cast<DWORD_PTR>(ctx)))
+                {
+                    DestroyWindow(editor);
+                    return false;
+                }
 
-                PostMessage(ctx->hwnd, WM_NEXTDLGCTL, (WPARAM)ctx->edit_hwnd, TRUE);
-
-                ListView_RedrawItems(ctx->lv_hwnd, 0, ListView_GetItemCount(ctx->lv_hwnd));
+                ctx->edit_hwnd = editor;
+                SendMessage(editor, WM_SETFONT, SendMessage(ctx->lv_hwnd, WM_GETFONT, 0, 0), FALSE);
+                WinDarkMode::attach(editor);
+                position_inline_edit(*ctx);
+                SetWindowPos(
+                    editor, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetFocus(editor);
+                Edit_SetSel(editor, 0, -1);
                 return true;
             };
 
             auto get_item_image = [=](size_t i) {
                 const auto &global_item = g_option_items[ctx->item_index_map.at(i)];
-
-                int32_t image = global_item.initial_value.get() == global_item.current_value.get() ? 50 : 1;
-
-                if (global_item.get_readonly_reason().has_value())
-                {
-                    image = 0;
-                }
-
-                return image;
+                if (global_item.initial_value.get() == global_item.current_value.get()) return I_IMAGENONE;
+                return WinDarkMode::effective_theme() == WinDarkMode::EffectiveTheme::Dark ? 0 : 1;
             };
 
             auto get_item_text = [=](size_t i, size_t subitem) {
@@ -1280,10 +1343,11 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                     return global_item.get_name();
                 }
 
-                return global_item.get_value_name();
+                return global_item.type == OptionItem::Type::Bool ? std::string{} : global_item.get_value_name();
             };
 
             ctx->lv_hwnd = SettingsListView::create({
+                .hinstance = g_main_ctx.hinst,
                 .dlg_hwnd = hwnd,
                 .rect = grid_rect,
                 .on_edit_start = edit_start,
@@ -1293,12 +1357,14 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                 .get_item_text = get_item_text,
                 .get_item_image = get_item_image,
             });
+            SetWindowSubclass(ctx->lv_hwnd, settings_list_subclass_proc, 0, reinterpret_cast<DWORD_PTR>(ctx));
         }
 
         if (lpnmhdr->code == PSN_KILLACTIVE)
         {
+            finish_inline_edit(*ctx, true);
             if (ctx->lv_hwnd) DestroyWindow(ctx->lv_hwnd);
-            if (ctx->edit_hwnd) DestroyWindow(ctx->edit_hwnd);
+            ctx->lv_hwnd = nullptr;
         }
 
         return SettingsListView::notify(hwnd, ctx->lv_hwnd, l_param, w_param);
@@ -1420,13 +1486,6 @@ void ConfigDialog::show_app_settings()
         .pszTitle = "Capture",
         .pfnDlgProc = generic_tab_proc,
         .lParam = (LPARAM) new TabContext({.tab_index = psp.size(), .groups = {"Capture"}}),
-    });
-
-    psp.push_back({
-        .pszTemplate = MAKEINTRESOURCE(IDD_SETTINGS_GENERAL),
-        .pszTitle = "Lua",
-        .pfnDlgProc = generic_tab_proc,
-        .lParam = (LPARAM) new TabContext({.tab_index = psp.size(), .groups = {"Lua"}}),
     });
 
     std::vector<std::string> hotkey_groups;
