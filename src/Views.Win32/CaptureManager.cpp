@@ -198,19 +198,19 @@ void readscreen_hybrid()
 
 void read_screen()
 {
-    if (g_config.capture_mode == 0)
+    if (g_config.capture_mode == Config::CaptureMode::Plugin)
     {
         readscreen_plugin();
     }
-    else if (g_config.capture_mode == 1)
+    else if (g_config.capture_mode == Config::CaptureMode::Window)
     {
         readscreen_window();
     }
-    else if (g_config.capture_mode == 2)
+    else if (g_config.capture_mode == Config::CaptureMode::Screen)
     {
         readscreen_desktop();
     }
-    else if (g_config.capture_mode == 3)
+    else if (g_config.capture_mode == Config::CaptureMode::Hybrid)
     {
         readscreen_hybrid();
     }
@@ -226,7 +226,9 @@ void read_screen()
  */
 static bool check_readscreen_available()
 {
-    if ((g_config.capture_mode == 0 || g_config.capture_mode == 3) && !PluginUtil::mge_available())
+    if ((g_config.capture_mode == Config::CaptureMode::Plugin ||
+            g_config.capture_mode == Config::CaptureMode::Hybrid) &&
+        !PluginUtil::mge_available())
     {
         DialogService::show_dialog(readscreen_missing_msg, "Capture", CoreMessageTone::Error);
         return false;
@@ -237,11 +239,13 @@ static bool check_readscreen_available()
 
 void get_video_dimensions(int32_t *width, int32_t *height)
 {
-    if (g_config.capture_mode == 0)
+    if (g_config.capture_mode == Config::CaptureMode::Plugin)
     {
         MGECompositor::get_video_size(width, height);
     }
-    else if (g_config.capture_mode == 1 || g_config.capture_mode == 2 || g_config.capture_mode == 3)
+    else if (g_config.capture_mode == Config::CaptureMode::Window ||
+             g_config.capture_mode == Config::CaptureMode::Screen ||
+             g_config.capture_mode == Config::CaptureMode::Hybrid)
     {
         const auto info = get_window_info();
         *width = info.width & ~3;

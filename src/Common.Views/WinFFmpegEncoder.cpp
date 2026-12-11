@@ -98,13 +98,14 @@ std::optional<std::string> WinFFmpegEncoder::start(Params params)
     memset(&m_si, 0, sizeof(m_si));
     memset(&m_pi, 0, sizeof(m_pi));
 
-    if (!CreateProcess(g_config.ffmpeg_path.c_str(), const_cast<char *>(options.data()), nullptr, nullptr, FALSE, 0,
-            nullptr, nullptr, &m_si, &m_pi))
+    const auto ffmpeg_path = g_config.ffmpeg_path.string();
+    if (!CreateProcess(ffmpeg_path.c_str(), const_cast<char *>(options.data()), nullptr, nullptr, FALSE, 0, nullptr,
+            nullptr, &m_si, &m_pi))
     {
         g_view_logger->error("[WinFFmpegEncoder] CreateProcess failed ({}).", GetLastError());
         CloseHandle(m_pipe);
         CloseHandle(m_pipe_write_event);
-        return std::format("Failed to start ffmpeg process! Does ffmpeg exist on disk at '{}'?", g_config.ffmpeg_path);
+        return std::format("Failed to start ffmpeg process! Does ffmpeg exist on disk at '{}'?", ffmpeg_path);
     }
 
     {

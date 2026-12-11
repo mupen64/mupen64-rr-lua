@@ -153,7 +153,7 @@ static void load_recent_rom(size_t i)
         return;
     }
 
-    const auto path = g_config.recent_rom_paths[i];
+    const auto path = g_config.recent_rom_paths[i].string();
 
     ActionManager::invoke(AppActions::LOAD_ROM_DIRECT, false, true, {{"path", path}});
 }
@@ -631,7 +631,7 @@ static void load_recent_movie(size_t i)
         return;
     }
 
-    const auto path = g_config.recent_movie_paths[i];
+    const auto path = g_config.recent_movie_paths[i].string();
 
     g_config.core.vcr_readonly = true;
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
@@ -782,7 +782,7 @@ static void start_capture_direct(const ActionManager::action_argument_map &param
     const auto path = params.at("path");
     const auto ask_preset = params.at("ask_preset") == "1";
 
-    CaptureManager::start_capture(path, (Config::EncoderType)g_config.encoder_type, ask_preset);
+    CaptureManager::start_capture(path, g_config.encoder_type, ask_preset);
 }
 
 static void start_capture_normal()
@@ -879,7 +879,7 @@ static void load_recent_script(size_t i)
         return;
     }
 
-    const auto path = g_config.recent_lua_script_paths[i];
+    const auto path = g_config.recent_lua_script_paths[i].string();
 
     ActionManager::invoke(AppActions::LOAD_SCRIPT_DIRECT, false, true, {{"path", path}});
 }
@@ -1004,7 +1004,7 @@ static void add_action(const std::string &path,
 }
 
 static void generate_path_recent_menu(const std::string &base_path, const Hotkey &load_first_hotkey,
-    std::vector<std::string> *paths, int32_t *frozen, const std::function<void(size_t)> &callback)
+    std::vector<std::filesystem::path> *paths, bool *frozen, const std::function<void(size_t)> &callback)
 {
     const auto freeze_action = std::format("{} > Freeze ---", base_path);
 
@@ -1014,7 +1014,7 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
     };
 
     const auto toggle_frozen = [=] {
-        *frozen = *frozen == 0 ? 1 : 0;
+        *frozen = !*frozen;
         ActionManager::notify_active_changed(freeze_action);
     };
 
@@ -1028,7 +1028,7 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
         const auto get_display_name = [=] -> std::string {
             if (paths->size() > i)
             {
-                return std::filesystem::path(paths->at(i)).filename().string();
+                return paths->at(i).filename().string();
             }
             return "(nothing)";
         };

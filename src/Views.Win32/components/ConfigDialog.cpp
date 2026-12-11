@@ -484,19 +484,19 @@ INT_PTR CALLBACK plugins_cfg(const HWND hwnd, const UINT message, const WPARAM w
         {
             if (const auto plugin = get_selected_plugin(hwnd, IDC_COMBO_GFX); plugin != nullptr)
             {
-                g_config.selected_video_plugin = plugin->path().string();
+                g_config.selected_video_plugin = plugin->path();
             }
             if (const auto plugin = get_selected_plugin(hwnd, IDC_COMBO_SOUND); plugin != nullptr)
             {
-                g_config.selected_audio_plugin = plugin->path().string();
+                g_config.selected_audio_plugin = plugin->path();
             }
             if (const auto plugin = get_selected_plugin(hwnd, IDC_COMBO_INPUT); plugin != nullptr)
             {
-                g_config.selected_input_plugin = plugin->path().string();
+                g_config.selected_input_plugin = plugin->path();
             }
             if (const auto plugin = get_selected_plugin(hwnd, IDC_COMBO_RSP); plugin != nullptr)
             {
-                g_config.selected_rsp_plugin = plugin->path().string();
+                g_config.selected_rsp_plugin = plugin->path();
             }
         }
         break;
@@ -528,12 +528,12 @@ std::vector<OptionGroup> get_static_option_groups()
 
     OptionGroup debug_group = {.id = id++, .name = "Debug"};
 
-#define RPROP(T, x) OptionItem::ReadableProp([] { return AppConfig::default_config().x; })
+#define RPROP(T, x) OptionItem::ReadableProp([] { return static_cast<T>(AppConfig::default_config().x); })
 
 #define RWPROP(T, x, c)                                                                                                \
-    OptionItem::WritableProp([] { return g_config.x; },                                                                \
+    OptionItem::WritableProp([] { return static_cast<T>(g_config.x); },                                                \
         [](const OptionItem::DataVariant &value) {                                                                     \
-            g_config.x = std::get<T>(value);                                                                           \
+            g_config.x = static_cast<decltype(g_config.x)>(std::get<T>(value));                                        \
             do                                                                                                         \
             {                                                                                                          \
                 c                                                                                                      \
@@ -546,28 +546,28 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = folders_group.id,
         .name = "ROMs",
         .tooltip = "The path to the ROM folder.",
-        GENPROPS(std::string, rom_directory)});
+        GENPROPS(std::filesystem::path, rom_directory)});
     folders_group.items.push_back({.type = OptionItem::Type::Folder,
         .group_id = folders_group.id,
         .name = "Plugins",
         .tooltip = "The path to the plugin folder.",
-        GENPROPS(std::string, plugins_directory, { g_plugin_discovery_rescan = true; })});
+        GENPROPS(std::filesystem::path, plugins_directory, { g_plugin_discovery_rescan = true; })});
     folders_group.items.push_back({.type = OptionItem::Type::Folder,
         .group_id = folders_group.id,
         .name = "Save Data",
         .tooltip = "The path to the save data folder.",
-        GENPROPS(std::string, saves_directory),
+        GENPROPS(std::filesystem::path, saves_directory),
         .get_readonly_reason = readonly_when_emu_running});
     folders_group.items.push_back({.type = OptionItem::Type::Folder,
         .group_id = folders_group.id,
         .name = "Screenshots",
         .tooltip = "The path to the screenshot folder.",
-        GENPROPS(std::string, screenshots_directory)});
+        GENPROPS(std::filesystem::path, screenshots_directory)});
     folders_group.items.push_back({.type = OptionItem::Type::Folder,
         .group_id = folders_group.id,
         .name = "Backup Folder",
         .tooltip = "The path to the movie backup folder.",
-        GENPROPS(std::string, backups_directory)});
+        GENPROPS(std::filesystem::path, backups_directory)});
 
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
         .group_id = interface_group.id,
@@ -575,26 +575,26 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "The UI theme to use.",
         GENPROPS(int32_t, theme),
         .possible_values = {
-            std::make_pair("Light", 0),
-            std::make_pair("Dark", 1),
-            std::make_pair("System", 2),
+            std::make_pair("Light", static_cast<int32_t>(Config::Theme::Light)),
+            std::make_pair("Dark", static_cast<int32_t>(Config::Theme::Dark)),
+            std::make_pair("System", static_cast<int32_t>(Config::Theme::System)),
         }});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
         .name = "Pause when unfocused",
         .tooltip = "Pause emulation when the main window isn't in focus.",
-        GENPROPS(int32_t, is_unfocused_pause_enabled)});
+        GENPROPS(bool, is_unfocused_pause_enabled)});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
         .name = "Automatic Update Checking",
         .tooltip = "Enables automatic update checking. Requires an internet connection.",
-        GENPROPS(int32_t, automatic_update_checking)});
+        GENPROPS(bool, automatic_update_checking)});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
         .name = "Silent Mode",
         .tooltip = "Suppresses all dialogs and chooses reasonable defaults for multiple-choice dialogs.\nCan cause "
                    "data loss during normal usage; only enable in automation scenarios!",
-        GENPROPS(int32_t, silent_mode)});
+        GENPROPS(bool, silent_mode)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
         .group_id = interface_group.id,
         .name = "Toast Mode",
@@ -602,53 +602,53 @@ std::vector<OptionGroup> get_static_option_groups()
                    "Dialog - Toasts are shown in modal dialogs.",
         GENPROPS(int32_t, toast_mode),
         .possible_values = {
-            std::make_pair("Window", (int32_t)Config::ToastMode::Window),
-            std::make_pair("Dialog", (int32_t)Config::ToastMode::Dialog),
+            std::make_pair("Window", static_cast<int32_t>(Config::ToastMode::Window)),
+            std::make_pair("Dialog", static_cast<int32_t>(Config::ToastMode::Dialog)),
         }});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
         .name = "Keep working directory",
         .tooltip = "Keep the working directory specified by the caller program at startup.\nWhen "
                    "disabled, mupen changes the working directory to its current path.",
-        GENPROPS(int32_t, keep_default_working_directory)});
+        GENPROPS(bool, keep_default_working_directory)});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
         .name = "Auto-increment Slot",
         .tooltip = "Automatically increment the save slot upon saving a state.",
-        GENPROPS(int32_t, increment_slot)});
+        GENPROPS(bool, increment_slot)});
 
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Legacy statusbar",
         .tooltip = "Use the legacy text-only statusbar instead of the default one.",
-        GENPROPS(int32_t, use_legacy_statusbar)});
+        GENPROPS(bool, use_legacy_statusbar)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Show movie VIs",
         .tooltip = "Show vertical interrupts in addition to input samples in the statusbar's movie segment.\n"
                    "Can also be toggled by clicking the segment.",
-        GENPROPS(int32_t, statusbar_show_movie_vis)});
+        GENPROPS(bool, statusbar_show_movie_vis)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Zero-index",
         .tooltip = "Show indicies in the statusbar, such as VCR frame counts, relative to 0 instead of 1.",
-        GENPROPS(int32_t, vcr_0_index)});
+        GENPROPS(bool, vcr_0_index)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Scale down to fit window",
         .tooltip = "Whether the statusbar is allowed to scale its segments down.",
-        GENPROPS(int32_t, statusbar_scale_down)});
+        GENPROPS(bool, statusbar_scale_down)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
         .name = "Scale up to fill window",
         .tooltip = "Whether the statusbar is allowed to scale its segments up.",
-        GENPROPS(int32_t, statusbar_scale_up)});
+        GENPROPS(bool, statusbar_scale_up)});
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = piano_roll_group.id,
         .name = "Constrain edit to column",
         .tooltip = "Whether piano roll edits are constrained to the column they started on.",
-        GENPROPS(int32_t, piano_roll_constrain_edit_to_column),
+        GENPROPS(bool, piano_roll_constrain_edit_to_column),
     });
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
@@ -662,14 +662,14 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = piano_roll_group.id,
         .name = "Keep selection visible",
         .tooltip = "Whether the piano roll will try to keep the selection visible.",
-        GENPROPS(int32_t, piano_roll_keep_selection_visible),
+        GENPROPS(bool, piano_roll_keep_selection_visible),
     });
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = piano_roll_group.id,
         .name = "Keep playhead visible",
         .tooltip = "Whether the piano roll will try to keep the playhead visible.",
-        GENPROPS(int32_t, piano_roll_keep_playhead_visible),
+        GENPROPS(bool, piano_roll_keep_playhead_visible),
     });
 
     seek_group.items.emplace_back(OptionItem{
@@ -706,8 +706,8 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(int32_t, encoder_type),
         .possible_values =
             {
-                std::make_pair("VFW", (int32_t)Config::EncoderType::VFW),
-                std::make_pair("FFmpeg", (int32_t)Config::EncoderType::FFmpeg),
+                std::make_pair("VFW", static_cast<int32_t>(Config::EncoderType::VFW)),
+                std::make_pair("FFmpeg", static_cast<int32_t>(Config::EncoderType::FFmpeg)),
             },
         .get_readonly_reason = readonly_when_capturing,
     });
@@ -722,10 +722,10 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(int32_t, capture_mode),
         .possible_values =
             {
-                std::make_pair("Plugin", 0),
-                std::make_pair("Window", 1),
-                std::make_pair("Screen", 2),
-                std::make_pair("Hybrid", 3),
+                std::make_pair("Plugin", static_cast<int32_t>(Config::CaptureMode::Plugin)),
+                std::make_pair("Window", static_cast<int32_t>(Config::CaptureMode::Window)),
+                std::make_pair("Screen", static_cast<int32_t>(Config::CaptureMode::Screen)),
+                std::make_pair("Hybrid", static_cast<int32_t>(Config::CaptureMode::Hybrid)),
             },
         .get_readonly_reason = readonly_when_capturing,
     });
@@ -734,14 +734,14 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = capture_group.id,
         .name = "Stop at Movie End",
         .tooltip = "Whether capturing is automatically stopped when a movie ends.",
-        GENPROPS(int32_t, stop_capture_at_movie_end),
+        GENPROPS(bool, stop_capture_at_movie_end),
     });
     capture_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::String,
+        .type = OptionItem::Type::Path,
         .group_id = capture_group.id,
         .name = "FFmpeg Path",
         .tooltip = "The path to the FFmpeg executable to use for capturing.",
-        GENPROPS(std::string, ffmpeg_path),
+        GENPROPS(std::filesystem::path, ffmpeg_path),
         .get_readonly_reason = readonly_when_capturing,
     });
     capture_group.items.emplace_back(OptionItem{
@@ -774,7 +774,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = core_group.id,
         .name = "Undo Savestate Load",
         .tooltip = "Whether undo savestate load functionality is enabled.",
-        GENPROPS(int32_t, core.st_undo_load),
+        GENPROPS(bool, core.st_undo_load),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
@@ -788,14 +788,14 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = core_group.id,
         .name = "WiiVC Mode",
         .tooltip = "Enables WiiVC emulation.",
-        GENPROPS(int32_t, core.wii_vc_emulation),
+        GENPROPS(bool, core.wii_vc_emulation),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = core_group.id,
         .name = "Emulate RCP Lag",
         .tooltip = "Enables RCP lag emulation, which is a more accurate emulation of lag frames.",
-        GENPROPS(int32_t, core.rcp_lag_emulation),
+        GENPROPS(bool, core.rcp_lag_emulation),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
@@ -816,7 +816,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = core_group.id,
         .name = "Emulate Float Crashes",
         .tooltip = "Emulate float operation-related crashes which would also crash on real hardware",
-        GENPROPS(int32_t, core.float_exception_emulation),
+        GENPROPS(bool, core.float_exception_emulation),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -824,7 +824,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Emulate SD Card",
         .tooltip =
             "Enable SD card emulation.\nRequires a VHD-formatted SD card file named card.vhd in the save data folder.",
-        GENPROPS(int32_t, core.use_summercart),
+        GENPROPS(bool, core.use_summercart),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -832,7 +832,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Instant Savestate Update",
         .tooltip = "Saves and loads game graphics to savestates to allow instant graphics updates when loading "
                    "savestates.\nGreatly increases savestate saving and loading time.",
-        GENPROPS(int32_t, core.st_screenshot),
+        GENPROPS(bool, core.st_screenshot),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -840,7 +840,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Fast Savestates",
         .tooltip = "Compress savestates using LZ4, faster than GZip.\nDisable to create savestates that are "
                    "compatible with older Mupen versions.",
-        GENPROPS(int32_t, core.st_lz4),
+        GENPROPS(bool, core.st_lz4),
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
@@ -857,7 +857,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Movie Backups",
         .tooltip = "Generate a backup of the currently recorded movie when loading a savestate.\nBackups are saved in "
                    "the backups folder.",
-        GENPROPS(int32_t, core.vcr_backups),
+        GENPROPS(bool, core.vcr_backups),
     });
     vcr_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -866,7 +866,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Whether movies are written using the new extended format.\nUseful when opening movies in external "
                    "programs which don't handle the new format correctly.\nIf disabled, the extended format sections "
                    "are set to 0.",
-        GENPROPS(int32_t, core.vcr_write_extended_format),
+        GENPROPS(bool, core.vcr_write_extended_format),
     });
     vcr_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -874,7 +874,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Record Resets",
         .tooltip = "Record manually performed resets to the current movie.\nThese resets will be repeated when the "
                    "movie is played back.",
-        GENPROPS(int32_t, core.is_reset_recording_enabled),
+        GENPROPS(bool, core.is_reset_recording_enabled),
     });
 
     debug_group.items.emplace_back(OptionItem{
@@ -882,14 +882,14 @@ std::vector<OptionGroup> get_static_option_groups()
         .group_id = debug_group.id,
         .name = "Audio Delay",
         .tooltip = "Whether to delay audio interrupts.",
-        GENPROPS(int32_t, core.is_audio_delay_enabled),
+        GENPROPS(bool, core.is_audio_delay_enabled),
     });
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
         .name = "Compiled Jump",
         .tooltip = "Whether the Dynamic Recompiler core compiles jumps.",
-        GENPROPS(int32_t, core.is_compiled_jump_enabled),
+        GENPROPS(bool, core.is_compiled_jump_enabled),
     });
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -898,7 +898,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
                    "option for legacy compatibility, where those comparisons return true.\n"
                    "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
-        GENPROPS(int32_t, core.c_eq_s_nan_accurate),
+        GENPROPS(bool, core.c_eq_s_nan_accurate),
         .get_readonly_reason = readonly_when_emu_running,
     });
     debug_group.items.emplace_back(OptionItem{
@@ -909,7 +909,7 @@ std::vector<OptionGroup> get_static_option_groups()
                    "instant.\nThe RDP consumes the RSP's output, so on hardware it always finishes later. The legacy "
                    "behaviour signals both at once, but is kept as the default for backwards-compatibility.\nEnabling "
                    "this desynchronizes movies recorded with the legacy timing.",
-        GENPROPS(int32_t, core.accurate_rdp_completion),
+        GENPROPS(bool, core.accurate_rdp_completion),
         .get_readonly_reason = readonly_when_emu_running,
     });
 
@@ -1133,8 +1133,8 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
             ListView_Update(ctx->lv_hwnd, i);
             break;
         case 5: {
-            const auto path = std::get<std::string>(option_item.current_value.get());
-            ShellExecute(hwnd, "open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            const auto path = std::get<std::filesystem::path>(option_item.current_value.get());
+            ShellExecuteW(hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             break;
         }
         case 3: {
@@ -1220,7 +1220,7 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
                 const auto &item = g_option_items[ctx->item_index_map.at(draw->nmcd.lItemlParam)];
                 if (item.type == OptionItem::Type::Bool)
                 {
-                    draw_option_checkbox(ctx->lv_hwnd, draw->nmcd, std::get<int32_t>(item.current_value.get()) != 0,
+                    draw_option_checkbox(ctx->lv_hwnd, draw->nmcd, std::get<bool>(item.current_value.get()),
                         item.get_readonly_reason().has_value());
                 }
             }
