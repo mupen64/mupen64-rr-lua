@@ -14,27 +14,6 @@
 
 struct Config
 {
-    /**
-     * \brief Synchronization modes the capture manager can abide by
-     */
-    enum class Sync
-    {
-        /**
-         * \brief Video and Audio streams are not kept in sync
-         */
-        None,
-
-        /**
-         * \brief The audio stream dictates the video stream's rate
-         */
-        Audio,
-
-        /**
-         * \brief The video stream dictates the audio stream's rate
-         */
-        Video,
-    };
-
     enum class EncoderType
     {
         VFW,
@@ -191,15 +170,6 @@ struct Config
     /// FFmpeg binary path
     /// </summary>
     std::filesystem::path ffmpeg_path = "C:\\ffmpeg\\bin\\ffmpeg.exe";
-
-    /// <summary>
-    /// The audio-video synchronization mode
-    /// <para/>
-    /// 0 - No Sync
-    /// 1 - Audio Sync
-    /// 2 - Video Sync
-    /// </summary>
-    Sync synchronization_mode = Sync::Audio;
 
     /// <summary>
     /// When enabled, mupen won't change the working directory to its current path at startup

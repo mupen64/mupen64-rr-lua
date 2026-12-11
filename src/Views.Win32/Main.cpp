@@ -209,16 +209,6 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
     }
 }
 
-void ai_len_changed()
-{
-    if (!CaptureManager::is_capturing())
-    {
-        return;
-    }
-
-    CaptureManager::ai_len_changed();
-}
-
 static std::string get_titlebar_text()
 {
     auto text = get_mupen_name();
@@ -840,7 +830,7 @@ static CoreResult init_core()
         if (CaptureManager::is_capturing()) CaptureManager::input();
     };
     g_main_ctx.core.callbacks.interval = [] { LuaRealmManager::instance().call_interval(); };
-    g_main_ctx.core.callbacks.ai_len_changed = ai_len_changed;
+    g_main_ctx.core.callbacks.new_audio_available = CaptureManager::new_audio_available;
     g_main_ctx.core.callbacks.play_movie = [] { LuaRealmManager::instance().call_play_movie(); };
     g_main_ctx.core.callbacks.stop_movie = [] {
         LuaRealmManager::instance().call_stop_movie();
@@ -850,7 +840,10 @@ static CoreResult init_core()
         if (g_config.stop_capture_at_movie_end && CaptureManager::is_capturing()) CaptureManager::stop_capture();
     };
     g_main_ctx.core.callbacks.save_state = [] { LuaRealmManager::instance().call_save_state(); };
-    g_main_ctx.core.callbacks.load_state = [] { LuaRealmManager::instance().call_load_state(); };
+    g_main_ctx.core.callbacks.load_state = [] {
+        CaptureManager::discard_pending_audio();
+        LuaRealmManager::instance().call_load_state();
+    };
     g_main_ctx.core.callbacks.reset = [] { LuaRealmManager::instance().call_reset(); };
     g_main_ctx.core.callbacks.seek_completed = [] {
         Messenger::broadcast<Messenger::Message::SeekCompleted>();

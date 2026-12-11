@@ -8,7 +8,6 @@
 #include <Common.Views/WinVFWEncoder.hpp>
 #include <Common.Views/App.hpp>
 
-#include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Resampler.hpp>
 #include <cstddef>
@@ -178,47 +177,9 @@ uint32_t shortHash(const uint8_t *d, size_t n)
     return h;
 }
 
-bool WinVFWEncoder::append_video(uint8_t *image)
+bool WinVFWEncoder::append_audio(std::span<const int16_t> pcm, uint32_t source_rate)
 {
-    const auto hash = shortHash(image, m_params.width * m_params.height * 4);
-
-    if (g_config.synchronization_mode == Config::Sync::Video || g_config.synchronization_mode == Config::Sync::None)
-    {
-        g_view_logger->trace("video buffer hash {:08X}", hash);
-
-        if (!append_video_impl(image)) return false;
-        m_video_frame++;
-        return true;
-    }
-
-    const double drift = m_audio_frame - static_cast<double>(m_video_frame);
-    constexpr double drift_threshold = 3.0;
-
-    // Video is ahead of audio, drop frame
-    if (drift < -drift_threshold)
-    {
-        return true;
-    }
-
-    if (!append_video_impl(image)) return false;
-    m_video_frame++;
-
-    // Audio is ahead of video, duplicate frame
-    if (drift > drift_threshold)
-    {
-        if (!append_video_impl(image)) return false;
-        m_video_frame++;
-    }
-
-    return true;
-}
-
-bool WinVFWEncoder::append_audio(uint8_t *audio, size_t length, uint8_t bitrate, uint32_t source_rate)
-{
-    if (length < 4 || bitrate != 16) return true;
-
-    const std::span input(reinterpret_cast<const short *>(audio), length / sizeof(short));
-    if (!m_resampler.process(input, source_rate, m_sound_format.nSamplesPerSec, true)) return false;
+    if (!m_resampler.process(pcm, source_rate, m_sound_format.nSamplesPerSec)) return false;
 
     auto output = m_resampler.output();
     if (output.empty()) return true;
@@ -236,14 +197,17 @@ bool WinVFWEncoder::append_audio(uint8_t *audio, size_t length, uint8_t bitrate,
     }
 
     m_sample += frames;
-    m_audio_frame += static_cast<double>(frames) * m_params.fps / m_sound_format.nSamplesPerSec;
 
     m_avi_file_size += bytes;
 
     return true;
 }
-bool WinVFWEncoder::append_video_impl(uint8_t *image)
+
+bool WinVFWEncoder::append_video(uint8_t *image)
 {
+    const auto hash = shortHash(image, m_params.width * m_params.height * 4);
+    g_view_logger->trace("video buffer hash {:08X}", hash);
+
     LONG written_len = 0;
     BOOL ret = AVIStreamWrite(
         m_compressed_video_stream, m_frame++, 1, image, m_info_hdr.biSizeImage, AVIIF_KEYFRAME, NULL, &written_len);
