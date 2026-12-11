@@ -27,7 +27,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 #include <ranges>
 #include <string>
 #include <unordered_map>
@@ -104,6 +104,14 @@ template <class T> static bool convert_from_json(const json &j, T &value)
 {
     if (j.is_null()) return false;
     value = j.get<T>();
+    return true;
+}
+
+static bool convert_from_json(const json &j, bool &value)
+{
+    if (j.is_null()) return false;
+    // Older configs stored frontend flags as integers.
+    value = j.is_number() ? j.get<int32_t>() != 0 : j.get<bool>();
     return true;
 }
 
@@ -196,7 +204,6 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
     FRONTEND_VALUE(ffmpeg_path)
-    FRONTEND_VALUE(synchronization_mode)
     FRONTEND_VALUE(keep_default_working_directory)
     FRONTEND_VALUE(lua_script_path)
     FRONTEND_VALUE(recent_lua_script_paths)
@@ -298,7 +305,6 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
     FRONTEND_VALUE(ffmpeg_path)
-    FRONTEND_VALUE(synchronization_mode)
     FRONTEND_VALUE(keep_default_working_directory)
     FRONTEND_VALUE(lua_script_path)
     FRONTEND_VALUE(recent_lua_script_paths)
@@ -357,8 +363,7 @@ static void config_patch(Config &cfg)
 {
     if (cfg.st_slot < 0 || cfg.st_slot >= SavestateSlots::slot_count) cfg.st_slot = AppConfig::default_config().st_slot;
 
-    if (cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Window) &&
-        cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Dialog))
+    if (cfg.toast_mode != Config::ToastMode::Window && cfg.toast_mode != Config::ToastMode::Dialog)
         cfg.toast_mode = AppConfig::default_config().toast_mode;
 
 #ifdef _WIN32

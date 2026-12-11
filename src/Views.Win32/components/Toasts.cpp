@@ -314,7 +314,7 @@ void show(const ToastData &data)
         const auto silenced = g_config.silenced_notifications.find(data.id);
         if (silenced != g_config.silenced_notifications.end() && silenced->second) return;
 
-        switch ((Config::ToastMode)g_config.toast_mode)
+        switch (g_config.toast_mode)
         {
         case Config::ToastMode::Window:
             show_impl(data);

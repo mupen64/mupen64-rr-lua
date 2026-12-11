@@ -1652,22 +1652,20 @@ int32_t check_cop1_unusable()
     return 0;
 }
 
+uint32_t peek_count()
+{
+    const auto addr = interpcore ? interp_addr : PC->addr;
+    return core_Count + (addr - last_addr) / 2;
+}
+
 void update_count()
 {
-    if (interpcore)
+    if (!interpcore && PC->addr < last_addr)
     {
-        core_Count = core_Count + (interp_addr - last_addr) / 2;
-        last_addr = interp_addr;
+        g_core->log_info("PC->addr < last_addr");
     }
-    else
-    {
-        if (PC->addr < last_addr)
-        {
-            g_core->log_info("PC->addr < last_addr");
-        }
-        core_Count = core_Count + (PC->addr - last_addr) / 2;
-        last_addr = PC->addr;
-    }
+    core_Count = peek_count();
+    last_addr = interpcore ? interp_addr : PC->addr;
 }
 
 void init_blocks()

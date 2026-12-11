@@ -12,9 +12,12 @@
 #include <Common.Views/Hotkey.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <concepts>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 constexpr auto flat_field_key = "config";
@@ -28,7 +31,9 @@ static std::string ini_cleanup_field(std::string field_name)
     return field_name;
 }
 
-static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &field_name, int32_t *value)
+template <typename T>
+    requires(std::same_as<T, int32_t> || std::same_as<T, bool> || std::is_enum_v<T>)
+static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &field_name, T *value)
 {
     const auto key = ini_cleanup_field(field_name);
 
@@ -38,7 +43,7 @@ static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &
     {
         return;
     }
-    *value = std::stoi(ini[flat_field_key][key]);
+    *value = static_cast<T>(std::stoi(ini[flat_field_key][key]));
 }
 
 static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &field_name, double *value)
@@ -67,8 +72,9 @@ static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &
     *value = std::stoull(ini[flat_field_key][key]);
 }
 
-// !!!
-static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &field_name, std::string &value)
+template <typename T>
+    requires(std::same_as<T, std::string> || std::same_as<T, std::filesystem::path>)
+static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &field_name, T &value)
 {
     const auto key = ini_cleanup_field(field_name);
 
@@ -83,9 +89,8 @@ static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &
     value = ini[flat_field_key][key];
 }
 
-// !!!
-static void ini_handle_config_value(
-    mINI::INIStructure &ini, const std::string &field_name, std::vector<std::string> &value)
+template <typename T>
+static void ini_handle_config_value(mINI::INIStructure &ini, const std::string &field_name, std::vector<T> &value)
 {
     const auto key = ini_cleanup_field(field_name);
 
@@ -97,13 +102,13 @@ static void ini_handle_config_value(
 
     for (size_t i = 0; i < ini[key].size(); i++)
     {
-        value.push_back(ini[key][std::to_string(i)]);
+        value.emplace_back(ini[key][std::to_string(i)]);
     }
 }
 
-// !!!
+template <typename T>
 static void ini_handle_config_value(
-    mINI::INIStructure &ini, const std::string &field_name, std::map<std::string, std::string> &value)
+    mINI::INIStructure &ini, const std::string &field_name, std::map<std::string, T> &value)
 {
     const auto key = ini_cleanup_field(field_name);
 
@@ -257,7 +262,6 @@ void AppConfig::Legacy::handle_config_ini(mINI::INIStructure &ini)
     HANDLE_P_VALUE(capture_delay)
     HANDLE_VALUE(ffmpeg_options)
     HANDLE_VALUE(ffmpeg_path)
-    HANDLE_P_VALUE(synchronization_mode)
     HANDLE_P_VALUE(keep_default_working_directory)
     HANDLE_VALUE(lua_script_path)
     HANDLE_VALUE(recent_lua_script_paths)

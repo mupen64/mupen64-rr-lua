@@ -23,7 +23,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
-#include <ctime>
 
 TextureCache cache;
 
@@ -256,29 +255,6 @@ void TextureCache_Init()
     cache.cachedBytes = 0;
     cache.textureFilter = OGL.textureFilter;
 
-    glGenTextures(32, cache.glNoiseNames);
-
-    u8 noise[64 * 64 * 4];
-    for (s16 i = 0; i < 32; i++)
-    {
-        glBindTexture(GL_TEXTURE_2D, cache.glNoiseNames[i]);
-
-        srand(std::time(nullptr));
-
-        for (s16 y = 0; y < 64; y++)
-        {
-            for (s16 x = 0; x < 64; x++)
-            {
-                u8 random = rand();
-                noise[y * 64 * 4 + x * 4] = random;
-                noise[y * 64 * 4 + x * 4 + 1] = random;
-                noise[y * 64 * 4 + x * 4 + 2] = random;
-                noise[y * 64 * 4 + x * 4 + 3] = random;
-            }
-        }
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, noise);
-    }
-
     cache.dummy = TextureCache_AddTop();
 
     cache.dummy->address = 0;
@@ -489,7 +465,6 @@ void TextureCache_Destroy()
 {
     while (cache.bottom) TextureCache_RemoveBottom();
 
-    glDeleteTextures(32, cache.glNoiseNames);
     //	glDeleteTextures( 1, &cache.glDummyName );
 
     cache.top = NULL;
@@ -840,7 +815,8 @@ void TextureCache_Update(u32 t)
         u16 texRectWidth = render_dp.texRect.width - render_sp.textureTile[t]->uls;
         u16 texRectHeight = render_dp.texRect.height - render_sp.textureTile[t]->ult;
 
-        //		if ((tileWidth == (maskWidth + 1)) && (render_dp.loadType == LOADTYPE_TILE) && (render_dp.loadTile->lrs -
+        //		if ((tileWidth == (maskWidth + 1)) && (render_dp.loadType == LOADTYPE_TILE) && (render_dp.loadTile->lrs
+        //-
         // render_dp.loadTile->uls + 1 == tileWidth)) 			render_sp.textureTile[t]->masks = 0;
 
         if (render_sp.textureTile[t]->masks && ((maskWidth * maskHeight) <= maxTexels))
@@ -858,7 +834,8 @@ void TextureCache_Update(u32 t)
         else
             width = lineWidth;
 
-        //		if ((tileHeight == (maskHeight + 1)) && (render_dp.loadType == LOADTYPE_TILE) && (render_dp.loadTile->lrt
+        //		if ((tileHeight == (maskHeight + 1)) && (render_dp.loadType == LOADTYPE_TILE) &&
+        //(render_dp.loadTile->lrt
         //-
         // render_dp.loadTile->ult + 1 == tileHeight)) 			render_sp.textureTile[t]->maskt = 0;
 
@@ -1049,13 +1026,4 @@ void TextureCache_Update(u32 t)
     TextureCache_ActivateTexture(t, cache.current[t]);
 
     cache.cachedBytes += cache.current[t]->textureBytes;
-}
-
-void TextureCache_ActivateNoise(u32 t)
-{
-    glActiveTexture(GL_TEXTURE0 + t);
-
-    glBindTexture(GL_TEXTURE_2D, cache.glNoiseNames[renderer.list_number & 0x1F]);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 }

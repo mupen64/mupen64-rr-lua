@@ -6,6 +6,7 @@
 
 #include "Memory.hpp"
 
+#include "AudioStream.hpp"
 #include "Core/Types.hpp"
 #include "DMA.hpp"
 #include "FlashRAM.hpp"
@@ -2501,6 +2502,23 @@ void read_aid()
     *rdword = ((uint64_t)(*readai[*address_low]) << 32) | *readai[*address_low + 4];
 }
 
+static void ai_len_written()
+{
+    AudioStream::queue_dma();
+    g_core->audio_ai_len_changed();
+    g_core->callbacks.ai_len_changed();
+}
+
+static void set_ai_dacrate(uint32_t rate)
+{
+    if (ai_register.ai_dacrate == rate) return;
+
+    AudioStream::before_rate_change();
+    ai_register.ai_dacrate = rate;
+    g_core->audio_ai_dacrate_changed(g_sys_type);
+    g_core->callbacks.dacrate_changed(g_sys_type);
+}
+
 void write_ai()
 {
     uint32_t delay = 0;
@@ -2508,8 +2526,7 @@ void write_ai()
     {
     case 0x4:
         ai_register.ai_len = word;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2556,12 +2573,7 @@ void write_ai()
         return;
         break;
     case 0x10:
-        if (ai_register.ai_dacrate != word)
-        {
-            ai_register.ai_dacrate = word;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(word);
         return;
         break;
     }
@@ -2581,8 +2593,7 @@ void write_aib()
         temp = ai_register.ai_len;
         *((unsigned char *)&temp + ((*address_low & 3) ^ S8)) = g_byte;
         ai_register.ai_len = temp;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2635,12 +2646,7 @@ void write_aib()
     case 0x13:
         temp = ai_register.ai_dacrate;
         *((unsigned char *)&temp + ((*address_low & 3) ^ S8)) = g_byte;
-        if (ai_register.ai_dacrate != temp)
-        {
-            ai_register.ai_dacrate = temp;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(temp);
         return;
         break;
     }
@@ -2658,8 +2664,7 @@ void write_aih()
         temp = ai_register.ai_len;
         *((uint16_t *)((unsigned char *)&temp + ((*address_low & 3) ^ S16))) = hword;
         ai_register.ai_len = temp;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2708,12 +2713,7 @@ void write_aih()
     case 0x12:
         temp = ai_register.ai_dacrate;
         *((uint16_t *)((unsigned char *)&temp + ((*address_low & 3) ^ S16))) = hword;
-        if (ai_register.ai_dacrate != temp)
-        {
-            ai_register.ai_dacrate = temp;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(temp);
         return;
         break;
     }
@@ -2728,8 +2728,7 @@ void write_aid()
     case 0x0:
         ai_register.ai_dram_addr = dword >> 32;
         ai_register.ai_len = dword & 0xFFFFFFFF;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2775,12 +2774,7 @@ void write_aid()
         return;
         break;
     case 0x10:
-        if (ai_register.ai_dacrate != dword >> 32)
-        {
-            ai_register.ai_dacrate = dword >> 32;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(dword >> 32);
         ai_register.ai_bitrate = dword & 0xFFFFFFFF;
         return;
         break;

@@ -14,8 +14,8 @@
 #include <string>
 #include <vector>
 
-void RecentMenu::add(
-    const ActionManager::action_filter &menu_path, std::vector<std::string> &vec, std::string val, const bool frozen)
+void RecentMenu::add(const ActionManager::action_filter &menu_path, std::vector<std::filesystem::path> &vec,
+    const std::filesystem::path &val, const bool frozen)
 {
     assert(is_on_gui_thread());
 
@@ -27,9 +27,8 @@ void RecentMenu::add(
     {
         vec.pop_back();
     }
-    std::erase_if(vec, [&](const auto &str) {
-        return MiscHelpers::iequals(str, val) || std::filesystem::path(str).compare(val) == 0;
-    });
+    const auto text = val.string();
+    std::erase_if(vec, [&](const auto &path) { return path == val || MiscHelpers::iequals(path.string(), text); });
     vec.insert(vec.begin(), val);
 
     ActionManager::notify_display_name_changed(std::format("{} > *", menu_path));

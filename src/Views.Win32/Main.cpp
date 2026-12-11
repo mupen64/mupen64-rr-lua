@@ -215,16 +215,6 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
     }
 }
 
-void ai_len_changed()
-{
-    if (!CaptureManager::is_capturing())
-    {
-        return;
-    }
-
-    CaptureManager::ai_len_changed();
-}
-
 static std::string get_titlebar_text()
 {
     auto text = get_mupen_name();
@@ -257,8 +247,8 @@ static void update_titlebar()
 void on_script_started(std::filesystem::path value)
 {
     g_main_ctx.dispatcher->invoke([=] {
-        RecentMenu::add(AppActions::RECENT_SCRIPTS, g_config.recent_lua_script_paths, value.string(),
-            g_config.is_recent_scripts_frozen);
+        RecentMenu::add(
+            AppActions::RECENT_SCRIPTS, g_config.recent_lua_script_paths, value, g_config.is_recent_scripts_frozen);
     });
 }
 
@@ -271,8 +261,8 @@ void on_task_changed(CoreVCRTask value)
             task_is_playback(value) && !task_is_playback(previous_value) &&
                 !g_main_ctx.core_ctx->vcr_get_path().empty())
         {
-            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths,
-                g_main_ctx.core_ctx->vcr_get_path().string(), g_config.is_recent_movie_paths_frozen);
+            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths, g_main_ctx.core_ctx->vcr_get_path(),
+                g_config.is_recent_movie_paths_frozen);
         }
 
         update_titlebar();
@@ -315,8 +305,8 @@ void on_emu_launched_changed(bool value)
             const auto rom_path = g_main_ctx.core_ctx->vr_get_rom_path();
             if (!rom_path.empty())
             {
-                RecentMenu::add(AppActions::RECENT_ROMS, g_config.recent_rom_paths, rom_path.string(),
-                    g_config.is_recent_rom_paths_frozen);
+                RecentMenu::add(
+                    AppActions::RECENT_ROMS, g_config.recent_rom_paths, rom_path, g_config.is_recent_rom_paths_frozen);
             }
 
             LuaDialog::restore();
@@ -384,9 +374,9 @@ void on_config_loaded()
     RomBrowser::build();
 
     WinDarkMode::Theme theme = WinDarkMode::Theme::System;
-    if (g_config.theme == 0)
+    if (g_config.theme == Config::Theme::Light)
         theme = WinDarkMode::Theme::Light;
-    else if (g_config.theme == 1)
+    else if (g_config.theme == Config::Theme::Dark)
         theme = WinDarkMode::Theme::Dark;
 
     if (g_main_ctx.wine)
@@ -894,7 +884,7 @@ static CoreResult init_core()
         if (CaptureManager::is_capturing()) CaptureManager::input();
     };
     g_main_ctx.core.callbacks.interval = [] { LuaRealmManager::instance().call_interval(); };
-    g_main_ctx.core.callbacks.ai_len_changed = ai_len_changed;
+    g_main_ctx.core.callbacks.new_audio_available = CaptureManager::new_audio_available;
     g_main_ctx.core.callbacks.play_movie = [] { LuaRealmManager::instance().call_play_movie(); };
     g_main_ctx.core.callbacks.stop_movie = [] {
         LuaRealmManager::instance().call_stop_movie();
@@ -904,7 +894,10 @@ static CoreResult init_core()
         if (g_config.stop_capture_at_movie_end && CaptureManager::is_capturing()) CaptureManager::stop_capture();
     };
     g_main_ctx.core.callbacks.save_state = [] { LuaRealmManager::instance().call_save_state(); };
-    g_main_ctx.core.callbacks.load_state = [] { LuaRealmManager::instance().call_load_state(); };
+    g_main_ctx.core.callbacks.load_state = [] {
+        CaptureManager::discard_pending_audio();
+        LuaRealmManager::instance().call_load_state();
+    };
     g_main_ctx.core.callbacks.reset = [] { LuaRealmManager::instance().call_reset(); };
     g_main_ctx.core.callbacks.seek_completed = [] {
         Messenger::broadcast<Messenger::Message::SeekCompleted>();

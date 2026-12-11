@@ -80,6 +80,7 @@ extern bool g_vr_benchmark_enabled;
 void pure_interpreter();
 extern void jump_to_func();
 void update_count();
+uint32_t peek_count();
 int32_t check_cop1_unusable();
 void critical_stop(std::string_view message = "Unknown error");
 

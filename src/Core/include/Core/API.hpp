@@ -12,6 +12,7 @@
 
 #include <Core/Types.hpp>
 #include <optional>
+#include <span>
 #include <stack>
 
 #ifdef __cplusplus
@@ -56,6 +57,7 @@ extern "C"
         std::function<void(CoreSystemType)> dacrate_changed = [](const auto &...) {};
         std::function<void()> lag_limit_exceeded = [](const auto &...) {};
         std::function<void()> seek_status_changed = [](const auto &...) {};
+        std::function<void(std::span<const int16_t> pcm, uint32_t sample_rate)> new_audio_available;
     };
 
 #pragma region Dialog IDs

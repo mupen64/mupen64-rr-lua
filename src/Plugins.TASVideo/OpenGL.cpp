@@ -42,13 +42,13 @@ static GLuint g_vbo = 0;
 
 static void OGL_UploadVertices(GLsizei count)
 {
-    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(GLVertex), OGL.vertices);
 }
 
 void OGL_ReadPixels(void *buffer)
 {
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    if (!buffer) return;
+
     glReadPixels(0, 0, OGL.width, OGL.height, g_read_format, GL_UNSIGNED_BYTE, buffer);
     if (g_read_format == GL_BGRA) return;
 
@@ -133,9 +133,6 @@ void OGL_InitStates()
     glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, color.r));
     glEnableVertexAttribArray(1);
 
-    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, secondaryColor.r));
-    glEnableVertexAttribArray(2);
-
     glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, s0));
     glEnableVertexAttribArray(3);
 
@@ -196,7 +193,6 @@ void OGL_ResizeWindow()
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (int)OGL.width, (int)OGL.height);
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
 
-    // Bind FBO and link to RBOs
     glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_color_rbo);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_aux_rbo);
@@ -460,10 +456,9 @@ void OGL_UpdateStates()
         render_dp.changed &= ~CHANGED_FOGCOLOR;
     }
 
-    if ((render_sp.changed & CHANGED_TEXTURE) || (render_dp.changed & CHANGED_TILE) || (render_dp.changed & CHANGED_TMEM))
+    if ((render_sp.changed & CHANGED_TEXTURE) || (render_dp.changed & CHANGED_TILE) ||
+        (render_dp.changed & CHANGED_TMEM))
     {
-        Combiner_BeginTextureUpdate();
-
         if (combiner.usesT0)
         {
             TextureCache_Update(0);
@@ -489,8 +484,6 @@ void OGL_UpdateStates()
         {
             TextureCache_ActivateDummy(1);
         }
-
-        Combiner_EndTextureUpdate();
     }
 
     if ((render_dp.changed & CHANGED_RENDERMODE) || (render_dp.changed & CHANGED_CYCLETYPE))
@@ -572,19 +565,15 @@ void OGL_AddTriangle(const DrawVertex *vertices)
         OGL.vertices[OGL.numVertices].color.b = vertices[v[i]].b;
         OGL.vertices[OGL.numVertices].color.a = vertices[v[i]].a;
 
-        OGL.vertices[OGL.numVertices].secondaryColor.r = 0.0f;
-        OGL.vertices[OGL.numVertices].secondaryColor.g = 0.0f;
-        OGL.vertices[OGL.numVertices].secondaryColor.b = 0.0f;
-        OGL.vertices[OGL.numVertices].secondaryColor.a = 1.0f;
-
         if ((render_sp.geometryMode & G_FOG) && OGL.fog)
         {
             if (vertices[v[i]].z < -vertices[v[i]].w)
                 OGL.vertices[OGL.numVertices].fog =
                     std::max(0.0f, -(float)render_sp.fog.multiplier + (float)render_sp.fog.offset);
             else
-                OGL.vertices[OGL.numVertices].fog = std::max(0.0f,
-                    vertices[v[i]].z / vertices[v[i]].w * (float)render_sp.fog.multiplier + (float)render_sp.fog.offset);
+                OGL.vertices[OGL.numVertices].fog =
+                    std::max(0.0f, vertices[v[i]].z / vertices[v[i]].w * (float)render_sp.fog.multiplier +
+                                       (float)render_sp.fog.offset);
         }
 
         if (combiner.usesT0)
@@ -672,10 +661,10 @@ void OGL_AddTriangle(const DrawVertex *vertices)
 
 void OGL_DrawTriangles()
 {
-    if (OGL.usePolygonStipple && (render_dp.otherMode.alphaCompare == G_AC_DITHER) && !(render_dp.otherMode.alphaCvgSel))
+    if (OGL.usePolygonStipple && (render_dp.otherMode.alphaCompare == G_AC_DITHER) &&
+        !(render_dp.otherMode.alphaCvgSel))
         Combiner_UpdateDither(render_dp.envColor.a);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     OGL_UploadVertices(OGL.numVertices);
     glDrawArrays(GL_TRIANGLES, 0, OGL.numVertices);
     OGL.numTriangles = OGL.numVertices = 0;
@@ -695,11 +684,6 @@ void OGL_DrawLine(const DrawVertex *vertices, float width)
         OGL.vertices[i].color.g = vertices[v[i]].g;
         OGL.vertices[i].color.b = vertices[v[i]].b;
         OGL.vertices[i].color.a = vertices[v[i]].a;
-
-        OGL.vertices[i].secondaryColor.r = 0.0f;
-        OGL.vertices[i].secondaryColor.g = 0.0f;
-        OGL.vertices[i].secondaryColor.b = 0.0f;
-        OGL.vertices[i].secondaryColor.a = 1.0f;
 
         OGL.vertices[i].x = vertices[v[i]].x;
         OGL.vertices[i].y = vertices[v[i]].y;
@@ -752,7 +736,6 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
         OGL.vertices[i].fog = 0.0f;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     OGL_UploadVertices(6);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
@@ -766,14 +749,10 @@ void OGL_DrawTexturedRect(
     float ulx, float uly, float lrx, float lry, float uls, float ult, float lrs, float lrt, bool flip)
 {
     GLVertex rect[2] = {
-        {ulx, uly, render_dp.otherMode.depthSource == G_ZS_PRIM ? render_dp.primDepth.z : render_sp.viewport.nearz, 1.0f,
-            {/*render_dp.blendColor.r, render_dp.blendColor.g, render_dp.blendColor.b, render_dp.blendColor.a */ 1.0f, 1.0f,
-                1.0f, 0.0f},
-            {1.0f, 1.0f, 1.0f, 1.0f}, uls, ult, uls, ult, 0.0f},
-        {lrx, lry, render_dp.otherMode.depthSource == G_ZS_PRIM ? render_dp.primDepth.z : render_sp.viewport.nearz, 1.0f,
-            {/*render_dp.blendColor.r, render_dp.blendColor.g, render_dp.blendColor.b, render_dp.blendColor.a*/ 1.0f, 1.0f,
-                1.0f, 0.0f},
-            {1.0f, 1.0f, 1.0f, 1.0f}, lrs, lrt, lrs, lrt, 0.0f},
+        {ulx, uly, render_dp.otherMode.depthSource == G_ZS_PRIM ? render_dp.primDepth.z : render_sp.viewport.nearz,
+            1.0f, {1.0f, 1.0f, 1.0f, 0.0f}, uls, ult, uls, ult, 0.0f},
+        {lrx, lry, render_dp.otherMode.depthSource == G_ZS_PRIM ? render_dp.primDepth.z : render_sp.viewport.nearz,
+            1.0f, {1.0f, 1.0f, 1.0f, 0.0f}, lrs, lrt, lrs, lrt, 0.0f},
     };
 
     OGL_UpdateStates();
@@ -923,10 +902,8 @@ void OGL_DrawTexturedRect(
         OGL.vertices[i].w = 1.0f;
         OGL.vertices[i].fog = 0.0f;
         OGL.vertices[i].color = rect[0].color;
-        OGL.vertices[i].secondaryColor = rect[0].secondaryColor;
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     OGL_UploadVertices(4);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
