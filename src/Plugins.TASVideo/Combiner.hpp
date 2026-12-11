@@ -225,11 +225,6 @@ struct CachedCombiner
 
 extern struct CombinerInfo
 {
-    struct
-    {
-        uint16_t color, secondaryColor, alpha;
-    } vertex;
-
     CachedCombiner *root, *current;
 
     bool usesT0, usesT1, usesNoise;
@@ -304,5 +299,3 @@ void Combiner_SetFogEnabled(bool enabled);
 void Combiner_SetProjection(const float *matrix);
 void Combiner_SetCombineStates();
 void Combiner_Destroy();
-void Combiner_BeginTextureUpdate();
-void Combiner_EndTextureUpdate();
