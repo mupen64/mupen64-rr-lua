@@ -31,7 +31,6 @@ inputs:
 runs:
   using: composite
   steps:
-    # Defaults are pinned so the environment matches the reference 22.04 distrobox.
     - name: Set environment variables
       shell: bash
       run: |
@@ -45,6 +44,9 @@ runs:
 
           # Settings for vcpkg.
           echo "SETUP_VCPKG_COMMIT=a06f181f28277b10436c3d239af078d6d0c1bc32"
+
+          # Locale settings.
+          echo "LC_ALL=C.UTF-8"
 
           # Paths come from the shell (not ${{ github.workspace }}/${{ runner.temp }}),
           # because those expressions give host paths when running in a container.
@@ -151,12 +153,17 @@ runs:
       shell: bash
       run: echo "CMAKE_PREFIX_PATH=$QT_ROOT_DIR${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
 
-    - name: Setup vcpkg
+    - name: Clone and bootstrap vcpkg
       shell: bash
       run: |
+        # Clone vcpkg at needed commit
         git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
         git -C "$VCPKG_ROOT" checkout "$SETUP_VCPKG_COMMIT"
+
+        # Install vcpkg executable
         "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+        # Setup paths for caching
         echo "$VCPKG_ROOT" >> "$GITHUB_PATH"
         mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
