@@ -93,7 +93,10 @@ ApplicationWindow {
 
         // Graphics integration
         onGfxRequestSize: (width, height) => coreDisplay.reserveSize(width, height)
-        onUpdateScreen: coreDisplay.readPixels()
+        onUpdateScreen: {
+            coreDisplay.readPixels();
+            coreDisplay.repaint();
+        }
 
         // Dialog service
         onOpenInfoDialog: function (id: int, title: string, content: string, type: int) {

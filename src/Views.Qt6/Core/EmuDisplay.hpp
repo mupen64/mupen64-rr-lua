@@ -56,17 +56,22 @@ class EmuDisplay : public QQuickItem
     // ============================================
 
     /**
-     * @brief Preemptively resizes the video buffer in preparation to receive data.
+     * @brief Resizes the render area.
      *
-     * @param width The request
-     * @param height
+     * @param width The requested width.
+     * @param height The requested height.
      */
-    Q_INVOKABLE void reserveSize(uint32_t width, uint32_t height);
+    Q_INVOKABLE void resizeArea(uint32_t width, uint32_t height);
 
     /**
-     * @brief Reads the current context's video buffer into the internal buffer.
+     * @brief Reads out pixels from the attached context.
      */
-    Q_INVOKABLE void readPixels();
+    Q_INVOKABLE void readEmuFrame();
+
+    /**
+     * @brief Repaints the window.
+     */
+    Q_INVOKABLE void repaint();
 
   signals:
 

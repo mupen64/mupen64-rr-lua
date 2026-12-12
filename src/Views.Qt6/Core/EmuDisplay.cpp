@@ -51,26 +51,28 @@ void EmuDisplay::setContext(EmuContext *context)
     contextChanged();
 }
 
-void EmuDisplay::reserveSize(uint32_t width, uint32_t height)
+void EmuDisplay::resizeArea(uint32_t width, uint32_t height)
 {
-    // TODO
     setImplicitSize(width, height);
 }
 
-void EmuDisplay::readPixels()
+void EmuDisplay::readEmuFrame()
 {
     static int counter = 10;
 
     if (m_context == nullptr) return;
     m_context->readVideoOutput(m_emuFrame);
-    setImplicitSize(m_emuFrame.width(), m_emuFrame.height());
+}
+
+void EmuDisplay::repaint()
+{
     m_painterItem->update();
 }
 
 void EmuDisplay::clearFrame()
 {
     m_emuFrame = QImage();
-    m_painterItem->update();
+    repaint();
 }
 
 void EmuDisplay::visibleChangedImpl()
