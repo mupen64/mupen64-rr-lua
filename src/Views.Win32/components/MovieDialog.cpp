@@ -142,8 +142,7 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetDlgItemText(hwnd, IDC_INI_MOVIEFILE, g_ctx.user_result.path.string().c_str());
 
-        // workaround because initial selected button is "Start"
-        SetFocus(GetDlgItem(hwnd, IDC_INI_AUTHOR));
+        SetFocus(GetDlgItem(hwnd, IDC_MOVIE_BROWSE));
 
         WinDarkMode::attach(hwnd);
         return FALSE;

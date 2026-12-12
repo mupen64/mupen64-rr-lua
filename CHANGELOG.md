@@ -17,6 +17,7 @@
 - Replaced on/off option item text in the config dialog and command palette with checkboxes.
 - Improved A/V sync in captures.
 - Added dark mode to multiple-choice dialogs.
+- Improved the layout of the movie recording/playback dialog.
 
 ## 🐞 Bugfixes
 
