@@ -27,6 +27,8 @@
 #include <optional>
 #include <print>
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QIcon>
 #include <QQmlEngine>
 #include <QThread>
@@ -73,23 +75,23 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->find_available_rom =
         [&](const std::function<bool(const CoreROMHeader &)> &predicate) -> std::filesystem::path {
         // fetch ROM list from UI. If the UI is loading the ROM list, this will wait for that loading to finish.
-        std::promise<RomManager::RomList> rom_list_promise;
-        auto rom_list_future = rom_list_promise.get_future();
-        QMetaObject::invokeMethod(this, [this, rom_list_promise = std::move(rom_list_promise)] mutable {
-            auto func = [rom_list_promise = std::move(rom_list_promise)](
-                            const RomManager::RomList &list) mutable { rom_list_promise.set_value(list); };
+        std::promise<RomManager::RomList> romListPromise;
+        auto romListFuture = romListPromise.get_future();
+        QMetaObject::invokeMethod(this, [this, romListPromise = std::move(romListPromise)] mutable {
+            auto func = [romListPromise = std::move(romListPromise)](
+                            const RomManager::RomList &list) mutable { romListPromise.set_value(list); };
             m_rom_manager->requestRomData(std::move(func));
         });
 
         // Filter according to the core-provided predicate.
-        auto rom_list = rom_list_future.get();
+        auto romList = romListFuture.get();
         auto candidate = std::ranges::find_if(
-            rom_list, [&predicate](const auto &rom_data) { return predicate(rom_data->rawHeader()); });
-        if (candidate == rom_list.end()) return {};
+            romList, [&predicate](const auto &romData) { return predicate(romData->rawHeader()); });
+        if (candidate == romList.end()) return {};
 
         // Convert from QString to std::filesystem::path
-        auto qstr_path = (*candidate)->path();
-        return std::filesystem::path{std::u16string_view{qstr_path}};
+        auto qstrPath = (*candidate)->path();
+        return std::filesystem::path{std::u16string_view{qstrPath}};
     };
 #pragma endregion
 
@@ -109,15 +111,15 @@ EmuContext::EmuContext(QQuickItem *parent)
 
 #pragma region Plugin integration
 
-    m_core_params->callbacks.emu_starting = [&] { m_plugins.value().emu_started(*m_core_params); };
-    m_core_params->callbacks.emu_stopped = [&] {
+    m_core_params->callbacks.emu_starting = [this] { m_plugins.value().emu_started(*m_core_params); };
+    m_core_params->callbacks.emu_stopped = [this] {
         std::lock_guard lock(m_read_video_mutex);
         m_plugins.value().emu_stopped(*m_core_params);
         m_plugins.reset();
         m_fn_read_video = nullptr;
     };
 
-    m_core_params->load_plugins = [&] {
+    m_core_params->load_plugins = [this] {
         try
         {
             auto video_plugin = Plugin(BuiltinTAS::PluginID::TASVideo);
@@ -138,24 +140,24 @@ EmuContext::EmuContext(QQuickItem *parent)
             return false;
         }
     };
-    m_core_params->initiate_plugins = [&] { m_plugins.value().initiate_plugins(m_core_ctx, *m_core_params); };
+    m_core_params->initiate_plugins = [this] { m_plugins.value().initiate_plugins(m_core_ctx, *m_core_params); };
     CoreUtil::clear_plugin_funcs(*m_core_params);
 
 #pragma endregion
 
 #pragma region Dialog service
-    m_core_params->show_multiple_choice_dialog = [&](std::string_view id, const std::vector<std::string> &choices,
+    m_core_params->show_multiple_choice_dialog = [this](std::string_view id, const std::vector<std::string> &choices,
                                                      const char *str, const char *title,
                                                      CoreMessageTone type) -> size_t {
         auto qt_choices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
         std::println("fire! {}", id);
         return this->startMultiDialog(title, str, qt_choices, QmlCoreMessageTone::from_core(type)).get();
     };
-    m_core_params->show_ask_dialog = [&](std::string_view id, const char *str, const char *title,
+    m_core_params->show_ask_dialog = [this](std::string_view id, const char *str, const char *title,
                                          bool warning) -> bool {
         return this->startAskDialog(title, str, warning ? QmlCoreMessageTone::Warn : QmlCoreMessageTone::Info).get();
     };
-    m_core_params->show_dialog = [&](const char *str, const char *title, CoreMessageTone type) {
+    m_core_params->show_dialog = [this](const char *str, const char *title, CoreMessageTone type) {
         this->startInfoDialog(title, str, QmlCoreMessageTone::from_core(type)).get();
     };
 #pragma endregion
@@ -174,10 +176,11 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.vi = [&](bool) { QMetaObject::invokeMethod(this, &EmuContext::newVI); };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
-        // apply any pending joypad.set() override and stash the input on the core thread
+        // run atinput first and wait for it, so that joypad.set() calls made there apply to this poll (as on Win32)
+        luaDispatchInputBlocking(static_cast<int32_t>(index));
+        // then apply any pending joypad.set() override and stash the input on the core thread
         luaApplyControllerInput(index, input);
         luaStashControllerInput(index, *input);
-        QMetaObject::invokeMethod(this, &EmuContext::overrideInput, static_cast<int32_t>(index));
     };
     m_core_params->callbacks.interval = [&] { QMetaObject::invokeMethod(this, &EmuContext::interval); };
     m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateSaved); };
@@ -193,6 +196,27 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma endregion
 
     core_create(m_core_params, &m_core_ctx);
+
+    // close the ROM while the event loop still runs, see eventFilter()
+    QCoreApplication::instance()->installEventFilter(this);
+}
+
+bool EmuContext::eventFilter(QObject *watched, QEvent *event)
+{
+    // Closing the ROM waits for the core thread, which may itself be waiting for the GUI thread (dialogs, Lua
+    // callbacks). Once the event loop has stopped, nothing would serve those requests, so postpone quitting until the
+    // ROM is closed. Both QCoreApplication::quit() and closing the last window send QEvent::Quit.
+    if (watched == QCoreApplication::instance() && event->type() == QEvent::Quit && !m_quit_after_close && isLaunched())
+    {
+        m_quit_after_close = true;
+        CoreCtx *coreCtx = m_core_ctx;
+        QThreadPool::globalInstance()->start([coreCtx] {
+            coreCtx->vr_close_rom(true);
+            QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit);
+        });
+        return true;
+    }
+    return QQuickItem::eventFilter(watched, event);
 }
 
 EmuContext::~EmuContext()
@@ -694,6 +718,24 @@ void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &
 
     std::lock_guard lock(m_lua_controller_mutex);
     m_lua_last_controller_data[controller] = input;
+}
+
+void EmuContext::luaDispatchInputBlocking(int32_t controller)
+{
+    if (QThread::currentThread() == thread())
+    {
+        overrideInput(controller);
+        return;
+    }
+
+    std::promise<void> promise;
+    auto future = promise.get_future();
+    QMetaObject::invokeMethod(this, [this, controller, promise = std::move(promise)] mutable {
+        overrideInput(controller);
+        promise.set_value();
+    });
+    // wait() rather than get(): if this object is destroyed first, the queued call is dropped and its promise broken
+    future.wait();
 }
 
 void CoreUtil::clear_plugin_funcs(CoreParams &params)

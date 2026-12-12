@@ -92,9 +92,9 @@ ApplicationWindow {
         romManager: romList
 
         // Graphics integration
-        onGfxRequestSize: (width, height) => coreDisplay.reserveSize(width, height)
+        onGfxRequestSize: (width, height) => coreDisplay.resizeArea(width, height)
         onUpdateScreen: {
-            coreDisplay.readPixels();
+            coreDisplay.readEmuFrame();
             coreDisplay.repaint();
         }
 
@@ -142,7 +142,6 @@ ApplicationWindow {
 
     RomManager {
         id: romList
-
 
         function reloadWithSettings() {
             reloadRomList(
