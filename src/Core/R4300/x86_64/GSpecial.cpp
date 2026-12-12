@@ -894,13 +894,11 @@ void genslt()
     int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jl_rj(13);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jl_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
+    jne_rj(0);
+    const int32_t high_differs = code_length - 1;
+    cmp_reg32_reg32(rs1, rt1);
+    rj_patch(high_differs);
+    set_reg32_cc(rd, X64Condition::Less);
 #endif
 }
 
@@ -916,13 +914,11 @@ void gensltu()
     int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jb_rj(13);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jb_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
+    jne_rj(0);
+    const int32_t high_differs = code_length - 1;
+    cmp_reg32_reg32(rs1, rt1);
+    rj_patch(high_differs);
+    set_reg32_cc(rd, X64Condition::Below);
 #endif
 }
 

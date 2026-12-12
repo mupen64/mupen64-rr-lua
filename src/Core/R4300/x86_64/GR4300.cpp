@@ -943,21 +943,11 @@ void genslti()
     int64_t imm = (int64_t)dst->f.i.immediate;
 
     cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
-    jl_rj(0);
-    int32_t jA = code_length - 1;
     jne_rj(0);
-    int32_t jB = code_length - 1;
+    const int32_t high_differs = code_length - 1;
     cmp_reg32_imm32(rs1, (uint32_t)imm);
-    jl_rj(0);
-    int32_t jC = code_length - 1;
-    rj_patch(jB);
-    mov_reg32_imm32(rt, 0);
-    jmp_imm_short(0);
-    int32_t jend = code_length - 1;
-    rj_patch(jA);
-    rj_patch(jC);
-    mov_reg32_imm32(rt, 1);
-    rj_patch(jend);
+    rj_patch(high_differs);
+    set_reg32_cc(rt, X64Condition::Less);
 #endif
 }
 
@@ -972,21 +962,11 @@ void gensltiu()
     int64_t imm = (int64_t)dst->f.i.immediate;
 
     cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
-    jb_rj(0);
-    int32_t jA = code_length - 1;
     jne_rj(0);
-    int32_t jB = code_length - 1;
+    const int32_t high_differs = code_length - 1;
     cmp_reg32_imm32(rs1, (uint32_t)imm);
-    jb_rj(0);
-    int32_t jC = code_length - 1;
-    rj_patch(jB);
-    mov_reg32_imm32(rt, 0);
-    jmp_imm_short(0);
-    int32_t jend = code_length - 1;
-    rj_patch(jA);
-    rj_patch(jC);
-    mov_reg32_imm32(rt, 1);
-    rj_patch(jend);
+    rj_patch(high_differs);
+    set_reg32_cc(rt, X64Condition::Below);
 #endif
 }
 
@@ -1522,16 +1502,15 @@ void genlbu()
     mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)readmemb);
     call_reg64(EBX);
     mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);
+    and_eax_imm32(0xFF);
     jmp_imm_short(0);
     int32_t jdone = code_length - 1;
 
     rj_patch_near(jhit);
     and_reg32_imm32(EBX, 0x7FFFFF);
     xor_reg8_imm8(BL, 3);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
+    movzx_reg32_8preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
     rj_patch(jdone);
-
-    and_eax_imm32(0xFF);
 
     set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
 #endif
@@ -1568,16 +1547,15 @@ void genlhu()
     mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)readmemh);
     call_reg64(EBX);
     mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);
+    and_eax_imm32(0xFFFF);
     jmp_imm_short(0);
     int32_t jdone = code_length - 1;
 
     rj_patch_near(jhit);
     and_reg32_imm32(EBX, 0x7FFFFF);
     xor_reg8_imm8(BL, 2);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
+    movzx_reg32_16preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
     rj_patch(jdone);
-
-    and_eax_imm32(0xFFFF);
 
     set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
 #endif

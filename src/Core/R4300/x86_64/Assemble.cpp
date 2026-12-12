@@ -298,6 +298,19 @@ void set_m8_cc(uint8_t *m8, X64Condition condition)
     put8(0x03);
 }
 
+void set_reg32_cc(int32_t reg, X64Condition condition)
+{
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 3));
+    put8(0x0F);
+    put8(static_cast<uint8_t>(condition));
+    put8(0xC0 | (reg & 7));
+
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 1) | ((reg & 8) >> 3));
+    put8(0x0F);
+    put8(0xB6); // movzx reg32, reg8
+    put8(0xC0 | ((reg & 7) << 3) | (reg & 7));
+}
+
 void mov_m8_reg8(unsigned char *m8, int32_t reg8)
 {
     mov_r11_imm64((uintptr_t)(m8));
@@ -1655,19 +1668,23 @@ void movsx_reg32_8preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
     put32(imm32);
 }
 
-void movsx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+static void mov_extend_indexed(int32_t reg1, int32_t reg2, uintptr_t addr64, uint8_t opcode)
 {
-    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0FBE)) return;
+    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0F00 | opcode)) return;
     mov_r11_imm64(addr64);
     // add r11, reg2 (64-bit)
     put8(0x49 | (((reg2 >> 3) & 1) << 2));
     put8(0x01);
     put8(0xC0 | ((reg2 & 7) << 3) | 3);
-    // movsx reg1, byte [r11]
-    put8(0x41);
+    put8(0x41 | ((reg1 & 8) >> 1));
     put8(0x0F);
-    put8(0xBE);
-    put8((reg1 << 3) | 0x03);
+    put8(opcode);
+    put8(((reg1 & 7) << 3) | 0x03);
+}
+
+void movsx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+{
+    mov_extend_indexed(reg1, reg2, addr64, 0xBE);
 }
 
 void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
@@ -1680,17 +1697,17 @@ void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
 
 void movsx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
 {
-    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0FBF)) return;
-    mov_r11_imm64(addr64);
-    // add r11, reg2 (64-bit)
-    put8(0x49 | (((reg2 >> 3) & 1) << 2));
-    put8(0x01);
-    put8(0xC0 | ((reg2 & 7) << 3) | 3);
-    // movsx reg1, word [r11]
-    put8(0x41);
-    put8(0x0F);
-    put8(0xBF);
-    put8((reg1 << 3) | 0x03);
+    mov_extend_indexed(reg1, reg2, addr64, 0xBF);
+}
+
+void movzx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+{
+    mov_extend_indexed(reg1, reg2, addr64, 0xB6);
+}
+
+void movzx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+{
+    mov_extend_indexed(reg1, reg2, addr64, 0xB7);
 }
 
 void movsx_reg32_reg16(int32_t reg32, int32_t reg16)
