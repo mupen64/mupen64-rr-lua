@@ -11,7 +11,26 @@
 #include <QQuickItem>
 #include <qqmlintegration.h>
 
+#include <QtCanvasPainter/QCanvasPainterItem>
+#include <QtCanvasPainter/QCanvasPainterItemRenderer>
+
 #include "EmuContext.hpp"
+
+class EmuDisplay;
+
+class EmuDisplayPainter : public QCanvasPainterItem
+{
+  public:
+    explicit EmuDisplayPainter(EmuDisplay *display);
+
+    EmuDisplay *display() const { return m_display; }
+
+  protected:
+    virtual QCanvasPainterItemRenderer *createItemRenderer() const;
+
+  private:
+    EmuDisplay *m_display;
+};
 
 class EmuDisplay : public QQuickItem
 {
@@ -25,8 +44,6 @@ class EmuDisplay : public QQuickItem
 
     EmuDisplay(QQuickItem *parent = nullptr);
     virtual ~EmuDisplay() {}
-
-    virtual QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *updateData) override;
 
     // Properties
     // ============================================
@@ -63,8 +80,10 @@ class EmuDisplay : public QQuickItem
     void contextChanged();
 
   private:
+    friend class EmuDisplayRenderer;
     void visibleChangedImpl();
 
+    QCanvasPainterItem* m_painterItem;
     QPointer<EmuContext> m_context;
-    QImage m_frame;
+    QImage m_emuFrame;
 };

@@ -73,19 +73,12 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.fillWidth: true
         }
-        Item {
-            // All children in the game view will be fixed in size.
-            // Use their bounding box as the minimum size.
-            implicitWidth: childrenRect.width
-            implicitHeight: childrenRect.height
+        EmuDisplay {
+            id: coreDisplay
+            context: core
 
-            EmuDisplay {
-                id: coreDisplay
-                context: core
-                anchors.top: parent.top
-                anchors.left: parent.left
-            }
-            // TODO: Lua canvas management (separate PR)
+            Layout.fillHeight: true
+            Layout.fillWidth: true
         }
     }
 

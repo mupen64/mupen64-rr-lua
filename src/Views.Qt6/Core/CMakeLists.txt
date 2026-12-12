@@ -18,6 +18,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Core
         "DefaultPaths.hpp"
         "EmuContext.hpp"
         "EmuDisplay.hpp"
+        "EmuDisplayRenderer.hpp"
         "MovieMetadata.hpp"
         "RomManager.hpp"
 
@@ -28,6 +29,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Core
         "DefaultPaths.cpp"
         "EmuContext.cpp"
         "EmuDisplay.cpp"
+        "EmuDisplayRenderer.cpp"
         "MovieMetadata.cpp"
         "RomManager.cpp"
 )
@@ -42,6 +44,7 @@ target_link_libraries(Mupen64RR_Views_Qt6_Core PUBLIC
 
     Qt6::Core
     Qt6::Quick
+    Qt6::CanvasPainter
 
     vendor::decan
     vendor::nontype_functional
