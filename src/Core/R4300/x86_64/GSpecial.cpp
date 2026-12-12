@@ -418,9 +418,11 @@ void gendsllv()
         shld_reg32_reg32_cl(rd2, rd1);
         shl_reg32_cl(rd1);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd2, rd1); // 2
-        xor_reg32_reg32(rd1, rd1); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(rd2, rd1);
+        xor_reg32_reg32(rd1, rd1);
+        rj_patch(skip);
     }
     else
     {
@@ -436,9 +438,11 @@ void gendsllv()
         shld_reg32_reg32_cl(temp2, temp1);
         shl_reg32_cl(temp1);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp2, temp1); // 2
-        xor_reg32_reg32(temp1, temp1); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(temp2, temp1);
+        xor_reg32_reg32(temp1, temp1);
+        rj_patch(skip);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -466,9 +470,11 @@ void gendsrlv()
         shrd_reg32_reg32_cl(rd1, rd2);
         shr_reg32_cl(rd2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd1, rd2); // 2
-        xor_reg32_reg32(rd2, rd2); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(rd1, rd2);
+        xor_reg32_reg32(rd2, rd2);
+        rj_patch(skip);
     }
     else
     {
@@ -484,9 +490,11 @@ void gendsrlv()
         shrd_reg32_reg32_cl(temp1, temp2);
         shr_reg32_cl(temp2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp1, temp2); // 2
-        xor_reg32_reg32(temp2, temp2); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(temp1, temp2);
+        xor_reg32_reg32(temp2, temp2);
+        rj_patch(skip);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -514,9 +522,11 @@ void gendsrav()
         shrd_reg32_reg32_cl(rd1, rd2);
         sar_reg32_cl(rd2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(rd1, rd2); // 2
-        sar_reg32_imm8(rd2, 31);   // 3
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(rd1, rd2);
+        sar_reg32_imm8(rd2, 31);
+        rj_patch(skip);
     }
     else
     {
@@ -532,9 +542,11 @@ void gendsrav()
         shrd_reg32_reg32_cl(temp1, temp2);
         sar_reg32_cl(temp2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(temp1, temp2); // 2
-        sar_reg32_imm8(temp2, 31);     // 3
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(temp1, temp2);
+        sar_reg32_imm8(temp2, 31);
+        rj_patch(skip);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);

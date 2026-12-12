@@ -20,6 +20,14 @@
 constexpr int32_t R8 = 8;
 constexpr int32_t R9 = 9;
 constexpr int32_t R10 = 10;
+constexpr int32_t R12 = 12;
+constexpr int32_t R13 = 13;
+constexpr int32_t R14 = 14;
+constexpr int32_t R15 = 15;
+
+constexpr int32_t branch_result_reg = R12;
+constexpr int32_t cache_registers[] = {EAX, ECX, EDX, EBX, EBP, ESI, EDI, R13, R14};
+constexpr int32_t cache_register_slots = R14 + 1;
 
 #define AX 0
 #define CX 1
@@ -39,19 +47,18 @@ constexpr int32_t R10 = 10;
 #define DH 6
 #define BH 7
 
-typedef struct
+struct reg_cache_struct
 {
     int32_t need_map;
-    void *needed_registers[8];
+    void *needed_registers[10]; // Legacy register numbers, then R13 and R14
+    void *&needed_register(int32_t host) { return needed_registers[host < R13 ? host : 8 + host - R13]; }
     unsigned char jump_wrapper[256];
     int32_t need_cop1_check;
     // dyna_jump thunk cache (see RJump.cpp): generated once per instruction and reused.
     // jump_thunk_need_map records the need_map path it was built for (regenerate on flip).
     unsigned char *jump_thunk;
     int32_t jump_thunk_need_map;
-} reg_cache_struct;
-
-extern uint8_t branch_taken;
+};
 
 enum class X64Condition : uint8_t
 {
@@ -105,7 +112,9 @@ void add_reg32_imm8(uint32_t reg32, unsigned char imm8);
 void inc_m32(void *_m32);
 void cmp_m32_imm32(void *_m32, uint32_t imm32);
 void mov_m32_imm32(void *_m32, uint32_t imm32);
-void set_m8_cc(uint8_t *m8, X64Condition condition);
+void set_reg8_cc(int32_t reg, X64Condition condition);
+void mov_reg8_imm8(int32_t reg, uint8_t imm);
+void test_reg8(int32_t reg);
 void set_reg32_cc(int32_t reg, X64Condition condition);
 void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index);
 void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp);
@@ -275,7 +284,6 @@ void and_m32_imm32(void *_m32, uint32_t imm32);
 void fistp_m32(void *_m32);
 void fistp_m64(uint64_t *m64);
 void div_m32(void *_m32);
-void mov_m8_imm8(unsigned char *m8, unsigned char imm8);
 void mov_reg16_m16(int32_t reg16, uint16_t *m16);
 void mov_m16_reg16(uint16_t *m16, int32_t reg16);
 void fld_preg32_qword(int32_t reg32);
@@ -286,7 +294,6 @@ void xor_reg32_imm32(int32_t reg32, uint32_t imm32);
 void xor_al_imm8(unsigned char imm8);
 void mov_preg32pimm32_reg8(int32_t reg32, uint32_t imm32, int32_t reg8);
 void xor_reg8_imm8(int32_t reg8, unsigned char imm8);
-void cmp_m8_imm8(unsigned char *m8, unsigned char imm8);
 void fsub_preg32_qword(int32_t reg32);
 void fmul_preg32_qword(int32_t reg32);
 void adc_reg32_m32(uint32_t reg32, void *_m32);

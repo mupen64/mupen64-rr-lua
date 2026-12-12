@@ -12,17 +12,16 @@
 #include <cstddef>
 #include <cstdint>
 
-static uintptr_t reg_content[8];
-static precomp_instr *last_access[8];
-static precomp_instr *free_since[8];
-static int32_t dirty[8];
-static int32_t r64[8];
+static uintptr_t reg_content[cache_register_slots];
+static precomp_instr *last_access[cache_register_slots];
+static precomp_instr *free_since[cache_register_slots];
+static int32_t dirty[cache_register_slots];
+static int32_t r64[cache_register_slots];
 static uintptr_t r0;
 
 void init_cache(precomp_instr *start)
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         last_access[i] = NULL;
         free_since[i] = start;
@@ -32,8 +31,7 @@ void init_cache(precomp_instr *start)
 
 void free_all_registers()
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i])
             free_register(i);
@@ -41,7 +39,7 @@ void free_all_registers()
         {
             while (free_since[i] <= dst)
             {
-                free_since[i]->reg_cache_infos.needed_registers[i] = NULL;
+                free_since[i]->reg_cache_infos.needed_register(i) = NULL;
                 free_since[i]++;
             }
         }
@@ -63,12 +61,12 @@ static void write_back_register(int32_t host)
 
 void write_back_registers_for_call()
 {
-    for (int32_t host = 0; host < 8; ++host)
+    for (const int32_t host : cache_registers)
     {
         if (!last_access[host] || !dirty[host]) continue;
 
         for (auto *instr = last_access[host] + 1; instr <= dst; ++instr)
-            instr->reg_cache_infos.needed_registers[host] = (void *)reg_content[host];
+            instr->reg_cache_infos.needed_register(host) = (void *)reg_content[host];
         last_access[host] = dst;
         write_back_register(host);
     }
@@ -76,7 +74,7 @@ void write_back_registers_for_call()
 
 void reload_registers_after_call(uintptr_t overwritten)
 {
-    for (int32_t host = 0; host < 8; ++host)
+    for (const int32_t host : cache_registers)
     {
         if (!last_access[host]) continue;
         if (overwritten && (reg_content[host] == overwritten || reg_content[host] == overwritten + 4)) continue;
@@ -87,7 +85,7 @@ void reload_registers_after_call(uintptr_t overwritten)
 
 void discard_clean_32bit_mappings()
 {
-    for (int32_t host = 0; host < 8; ++host)
+    for (const int32_t host : cache_registers)
         if (last_access[host] && !dirty[host] && r64[host] == -1) free_register(host);
 }
 
@@ -111,16 +109,16 @@ void free_register(int32_t reg)
     while (last <= dst)
     {
         if (last_access[reg] != NULL && dirty[reg])
-            last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
+            last->reg_cache_infos.needed_register(reg) = (void *)reg_content[reg];
         else
-            last->reg_cache_infos.needed_registers[reg] = NULL;
+            last->reg_cache_infos.needed_register(reg) = NULL;
 
         if (last_access[reg] != NULL && r64[reg] != -1)
         {
             if (dirty[r64[reg]])
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
+                last->reg_cache_infos.needed_register(r64[reg]) = (void *)reg_content[r64[reg]];
             else
-                last->reg_cache_infos.needed_registers[r64[reg]] = NULL;
+                last->reg_cache_infos.needed_register(r64[reg]) = NULL;
         }
 
         last++;
@@ -153,10 +151,10 @@ void free_register(int32_t reg)
 int32_t lru_register()
 {
     uintptr_t oldest_access = static_cast<uintptr_t>(-1);
-    int32_t i, reg = 0;
-    for (i = 0; i < 8; i++)
+    int32_t reg = EAX;
+    for (const int32_t i : cache_registers)
     {
-        if (i != ESP && (uintptr_t)last_access[i] < oldest_access)
+        if ((uintptr_t)last_access[i] < oldest_access)
         {
             oldest_access = (uintptr_t)last_access[i];
             reg = i;
@@ -168,10 +166,10 @@ int32_t lru_register()
 int32_t lru_register_exc1(int32_t exc1)
 {
     uintptr_t oldest_access = static_cast<uintptr_t>(-1);
-    int32_t i, reg = 0;
-    for (i = 0; i < 8; i++)
+    int32_t reg = EAX;
+    for (const int32_t i : cache_registers)
     {
-        if (i != ESP && i != exc1 && (uintptr_t)last_access[i] < oldest_access)
+        if (i != exc1 && (uintptr_t)last_access[i] < oldest_access)
         {
             oldest_access = (uintptr_t)last_access[i];
             reg = i;
@@ -187,12 +185,12 @@ int32_t lru_register_exc1(int32_t exc1)
 int32_t allocate_register(uintptr_t addr)
 {
     uintptr_t oldest_access = UINTPTR_MAX;
-    int32_t reg = 0, i;
+    int32_t reg = EAX;
 
     // is it already cached ?
     if (addr != 0)
     {
-        for (i = 0; i < 8; i++)
+        for (const int32_t i : cache_registers)
         {
             if (last_access[i] != NULL && (uintptr_t)reg_content[i] == addr)
             {
@@ -200,7 +198,7 @@ int32_t allocate_register(uintptr_t addr)
 
                 while (last <= dst)
                 {
-                    last->reg_cache_infos.needed_registers[i] = (void *)reg_content[i];
+                    last->reg_cache_infos.needed_register(i) = (void *)reg_content[i];
                     last++;
                 }
                 last_access[i] = dst;
@@ -210,7 +208,7 @@ int32_t allocate_register(uintptr_t addr)
 
                     while (last <= dst)
                     {
-                        last->reg_cache_infos.needed_registers[r64[i]] = (void *)reg_content[r64[i]];
+                        last->reg_cache_infos.needed_register(r64[i]) = (void *)reg_content[r64[i]];
                         last++;
                     }
                     last_access[r64[i]] = dst;
@@ -222,9 +220,9 @@ int32_t allocate_register(uintptr_t addr)
     }
 
     // if it's not cached, we take the least recently used register
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
-        if (i != ESP && (uintptr_t)last_access[i] < oldest_access)
+        if ((uintptr_t)last_access[i] < oldest_access)
         {
             oldest_access = (uintptr_t)last_access[i];
             reg = i;
@@ -237,7 +235,7 @@ int32_t allocate_register(uintptr_t addr)
     {
         while (free_since[reg] <= dst)
         {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
+            free_since[reg]->reg_cache_infos.needed_register(reg) = NULL;
             free_since[reg]++;
         }
     }
@@ -262,10 +260,10 @@ int32_t allocate_register(uintptr_t addr)
 // a 64 bits value, and return the register number of the LSB part
 int32_t allocate_64_register1(uintptr_t addr)
 {
-    int32_t reg1, reg2, i;
+    int32_t reg1, reg2;
 
     // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -301,10 +299,10 @@ int32_t allocate_64_register1(uintptr_t addr)
 // a 64 bits value, and return the register number of the MSB part
 int32_t allocate_64_register2(uintptr_t addr)
 {
-    int32_t reg1, reg2, i;
+    int32_t reg1, reg2;
 
     // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -336,17 +334,16 @@ int32_t allocate_64_register2(uintptr_t addr)
     return reg2;
 }
 
-// this function checks if the data located at addr are cached in a register
-// and then, it returns 1  if it's a 64 bit value
-//                      0  if it's a 32 bit value
-//                      -1 if it's not cached
+// Returns 1 for a pair, 0 for a standalone entry, and -1 to consult memory.
 int32_t is64(uintptr_t addr)
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
+            // COMPAT: Preserve legacy x86 behavior for movie compatibility.
+            // A clean standalone entry may hold only the low half of a 64-bit
+            // guest value, so treating it as 32-bit can give the wrong branch result.
             if (r64[i] == -1) return 0;
             return 1;
         }
@@ -357,10 +354,10 @@ int32_t is64(uintptr_t addr)
 static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
 {
     uintptr_t oldest_access = UINTPTR_MAX;
-    int32_t reg = 0, i;
+    int32_t reg = EAX;
 
     // is it already cached ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -368,7 +365,7 @@ static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
 
             while (last <= dst)
             {
-                last->reg_cache_infos.needed_registers[i] = NULL;
+                last->reg_cache_infos.needed_register(i) = NULL;
                 last++;
             }
             last_access[i] = dst;
@@ -378,7 +375,7 @@ static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
                 last = last_access[r64[i]] + 1;
                 while (last <= dst)
                 {
-                    last->reg_cache_infos.needed_registers[r64[i]] = NULL;
+                    last->reg_cache_infos.needed_register(r64[i]) = NULL;
                     last++;
                 }
                 free_since[r64[i]] = dst + 1;
@@ -391,9 +388,9 @@ static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
     }
 
     // if it's not cached, we take the least recently used register
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
-        if (i != ESP && i != exclude && (uintptr_t)last_access[i] < oldest_access)
+        if (i != exclude && (uintptr_t)last_access[i] < oldest_access)
         {
             oldest_access = (uintptr_t)last_access[i];
             reg = i;
@@ -406,7 +403,7 @@ static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
     {
         while (free_since[reg] <= dst)
         {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
+            free_since[reg]->reg_cache_infos.needed_register(reg) = NULL;
             free_since[reg]++;
         }
     }
@@ -433,10 +430,10 @@ void allocate_64_register_overwrite(uintptr_t addr, int32_t &low, int32_t &high)
 
 int32_t allocate_64_register1_w(uintptr_t addr)
 {
-    int32_t reg1, reg2, i;
+    int32_t reg1, reg2;
 
     // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -474,7 +471,7 @@ int32_t allocate_64_register1_w(uintptr_t addr)
     {
         while (free_since[reg2] <= dst)
         {
-            free_since[reg2]->reg_cache_infos.needed_registers[reg2] = NULL;
+            free_since[reg2]->reg_cache_infos.needed_register(reg2) = NULL;
             free_since[reg2]++;
         }
     }
@@ -489,10 +486,10 @@ int32_t allocate_64_register1_w(uintptr_t addr)
 
 int32_t allocate_64_register2_w(uintptr_t addr)
 {
-    int32_t reg1, reg2, i;
+    int32_t reg1, reg2;
 
     // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -530,7 +527,7 @@ int32_t allocate_64_register2_w(uintptr_t addr)
     {
         while (free_since[reg2] <= dst)
         {
-            free_since[reg2]->reg_cache_infos.needed_registers[reg2] = NULL;
+            free_since[reg2]->reg_cache_infos.needed_register(reg2) = NULL;
             free_since[reg2]++;
         }
     }
@@ -584,14 +581,14 @@ void force_32(int32_t reg)
         while (last <= dst)
         {
             if (dirty[reg])
-                last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
+                last->reg_cache_infos.needed_register(reg) = (void *)reg_content[reg];
             else
-                last->reg_cache_infos.needed_registers[reg] = NULL;
+                last->reg_cache_infos.needed_register(reg) = NULL;
 
             if (dirty[r64[reg]])
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
+                last->reg_cache_infos.needed_register(r64[reg]) = (void *)reg_content[r64[reg]];
             else
-                last->reg_cache_infos.needed_registers[r64[reg]] = NULL;
+                last->reg_cache_infos.needed_register(r64[reg]) = NULL;
 
             last++;
         }
@@ -614,7 +611,6 @@ void force_32(int32_t reg)
 
 void allocate_register_manually(int32_t reg, uintptr_t addr)
 {
-    int32_t i;
 
     if (last_access[reg] != NULL && reg_content[reg] == addr)
     {
@@ -622,7 +618,7 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
 
         while (last <= dst)
         {
-            last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
+            last->reg_cache_infos.needed_register(reg) = (void *)reg_content[reg];
             last++;
         }
         last_access[reg] = dst;
@@ -632,7 +628,7 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
 
             while (last <= dst)
             {
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
+                last->reg_cache_infos.needed_register(r64[reg]) = (void *)reg_content[r64[reg]];
                 last++;
             }
             last_access[r64[reg]] = dst;
@@ -646,13 +642,13 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
     {
         while (free_since[reg] <= dst)
         {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
+            free_since[reg]->reg_cache_infos.needed_register(reg) = NULL;
             free_since[reg]++;
         }
     }
 
     // is it already cached ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -660,7 +656,7 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
 
             while (last <= dst)
             {
-                last->reg_cache_infos.needed_registers[i] = (void *)reg_content[i];
+                last->reg_cache_infos.needed_register(i) = (void *)reg_content[i];
                 last++;
             }
             last_access[i] = dst;
@@ -670,7 +666,7 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
 
                 while (last <= dst)
                 {
-                    last->reg_cache_infos.needed_registers[r64[i]] = (void *)reg_content[r64[i]];
+                    last->reg_cache_infos.needed_register(r64[i]) = (void *)reg_content[r64[i]];
                     last++;
                 }
                 last_access[r64[i]] = dst;
@@ -705,7 +701,6 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
 
 void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
 {
-    int32_t i;
 
     if (last_access[reg] != NULL && reg_content[reg] == addr)
     {
@@ -713,7 +708,7 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
 
         while (last <= dst)
         {
-            last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
+            last->reg_cache_infos.needed_register(reg) = (void *)reg_content[reg];
             last++;
         }
         last_access[reg] = dst;
@@ -724,7 +719,7 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
 
             while (last <= dst)
             {
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
+                last->reg_cache_infos.needed_register(r64[reg]) = (void *)reg_content[r64[reg]];
                 last++;
             }
             last_access[r64[reg]] = NULL;
@@ -741,13 +736,13 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
     {
         while (free_since[reg] <= dst)
         {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
+            free_since[reg]->reg_cache_infos.needed_register(reg) = NULL;
             free_since[reg]++;
         }
     }
 
     // is it already cached ?
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
         if (last_access[i] != NULL && reg_content[i] == addr)
         {
@@ -755,7 +750,7 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
 
             while (last <= dst)
             {
-                last->reg_cache_infos.needed_registers[i] = (void *)reg_content[i];
+                last->reg_cache_infos.needed_register(i) = (void *)reg_content[i];
                 last++;
             }
             last_access[i] = dst;
@@ -764,7 +759,7 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
                 last = last_access[r64[i]] + 1;
                 while (last <= dst)
                 {
-                    last->reg_cache_infos.needed_registers[r64[i]] = NULL;
+                    last->reg_cache_infos.needed_register(r64[i]) = NULL;
                     last++;
                 }
                 free_since[r64[i]] = dst + 1;
@@ -798,22 +793,8 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
     }
 }
 
-// 0x81 0xEC 0x4 0x0 0x0 0x0  sub esp, 4
-// 0xA1            0xXXXXXXXX mov eax, XXXXXXXX (&code start)
-// 0x05            0xXXXXXXXX add eax, XXXXXXXX (local_addr)
-// 0x89 0x04 0x24             mov [esp], eax
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov eax, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ebx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ecx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov edx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ebp, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov esi, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov edi, [XXXXXXXX]
-// 0xC3 ret
-// total : 62 bytes
 void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
 {
-    int32_t i;
     int32_t j = 0;
 
     // Reload needed registers, then jump to block->code + local_addr (R10 scratch, R11 target).
@@ -821,20 +802,20 @@ void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *blo
     // genjr/jalr fast paths, and the dyna_jump thunk which already did `add rsp,8`). A `sub rsp,8`
     // here would misalign the whole block and crash AVX-aligned C callees (e.g. std::format).
 
-    for (i = 0; i < 8; i++)
+    for (const int32_t i : cache_registers)
     {
-        if (instr->reg_cache_infos.needed_registers[i] != NULL)
+        if (instr->reg_cache_infos.needed_register(i) != NULL)
         {
             // mov r10, imm64
             code[j++] = 0x49;
             code[j++] = 0xBA;
-            *((uintptr_t *)&code[j]) = (uintptr_t)instr->reg_cache_infos.needed_registers[i];
+            *((uintptr_t *)&code[j]) = (uintptr_t)instr->reg_cache_infos.needed_register(i);
             j += 8;
 
             // mov reg32_i, [r10]
-            code[j++] = 0x41;
+            code[j++] = 0x41 | ((i & 8) >> 1);
             code[j++] = 0x8B;
-            code[j++] = (i << 3) | 0x02;
+            code[j++] = ((i & 7) << 3) | 0x02;
         }
     }
 
@@ -872,14 +853,12 @@ void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *blo
 
 void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
 {
-    int32_t i, reg;
-    ;
-    for (i = start; i < end; i++)
+    for (int32_t i = start; i < end; i++)
     {
         instr[i].reg_cache_infos.need_map = 0;
-        for (reg = 0; reg < 8; reg++)
+        for (const int32_t reg : cache_registers)
         {
-            if (instr[i].reg_cache_infos.needed_registers[reg] != NULL)
+            if (instr[i].reg_cache_infos.needed_register(reg) != NULL)
             {
                 instr[i].reg_cache_infos.need_map = 1;
                 build_wrapper(&instr[i], instr[i].reg_cache_infos.jump_wrapper, block);
@@ -891,7 +870,6 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 
 void simplify_access()
 {
-    int32_t i;
     dst->local_addr = code_length;
-    for (i = 0; i < 8; i++) dst->reg_cache_infos.needed_registers[i] = NULL;
+    for (const int32_t i : cache_registers) dst->reg_cache_infos.needed_register(i) = NULL;
 }

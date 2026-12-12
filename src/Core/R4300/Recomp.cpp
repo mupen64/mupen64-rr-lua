@@ -3131,6 +3131,11 @@ int32_t is_jump()
 /**********************************************************************
  ************ recompile only one opcode (use for delay slot) **********
  **********************************************************************/
+bool delay_slot_is_nop()
+{
+    return check_nop != 0;
+}
+
 void recompile_opcode()
 {
     SRC++;
