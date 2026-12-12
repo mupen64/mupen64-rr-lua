@@ -47,6 +47,7 @@
 #include <action/ActionMenu.hpp>
 #include <action/AppActions.hpp>
 #include <components/CLI.hpp>
+#include <components/Cheats.hpp>
 #include <components/CommandPalette.hpp>
 #include <components/ParameterPalette.hpp>
 #include <components/Toasts.hpp>
@@ -612,26 +613,9 @@ void load_dropped_file(const std::filesystem::path &path)
     case DroppedFileType::Lua:
         LuaDialog::start_and_add_if_needed(path);
         break;
-    case DroppedFileType::Cheats: {
-        auto *core = g_main_ctx.core_ctx;
-        if (core->cht_has_override())
-        {
-            DialogService::show_dialog("Cheats cannot be changed while they are overridden by the core.", "Cheats",
-                CoreMessageTone::Error);
-            break;
-        }
-        std::vector<CoreCheat> imported;
-        if (!core->cht_read_from_file(path, imported))
-        {
-            DialogService::show_dialog("Could not read the cheat file.", "Cheats", CoreMessageTone::Error);
-            break;
-        }
-        std::vector<CoreCheat> cheats;
-        core->cht_get_list(cheats);
-        cheats.insert(cheats.end(), imported.begin(), imported.end());
-        core->cht_set_list(cheats);
+    case DroppedFileType::Cheats:
+        Cheats::import_file(path);
         break;
-    }
     case DroppedFileType::Unsupported:
         break;
     }

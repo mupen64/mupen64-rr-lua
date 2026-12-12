@@ -11,7 +11,9 @@
 #include "WinDarkMode.h"
 #include <Common.Views/IDialogService.hpp>
 #include <components/Cheats.hpp>
+#include <components/FilePicker.hpp>
 #include <algorithm>
+#include <fstream>
 #include <stack>
 #include <vector>
 
@@ -26,7 +28,7 @@ struct Row
 struct DialogState
 {
     std::vector<Row> rows;
-    HWND add{}, apply{}, status{};
+    HWND add{}, apply{}, export_button{}, import_button{}, status{};
     wil::unique_hicon power_icon, delete_icon, add_icon, down_icon, up_icon;
     HIMAGELIST down_images{}, up_images{};
 
@@ -167,6 +169,8 @@ void layout(HWND hwnd, DialogState &state)
     place(state.add, margin, y, width, height);
     y += height + gap;
     place(state.apply, margin + width - units(hwnd, 50), y, units(hwnd, 50), height);
+    place(state.import_button, margin + width - units(hwnd, 100) - gap, y, units(hwnd, 50), height);
+    place(state.export_button, margin + width - units(hwnd, 150) - 2 * gap, y, units(hwnd, 50), height);
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
@@ -221,10 +225,13 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         state->add = control(hwnd, "BUTTON", "", BS_PUSHBUTTON | BS_ICON | WS_TABSTOP);
         SendMessage(state->add, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(state->add_icon.get()));
         state->apply = control(hwnd, "BUTTON", "Apply", BS_PUSHBUTTON | WS_TABSTOP);
+        state->export_button = control(hwnd, "BUTTON", "Export", BS_PUSHBUTTON | WS_TABSTOP);
+        state->import_button = control(hwnd, "BUTTON", "Import", BS_PUSHBUTTON | WS_TABSTOP);
         if (state->status)
         {
             EnableWindow(state->add, FALSE);
             EnableWindow(state->apply, FALSE);
+            EnableWindow(state->import_button, FALSE);
         }
         refresh_icons(hwnd, *state);
         layout(hwnd, *state);
@@ -321,6 +328,28 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         }
         if (HIWORD(wParam) != BN_CLICKED) break;
+        if (source == state->import_button)
+        {
+            const auto path = FilePicker::show_open_dialog("o_cheats", hwnd, "*.cht");
+            if (path.empty()) return TRUE;
+            std::vector<CoreCheat> imported;
+            if (Cheats::import_file(path, &imported))
+            {
+                for (const auto &cheat : imported) add_row(hwnd, *state, cheat, false);
+                layout(hwnd, *state);
+            }
+            return TRUE;
+        }
+        if (source == state->export_button)
+        {
+            const auto path = FilePicker::show_save_dialog("s_cheats", hwnd, "*.cht");
+            if (path.empty()) return TRUE;
+            std::ofstream file(path, std::ios::binary);
+            file << g_main_ctx.core_ctx->cht_serialize(true);
+            file.close();
+            if (!file) DialogService::show_dialog("Could not write the cheat file.", "Cheats", CoreMessageTone::Error);
+            return TRUE;
+        }
         if (source == state->add)
         {
             CoreCheat cheat;
@@ -390,4 +419,27 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 void Cheats::show()
 {
     DialogBox(g_main_ctx.hinst, MAKEINTRESOURCE(IDD_CHEATS), g_main_ctx.hwnd, dlgproc);
+}
+
+bool Cheats::import_file(const std::filesystem::path &path, std::vector<CoreCheat> *imported)
+{
+    auto *core = g_main_ctx.core_ctx;
+    if (core->cht_has_override())
+    {
+        DialogService::show_dialog(
+            "Cheats cannot be changed while they are overridden by the core.", "Cheats", CoreMessageTone::Error);
+        return false;
+    }
+    std::vector<CoreCheat> loaded;
+    if (!core->cht_read_from_file(path, loaded))
+    {
+        DialogService::show_dialog("Could not read the cheat file.", "Cheats", CoreMessageTone::Error);
+        return false;
+    }
+    std::vector<CoreCheat> cheats;
+    core->cht_get_list(cheats);
+    cheats.insert(cheats.end(), loaded.begin(), loaded.end());
+    core->cht_set_list(cheats);
+    if (imported) *imported = std::move(loaded);
+    return true;
 }

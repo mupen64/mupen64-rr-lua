@@ -37,4 +37,4 @@ void cht_layer_pop();
 
 bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat> &cheats);
 
-std::string cht_serialize();
+std::string cht_serialize(bool include_core_cheats = false);

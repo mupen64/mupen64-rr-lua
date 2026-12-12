@@ -826,10 +826,11 @@ extern "C"
         std::function<bool(const std::filesystem::path &path, std::vector<CoreCheat> &cheats)> cht_read_from_file;
 
         /**
-         * \brief Serializes the host-provided cheat collection to a string which can be understood by cht_read_from_file. If
-         * the collection is empty, an empty string is returned.
+         * \brief Serializes cheats in the format read by cht_read_from_file.
+         * \param include_core_cheats Whether to serialize the effective core override instead of the host collection.
+         * \return The serialized cheats, or an empty string if the collection is empty.
          */
-        std::function<std::string()> cht_serialize;
+        std::function<std::string(bool include_core_cheats)> cht_serialize;
 
         /**
          * \brief Sets the cheat list.

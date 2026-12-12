@@ -18,7 +18,7 @@
 - Improved A/V sync in captures.
 - Added dark mode to multiple-choice dialogs.
 - Improved the layout of the movie recording/playback dialog.
-- Overhauled the cheat dialog.
+- Overhauled the cheat dialog (with new import/export buttons).
 - Added a drag-and-drop overlay to inform about supported file types.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 
