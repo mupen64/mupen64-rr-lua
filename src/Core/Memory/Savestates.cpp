@@ -5,6 +5,7 @@
  */
 
 #include "Savestates.hpp"
+#include "AudioStream.hpp"
 #include "Core/Types.hpp"
 #include "Memory/TLB.hpp"
 
@@ -527,6 +528,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         // so far loading success! overwrite memory
         load_eventqueue_infos(g_event_queue_buf);
         load_memory_from_buffer(first_block.data());
+        AudioStream::reset();
 
         // NOTE: We don't want to restore screen buffer while seeking, since it creates a int16_t ugly flicker when the
         // movie restarts by loading state

@@ -17,6 +17,7 @@
 
 #include <Core.hpp>
 #include <R4300/Interrupt.hpp>
+#include <Memory/AudioStream.hpp>
 #include <Memory/Memory.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Macros.hpp>
@@ -377,6 +378,7 @@ void load_eventqueue_infos(char *buf)
 
 void init_interrupt()
 {
+    AudioStream::reset();
     SPECIAL_done = 1;
     next_vi = next_interrupt = 5000;
     vi_register.vi_delay = next_vi;
@@ -460,6 +462,7 @@ void gen_interrupt()
         return;
     case VI_INT: {
         lag_count++;
+        AudioStream::on_vi();
 
         // The next graphics task starts a new frame. See the frame_counted comment in dma_sp_write's caller.
         g_r4300.frame_counted = false;

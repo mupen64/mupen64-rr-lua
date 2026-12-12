@@ -161,7 +161,7 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         switch (LOWORD(wparam))
         {
         case IDOK: {
-            g_config.last_movie_type = g_ctx.user_result.start_flag;
+            g_config.last_movie_type = static_cast<Config::MovieStart>(g_ctx.user_result.start_flag);
 
             char author[sizeof(CoreVCRMovieHeader::author)] = {0};
             GetDlgItemText(hwnd, IDC_INI_AUTHOR, author, std::size(author));
@@ -383,7 +383,7 @@ MovieDialog::Result MovieDialog::show(bool readonly, const std::function<bool(co
     g_ctx.is_readonly = readonly;
     g_ctx.on_confirm = on_confirm;
     g_ctx.user_result.path = get_default_movie_path(readonly);
-    g_ctx.user_result.start_flag = g_config.last_movie_type;
+    g_ctx.user_result.start_flag = static_cast<decltype(g_ctx.user_result.start_flag)>(g_config.last_movie_type);
     g_ctx.user_result.author = g_config.last_movie_author;
     g_ctx.user_result.description = "";
     g_ctx.is_closing = false;

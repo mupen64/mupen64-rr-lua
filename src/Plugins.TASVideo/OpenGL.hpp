@@ -16,7 +16,7 @@ struct GLVertex
     struct
     {
         float r, g, b, a;
-    } color, secondaryColor;
+    } color;
 
     float s0, t0, s1, t1;
     float fog;
