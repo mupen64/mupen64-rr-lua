@@ -9,6 +9,7 @@
 #include <cassert>
 #include <components/RecentItems.hpp>
 #include <Common.Views/ActionManager.hpp>
+#include <Common.Views/Config.hpp>
 #include <components/RomBrowser.hpp>
 #include <format>
 #include <string>
@@ -30,6 +31,7 @@ void RecentMenu::add(const ActionManager::action_filter &menu_path, std::vector<
     const auto text = val.string();
     std::erase_if(vec, [&](const auto &path) { return path == val || MiscHelpers::iequals(path.string(), text); });
     vec.insert(vec.begin(), val);
+    AppConfig::save();
 
     ActionManager::notify_display_name_changed(std::format("{} > *", menu_path));
     RomBrowser::build();

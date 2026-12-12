@@ -601,8 +601,7 @@ void load_dropped_file(const std::filesystem::path &path)
         AppActions::load_rom_from_path(path);
         break;
     case DroppedFileType::Movie:
-        g_config.core.vcr_readonly = true;
-        Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
+        AppActions::set_movie_readonly(true);
         ThreadPool::submit_task([path] {
             auto result = g_main_ctx.core_ctx->vcr_start_playback(path);
             CoreUtils::show_error_dialog_for_result(result);

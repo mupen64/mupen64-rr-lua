@@ -28,6 +28,7 @@ std::filesystem::path FilePicker::show_open_dialog(const std::string &id, HWND h
     if (!result.empty())
     {
         g_config.persistent_folder_paths[id] = result;
+        if (result != restored_path) AppConfig::save();
         return result;
     }
 
@@ -48,6 +49,7 @@ std::filesystem::path FilePicker::show_save_dialog(const std::string &id, HWND h
     if (!result.empty())
     {
         g_config.persistent_folder_paths[id] = result;
+        if (result != restored_path) AppConfig::save();
         return result;
     }
 

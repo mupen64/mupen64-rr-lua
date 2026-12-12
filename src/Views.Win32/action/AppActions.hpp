@@ -113,4 +113,6 @@ void update_core_fast_forward();
  * \param path A path.
  */
 void load_rom_from_path(const std::filesystem::path &path);
+
+void set_movie_readonly(bool readonly);
 } // namespace AppActions

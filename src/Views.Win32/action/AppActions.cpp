@@ -227,11 +227,17 @@ static void pause_emu()
     }
 }
 
-static void increment_speed(const int value)
+static void set_speed_modifier(int value)
 {
-    g_config.core.fps_modifier = std::clamp(g_config.core.fps_modifier + value, 5, 1000);
+    g_config.core.fps_modifier = value;
     g_main_ctx.core_ctx->vr_on_speed_modifier_changed();
     Messenger::broadcast<Messenger::Message::SpeedModifierChanged>(g_config.core.fps_modifier);
+    g_main_ctx.dispatcher->post(AppConfig::save);
+}
+
+static void increment_speed(const int value)
+{
+    set_speed_modifier(std::clamp(g_config.core.fps_modifier + value, 5, 1000));
 }
 
 static void speed_down()
@@ -246,9 +252,7 @@ static void speed_up()
 
 static void speed_reset()
 {
-    g_config.core.fps_modifier = 100;
-    g_main_ctx.core_ctx->vr_on_speed_modifier_changed();
-    Messenger::broadcast<Messenger::Message::SpeedModifierChanged>(g_config.core.fps_modifier);
+    set_speed_modifier(100);
 }
 
 static void frame_advance()
@@ -331,6 +335,7 @@ static void set_save_slot(int slot)
 {
     g_config.st_slot = slot;
     Messenger::broadcast<Messenger::Message::SlotChanged>(static_cast<size_t>(slot));
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 static void move_savestate_row(int direction)
@@ -443,6 +448,7 @@ static void multi_frame_advance_increment()
         g_config.multi_frame_advance_count++;
     }
     Messenger::broadcast<Messenger::Message::MultiFrameAdvanceCountChanged>();
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 static void multi_frame_advance_decrement()
@@ -453,12 +459,14 @@ static void multi_frame_advance_decrement()
         g_config.multi_frame_advance_count--;
     }
     Messenger::broadcast<Messenger::Message::MultiFrameAdvanceCountChanged>();
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 static void multi_frame_advance_reset()
 {
     g_config.multi_frame_advance_count = AppConfig::default_config().multi_frame_advance_count;
     Messenger::broadcast<Messenger::Message::MultiFrameAdvanceCountChanged>();
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 #pragma endregion
@@ -499,6 +507,7 @@ static void toggle_statusbar()
 {
     g_config.is_statusbar_enabled ^= true;
     Statusbar::set_visible(g_config.is_statusbar_enabled);
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 static void show_settings_dialog()
@@ -541,7 +550,12 @@ static void start_movie_recording_direct(const ActionManager::action_argument_ma
         g_main_ctx.core_ctx->vr_wait_decrement();
         if (!CoreUtils::show_error_dialog_for_result(vcr_result))
         {
-            g_config.last_movie_author = author;
+            g_main_ctx.dispatcher->post([author] {
+                if (g_config.last_movie_author == author) return;
+
+                g_config.last_movie_author = author;
+                AppConfig::save();
+            });
         }
     });
 }
@@ -633,8 +647,7 @@ static void load_recent_movie(size_t i)
 
     const auto path = g_config.recent_movie_paths[i].string();
 
-    g_config.core.vcr_readonly = true;
-    Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
+    AppActions::set_movie_readonly(true);
 
     ActionManager::invoke(AppActions::START_MOVIE_PLAYBACK_DIRECT, false, true,
         {
@@ -648,24 +661,35 @@ static void toggle_movie_loop()
 {
     g_config.core.is_movie_loop_enabled ^= true;
     Messenger::broadcast<Messenger::Message::MovieLoopChanged>((bool)g_config.core.is_movie_loop_enabled);
+    g_main_ctx.dispatcher->post(AppConfig::save);
+}
+
+void AppActions::set_movie_readonly(bool readonly)
+{
+    if (g_config.core.vcr_readonly == readonly) return;
+
+    g_config.core.vcr_readonly = readonly;
+    Messenger::broadcast<Messenger::Message::ReadonlyChanged>(readonly);
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 static void toggle_readonly()
 {
-    g_config.core.vcr_readonly ^= true;
-    Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
+    AppActions::set_movie_readonly(!g_config.core.vcr_readonly);
 }
 
 static void toggle_wait_at_movie_end()
 {
     g_config.core.wait_at_movie_end ^= true;
     ActionManager::notify_active_changed(AppActions::WAIT_AT_MOVIE_END);
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 static void toggle_overwrite_in_place()
 {
     g_config.core.vcr_overwrite_in_place = !g_config.core.vcr_overwrite_in_place;
     ActionManager::notify_active_changed(AppActions::OVERWRITE_IN_PLACE);
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 #pragma endregion
@@ -1011,11 +1035,13 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
     const auto reset_list = [=] {
         paths->clear();
         ActionManager::notify_display_name_changed(std::format("{} > *", base_path));
+        g_main_ctx.dispatcher->post(AppConfig::save);
     };
 
     const auto toggle_frozen = [=] {
         *frozen = !*frozen;
         ActionManager::notify_active_changed(freeze_action);
+        g_main_ctx.dispatcher->post(AppConfig::save);
     };
 
     const auto get_frozen = [=] { return *frozen; };
