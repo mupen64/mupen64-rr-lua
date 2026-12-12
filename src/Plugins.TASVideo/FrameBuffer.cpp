@@ -214,7 +214,7 @@ void FrameBuffer_ActivateBufferTexture(s16 t, FrameBuffer *buffer)
         buffer->texture->offsetS = render_dp.loadTile->uls;
         buffer->texture->offsetT =
             (float)buffer->height - (render_dp.loadTile->ult + (render_dp.textureImage.address - buffer->startAddress) /
-                                                                  (buffer->width << buffer->size >> 1));
+                                                                   (buffer->width << buffer->size >> 1));
     }
     else
     {

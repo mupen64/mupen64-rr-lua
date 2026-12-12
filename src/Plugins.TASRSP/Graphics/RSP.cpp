@@ -120,7 +120,8 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
         ++command_count;
 
         // COMPAT: The old headless loop counted the two texture rectangle parameters as separate commands.
-        // This is only relevant when RCP lag emulation is enabled, so it isnt much of a desync risk, but we do it anyway.
+        // This is only relevant when RCP lag emulation is enabled, so it isnt much of a desync risk, but we do it
+        // anyway.
         if (ultra_fast_forward && (opcode == G_TEXRECT || opcode == G_TEXRECTFLIP)) command_count += 2;
     }
 

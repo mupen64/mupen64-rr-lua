@@ -553,14 +553,14 @@ void GLSLCombiner_UpdateColors()
     const auto *program = g_currentProgram;
     if (program == nullptr || program->program == 0) return;
 
-    glUniform4f(
-        program->locPrimColor, render_dp.primColor.r, render_dp.primColor.g, render_dp.primColor.b, render_dp.primColor.a);
+    glUniform4f(program->locPrimColor, render_dp.primColor.r, render_dp.primColor.g, render_dp.primColor.b,
+        render_dp.primColor.a);
     glUniform4f(
         program->locEnvColor, render_dp.envColor.r, render_dp.envColor.g, render_dp.envColor.b, render_dp.envColor.a);
     glUniform4f(program->locCenterColor, render_dp.key.center.r, render_dp.key.center.g, render_dp.key.center.b,
         render_dp.key.center.a);
-    glUniform4f(
-        program->locScaleColor, render_dp.key.scale.r, render_dp.key.scale.g, render_dp.key.scale.b, render_dp.key.scale.a);
+    glUniform4f(program->locScaleColor, render_dp.key.scale.r, render_dp.key.scale.g, render_dp.key.scale.b,
+        render_dp.key.scale.a);
     glUniform4f(
         program->locFogColor, render_dp.fogColor.r, render_dp.fogColor.g, render_dp.fogColor.b, render_dp.fogColor.a);
 

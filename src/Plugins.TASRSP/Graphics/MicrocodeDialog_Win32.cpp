@@ -16,7 +16,6 @@
 #include "N64.hpp"
 #include "GBI.hpp"
 
-
 INT_PTR CALLBACK MicrocodeDlgProc(HWND hWndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     switch (uMsg)
