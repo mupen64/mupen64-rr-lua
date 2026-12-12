@@ -595,8 +595,8 @@ extern "C"
         /**
          * Gets the controller index associated with a sample in the current movie's input buffer.
          * The sample index can be outside the range of the input buffer.
-         * This function assumes temporally consistent, sequential and ascending-order controller polling and therefore only works for certain games (e.g. SM64).
-         * Returns -1 if idle or no controllers are attached.
+         * This function assumes temporally consistent, sequential and ascending-order controller polling and therefore
+         * only works for certain games (e.g. SM64). Returns -1 if idle or no controllers are attached.
          */
         std::function<int32_t(size_t sample)> vcr_controller_index_for_sample;
 

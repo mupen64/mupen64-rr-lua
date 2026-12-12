@@ -219,7 +219,8 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_3", "vcr_on_control
     REQUIRE(input.value == inputs[8].value);
 }
 
-TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_contiguous_controller", "vcr_controller_index_for_sample")
+TEST_CASE_METHOD(
+    VcrFixture, "controller_index_for_sample_returns_contiguous_controller", "vcr_controller_index_for_sample")
 {
     vcr.inputs.resize(8);
     vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(1);
@@ -254,7 +255,8 @@ TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_works_while_recording"
     REQUIRE(vcr_controller_index_for_sample(2) == 1);
 }
 
-TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_when_movie_has_none", "vcr_controller_index_for_sample")
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_when_movie_has_none",
+    "vcr_controller_index_for_sample")
 {
     vcr.inputs.resize(1);
     vcr.task = CoreVCRTask::Playback;
@@ -262,7 +264,8 @@ TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_
     REQUIRE(vcr_controller_index_for_sample(0) == -1);
 }
 
-TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_when_idle", "vcr_controller_index_for_sample")
+TEST_CASE_METHOD(
+    VcrFixture, "controller_index_for_sample_returns_no_controller_when_idle", "vcr_controller_index_for_sample")
 {
     vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
 
