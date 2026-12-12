@@ -2829,8 +2829,19 @@ inline int hittest_text_index(lua_State *L)
         options.fit ? Detail::get_text_fit_transform(layout.Get(), options) : Detail::TextFitTransform{};
     FLOAT x = 0;
     FLOAT y = 0;
-    DWRITE_HIT_TEST_METRICS hit{};
-    need(layout->HitTestTextPosition(utf16_position, FALSE, &x, &y, &hit), "IDWriteTextLayout::HitTestTextPosition");
+    if (g_main_ctx.wine && text.empty())
+    {
+        DWRITE_TEXT_METRICS metrics{};
+        need(layout->GetMetrics(&metrics), "IDWriteTextLayout::GetMetrics");
+        x = metrics.left;
+        y = metrics.top;
+    }
+    else
+    {
+        DWRITE_HIT_TEST_METRICS hit{};
+        need(
+            layout->HitTestTextPosition(utf16_position, FALSE, &x, &y, &hit), "IDWriteTextLayout::HitTestTextPosition");
+    }
     if (options.fit)
     {
         x = fit_transform.offset_x + x * fit_transform.scale;
