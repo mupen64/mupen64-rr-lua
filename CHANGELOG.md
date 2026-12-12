@@ -19,6 +19,7 @@
 - Added dark mode to multiple-choice dialogs.
 - Improved the layout of the movie recording/playback dialog.
 - Overhauled the cheat dialog.
+- Added a drag-and-drop overlay to inform about supported file types.
 
 ## 🐞 Bugfixes
 
