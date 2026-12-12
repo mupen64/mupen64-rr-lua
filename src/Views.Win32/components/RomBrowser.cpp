@@ -401,6 +401,7 @@ notify(LPARAM lparam)
         g_config.rombrowser_sorted_column = lv->iSubItem;
 
         rombrowser_update_sort();
+        AppConfig::save();
         break;
     }
     case LVN_ODFINDITEMA: {

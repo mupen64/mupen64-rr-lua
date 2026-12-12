@@ -134,9 +134,8 @@ ApplicationWindow {
         paths.screenshotDir: settingsPaths.screenshotDir
         paths.backupDir: settingsPaths.backupDir
 
-
         Component.onDestruction: {
-            dialogService.discardDialogs()
+            dialogService.discardDialogs();
         }
     }
 
@@ -144,10 +143,7 @@ ApplicationWindow {
         id: romList
 
         function reloadWithSettings() {
-            reloadRomList(
-                String(settingsPaths.romDir),
-                false
-            );
+            reloadRomList(String(settingsPaths.romDir), false);
         }
 
         Component.onCompleted: {
@@ -155,11 +151,9 @@ ApplicationWindow {
         }
     }
 
-    // invalidateVisuals() must be called on each UI frame to
-    // request a new frame from the core
     FrameAnimation {
         running: core.launched
-        onTriggered: core.invalidateVisuals()
+        onTriggered: coreDisplay.readPixels()
     }
 
     LuaInstanceManager {
@@ -170,8 +164,12 @@ ApplicationWindow {
     // Settings objects
     // =====================================
 
-    SettingsCore { id: settingsCore }
-    SettingsPaths { id: settingsPaths }
+    SettingsCore {
+        id: settingsCore
+    }
+    SettingsPaths {
+        id: settingsPaths
+    }
     SettingsActions {
         id: settingsActions
 
@@ -189,7 +187,7 @@ ApplicationWindow {
 
     DialogService {
         id: dialogService
-        onDialogFinished: function(id, result) {
+        onDialogFinished: function (id, result) {
             core.finishDialog(id, result);
         }
     }

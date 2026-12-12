@@ -124,6 +124,7 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 break;
             }
 
+            AppConfig::save();
             const bool is_seeking = g_main_ctx.core_ctx->vcr_is_seeking();
             EnableWindow(GetDlgItem(hwnd, IDC_SEEKER_STOP), is_seeking);
             if (is_seeking)

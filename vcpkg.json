@@ -15,11 +15,15 @@
       "name": "spdlog",
       "features": [
         "wchar"
-      ]
+      ],
+      "platform": "windows"
+    },
+    {
+      "name": "spdlog",
+      "platform": "!windows"
     },
     "pkgconf",
     "speexdsp",
-    "glew",
     "sdl3",
     "lz4",
     {

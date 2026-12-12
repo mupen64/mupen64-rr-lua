@@ -87,6 +87,7 @@ typedef struct _precomp_block
 void recompile_block(int32_t *source, precomp_block *block, uint32_t func);
 void init_block(int32_t *source, precomp_block *block);
 void recompile_opcode();
+bool delay_slot_is_nop();
 void prefetch_opcode(uint32_t op);
 void dyna_jump();
 void dyna_start(void (*code)());

@@ -72,13 +72,18 @@ static void update_config_paths()
     // Prevent updating config paths while the application is exiting so we don't write an empty list :P
     if (g_main_ctx.exiting) return;
 
-    g_config.lua_paths.clear();
-    g_config.lua_paths.reserve(g_lua_instance_wnd_ctxs.size());
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(g_lua_instance_wnd_ctxs.size());
 
-    for (const auto &ctx : g_lua_instance_wnd_ctxs)
+    for (auto it = g_lua_instance_wnd_ctxs.rbegin(); it != g_lua_instance_wnd_ctxs.rend(); ++it)
     {
-        g_config.lua_paths.insert(g_config.lua_paths.begin(), ctx->typed_path);
+        paths.push_back((*it)->typed_path);
     }
+
+    if (paths == g_config.lua_paths) return;
+
+    g_config.lua_paths = std::move(paths);
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 /**
@@ -196,7 +201,6 @@ static std::shared_ptr<InstanceContext> add_instance(const std::filesystem::path
     ctx->typed_path = path;
 
     g_lua_instance_wnd_ctxs.insert(g_lua_instance_wnd_ctxs.begin(), ctx);
-    update_config_paths();
 
     if (!IsWindow(g_dlg.mgr_hwnd))
     {
@@ -209,23 +213,13 @@ static std::shared_ptr<InstanceContext> add_instance(const std::filesystem::path
 }
 
 /**
- * \brief Inserts multiple instances to the list of Lua instances.
- */
-static void add_instances(const std::vector<std::filesystem::path> &paths)
-{
-    for (const auto &path : paths)
-    {
-        add_instance(path);
-    }
-}
-
-/**
  * \brief Performs the same operation as `add_instance`, but also selects the newly added instance in the manager
  * dialog.
  */
 static std::shared_ptr<InstanceContext> add_and_select_instance(const std::filesystem::path &path)
 {
     const auto ctx = add_instance(path);
+    update_config_paths();
 
     select_instance(*ctx);
 
@@ -302,6 +296,7 @@ static void add_recent_scripts_to_instance_list()
             add_instance(path);
         }
     }
+    update_config_paths();
 }
 
 /**
@@ -375,6 +370,7 @@ static INT_PTR CALLBACK lua_instance_dialog_proc(HWND hwnd, UINT msg, WPARAM wpa
             }
 
             ctx->typed_path = path;
+            update_config_paths();
 
             Edit_SetText(GetDlgItem(hwnd, IDC_PATH), path.string().c_str());
             SendMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
@@ -421,6 +417,7 @@ static INT_PTR CALLBACK lua_instance_dialog_proc(HWND hwnd, UINT msg, WPARAM wpa
                     {
                         g_config.trusted_lua_paths[ctx->typed_path.string()] = "";
                     }
+                    AppConfig::save();
                 }
 
                 PostMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
@@ -676,8 +673,10 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
 
 void LuaDialog::init()
 {
-    const auto paths = g_config.lua_paths;
-    add_instances(paths);
+    for (const auto &path : g_config.lua_paths)
+    {
+        add_instance(path);
+    }
 }
 
 void LuaDialog::show()

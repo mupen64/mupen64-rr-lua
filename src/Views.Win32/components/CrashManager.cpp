@@ -22,6 +22,7 @@
 #include <Common/IOUtils.hpp>
 #include <Common.Views/App.hpp>
 #include <Common.Views/Config.hpp>
+#include <WinDarkMode.h>
 
 #include "Loggers.hpp"
 #include "Main.hpp"
@@ -179,13 +180,13 @@ bool show_crash_dialog(bool continuable)
     int result = 0;
     if (continuable)
     {
-        TaskDialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
+        WinDarkMode::task_dialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
             L"Crash dumps have been automatically generated. You can choose to continue program execution.",
             TDCBF_RETRY_BUTTON | TDCBF_CLOSE_BUTTON, TD_ERROR_ICON, &result);
     }
     else
     {
-        TaskDialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
+        WinDarkMode::task_dialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
             L"Crash dumps have been automatically generated. The program will now exit.", TDCBF_CLOSE_BUTTON,
             TD_ERROR_ICON, &result);
     }

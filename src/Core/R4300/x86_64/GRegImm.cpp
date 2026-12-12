@@ -33,7 +33,7 @@ void genbltz_test()
 
         cmp_reg32_imm32(rs2, 0);
     }
-    set_m8_cc(&branch_taken, X64Condition::Less);
+    set_reg8_cc(branch_result_reg, X64Condition::Less);
 }
 
 void genbltz()
@@ -110,7 +110,7 @@ void genbgez_test()
 
         cmp_reg32_imm32(rs2, 0);
     }
-    set_m8_cc(&branch_taken, X64Condition::GreaterEqual);
+    set_reg8_cc(branch_result_reg, X64Condition::GreaterEqual);
 }
 
 void genbgez()
