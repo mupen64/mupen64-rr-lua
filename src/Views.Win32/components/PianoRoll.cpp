@@ -102,7 +102,7 @@ struct piano_roll_state
 
     std::vector<std::function<void()>> unsubscribe_funcs{};
 
-    bool readwrite = true;
+    bool readwrite = false;
 
     size_t current_sample{};
     size_t previous_sample{};
@@ -118,11 +118,11 @@ static void update_can_modify_inputs()
         const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
 
         const auto prev_can_modify_inputs = piano_roll.readwrite;
-        piano_roll.readwrite = !g_main_ctx.core_ctx->vcr_get_warp_modify_status() &&
-                               info.seek_target_sample == SIZE_MAX &&
-                               g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording &&
-                               !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
-                               g_config.core.seek_savestate_interval > 0 && g_main_ctx.core_ctx->vr_get_paused();
+        piano_roll.readwrite =
+            !g_main_ctx.core_ctx->vcr_get_warp_modify_status() && info.seek_target_sample == SIZE_MAX &&
+            g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording && !g_main_ctx.core_ctx->vcr_is_seeking() &&
+            !g_config.core.vcr_readonly && g_config.core.seek_savestate_interval > 0 &&
+            g_config.selected_input_plugin.empty() && g_main_ctx.core_ctx->vr_get_paused();
 
         if (prev_can_modify_inputs != piano_roll.readwrite)
         {
@@ -141,7 +141,7 @@ static bool can_seek()
 
 static void update_joystick()
 {
-    if (piano_roll.current_state.selected_indicies.empty() ||
+    if (!g_config.selected_input_plugin.empty() || piano_roll.current_state.selected_indicies.empty() ||
         piano_roll.current_state.selected_indicies[0] >= piano_roll.current_state.inputs.size())
         return;
 
@@ -711,6 +711,11 @@ static void update_groupbox_status_text()
                 if (g_config.core.seek_savestate_interval == 0)
                 {
                     title += " (read-only: enable seek savestates)";
+                }
+
+                if (!g_config.selected_input_plugin.empty())
+                {
+                    title += " (read-only: use TAS Input plugin)";
                 }
 
                 SetWindowText(piano_roll.hwnd, title.c_str());
@@ -1315,6 +1320,10 @@ void PianoRoll::show()
         return;
     }
 
+    piano_roll.unsubscribe_funcs.push_back(Messenger::subscribe<Messenger::Message::ConfigLoaded>([] {
+        update_can_modify_inputs();
+        update_groupbox_status_text();
+    }));
     piano_roll.unsubscribe_funcs.push_back(Messenger::subscribe<Messenger::Message::TaskChanged>(on_task_changed));
     piano_roll.unsubscribe_funcs.push_back(
         Messenger::subscribe<Messenger::Message::CurrentSampleChanged>(on_current_sample_changed));
