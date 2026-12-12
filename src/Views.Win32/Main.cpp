@@ -570,6 +570,7 @@ enum class DroppedFileType
     Movie,
     Savestate,
     Lua,
+    Cheats,
 };
 
 DroppedFileType dropped_file_type(const std::filesystem::path &path)
@@ -581,6 +582,7 @@ DroppedFileType dropped_file_type(const std::filesystem::path &path)
     if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
         return DroppedFileType::Savestate;
     if (extension == ".lua") return DroppedFileType::Lua;
+    if (extension == ".cht") return DroppedFileType::Cheats;
     return DroppedFileType::Unsupported;
 }
 
@@ -610,6 +612,26 @@ void load_dropped_file(const std::filesystem::path &path)
     case DroppedFileType::Lua:
         LuaDialog::start_and_add_if_needed(path);
         break;
+    case DroppedFileType::Cheats: {
+        auto *core = g_main_ctx.core_ctx;
+        if (core->cht_has_override())
+        {
+            DialogService::show_dialog("Cheats cannot be changed while they are overridden by the core.", "Cheats",
+                CoreMessageTone::Error);
+            break;
+        }
+        std::vector<CoreCheat> imported;
+        if (!core->cht_read_from_file(path, imported))
+        {
+            DialogService::show_dialog("Could not read the cheat file.", "Cheats", CoreMessageTone::Error);
+            break;
+        }
+        std::vector<CoreCheat> cheats;
+        core->cht_get_list(cheats);
+        cheats.insert(cheats.end(), imported.begin(), imported.end());
+        core->cht_set_list(cheats);
+        break;
+    }
     case DroppedFileType::Unsupported:
         break;
     }
@@ -1211,8 +1233,9 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
                  .caption = L"ROMs (.n64, .z64, .v64, .rom)\n"
                             L"Movies (.m64, read-only playback)\n"
                             L"Savestates (.st, .savestate, .st0-.st99), requires running emulator.\n"
-                            L"Lua scripts (.lua)\n\n",
-                 .filter = L"*.n64;*.z64;*.v64;*.rom;*.m64;*.st;*.savestate;*.st?;*.st??;*.lua",
+                            L"Lua scripts (.lua)\n"
+                            L"Cheats (.cht)\n\n",
+                 .filter = L"*.n64;*.z64;*.v64;*.rom;*.m64;*.st;*.savestate;*.st?;*.st??;*.lua;*.cht",
                  .on_drop = load_dropped_file,
                  .can_drop =
                      [](const std::filesystem::path &path) {
