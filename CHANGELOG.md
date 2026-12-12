@@ -18,6 +18,7 @@
 - Improved A/V sync in captures.
 - Added dark mode to multiple-choice dialogs.
 - Improved the layout of the movie recording/playback dialog.
+- Overhauled the cheat dialog.
 
 ## 🐞 Bugfixes
 
