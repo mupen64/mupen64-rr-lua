@@ -335,6 +335,9 @@ struct CoreCfg
     /// </summary>
     int32_t vcr_backups = 1;
 
+    /// Whether playback automatically adjusts settings to try to synchronize the movie.
+    int32_t vcr_adjust_settings_for_sync = 1;
+
     /// <summary>
     /// Whether movies are written using the new extended format.
     /// If disabled, the extended format sections are set to 0.

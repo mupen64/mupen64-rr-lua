@@ -573,7 +573,8 @@ extern "C"
         std::function<CoreVCRTask()> vcr_get_task;
 
         /**
-         * Gets whether movie synchronization settings differ from the user's chosen settings.
+         * Gets whether movie synchronization settings differ from the user's chosen settings,
+         * even when automatic adjustment is disabled.
          */
         std::function<bool()> vcr_has_sync_override;
 

@@ -15,10 +15,12 @@ Config.ListPage {
     id: root
     required property SettingsCore settingsCore
     property bool emulationRunning: false
+    property bool movieActive: false
 
     delegate: Config.ListPageItem {
         dataSource: root.settingsCore
         itemWidth: root.itemWidth
+        disabledKeys: root.movieActive ? ["wiiVCEmulation", "rcpLagEmulation", "cpuCF", "rcpLagFactor"] : []
     }
     header: Config.Row {
         name: qsTr("Accuracy Mode")
@@ -37,6 +39,11 @@ Config.ListPage {
         }
     }
     model: [
+        {
+            //% "Adjust Settings for Sync"
+            key: QT_TRID_NOOP("config.core.vcrAdjustSettingsForSync"),
+            type: Config.ListPageItem.Bool
+        },
         {
             //% "Core Type"
             key: QT_TRID_NOOP("config.core.coreType"),

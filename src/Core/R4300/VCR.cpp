@@ -56,7 +56,7 @@ constexpr auto latest_movie_version = 3;
 
 VCRState vcr{};
 std::mutex vcr_mtx{};
-static std::atomic_bool sync_override_active{};
+static std::atomic_bool sync_override_needed{};
 
 class vcr_anti_lock
 {
@@ -75,14 +75,19 @@ static void refresh_sync_override_status()
     if (vcr.sync_config)
     {
         const auto &chosen = *g_core->cfg;
-        const auto &effective = *vcr.sync_config;
+        auto &effective = *vcr.sync_config;
+        if (effective.vcr_adjust_settings_for_sync != chosen.vcr_adjust_settings_for_sync)
+        {
+            effective.vcr_adjust_settings_for_sync = chosen.vcr_adjust_settings_for_sync;
+            vcr.sync_config_changed = true;
+        }
         active = chosen.c_eq_s_nan_accurate != effective.c_eq_s_nan_accurate ||
                  chosen.accurate_rdp_completion != effective.accurate_rdp_completion ||
                  chosen.wii_vc_emulation != effective.wii_vc_emulation || chosen.cpu_cf != effective.cpu_cf ||
                  (chosen.rcp_lag_emulation ? chosen.rcp_lag_factor : 0.0) !=
                      (effective.rcp_lag_emulation ? effective.rcp_lag_factor : 0.0);
     }
-    sync_override_active.store(active, std::memory_order_relaxed);
+    sync_override_needed.store(active, std::memory_order_relaxed);
 }
 
 static void set_sync_config(const CoreCfg &cfg)
@@ -95,7 +100,9 @@ static void set_sync_config(const CoreCfg &cfg)
 static void upgrade_accuracy_format()
 {
     const auto current_version = CoreVCRMovieHeader{}.extended_version;
-    if (vcr.hdr.extended_version >= current_version) return;
+    if (vcr.hdr.extended_version > current_version ||
+        (vcr.hdr.extended_version == current_version && g_core->cfg->vcr_adjust_settings_for_sync))
+        return;
 
     const bool modern = vr_get_sync_config().c_eq_s_nan_accurate || vr_get_sync_config().accurate_rdp_completion;
     auto cfg = *g_core->cfg;
@@ -1381,7 +1388,7 @@ static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
         {
             warning += w + "\n";
         }
-        warning += "Playback might desynchronize.";
+        warning += "Playback might desynchronize. You can configure automatic settings adjustments in Settings.";
         g_core->show_notification(
             CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
     }
@@ -2070,7 +2077,7 @@ CoreResult vcr_stop_all()
     {
         vcr.sync_config.reset();
         vcr.sync_config_changed = true;
-        sync_override_active.store(false, std::memory_order_relaxed);
+        sync_override_needed.store(false, std::memory_order_relaxed);
     }
 
     vcr_clear_seek_savestates(post_unlock_callbacks);
@@ -2148,7 +2155,7 @@ CoreVCRTask vcr_get_task()
 
 bool vcr_has_sync_override()
 {
-    return sync_override_active.load(std::memory_order_relaxed);
+    return sync_override_needed.load(std::memory_order_relaxed);
 }
 
 uint32_t vcr_get_length_samples()

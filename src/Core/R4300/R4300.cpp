@@ -118,7 +118,7 @@ FILE *g_mpak_file;
 
 const CoreCfg &vr_get_sync_config()
 {
-    return vcr.sync_config ? *vcr.sync_config : *g_core->cfg;
+    return vcr.sync_config && g_core->cfg->vcr_adjust_settings_for_sync ? *vcr.sync_config : *g_core->cfg;
 }
 
 bool vr_is_ceqs_effectively_accurate()

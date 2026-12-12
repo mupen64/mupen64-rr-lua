@@ -529,7 +529,8 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
 {
     const auto version = GENERATE(0, 1, 2, 3, 4, 5);
     const auto accurate = GENERATE(false, true);
-    CAPTURE(version, accurate);
+    const auto adjust_settings_for_sync = GENERATE(false, true);
+    CAPTURE(version, accurate, adjust_settings_for_sync);
     CoreVCRMovieHeader header{};
     header.magic = 0x1a34364d;
     header.version = 3;
@@ -552,6 +553,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     movie.close();
     REQUIRE(movie.good());
 
+    g_cfg.vcr_adjust_settings_for_sync = adjust_settings_for_sync;
     g_cfg.core_type = 1;
     g_cfg.c_eq_s_nan_accurate = true;
     g_cfg.accurate_rdp_completion = true;
@@ -566,13 +568,21 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     REQUIRE(result == CoreResult::Res_Ok);
     REQUIRE(vcr.sync_config.has_value());
     REQUIRE(g_core_ctx->vcr_has_sync_override() == (version < 5 || !accurate));
-    REQUIRE(vr_get_sync_config().wii_vc_emulation == (version >= 1 && version <= 4));
-    REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == (version >= 2 && accurate));
-    REQUIRE(vr_get_sync_config().accurate_rdp_completion == (version == 5 ? accurate : version >= 3 && !accurate));
-    REQUIRE(vr_get_sync_config().cpu_cf == (version == 5 ? 1.5 : version == 4 ? 2.5 : 1.0));
-    REQUIRE(vr_get_sync_config().rcp_lag_emulation == (version >= 4));
-    REQUIRE(vr_get_sync_config().rcp_lag_factor == (version == 5 ? 3.0 : version == 4 ? 1.75 : 0.0));
-    REQUIRE(vcr_get_sync_warnings(*vcr_get_sync_data_from_header(header)).empty());
+    if (!adjust_settings_for_sync)
+    {
+        REQUIRE(&vr_get_sync_config() == &g_cfg);
+        REQUIRE(vcr_get_sync_warnings(*vcr_get_sync_data_from_header(header)).empty() == (version == 5 && accurate));
+    }
+    else
+    {
+        REQUIRE(vr_get_sync_config().wii_vc_emulation == (version >= 1 && version <= 4));
+        REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == (version >= 2 && accurate));
+        REQUIRE(vr_get_sync_config().accurate_rdp_completion == (version == 5 ? accurate : version >= 3 && !accurate));
+        REQUIRE(vr_get_sync_config().cpu_cf == (version == 5 ? 1.5 : version == 4 ? 2.5 : 1.0));
+        REQUIRE(vr_get_sync_config().rcp_lag_emulation == (version >= 4));
+        REQUIRE(vr_get_sync_config().rcp_lag_factor == (version == 5 ? 3.0 : version == 4 ? 1.75 : 0.0));
+        REQUIRE(vcr_get_sync_warnings(*vcr_get_sync_data_from_header(header)).empty());
+    }
 
     REQUIRE(g_cfg.wii_vc_emulation == false);
     REQUIRE(g_cfg.c_eq_s_nan_accurate == true);
@@ -598,15 +608,30 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
         REQUIRE(vcr_unfreeze(freeze) == CoreResult::Res_Ok);
         rerecord = true;
     }
+    SECTION("changing the adjustment policy during playback updates effective settings")
+    {
+        vcr.task = CoreVCRTask::Playback;
+        vcr.inputs = {{1}, {2}};
+        vcr.hdr.length_samples = vcr.inputs.size();
+        g_cfg.vcr_adjust_settings_for_sync = !adjust_settings_for_sync;
+        invalid_code[17] = 0;
+        CoreButtons input{};
+        vcr_on_controller_poll(0, &input);
+        REQUIRE(invalid_code[17] == 1);
+        REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == (adjust_settings_for_sync || (version >= 2 && accurate)));
+        REQUIRE(g_core_ctx->vcr_has_sync_override() == (version < 5 || !accurate));
+    }
     if (rerecord)
     {
         REQUIRE(vcr.sync_config.has_value());
-        const bool modern = version == 5 ? accurate : (version >= 2 && accurate) || (version >= 3 && !accurate);
+        const bool modern = !adjust_settings_for_sync ||
+                            (version == 5 ? accurate : (version >= 2 && accurate) || (version >= 3 && !accurate));
         REQUIRE(vcr.hdr.extended_version == 5);
         REQUIRE(vcr.hdr.extended_flags.data == (modern ? 1 : 0));
         REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == modern);
         REQUIRE(vr_get_sync_config().accurate_rdp_completion == modern);
         for (const auto byte : vcr.hdr.extended_data.reserved) REQUIRE(byte == 0);
+        if (!adjust_settings_for_sync) REQUIRE_FALSE(g_core_ctx->vcr_has_sync_override());
     }
     REQUIRE(vcr_stop_all() == CoreResult::Res_Ok);
     REQUIRE_FALSE(vcr.sync_config.has_value());

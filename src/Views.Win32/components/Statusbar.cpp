@@ -38,7 +38,7 @@ HWND statusbar_hwnd;
 std::atomic_bool starting{}, state_pending{};
 std::atomic_uint64_t rerecords{};
 std::array<wil::unique_hicon, 18> icons{};
-wil::unique_hicon sync_warning_icon;
+wil::unique_hicon sync_warning_icon, sync_mismatch_icon;
 bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
@@ -77,6 +77,7 @@ void refresh_icons()
     }
     sync_warning_icon =
         load_tinted_png_icon(g_main_ctx.hinst, 29022, {width, height}, dark ? RGB(255, 205, 64) : RGB(165, 120, 0));
+    sync_mismatch_icon = load_tinted_png_icon(g_main_ctx.hinst, 29022, {width, height}, colors[2]);
     previous_background = background;
     previous_foreground = foreground;
     previous_width = width;
@@ -268,8 +269,10 @@ void refresh()
     if (core->vcr_has_sync_override())
     {
         std::move_backward(parts.begin() + 1, parts.begin() + part_count, parts.begin() + part_count + 1);
-        parts[1] = {.tooltip = IOUtils::to_wide_string(I18n::get().get("statusbar.sync_override.tooltip")),
-            .icon = sync_warning_icon.get(),
+        const bool disabled = !g_config.core.vcr_adjust_settings_for_sync;
+        parts[1] = {.tooltip = IOUtils::to_wide_string(I18n::get().get(
+                        disabled ? "statusbar.sync_mismatch.tooltip" : "statusbar.sync_override.tooltip")),
+            .icon = disabled ? sync_mismatch_icon.get() : sync_warning_icon.get(),
             .reserve_icon = true,
             .padding = 5};
         ++part_count;
@@ -335,7 +338,13 @@ void Statusbar::create()
     translations.add("statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
     translations.add("statusbar.sync_override.tooltip",
         "The emulator is operating with different settings to try to synchronize this movie.\n\n"
-        "It will return to your chosen settings when playback stops.",
+        "It will return to your chosen settings when playback stops.\n\n"
+        "You can configure this behavior in Settings > VCR > Adjust Settings for Sync.",
+        "en-us");
+    translations.add("statusbar.sync_mismatch.tooltip",
+        "Automatic settings adjustments are disabled. The movie needs different settings to synchronize, "
+        "so playback may desynchronize.\n\n"
+        "To allow automatic adjustments, enable Settings > VCR > Adjust Settings for Sync.",
         "en-us");
     translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
     translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");

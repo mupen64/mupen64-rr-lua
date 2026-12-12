@@ -15,6 +15,7 @@ ApplicationWindow {
     required property SettingsActions settingsActions
     required property SettingsCore settingsCore
     property bool emulationRunning: false
+    property bool movieActive: false
     required property SettingsPaths settingsPaths
 
     // ensure window fits content
@@ -47,6 +48,7 @@ ApplicationWindow {
         ConfigEmulationPage {
             settingsCore: dialog.settingsCore
             emulationRunning: dialog.emulationRunning
+            movieActive: dialog.movieActive
         }
         ConfigFoldersPage {
             settingsPaths: dialog.settingsPaths

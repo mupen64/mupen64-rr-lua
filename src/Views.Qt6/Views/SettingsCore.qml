@@ -44,6 +44,7 @@ Settings {
 
     // Win32 "vcr" -> CoreCfg
     property bool vcrBackups: true
+    property bool vcrAdjustSettingsForSync: true
     property bool vcrWriteExtendedFormat: true
 
     // Win32 "vcr" (frontend only)
