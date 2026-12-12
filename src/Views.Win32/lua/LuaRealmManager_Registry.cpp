@@ -6,7 +6,6 @@
 
 #include "lua/LuaRealmManager.hpp"
 
-#include <cstddef>
 #include <ranges>
 #include <string>
 #include <utility>
@@ -26,6 +25,7 @@
 #include <lua/modules/Emu.hpp>
 #include <lua/modules/Global.hpp>
 #include <lua/modules/Hotkey.hpp>
+#include <lua/modules/I18n.hpp>
 #include <lua/modules/IOHelper.hpp>
 #include <lua/modules/Input.hpp>
 #include <lua/modules/Joypad.hpp>
@@ -160,6 +160,9 @@ const luaL_Reg CLIPBOARD_FUNCS[] = {{"get", LuaCore::Clipboard::get},
 
 const luaL_Reg DIALOGS_FUNCS[] = {{"show_notification", LuaCore::Dialogs::show_notification}, {NULL, NULL}};
 
+const luaL_Reg I18N_FUNCS[] = {{"add", LuaCore::I18n::add}, {"get", LuaCore::I18n::get}, {"has", LuaCore::I18n::has},
+    {"format", LuaCore::I18n::format}, {nullptr, nullptr}};
+
 const std::pair<std::string, lua_CFunction> OVERRIDE_FUNCS[] = {{"os.exit", LuaCore::Global::Exit}};
 
 static void register_as_package(lua_State *lua_state, const char *name, const luaL_Reg *regs)
@@ -200,6 +203,7 @@ void LuaRealmManager::register_functions(lua_State *L)
     luaL_openlibs(L);
 
     register_as_package(L, nullptr, GLOBAL_FUNCS);
+    register_as_package(L, "i18n", I18N_FUNCS);
     register_as_package(L, "emu", EMU_FUNCS);
     register_as_package(L, "memory", MEMORY_FUNCS);
     register_as_package(L, "debugger", DEBUGGER_FUNCS);

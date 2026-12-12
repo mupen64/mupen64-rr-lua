@@ -51,6 +51,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/modules/Painter.hpp"
     "lua/modules/Emu.hpp"
     "lua/modules/Global.hpp"
+    "lua/modules/I18n.hpp"
     "lua/modules/Input.hpp"
     "lua/modules/IOHelper.hpp"
     "lua/modules/Joypad.hpp"

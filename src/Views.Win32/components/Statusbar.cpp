@@ -44,7 +44,7 @@ std::string shortcut(const std::string &path, std::string_view label_key)
 {
     const auto it = g_config.hotkeys.find(ActionManager::normalize_filter(path));
     return std::format("{}: {}", I18n::get().get(label_key),
-        it == g_config.hotkeys.end() || it->second.is_empty() ? I18n::get().get("statusbar.shortcut.unassigned")
+        it == g_config.hotkeys.end() || it->second.is_empty() ? I18n::get().get("mupen64.statusbar.shortcut.unassigned")
                                                               : it->second.to_string());
 }
 
@@ -92,47 +92,48 @@ void refresh()
     std::string state, state_tip;
     if (starting || state_pending || (active && task != CoreVCRTask::Recording && task != CoreVCRTask::Playback))
     {
-        state = I18n::get().get("statusbar.state.loading");
+        state = I18n::get().get("mupen64.statusbar.state.loading");
         symbol = 4;
-        state_tip = I18n::get().get("statusbar.state.loading.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.loading.tooltip");
     }
     else if (active && core->vcr_get_warp_modify_status())
     {
-        state = I18n::get().get("statusbar.state.modifying");
+        state = I18n::get().get("mupen64.statusbar.state.modifying");
         symbol = 3;
-        state_tip = I18n::get().get("statusbar.state.modifying.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.modifying.tooltip");
     }
     else if (active && core->vcr_is_seeking())
     {
-        state = I18n::get().get("statusbar.state.seeking");
+        state = I18n::get().get("mupen64.statusbar.state.seeking");
         symbol = 3;
-        state_tip = I18n::get().get("statusbar.state.seeking.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.seeking.tooltip");
     }
     else if (task == CoreVCRTask::Recording)
     {
-        state = I18n::get().get("statusbar.state.recording");
+        state = I18n::get().get("mupen64.statusbar.state.recording");
         symbol = 2;
-        state_tip = I18n::get().get("statusbar.state.recording.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.recording.tooltip");
     }
     else if (task == CoreVCRTask::Playback)
     {
-        state = I18n::get().get("statusbar.state.playing");
+        state = I18n::get().get("mupen64.statusbar.state.playing");
         symbol = 1;
-        state_tip = I18n::get().get("statusbar.state.playing.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.playing.tooltip");
     }
     else if (launched)
     {
-        state = I18n::get().get("statusbar.state.emulating");
+        state = I18n::get().get("mupen64.statusbar.state.emulating");
         symbol = 0;
-        state_tip = I18n::get().get("statusbar.state.emulating.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.emulating.tooltip");
     }
     else
     {
-        state = I18n::get().get("statusbar.state.stopped");
+        state = I18n::get().get("mupen64.statusbar.state.stopped");
         symbol = 7;
-        state_tip = I18n::get().get("statusbar.state.stopped.tooltip");
+        state_tip = I18n::get().get("mupen64.statusbar.state.stopped.tooltip");
     }
-    if (launched && core->vr_get_paused()) state_tip += "\n\n" + I18n::get().get("statusbar.state.paused.tooltip");
+    if (launched && core->vr_get_paused())
+        state_tip += "\n\n" + I18n::get().get("mupen64.statusbar.state.paused.tooltip");
 
     const bool readonly = g_config.core.vcr_readonly;
     const auto slot = g_config.st_slot + 1;
@@ -147,12 +148,12 @@ void refresh()
     {
         float fps{}, vis{};
         if (launched) core->vr_get_timings(fps, vis);
-        timing = I18n::get().format("statusbar.timings", fps, vis);
+        timing = I18n::get().format("mupen64.statusbar.timings", fps, vis);
         last_timing_update = now;
     }
     std::array<std::wstring, 7> next = {IOUtils::to_wide_string(state), L"",
-        IOUtils::to_wide_string(I18n::get().format("statusbar.slot", slot)), IOUtils::to_wide_string(timing),
-        IOUtils::to_wide_string(I18n::get().format("statusbar.mfa", count)), L"", L""};
+        IOUtils::to_wide_string(I18n::get().format("mupen64.statusbar.slot", slot)), IOUtils::to_wide_string(timing),
+        IOUtils::to_wide_string(I18n::get().format("mupen64.statusbar.mfa", count)), L"", L""};
     if (active)
     {
         const auto sample =
@@ -162,24 +163,25 @@ void refresh()
             g_config.statusbar_show_movie_vis
                 ? std::format("{}/{} ({})", core->vcr_get_current_vi(), core->vcr_get_length_vis(), samples)
                 : samples);
-        next[6] = IOUtils::to_wide_string(I18n::get().format("statusbar.rerecords", rerecords.load()));
+        next[6] = IOUtils::to_wide_string(I18n::get().format("mupen64.statusbar.rerecords", rerecords.load()));
     }
     std::array<std::wstring, 7> next_tips = {IOUtils::to_wide_string(state_tip),
         IOUtils::to_wide_string(
-            I18n::get().format(readonly ? "statusbar.readonly.tooltip" : "statusbar.readwrite.tooltip",
-                shortcut(AppActions::READONLY, "statusbar.shortcut.switch_mode"))),
-        IOUtils::to_wide_string(I18n::get().format("statusbar.slot.tooltip", slot_in_row, slot_row,
-            shortcut(AppActions::SAVE_CURRENT_SLOT, "statusbar.shortcut.save_slot"),
-            shortcut(AppActions::LOAD_CURRENT_SLOT, "statusbar.shortcut.load_slot"),
-            shortcut(AppActions::SAVESTATE_ROW_UP, "statusbar.shortcut.row_up"),
-            shortcut(AppActions::SAVESTATE_ROW_DOWN, "statusbar.shortcut.row_down"))),
-        IOUtils::to_wide_string(I18n::get().get("statusbar.timings.tooltip")),
+            I18n::get().format(readonly ? "mupen64.statusbar.readonly.tooltip" : "mupen64.statusbar.readwrite.tooltip",
+                shortcut(AppActions::READONLY, "mupen64.statusbar.shortcut.switch_mode"))),
+        IOUtils::to_wide_string(I18n::get().format("mupen64.statusbar.slot.tooltip", slot_in_row, slot_row,
+            shortcut(AppActions::SAVE_CURRENT_SLOT, "mupen64.statusbar.shortcut.save_slot"),
+            shortcut(AppActions::LOAD_CURRENT_SLOT, "mupen64.statusbar.shortcut.load_slot"),
+            shortcut(AppActions::SAVESTATE_ROW_UP, "mupen64.statusbar.shortcut.row_up"),
+            shortcut(AppActions::SAVESTATE_ROW_DOWN, "mupen64.statusbar.shortcut.row_down"))),
+        IOUtils::to_wide_string(I18n::get().get("mupen64.statusbar.timings.tooltip")),
+        IOUtils::to_wide_string(I18n::get().format(
+            count < 0 ? "mupen64.statusbar.mfa.rewind.tooltip" : "mupen64.statusbar.mfa.advance.tooltip", magnitude,
+            shortcut(AppActions::MULTI_FRAME_ADVANCE, "mupen64.statusbar.shortcut.mfa"))),
         IOUtils::to_wide_string(
-            I18n::get().format(count < 0 ? "statusbar.mfa.rewind.tooltip" : "statusbar.mfa.advance.tooltip", magnitude,
-                shortcut(AppActions::MULTI_FRAME_ADVANCE, "statusbar.shortcut.mfa"))),
-        IOUtils::to_wide_string(I18n::get().get(
-            g_config.statusbar_show_movie_vis ? "statusbar.movie.vis.tooltip" : "statusbar.movie.tooltip")),
-        IOUtils::to_wide_string(I18n::get().get("statusbar.rerecords.tooltip"))};
+            I18n::get().get(g_config.statusbar_show_movie_vis ? "mupen64.statusbar.movie.vis.tooltip"
+                                                              : "mupen64.statusbar.movie.tooltip")),
+        IOUtils::to_wide_string(I18n::get().get("mupen64.statusbar.rerecords.tooltip"))};
 
     std::array<BetterStatusbar::Part, 12> parts;
     for (size_t i = 0; i < next.size(); ++i)
@@ -190,9 +192,9 @@ void refresh()
     }
     parts[0].icon = symbol < 0 ? nullptr : icons[symbol].get();
     parts[0].reserve_icon = true;
-    for (const auto key :
-        {"statusbar.state.emulating", "statusbar.state.playing", "statusbar.state.recording", "statusbar.state.seeking",
-            "statusbar.state.modifying", "statusbar.state.loading", "statusbar.state.stopped"})
+    for (const auto key : {"mupen64.statusbar.state.emulating", "mupen64.statusbar.state.playing",
+             "mupen64.statusbar.state.recording", "mupen64.statusbar.state.seeking",
+             "mupen64.statusbar.state.modifying", "mupen64.statusbar.state.loading", "mupen64.statusbar.state.stopped"})
         parts[0].sizing_labels.push_back(IOUtils::to_wide_string(I18n::get().get(key)));
     parts[8].width = 165;
 
@@ -204,27 +206,28 @@ void refresh()
     parts[2].reserve_icon = true;
     parts[2].padding = 5;
     parts[2].icon = icons[overwrite_in_place ? 17 : 16].get();
-    parts[2].tooltip =
-        IOUtils::to_wide_string(I18n::get().format(overwrite_in_place ? "statusbar.overwrite_in_place.enabled.tooltip"
-                                                                      : "statusbar.overwrite_in_place.disabled.tooltip",
-            shortcut(AppActions::OVERWRITE_IN_PLACE, "statusbar.shortcut.switch_mode")));
+    parts[2].tooltip = IOUtils::to_wide_string(
+        I18n::get().format(overwrite_in_place ? "mupen64.statusbar.overwrite_in_place.enabled.tooltip"
+                                              : "mupen64.statusbar.overwrite_in_place.disabled.tooltip",
+            shortcut(AppActions::OVERWRITE_IN_PLACE, "mupen64.statusbar.shortcut.switch_mode")));
     parts[2].on_click = [] { ActionManager::invoke(AppActions::OVERWRITE_IN_PLACE); };
     parts[10].on_click = [] { g_config.statusbar_show_movie_vis ^= 1; };
     parts[3].reserve_icon = true;
     parts[3].padding = 5;
     parts[3].icon = icons[g_config.core.is_movie_loop_enabled ? 9 : 8].get();
-    parts[3].tooltip = IOUtils::to_wide_string(I18n::get().format(
-        g_config.core.is_movie_loop_enabled ? "statusbar.loop.tooltip" : "statusbar.loop.disabled.tooltip",
-        shortcut(AppActions::LOOP_MOVIE_PLAYBACK, "statusbar.shortcut.loop")));
+    parts[3].tooltip = IOUtils::to_wide_string(
+        I18n::get().format(g_config.core.is_movie_loop_enabled ? "mupen64.statusbar.loop.tooltip"
+                                                               : "mupen64.statusbar.loop.disabled.tooltip",
+            shortcut(AppActions::LOOP_MOVIE_PLAYBACK, "mupen64.statusbar.shortcut.loop")));
     parts[3].on_click = [] { ActionManager::invoke(AppActions::LOOP_MOVIE_PLAYBACK); };
     const bool capturing = CaptureManager::is_capturing();
     parts[4].reserve_icon = true;
     parts[4].padding = 5;
     parts[4].icon = icons[capturing ? 10 : 11].get();
-    parts[4].tooltip = IOUtils::to_wide_string(
-        I18n::get().format(capturing ? "statusbar.capture.active.tooltip" : "statusbar.capture.inactive.tooltip",
-            shortcut(AppActions::VIDEO_CAPTURE_START, "statusbar.shortcut.capture.start"),
-            shortcut(AppActions::VIDEO_CAPTURE_STOP, "statusbar.shortcut.capture.stop")));
+    parts[4].tooltip = IOUtils::to_wide_string(I18n::get().format(
+        capturing ? "mupen64.statusbar.capture.active.tooltip" : "mupen64.statusbar.capture.inactive.tooltip",
+        shortcut(AppActions::VIDEO_CAPTURE_START, "mupen64.statusbar.shortcut.capture.start"),
+        shortcut(AppActions::VIDEO_CAPTURE_STOP, "mupen64.statusbar.shortcut.capture.stop")));
     parts[4].on_click = [capturing] {
         ActionManager::invoke(capturing ? AppActions::VIDEO_CAPTURE_STOP : AppActions::VIDEO_CAPTURE_START);
     };
@@ -234,31 +237,32 @@ void refresh()
     std::string speed_detail;
     if (fast_forwarding)
     {
-        speed_detail = I18n::get().get("statusbar.speed.fast_forward.active") + "\n\n";
+        speed_detail = I18n::get().get("mupen64.statusbar.speed.fast_forward.active") + "\n\n";
     }
     else if (launched)
     {
         const auto base_vis = core->vr_get_vis_per_second(core->vr_get_rom_header()->Country_code);
-        speed_detail = I18n::get().format("statusbar.speed.target", base_vis * speed) + "\n\n";
+        speed_detail = I18n::get().format("mupen64.statusbar.speed.target", base_vis * speed) + "\n\n";
     }
-    speed_part.text = IOUtils::to_wide_string(fast_forwarding ? I18n::get().get("statusbar.speed.fast_forward")
-                                                              : I18n::get().format("statusbar.speed", speed));
-    speed_part.tooltip = IOUtils::to_wide_string(I18n::get().format("statusbar.speed.tooltip", speed_detail,
-        shortcut(AppActions::SPEED_UP, "statusbar.shortcut.speed.up"),
-        shortcut(AppActions::SPEED_DOWN, "statusbar.shortcut.speed.down"),
-        shortcut(AppActions::SPEED_RESET, "statusbar.shortcut.speed.reset"),
-        shortcut(AppActions::FAST_FORWARD, "statusbar.shortcut.speed.fast_forward")));
+    speed_part.text = IOUtils::to_wide_string(fast_forwarding ? I18n::get().get("mupen64.statusbar.speed.fast_forward")
+                                                              : I18n::get().format("mupen64.statusbar.speed", speed));
+    speed_part.tooltip = IOUtils::to_wide_string(I18n::get().format("mupen64.statusbar.speed.tooltip", speed_detail,
+        shortcut(AppActions::SPEED_UP, "mupen64.statusbar.shortcut.speed.up"),
+        shortcut(AppActions::SPEED_DOWN, "mupen64.statusbar.shortcut.speed.down"),
+        shortcut(AppActions::SPEED_RESET, "mupen64.statusbar.shortcut.speed.reset"),
+        shortcut(AppActions::FAST_FORWARD, "mupen64.statusbar.shortcut.speed.fast_forward")));
     speed_part.icon = icons[fast_forwarding || g_config.core.fps_modifier != 100 ? 13 : 12].get();
     speed_part.on_click = [] { ActionManager::invoke(AppActions::SPEED_RESET); };
     const bool cheats_active = core->cht_has_active();
     parts[5].reserve_icon = true;
     parts[5].padding = 5;
     parts[5].icon = icons[cheats_active ? 14 : 15].get();
-    auto cheats_tooltip =
-        I18n::get().get(cheats_active ? "statusbar.cheats.active.tooltip" : "statusbar.cheats.inactive.tooltip");
-    if (core->cht_has_override()) cheats_tooltip += "\n\n" + I18n::get().get("statusbar.cheats.override.tooltip");
-    if (launched) cheats_tooltip += "\n\n" + I18n::get().get("statusbar.cheats.open.tooltip");
-    cheats_tooltip += "\n\n" + shortcut(AppActions::CHEATS, "statusbar.shortcut.cheats");
+    auto cheats_tooltip = I18n::get().get(
+        cheats_active ? "mupen64.statusbar.cheats.active.tooltip" : "mupen64.statusbar.cheats.inactive.tooltip");
+    if (core->cht_has_override())
+        cheats_tooltip += "\n\n" + I18n::get().get("mupen64.statusbar.cheats.override.tooltip");
+    if (launched) cheats_tooltip += "\n\n" + I18n::get().get("mupen64.statusbar.cheats.open.tooltip");
+    cheats_tooltip += "\n\n" + shortcut(AppActions::CHEATS, "mupen64.statusbar.shortcut.cheats");
     parts[5].tooltip = IOUtils::to_wide_string(cheats_tooltip);
     parts[5].on_click = [] { ActionManager::invoke(AppActions::CHEATS); };
     BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), active ? 12 : 10),
@@ -304,93 +308,96 @@ void Statusbar::set_visible(const bool visible)
 void Statusbar::create()
 {
     auto &translations = I18n::get();
-    translations.add("statusbar.state.loading", "Loading", "en-us");
-    translations.add(
-        "statusbar.state.loading.tooltip", "An emulator, movie, or savestate operation is in progress.", "en-us");
-    translations.add("statusbar.state.modifying", "Warping", "en-us");
-    translations.add("statusbar.state.modifying.tooltip", "Applying modified movie inputs.", "en-us");
-    translations.add("statusbar.state.seeking", "Seeking", "en-us");
-    translations.add("statusbar.state.seeking.tooltip", "Seeking to the requested movie frame.", "en-us");
-    translations.add("statusbar.state.recording", "Recording", "en-us");
-    translations.add("statusbar.state.recording.tooltip", "Recording a movie.", "en-us");
-    translations.add("statusbar.state.playing", "Playing", "en-us");
-    translations.add("statusbar.state.playing.tooltip", "Playing a movie.", "en-us");
-    translations.add("statusbar.state.emulating", "Running", "en-us");
-    translations.add("statusbar.state.emulating.tooltip", "The emulator is running.", "en-us");
-    translations.add("statusbar.state.stopped", "Stopped", "en-us");
-    translations.add("statusbar.state.stopped.tooltip", "The emulator is stopped.", "en-us");
-    translations.add("statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
-    translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
-    translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");
-    translations.add("statusbar.shortcut.save_slot", "Save slot", "en-us");
-    translations.add("statusbar.shortcut.load_slot", "Load slot", "en-us");
-    translations.add("statusbar.shortcut.row_up", "Savestate Row Up", "en-us");
-    translations.add("statusbar.shortcut.row_down", "Savestate Row Down", "en-us");
-    translations.add("statusbar.shortcut.mfa", "Multi-Frame Advance", "en-us");
-    translations.add("statusbar.shortcut.loop", "Toggle movie loop", "en-us");
-    translations.add("statusbar.shortcut.cheats", "Open Cheats", "en-us");
-    translations.add("statusbar.cheats.active.tooltip", "One or more cheats are enabled.", "en-us");
-    translations.add("statusbar.cheats.inactive.tooltip", "No cheats are enabled.", "en-us");
-    translations.add(
-        "statusbar.cheats.override.tooltip", "Cheats are currently managed by the core and can't be changed.", "en-us");
-    translations.add("statusbar.cheats.open.tooltip", "Click to open the Cheats dialog.", "en-us");
-    translations.add("statusbar.speed", "{:g}x", "en-us");
-    translations.add("statusbar.speed.fast_forward", "FF", "en-us");
-    translations.add("statusbar.speed.fast_forward.active", "Fast-forward is active.", "en-us");
-    translations.add("statusbar.speed.tooltip",
+    translations.add("mupen64.statusbar.state.loading", "Loading", "en-us");
+    translations.add("mupen64.statusbar.state.loading.tooltip",
+        "An emulator, movie, or savestate operation is in progress.", "en-us");
+    translations.add("mupen64.statusbar.state.modifying", "Warping", "en-us");
+    translations.add("mupen64.statusbar.state.modifying.tooltip", "Applying modified movie inputs.", "en-us");
+    translations.add("mupen64.statusbar.state.seeking", "Seeking", "en-us");
+    translations.add("mupen64.statusbar.state.seeking.tooltip", "Seeking to the requested movie frame.", "en-us");
+    translations.add("mupen64.statusbar.state.recording", "Recording", "en-us");
+    translations.add("mupen64.statusbar.state.recording.tooltip", "Recording a movie.", "en-us");
+    translations.add("mupen64.statusbar.state.playing", "Playing", "en-us");
+    translations.add("mupen64.statusbar.state.playing.tooltip", "Playing a movie.", "en-us");
+    translations.add("mupen64.statusbar.state.emulating", "Running", "en-us");
+    translations.add("mupen64.statusbar.state.emulating.tooltip", "The emulator is running.", "en-us");
+    translations.add("mupen64.statusbar.state.stopped", "Stopped", "en-us");
+    translations.add("mupen64.statusbar.state.stopped.tooltip", "The emulator is stopped.", "en-us");
+    translations.add("mupen64.statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
+    translations.add("mupen64.statusbar.shortcut.unassigned", "Unassigned", "en-us");
+    translations.add("mupen64.statusbar.shortcut.switch_mode", "Switch mode", "en-us");
+    translations.add("mupen64.statusbar.shortcut.save_slot", "Save slot", "en-us");
+    translations.add("mupen64.statusbar.shortcut.load_slot", "Load slot", "en-us");
+    translations.add("mupen64.statusbar.shortcut.row_up", "Savestate Row Up", "en-us");
+    translations.add("mupen64.statusbar.shortcut.row_down", "Savestate Row Down", "en-us");
+    translations.add("mupen64.statusbar.shortcut.mfa", "Multi-Frame Advance", "en-us");
+    translations.add("mupen64.statusbar.shortcut.loop", "Toggle movie loop", "en-us");
+    translations.add("mupen64.statusbar.shortcut.cheats", "Open Cheats", "en-us");
+    translations.add("mupen64.statusbar.cheats.active.tooltip", "One or more cheats are enabled.", "en-us");
+    translations.add("mupen64.statusbar.cheats.inactive.tooltip", "No cheats are enabled.", "en-us");
+    translations.add("mupen64.statusbar.cheats.override.tooltip",
+        "Cheats are currently managed by the core and can't be changed.", "en-us");
+    translations.add("mupen64.statusbar.cheats.open.tooltip", "Click to open the Cheats dialog.", "en-us");
+    translations.add("mupen64.statusbar.speed", "{:g}x", "en-us");
+    translations.add("mupen64.statusbar.speed.fast_forward", "FF", "en-us");
+    translations.add("mupen64.statusbar.speed.fast_forward.active", "Fast-forward is active.", "en-us");
+    translations.add("mupen64.statusbar.speed.tooltip",
         "Emulator speed.\n\n{}Click to reset the speed multiplier to 1x.\n\n{}\n{}\n{}\n{}", "en-us");
-    translations.add("statusbar.speed.target", "Target rate: {:.1f} VI/s", "en-us");
-    translations.add("statusbar.shortcut.speed.fast_forward", "Fast-forward", "en-us");
-    translations.add("statusbar.shortcut.speed.up", "Speed up", "en-us");
-    translations.add("statusbar.shortcut.speed.down", "Speed down", "en-us");
-    translations.add("statusbar.shortcut.speed.reset", "Reset speed", "en-us");
-    translations.add("statusbar.shortcut.capture.start", "Start capture", "en-us");
-    translations.add("statusbar.shortcut.capture.stop", "Stop capture", "en-us");
-    translations.add("statusbar.capture.active.tooltip",
+    translations.add("mupen64.statusbar.speed.target", "Target rate: {:.1f} VI/s", "en-us");
+    translations.add("mupen64.statusbar.shortcut.speed.fast_forward", "Fast-forward", "en-us");
+    translations.add("mupen64.statusbar.shortcut.speed.up", "Speed up", "en-us");
+    translations.add("mupen64.statusbar.shortcut.speed.down", "Speed down", "en-us");
+    translations.add("mupen64.statusbar.shortcut.speed.reset", "Reset speed", "en-us");
+    translations.add("mupen64.statusbar.shortcut.capture.start", "Start capture", "en-us");
+    translations.add("mupen64.statusbar.shortcut.capture.stop", "Stop capture", "en-us");
+    translations.add("mupen64.statusbar.capture.active.tooltip",
         "Video capture is active.\n\nEmulator video and audio are being saved to a video file.\n\nClick to stop "
         "capture.\n\n{}\n{}",
         "en-us");
-    translations.add("statusbar.capture.inactive.tooltip",
+    translations.add("mupen64.statusbar.capture.inactive.tooltip",
         "Video capture is inactive.\n\nClick to start capture.\n\n{}\n{}", "en-us");
-    translations.add("statusbar.loop.disabled.tooltip",
+    translations.add("mupen64.statusbar.loop.disabled.tooltip",
         "Movie looping is disabled.\n\nPlayback will stop when the movie ends.\n\nClick to toggle movie looping.\n\n{}",
         "en-us");
-    translations.add("statusbar.loop.tooltip",
+    translations.add("mupen64.statusbar.loop.tooltip",
         "Movie looping is enabled.\n\nPlayback will restart when the movie ends.\n\nClick to toggle movie "
         "looping.\n\n{}",
         "en-us");
-    translations.add("statusbar.slot", "Slot {}", "en-us");
-    translations.add("statusbar.timings", "FPS: {:.1f} · VI/s: {:.1f}", "en-us");
-    translations.add("statusbar.mfa", "MFA: {}x", "en-us");
-    translations.add("statusbar.rerecords", "RR: {}", "en-us");
-    translations.add("statusbar.readonly.tooltip",
+    translations.add("mupen64.statusbar.slot", "Slot {}", "en-us");
+    translations.add("mupen64.statusbar.timings", "FPS: {:.1f} · VI/s: {:.1f}", "en-us");
+    translations.add("mupen64.statusbar.mfa", "MFA: {}x", "en-us");
+    translations.add("mupen64.statusbar.rerecords", "RR: {}", "en-us");
+    translations.add("mupen64.statusbar.readonly.tooltip",
         "Read-Only Mode\n\nLoading a savestate from a currently playing movie will continue playback from that "
         "frame.\n\n{}",
         "en-us");
-    translations.add("statusbar.readwrite.tooltip",
+    translations.add("mupen64.statusbar.readwrite.tooltip",
         "Read-Write Mode\n\nLoading a savestate from a currently playing movie will begin recording from that "
         "frame.\n\n{}",
         "en-us");
-    translations.add("statusbar.overwrite_in_place.enabled.tooltip",
+    translations.add("mupen64.statusbar.overwrite_in_place.enabled.tooltip",
         "Overwrite in-place is enabled.\n\nWith Read-Only off, live input replaces existing samples when "
         "recording and not at the last frame.\n\nClick to toggle.\n\n{}",
         "en-us");
-    translations.add("statusbar.overwrite_in_place.disabled.tooltip",
+    translations.add("mupen64.statusbar.overwrite_in_place.disabled.tooltip",
         "Overwrite in-place is disabled.\n\nExisting samples are replayed while "
         "recording and not at the last frame.\n\nClick to toggle.\n\n{}",
         "en-us");
-    translations.add("statusbar.slot.tooltip",
+    translations.add("mupen64.statusbar.slot.tooltip",
         "The current state slot is {} on row {}.\n\nSaving and loading states will use this slot.\n\n{}\n{}\n{}\n{}",
         "en-us");
-    translations.add("statusbar.timings.tooltip", "Frames per second and vertical interrupts per second.", "en-us");
-    translations.add("statusbar.mfa.rewind.tooltip", "Multi-Frame Advance will rewind by {} frames.\n\n{}", "en-us");
-    translations.add("statusbar.mfa.advance.tooltip", "Multi-Frame Advance will advance by {} frames.\n\n{}", "en-us");
     translations.add(
-        "statusbar.movie.tooltip", "Current/total input samples.\n\nClick to also show vertical interrupts.", "en-us");
-    translations.add("statusbar.movie.vis.tooltip",
+        "mupen64.statusbar.timings.tooltip", "Frames per second and vertical interrupts per second.", "en-us");
+    translations.add(
+        "mupen64.statusbar.mfa.rewind.tooltip", "Multi-Frame Advance will rewind by {} frames.\n\n{}", "en-us");
+    translations.add(
+        "mupen64.statusbar.mfa.advance.tooltip", "Multi-Frame Advance will advance by {} frames.\n\n{}", "en-us");
+    translations.add("mupen64.statusbar.movie.tooltip",
+        "Current/total input samples.\n\nClick to also show vertical interrupts.", "en-us");
+    translations.add("mupen64.statusbar.movie.vis.tooltip",
         "Current/total vertical interrupts (current/total input samples).\n\nClick to hide vertical interrupts.",
         "en-us");
-    translations.add("statusbar.rerecords.tooltip", "Movie rerecord count.", "en-us");
+    translations.add("mupen64.statusbar.rerecords.tooltip", "Movie rerecord count.", "en-us");
     StatusbarOld::init();
     Messenger::subscribe<Messenger::Message::EmuStartingChanged>([](bool value) { starting = value; });
     Messenger::subscribe<Messenger::Message::RerecordsChanged>([](uint64_t value) { rerecords = value; });
