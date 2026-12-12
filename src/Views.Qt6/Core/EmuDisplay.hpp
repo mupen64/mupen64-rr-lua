@@ -5,16 +5,21 @@
  */
 #pragma once
 
+#include <QMetaObject>
 #include <QObject>
-#include <QImage>
 #include <QPointer>
 #include <QQuickItem>
+#include <QQuickWindow>
+
+#include <cstdint>
+#include <memory>
 #include <qqmlintegration.h>
 
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
 #include "EmuContext.hpp"
+#include "VideoSource.hpp"
 
 class EmuDisplay;
 
@@ -63,16 +68,6 @@ class EmuDisplay : public QQuickItem
      */
     Q_INVOKABLE void resizeArea(uint32_t width, uint32_t height);
 
-    /**
-     * @brief Reads out pixels from the attached context.
-     */
-    Q_INVOKABLE void readEmuFrame();
-
-    /**
-     * @brief Repaints the window.
-     */
-    Q_INVOKABLE void repaint();
-
   signals:
 
     // Properties
@@ -82,9 +77,18 @@ class EmuDisplay : public QQuickItem
   private:
     friend class EmuDisplayRenderer;
     void visibleChangedImpl();
+    void windowChangedImpl(QQuickWindow *window);
+    void launchedChangedImpl(bool launched);
+    /** Called on the GUI thread after each frame of the window is shown. */
+    void frameSwappedImpl();
     void clearFrame();
 
-    QCanvasPainterItem* m_painterItem;
+    QCanvasPainterItem *m_painterItem;
     QPointer<EmuContext> m_context;
-    QImage m_emuFrame;
+    QMetaObject::Connection m_frameSwappedConnection;
+
+    // Picked up by the renderer in synchronizeData() when a clear is pending: call clearFrame() after changing it.
+    std::shared_ptr<VideoSource> m_videoSource;
+    // Set by clearFrame(); the renderer drops its frame, picks up m_videoSource and resets this in synchronizeData().
+    bool m_clearPending{false};
 };

@@ -5,22 +5,30 @@
  */
 #pragma once
 
-#include <QObject>
 #include <QImage>
-#include <QPointer>
-#include <QQuickItem>
-#include <qqmlintegration.h>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
 
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
-class EmuDisplayRenderer : public QCanvasPainterItemRenderer {
-public:
+class VideoSource;
+
+class EmuDisplayRenderer : public QCanvasPainterItemRenderer
+{
+  public:
     EmuDisplayRenderer();
     virtual ~EmuDisplayRenderer();
-protected:
+
+  protected:
     virtual void synchronizeData(QCanvasPainterItem *item) override;
     virtual void paint(QCanvasPainter *painter) override;
-private:
+
+  private:
+    // Only touched on the render thread.
+    std::shared_ptr<VideoSource> m_videoSource;
     QImage m_emuFrame;
+    std::optional<uint64_t> m_lastSequence;
 };

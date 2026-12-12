@@ -63,8 +63,8 @@ static void set_core_instance(EmuContext *ptr)
 
 EmuContext::EmuContext(QQuickItem *parent)
     : QQuickItem(parent), m_core_cfg(&g_core_cfg), m_core_params(&g_core_params), m_core_ctx(nullptr),
-      m_plugins(std::nullopt), m_fn_read_video(nullptr), m_options(new EmuOptions(this)), m_paths(new EmuPaths(this)),
-      m_rom_manager(nullptr)
+      m_video_source(std::make_shared<VideoSource>()), m_plugins(std::nullopt), m_options(new EmuOptions(this)),
+      m_paths(new EmuPaths(this)), m_rom_manager(nullptr)
 {
     set_core_instance(this);
 
@@ -113,10 +113,10 @@ EmuContext::EmuContext(QQuickItem *parent)
 
     m_core_params->callbacks.emu_starting = [this] { m_plugins.value().emu_started(*m_core_params); };
     m_core_params->callbacks.emu_stopped = [this] {
-        std::lock_guard lock(m_read_video_mutex);
+        const auto lock = m_video_source->lock();
         m_plugins.value().emu_stopped(*m_core_params);
         m_plugins.reset();
-        m_fn_read_video = nullptr;
+        m_video_source->setFunctions(nullptr, nullptr);
         m_fn_vertical_interrupt = nullptr;
     };
     m_core_params->callbacks.frame_advance_completed = [&] {
@@ -130,12 +130,13 @@ EmuContext::EmuContext(QQuickItem *parent)
             auto audio_plugin = Plugin(BuiltinTAS::PluginID::TASAudio);
             auto input_plugin = Plugin(BuiltinTAS::PluginID::TASInput);
             auto rsp_plugin = Plugin(BuiltinTAS::PluginID::TASRSP);
-            std::lock_guard lock(m_read_video_mutex);
+            const auto lock = m_video_source->lock();
             m_plugins.emplace(
                 std::move(video_plugin), std::move(audio_plugin), std::move(input_plugin), std::move(rsp_plugin));
 
             // Read video functions
-            m_fn_read_video = (M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo");
+            m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo"),
+                (M64RRSpec::PtrGetVideoSequence)m_plugins->video().load_symbol("M64RRGetVideoSequence"));
             m_fn_vertical_interrupt =
                 (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().load_symbol("M64RRVerticalInterrupt");
             return true;
@@ -632,25 +633,9 @@ EmuPaths *EmuContext::paths()
     return m_paths;
 }
 
-void EmuContext::readVideoOutput(QImage &image)
+void EmuContext::notifyDisplayFrame()
 {
-    std::lock_guard lock(m_read_video_mutex);
-    if (m_fn_read_video == nullptr) return;
-
-    int32_t width = 0;
-    int32_t height = 0;
-    m_fn_read_video(nullptr, &width, &height);
-
-    // reallocate if needed
-    if (image.width() != width || image.height() != height)
-    {
-        image = QImage(width, height, QImage::Format_RGB32);
-        // make the image orange in case read_video isn't working
-        image.fill(0x00FF8000);
-    }
-
-    m_fn_read_video(image.bits(), nullptr, nullptr);
-    // std::println("pixel: {:08X}", image.pixel(320, 240));
+    displayFrame();
 }
 
 // Misc. properties

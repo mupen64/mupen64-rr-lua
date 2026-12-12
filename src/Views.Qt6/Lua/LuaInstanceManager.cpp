@@ -95,7 +95,7 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     if (m_context)
     {
         // hook into necessary callbacks for Lua
-        connect(m_context, &EmuContext::updateScreen, this, Dispatch<LuaCallbackKey::UpdateScreen>{this});
+        connect(m_context, &EmuContext::displayFrame, this, Dispatch<LuaCallbackKey::UpdateScreen>{this});
         connect(m_context, &EmuContext::newVI, this, Dispatch<LuaCallbackKey::VI>{this});
         connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaCallbackKey::Input, int32_t>{this});
         connect(m_context, &EmuContext::interval, this, Dispatch<LuaCallbackKey::Interval>{this});

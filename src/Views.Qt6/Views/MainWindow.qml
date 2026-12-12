@@ -93,10 +93,6 @@ ApplicationWindow {
 
         // Graphics integration
         onGfxRequestSize: (width, height) => coreDisplay.resizeArea(width, height)
-        onUpdateScreen: {
-            coreDisplay.readEmuFrame();
-            coreDisplay.repaint();
-        }
 
         // Dialog service
         onOpenInfoDialog: function (id: int, title: string, content: string, type: int) {
@@ -149,11 +145,6 @@ ApplicationWindow {
         Component.onCompleted: {
             reloadWithSettings();
         }
-    }
-
-    FrameAnimation {
-        running: core.launched
-        onTriggered: coreDisplay.readPixels()
     }
 
     LuaInstanceManager {
