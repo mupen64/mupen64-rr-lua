@@ -35,16 +35,6 @@ void cht_layer_push(const std::vector<CoreCheat> &);
  */
 void cht_layer_pop();
 
-/**
- * \brief Reads the cheats specified in a file.
- * \param path The cheat collection file to read from.
- * \param cheats The cheat vector to write the cheats into.
- * \return Whether the operation succeeded.
- */
 bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat> &cheats);
 
-/**
- * \brief Serializes the host-provided cheat collection to a string which can be understood by cht_read_from_file. If
- * the collection is empty, an empty string is returned.
- */
 std::string cht_serialize();

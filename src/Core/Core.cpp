@@ -157,6 +157,8 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.cht_get_list = cht_get_list;
     g_ctx.cht_has_active = cht_has_active;
     g_ctx.cht_has_override = cht_has_override;
+    g_ctx.cht_read_from_file = cht_read_from_file;
+    g_ctx.cht_serialize = cht_serialize;
     g_ctx.cht_set_list = cht_set_list;
 
     *ctx = &g_ctx;

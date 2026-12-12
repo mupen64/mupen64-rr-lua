@@ -818,6 +818,20 @@ extern "C"
         std::function<bool()> cht_has_override;
 
         /**
+         * \brief Reads the cheats specified in a file.
+         * \param path The cheat collection file to read from.
+         * \param cheats The cheat vector to write the cheats into.
+         * \return Whether the operation succeeded.
+         */
+        std::function<bool(const std::filesystem::path &path, std::vector<CoreCheat> &cheats)> cht_read_from_file;
+
+        /**
+         * \brief Serializes the host-provided cheat collection to a string which can be understood by cht_read_from_file. If
+         * the collection is empty, an empty string is returned.
+         */
+        std::function<std::string()> cht_serialize;
+
+        /**
          * \brief Sets the cheat list.
          * \remarks If a core cheat override is active, cht_set_list will do nothing.
          */
