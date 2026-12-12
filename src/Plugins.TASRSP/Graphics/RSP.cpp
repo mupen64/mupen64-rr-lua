@@ -60,7 +60,8 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
     if (!gDP.loadTile) Graphics_Reset();
     graphics_plugin = plugin;
     VI_UpdateSize();
-    DrawList_Begin(draw_sink != nullptr && plugin->get_effective_speed_mode() != CoreSpeedMode::UltraFastForward);
+    const bool ultra_fast_forward = plugin->get_effective_speed_mode() == CoreSpeedMode::UltraFastForward;
+    DrawList_Begin(draw_sink != nullptr && !ultra_fast_forward);
     RSP.PC[0] = *(u32 *)&DMEM[0x0FF0];
     RSP.PCi = 0;
 
@@ -114,8 +115,13 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
         const u32 w0 = *reinterpret_cast<const u32 *>(rdram + pc);
         const u32 w1 = *reinterpret_cast<const u32 *>(rdram + pc + 4);
         pc += 8;
-        GBI.cmd[w0 >> 24](w0, w1);
+        const u32 opcode = w0 >> 24;
+        GBI.cmd[opcode](w0, w1);
         ++command_count;
+
+        // COMPAT: The old headless loop counted the two texture rectangle parameters as separate commands.
+        // This is only relevant when RCP lag emulation is enabled, so it isnt much of a desync risk, but we do it anyway.
+        if (ultra_fast_forward && (opcode == G_TEXRECT || opcode == G_TEXRECTFLIP)) command_count += 2;
     }
 
     if (command_count) *plugin->rcp_counter += command_count;
