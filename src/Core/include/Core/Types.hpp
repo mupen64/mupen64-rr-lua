@@ -7,6 +7,12 @@
 // ReSharper disable CppInconsistentNaming
 #pragma once
 
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
 /**
  * An enum containing results that can be returned by the core.
  */
@@ -319,6 +325,11 @@ struct CoreCfg
     /// Whether VCR operates in read-only mode
     /// </summary>
     int32_t vcr_readonly;
+
+    /// <summary>
+    /// Whether recording replaces existing movie input samples in place
+    /// </summary>
+    int32_t vcr_overwrite_in_place = 0;
 
     /// <summary>
     /// Whether VCR creates movie backups

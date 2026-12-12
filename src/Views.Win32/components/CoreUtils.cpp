@@ -4,10 +4,19 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include "Common.Views/ActionManager.hpp"
+#include "Common.Views/App.hpp"
+#include "Common.Views/Config.hpp"
+#include "Common.Views/IDialogService.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
 #include "CoreUtils.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <format>
 #include <plugin/Plugin.hpp>
 #include <action/AppActions.hpp>
+#include <utility>
 
 // Prompts the user to change their plugin selection.
 static void prompt_plugin_change(HWND hwnd)
@@ -35,22 +44,22 @@ static void prompt_plugin_change(HWND hwnd)
 
         if (first_video_plugin != plugin_discovery_result.plugins.end())
         {
-            g_config.selected_video_plugin = first_video_plugin->get()->path().string();
+            g_config.selected_video_plugin = first_video_plugin->get()->path();
         }
 
         if (first_audio_plugin != plugin_discovery_result.plugins.end())
         {
-            g_config.selected_audio_plugin = first_audio_plugin->get()->path().string();
+            g_config.selected_audio_plugin = first_audio_plugin->get()->path();
         }
 
         if (first_input_plugin != plugin_discovery_result.plugins.end())
         {
-            g_config.selected_input_plugin = first_input_plugin->get()->path().string();
+            g_config.selected_input_plugin = first_input_plugin->get()->path();
         }
 
         if (first_rsp_plugin != plugin_discovery_result.plugins.end())
         {
-            g_config.selected_rsp_plugin = first_rsp_plugin->get()->path().string();
+            g_config.selected_rsp_plugin = first_rsp_plugin->get()->path();
         }
 
         return;

@@ -4,9 +4,28 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
-#include <Common.Views/Config.hpp>
 #include <components/CrashManager.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <string>
+#include <unordered_map>
+
+#include <windows.h>
+#include <commctrl.h>
+#include <dbghelp.h>
+#include <psapi.h>
+
+#include <Common/IOUtils.hpp>
+#include <Common.Views/App.hpp>
+#include <Common.Views/Config.hpp>
+#include <WinDarkMode.h>
+
+#include "Loggers.hpp"
+#include "Main.hpp"
 
 typedef struct StacktraceInfo
 {
@@ -129,12 +148,12 @@ static void log_crash(const std::string &additional_exception_info)
     g_view_logger->critical(get_mupen_name());
     g_view_logger->critical(std::format("{:02}/{:02}/{} {:02}:{:02}:{:02}", time.wDay, time.wMonth, time.wYear,
         time.wHour, time.wMinute, time.wSecond));
-    g_view_logger->critical("Video: {}", g_config.selected_video_plugin);
-    g_view_logger->critical("Audio: {}", g_config.selected_audio_plugin);
-    g_view_logger->critical("Input: {}", g_config.selected_input_plugin);
-    g_view_logger->critical("RSP: {}", g_config.selected_rsp_plugin);
-    g_view_logger->critical("VCR Task: {}", static_cast<int>(g_main_ctx.CoreCtx->vcr_get_task()));
-    g_view_logger->critical("Core Executing: {}", g_main_ctx.CoreCtx->vr_get_launched());
+    g_view_logger->critical("Video: {}", g_config.selected_video_plugin.string());
+    g_view_logger->critical("Audio: {}", g_config.selected_audio_plugin.string());
+    g_view_logger->critical("Input: {}", g_config.selected_input_plugin.string());
+    g_view_logger->critical("RSP: {}", g_config.selected_rsp_plugin.string());
+    g_view_logger->critical("VCR Task: {}", static_cast<int>(g_main_ctx.core_ctx->vcr_get_task()));
+    g_view_logger->critical("Core Executing: {}", g_main_ctx.core_ctx->vr_get_launched());
     g_view_logger->critical(additional_exception_info);
 
     g_view_logger->critical("RTL Stacktrace:");
@@ -161,13 +180,13 @@ bool show_crash_dialog(bool continuable)
     int result = 0;
     if (continuable)
     {
-        TaskDialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
+        WinDarkMode::task_dialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
             L"Crash dumps have been automatically generated. You can choose to continue program execution.",
             TDCBF_RETRY_BUTTON | TDCBF_CLOSE_BUTTON, TD_ERROR_ICON, &result);
     }
     else
     {
-        TaskDialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
+        WinDarkMode::task_dialog(g_main_ctx.hwnd, g_main_ctx.hinst, L"Error", L"An error has occured",
             L"Crash dumps have been automatically generated. The program will now exit.", TDCBF_CLOSE_BUTTON,
             TD_ERROR_ICON, &result);
     }

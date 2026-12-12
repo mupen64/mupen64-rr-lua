@@ -5,15 +5,34 @@
  */
 #include "RomManager.hpp"
 
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <initializer_list>
+#include <ios>
+#include <qabstractitemmodel.h>
+#include <qhash.h>
+#include <qnamespace.h>
+#include <qobject.h>
+#include <qobjectdefs.h>
+#include <qstringview.h>
+#include <qtmetamacros.h>
 #include <ranges>
 
 #include <Common/Assert.hpp>
 
 #include <QDirIterator>
+#include <QPointer>
+#include <QScopeGuard>
 #include <QThreadPool>
 #include <QFileInfo>
 #include <QtTranslation>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 
+#include "Core/Types.hpp"
 #include "EmuContext.hpp"
 
 template <class T, class U> static inline bool is_one_of(const U &x, std::initializer_list<T> objs)
@@ -125,12 +144,15 @@ QVariant RomManager::headerData(int section, Qt::Orientation orientation, int ro
 
 QHash<int, QByteArray> RomManager::roleNames() const
 {
-    static const QHash<int, QByteArray> s_instance{// text to display (QString)
-        {Qt::DisplayRole, "display"}, {RoleDisplayType, "displayType"},
+    static const QHash<int, QByteArray> s_instance{
+        // text to display (QString)
+        {Qt::DisplayRole, "display"},
+        {RoleDisplayType, "displayType"},
         // ROM path to open on double-click (QString)
         {RoleRomPath, "romPath"},
         // region code to render icon (var: int | null)
-        {RoleRegionCode, "regionCode"}};
+        {RoleRegionCode, "regionCode"},
+    };
     return s_instance;
 }
 Qt::ItemFlags RomManager::flags(const QModelIndex &index) const
@@ -141,7 +163,6 @@ Qt::ItemFlags RomManager::flags(const QModelIndex &index) const
 
 Q_INVOKABLE void RomManager::reloadRomList(const QString &romDir, bool recursive)
 {
-    std::println("loading: {}", m_loading);
     if (isLoading()) return;
 
     // set loading flag now, it will be reset once the load is done
@@ -149,13 +170,14 @@ Q_INVOKABLE void RomManager::reloadRomList(const QString &romDir, bool recursive
     clearRomList();
 
     // perform load on a separate thread
-    QThreadPool::globalInstance()->start([this, romDir, recursive, vrByteswap = EmuContext::rawContext()->vr_byteswap] {
-        // ad-hoc scope guard: clear the setLoading flag on exit
-        struct Guard
-        {
-            RomManager *self;
-            ~Guard() { QMetaObject::invokeMethod(self, &RomManager::setLoading, false); }
-        } scopeGuard{.self = this};
+    QPointer<RomManager> self(this);
+    QThreadPool::globalInstance()->start([self, romDir, recursive, vrByteswap = EmuContext::rawContext()->vr_byteswap] {
+        // scope guard ensures that the loading flag gets cleared on exit
+        auto scopeGuard = qScopeGuard([self] {
+            if (self) QMetaObject::invokeMethod(self.data(), &RomManager::setLoading, false);
+        });
+
+        if (!self) return;
 
         std::filesystem::path romDirPath(std::u16string_view{romDir});
         if (!std::filesystem::is_directory(romDirPath)) return;
@@ -163,29 +185,44 @@ Q_INVOKABLE void RomManager::reloadRomList(const QString &romDir, bool recursive
         auto romFilter = std::views::filter([](const std::filesystem::directory_entry &entry) {
             return entry.is_regular_file() && is_one_of(entry.path().extension(), {".n64", ".v64", ".z64", ".rom"});
         });
-        auto sendRomData = [this, vrByteswap](const std::filesystem::directory_entry &entry) {
-            std::println("adding {}", entry.path().string());
+        auto returnRomData = [self, vrByteswap](const std::filesystem::directory_entry &entry) {
+            // std::println("adding {}", entry.path().string());
             auto *romData = new RomData(entry.path(), entry.file_size(), vrByteswap);
+
+            if (!self)
+            {
+                delete romData;
+                return;
+            }
 
             // hand off romData back to UI thread
             romData->moveToThread(nullptr);
-            QMetaObject::invokeMethod(this, &RomManager::addRom, romData);
+            QMetaObject::invokeMethod(self.data(), &RomManager::addRom, romData);
         };
 
         if (recursive)
-            std::ranges::for_each(std::filesystem::recursive_directory_iterator{romDirPath} | romFilter, sendRomData);
+            std::ranges::for_each(std::filesystem::recursive_directory_iterator{romDirPath} | romFilter, returnRomData);
         else
-            std::ranges::for_each(std::filesystem::directory_iterator{romDirPath} | romFilter, sendRomData);
+            std::ranges::for_each(std::filesystem::directory_iterator{romDirPath} | romFilter, returnRomData);
     });
 }
 
-void RomManager::requestRomData(std::move_only_function<void(const RomList &)> &&callback)
+void RomManager::requestRomData(RomDataCallback &&callback)
 {
-    //     if (m_rom_data_request.has_value()) throw std::logic_error("ROM data request already active");
-    //     m_rom_data_request.emplace(std::move(callback));
-    //
-    //     // if result can be resolved now, resolve it now
-    //     if (!m_loading) sendRomData();
+    if (m_rom_data_request.has_value()) throw std::logic_error("ROM data request already active");
+    m_rom_data_request.emplace(std::move(callback));
+
+    // if result can be resolved now, resolve it now
+    if (!m_loading) sendRomData();
+}
+
+void RomManager::setLoading(bool value)
+{
+    if (value == m_loading) return;
+    m_loading = value;
+
+    if (!m_loading) sendRomData();
+    loadingChanged();
 }
 
 void RomManager::clearRomList()

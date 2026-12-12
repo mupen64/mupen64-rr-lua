@@ -4,6 +4,40 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "VCR.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <initializer_list>
+#include <ios>
+#include <iterator>
+#include <mutex>
+#include <optional>
+#include <queue>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <unordered_map>
+#include <vector>
+
+#ifdef _WIN32
+#include <cstring>
+#else
+#include <safeclib/safe_str_lib.h>
+#endif
+
+#include <Common/IOUtils.hpp>
+#include <Common/StrUtils.hpp>
+
 #include <Core/Types.hpp>
 #include <Core.hpp>
 #include <Cheats.hpp>
@@ -31,11 +65,8 @@ class vcr_anti_lock
 
 bool vcr_is_task_recording(CoreVCRTask task);
 
-bool write_movie_impl(
-    const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, const std::filesystem::path &path)
+bool write_movie_impl(const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, std::ofstream &out)
 {
-    g_core->log_info(std::format("[VCR] write_movie_impl to {}...", vcr.movie_path.string()));
-
     CoreVCRMovieHeader hdr_copy = *hdr;
 
     if (!g_core->cfg->vcr_write_extended_format)
@@ -46,13 +77,13 @@ bool write_movie_impl(
         memset(&hdr_copy.extended_data, 0, sizeof(hdr_copy.extended_data));
     }
 
-    std::vector<uint8_t> out_buf(sizeof(CoreVCRMovieHeader) + sizeof(CoreButtons) * hdr_copy.length_samples);
-    std::memcpy(out_buf.data(), &hdr_copy, sizeof(CoreVCRMovieHeader));
-    std::memcpy(
-        out_buf.data() + sizeof(CoreVCRMovieHeader), inputs.data(), sizeof(CoreButtons) * hdr_copy.length_samples);
-    const auto written = IOUtils::write_entire_file(path, out_buf);
-
-    return written;
+    out.write(reinterpret_cast<const char *>(&hdr_copy), sizeof(CoreVCRMovieHeader));
+    if (hdr_copy.length_samples != 0)
+    {
+        out.write(reinterpret_cast<const char *>(inputs.data()), sizeof(CoreButtons) * hdr_copy.length_samples);
+    }
+    out.close();
+    return out.good();
 }
 
 // Writes the movie header + inputs to current movie_path
@@ -66,16 +97,37 @@ bool write_movie()
 
     g_core->log_info("[VCR] Flushing current movie...");
 
-    return write_movie_impl(&vcr.hdr, vcr.inputs, vcr.movie_path);
+    std::ofstream out(vcr.movie_path, std::ios::binary);
+    return out.is_open() && write_movie_impl(&vcr.hdr, vcr.inputs, out);
 }
 
 bool write_backup_impl()
 {
-    g_core->log_info("[VCR] Backing up movie...");
-    const auto filename =
-        std::format("{}.{}.m64", vcr.movie_path.stem().string(), static_cast<uint64_t>(time(nullptr)));
+    auto stem = g_core->get_backups_directory() / vcr.movie_path.stem();
+    stem += std::format(".{}", static_cast<uint64_t>(time(nullptr)));
+    auto path = stem;
+    path += ".m64";
 
-    return write_movie_impl(&vcr.hdr, vcr.inputs, g_core->get_backups_directory() / filename);
+    constexpr auto mode = std::ios::binary | std::ios::noreplace;
+    std::ofstream out(path, mode);
+    std::error_code error;
+    for (size_t suffix = 1; !out.is_open() && std::filesystem::exists(std::filesystem::symlink_status(path, error));
+        ++suffix)
+    {
+        path = stem;
+        path += std::format(".{}.m64", suffix);
+        out.open(path, mode);
+    }
+
+    if (out.is_open())
+    {
+        if (write_movie_impl(&vcr.hdr, vcr.inputs, out)) return true;
+
+        std::filesystem::remove(path, error);
+    }
+
+    g_core->log_error("[VCR] Failed to back up movie");
+    return false;
 }
 
 bool is_task_playback(const CoreVCRTask task)
@@ -412,6 +464,12 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
 
     if (!g_core->cfg->vcr_readonly && !is_task_starting_playback)
     {
+        // Back up the movie before changing the header or replacing inputs from the savestate.
+        if (!vcr.warp_modify_active && g_core->cfg->vcr_backups)
+        {
+            write_backup_impl();
+        }
+
         // here, we are going to take the input data from the savestate
         // and make it the input data for the current movie, then continue
         // writing new input data at the currentFrame pointer
@@ -425,13 +483,6 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         if (!vcr.warp_modify_active)
         {
             vcr.hdr.length_samples = freeze.current_sample;
-
-            // Before overwriting the input buffer, save a backup
-            if (g_core->cfg->vcr_backups)
-            {
-                write_backup_impl();
-            }
-
             vcr.inputs.resize(freeze.current_sample);
             memcpy(vcr.inputs.data(), freeze.input_buffer.data(), sizeof(CoreButtons) * freeze.current_sample);
 
@@ -449,21 +500,41 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         vcr.task = CoreVCRTask::Playback;
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    g_core->callbacks.task_changed(vcr.task);
-    g_core->callbacks.current_sample_changed(vcr.current_sample);
-    g_core->callbacks.rerecords_changed(get_rerecord_count());
-    g_core->callbacks.frame();
-    g_core->callbacks.unfreeze_completed();
-}
+finish:
+    {
+        vcr_anti_lock bypass;
+        g_core->callbacks.task_changed(vcr.task);
+        g_core->callbacks.current_sample_changed(vcr.current_sample);
+        g_core->callbacks.rerecords_changed(get_rerecord_count());
+        g_core->callbacks.frame();
+        g_core->callbacks.unfreeze_completed();
+    }
     return CoreResult::Res_Ok;
 }
 
 CoreResult vcr_write_backup()
 {
+    std::unique_lock lock(vcr_mtx);
     const auto result = write_backup_impl();
     return result ? CoreResult::Res_Ok : CoreResult::VCR_BadFile;
+}
+
+static void vcr_invalidate_seek_savestates(
+    size_t first_invalid_sample, std::queue<std::function<void()>> &post_unlock_callbacks)
+{
+    for (auto it = vcr.seek_savestates.begin(); it != vcr.seek_savestates.end();)
+    {
+        const auto sample = it->first;
+        if (sample < first_invalid_sample)
+        {
+            ++it;
+            continue;
+        }
+
+        g_core->log_info(std::format("[VCR] Erasing now-invalidated seek savestate at frame {}...", sample));
+        it = vcr.seek_savestates.erase(it);
+        post_unlock_callbacks.emplace([=] { g_core->callbacks.seek_savestate_changed(sample); });
+    }
 }
 
 void vcr_create_n_frame_savestate(size_t frame)
@@ -508,8 +579,9 @@ void vcr_create_n_frame_savestate(size_t frame)
 
             if (info.result != CoreResult::Res_Ok)
             {
-                g_core->show_notification(std::format("Failed to save seek savestate at frame {}.", frame).c_str(),
-                    "VCR", CoreMessageTone::Error);
+                g_core->show_notification(CoreNotificationId::vcr_seek_savestate_failed,
+                    std::format("Failed to save seek savestate at frame {}.", frame).c_str(), "VCR",
+                    CoreMessageTone::Error);
                 return;
             }
 
@@ -597,19 +669,20 @@ void vcr_handle_starting_tasks(int32_t index, CoreButtons *input)
     }
 }
 
-void vcr_handle_recording(int32_t index, CoreButtons *input)
+void vcr_handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
 {
     if (vcr.task != CoreVCRTask::Recording)
     {
         return;
     }
 
-    // When the movie has more frames after the current one than the buffer has, we need to use the buffer data instead
-    // of the plugin
-    const auto effective_index = vcr.current_sample + index;
-    bool use_inputs_from_buffer = vcr.inputs.size() > effective_index || vcr.warp_modify_active;
+    // The movie buffer advances once per controller poll, regardless of controller port.
+    const auto sample = vcr.current_sample;
+    const bool has_buffered_input = static_cast<size_t>(sample) < vcr.inputs.size();
+    const bool overwrite = has_buffered_input && g_core->cfg->vcr_overwrite_in_place && !g_core->cfg->vcr_readonly &&
+                           !was_seeking && !vcr.seek_to_frame && !vcr.warp_modify_active;
+    const bool append = !has_buffered_input && !vcr.warp_modify_active;
 
-    // Regular recording: the recording input source is the input plugin (along with the reset override)
     if (vcr.reset_requested)
     {
         *input = {
@@ -617,37 +690,35 @@ void vcr_handle_recording(int32_t index, CoreButtons *input)
             .reserved_2 = 1,
         };
     }
+    else if (append || overwrite)
+    {
+        g_core->input_get_keys(index, input);
+
+        vcr_anti_lock bypass;
+        g_core->callbacks.input(input, index);
+    }
     else
     {
-        if (use_inputs_from_buffer)
-        {
-            *input = vcr.inputs[effective_index];
-            auto dummy_input = *input;
+        *input = has_buffered_input ? vcr.inputs[sample] : CoreButtons{};
+        auto dummy_input = *input;
 
-            {
-                vcr_anti_lock bypass;
-                g_core->callbacks.input(&dummy_input, index);
-            }
-        }
-        else
-        {
-            g_core->input_get_keys(index, input);
-
-            {
-                vcr_anti_lock bypass;
-                g_core->callbacks.input(input, index);
-            }
-        }
+        vcr_anti_lock bypass;
+        g_core->callbacks.input(&dummy_input, index);
     }
 
-    // The VCR state might have changed while the mutex was unlocked. Account for that here.
-    // FIXME: Is this enough?
-    if (vcr.task != CoreVCRTask::Recording)
+    // The input callback can stop recording or move the playhead while the mutex is unlocked.
+    if (vcr.task != CoreVCRTask::Recording || vcr.current_sample != sample || vcr.seek_savestate_loading)
     {
         return;
     }
 
-    if (!use_inputs_from_buffer)
+    if (overwrite && static_cast<size_t>(sample) < vcr.inputs.size() && !vcr.seek_to_frame && !vcr.warp_modify_active &&
+        vcr.inputs[sample].value != input->value)
+    {
+        vcr.inputs[sample] = *input;
+        vcr_invalidate_seek_savestates(sample, vcr.post_controller_poll_callbacks);
+    }
+    else if (append)
     {
         vcr.inputs.push_back(*input);
         vcr.hdr.length_samples++;
@@ -880,6 +951,8 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
         return;
     }
 
+    // A seek can finish on this poll, which still needs the recorded input.
+    const bool was_seeking = vcr.seek_to_frame.has_value();
     vcr_stop_seek_if_needed();
 
     // We need to handle start tasks first, as logic after it depends on the task being modified
@@ -887,7 +960,7 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
 
     vcr_create_seek_savestates();
 
-    vcr_handle_recording(index, input);
+    vcr_handle_recording(index, input, was_seeking);
 
     vcr_handle_playback(index, input);
 
@@ -982,7 +1055,8 @@ CoreResult vcr_start_record(std::filesystem::path path, uint16_t flags, std::str
     {
         if (Present && RawData)
         {
-            g_core->show_notification(rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
             break;
         }
     }
@@ -1190,8 +1264,16 @@ CoreVCRSeekInfo vcr_get_seek_info()
     return info;
 }
 
-bool show_controller_warning(const CoreVCRMovieHeader &header)
+static bool check_controller_compatibility(const CoreVCRMovieHeader &header)
 {
+    for (const auto &controller : g_core->controls)
+    {
+        if (!controller.present || !controller.raw) continue;
+        g_core->show_notification(
+            CoreNotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+        break;
+    }
+
     for (int32_t i = 0; i < 4; ++i)
     {
         if (!g_core->controls[i].present && header.controller_flags & CONTROLLER_X_PRESENT(i))
@@ -1201,7 +1283,7 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
         }
         if (g_core->controls[i].present && !(header.controller_flags & CONTROLLER_X_PRESENT(i)))
         {
-            g_core->show_notification(
+            g_core->show_notification(CoreNotificationId::vcr_extra_controller,
                 std::format(controller_on_off_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
         }
         else
@@ -1209,19 +1291,19 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::Mempak) &&
                 header.controller_flags & CONTROLLER_X_MEMPAK(i))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_missing_mempak,
                     std::format(controller_mempak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::Rumblepak) &&
                 header.controller_flags & CONTROLLER_X_RUMBLE(i))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_missing_rumblepak,
                     std::format(controller_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
             if (g_core->controls[i].present && (g_core->controls[i].plugin != CoreControllerExtension::None) &&
                 !(header.controller_flags & (CONTROLLER_X_MEMPAK(i) | CONTROLLER_X_RUMBLE(i))))
             {
-                g_core->show_notification(
+                g_core->show_notification(CoreNotificationId::vcr_extra_controller_pak,
                     std::format(controller_mempak_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
             }
         }
@@ -1229,34 +1311,80 @@ bool show_controller_warning(const CoreVCRMovieHeader &header)
     return true;
 }
 
-/**
- * \brief Shows a dialog to the user warning about a ROM conflict between the movie and currently loaded ROM, and asks
- * them how to proceed.
- * \param id The dialog ID.
- * \param message The message to show in the dialog.
- * \param movie_path The path of the movie being loaded.
- * \return A `CoreResult` indicating the user's choice, or `std::nullopt` if the user chose to play anyway.
- */
-static std::optional<CoreResult> ask_user_rom_conflict(
-    std::string_view id, const std::string &message, const std::filesystem::path &movie_path)
+static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
 {
-    const auto choice = g_core->show_multiple_choice_dialog(
-        id, {"Switch ROM", "Play Anyway", "Cancel"}, message.c_str(), "VCR", CoreMessageTone::Warn);
-
-    if (choice == 0)
+    const auto sync_data = vcr_get_sync_data_from_header(header);
+    if (!sync_data)
     {
-        g_core->submit_task([=] {
-            const auto result = g_ctx.vr_start_rom(movie_path);
-            if (result != CoreResult::Res_Ok)
-            {
-                g_core->log_error("vr_start_rom failed while switching ROM for movie playback");
-                return;
-            }
-            g_ctx.vcr_start_playback(movie_path);
-        });
-        return CoreResult::Res_Cancelled;
+        g_core->show_notification(
+            CoreNotificationId::vcr_newer_movie_format, extended_format_from_future, "VCR", CoreMessageTone::Warn);
+        return;
     }
-    if (choice == 2) return CoreResult::Res_Cancelled;
+
+    const auto warnings = vcr_get_sync_warnings(*sync_data);
+
+    // Suspicious! Someone shoved data where it didn't belong...
+    if (header.extended_version == 0 && header.extended_flags.data != 0)
+    {
+        g_core->show_notification(CoreNotificationId::vcr_unexpected_extended_flags,
+            old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
+    }
+
+    if (!warnings.empty())
+    {
+        std::string warning = "The movie has different synchronization characteristics than expected:\n";
+        for (const auto &w : warnings)
+        {
+            warning += w + "\n";
+        }
+        warning += "Playback might desynchronize.";
+        g_core->show_notification(
+            CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
+    }
+}
+
+static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &header, const std::filesystem::path &path)
+{
+    const auto ask_user_rom_conflict = [&](std::string_view id,
+                                           const std::string &message) -> std::optional<CoreResult> {
+        const auto choice = g_core->show_multiple_choice_dialog(
+            id, {"Switch ROM", "Play Anyway", "Cancel"}, message.c_str(), "VCR", CoreMessageTone::Warn);
+
+        if (choice == 0)
+        {
+            g_core->submit_task([=] {
+                const auto result = g_ctx.vr_start_rom(path);
+                if (result != CoreResult::Res_Ok)
+                {
+                    g_core->log_error("vr_start_rom failed while switching ROM for movie playback");
+                    return;
+                }
+                g_ctx.vcr_start_playback(path);
+            });
+            return CoreResult::Res_Cancelled;
+        }
+        if (choice == 2) return CoreResult::Res_Cancelled;
+
+        return std::nullopt;
+    };
+
+    if (StrUtils::c_icmp(header.rom_name, (const char *)ROM_HEADER.nom) != 0)
+    {
+        const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)ROM_HEADER.nom);
+        return ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message);
+    }
+    if (header.rom_country != ROM_HEADER.Country_code)
+    {
+        const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
+        const auto current_country_name = g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code);
+        const auto ask_message = std::format(rom_country_warning_message, source_country_name, current_country_name);
+        return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
+    }
+    if (header.rom_crc1 != ROM_HEADER.CRC1)
+    {
+        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, ROM_HEADER.CRC1);
+        return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message);
+    }
 
     return std::nullopt;
 }
@@ -1344,7 +1472,12 @@ std::vector<std::string> vcr_get_sync_warnings(const SyncData &sync_data)
     };
 
     append_warning_bool("WiiVC mode", sync_data.wii_vc, g_core->cfg->wii_vc_emulation);
+    const auto warnings_before_ceqs = warnings.size();
     append_warning_bool("C.EQ.S correctness", sync_data.c_eq_s_accurate, vr_is_ceqs_effectively_accurate());
+    if (warnings.size() > warnings_before_ceqs && g_core->cfg->core_type != 1)
+    {
+        warnings.back() += " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.";
+    }
     append_warning_bool(
         "RDP completion accuracy", sync_data.accurate_rdp_completion, g_core->cfg->accurate_rdp_completion);
     append_warning_double("CPU counter factor", sync_data.cpu_cf, g_core->cfg->cpu_cf);
@@ -1393,68 +1526,16 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
         sizeof(CoreButtons) * header.length_samples);
 
-    for (auto &[Present, RawData, Plugin] : g_core->controls)
-    {
-        if (!Present || !RawData) continue;
-
-        g_core->show_notification(rawdata_warning_message, "VCR", CoreMessageTone::Warn);
-        break;
-    }
-
-    if (!show_controller_warning(header))
+    if (!check_controller_compatibility(header))
     {
         return CoreResult::VCR_InvalidControllers;
     }
 
     g_core->log_info(std::format("[VCR] Movie has extended version {}", header.extended_version));
+    show_extended_format_warnings(header);
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
-    if (!sync_data)
-        g_core->show_notification(extended_format_from_future, "VCR", CoreMessageTone::Warn);
-    else
-    {
-        const auto warnings = vcr_get_sync_warnings(*sync_data);
-
-        // Suspicious! Someone shoved data where it didn't belong...
-        if (header.extended_version == 0 && header.extended_flags.data != 0)
-            g_core->show_notification(old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
-
-        if (!warnings.empty())
-        {
-            std::string warning = "The movie has different synchronization characteristics than expected:\n";
-            for (const auto &w : warnings)
-            {
-                warning += w + "\n";
-            }
-            warning += "Playback might desynchronize.";
-            g_core->show_notification(warning.c_str(), "VCR", CoreMessageTone::Warn);
-        }
-    }
-
-    if (StrUtils::c_icmp(header.rom_name, (const char *)ROM_HEADER.nom) != 0)
-    {
-        const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)ROM_HEADER.nom);
-        const auto result = ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message, path);
-        if (result.has_value()) return result.value();
-    }
-    else
-    {
-        if (header.rom_country != ROM_HEADER.Country_code)
-        {
-            const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
-            const auto current_country_name = g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code);
-            const auto ask_message =
-                std::format(rom_country_warning_message, source_country_name, current_country_name);
-            const auto result = ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message, path);
-            if (result.has_value()) return result.value();
-        }
-        else if (header.rom_crc1 != ROM_HEADER.CRC1)
-        {
-            const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, ROM_HEADER.CRC1);
-            const auto result = ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message, path);
-            if (result.has_value()) return result.value();
-        }
-    }
+    const auto rom_warnings_result = show_rom_warnings(header, path);
+    if (rom_warnings_result.has_value()) return rom_warnings_result.value();
 
     const auto cht_path = find_accompanying_file_for_movie(path, {".cht"});
 
@@ -1467,7 +1548,8 @@ CoreResult vcr_start_playback(std::filesystem::path path)
         }
         else
         {
-            g_core->show_notification(cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
+            g_core->show_notification(
+                CoreNotificationId::vcr_cheat_load_failed, cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
         }
     }
     else
@@ -1776,20 +1858,7 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         // inputs prior to them
         if (!g_core->cfg->vcr_readonly)
         {
-            std::vector<size_t> to_erase;
-            for (const auto &[sample, _] : vcr.seek_savestates)
-            {
-                if (sample >= target_sample)
-                {
-                    to_erase.push_back(sample);
-                }
-            }
-            for (const auto sample : to_erase)
-            {
-                g_core->log_info(std::format("[VCR] Erasing now-invalidated seek savestate at frame {}...", sample));
-                vcr.seek_savestates.erase(sample);
-                post_unlock_callbacks.push([=] { g_core->callbacks.seek_savestate_changed(sample); });
-            }
+            vcr_invalidate_seek_savestates(target_sample, post_unlock_callbacks);
         }
 
         const auto closest_key = vcr_find_closest_savestate_before_frame(target_sample);
@@ -1826,18 +1895,19 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         });
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    while (!post_unlock_callbacks.empty())
+finish:
     {
-        post_unlock_callbacks.front()();
-        post_unlock_callbacks.pop();
-    }
+        vcr_anti_lock bypass;
+        while (!post_unlock_callbacks.empty())
+        {
+            post_unlock_callbacks.front()();
+            post_unlock_callbacks.pop();
+        }
 
-    vr_update_effective_speed_mode();
-    g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
-    g_core->callbacks.seek_status_changed();
-}
+        vr_update_effective_speed_mode();
+        g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
+        g_core->callbacks.seek_status_changed();
+    }
     return CoreResult::Res_Ok;
 }
 

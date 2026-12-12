@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "R4300/Recomp.hpp"
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
 #include <R4300/Interrupt.hpp>
@@ -14,25 +15,28 @@
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
+#include <cstddef>
+#include <cstdint>
 
 extern uint32_t src; // recomp.c
 
 precomp_instr fake_instr;
 static int32_t eax, ebx, ecx, edx, esp, ebp, esi, edi;
 
-int32_t branch_taken;
+uint8_t branch_taken;
 
-// Emit the store self-modifying-code invalidation check as a call to the C runtime
-// helper dyna_mem_invalidate (which reads the `address` global). Assumes EAX holds
-// the store's target address. The store already flushed the register cache
-// (simplify_access), so clobbering caller-saved registers here is safe. Replaces the
-// old inline sequence that read 64-bit pointers (blocks[page]->block[i].ops) as
-// 32-bit and indexed blocks[] with a x4 scale -> truncated pointers -> crash.
+// EAX holds the store's final address and the register cache is empty.
 static void gen_check_invalidate()
 {
     mov_m32_reg32((void *)&address, EAX);
+    // The helper has no work when this page is already invalid.
+    shr_reg32_imm8(EAX, 12);
+    cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)invalid_code, 0);
+    jne_rj(0);
+    int32_t skip = code_length - 1;
     mov_reg64_imm64(EAX, (uintptr_t)dyna_mem_invalidate);
     call_reg64(EAX);
+    rj_patch(skip);
 }
 
 void gennotcompiled()
@@ -130,35 +134,38 @@ void gencheck_interrupt(uintptr_t instr_structure)
 {
     mov_eax_memoffs32((void *)(&next_interrupt));
     cmp_reg32_m32(EAX, (void *)&core_Count);
-    // Adjusted displacement: 23 (mov_m64) + 10 (mov_reg64) + 24 (call_reg64) = 57 bytes
-    ja_rj(57);
-    mov_m64_imm64((void *)(&PC), instr_structure);  // 23
-    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt); // 10
-    call_reg64(EAX);                                // 24
+    ja_rj(0);
+    int32_t skip = code_length - 1;
+    mov_m64_imm64((void *)(&PC), instr_structure);
+    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
+    call_reg64(EAX);
+    rj_patch(skip);
 }
 
 void gencheck_interrupt_out(uint32_t addr)
 {
     mov_eax_memoffs32((void *)(&next_interrupt));
     cmp_reg32_m32(EAX, (void *)&core_Count);
-    // Adjusted displacement: 17 (mov_m32) + 23 (mov_m64) + 10 (mov_reg64) + 24 (call_reg64) = 74 bytes
-    ja_rj(74);
+    ja_rj(0);
+    int32_t skip = code_length - 1;
     mov_m32_imm32((void *)(&fake_instr.addr), addr);
     mov_m64_imm64((void *)(&PC), (uintptr_t)(&fake_instr));
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
+    rj_patch(skip);
 }
 
 void gencheck_interrupt_reg() // addr is in EAX
 {
     mov_reg32_m32(EBX, (void *)&next_interrupt);
     cmp_reg32_m32(EBX, (void *)&core_Count);
-    // Adjusted displacement: 23 (mov_m64) + 13 (mov_memoffs32) + 10 (mov_reg64) + 24 (call_reg64) = 70 bytes
-    ja_rj(70);
-    mov_memoffs32_eax((void *)(&fake_instr.addr));          // 13
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(&fake_instr)); // 23
-    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);         // 10
-    call_reg64(EAX);                                        // 24
+    ja_rj(0);
+    int32_t skip = code_length - 1;
+    mov_memoffs32_eax((void *)(&fake_instr.addr));
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(&fake_instr));
+    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
+    call_reg64(EAX);
+    rj_patch(skip);
 }
 
 void gennop()
@@ -340,14 +347,7 @@ void genbeq_test()
         int32_t rt = allocate_register((uintptr_t)dst->f.i.rt);
 
         cmp_reg32_reg32(rs, rt);
-        jne_rj(0);
-        int32_t j1 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
-        jmp_imm_short(0);
-        int32_t je = code_length - 1;
-        rj_patch(j1);
-        mov_m32_imm32((void *)(&branch_taken), 0);
-        rj_patch(je);
+        set_m8_cc(&branch_taken, X64Condition::Equal);
     }
     else if (rs_64bit == -1)
     {
@@ -360,12 +360,12 @@ void genbeq_test()
         cmp_reg32_m32(rt2, ((uint32_t *)dst->f.i.rs) + 1);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         rj_patch(je);
     }
     else if (rt_64bit == -1)
@@ -379,12 +379,12 @@ void genbeq_test()
         cmp_reg32_m32(rs2, ((uint32_t *)dst->f.i.rt) + 1);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         rj_patch(je);
     }
     else
@@ -410,12 +410,12 @@ void genbeq_test()
         cmp_reg32_reg32(rs2, rt2);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         rj_patch(je);
     }
 }
@@ -424,7 +424,7 @@ void gentest()
 {
     uint32_t temp, temp2;
 
-    cmp_m32_imm32((void *)(&branch_taken), 0);
+    cmp_m8_imm8(&branch_taken, 0);
     je_near_rj(0);
     temp = code_length;
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
@@ -464,7 +464,7 @@ void gentest_out()
 {
     uint32_t temp, temp2;
 
-    cmp_m32_imm32((void *)(&branch_taken), 0);
+    cmp_m8_imm8(&branch_taken, 0);
     je_near_rj(0);
     temp = code_length;
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
@@ -509,7 +509,7 @@ void gentest_idle()
     reg = lru_register();
     free_register(reg);
 
-    cmp_m32_imm32((void *)(&branch_taken), 0);
+    cmp_m8_imm8(&branch_taken, 0);
     je_near_rj(0);
     temp = code_length;
 
@@ -558,14 +558,7 @@ void genbne_test()
         int32_t rt = allocate_register((uintptr_t)dst->f.i.rt);
 
         cmp_reg32_reg32(rs, rt);
-        je_rj(0);
-        int32_t j1 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
-        jmp_imm_short(0);
-        int32_t je = code_length - 1;
-        rj_patch(j1);
-        mov_m32_imm32((void *)(&branch_taken), 0);
-        rj_patch(je);
+        set_m8_cc(&branch_taken, X64Condition::NotEqual);
     }
     else if (rs_64bit == -1)
     {
@@ -578,12 +571,12 @@ void genbne_test()
         cmp_reg32_m32(rt2, ((uint32_t *)dst->f.i.rs) + 1);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(je);
     }
     else if (rt_64bit == -1)
@@ -597,12 +590,12 @@ void genbne_test()
         cmp_reg32_m32(rs2, ((uint32_t *)dst->f.i.rt) + 1);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(je);
     }
     else
@@ -628,12 +621,12 @@ void genbne_test()
         cmp_reg32_reg32(rs2, rt2);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(je);
     }
 }
@@ -701,14 +694,7 @@ void genblez_test()
         int32_t rs = allocate_register((uintptr_t)dst->f.i.rs);
 
         cmp_reg32_imm32(rs, 0);
-        jg_rj(0);
-        int32_t jg = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
-        jmp_imm_short(0);
-        int32_t jend = code_length - 1;
-        rj_patch(jg);
-        mov_m32_imm32((void *)(&branch_taken), 0);
-        rj_patch(jend);
+        set_m8_cc(&branch_taken, X64Condition::LessEqual);
     }
     else if (rs_64bit == -1)
     {
@@ -721,12 +707,12 @@ void genblez_test()
         je_rj(0);
         int32_t je_ = code_length - 1;
         rj_patch(jg);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn);
         rj_patch(je_);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(jend);
     }
     else
@@ -743,12 +729,12 @@ void genblez_test()
         je_rj(0);
         int32_t je_ = code_length - 1;
         rj_patch(jg);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn);
         rj_patch(je_);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(jend);
     }
 }
@@ -816,14 +802,7 @@ void genbgtz_test()
         int32_t rs = allocate_register((uintptr_t)dst->f.i.rs);
 
         cmp_reg32_imm32(rs, 0);
-        jle_rj(0);
-        int32_t jle = code_length - 1;
-        mov_m32_imm32((void *)(&branch_taken), 1);
-        jmp_imm_short(0);
-        int32_t jend = code_length - 1;
-        rj_patch(jle);
-        mov_m32_imm32((void *)(&branch_taken), 0);
-        rj_patch(jend);
+        set_m8_cc(&branch_taken, X64Condition::Greater);
     }
     else if (rs_64bit == -1)
     {
@@ -836,12 +815,12 @@ void genbgtz_test()
         jne_rj(0);
         int32_t jn2 = code_length - 1;
         rj_patch(jl);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn1);
         rj_patch(jn2);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(jend);
     }
     else
@@ -858,12 +837,12 @@ void genbgtz_test()
         jne_rj(0);
         int32_t jn2 = code_length - 1;
         rj_patch(jl);
-        mov_m32_imm32((void *)(&branch_taken), 0);
+        mov_m8_imm8(&branch_taken, 0);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn1);
         rj_patch(jn2);
-        mov_m32_imm32((void *)(&branch_taken), 1);
+        mov_m8_imm8(&branch_taken, 1);
         rj_patch(jend);
     }
 }
@@ -943,8 +922,13 @@ void genaddiu()
     int32_t rs = allocate_register((uintptr_t)dst->f.i.rs);
     int32_t rt = allocate_register_w((uintptr_t)dst->f.i.rt);
 
-    mov_reg32_reg32(rt, rs);
-    add_reg32_imm32(rt, (int32_t)dst->f.i.immediate);
+    const int32_t imm = dst->f.i.immediate;
+    if (rt != rs)
+        lea_reg32_reg32_imm32(rt, rs, imm);
+    else if (imm >= INT8_MIN && imm <= INT8_MAX)
+        add_reg32_imm8(rt, static_cast<uint8_t>(imm));
+    else
+        add_reg32_imm32(rt, imm);
 #endif
 }
 
@@ -1066,7 +1050,7 @@ void gentestl()
 {
     uint32_t temp, temp2;
 
-    cmp_m32_imm32((void *)(&branch_taken), 0);
+    cmp_m8_imm8(&branch_taken, 0);
     je_near_rj(0);
     temp = code_length;
     gendelayslot();
@@ -1108,7 +1092,7 @@ void gentestl_out()
 {
     uint32_t temp, temp2;
 
-    cmp_m32_imm32((void *)(&branch_taken), 0);
+    cmp_m8_imm8(&branch_taken, 0);
     je_near_rj(0);
     temp = code_length;
     gendelayslot();
@@ -1811,8 +1795,6 @@ void genswr()
 {
     gencallinterp((uintptr_t)SWR, 0);
 }
-
-#include <malloc.h>
 
 inline void put8gr(unsigned char octet)
 {

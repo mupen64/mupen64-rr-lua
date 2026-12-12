@@ -4,12 +4,25 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/Config.hpp"
+#include "Common.Win32/ResizeAnchor.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
+#include "lua/LuaRealm.hpp"
+#include "lua/LuaTypes.hpp"
 #include <Common.Views/Messages.hpp>
+#include <algorithm>
 #include <components/FilePicker.hpp>
 #include <components/ReorderableListView.hpp>
+#include <cstddef>
+#include <filesystem>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaDialog.hpp>
+#include <memory>
+#include <string>
+#include <vector>
 
 // wParam: either nullptr, or a pointer to a InstanceContext whose running state has changed
 #define MUPM_RUNNING_STATE_CHANGED (WM_USER + 24)
@@ -64,7 +77,7 @@ static void update_config_paths()
 
     for (const auto &ctx : g_lua_instance_wnd_ctxs)
     {
-        g_config.lua_paths.insert(g_config.lua_paths.begin(), ctx->typed_path.string());
+        g_config.lua_paths.insert(g_config.lua_paths.begin(), ctx->typed_path);
     }
 }
 
@@ -663,7 +676,7 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
 
 void LuaDialog::init()
 {
-    const auto paths = std::vector<std::filesystem::path>(g_config.lua_paths.begin(), g_config.lua_paths.end());
+    const auto paths = g_config.lua_paths;
     add_instances(paths);
 }
 

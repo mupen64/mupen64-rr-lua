@@ -134,8 +134,6 @@ enum class Message
      */
     ConfigLoaded,
 
-    ConfigNeedsPatching,
-
     /**
      * \brief The rerecord count of the currently recorded movie changed
      */
@@ -280,10 +278,6 @@ template <> struct MessageData<Message::ConfigSaving>
 template <> struct MessageData<Message::ConfigLoaded>
 {
     using type = void;
-};
-template <> struct MessageData<Message::ConfigNeedsPatching>
-{
-    using type = Config &;
 };
 template <> struct MessageData<Message::RerecordsChanged>
 {

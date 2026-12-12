@@ -4,7 +4,26 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/ActionManager.hpp"
+#include "Common.Views/Config.hpp"
+#include "Common.Views/Hotkey.hpp"
+#include "Common.Views/IDialogService.hpp"
 #include "Common.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include <WinDarkMode.h>
+#include <SDL3/SDL_keycode.h>
+#include <SDL3/SDL_mouse.h>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <variant>
+#include <vector>
 #include "HotkeyUtils.hpp"
 
 const std::unordered_map<uint32_t, SDL_Keycode> WIN_TO_SDL_KEYCODE = {
@@ -101,18 +120,6 @@ const std::unordered_map<uint32_t, SDL_Keycode> WIN_TO_SDL_KEYCODE = {
     {VK_INSERT, SDLK_INSERT},
     {VK_DELETE, SDLK_DELETE},
 
-    {VK_OEM_1, SDLK_SEMICOLON},
-    {VK_OEM_PLUS, SDLK_EQUALS},
-    {VK_OEM_COMMA, SDLK_COMMA},
-    {VK_OEM_MINUS, SDLK_MINUS},
-    {VK_OEM_PERIOD, SDLK_PERIOD},
-    {VK_OEM_2, SDLK_SLASH},
-    {VK_OEM_3, SDLK_GRAVE},
-    {VK_OEM_4, SDLK_LEFTBRACKET},
-    {VK_OEM_5, SDLK_BACKSLASH},
-    {VK_OEM_6, SDLK_RIGHTBRACKET},
-    {VK_OEM_7, SDLK_APOSTROPHE},
-
     {VK_BACK, SDLK_BACKSPACE},
     {VK_TAB, SDLK_TAB},
     {VK_CLEAR, SDLK_CLEAR},
@@ -149,10 +156,31 @@ const std::unordered_map<uint32_t, SDL_Keycode> WIN_TO_SDL_KEYCODE = {
 
     {VK_SELECT, SDLK_SELECT},
     {VK_EXECUTE, SDLK_EXECUTE},
-
-    {VK_OEM_102, SDLK_BACKSLASH},
-
 };
+
+static constexpr std::pair<uint32_t, SDL_Keycode> OEM_KEY_FALLBACKS[] = {
+    {VK_OEM_1, SDLK_SEMICOLON},
+    {VK_OEM_PLUS, SDLK_EQUALS},
+    {VK_OEM_COMMA, SDLK_COMMA},
+    {VK_OEM_MINUS, SDLK_MINUS},
+    {VK_OEM_PERIOD, SDLK_PERIOD},
+    {VK_OEM_2, SDLK_SLASH},
+    {VK_OEM_3, SDLK_GRAVE},
+    {VK_OEM_4, SDLK_LEFTBRACKET},
+    {VK_OEM_5, SDLK_BACKSLASH},
+    {VK_OEM_6, SDLK_RIGHTBRACKET},
+    {VK_OEM_7, SDLK_APOSTROPHE},
+    {VK_OEM_8, SDLK_UNKNOWN},
+    {VK_OEM_102, SDLK_BACKSLASH},
+};
+
+static std::optional<SDL_Keycode> oem_key_to_keycode(uint32_t vk, HKL layout, SDL_Keycode fallback)
+{
+    const auto character = LOWORD(MapVirtualKeyExW(vk, MAPVK_VK_TO_CHAR, layout));
+    if (character >= 0x20 && character != SDLK_DELETE && (character < 0xD800 || character > 0xDFFF)) return character;
+    if (fallback != SDLK_UNKNOWN) return fallback;
+    return std::nullopt;
+}
 
 struct DialogParams
 {
@@ -163,6 +191,10 @@ struct DialogParams
 std::optional<SDL_Keycode> HotkeyUtils::vk_to_keycode(uint32_t vk)
 {
     if (const auto it = WIN_TO_SDL_KEYCODE.find(vk); it != WIN_TO_SDL_KEYCODE.end()) return it->second;
+    for (const auto &[oem_vk, fallback] : OEM_KEY_FALLBACKS)
+    {
+        if (oem_vk == vk) return oem_key_to_keycode(vk, GetKeyboardLayout(0), fallback);
+    }
     return std::nullopt;
 }
 
@@ -187,6 +219,11 @@ std::optional<uint32_t> HotkeyUtils::keycode_to_vk(SDL_Keycode keycode)
     for (const auto &[win, sdl] : WIN_TO_SDL_KEYCODE)
     {
         if (sdl == keycode) return win;
+    }
+    const auto layout = GetKeyboardLayout(0);
+    for (const auto &[vk, fallback] : OEM_KEY_FALLBACKS)
+    {
+        if (oem_key_to_keycode(vk, layout, fallback) == keycode) return vk;
     }
     return std::nullopt;
 }
@@ -297,6 +334,7 @@ static INT_PTR CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetWindowSubclass(
             GetDlgItem(hwnd, IDC_CURRENT_HOTKEY), HotkeyButtonSubclassProc, 0, reinterpret_cast<DWORD_PTR>(params));
+        WinDarkMode::attach(hwnd, {.is_dialog = true});
         return TRUE;
     }
     case WM_CLOSE:
@@ -312,7 +350,8 @@ static INT_PTR CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             EndDialog(hwnd, IDCANCEL);
             return TRUE;
         case IDC_CLEAR:
-            params->hotkey = Hotkey::make_empty();
+            params->hotkey.trigger = Hotkey::KeyCode(SDLK_UNKNOWN);
+            params->hotkey.ctrl = params->hotkey.shift = params->hotkey.alt = false;
             EndDialog(hwnd, IDOK);
             break;
         default:
@@ -346,6 +385,7 @@ bool HotkeyUtils::show_prompt(const HWND hwnd, const std::string &caption, Hotke
     const auto prev_hotkey = hotkey;
 
     hotkey = Hotkey::make_unassigned();
+    hotkey.context = prev_hotkey.context;
     auto params = new DialogParams{.headline = caption, .hotkey = hotkey};
 
     const INT_PTR result =
@@ -378,7 +418,7 @@ void HotkeyUtils::try_associate_hotkey(
 
     if (new_hotkey.is_empty())
     {
-        set_hotkey(action, Hotkey::make_empty());
+        set_hotkey(action, new_hotkey);
         return;
     }
 
@@ -391,7 +431,7 @@ void HotkeyUtils::try_associate_hotkey(
 
     for (const auto &pair : g_config.hotkeys)
     {
-        if (pair.first != action && pair.second == new_hotkey)
+        if (pair.first != action && pair.second.conflicts_with(new_hotkey))
         {
             conflicting_hotkeys.emplace_back(pair.first, pair.second);
         }

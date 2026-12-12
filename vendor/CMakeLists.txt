@@ -16,17 +16,23 @@ add_library(vendor::bs-thread-pool ALIAS bs-thread-pool)
 add_subdirectory(decan)
 add_library(vendor::decan ALIAS decan-hpp)
 
+add_subdirectory(hqx)
+add_library(vendor::hqx ALIAS hqx)
+
 add_subdirectory(glad)
 add_library(vendor::glad ALIAS glad)
 
 add_subdirectory(mini)
 add_library(vendor::mini ALIAS mini)
 
+add_subdirectory(nontype_functional)
+add_library(vendor::nontype_functional ALIAS nontype_functional)
+
+add_subdirectory(sol3)
+add_library(vendor::sol3_single ALIAS sol3_single)
+
 add_subdirectory(xxhash64)
 add_library(vendor::xxhash64 ALIAS xxhash64)
-
-add_subdirectory(hqx)
-add_library(vendor::hqx ALIAS hqx)
 
 add_subdirectory(xbrz)
 add_library(vendor::xbrz ALIAS xbrz)

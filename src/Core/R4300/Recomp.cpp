@@ -4,13 +4,19 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Memory/TLB.hpp"
+#include <R4300/Recomp.hpp>
+#include <R4300/Recomph.hpp>
+
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
 #if defined(_M_X64) || defined(__x86_64__)
@@ -3176,6 +3182,11 @@ void vr_recompile(uint32_t addr)
     }
     else
     {
+        if (!blocks[addr >> 12])
+        {
+            return;
+        }
+
         uint32_t paddr = PAddr(addr);
         if (paddr)
         {

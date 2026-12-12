@@ -6,17 +6,44 @@
 
 // ReSharper disable CppCStyleCast
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common.Win32/WinUtils.hpp"
+#include "Common/Assert.hpp"
+#include "Core/Types.hpp"
+#include "Loggers.hpp"
+#include "Main.hpp"
+#include "Views.Win32/ZESpec.h"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <format>
+#include <memory>
+#include <plugin/Plugin.hpp>
+
+#include <latch>
+
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
-#include <plugin/Plugin.hpp>
+
 #include <plugin/M64RRPlugin.hpp>
 #include <plugin/ZEPlugin.hpp>
-#include <components/ConfigDialog.hpp>
-#include <components/Statusbar.hpp>
+
 #include <components/MGECompositor.hpp>
+
 #include <ThreadPool.hpp>
 #include <Common.Views/Messages.hpp>
+#include <ranges>
+#include <stop_token>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 ZESpec::VideoPluginInfo gfx_info{};
 ZESpec::AudioPluginInfo audio_info{};
@@ -138,19 +165,19 @@ void PluginUtil::update_screen()
 
 void PluginUtil::key_down(uint32_t wParam, int32_t lParam)
 {
-    if (g_plugin_funcs.input_key_down && g_main_ctx.CoreCtx->vr_get_launched())
+    if (g_plugin_funcs.input_key_down && g_main_ctx.core_ctx->vr_get_launched())
         g_plugin_funcs.input_key_down(wParam, lParam);
 }
 
 void PluginUtil::key_up(uint32_t wParam, int32_t lParam)
 {
-    if (g_plugin_funcs.input_key_up && g_main_ctx.CoreCtx->vr_get_launched())
+    if (g_plugin_funcs.input_key_up && g_main_ctx.core_ctx->vr_get_launched())
         g_plugin_funcs.input_key_up(wParam, lParam);
 }
 
 void PluginUtil::move_screen(uint32_t wParam, int32_t lParam)
 {
-    if (g_main_ctx.CoreCtx->vr_get_launched()) g_plugin_funcs.video_move_screen((int)wParam, lParam);
+    if (g_main_ctx.core_ctx->vr_get_launched()) g_plugin_funcs.video_move_screen((int)wParam, lParam);
 }
 
 std::pair<std::string, std::unique_ptr<Plugin>> Plugin::create(std::filesystem::path path, Type type)
@@ -280,7 +307,7 @@ PluginDiscoveryResult PluginUtil::discover_plugins(const std::filesystem::path &
     for (const auto &file : {g_config.selected_video_plugin, g_config.selected_audio_plugin,
              g_config.selected_input_plugin, g_config.selected_rsp_plugin})
     {
-        if (file.empty() || file.starts_with("<builtin>/")) continue;
+        if (file.empty() || file.begin()->native() == L"<builtin>") continue;
 
         auto it = std::find_if(results.begin(), results.end(), [&](const auto &pair) {
             std::error_code ec;
@@ -392,10 +419,10 @@ bool PluginUtil::load_plugins()
         input_plugin.reset();
         rsp_plugin.reset();
 
-        g_view_logger->trace("Loading video plugin: {}", g_config.selected_video_plugin);
-        g_view_logger->trace("Loading audio plugin: {}", g_config.selected_audio_plugin);
-        g_view_logger->trace("Loading input plugin: {}", g_config.selected_input_plugin);
-        g_view_logger->trace("Loading RSP plugin: {}", g_config.selected_rsp_plugin);
+        g_view_logger->trace("Loading video plugin: {}", g_config.selected_video_plugin.string());
+        g_view_logger->trace("Loading audio plugin: {}", g_config.selected_audio_plugin.string());
+        g_view_logger->trace("Loading input plugin: {}", g_config.selected_input_plugin.string());
+        g_view_logger->trace("Loading RSP plugin: {}", g_config.selected_rsp_plugin.string());
 
         Main::init_sdl();
 
@@ -509,10 +536,25 @@ void PluginUtil::screenshot(const std::filesystem::path &path)
         bhdr.bfReserved1 = bhdr.bfReserved2 = 0;
         bhdr.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
 
-        const auto path = AppConfig::screenshot_directory() / std::format("screen{}.bmp", time(nullptr));
+        const auto timestamp = time(nullptr);
 
-        HANDLE hfile;
-        hfile = CreateFile(path.string().c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        HANDLE hfile = INVALID_HANDLE_VALUE;
+        for (size_t n = 1;; ++n)
+        {
+            const auto file_name =
+                n == 1 ? std::format("screen{}.bmp", timestamp) : std::format("screen{}-{}.bmp", timestamp, n);
+            const auto file_path = dir / file_name;
+
+            hfile =
+                CreateFile(file_path.string().c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (hfile != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) break;
+        }
+
+        if (hfile == INVALID_HANDLE_VALUE)
+        {
+            g_view_logger->error("Failed to create screenshot file (code {})", GetLastError());
+            return;
+        }
 
         DWORD written;
 

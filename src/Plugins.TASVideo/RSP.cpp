@@ -4,20 +4,30 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "RSP.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <future>
+#include <hqx.h>
+#include <mutex>
+#include <utility>
+
 #include "Common.hpp"
 #include "TASVideo.hpp"
 #include "OpenGL.hpp"
 #include "RSP.hpp"
-#include "RDP.hpp"
 #include "N64.hpp"
-#include "F3D.hpp"
-#include "3DMath.hpp"
+#include "Textures.hpp"
+#include "Types.hpp"
 #include "VI.hpp"
 #include "Combiner.hpp"
 #include "FrameBuffer.hpp"
 #include "DepthBuffer.hpp"
 #include "GBI.hpp"
-#include <hqx.h>
+#include "gDP.hpp"
+#include "gSP.hpp"
 
 RSPInfo RSP;
 
@@ -103,6 +113,7 @@ void RSP_ThreadProc()
         {
         case RSPMSG_START:
             RSP_Init();
+            OGL_ResizeWindow();
             break;
         case RSPMSG_RESTART:
             OGL_Stop();
@@ -141,6 +152,7 @@ void RSP_ThreadProc()
 void RSP_ProcessDList()
 {
     OGL.headless = g_plugin->frame_skipped();
+    OGL.frameHas3D = false;
 
     if (!OGL.headless)
     {

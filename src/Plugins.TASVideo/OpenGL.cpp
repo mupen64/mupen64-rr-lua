@@ -5,13 +5,22 @@
  */
 
 #include "Common.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <Common/Assert.hpp>
+#include <cstddef>
+#include <cstdint>
+
+#include "Config.hpp"
+#include "Core/Graphics.hpp"
+#include "FrameBuffer.hpp"
+#include "GBI.hpp"
 #include "TASVideo.hpp"
 #include "OpenGL.hpp"
-#include "Types.hpp"
-#include "N64.hpp"
 #include "gSP.hpp"
 #include "gDP.hpp"
-#include "Textures.h"
+#include "Textures.hpp"
 #include "Combiner.hpp"
 #include "VI.hpp"
 
@@ -19,20 +28,29 @@ GLInfo OGL{};
 
 void *gCapturedPixels; // pointer to buffer to fill
 
-static SDL_Window *g_sdl_window;
-static SDL_GLContext g_sdl_context;
+// static SDL_Window *g_sdl_window;
+// static SDL_GLContext g_sdl_context;
+
+static M64RRSpec::GLContext *g_wsi_context;
+
+static GLuint g_fbo = 0;
+static GLuint g_color_rbo = 0;
+static GLuint g_aux_rbo = 0;
+static GLenum g_read_format = GL_RGBA;
+static GLuint g_vao = 0;
+static GLuint g_vbo = 0;
+
+static void OGL_UploadVertices(GLsizei count)
+{
+    glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(GLVertex), OGL.vertices);
+}
 
 void OGL_ReadPixels()
 {
     if (!gCapturedPixels) return;
 
-    glFlush();
-    glFinish();
-
-    // SDL_GL_SwapWindow(s_sdl_window);
-    // SDL_PumpEvents();
-
-    glReadPixels(0, 0, OGL.width, OGL.height, GL_RGBA, GL_UNSIGNED_BYTE, gCapturedPixels);
+    glReadPixels(0, 0, OGL.width, OGL.height, g_read_format, GL_UNSIGNED_BYTE, gCapturedPixels);
+    if (g_read_format == GL_BGRA) return;
 
     auto pixels = (uint8_t *)gCapturedPixels;
     const size_t count = (size_t)OGL.width * OGL.height;
@@ -48,7 +66,7 @@ void OGL_InitExtensions()
 {
     if (OGL.isGLES)
     {
-        if (!gladLoadGLES2Loader((GLADloadproc)SDL_GL_GetProcAddress))
+        if (!gladLoadGLES2Loader((GLADloadproc)g_wsi->gl_get_proc_address))
         {
             g_plugin->log_error("Error initializing GLAD (OpenGL ES 2.0+)");
             return;
@@ -56,7 +74,7 @@ void OGL_InitExtensions()
     }
     else
     {
-        if (!gladLoadGLLoader((GLADloadproc)SDL_GL_GetProcAddress))
+        if (!gladLoadGLLoader((GLADloadproc)g_wsi->gl_get_proc_address))
         {
             g_plugin->log_error("Error initializing GLAD (OpenGL)");
             return;
@@ -97,28 +115,35 @@ void OGL_DepthRange(float znear, float zfar)
 
 void OGL_InitStates()
 {
-    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), &OGL.vertices[0].x);
+    // setup rendering FBO/RBOs
+    glGenFramebuffers(1, &g_fbo);
+    glGenRenderbuffers(1, &g_color_rbo);
+    glGenRenderbuffers(1, &g_aux_rbo);
+
+    glGenVertexArrays(1, &g_vao);
+    glBindVertexArray(g_vao);
+    glGenBuffers(1, &g_vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(OGL.vertices), nullptr, GL_STREAM_DRAW);
+
+    // configure vertex attributes
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, x));
     glEnableVertexAttribArray(0);
 
-    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), &OGL.vertices[0].color.r);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, color.r));
     glEnableVertexAttribArray(1);
 
-    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), &OGL.vertices[0].secondaryColor.r);
-    glEnableVertexAttribArray(2);
-
-    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), &OGL.vertices[0].s0);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, s0));
     glEnableVertexAttribArray(3);
 
-    glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), &OGL.vertices[0].s1);
+    glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, s1));
     glEnableVertexAttribArray(4);
 
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(GLVertex), &OGL.vertices[0].fog);
+    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, fog));
     glEnableVertexAttribArray(5);
 
     glPolygonOffset(-3.0f, -3.0f);
-
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
 }
 
 void OGL_UpdateScale()
@@ -160,87 +185,114 @@ void OGL_ResizeWindow()
     OGL.width = OGL.windowedWidth;
     OGL.height = OGL.windowedHeight;
     g_plugin->request_size(OGL.width, OGL.height);
+
+    // Bind and setup RBOs
+    glBindRenderbuffer(GL_RENDERBUFFER, g_color_rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, (int)OGL.width, (int)OGL.height);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_aux_rbo);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (int)OGL.width, (int)OGL.height);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_color_rbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_aux_rbo);
+
+    g_read_format = GL_BGRA;
+    if (OGL.isGLES)
+    {
+        GLint format = 0, type = 0;
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &format);
+        glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &type);
+        if (format != GL_BGRA || type != GL_UNSIGNED_BYTE) g_read_format = GL_RGBA;
+    }
+
+    // clear main buffer to black
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
 }
 
 bool OGL_InitContext()
 {
-    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 0);
+    M64RRSpec::GLSurfaceFormat request_format{
+        .major_version = 3,
+        .minor_version = 0,
+        .context_type = M64RRSpec::GLContextType::OpenGLES,
 
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        .red_bits = 8,
+        .green_bits = 8,
+        .blue_bits = 8,
+        .alpha_bits = 0,
 
-    if (OGL.msaa > 0)
+        .depth_bits = 24,
+        .stencil_bits = 8,
+
+        // TODO: handle MSAA
+        .msaa_samples = 0,
+    };
+    if (g_wsi->new_gl_context(&request_format, &g_wsi_context) == M64RRSpec::GraphicsResult::Ok)
     {
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, OGL.msaa);
+        OGL.isGLES = true;
     }
     else
     {
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
-        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        g_plugin->log_info("OpenGL ES 3.0 context unavailable; falling back to desktop OpenGL 4.1 Core.");
+        request_format.major_version = 4;
+        request_format.minor_version = 1;
+        request_format.context_type = M64RRSpec::GLContextType::OpenGLCore;
+
+        need(g_wsi->new_gl_context(&request_format, &g_wsi_context) == M64RRSpec::GraphicsResult::Ok,
+            "Creating fallback desktop OpenGL context failed.");
+        OGL.isGLES = false;
     }
-
-    g_sdl_window =
-        SDL_CreateWindow("TASVideo", OGL.windowedWidth, OGL.windowedHeight, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
-    need(g_sdl_window, "Failed to create an SDL window. Verify that your graphics driver supports OpenGL.");
-
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0);
-    g_sdl_context = SDL_GL_CreateContext(g_sdl_window);
-    OGL.isGLES = (g_sdl_context != nullptr);
-
-    if (!g_sdl_context)
-    {
-        g_plugin->log_info("OpenGL ES 2.0 context unavailable; falling back to desktop OpenGL.");
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
-        g_sdl_context = SDL_GL_CreateContext(g_sdl_window);
-    }
-    need(g_sdl_context, "Failed to create an OpenGL context. Verify that your graphics driver supports OpenGL.");
-
-    need(SDL_GL_MakeCurrent(g_sdl_window, g_sdl_context),
-        "Failed to set an OpenGL context. Verify that your graphics driver supports OpenGL.");
-
-    int multisample_buffers = 0;
-    int multisample_samples = 0;
-    SDL_GL_GetAttribute(SDL_GL_MULTISAMPLEBUFFERS, &multisample_buffers);
-    SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &multisample_samples);
-
-    if (OGL.msaa > 0)
-    {
-        need(multisample_buffers == 1 && multisample_samples == OGL.msaa,
-            std::format("MSAA {}x is required, got {} buffers {} samples. Try updating your graphics driver.", OGL.msaa,
-                multisample_buffers, multisample_samples));
-    }
+    if (OGL.msaa > 0) g_plugin->log_warn("MSAA is not supported with FBO rendering yet; ignoring it.");
 
     OGL_InitExtensions();
     OGL_InitStates();
     glDisable(GL_FRAMEBUFFER_SRGB);
 
     g_plugin->log_info(OGL.isGLES ? "TASVideo: running on an OpenGL ES 2.0 context."
-                                  : "TASVideo: running on a desktop OpenGL compatibility context.");
+                                  : "TASVideo: running on a desktop OpenGL 4.1 Core context.");
 
     OGL.context_initialized = TRUE;
 
     return TRUE;
 }
 
+static void OGL_ClearStates()
+{
+    if (g_vbo != 0)
+    {
+        glDeleteBuffers(1, &g_vbo);
+        g_vbo = 0;
+    }
+    if (g_vao != 0)
+    {
+        glDeleteVertexArrays(1, &g_vao);
+        g_vao = 0;
+    }
+    if (g_fbo != 0)
+    {
+        glDeleteFramebuffers(1, &g_fbo);
+        g_fbo = 0;
+    }
+    if (g_color_rbo != 0)
+    {
+        glDeleteRenderbuffers(1, &g_color_rbo);
+        g_color_rbo = 0;
+    }
+    if (g_aux_rbo != 0)
+    {
+        glDeleteRenderbuffers(1, &g_aux_rbo);
+        g_aux_rbo = 0;
+    }
+}
+
 bool OGL_DestroyContext()
 {
-    SDL_GL_MakeCurrent(g_sdl_window, nullptr);
+    OGL_ClearStates();
 
-    SDL_GL_DestroyContext(g_sdl_context);
-    g_sdl_context = nullptr;
-
-    SDL_DestroyWindow(g_sdl_window);
-    g_sdl_window = nullptr;
+    g_wsi->free_gl_context(g_wsi_context);
+    g_wsi_context = nullptr;
 
     OGL.context_initialized = FALSE;
 
@@ -282,7 +334,8 @@ static void OGL_SetRectViewport()
 
 static float OGL_AdjustRectX(float x, float rectWidth)
 {
-    if ((OGL.widescreenScale != 1.0f) && (fabs(rectWidth) < (float)VI.width * 9.0f / 10.0f))
+    const bool stretch = OGL.stretchFullscreenRects && fabs(rectWidth) >= VI.width * 9.0f / 10.0f;
+    if (OGL.widescreenScale != 1.0f && !stretch)
         return x * OGL.widescreenScale + (float)VI.width * (1.0f - OGL.widescreenScale) / 2.0f;
 
     return x;
@@ -404,8 +457,6 @@ void OGL_UpdateStates()
 
     if ((gSP.changed & CHANGED_TEXTURE) || (gDP.changed & CHANGED_TILE) || (gDP.changed & CHANGED_TMEM))
     {
-        Combiner_BeginTextureUpdate();
-
         if (combiner.usesT0)
         {
             TextureCache_Update(0);
@@ -431,8 +482,6 @@ void OGL_UpdateStates()
         {
             TextureCache_ActivateDummy(1);
         }
-
-        Combiner_EndTextureUpdate();
     }
 
     if ((gDP.changed & CHANGED_RENDERMODE) || (gDP.changed & CHANGED_CYCLETYPE))
@@ -483,7 +532,7 @@ void OGL_UpdateStates()
     gSP.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
 }
 
-void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2)
+void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2, bool stretch)
 {
     int v[] = {v0, v1, v2};
 
@@ -499,7 +548,7 @@ void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2)
 
     for (int i = 0; i < 3; i++)
     {
-        OGL.vertices[OGL.numVertices].x = vertices[v[i]].x;
+        OGL.vertices[OGL.numVertices].x = stretch ? vertices[v[i]].originalX : vertices[v[i]].x;
         OGL.vertices[OGL.numVertices].y = vertices[v[i]].y;
         OGL.vertices[OGL.numVertices].z =
             gDP.otherMode.depthSource == G_ZS_PRIM ? gDP.primDepth.z * vertices[v[i]].w : vertices[v[i]].z;
@@ -512,11 +561,6 @@ void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2)
         OGL.vertices[OGL.numVertices].color.g = vertices[v[i]].g;
         OGL.vertices[OGL.numVertices].color.b = vertices[v[i]].b;
         OGL.vertices[OGL.numVertices].color.a = vertices[v[i]].a;
-
-        OGL.vertices[OGL.numVertices].secondaryColor.r = 0.0f;
-        OGL.vertices[OGL.numVertices].secondaryColor.g = 0.0f;
-        OGL.vertices[OGL.numVertices].secondaryColor.b = 0.0f;
-        OGL.vertices[OGL.numVertices].secondaryColor.a = 1.0f;
 
         if ((gSP.geometryMode & G_FOG) && OGL.fog)
         {
@@ -615,6 +659,7 @@ void OGL_DrawTriangles()
     if (OGL.usePolygonStipple && (gDP.otherMode.alphaCompare == G_AC_DITHER) && !(gDP.otherMode.alphaCvgSel))
         Combiner_UpdateDither(gDP.envColor.a);
 
+    OGL_UploadVertices(OGL.numVertices);
     glDrawArrays(GL_TRIANGLES, 0, OGL.numVertices);
     OGL.numTriangles = OGL.numVertices = 0;
 }
@@ -625,7 +670,7 @@ void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width)
 
     if (gSP.changed || gDP.changed) OGL_UpdateStates();
 
-    glLineWidth(width * OGL.scaleX);
+    glLineWidth(OGL.isGLES ? width * OGL.scaleX : 1.0f);
 
     for (int i = 0; i < 2; i++)
     {
@@ -634,17 +679,13 @@ void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width)
         OGL.vertices[i].color.b = vertices[v[i]].b;
         OGL.vertices[i].color.a = vertices[v[i]].a;
 
-        OGL.vertices[i].secondaryColor.r = 0.0f;
-        OGL.vertices[i].secondaryColor.g = 0.0f;
-        OGL.vertices[i].secondaryColor.b = 0.0f;
-        OGL.vertices[i].secondaryColor.a = 1.0f;
-
         OGL.vertices[i].x = vertices[v[i]].x;
         OGL.vertices[i].y = vertices[v[i]].y;
         OGL.vertices[i].z = vertices[v[i]].z;
         OGL.vertices[i].w = vertices[v[i]].w;
         OGL.vertices[i].fog = 0.0f;
     }
+    OGL_UploadVertices(2);
     glDrawArrays(GL_LINES, 0, 2);
 }
 
@@ -689,6 +730,7 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
         OGL.vertices[i].fog = 0.0f;
     }
 
+    OGL_UploadVertices(6);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 
     OGL_SetIdentityProjection();
@@ -702,11 +744,11 @@ void OGL_DrawTexturedRect(
 {
     GLVertex rect[2] = {
         {ulx, uly, gDP.otherMode.depthSource == G_ZS_PRIM ? gDP.primDepth.z : gSP.viewport.nearz, 1.0f,
-            {/*gDP.blendColor.r, gDP.blendColor.g, gDP.blendColor.b, gDP.blendColor.a */ 1.0f, 1.0f, 1.0f, 0.0f},
-            {1.0f, 1.0f, 1.0f, 1.0f}, uls, ult, uls, ult, 0.0f},
+            {/*gDP.blendColor.r, gDP.blendColor.g, gDP.blendColor.b, gDP.blendColor.a */ 1.0f, 1.0f, 1.0f, 0.0f}, uls,
+            ult, uls, ult, 0.0f},
         {lrx, lry, gDP.otherMode.depthSource == G_ZS_PRIM ? gDP.primDepth.z : gSP.viewport.nearz, 1.0f,
-            {/*gDP.blendColor.r, gDP.blendColor.g, gDP.blendColor.b, gDP.blendColor.a*/ 1.0f, 1.0f, 1.0f, 0.0f},
-            {1.0f, 1.0f, 1.0f, 1.0f}, lrs, lrt, lrs, lrt, 0.0f},
+            {/*gDP.blendColor.r, gDP.blendColor.g, gDP.blendColor.b, gDP.blendColor.a*/ 1.0f, 1.0f, 1.0f, 0.0f}, lrs,
+            lrt, lrs, lrt, 0.0f},
     };
 
     OGL_UpdateStates();
@@ -827,17 +869,19 @@ void OGL_DrawTexturedRect(
     OGL.vertices[0].x = rect[0].x;
     OGL.vertices[0].y = rect[0].y;
 
-    OGL.vertices[1].s0 = rect[1].s0;
-    OGL.vertices[1].t0 = rect[0].t0;
-    OGL.vertices[1].s1 = rect[1].s1;
-    OGL.vertices[1].t1 = rect[0].t1;
+    const auto &right = rect[flip ? 0 : 1];
+    const auto &left = rect[flip ? 1 : 0];
+    OGL.vertices[1].s0 = right.s0;
+    OGL.vertices[1].t0 = left.t0;
+    OGL.vertices[1].s1 = right.s1;
+    OGL.vertices[1].t1 = left.t1;
     OGL.vertices[1].x = rect[1].x;
     OGL.vertices[1].y = rect[0].y;
 
-    OGL.vertices[2].s0 = rect[0].s0;
-    OGL.vertices[2].t0 = rect[1].t0;
-    OGL.vertices[2].s1 = rect[0].s1;
-    OGL.vertices[2].t1 = rect[1].t1;
+    OGL.vertices[2].s0 = left.s0;
+    OGL.vertices[2].t0 = right.t0;
+    OGL.vertices[2].s1 = left.s1;
+    OGL.vertices[2].t1 = right.t1;
     OGL.vertices[2].x = rect[0].x;
     OGL.vertices[2].y = rect[1].y;
 
@@ -854,9 +898,9 @@ void OGL_DrawTexturedRect(
         OGL.vertices[i].w = 1.0f;
         OGL.vertices[i].fog = 0.0f;
         OGL.vertices[i].color = rect[0].color;
-        OGL.vertices[i].secondaryColor = rect[0].secondaryColor;
     }
 
+    OGL_UploadVertices(4);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     OGL_SetIdentityProjection();

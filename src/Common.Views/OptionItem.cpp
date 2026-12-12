@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common/Assert.hpp"
 #include <Common.Views/OptionItem.hpp>
 #include <Common.Views/ActionManager.hpp>
+#include <cstdint>
+#include <format>
+#include <string>
 
 std::string OptionItem::get_name() const
 {
@@ -20,7 +24,7 @@ std::string OptionItem::get_value_name() const
     switch (type)
     {
     case Type::Bool:
-        return std::get<int32_t>(value) != 0 ? "On" : "Off";
+        return std::get<bool>(value) ? "On" : "Off";
     case Type::Number:
         return OptionUtils::to_str_default(OptionUtils::get_number_value(value));
     case Type::Enum: {
@@ -40,8 +44,9 @@ std::string OptionItem::get_value_name() const
         return std::get<std::string>(value);
     case Type::Hotkey:
         return std::get<Hotkey>(value).to_string();
+    case Type::Path:
     case Type::Folder:
-        return std::get<std::string>(value);
+        return std::get<std::filesystem::path>(value).string();
     default:
         need(false, "Unhandled option type in OptionItem::get_value_name");
     }

@@ -4,11 +4,20 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Core/Types.hpp"
+#include <Common.Views/WinVFWEncoder.hpp>
 #include <Common.Views/App.hpp>
-#include <Common.Views/Config.hpp>
+
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Resampler.hpp>
-#include <Common.Views/WinVFWEncoder.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
+#include <optional>
+#include <span>
+#include <string>
 #include <windows.h>
 #include <vfw.h>
 
@@ -97,8 +106,8 @@ std::optional<std::string> WinVFWEncoder::start(Params params)
     m_sample = 0;
     m_sound_format.wFormatTag = WAVE_FORMAT_PCM;
     m_sound_format.nChannels = 2;
-    m_sound_format.nSamplesPerSec = 44100;
-    m_sound_format.nAvgBytesPerSec = 44100 * (2 * 16 / 8);
+    m_sound_format.nSamplesPerSec = audio_output_rate;
+    m_sound_format.nAvgBytesPerSec = m_sound_format.nSamplesPerSec * (2 * 16 / 8);
     m_sound_format.nBlockAlign = 2 * 16 / 8;
     m_sound_format.wBitsPerSample = 16;
     m_sound_format.cbSize = 0;
@@ -120,10 +129,6 @@ std::optional<std::string> WinVFWEncoder::start(Params params)
         stop_impl();
         return "Failed to set audio stream format.";
     }
-
-    memset(m_sound_buf_empty, 0, sizeof(m_sound_buf_empty));
-    memset(m_sound_buf, 0, sizeof(m_sound_buf));
-    m_last_sound = 0;
 
     return std::nullopt;
 }
@@ -172,76 +177,15 @@ uint32_t shortHash(const uint8_t *d, size_t n)
     return h;
 }
 
-bool WinVFWEncoder::append_video(uint8_t *image)
+bool WinVFWEncoder::append_audio(std::span<const int16_t> pcm, uint32_t source_rate)
 {
-    const auto hash = shortHash(image, m_params.width * m_params.height * 4);
+    if (!m_resampler.process(pcm, source_rate, m_sound_format.nSamplesPerSec)) return false;
 
-    if (g_config.synchronization_mode == static_cast<int>(Config::Sync::Video) ||
-        g_config.synchronization_mode == static_cast<int>(Config::Sync::None))
-    {
-        g_view_logger->trace("video buffer hash {:08X}", hash);
-
-        if (!append_video_impl(image)) return false;
-        m_video_frame++;
-        return true;
-    }
-
-    const double drift = m_audio_frame - static_cast<double>(m_video_frame);
-    constexpr double drift_threshold = 3.0;
-
-    // Video is ahead of audio, drop frame
-    if (drift < -drift_threshold)
-    {
-        return true;
-    }
-
-    if (!append_video_impl(image)) return false;
-    m_video_frame++;
-
-    // Audio is ahead of video, duplicate frame
-    if (drift > drift_threshold)
-    {
-        if (!append_video_impl(image)) return false;
-        m_video_frame++;
-    }
-
-    return true;
-}
-
-bool WinVFWEncoder::append_audio(uint8_t *audio, size_t length, uint8_t bitrate)
-{
-    write_sound(audio, length, bitrate);
-    std::memcpy(&m_last_sound, audio + length - sizeof(uint32_t), sizeof(uint32_t));
-
-    return true;
-}
-
-bool WinVFWEncoder::write_sound(uint8_t *buf, int len, uint8_t bitrate)
-{
-    if (len <= 0) return true;
-
-    const auto fill_percentage = (double)(sound_buf_pos + len) * 100.0 / sound_buf_size;
-    need(fill_percentage <= 80, "Audio buffer overflowed");
-
-    memcpy(m_sound_buf + sound_buf_pos, buf, len);
-    sound_buf_pos += len;
-
-    m_in_sample += len / m_sound_format.nBlockAlign;
-    m_audio_frame = (double)m_in_sample * m_params.fps / m_params.arate;
-
-    int expected_len = Resampler::get_resample_len(resampled_freq, m_params.arate, bitrate, sound_buf_pos);
-
-    if (expected_len <= 0 || (expected_len % 8) != 0) return true;
-
-    int resampled_len = Resampler::resample(&m_resampled_sound, resampled_freq, reinterpret_cast<short *>(m_sound_buf),
-        m_params.arate, bitrate, sound_buf_pos);
-
-    if (resampled_len <= 0) return true;
-
-    need((resampled_len % 4) == 0, "Resampled audio is not stereo-aligned");
-
-    BOOL ok = (0 == AVIStreamWrite(m_sound_stream, m_sample, resampled_len / m_sound_format.nBlockAlign,
-                        m_resampled_sound, resampled_len, 0, NULL, NULL));
+    auto output = m_resampler.output();
+    if (output.empty()) return true;
+    const auto frames = static_cast<LONG>(output.size() / 2);
+    const auto bytes = static_cast<LONG>(output.size_bytes());
+    const bool ok = AVIStreamWrite(m_sound_stream, m_sample, frames, output.data(), bytes, 0, nullptr, nullptr) == 0;
 
     if (!ok)
     {
@@ -252,15 +196,18 @@ bool WinVFWEncoder::write_sound(uint8_t *buf, int len, uint8_t bitrate)
         return false;
     }
 
-    m_sample += resampled_len / m_sound_format.nBlockAlign;
+    m_sample += frames;
 
-    m_avi_file_size += resampled_len;
-    sound_buf_pos = 0;
+    m_avi_file_size += bytes;
 
     return true;
 }
-bool WinVFWEncoder::append_video_impl(uint8_t *image)
+
+bool WinVFWEncoder::append_video(uint8_t *image)
 {
+    const auto hash = shortHash(image, m_params.width * m_params.height * 4);
+    g_view_logger->trace("video buffer hash {:08X}", hash);
+
     LONG written_len = 0;
     BOOL ret = AVIStreamWrite(
         m_compressed_video_stream, m_frame++, 1, image, m_info_hdr.biSizeImage, AVIIF_KEYFRAME, NULL, &written_len);

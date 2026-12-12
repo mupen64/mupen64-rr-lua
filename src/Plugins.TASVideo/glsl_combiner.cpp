@@ -8,10 +8,12 @@
 #include "Combiner.hpp"
 #include "OpenGL.hpp"
 #include "gDP.hpp"
-#include "gSP.hpp"
-#include "GBI.hpp"
 #include "TASVideo.hpp"
-#include "Textures.h"
+#include <algorithm>
+#include <cstdint>
+#include <format>
+#include <string>
+#include <vector>
 
 struct GLSLProgram
 {
@@ -47,22 +49,19 @@ static int g_fogEnabled = 0;
 
 static float g_projection[16];
 
-static const char *VERTEX_SHADER_BODY = "attribute vec4 aPosition;\n"
-                                        "attribute vec4 aColor;\n"
-                                        "attribute vec4 aSecondaryColor;\n"
-                                        "attribute vec2 aTexCoord0;\n"
-                                        "attribute vec2 aTexCoord1;\n"
-                                        "attribute float aFog;\n"
+static const char *VERTEX_SHADER_BODY = "VS_IN vec4 aPosition;\n"
+                                        "VS_IN vec4 aColor;\n"
+                                        "VS_IN vec2 aTexCoord0;\n"
+                                        "VS_IN vec2 aTexCoord1;\n"
+                                        "VS_IN float aFog;\n"
                                         "uniform mat4 uProjection;\n"
-                                        "varying lowp vec4 vColor;\n"
-                                        "varying lowp vec4 vSecondaryColor;\n"
-                                        "varying highp vec2 vTexCoord0;\n"
-                                        "varying highp vec2 vTexCoord1;\n"
-                                        "varying mediump float vFog;\n"
+                                        "VS_OUT lowp vec4 vColor;\n"
+                                        "VS_OUT highp vec2 vTexCoord0;\n"
+                                        "VS_OUT highp vec2 vTexCoord1;\n"
+                                        "VS_OUT mediump float vFog;\n"
                                         "void main() {\n"
                                         "    gl_Position = uProjection * aPosition;\n"
                                         "    vColor = clamp(aColor, 0.0, 1.0);\n"
-                                        "    vSecondaryColor = clamp(aSecondaryColor, 0.0, 1.0);\n"
                                         "    vTexCoord0 = aTexCoord0;\n"
                                         "    vTexCoord1 = aTexCoord1;\n"
                                         "    vFog = aFog;\n"
@@ -124,13 +123,13 @@ static std::string ColorValue(int operand, bool firstCycle, UniformUsage &usage)
     case COMBINED_ALPHA:
         return firstCycle ? "vec3(0.0)" : "vec3(combinedA)";
     case TEXEL0:
-        return "texture2D(uTex0, vTexCoord0).rgb";
+        return "TEX2D(uTex0, vTexCoord0).rgb";
     case TEXEL0_ALPHA:
-        return "vec3(texture2D(uTex0, vTexCoord0).a)";
+        return "vec3(TEX2D(uTex0, vTexCoord0).a)";
     case TEXEL1:
-        return "texture2D(uTex1, vTexCoord1).rgb";
+        return "TEX2D(uTex1, vTexCoord1).rgb";
     case TEXEL1_ALPHA:
-        return "vec3(texture2D(uTex1, vTexCoord1).a)";
+        return "vec3(TEX2D(uTex1, vTexCoord1).a)";
     case PRIMITIVE:
         usage.prim = true;
         return "uPrimColor.rgb";
@@ -185,10 +184,10 @@ static std::string AlphaValue(int operand, bool firstCycle, UniformUsage &usage)
         return firstCycle ? "0.0" : "combinedA";
     case TEXEL0:
     case TEXEL0_ALPHA:
-        return "texture2D(uTex0, vTexCoord0).a";
+        return "TEX2D(uTex0, vTexCoord0).a";
     case TEXEL1:
     case TEXEL1_ALPHA:
-        return "texture2D(uTex1, vTexCoord1).a";
+        return "TEX2D(uTex1, vTexCoord1).a";
     case PRIMITIVE:
     case PRIMITIVE_ALPHA:
         usage.prim = true;
@@ -329,7 +328,7 @@ static std::string BuildFragmentSource(Combiner *color, Combiner *alpha)
     // one of 32 random 32x32 patterns picked by the env alpha and rotated every draw; here a
     // per-pixel hash is compared against the same alpha, and the seed rotates per draw the same way.
     body += "    else if (uAlphaTest == 3) { if (ditherNoise() >= uDitherAlpha) discard; }\n";
-    body += "    gl_FragColor = result;\n";
+    body += "    FRAG_COLOR = result;\n";
 
     std::string source;
     if (OGL.isGLES)
@@ -341,19 +340,26 @@ static std::string BuildFragmentSource(Combiner *color, Combiner *alpha)
         source += "precision mediump float;\n";
         source += "#define highp mediump\n";
         source += "#endif\n";
+        source += "#define FS_IN varying\n";
+        source += "#define TEX2D texture2D\n";
+        source += "#define FRAG_COLOR gl_FragColor\n";
     }
     else
     {
-        source += "#version 120\n";
+        source += "#version 410 core\n";
         source += "#define lowp\n";
         source += "#define mediump\n";
         source += "#define highp\n";
+        source += "#define FS_IN in\n";
+        source += "#define TEX2D texture\n";
+        source += "out vec4 fragColor;\n";
+        source += "#define FRAG_COLOR fragColor\n";
     }
     source += "#define WRAP(x, lo, hi) (mod((x) - (lo), (hi) - (lo)) + (lo))\n";
-    source += "varying lowp vec4 vColor;\n";
-    source += "varying highp vec2 vTexCoord0;\n";
-    source += "varying highp vec2 vTexCoord1;\n";
-    source += "varying mediump float vFog;\n";
+    source += "FS_IN lowp vec4 vColor;\n";
+    source += "FS_IN highp vec2 vTexCoord0;\n";
+    source += "FS_IN highp vec2 vTexCoord1;\n";
+    source += "FS_IN mediump float vFog;\n";
     source += "uniform sampler2D uTex0;\n";
     source += "uniform sampler2D uTex1;\n";
     if (usage.prim) source += "uniform vec4 uPrimColor;\n";
@@ -413,11 +419,13 @@ static GLuint GetVertexShader()
         if (OGL.isGLES)
         {
             source = "#version 100\n";
+            source += "#define VS_IN attribute\n#define VS_OUT varying\n";
         }
         else
         {
-            source = "#version 120\n";
+            source = "#version 410 core\n";
             source += "#define lowp\n#define mediump\n#define highp\n";
+            source += "#define VS_IN in\n#define VS_OUT out\n";
         }
         source += VERTEX_SHADER_BODY;
         g_vertexShader = CompileShader(GL_VERTEX_SHADER, source.c_str());
@@ -492,7 +500,6 @@ GLSLProgram *GLSLCombiner_Compile(Combiner *color, Combiner *alpha)
 
     glBindAttribLocation(glProgram, 0, "aPosition");
     glBindAttribLocation(glProgram, 1, "aColor");
-    glBindAttribLocation(glProgram, 2, "aSecondaryColor");
     glBindAttribLocation(glProgram, 3, "aTexCoord0");
     glBindAttribLocation(glProgram, 4, "aTexCoord1");
     glBindAttribLocation(glProgram, 5, "aFog");
@@ -517,9 +524,18 @@ GLSLProgram *GLSLCombiner_Compile(Combiner *color, Combiner *alpha)
 
 void GLSLCombiner_Set(GLSLProgram *program)
 {
-    g_currentProgram = program;
+    if (g_currentProgram == program) return;
 
-    glUseProgram(program->program);
+    const GLuint previous = g_currentProgram != nullptr ? g_currentProgram->program : 0;
+    g_currentProgram = program;
+    if (previous != program->program) glUseProgram(program->program);
+
+    combiner.usesT0 = program->usesT0;
+    combiner.usesT1 = program->usesT1;
+    combiner.usesNoise = program->usesNoise;
+
+    if (program->program == 0) return;
+
     glUniform1i(program->locTex0, 0);
     glUniform1i(program->locTex1, 1);
 
@@ -529,19 +545,12 @@ void GLSLCombiner_Set(GLSLProgram *program)
     glUniform1f(program->locDitherSeed, g_ditherSeed);
     glUniform1i(program->locFogEnabled, g_fogEnabled);
     glUniformMatrix4fv(program->locProjection, 1, GL_FALSE, g_projection);
-
-    combiner.usesT0 = program->usesT0;
-    combiner.usesT1 = program->usesT1;
-    combiner.usesNoise = program->usesNoise;
-
-    combiner.vertex.color = COMBINED;
-    combiner.vertex.secondaryColor = COMBINED;
-    combiner.vertex.alpha = COMBINED;
 }
 
-void GLSLCombiner_UpdateColors(GLSLProgram *program)
+void GLSLCombiner_UpdateColors()
 {
-    glUseProgram(program->program);
+    const auto *program = g_currentProgram;
+    if (program == nullptr || program->program == 0) return;
 
     glUniform4f(program->locPrimColor, gDP.primColor.r, gDP.primColor.g, gDP.primColor.b, gDP.primColor.a);
     glUniform4f(program->locEnvColor, gDP.envColor.r, gDP.envColor.g, gDP.envColor.b, gDP.envColor.a);
@@ -564,7 +573,6 @@ void GLSLCombiner_SetFogEnabled(bool enabled)
 
     if (g_currentProgram != nullptr && g_currentProgram->program != 0)
     {
-        glUseProgram(g_currentProgram->program);
         glUniform1i(g_currentProgram->locFogEnabled, g_fogEnabled);
     }
 }
@@ -576,7 +584,6 @@ void GLSLCombiner_SetAlphaTest(int mode, float ref)
 
     if (g_currentProgram != nullptr && g_currentProgram->program != 0)
     {
-        glUseProgram(g_currentProgram->program);
         glUniform1i(g_currentProgram->locAlphaTest, g_alphaTestMode);
         glUniform1f(g_currentProgram->locAlphaRef, g_alphaRef);
     }
@@ -590,7 +597,6 @@ void GLSLCombiner_UpdateDither(float alpha)
 
     if (g_currentProgram != nullptr && g_currentProgram->program != 0)
     {
-        glUseProgram(g_currentProgram->program);
         glUniform1f(g_currentProgram->locDitherAlpha, g_ditherAlpha);
         glUniform1f(g_currentProgram->locDitherSeed, g_ditherSeed);
     }
@@ -602,17 +608,6 @@ void GLSLCombiner_SetProjection(const float *matrix)
 
     if (g_currentProgram != nullptr && g_currentProgram->program != 0)
     {
-        glUseProgram(g_currentProgram->program);
         glUniformMatrix4fv(g_currentProgram->locProjection, 1, GL_FALSE, g_projection);
     }
-}
-
-void GLSLCombiner_BeginTextureUpdate()
-{
-    glUseProgram(0);
-}
-
-void GLSLCombiner_EndTextureUpdate()
-{
-    if (g_currentProgram != nullptr) glUseProgram(g_currentProgram->program);
 }

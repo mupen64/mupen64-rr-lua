@@ -5,21 +5,60 @@
  */
 
 #include "Plugin.hpp"
+#include "Core/API.hpp"
+#include "Core/Plugin.hpp"
+#include "plugin/BuiltinTAS.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <print>
+#include <qobjectdefs.h>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#ifndef _WIN32
+#include <safeclib/safe_str_lib.h>
+#endif
+
+#include <QDir>
+#include <QStandardPaths>
 
 #include <decan.hpp>
 
+#include <Common/MiscHelpers.hpp>
+
+#include "Windowing.hpp"
 #include "EmuContext.hpp"
 
 template <class T>
 static inline void load_core_function(Plugin &plugin, const char *symbol, std::function<std::remove_pointer_t<T>> &func)
 {
     auto pointer = (T)plugin.load_symbol(symbol);
-    if (pointer != nullptr) func = pointer;
+    if (pointer != nullptr)
+    {
+        // std::println("found symbol {}", symbol);
+        func = pointer;
+    }
+    else
+    {
+        // std::println("missing symbol {}", symbol);
+    }
 }
 
 static size_t get_config_path(char *data, size_t size)
 {
-    static const std::u8string config_path = std::filesystem::absolute(IOUtils::config_path()).u8string();
+    static const std::string config_path =
+        QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation).toStdString();
+
+    auto dir = QDir();
+    auto config_qstr = QString::fromStdString(config_path);
+    if (!dir.exists(config_qstr)) dir.mkpath(config_qstr);
 
     if (data == nullptr) return config_path.size() + 1;
     if (size < config_path.size() + 1) return 0;
@@ -73,6 +112,9 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
 
     m_init_data.reset(new M64RRSpec::PluginInit);
 
+    m_init_data->main_window = EmuContext::instance()->window();
+    m_init_data->platform = M64RRSpec::Platform::Qt6;
+
     m_init_data->rom = ctx->rom;
     m_init_data->rdram = (uint8_t *)ctx->rdram;
     m_init_data->dmem = (uint8_t *)ctx->sp_dmem;
@@ -99,17 +141,11 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     auto *video_process_dlist_ptr = (M64RRSpec::PtrProcessDList)load_symbol("M64RRProcessDList");
     m_init_data->process_dlist = video_process_dlist_ptr;
 
-    m_init_data->log_error = [](const char *msg) { std::println(stderr, "[ERROR] {}", msg); };
-    m_init_data->log_warn = [](const char *msg) { std::println(stderr, "[WARN]  {}", msg); };
-    m_init_data->log_info = [](const char *msg) { std::println(stderr, "[INFO]  {}", msg); };
-    m_init_data->log_trace = [](const char *msg) { std::println(stderr, "[TRACE] {}", msg); };
-
     m_init_data->get_effective_speed_mode = []() { return EmuContext::rawContext()->vr_get_effective_speed_mode(); };
     m_init_data->frame_skipped = []() { return EmuContext::rawContext()->vr_get_frame_skipped(); };
     m_init_data->config_path = get_config_path;
 
-    // TODO: handle this!
-    m_init_data->request_size = [](uint32_t, uint32_t) {};
+    m_init_data->request_size = nullptr;
     m_init_data->apply_input = [](uint8_t, CoreButtons) {};
 
     if (post_init) post_init(m_init_data.get());
@@ -122,27 +158,26 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
             },
     };
     m_process_event(init_event);
-
-    if (m_type == M64RRSpec::PluginType::Input)
-    {
-        M64RRSpec::Event init_controls_event{
-            .initialize_controllers =
-                {
-                    .type = M64RRSpec::Event::Type::Initiate,
-                    .controllers = params.controls,
-                },
-        };
-        m_process_event(init_controls_event);
-    }
 }
 
 void Plugin::bind_functions(CoreParams &params)
 {
     switch (m_type)
     {
-    case M64RRSpec::PluginType::Video:
+    case M64RRSpec::PluginType::Video: {
         load_core_function<M64RRSpec::PtrProcessDList>(*this, "M64RRProcessDList", params.video_process_dlist);
+        const auto fb_read = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
+        const auto fb_write = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
+        const auto fb_info =
+            reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(load_symbol("M64RRFBGetFrameBufferInfo"));
+        if (fb_read && fb_write && fb_info)
+        {
+            params.video_fb_read = fb_read;
+            params.video_fb_write = fb_write;
+            params.video_fb_get_frame_buffer_info = fb_info;
+        }
         break;
+    }
     case M64RRSpec::PluginType::Audio:
         load_core_function<M64RRSpec::PtrAIDacrateChanged>(
             *this, "M64RRAIDacrateChanged", params.audio_ai_dacrate_changed);
@@ -192,16 +227,35 @@ void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
 {
     CoreUtil::clear_plugin_funcs(params);
 
+    // video init
     m_video.initiate(ctx, params, [](M64RRSpec::PluginInit *init) {
         init->request_size = [](uint32_t width, uint32_t height) {
             // must be called on GUI thread!
             QMetaObject::invokeMethod(EmuContext::instance(), &EmuContext::gfxRequestSize, width, height);
         };
     });
-    m_audio.initiate(ctx, params);
-    m_input.initiate(ctx, params, [&](M64RRSpec::PluginInit *init) {
-
+    m_video.send_event(M64RRSpec::Event{
+        .initialize_display =
+            {
+                .type = M64RRSpec::Event::Type::InitializeDisplay,
+                .wsi = &QtWindowAPI::functions(),
+            },
     });
+
+    // audio init
+    m_audio.initiate(ctx, params);
+
+    // input init (need to send InitializeControllers afterwards)
+    m_input.initiate(ctx, params);
+    m_input.send_event(M64RRSpec::Event{
+        .initialize_controllers =
+            {
+                .type = M64RRSpec::Event::Type::InitializeControllers,
+                .controllers = params.controls,
+            },
+    });
+
+    // RSP init
     m_rsp.initiate(ctx, params, [&](M64RRSpec::PluginInit *init) {
         init->process_dlist = (M64RRSpec::PtrProcessDList)m_video.load_symbol("M64RRProcessDList");
     });

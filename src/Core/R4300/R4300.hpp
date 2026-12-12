@@ -15,6 +15,9 @@
 #include <R4300/Rom.hpp>
 #include <Core/Types.hpp>
 
+#include <atomic>
+#include <mutex>
+
 struct r4300
 {
     std::atomic<CoreSpeedMode> desired_speed_mode{CoreSpeedMode::Normal};
@@ -80,6 +83,7 @@ extern bool g_vr_benchmark_enabled;
 void pure_interpreter();
 extern void jump_to_func();
 void update_count();
+uint32_t peek_count();
 int32_t check_cop1_unusable();
 void critical_stop(std::string_view message = "Unknown error");
 

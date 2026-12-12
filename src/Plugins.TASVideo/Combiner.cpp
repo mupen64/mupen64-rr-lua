@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
-#include "OpenGL.hpp"
+#include "GBI.hpp"
 #include "Combiner.hpp"
+#include "Textures.hpp"
+#include "Types.hpp"
 #include "glsl_combiner.hpp"
 #include "gDP.hpp"
 
@@ -22,7 +23,7 @@ void Combiner_Init()
 
 void Combiner_UpdateCombineColors()
 {
-    GLSLCombiner_UpdateColors((GLSLProgram *)combiner.current->compiled);
+    GLSLCombiner_UpdateColors();
     gDP.changed &= ~CHANGED_COMBINE_COLORS;
 }
 
@@ -261,16 +262,6 @@ void Combiner_Destroy()
     }
 
     GLSLCombiner_Uninit();
-}
-
-void Combiner_BeginTextureUpdate()
-{
-    GLSLCombiner_BeginTextureUpdate();
-}
-
-void Combiner_EndTextureUpdate()
-{
-    GLSLCombiner_EndTextureUpdate();
 }
 
 void Combiner_SelectCombine(u64 mux)

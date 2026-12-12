@@ -47,6 +47,8 @@ const std::string SAVE_SLOT_X = APP + "Emulation > Save State > Save Slot {}";
 const std::string LOAD_SLOT_X = APP + "Emulation > Load State > Load Slot {}";
 const std::string SELECT_SLOT = APP + "Emulation > Current State Slot > ";
 const std::string SELECT_SLOT_X = SELECT_SLOT + "Slot {}";
+const std::string SAVESTATE_ROW_DOWN = SELECT_SLOT + "Savestate Row Down";
+const std::string SAVESTATE_ROW_UP = SELECT_SLOT + "Savestate Row Up";
 const std::string UNDO_LOAD_STATE = APP + "Emulation > Undo Load State";
 
 const std::string VIDEO_SETTINGS = APP + "Options > Plugin Settings --- > Video Settings";
@@ -66,6 +68,7 @@ const std::string CREATE_MOVIE_BACKUP = APP + "Movie > Create Movie Backup ---";
 const std::string RECENT_MOVIES = APP + "Movie > Recent Movies ---";
 const std::string LOOP_MOVIE_PLAYBACK = APP + "Movie > Loop Movie Playback";
 const std::string READONLY = APP + "Movie > Read-Only";
+const std::string OVERWRITE_IN_PLACE = APP + "Movie > Overwrite in-place";
 const std::string WAIT_AT_MOVIE_END = APP + "Movie > Wait at Movie End";
 
 const std::string COMMAND_PALETTE = APP + "Utilities > Command Palette ---";

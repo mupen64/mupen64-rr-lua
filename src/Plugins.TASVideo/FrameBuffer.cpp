@@ -5,13 +5,15 @@
  */
 
 #include "Common.hpp"
+#include "N64.hpp"
 #include "OpenGL.hpp"
 #include "FrameBuffer.hpp"
-#include "RSP.hpp"
-#include "RDP.hpp"
-#include "Textures.h"
-#include "Combiner.hpp"
+#include "Textures.hpp"
 #include "Types.hpp"
+#include "gDP.hpp"
+#include "gSP.hpp"
+#include <cstddef>
+#include <cstdlib>
 
 FrameBufferInfo frameBuffer;
 

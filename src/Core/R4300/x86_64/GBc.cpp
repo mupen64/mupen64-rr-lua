@@ -6,26 +6,19 @@
 
 // BC1FL/BC1TL are fully JITed via gentestl.
 
+#include "R4300/Recomp.hpp"
 #include <Core.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Recomph.hpp>
 #include <R4300/x86_64/RegCache.hpp>
+#include <cstdint>
 
 void genbc1f_test()
 {
-    // Patched jumps: the old hardcoded offsets (jne 12, jmp 10) assumed a 10-byte
-    // mov_m32_imm32; on x64 it is 17 bytes, so the jumps landed mid-instruction.
     test_m32_imm32((uint32_t *)&FCR31, 0x800000);
-    jne_rj(0);
-    int32_t j = code_length - 1;
-    mov_m32_imm32((void *)(&branch_taken), (uintptr_t)1);
-    jmp_imm_short(0);
-    int32_t jend = code_length - 1;
-    rj_patch(j);
-    mov_m32_imm32((void *)(&branch_taken), (uintptr_t)0);
-    rj_patch(jend);
+    set_m8_cc(&branch_taken, X64Condition::Equal);
 }
 
 void genbc1f()
@@ -87,16 +80,8 @@ void genbc1f_idle()
 
 void genbc1t_test()
 {
-    // Patched jumps (see genbc1f_test): x64 mov_m32_imm32 is 17 bytes, not 10.
     test_m32_imm32((uint32_t *)&FCR31, 0x800000);
-    je_rj(0);
-    int32_t j = code_length - 1;
-    mov_m32_imm32((void *)(&branch_taken), (uintptr_t)1);
-    jmp_imm_short(0);
-    int32_t jend = code_length - 1;
-    rj_patch(j);
-    mov_m32_imm32((void *)(&branch_taken), (uintptr_t)0);
-    rj_patch(jend);
+    set_m8_cc(&branch_taken, X64Condition::NotEqual);
 }
 
 void genbc1t()

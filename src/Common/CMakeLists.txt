@@ -4,6 +4,12 @@ Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
 SPDX-License-Identifier: GPL-2.0-or-later
 ]===]
 
+configure_file(
+    "include/Common/VersionNameHelpers.hpp.in"
+    "${PROJECT_BINARY_DIR}/generated/Common/VersionNameHelpers.hpp"
+    @ONLY
+)
+
 add_library(Mupen64RR_Common STATIC
     "Assert.cpp"
     "CommonPCH.cpp"
@@ -14,13 +20,14 @@ add_library(Mupen64RR_Common STATIC
     "include/Common/IOUtils.hpp"
     "include/Common/MiscHelpers.hpp"
     "include/Common/StrUtils.hpp"
-    "include/Common/VersionNameHelpers.hpp"
+    "${PROJECT_BINARY_DIR}/generated/Common/VersionNameHelpers.hpp"
     "include/Common/FNV1A.hpp"
     "include/Common/I18n.hpp"
 )
 target_compile_features(Mupen64RR_Common PUBLIC cxx_std_26)
 target_include_directories(Mupen64RR_Common PUBLIC
     include
+    "${PROJECT_BINARY_DIR}/generated"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/xxhash64"
 )
 target_precompile_headers(Mupen64RR_Common PRIVATE
@@ -32,6 +39,7 @@ target_link_libraries(Mupen64RR_Common PUBLIC
     PkgConfig::lz4
     vendor::xxhash64
     SDL3::SDL3
+    nlohmann_json::nlohmann_json
 )
 
 # only MSVCRT implements C11 Annex K, libsafec is needed on other platforms

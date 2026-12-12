@@ -16,10 +16,12 @@ namespace Toasts
  */
 struct ToastData
 {
+    std::string id;
     std::string content;
     std::optional<std::string> title = std::nullopt;
     CoreMessageTone tone = CoreMessageTone::Warn;
     std::chrono::milliseconds ttl = std::chrono::seconds(5);
+    std::optional<std::string> subtitle = std::nullopt;
 };
 
 /**
