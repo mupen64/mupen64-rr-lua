@@ -226,17 +226,18 @@ bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat
     return true;
 }
 
-std::string cht_serialize()
+std::string cht_serialize(bool include_core_cheats)
 {
     std::scoped_lock lock(cheats_mutex);
 
-    if (host_cheats.empty())
+    const auto &cheats = include_core_cheats && !cheat_stack.empty() ? cheat_stack.top() : host_cheats;
+    if (cheats.empty())
     {
         return "";
     }
 
     std::string str;
-    for (const auto &cheat : host_cheats)
+    for (const auto &cheat : cheats)
     {
         constexpr auto cheat_format = "--{}\n"
                                       "{}\n";

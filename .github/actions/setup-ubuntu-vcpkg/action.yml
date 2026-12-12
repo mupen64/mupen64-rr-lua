@@ -1,0 +1,188 @@
+name: "Ubuntu AppImage environment setup"
+description: |
+  Sets up the mupen64-rr portable (AppImage) build environment on Ubuntu 22.04:
+  clang + libstdc++ from third-party apt repos, Qt from install-qt-action, everything else from vcpkg.
+  Intended to run in an `ubuntu:22.04` container (as root), but also works on a runner with sudo.
+
+inputs:
+  is_nightly:
+    description: "Whether to setup the nightly build variables."
+    required: false
+    default: false
+  commit_hash:
+    description: |
+      Full commit hash to append to the nightly version suffix.
+      If unspecified or empty, omits the suffix entirely.
+    required: false
+    default: ""
+  llvm_version:
+    description: "LLVM major version to install from apt.llvm.org (clang, lld, clang-tidy)."
+    required: false
+    default: "22"
+  gcc_version:
+    description: "GCC major version to install from the ubuntu-toolchain-r PPA (provides libstdc++)."
+    required: false
+    default: "16"
+  qt_version:
+    description: "Qt version to install via install-qt-action."
+    required: false
+    default: "6.12.1"
+
+runs:
+  using: composite
+  steps:
+    - name: Set environment variables
+      shell: bash
+      run: |
+        {
+          # Stop debconf from waiting on prompts (e.g. tzdata) in non-interactive CI.
+          echo "DEBIAN_FRONTEND=noninteractive"
+
+          # Settings for aqtinstall.
+          echo "SETUP_AQT_VERSION=3.3.0"
+          echo "SETUP_QT_MODULES=qtcanvaspainter qttasktree"
+
+          # Settings for vcpkg.
+          echo "SETUP_VCPKG_COMMIT=a06f181f28277b10436c3d239af078d6d0c1bc32"
+
+          # Locale settings.
+          echo "LC_ALL=C.UTF-8"
+
+          # Paths come from the shell (not ${{ github.workspace }}/${{ runner.temp }}),
+          # because those expressions give host paths when running in a container.
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg"
+          echo "SETUP_QT_DIR=$RUNNER_TEMP"
+          echo "VCPKG_DEFAULT_BINARY_CACHE=${VCPKG_DEFAULT_BINARY_CACHE:-$GITHUB_WORKSPACE/vcpkg_cache}"
+        } >> "$GITHUB_ENV"
+
+    - name: Install repository prerequisites
+      shell: bash
+      run: |
+        SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
+        $SUDO apt-get update
+        $SUDO apt-get install -y --no-install-recommends \
+          ca-certificates curl gpg gpg-agent software-properties-common
+
+    - name: Add third-party apt repositories
+      shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.llvm_version }}
+      run: |
+        SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
+        . /etc/os-release
+        $SUDO install -d -m 0755 /etc/apt/keyrings
+
+        # LLVM (clang)
+        curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+          | $SUDO tee /etc/apt/keyrings/llvm.asc > /dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-$LLVM_VERSION main" \
+          | $SUDO tee /etc/apt/sources.list.d/llvm.list > /dev/null
+
+        # Kitware (CMake >= 3.30, required by CMakePresets.json v9)
+        curl -fsSL https://apt.kitware.com/keys/kitware-archive-latest.asc \
+          | gpg --dearmor | $SUDO tee /etc/apt/keyrings/kitware.gpg > /dev/null
+        echo "deb [signed-by=/etc/apt/keyrings/kitware.gpg] https://apt.kitware.com/ubuntu/ $VERSION_CODENAME main" \
+          | $SUDO tee /etc/apt/sources.list.d/kitware.list > /dev/null
+
+        # Toolchain PPA (newer libstdc++ for C++26 / <print>)
+        $SUDO add-apt-repository -y ppa:ubuntu-toolchain-r/test
+
+        $SUDO apt-get update
+
+    - name: Install packages
+      shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.llvm_version }}
+        GCC_VERSION: ${{ inputs.gcc_version }}
+      run: |
+        SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
+        packages=(
+          # General tools
+          git zip unzip tar
+
+          # Build tools (project + vcpkg ports)
+          build-essential cmake ninja-build pkg-config
+          autoconf autoconf-archive automake libtool nasm
+          python3 python3-pip python3-venv
+
+          # Compiler and C++ standard library
+          "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "clang-tidy-$LLVM_VERSION"
+          "gcc-$GCC_VERSION" "libstdc++-$GCC_VERSION-dev"
+
+          # System libraries not provided by vcpkg
+          libgl1-mesa-dev libvulkan-dev libxkbcommon-dev libsafec-dev
+
+          # Runtime libraries for Qt's host tools (moc, qmlcachegen, ...)
+          libglib2.0-0 libdbus-1-3 libfontconfig1 libegl1 libgssapi-krb5-2
+
+          # Needed by Qt's xcb platform plugin (bundled into the AppImage later)
+          libxcb-cursor0
+        )
+        $SUDO apt-get install -y "${packages[@]}"
+
+    - name: Symlink LLVM tools to unversioned paths
+      shell: bash
+      env:
+        LLVM_VERSION: ${{ inputs.llvm_version }}
+      run: |
+        SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
+        $SUDO update-alternatives --install /usr/bin/clang clang "/usr/bin/clang-$LLVM_VERSION" 100 \
+          --slave /usr/bin/clang++ clang++ "/usr/bin/clang++-$LLVM_VERSION" \
+          --slave /usr/bin/clang-tidy clang-tidy "/usr/bin/clang-tidy-$LLVM_VERSION" \
+          --slave /usr/bin/run-clang-tidy run-clang-tidy "/usr/bin/run-clang-tidy-$LLVM_VERSION"
+        clang --version
+        clang-tidy --version
+        cmake --version
+
+    - name: Install Qt
+      uses: jurplel/install-qt-action@v4
+      with:
+        dir: ${{ env.SETUP_QT_DIR }}
+        version: ${{ inputs.qt_version }}
+        arch: linux_gcc_64
+        modules: ${{ env.SETUP_QT_MODULES }}
+        aqtversion: ==${{ env.SETUP_AQT_VERSION }}
+        cache: true
+        # Dependency step uses sudo (fails as root in a container) and pulls in extras;
+        # the packages actually needed are installed above.
+        install-deps: false
+        # This will install for the wrong version.
+        setup-python: false
+
+    - name: Add Qt to CMake search path
+      shell: bash
+      run: echo "CMAKE_PREFIX_PATH=$QT_ROOT_DIR${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}" >> "$GITHUB_ENV"
+
+    - name: Clone and bootstrap vcpkg
+      shell: bash
+      run: |
+        # Clone vcpkg at needed commit
+        git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+        git -C "$VCPKG_ROOT" checkout "$SETUP_VCPKG_COMMIT"
+
+        # Install vcpkg executable
+        "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
+
+        # Setup paths for caching
+        echo "$VCPKG_ROOT" >> "$GITHUB_PATH"
+        mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+    - name: Cache vcpkg binaries
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+        key: >-
+          vcpkg-appimage-${{ runner.os }}-${{ env.SETUP_VCPKG_COMMIT }}-${{
+          hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+        restore-keys: |
+          vcpkg-appimage-${{ runner.os }}-${{ env.SETUP_VCPKG_COMMIT }}-
+          vcpkg-appimage-${{ runner.os }}-
+
+    - name: Setup nightly build environment variables
+      if: ${{ inputs.is_nightly == 'true' }}
+      shell: bash
+      run: |
+        suffix="${{ inputs.commit_hash }}"
+        if [[ -n "$suffix" ]]; then suffix="-nightly-${suffix:0:7}"; fi
+        echo "NIGHTLY=1" >> "$GITHUB_ENV"
+        echo "VERSION_SUFFIX=$suffix" >> "$GITHUB_ENV"

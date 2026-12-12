@@ -593,6 +593,14 @@ extern "C"
         std::function<std::vector<CoreButtons>()> vcr_get_inputs;
 
         /**
+         * Gets the controller index associated with a sample in the current movie's input buffer.
+         * The sample index can be outside the range of the input buffer.
+         * This function assumes temporally consistent, sequential and ascending-order controller polling and therefore only works for certain games (e.g. SM64).
+         * Returns -1 if idle or no controllers are attached.
+         */
+        std::function<int32_t(size_t sample)> vcr_controller_index_for_sample;
+
+        /**
          * Begins a warp modification operation. A "warp modification operation" is the changing of sample data which is
          * temporally behind the current sample.
          *
@@ -800,6 +808,21 @@ extern "C"
          * \remarks This function is thread-safe.
          */
         std::function<bool()> cht_has_override;
+
+        /**
+         * \brief Reads the cheats specified in a file.
+         * \param path The cheat collection file to read from.
+         * \param cheats The cheat vector to write the cheats into.
+         * \return Whether the operation succeeded.
+         */
+        std::function<bool(const std::filesystem::path &path, std::vector<CoreCheat> &cheats)> cht_read_from_file;
+
+        /**
+         * \brief Serializes cheats in the format read by cht_read_from_file.
+         * \param include_core_cheats Whether to serialize the effective core override instead of the host collection.
+         * \return The serialized cheats, or an empty string if the collection is empty.
+         */
+        std::function<std::string(bool include_core_cheats)> cht_serialize;
 
         /**
          * \brief Sets the cheat list.

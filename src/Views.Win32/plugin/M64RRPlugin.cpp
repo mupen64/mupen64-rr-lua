@@ -5,6 +5,8 @@
  */
 
 #include "Common.Views/App.hpp"
+#include <Common.Views/Config.hpp>
+#include <Common.Views/Messages.hpp>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -298,6 +300,9 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
     init->config_path = get_config_path;
     init->rcp_counter = g_main_ctx.core_ctx->rcp_counter;
     init->request_size = Main::request_size;
+    init->apply_input = [](uint8_t controller_index, CoreButtons buttons) {
+        Messenger::broadcast<Messenger::Message::InputApplied>({controller_index, buttons});
+    };
 
     switch (m_type)
     {

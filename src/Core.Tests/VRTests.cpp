@@ -8,6 +8,7 @@
 #include "Core/API.hpp"
 #include "Core/Types.hpp"
 
+#include <Core/Cheats.hpp>
 #include <Core/R4300/VCR.hpp>
 #include <Core/R4300/R4300.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -35,6 +36,31 @@ struct VrFixture
         g_r4300.frame_advance_outstanding.store(0);
     }
 };
+
+TEST_CASE_METHOD(VrFixture, "cheat serialization follows the effective override stack", "cht_serialize")
+{
+    CoreCheat host{};
+    host.name = "Host";
+    host.code = "80000000 0001";
+    g_core_ctx->cht_set_list({host});
+    REQUIRE(cht_serialize() == "--Host\n80000000 0001\n");
+
+    CoreCheat override_cheat{};
+    override_cheat.name = "Override";
+    override_cheat.code = "80000000 0002";
+    cht_layer_push({override_cheat});
+    struct PopOverride
+    {
+        ~PopOverride() { cht_layer_pop(); }
+    } pop_override;
+    REQUIRE(cht_serialize() == "--Host\n80000000 0001\n");
+    REQUIRE(g_core_ctx->cht_serialize(true) == "--Override\n80000000 0002\n");
+
+    cht_layer_push({});
+    PopOverride pop_empty_override;
+    REQUIRE(g_core_ctx->cht_serialize(true).empty());
+    REQUIRE(cht_serialize() == "--Host\n80000000 0001\n");
+}
 
 TEST_CASE_METHOD(VrFixture,
     "frame_advance_outstanding_over_one_uses_ultra_fast_forward_when_ultra_fast_forward_allowed",

@@ -50,9 +50,11 @@
 #include <action/ActionMenu.hpp>
 #include <action/AppActions.hpp>
 #include <components/CLI.hpp>
+#include <components/Cheats.hpp>
 #include <components/CommandPalette.hpp>
 #include <components/ParameterPalette.hpp>
 #include <components/Toasts.hpp>
+#include <Common.Win32/DropTarget.hpp>
 #include <components/CrashManager.hpp>
 #include <components/Dispatcher.hpp>
 #include <components/HotkeyTracker.hpp>
@@ -566,47 +568,70 @@ void handle_lua_window_events(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPa
     }
 }
 
+namespace
+{
+enum class DroppedFileType
+{
+    Unsupported,
+    Rom,
+    Movie,
+    Savestate,
+    Lua,
+    Cheats,
+};
+
+DroppedFileType dropped_file_type(const std::filesystem::path &path)
+{
+    const auto extension = MiscHelpers::to_lower(IOUtils::to_utf8_string(path.extension().wstring()));
+    if (extension == ".n64" || extension == ".z64" || extension == ".v64" || extension == ".rom")
+        return DroppedFileType::Rom;
+    if (extension == ".m64") return DroppedFileType::Movie;
+    if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
+        return DroppedFileType::Savestate;
+    if (extension == ".lua") return DroppedFileType::Lua;
+    if (extension == ".cht") return DroppedFileType::Cheats;
+    return DroppedFileType::Unsupported;
+}
+
+void load_dropped_file(const std::filesystem::path &path)
+{
+    switch (dropped_file_type(path))
+    {
+    case DroppedFileType::Rom:
+        AppActions::load_rom_from_path(path);
+        break;
+    case DroppedFileType::Movie:
+        g_config.core.vcr_readonly = true;
+        Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
+        ThreadPool::submit_task([path] {
+            auto result = g_main_ctx.core_ctx->vcr_start_playback(path);
+            CoreUtils::show_error_dialog_for_result(result);
+        });
+        break;
+    case DroppedFileType::Savestate:
+        if (!g_main_ctx.core_ctx->vr_get_launched()) break;
+        g_main_ctx.core_ctx->vr_wait_increment();
+        ThreadPool::submit_task([path] {
+            g_main_ctx.core_ctx->vr_wait_decrement();
+            g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+        });
+        break;
+    case DroppedFileType::Lua:
+        LuaDialog::start_and_add_if_needed(path);
+        break;
+    case DroppedFileType::Cheats:
+        Cheats::import_file(path);
+        break;
+    case DroppedFileType::Unsupported:
+        break;
+    }
+}
+} // namespace
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 {
     switch (Message)
     {
-    case WM_DROPFILES: {
-        auto drop = (HDROP)wParam;
-        char fname[MAX_PATH] = {0};
-        DragQueryFile(drop, 0, fname, std::size(fname));
-        DragFinish(drop);
-
-        std::filesystem::path path = fname;
-        std::string extension = MiscHelpers::to_lower(path.extension().string());
-
-        if (extension == ".n64" || extension == ".z64" || extension == ".v64" || extension == ".rom")
-        {
-            AppActions::load_rom_from_path(path);
-        }
-        else if (extension == ".m64")
-        {
-            g_config.core.vcr_readonly = true;
-            Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
-            ThreadPool::submit_task([fname] {
-                auto result = g_main_ctx.core_ctx->vcr_start_playback(fname);
-                CoreUtils::show_error_dialog_for_result(result);
-            });
-        }
-        else if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
-        {
-            if (!g_main_ctx.core_ctx->vr_get_launched()) break;
-            g_main_ctx.core_ctx->vr_wait_increment();
-            ThreadPool::submit_task([=] {
-                g_main_ctx.core_ctx->vr_wait_decrement();
-                g_main_ctx.core_ctx->st_do_file(fname, CoreSTJob::Load, nullptr, false);
-            });
-        }
-        else if (extension == ".lua")
-        {
-            LuaDialog::start_and_add_if_needed(path);
-        }
-        break;
-    }
     case WM_KEYDOWN:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_down(wParam, lParam);
@@ -671,6 +696,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 
         Messenger::broadcast<Messenger::Message::MainWindowMoved>();
         Toasts::relayout();
+        DropTarget::relayout(hwnd);
 
         break;
     }
@@ -678,6 +704,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         g_refresh_rate_invalidated = true;
         SendMessage(Statusbar::hwnd(), WM_SIZE, 0, 0);
         Toasts::relayout();
+        DropTarget::relayout(hwnd);
         RECT rect{};
         GetClientRect(g_main_ctx.hwnd, &rect);
         Messenger::broadcast<Messenger::Message::SizeChanged>(
@@ -1213,6 +1240,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
 
     const auto hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     need(SUCCEEDED(hr), "Failed to initialize COM.");
+    need(SUCCEEDED(OleInitialize(nullptr)), "Failed to initialize OLE drag and drop.");
 
     WinDarkMode::init();
 
@@ -1238,8 +1266,24 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     g_view_logger->info("[View] Restoring window @ ({}|{}) {}x{}...", g_config.window_x, g_config.window_y,
         g_config.window_width, g_config.window_height);
 
-    CreateWindowEx(WS_EX_ACCEPTFILES, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x,
-        g_config.window_y, g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
+    CreateWindowEx(0, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x, g_config.window_y,
+        g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
+    need(DropTarget::attach(g_main_ctx.hwnd,
+             {.title = L"Drop one file at a time to open it.",
+                 .caption = L"ROMs (.n64, .z64, .v64, .rom)\n"
+                            L"Movies (.m64, read-only playback)\n"
+                            L"Savestates (.st, .savestate, .st0-.st99), requires running emulator.\n"
+                            L"Lua scripts (.lua)\n"
+                            L"Cheats (.cht)\n\n",
+                 .filter = L"*.n64;*.z64;*.v64;*.rom;*.m64;*.st;*.savestate;*.st?;*.st??;*.lua;*.cht",
+                 .on_drop = load_dropped_file,
+                 .can_drop =
+                     [](const std::filesystem::path &path) {
+                         const auto type = dropped_file_type(path);
+                         return type != DroppedFileType::Unsupported &&
+                                (type != DroppedFileType::Savestate || g_main_ctx.core_ctx->vr_get_launched());
+                     }}),
+        "Failed to initialize the file drop target.");
     ShowWindow(g_main_ctx.hwnd, nShowCmd);
 
     Messenger::subscribe<Messenger::Message::EmuLaunchedChanged>(on_emu_launched_changed);
@@ -1292,6 +1336,7 @@ quit:
     g_render_thread.join();
     timeEndPeriod(1);
     Gdiplus::GdiplusShutdown(gdi_plus_token);
+    OleUninitialize();
     CoUninitialize();
     if (g_sdl_initialized) SDL_Quit();
 

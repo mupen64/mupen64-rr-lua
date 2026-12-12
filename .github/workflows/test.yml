@@ -59,37 +59,43 @@ jobs:
 
 
   test-linux:
-    name: Linux
+    name: Ubuntu 22.04 + vcpkg
     strategy:
       matrix:
         build_type: [debug, release]
 
+    # Build against Ubuntu 22.04; we'll switch over to Ubuntu 24.04 once
+    # Ubuntu 22.04 LTS hits EOS (May 2027).
     runs-on: ubuntu-latest
+    container: ubuntu:22.04
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
+    - name: Install git (needed by actions/checkout)
+      run: apt-get update && apt-get install -y git
+
     - uses: actions/checkout@v6
 
-    - uses: ./.github/actions/setup-ubuntu
+    - uses: ./.github/actions/setup-ubuntu-vcpkg
 
     - name: CMake configure
-      working-directory: ${{env.GITHUB_WORKSPACE}}
       run: |
         cmake_debug="Debug"
         cmake_release="RelWithDebInfo"
-        cmake --preset sys-linux \
+        cmake --preset vcpkg-linux \
           "-DCMAKE_BUILD_TYPE=$cmake_${{ matrix.build_type }}" \
           -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
 
     - name: CMake build
-      working-directory: ${{env.GITHUB_WORKSPACE}}
       run: cmake --build build
 
     - name: CMake test
-      working-directory: ${{env.GITHUB_WORKSPACE}}
       run: ctest --test-dir build
 
     - name: clang-tidy check includes
-      working-directory: ${{env.GITHUB_WORKSPACE}}
       run: |
         pwd_escaped=$(sed -E 's/[\\.+?]/\\\0/g' <<< "$PWD")
         run-clang-tidy -p build -checks='-*,misc-include-cleaner' -quiet "$pwd_escaped/src/.+\.(c|h|cpp|hpp)"

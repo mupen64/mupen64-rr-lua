@@ -8,6 +8,7 @@
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
+- Overhauled the piano roll to accept inputs from TASInput.
 - Added tooltips to the TASVideo config dialog.
 - Increased game refresh rate to match the monitor's when using TAS Video.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
@@ -15,8 +16,13 @@
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
 - Hid Lua presenter and lazy renderer initialization settings from the config dialog.
 - Changed readonly option items in the config dialog to be grayed out instead of accompanied by a "deny" icon.
-- Replaced on/off option item text in the config dialog with checkboxes.
+- Replaced on/off option item text in the config dialog and command palette with checkboxes.
 - Improved A/V sync in captures.
+- Added dark mode to multiple-choice dialogs.
+- Improved the layout of the movie recording/playback dialog.
+- Overhauled the cheat dialog (with new import/export buttons).
+- Added a drag-and-drop overlay to inform about supported file types.
+- Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 
 ## 🐞 Bugfixes
 
@@ -27,6 +33,8 @@
 - Fixed Alt and F10 not activating the main window's menu bar.
 - Fixed screenshot overwriting when more than one is taken within a second.
 - Fixed screenshots not respecting configured screenshot directory.
+- Fixed movie backups losing inputs when loading an earlier savestate in read-write mode.
+- Fixed movie backups overwriting each other when created within the same second.
 - Fixed missing dpad down button in piano roll.
 - Fixed Mupen sometimes staying around as a zombie process after closing.
 - Fixed rombrowser entries for unreachable ROMs leaving ghost items.
@@ -43,6 +51,7 @@
 - Fixed assigning certain non-ASCII hotkeys (like `ä`) not working as expected.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed the option item editbox breaking when scrolling the settings list.
+- Fixed inconsistent capitalization of option item names.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance

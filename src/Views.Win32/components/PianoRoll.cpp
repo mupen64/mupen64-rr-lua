@@ -18,6 +18,7 @@
 #include <Common.Views/Config.hpp>
 #include <Common.Views/Messages.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <components/CoreUtils.hpp>
 #include <components/HotkeyTracker.hpp>
@@ -48,9 +49,6 @@ struct piano_roll_state
 {
     HWND hwnd{};
     HWND lv_hwnd{};
-    HWND joy_hwnd{};
-    HWND hist_hwnd{};
-    HWND status_hwnd{};
 
     // The clipboard buffer for piano roll copy/paste operations. Must be sorted ascendingly.
     //
@@ -103,35 +101,84 @@ struct piano_roll_state
     // Copy of seek savestate frame map from VCR.
     std::unordered_map<size_t, bool> seek_savestate_frames{};
 
-    std::vector<std::function<void()>> unsubscribe_funcs{};
+    bool apply_pending{};
+    bool seek_start_pending{};
+    std::optional<size_t> pending_seek_sample{};
+    std::optional<size_t> last_seek_sample{};
+    size_t input_revision{};
 
-    bool readwrite = true;
+    bool readwrite = false;
 
     size_t current_sample{};
     size_t previous_sample{};
+    std::optional<CoreVCRTask> previous_task{};
 };
 
 static piano_roll_state piano_roll{};
+static std::atomic<size_t> active_session{};
+static size_t next_session{};
+
+static void post_to_piano_roll(size_t session, const std::function<void()> &callback)
+{
+    if (!session) return;
+    g_main_ctx.dispatcher->post([=] {
+        if (active_session.load() == session && piano_roll.hwnd) callback();
+    });
+}
+
+template <Messenger::Message M, typename F> static void subscribe_on_ui(F callback)
+{
+    Messenger::subscribe<M>([=](auto... args) {
+        const auto session = active_session.load();
+        post_to_piano_roll(session, [=] { callback(args...); });
+    });
+}
 
 static bool can_joystick_be_modified();
 
 static void update_can_modify_inputs()
 {
-    ThreadPool::submit_task([] {
-        const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const auto readwrite = piano_roll.hwnd && !piano_roll.apply_pending &&
+                           !g_main_ctx.core_ctx->vcr_get_warp_modify_status() && info.seek_target_sample == SIZE_MAX &&
+                           g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording &&
+                           !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
+                           g_config.core.seek_savestate_interval > 0 && g_config.selected_input_plugin.empty() &&
+                           g_main_ctx.core_ctx->vr_get_paused();
+    if (piano_roll.readwrite != readwrite)
+    {
+        piano_roll.readwrite = readwrite;
+        ActionManager::notify_enabled_changed(PianoRoll::BASE);
+    }
+}
 
-        const auto prev_can_modify_inputs = piano_roll.readwrite;
-        piano_roll.readwrite = !g_main_ctx.core_ctx->vcr_get_warp_modify_status() &&
-                               info.seek_target_sample == SIZE_MAX &&
-                               g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording &&
-                               !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
-                               g_config.core.seek_savestate_interval > 0 && g_main_ctx.core_ctx->vr_get_paused();
+static void start_pending_playhead_seek()
+{
+    if (piano_roll.seek_start_pending || !piano_roll.pending_seek_sample || g_main_ctx.core_ctx->vcr_is_seeking())
+        return;
 
-        if (prev_can_modify_inputs != piano_roll.readwrite)
-        {
-            g_main_ctx.dispatcher->invoke([] { ActionManager::notify_enabled_changed(PianoRoll::BASE); });
-        }
+    const auto sample = *piano_roll.pending_seek_sample;
+    const auto session = active_session.load();
+    piano_roll.pending_seek_sample.reset();
+    piano_roll.seek_start_pending = true;
+    ThreadPool::submit_task([=] {
+        if (active_session.load() != session) return;
+        const auto result = g_main_ctx.core_ctx->vcr_begin_seek(std::to_string(sample), true);
+        post_to_piano_roll(session, [=] {
+            piano_roll.seek_start_pending = false;
+            if (result != CoreResult::Res_Ok)
+                g_view_logger->warn("[PianoRoll] Playhead seek failed: {}", static_cast<int32_t>(result));
+            start_pending_playhead_seek();
+        });
     });
+}
+
+static void request_playhead_seek(size_t sample)
+{
+    if (piano_roll.last_seek_sample == sample) return;
+    piano_roll.last_seek_sample = sample;
+    piano_roll.pending_seek_sample = sample;
+    start_pending_playhead_seek();
 }
 
 /**
@@ -144,14 +191,35 @@ static bool can_seek()
 
 static void update_joystick()
 {
-    EnableWindow(piano_roll.joy_hwnd, can_joystick_be_modified());
+    if (!g_config.selected_input_plugin.empty() || piano_roll.current_state.selected_indicies.empty() ||
+        piano_roll.current_state.selected_indicies[0] >= piano_roll.current_state.inputs.size())
+        return;
 
-    if (!piano_roll.current_state.selected_indicies.empty() &&
-        piano_roll.current_state.selected_indicies[0] < piano_roll.current_state.inputs.size())
+    const auto sample_index = piano_roll.current_state.selected_indicies[0];
+    const auto input = piano_roll.current_state.inputs[sample_index];
+
+    const auto session = active_session.load();
+    ThreadPool::submit_task([=] {
+        if (active_session.load() != session) return;
+        const auto controller_index = g_main_ctx.core_ctx->vcr_controller_index_for_sample(sample_index);
+        if (controller_index >= 0) g_main_ctx.core.input_set_keys(controller_index, input);
+    });
+}
+
+static void apply_input(const std::pair<uint8_t, CoreButtons> &data)
+{
+    if (!can_joystick_be_modified()) return;
+
+    const auto [controller_index, input] = data;
+    SetWindowRedraw(piano_roll.lv_hwnd, false);
+    for (auto selected_index : piano_roll.current_state.selected_indicies)
     {
-        const auto input = piano_roll.current_state.inputs[piano_roll.current_state.selected_indicies[0]];
-        JoystickControl::set_position(piano_roll.joy_hwnd, input.x, input.y);
+        piano_roll.current_state.inputs[selected_index] = input;
+        ListView_Update(piano_roll.lv_hwnd, selected_index);
     }
+    SetWindowRedraw(piano_roll.lv_hwnd, true);
+    ++piano_roll.input_revision;
+    piano_roll.inputs_different = true;
 }
 
 /**
@@ -168,6 +236,9 @@ static void update_inputs()
     if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Idle)
     {
         ListView_DeleteAllItems(piano_roll.lv_hwnd);
+        ++piano_roll.input_revision;
+        piano_roll.current_state.inputs.clear();
+        piano_roll.inputs_different = false;
     }
 
     // In playback mode, the input buffer can't change so we're safe to only pull it once.
@@ -177,7 +248,9 @@ static void update_inputs()
 
         ListView_DeleteAllItems(piano_roll.lv_hwnd);
 
+        ++piano_roll.input_revision;
         piano_roll.current_state.inputs = g_main_ctx.core_ctx->vcr_get_inputs();
+        piano_roll.inputs_different = false;
         ListView_SetItemCount(piano_roll.lv_hwnd, piano_roll.current_state.inputs.size());
         g_view_logger->info(
             "[PianoRoll] Pulled inputs from core for playback mode, count: {}", piano_roll.current_state.inputs.size());
@@ -402,28 +475,9 @@ static void copy_inputs()
 }
 
 /**
- * Updates the history listbox with the current state of the undo/redo stack.
+ * Pushes the successfully applied snapshot to the history.
  */
-static void update_history_listbox()
-{
-    SetWindowRedraw(piano_roll.hist_hwnd, false);
-    ListBox_ResetContent(piano_roll.hist_hwnd);
-
-    for (size_t i = 0; i < piano_roll.piano_roll_history.size(); ++i)
-    {
-        ListBox_AddString(piano_roll.hist_hwnd, std::format(L"Snapshot {}", i + 1).c_str());
-    }
-
-    ListBox_SetCurSel(piano_roll.hist_hwnd, piano_roll.state_index);
-
-    SetWindowRedraw(piano_roll.hist_hwnd, true);
-}
-
-/**
- * Pushes the current piano roll state to the history. Should be called after operations which change the piano roll
- * state.
- */
-static void push_state_to_history()
+static void push_state_to_history(const piano_roll_history_state &state)
 {
     g_view_logger->info("[PianoRoll] Pushing state to undo stack...");
 
@@ -432,12 +486,11 @@ static void push_state_to_history()
         piano_roll.piano_roll_history.pop_back();
     }
 
-    piano_roll.piano_roll_history.push_back(piano_roll.current_state);
+    piano_roll.piano_roll_history.push_back(state);
     piano_roll.state_index = std::min(piano_roll.state_index + 1, piano_roll.piano_roll_history.size() - 1);
 
     g_view_logger->info("[PianoRoll] Undo stack size: {}. Current index: {}.", piano_roll.piano_roll_history.size(),
         piano_roll.state_index);
-    update_history_listbox();
 }
 
 /**
@@ -457,19 +510,26 @@ static void apply_input_buffer(bool push_to_history = true)
         return;
     }
 
-    // This might be called from UI thread, thus grabbing the VCR lock.
-    // Problem is that the VCR lock is already grabbed by the core thread because current sample changed message is
-    // executed on core thread.
+    const auto session = active_session.load();
+    const auto revision = piano_roll.input_revision;
+    const auto state = piano_roll.current_state;
+    piano_roll.apply_pending = true;
+    update_can_modify_inputs();
     ThreadPool::submit_task([=] {
-        auto result = g_main_ctx.core_ctx->vcr_begin_warp_modify(piano_roll.current_state.inputs);
+        if (active_session.load() != session) return;
+        const auto result = g_main_ctx.core_ctx->vcr_begin_warp_modify(state.inputs);
         const auto inputs = g_main_ctx.core_ctx->vcr_get_inputs();
 
-        g_main_ctx.dispatcher->invoke([=] {
+        post_to_piano_roll(session, [=] {
+            piano_roll.apply_pending = false;
+            update_can_modify_inputs();
+            if (revision != piano_roll.input_revision) return;
+            piano_roll.inputs_different = false;
             if (result == CoreResult::Res_Ok)
             {
                 if (push_to_history)
                 {
-                    push_state_to_history();
+                    push_state_to_history(state);
                 }
             }
             else
@@ -480,6 +540,7 @@ static void apply_input_buffer(bool push_to_history = true)
 
                 ListView_DeleteAllItems(piano_roll.lv_hwnd);
 
+                ++piano_roll.input_revision;
                 piano_roll.current_state.inputs = inputs;
                 ListView_SetItemCount(piano_roll.lv_hwnd, piano_roll.current_state.inputs.size());
                 g_view_logger->info(
@@ -490,8 +551,6 @@ static void apply_input_buffer(bool push_to_history = true)
 
                 CoreUtils::show_error_dialog_for_result(result, piano_roll.hwnd);
             }
-
-            piano_roll.inputs_different = false;
         });
     });
 }
@@ -504,11 +563,11 @@ static void set_piano_roll_state(const piano_roll_history_state state)
 {
     piano_roll.current_state = state;
 
+    ++piano_roll.input_revision;
     piano_roll.inputs_different = true;
     ListView_SetItemCountEx(piano_roll.lv_hwnd, piano_roll.current_state.inputs.size(), LVSICF_NOSCROLL);
     set_listview_selection(piano_roll.lv_hwnd, piano_roll.current_state.selected_indicies);
     apply_input_buffer(false);
-    update_history_listbox();
 }
 
 /**
@@ -516,6 +575,7 @@ static void set_piano_roll_state(const piano_roll_history_state state)
  */
 static bool shift_history(int offset)
 {
+    if (!piano_roll.readwrite) return false;
     auto new_index = piano_roll.state_index + offset;
 
     if (new_index < 0 || new_index >= piano_roll.piano_roll_history.size())
@@ -630,6 +690,7 @@ static void paste_inputs(bool merge)
 
     SetWindowRedraw(piano_roll.lv_hwnd, true);
 
+    ++piano_roll.input_revision;
     piano_roll.inputs_different = true;
     apply_input_buffer();
 }
@@ -654,6 +715,7 @@ static void clear_inputs_in_selection()
 
     SetWindowRedraw(piano_roll.lv_hwnd, true);
 
+    ++piano_roll.input_revision;
     piano_roll.inputs_different = true;
     apply_input_buffer();
 }
@@ -677,6 +739,7 @@ static void delete_inputs_in_selection()
         piano_roll.current_state.selected_indicies[0] + 1;
     shift_listview_selection(piano_roll.lv_hwnd, -offset);
 
+    ++piano_roll.input_revision;
     piano_roll.inputs_different = true;
     apply_input_buffer();
 }
@@ -699,6 +762,7 @@ static bool insert_frames(size_t count)
 
     ListView_SetItemCountEx(piano_roll.lv_hwnd, piano_roll.current_state.inputs.size(), LVSICF_NOSCROLL);
 
+    ++piano_roll.input_revision;
     piano_roll.inputs_different = true;
     apply_input_buffer();
 
@@ -707,40 +771,47 @@ static bool insert_frames(size_t count)
 
 static void update_groupbox_status_text()
 {
-    ThreadPool::submit_task([] {
-        const auto warp_modify_active = g_main_ctx.core_ctx->vcr_get_warp_modify_status();
-        const auto paused = g_main_ctx.core_ctx->vr_get_paused();
+    const auto warp_modify_active = g_main_ctx.core_ctx->vcr_get_warp_modify_status();
+    const auto paused = g_main_ctx.core_ctx->vr_get_paused();
 
-        g_main_ctx.dispatcher->invoke([=] {
-            if (warp_modify_active)
-            {
-                SetWindowText(piano_roll.hwnd, "Piano Roll - Warping...");
-                return;
-            }
+    auto set_title = [](std::string title) {
+        if (g_config.core.seek_savestate_interval == 0)
+        {
+            title += " (read-only: enable seek savestates)";
+        }
 
-            if (!paused)
-            {
-                SetWindowText(piano_roll.hwnd, "Piano Roll - Resumed (readonly)");
-                return;
-            }
+        if (!g_config.selected_input_plugin.empty())
+        {
+            title += " (read-only: use TAS Input plugin)";
+        }
 
-            if (piano_roll.current_state.selected_indicies.empty())
-            {
-                SetWindowText(piano_roll.hwnd, "Piano Roll");
-            }
-            else if (piano_roll.current_state.selected_indicies.size() == 1)
-            {
-                SetWindowText(piano_roll.hwnd,
-                    std::format("Piano Roll - Frame {}", piano_roll.current_state.selected_indicies[0]).c_str());
-            }
-            else
-            {
-                SetWindowText(piano_roll.hwnd,
-                    std::format("Piano Roll - {} frames selected", piano_roll.current_state.selected_indicies.size())
-                        .c_str());
-            }
-        });
-    });
+        SetWindowText(piano_roll.hwnd, title.c_str());
+    };
+
+    if (warp_modify_active)
+    {
+        set_title("Piano Roll - Warping...");
+        return;
+    }
+
+    if (!paused)
+    {
+        set_title("Piano Roll - Resumed (readonly)");
+        return;
+    }
+
+    if (piano_roll.current_state.selected_indicies.empty())
+    {
+        set_title("Piano Roll");
+    }
+    else if (piano_roll.current_state.selected_indicies.size() == 1)
+    {
+        set_title(std::format("Piano Roll - Frame {}", piano_roll.current_state.selected_indicies[0]));
+    }
+    else
+    {
+        set_title(std::format("Piano Roll - {} frames selected", piano_roll.current_state.selected_indicies.size()));
+    }
 }
 
 /**
@@ -755,33 +826,23 @@ static void on_task_changed(CoreVCRTask value)
 {
     update_can_modify_inputs();
 
-    g_main_ctx.dispatcher->invoke([=] {
-        static auto previous_value = value;
+    const auto previous_value = piano_roll.previous_task;
 
-        if (value != previous_value)
-        {
-            g_view_logger->info(
-                "[PianoRoll] Processing TaskChanged from {} to {}", (int32_t)previous_value, (int32_t)value);
-            update_inputs();
-        }
+    if (!previous_value || value != *previous_value)
+    {
+        g_view_logger->info("[PianoRoll] Processing TaskChanged from {} to {}",
+            (int32_t)previous_value.value_or(CoreVCRTask::Idle), (int32_t)value);
+        update_inputs();
+    }
 
-        if (g_config.core.seek_savestate_interval == 0)
-        {
-            SetWindowText(piano_roll.status_hwnd, "Piano Roll read-only.\nSeek savestates must be enabled.");
-        }
-        else
-        {
-            SetWindowText(piano_roll.status_hwnd, "");
-        }
-
-        previous_value = value;
-    });
+    piano_roll.previous_task = value;
+    update_groupbox_status_text();
 }
 
-static void on_current_sample_changed(int32_t)
+static void on_current_sample_changed(int32_t sample)
 {
     piano_roll.previous_sample = piano_roll.current_sample;
-    piano_roll.current_sample = g_main_ctx.core_ctx->vcr_get_seek_info().current_sample;
+    piano_roll.current_sample = static_cast<size_t>(sample);
 
     if (g_main_ctx.core_ctx->vcr_get_warp_modify_status() || g_main_ctx.core_ctx->vcr_is_seeking())
     {
@@ -793,73 +854,71 @@ static void on_current_sample_changed(int32_t)
         return;
     }
 
-    g_main_ctx.dispatcher->invoke([=] {
-        if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording)
-        {
-            piano_roll.current_state.inputs = g_main_ctx.core_ctx->vcr_get_inputs();
-            ListView_SetItemCountEx(piano_roll.lv_hwnd, piano_roll.current_state.inputs.size(), LVSICF_NOSCROLL);
-        }
+    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording && !piano_roll.apply_pending &&
+        !piano_roll.inputs_different)
+    {
+        ++piano_roll.input_revision;
+        piano_roll.current_state.inputs = g_main_ctx.core_ctx->vcr_get_inputs();
+        ListView_SetItemCountEx(piano_roll.lv_hwnd, piano_roll.current_state.inputs.size(), LVSICF_NOSCROLL);
+    }
 
-        ListView_Update(piano_roll.lv_hwnd, piano_roll.previous_sample);
-        ListView_Update(piano_roll.lv_hwnd, piano_roll.current_sample);
+    ListView_Update(piano_roll.lv_hwnd, piano_roll.previous_sample);
+    ListView_Update(piano_roll.lv_hwnd, piano_roll.current_sample);
 
-        ensure_relevant_item_visible();
-    });
+    ensure_relevant_item_visible();
 }
 
 static void on_unfreeze_completed()
 {
-    g_main_ctx.dispatcher->invoke([=] {
-        if (g_main_ctx.core_ctx->vcr_get_warp_modify_status() || g_main_ctx.core_ctx->vcr_is_seeking())
-        {
-            return;
-        }
+    if (piano_roll.apply_pending) return;
 
-        SetWindowRedraw(piano_roll.lv_hwnd, false);
+    if (g_main_ctx.core_ctx->vcr_get_warp_modify_status() || g_main_ctx.core_ctx->vcr_is_seeking())
+    {
+        return;
+    }
 
-        ListView_DeleteAllItems(piano_roll.lv_hwnd);
+    SetWindowRedraw(piano_roll.lv_hwnd, false);
 
-        piano_roll.current_state.inputs = g_main_ctx.core_ctx->vcr_get_inputs();
-        const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    ListView_DeleteAllItems(piano_roll.lv_hwnd);
 
-        const auto item_count = g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording
-                                    ? std::min(info.current_sample, piano_roll.current_state.inputs.size())
-                                    : piano_roll.current_state.inputs.size();
+    ++piano_roll.input_revision;
+    piano_roll.current_state.inputs = g_main_ctx.core_ctx->vcr_get_inputs();
+    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
 
-        g_view_logger->info("[PianoRoll] Setting item count to {} (input count: {})...", item_count,
-            piano_roll.current_state.inputs.size());
-        ListView_SetItemCountEx(piano_roll.lv_hwnd, item_count, LVSICF_NOSCROLL);
+    const auto item_count = g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording
+                                ? std::min(info.current_sample, piano_roll.current_state.inputs.size())
+                                : piano_roll.current_state.inputs.size();
 
-        SetWindowRedraw(piano_roll.lv_hwnd, true);
+    g_view_logger->info("[PianoRoll] Setting item count to {} (input count: {})...", item_count,
+        piano_roll.current_state.inputs.size());
+    ListView_SetItemCountEx(piano_roll.lv_hwnd, item_count, LVSICF_NOSCROLL);
 
-        piano_roll.inputs_different = true;
-        ensure_relevant_item_visible();
-    });
+    SetWindowRedraw(piano_roll.lv_hwnd, true);
+
+    piano_roll.inputs_different = false;
+    ensure_relevant_item_visible();
 }
 
 static void on_warp_modify_status_changed(bool)
 {
     update_can_modify_inputs();
 
-    g_main_ctx.dispatcher->invoke([=] {
-        update_groupbox_status_text();
-        update_joystick();
-    });
+    update_groupbox_status_text();
+    update_joystick();
 }
 
 static void on_seek_completed()
 {
+    start_pending_playhead_seek();
     update_can_modify_inputs();
 
-    g_main_ctx.dispatcher->invoke([=] { update_joystick(); });
+    update_joystick();
 }
 
 static void on_seek_savestate_changed(size_t value)
 {
-    g_main_ctx.dispatcher->invoke([=] {
-        g_main_ctx.core_ctx->vcr_get_seek_savestate_frames(piano_roll.seek_savestate_frames);
-        ListView_Update(piano_roll.lv_hwnd, value);
-    });
+    g_main_ctx.core_ctx->vcr_get_seek_savestate_frames(piano_roll.seek_savestate_frames);
+    ListView_Update(piano_roll.lv_hwnd, value);
 }
 
 static void on_emu_paused_changed(bool)
@@ -872,10 +931,8 @@ static void on_emu_paused_changed(bool)
 
     update_can_modify_inputs();
 
-    g_main_ctx.dispatcher->invoke([=] {
-        update_groupbox_status_text();
-        update_joystick();
-    });
+    update_groupbox_status_text();
+    update_joystick();
 }
 
 /**
@@ -916,6 +973,7 @@ static LRESULT CALLBACK list_view_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 
         piano_roll.lv_dragging = true;
         piano_roll.lv_drag_column = lplvhtti.iSubItem;
+        if (piano_roll.lv_drag_column == 0) piano_roll.last_seek_sample.reset();
 
         // Case for button dragging: store some info about the clicked button
         if (lplvhtti.iSubItem >= 4)
@@ -1043,7 +1101,7 @@ handle_mouse_move:
             goto def;
         }
 
-        ThreadPool::submit_task([=] { g_main_ctx.core_ctx->vcr_begin_seek(std::to_string(lplvhtti.iItem), true); });
+        request_playhead_seek(static_cast<size_t>(lplvhtti.iItem));
         return 0;
     }
 
@@ -1081,6 +1139,7 @@ handle_mouse_move:
     }
 
     SetWindowRedraw(piano_roll.lv_hwnd, true);
+    ++piano_roll.input_revision;
     piano_roll.inputs_different = true;
 
     goto def;
@@ -1098,15 +1157,6 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         // dialog manager and manual creation
         piano_roll.hwnd = hwnd;
         HotkeyTracker::attach(hwnd, "window.builtin.pianoroll");
-        piano_roll.joy_hwnd = CreateWindowEx(0, JOYSTICK_CLASS, "", WS_CHILD | WS_VISIBLE, 17, 30, 131, 131,
-            piano_roll.hwnd, nullptr, g_main_ctx.hinst, nullptr);
-        CreateWindowEx(0, WC_STATIC, "History", WS_CHILD | WS_VISIBLE | WS_GROUP | SS_LEFT | SS_CENTERIMAGE, 17, 166,
-            131, 15, piano_roll.hwnd, nullptr, g_main_ctx.hinst, nullptr);
-        piano_roll.hist_hwnd = CreateWindowEx(WS_EX_CLIENTEDGE, WC_LISTBOX, "",
-            WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY, 17, 186, 131, 181, piano_roll.hwnd,
-            nullptr, g_main_ctx.hinst, nullptr);
-        piano_roll.status_hwnd = CreateWindowEx(0, WC_STATIC, "", WS_CHILD | WS_VISIBLE | WS_GROUP | SS_LEFT, 17, 370,
-            131, 60, piano_roll.hwnd, nullptr, g_main_ctx.hinst, nullptr);
 
         // Some controls don't get the font set by default, so we do it manually
         EnumChildWindows(
@@ -1176,25 +1226,17 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         // ReSharper disable once CppRedundantCastExpression
         on_current_sample_changed(static_cast<int32_t>(info.current_sample));
         update_groupbox_status_text();
-        update_history_listbox();
 
-        ResizeAnchor::add_anchors(piano_roll.hwnd,
-            {
-                {piano_roll.lv_hwnd, ResizeAnchor::full_anchor},
-                {piano_roll.joy_hwnd, ResizeAnchor::AnchorFlags::Left | ResizeAnchor::AnchorFlags::Top},
-                {piano_roll.hist_hwnd, ResizeAnchor::AnchorFlags::Left | ResizeAnchor::AnchorFlags::Top},
-            });
+        ResizeAnchor::add_anchors(piano_roll.hwnd, {{piano_roll.lv_hwnd, ResizeAnchor::full_anchor}});
 
         ActionMenu::add_managed_menu(hwnd, PianoRoll::BASE + "*", std::nullopt, PianoRoll::BASE);
         WinDarkMode::attach(hwnd);
         break;
     }
     case WM_DESTROY:
-        g_view_logger->info("[PianoRoll] Unsubscribing from {} messages...", piano_roll.unsubscribe_funcs.size());
-        for (auto unsubscribe_func : piano_roll.unsubscribe_funcs)
-        {
-            unsubscribe_func();
-        }
+        active_session.store(0);
+        piano_roll.readwrite = false;
+        ActionManager::notify_enabled_changed(PianoRoll::BASE);
 
         EnumChildWindows(
             hwnd,
@@ -1204,52 +1246,21 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             },
             0);
         piano_roll.lv_hwnd = nullptr;
-        piano_roll.hist_hwnd = nullptr;
         piano_roll.hwnd = nullptr;
         break;
     case WM_CLOSE:
-        EndDialog(hwnd, IDCANCEL);
+        DestroyWindow(hwnd);
         break;
-    case JoystickControl::wm_joystick_position_changed: {
-        if (!can_joystick_be_modified()) break;
-        int32_t x{};
-        int32_t y{};
-        JoystickControl::get_position(piano_roll.joy_hwnd, &x, &y);
-
-        SetWindowRedraw(piano_roll.lv_hwnd, false);
-        for (auto selected_index : piano_roll.current_state.selected_indicies)
-        {
-            auto &input = piano_roll.current_state.inputs[selected_index];
-            input.x = x;
-            input.y = y;
-            ListView_Update(piano_roll.lv_hwnd, selected_index);
-        }
-        SetWindowRedraw(piano_roll.lv_hwnd, true);
-        piano_roll.inputs_different = true;
-        break;
-    }
     case WM_COMMAND:
         switch (LOWORD(wParam))
         {
         case IDCANCEL:
-            EndDialog(hwnd, IDCANCEL);
+            DestroyWindow(hwnd);
             break;
         default:
             break;
         }
 
-        if ((HWND)lParam == piano_roll.hist_hwnd && HIWORD(wParam) == LBN_SELCHANGE)
-        {
-            auto index = ListBox_GetCurSel(piano_roll.hist_hwnd);
-
-            if (index < 0 || index >= piano_roll.piano_roll_history.size())
-            {
-                break;
-            }
-
-            piano_roll.state_index = index;
-            set_piano_roll_state(piano_roll.piano_roll_history[index]);
-        }
         break;
     case WM_NOTIFY: {
         if (wParam != IDC_PIANO_ROLL_LV)
@@ -1357,6 +1368,19 @@ void PianoRoll::init()
     ActionManager::add({.path = PianoRoll::INSERT_FRAME,
         .on_press = [](const auto &...) { insert_frames(1); },
         .get_enabled = enabled_when_editable});
+
+    subscribe_on_ui<Messenger::Message::ConfigLoaded>([] {
+        update_can_modify_inputs();
+        update_groupbox_status_text();
+    });
+    subscribe_on_ui<Messenger::Message::TaskChanged>(on_task_changed);
+    subscribe_on_ui<Messenger::Message::CurrentSampleChanged>(on_current_sample_changed);
+    subscribe_on_ui<Messenger::Message::InputApplied>([](std::pair<uint8_t, CoreButtons> data) { apply_input(data); });
+    subscribe_on_ui<Messenger::Message::UnfreezeCompleted>(on_unfreeze_completed);
+    subscribe_on_ui<Messenger::Message::WarpModifyStatusChanged>(on_warp_modify_status_changed);
+    subscribe_on_ui<Messenger::Message::SeekCompleted>(on_seek_completed);
+    subscribe_on_ui<Messenger::Message::SeekSavestateChanged>(on_seek_savestate_changed);
+    subscribe_on_ui<Messenger::Message::EmuPausedChanged>(on_emu_paused_changed);
 }
 
 void PianoRoll::show()
@@ -1367,20 +1391,11 @@ void PianoRoll::show()
         return;
     }
 
-    piano_roll.unsubscribe_funcs.push_back(Messenger::subscribe<Messenger::Message::TaskChanged>(on_task_changed));
-    piano_roll.unsubscribe_funcs.push_back(
-        Messenger::subscribe<Messenger::Message::CurrentSampleChanged>(on_current_sample_changed));
-    piano_roll.unsubscribe_funcs.push_back(
-        Messenger::subscribe<Messenger::Message::UnfreezeCompleted>(on_unfreeze_completed));
-    piano_roll.unsubscribe_funcs.push_back(
-        Messenger::subscribe<Messenger::Message::WarpModifyStatusChanged>(on_warp_modify_status_changed));
-    piano_roll.unsubscribe_funcs.push_back(Messenger::subscribe<Messenger::Message::SeekCompleted>(on_seek_completed));
-    piano_roll.unsubscribe_funcs.push_back(
-        Messenger::subscribe<Messenger::Message::SeekSavestateChanged>(on_seek_savestate_changed));
-    piano_roll.unsubscribe_funcs.push_back(
-        Messenger::subscribe<Messenger::Message::EmuPausedChanged>(on_emu_paused_changed));
+    piano_roll = {};
+    active_session.store(++next_session);
 
     piano_roll.hwnd = CreateDialog(g_main_ctx.hinst, MAKEINTRESOURCE(IDD_PIANO_ROLL), g_main_ctx.hwnd, dialog_proc);
+    if (!piano_roll.hwnd) active_session.store(0);
     ShowWindow(piano_roll.hwnd, SW_SHOW);
 }
 

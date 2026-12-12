@@ -23,6 +23,7 @@
 #include <Common/IOUtils.hpp>
 #include <Common/Assert.hpp>
 #include <Core/Types.hpp>
+#include <WinDarkMode.h>
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
@@ -115,7 +116,7 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
 
     int pressed_button = -1;
     BOOL dont_show_again = false;
-    const auto dialog_result = TaskDialogIndirect(&task_dialog_config, &pressed_button, nullptr, &dont_show_again);
+    const auto dialog_result = WinDarkMode::task_dialog_indirect(&task_dialog_config, &pressed_button, nullptr, &dont_show_again);
     const auto valid_choice =
         SUCCEEDED(dialog_result) && pressed_button >= 0 && static_cast<size_t>(pressed_button) < wchoices.size();
 

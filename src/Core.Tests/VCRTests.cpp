@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #include <Common/IOUtils.hpp>
@@ -216,6 +217,56 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_3", "vcr_on_control
 
     vcr_on_controller_poll(3, &input);
     REQUIRE(input.value == inputs[8].value);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_contiguous_controller", "vcr_controller_index_for_sample")
+{
+    vcr.inputs.resize(8);
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(1);
+    vcr.task = CoreVCRTask::Playback;
+
+    REQUIRE(vcr_controller_index_for_sample(0) == 0);
+    REQUIRE(vcr_controller_index_for_sample(1) == 1);
+    REQUIRE(vcr_controller_index_for_sample(2) == 0);
+    REQUIRE(vcr_controller_index_for_sample(7) == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_sparse_controller", "vcr_controller_index_for_sample")
+{
+    vcr.inputs.resize(8);
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(2) | CONTROLLER_X_PRESENT(3);
+    vcr.task = CoreVCRTask::Playback;
+
+    REQUIRE(vcr_controller_index_for_sample(0) == 0);
+    REQUIRE(vcr_controller_index_for_sample(1) == 2);
+    REQUIRE(vcr_controller_index_for_sample(2) == 3);
+    REQUIRE(vcr_controller_index_for_sample(3) == 0);
+    REQUIRE(vcr_controller_index_for_sample(7) == 2);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_works_while_recording", "vcr_controller_index_for_sample")
+{
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(1) | CONTROLLER_X_PRESENT(3);
+    vcr.task = CoreVCRTask::Recording;
+
+    REQUIRE(vcr_controller_index_for_sample(0) == 1);
+    REQUIRE(vcr_controller_index_for_sample(1) == 3);
+    REQUIRE(vcr_controller_index_for_sample(2) == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_when_movie_has_none", "vcr_controller_index_for_sample")
+{
+    vcr.inputs.resize(1);
+    vcr.task = CoreVCRTask::Playback;
+
+    REQUIRE(vcr_controller_index_for_sample(0) == -1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_when_idle", "vcr_controller_index_for_sample")
+{
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+
+    REQUIRE(vcr_controller_index_for_sample(0) == -1);
 }
 
 TEST_CASE_METHOD(VcrFixture, "record_appends_input", "vcr_on_controller_poll")
@@ -912,7 +963,85 @@ TEST_CASE_METHOD(VcrFixture, "input_buffer_doesnt_change_if_seeking_while_record
     REQUIRE(vcr.current_sample == 0);
 }
 
-// TODO: More coverage for vcr_unfreeze!
+struct VcrBackupFixture : VcrFixture
+{
+    const std::filesystem::path test_directory = "vcr-backup-test";
+    const std::filesystem::path backup_directory = test_directory / "backups";
+
+    VcrBackupFixture()
+    {
+        REQUIRE(std::filesystem::create_directories(backup_directory));
+        g_core_params.get_backups_directory = [this] { return backup_directory; };
+        g_cfg.vcr_readonly = false;
+        vcr.task = CoreVCRTask::Recording;
+        vcr.movie_path = test_directory / "test.m64";
+        vcr.hdr.magic = 0x1a34364d;
+        vcr.hdr.version = 3;
+        vcr.hdr.uid = 1;
+        vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    }
+
+    ~VcrBackupFixture()
+    {
+        g_core_params.get_backups_directory = [] { return std::filesystem::path{}; };
+        vcr.task = CoreVCRTask::Idle;
+        std::error_code error;
+        std::filesystem::remove_all(test_directory, error);
+    }
+};
+
+TEST_CASE_METHOD(VcrBackupFixture, "read_write_load_preserves_the_full_previous_movie_in_its_backup", "[vcr_unfreeze]")
+{
+    const std::vector<CoreButtons> previous_inputs{{1}, {2}, {3}, {4}, {5}};
+    vcr.inputs = previous_inputs;
+    vcr.hdr.length_samples = previous_inputs.size();
+    vcr.hdr.length_vis = 10;
+    vcr.hdr.rerecord_count = 7;
+    vcr.current_sample = vcr.hdr.length_samples;
+    vcr.current_vi = vcr.hdr.length_vis;
+
+    const auto restored_inputs =
+        GENERATE(std::vector<CoreButtons>{{9}, {8}}, std::vector<CoreButtons>{{9}, {8}, {7}, {6}, {5}, {4}});
+    const auto restored_sample_count = static_cast<uint32_t>(restored_inputs.size());
+    vcr_freeze_info freeze{
+        .size = 16 + static_cast<uint32_t>(sizeof(CoreButtons)) * (restored_sample_count + 1),
+        .uid = vcr.hdr.uid,
+        .current_sample = restored_sample_count,
+        .current_vi = restored_sample_count * 2,
+        .length_samples = restored_sample_count,
+        .input_buffer = restored_inputs,
+    };
+    freeze.input_buffer.emplace_back();
+    REQUIRE(vcr_unfreeze(freeze) == CoreResult::Res_Ok);
+
+    auto backup = std::filesystem::directory_iterator(backup_directory);
+    REQUIRE(backup != std::filesystem::directory_iterator{});
+    const auto previous_backup_path = backup->path();
+    CoreVCRMovieHeader backup_header{};
+    REQUIRE(vcr_parse_header(previous_backup_path, &backup_header) == CoreResult::Res_Ok);
+    REQUIRE(backup_header.length_samples == previous_inputs.size());
+    REQUIRE(backup_header.length_vis == 10);
+    REQUIRE(backup_header.rerecord_count == 7);
+
+    std::vector<CoreButtons> written_inputs;
+    REQUIRE(vcr_read_movie_inputs(previous_backup_path, written_inputs) == CoreResult::Res_Ok);
+    REQUIRE(written_inputs == previous_inputs);
+    REQUIRE(++backup == std::filesystem::directory_iterator{});
+
+    REQUIRE(vcr_read_movie_inputs(vcr.movie_path, written_inputs) == CoreResult::Res_Ok);
+    REQUIRE(written_inputs == restored_inputs);
+    REQUIRE(vcr.hdr.rerecord_count == 8);
+
+    REQUIRE(vcr_write_backup() == CoreResult::Res_Ok);
+    size_t backup_count = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(backup_directory))
+    {
+        REQUIRE(vcr_read_movie_inputs(entry.path(), written_inputs) == CoreResult::Res_Ok);
+        REQUIRE(written_inputs == (entry.path() == previous_backup_path ? previous_inputs : restored_inputs));
+        ++backup_count;
+    }
+    REQUIRE(backup_count == 2);
+}
 
 /*
  * Tests that vcr_on_controller_poll unlocks the VCR mutex during the input callback when idle.
@@ -1097,6 +1226,30 @@ TEST_CASE_METHOD(
     vcr_on_controller_poll(0, &input);
 
     REQUIRE(called);
+}
+
+TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr_on_controller_poll")
+{
+    bool dialog_called{};
+    g_core_params.show_dialog = [&](const char *, const char *, CoreMessageTone) {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        CHECK(g_core_ctx->vcr_get_seek_info().seek_target_sample == SIZE_MAX);
+    };
+
+    vcr.inputs = {{1}, {2}, {3}, {4}};
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    vcr.task = CoreVCRTask::Recording;
+    vcr.current_sample = 2;
+    vcr.seek_to_frame = 1;
+    vcr.seek_pause_at_end = true;
+
+    CoreButtons input{};
+    vcr_on_controller_poll(0, &input);
+
+    REQUIRE(dialog_called);
+    CHECK_FALSE(vcr.seek_to_frame.has_value());
 }
 
 TEST_CASE_METHOD(VcrFixture, "fails_when_not_playback", "vcr_continue_recording")

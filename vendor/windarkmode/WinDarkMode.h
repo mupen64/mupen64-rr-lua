@@ -42,17 +42,22 @@
 #include <algorithm>
 #include <uxtheme.h>
 #include <commdlg.h>
+#include <commctrl.h>
+#include <shellapi.h>
 #include <vssym32.h>
 #include <dwmapi.h>
 #include <winerror.h>
 #include <atomic>
 #include <bit>
 #include <cctype>
+#include <cstddef>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 /**
@@ -383,6 +388,16 @@ inline void paint_menu_separator(HWND hwnd)
     }
 }
 
+inline HTHEME WINAPI open_nc_theme_data_thunk(HWND hwnd, LPCWSTR class_list)
+{
+    if (wcscmp(class_list, L"ScrollBar") == 0)
+    {
+        hwnd = nullptr;
+        class_list = L"Explorer::ScrollBar";
+    }
+    return _OpenNcThemeData(hwnd, class_list);
+}
+
 inline void patch_scrollbar(bool dark)
 {
     HMODULE comctl_mod = LoadLibraryEx(TEXT("comctl32.dll"), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -425,16 +440,7 @@ inline void patch_scrollbar(bool dark)
 
     if (dark)
     {
-        auto open_nc_theme_data_thunk = [](HWND hwnd, LPCWSTR class_list) -> HTHEME {
-            if (wcscmp(class_list, L"ScrollBar") == 0)
-            {
-                hwnd = nullptr;
-                class_list = L"Explorer::ScrollBar";
-            }
-            return _OpenNcThemeData(hwnd, class_list);
-        };
-
-        addr->u1.Function = reinterpret_cast<ULONG_PTR>(static_cast<fnOpenNcThemeData>(open_nc_theme_data_thunk));
+        addr->u1.Function = reinterpret_cast<ULONG_PTR>(&open_nc_theme_data_thunk);
     }
     else
     {
@@ -962,7 +968,9 @@ struct ButtonThemer
             RECT rc;
             GetClientRect(hwnd, &rc);
 
-            FillRect(hdc, &rc, theme_data.bg_brush);
+            const auto background = reinterpret_cast<HBRUSH>(SendMessageW(
+                GetParent(hwnd), WM_CTLCOLORBTN, reinterpret_cast<WPARAM>(hdc), reinterpret_cast<LPARAM>(hwnd)));
+            FillRect(hdc, &rc, background ? background : theme_data.bg_brush);
 
             const auto btn_style = GetWindowLongPtr(hwnd, GWL_STYLE) & 0xFL;
             const bool is_radio = (btn_style == BS_RADIOBUTTON || btn_style == BS_AUTORADIOBUTTON);
@@ -1280,10 +1288,9 @@ inline LRESULT CALLBACK wnd_subclass_proc(HWND hwnd, UINT msg, WPARAM wParam, LP
     case WM_SETTINGCHANGE: {
         if (theme != Theme::System) break;
 
-        const bool theme_changed = lParam &&
-                                   (IsWindowUnicode(hwnd)
-                                           ? lstrcmpiW(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0
-                                           : lstrcmpiA(reinterpret_cast<LPCSTR>(lParam), "ImmersiveColorSet") == 0);
+        const bool theme_changed =
+            lParam && (IsWindowUnicode(hwnd) ? lstrcmpiW(reinterpret_cast<LPCWSTR>(lParam), L"ImmersiveColorSet") == 0
+                                             : lstrcmpiA(reinterpret_cast<LPCSTR>(lParam), "ImmersiveColorSet") == 0);
         if (theme_changed) _RefreshImmersiveColorPolicyState();
         _GetIsImmersiveColorUsingHighContrast(IHCM_REFRESH);
         if (theme_changed)
@@ -1460,16 +1467,16 @@ inline void update_window_theme(HWND hwnd, bool dark, const std::vector<HWND> &e
     {
         bool dark;
         const std::vector<HWND> *exclude;
+
+        static BOOL CALLBACK update(HWND child, LPARAM lparam)
+        {
+            const auto *context = reinterpret_cast<const UpdateChildrenContext *>(lparam);
+            update_control(child, context->dark, *context->exclude);
+            return TRUE;
+        }
     };
     UpdateChildrenContext ctx{dark, &exclude};
-    EnumChildWindows(
-        hwnd,
-        [](HWND hwnd, LPARAM lparam) -> BOOL {
-            const auto *ctx = reinterpret_cast<const UpdateChildrenContext *>(lparam);
-            update_control(hwnd, ctx->dark, *ctx->exclude);
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&ctx));
+    EnumChildWindows(hwnd, UpdateChildrenContext::update, reinterpret_cast<LPARAM>(&ctx));
     DrawMenuBar(hwnd);
 
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
@@ -1848,6 +1855,1083 @@ inline const ThemeData &theme_data(Theme theme)
     if (!data.bg_brush || (!dark && data.bg_color != GetSysColor(COLOR_3DFACE)))
         Internal::update_theme_data(data, dark);
     return data;
+}
+
+namespace Internal
+{
+
+struct TaskDialog
+{
+    struct Text
+    {
+        HWND hwnd = nullptr;
+        std::wstring value;
+        bool link = false;
+    };
+
+    struct Button
+    {
+        int id;
+        HWND hwnd;
+        std::wstring label;
+        std::wstring note;
+        bool shield = false;
+    };
+
+    struct Icon
+    {
+        HWND hwnd = nullptr;
+        HICON handle = nullptr;
+        bool owned = false;
+
+        ~Icon()
+        {
+            if (owned && handle) DestroyIcon(handle);
+        }
+
+        void set(HINSTANCE instance, bool use_handle, LPARAM value, int size)
+        {
+            if (owned && handle) DestroyIcon(handle);
+            owned = false;
+            handle = nullptr;
+            if (!value) return;
+            if (use_handle)
+            {
+                handle = reinterpret_cast<HICON>(value);
+                return;
+            }
+
+            PCWSTR name = reinterpret_cast<PCWSTR>(value);
+            SHSTOCKICONID stock = SIID_INVALID;
+            if (name == TD_WARNING_ICON)
+                stock = SIID_WARNING;
+            else if (name == TD_ERROR_ICON)
+                stock = SIID_ERROR;
+            else if (name == TD_INFORMATION_ICON)
+                stock = SIID_INFO;
+            else if (name == TD_SHIELD_ICON)
+                stock = SIID_SHIELD;
+            if (stock != SIID_INVALID)
+            {
+                const HMODULE shell = LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if (shell)
+                {
+                    const auto get_stock_icon =
+                        get_proc_address<decltype(&SHGetStockIconInfo)>(shell, "SHGetStockIconInfo");
+                    SHSTOCKICONINFO info{};
+                    info.cbSize = sizeof(info);
+                    if (get_stock_icon &&
+                        SUCCEEDED(get_stock_icon(stock,
+                            SHGSI_ICON | (size <= GetSystemMetrics(SM_CXSMICON) ? SHGSI_SMALLICON : SHGSI_LARGEICON),
+                            &info)))
+                    {
+                        handle = info.hIcon;
+                        owned = true;
+                    }
+                    FreeLibrary(shell);
+                    if (handle) return;
+                }
+            }
+            if (name == TD_WARNING_ICON)
+                name = MAKEINTRESOURCEW(32515); // IDI_WARNING
+            else if (name == TD_ERROR_ICON)
+                name = MAKEINTRESOURCEW(32513); // IDI_ERROR
+            else if (name == TD_INFORMATION_ICON)
+                name = MAKEINTRESOURCEW(32516); // IDI_INFORMATION
+            else if (name == TD_SHIELD_ICON)
+                name = MAKEINTRESOURCEW(32518); // IDI_SHIELD
+            else if (!instance)
+                return;
+            else
+            {
+                handle = static_cast<HICON>(LoadImageW(instance, name, IMAGE_ICON, size, size, 0));
+                owned = true;
+                return;
+            }
+            handle = static_cast<HICON>(LoadImageW(nullptr, name, IMAGE_ICON, size, size, LR_SHARED));
+        }
+    };
+
+    const TASKDIALOGCONFIG config;
+    const bool verification_enabled;
+    HWND hwnd = nullptr;
+    HFONT font = nullptr;
+    HFONT instruction_font = nullptr;
+    Icon main_icon, footer_icon, shield_icon;
+    Text instruction, content, details, footer;
+    std::vector<Button> buttons, radios;
+    std::wstring verification_label, expand_label, collapse_label;
+    HWND progress = nullptr, verification = nullptr, expando = nullptr;
+    bool command_links = false, expanded = false, can_cancel = false, closing = false, constructed = false;
+    int button_id = 0, radio_id = 0;
+    BOOL checked = FALSE;
+    int dpi = 96, controls_top = 0, footer_top = 0;
+    DWORD timer_start = 0;
+    HRESULT result = S_OK;
+
+    explicit TaskDialog(const TASKDIALOGCONFIG &config, bool verification_enabled)
+        : config(config), verification_enabled(verification_enabled)
+    {
+    }
+
+    ~TaskDialog()
+    {
+        if (instruction_font) DeleteObject(instruction_font);
+    }
+
+    bool has(int flag) const { return (config.dwFlags & flag) != 0; }
+
+    HRESULT notify(UINT notification, WPARAM wparam = 0, LPARAM lparam = 0) const
+    {
+        return config.pfCallback ? config.pfCallback(hwnd, notification, wparam, lparam, config.lpCallbackData) : S_OK;
+    }
+
+    std::wstring load_string(PCWSTR value) const
+    {
+        if (!value) return {};
+        if (!IS_INTRESOURCE(value)) return value;
+
+        PCWSTR resource = nullptr;
+        const int length =
+            config.hInstance ? LoadStringW(config.hInstance, LOWORD(value), reinterpret_cast<LPWSTR>(&resource), 0) : 0;
+        return length > 0 ? std::wstring(resource, static_cast<size_t>(length)) : std::wstring{};
+    }
+
+    int pixels(int value) const { return MulDiv(value, dpi, 96); }
+
+    RECT units(int x, int y) const
+    {
+        RECT rect{0, 0, x, y};
+        MapDialogRect(hwnd, &rect);
+        return rect;
+    }
+
+    HWND control(PCWSTR cls, PCWSTR label, DWORD style, int id = 0, HFONT control_font = nullptr) const
+    {
+        const HWND child = CreateWindowExW(0, cls, label, WS_CHILD | style, 0, 0, 0, 0, hwnd,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), GetModuleHandleW(nullptr), nullptr);
+        if (!child) throw static_cast<HRESULT>(E_FAIL);
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(control_font ? control_font : font), FALSE);
+        return child;
+    }
+
+    void set_text(Text &text, PCWSTR value) const
+    {
+        text.value = load_string(value);
+        SetWindowTextW(text.hwnd, text.value.c_str());
+        if (text.link)
+        {
+            LITEM item{};
+            item.mask = LIF_ITEMINDEX | LIF_STATE;
+            const auto style = GetWindowLongPtrW(text.hwnd, GWL_STYLE);
+            const bool has_link = SendMessageW(text.hwnd, LM_GETITEM, 0, reinterpret_cast<LPARAM>(&item)) != 0;
+            SetWindowLongPtrW(text.hwnd, GWL_STYLE, has_link ? style | WS_TABSTOP : style & ~WS_TABSTOP);
+        }
+    }
+
+    void make_text(Text &text, PCWSTR value, bool link = false)
+    {
+        text.link = link;
+        text.hwnd = link ? control(WC_LINK, nullptr, LWS_TRANSPARENT | LWS_NOPREFIX | LWS_USEVISUALSTYLE)
+                         : control(L"Static", nullptr, SS_LEFT | SS_NOPREFIX, 0,
+                               &text == &instruction ? instruction_font : nullptr);
+        set_text(text, value);
+    }
+
+    HWND find_button(const std::vector<Button> &list, int id) const
+    {
+        for (const auto &button : list)
+            if (button.id == id) return button.hwnd;
+        return nullptr;
+    }
+
+    int button_control_id(int id) const
+    {
+        if (id > 0 && id < 0xffff) return id;
+
+        // The dialog manager stores default button IDs in a WORD.
+        for (int candidate = 0xfffe; candidate > IDCLOSE; --candidate)
+        {
+            bool reserved = false;
+            for (UINT i = 0; i < config.cButtons && !reserved; ++i)
+                reserved = config.pButtons[i].nButtonID == candidate;
+            if (!reserved && !GetDlgItem(hwnd, candidate)) return candidate;
+        }
+        throw static_cast<HRESULT>(E_FAIL);
+    }
+
+    void add_button(int id, std::wstring label, bool command)
+    {
+        std::wstring note;
+        if (command)
+        {
+            const auto newline = label.find(L'\n');
+            if (newline != std::wstring::npos)
+            {
+                note = label.substr(newline + 1);
+                label.resize(newline);
+                if (!label.empty() && label.back() == L'\r') label.pop_back();
+            }
+        }
+        const DWORD style = command ? BS_COMMANDLINK : BS_PUSHBUTTON | BS_MULTILINE;
+        const HWND child = control(L"Button", label.c_str(), WS_TABSTOP | WS_GROUP | style, button_control_id(id));
+        if (command)
+        {
+            if (!note.empty()) SendMessageW(child, BCM_SETNOTE, 0, reinterpret_cast<LPARAM>(note.c_str()));
+            if (has(TDF_USE_COMMAND_LINKS_NO_ICON) && !has(TDF_USE_COMMAND_LINKS))
+            {
+                BUTTON_IMAGELIST image{};
+                image.himl = BCCL_NOGLYPH;
+                image.uAlign = BUTTON_IMAGELIST_ALIGN_LEFT;
+                SendMessageW(child, BCM_SETIMAGELIST, 0, reinterpret_cast<LPARAM>(&image));
+            }
+        }
+        buttons.push_back({id, child, std::move(label), std::move(note), false});
+    }
+
+    HWND build_controls()
+    {
+        const HDC dc = GetDC(hwnd);
+        if (dc)
+        {
+            dpi = GetDeviceCaps(dc, LOGPIXELSX);
+            ReleaseDC(hwnd, dc);
+        }
+        font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+        LOGFONTW lf{};
+        if (font && GetObjectW(font, sizeof(lf), &lf))
+        {
+            lf.lfHeight = MulDiv(lf.lfHeight, 4, 3);
+            instruction_font = CreateFontIndirectW(&lf);
+        }
+
+        auto title = load_string(config.pszWindowTitle);
+        if (!config.pszWindowTitle)
+        {
+            wchar_t path[MAX_PATH]{};
+            const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
+            title.assign(path, length);
+            const auto slash = title.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) title.erase(0, slash + 1);
+        }
+        SetWindowTextW(hwnd, title.c_str());
+
+        const bool links = has(TDF_ENABLE_HYPERLINKS);
+        const bool details_in_footer = has(TDF_EXPAND_FOOTER_AREA);
+        expanded = has(TDF_EXPANDED_BY_DEFAULT);
+        main_icon.hwnd = control(L"Static", nullptr, SS_OWNERDRAW);
+        main_icon.set(config.hInstance, has(TDF_USE_HICON_MAIN),
+            has(TDF_USE_HICON_MAIN) ? reinterpret_cast<LPARAM>(config.hMainIcon)
+                                    : reinterpret_cast<LPARAM>(config.pszMainIcon),
+            pixels(32));
+        make_text(instruction, config.pszMainInstruction);
+        make_text(content, config.pszContent, links);
+        if (!details_in_footer) make_text(details, config.pszExpandedInformation, links);
+
+        if (has(TDF_SHOW_PROGRESS_BAR | TDF_SHOW_MARQUEE_PROGRESS_BAR))
+            progress = control(PROGRESS_CLASSW, nullptr, has(TDF_SHOW_MARQUEE_PROGRESS_BAR) ? PBS_MARQUEE : 0);
+
+        for (UINT i = 0; i < config.cRadioButtons; ++i)
+        {
+            const auto &radio = config.pRadioButtons[i];
+            auto label = load_string(radio.pszButtonText);
+            const DWORD group = i == 0 ? WS_GROUP | WS_TABSTOP : 0;
+            const HWND child = control(L"Button", label.c_str(), group | BS_AUTORADIOBUTTON);
+            radios.push_back({radio.nButtonID, child, std::move(label), {}, false});
+        }
+        if (!radios.empty() && !has(TDF_NO_DEFAULT_RADIO_BUTTON))
+        {
+            radio_id = find_button(radios, config.nDefaultRadioButton) ? config.nDefaultRadioButton : radios.front().id;
+            SendMessageW(find_button(radios, radio_id), BM_SETCHECK, BST_CHECKED, 0);
+        }
+
+        command_links = has(TDF_USE_COMMAND_LINKS | TDF_USE_COMMAND_LINKS_NO_ICON);
+        for (UINT i = 0; i < config.cButtons; ++i)
+        {
+            const auto &button = config.pButtons[i];
+            add_button(button.nButtonID, load_string(button.pszButtonText), command_links);
+        }
+
+        if (config.pszExpandedInformation)
+        {
+            expand_label = load_string(config.pszCollapsedControlText);
+            collapse_label = load_string(config.pszExpandedControlText);
+            if (expand_label.empty()) expand_label = collapse_label.empty() ? L"Show details" : collapse_label;
+            if (collapse_label.empty())
+                collapse_label = config.pszCollapsedControlText ? expand_label : L"Hide details";
+            expando = control(L"Button", expando_label().c_str(), WS_GROUP | WS_TABSTOP | BS_PUSHBUTTON);
+        }
+        if (config.pszVerificationText)
+        {
+            verification_label = load_string(config.pszVerificationText);
+            verification = control(L"Button", verification_label.c_str(),
+                WS_GROUP | WS_TABSTOP | BS_AUTOCHECKBOX | (verification_enabled ? 0 : WS_DISABLED));
+            checked = has(TDF_VERIFICATION_FLAG_CHECKED);
+            SendMessageW(verification, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+
+        constexpr struct
+        {
+            TASKDIALOG_COMMON_BUTTON_FLAGS flag;
+            int id;
+            PCWSTR label;
+        } common_buttons[] = {
+            {TDCBF_OK_BUTTON, IDOK, L"OK"},
+            {TDCBF_YES_BUTTON, IDYES, L"Yes"},
+            {TDCBF_NO_BUTTON, IDNO, L"No"},
+            {TDCBF_RETRY_BUTTON, IDRETRY, L"Retry"},
+            {TDCBF_CANCEL_BUTTON, IDCANCEL, L"Cancel"},
+            {TDCBF_CLOSE_BUTTON, IDCLOSE, L"Close"},
+        };
+        for (const auto &button : common_buttons)
+            if ((config.dwCommonButtons & button.flag) && !find_button(buttons, button.id))
+                add_button(button.id, button.label, false);
+        if (buttons.empty()) add_button(IDOK, L"OK", false);
+
+        footer_icon.hwnd = control(L"Static", nullptr, SS_OWNERDRAW);
+        footer_icon.set(config.hInstance, has(TDF_USE_HICON_FOOTER),
+            has(TDF_USE_HICON_FOOTER) ? reinterpret_cast<LPARAM>(config.hFooterIcon)
+                                      : reinterpret_cast<LPARAM>(config.pszFooterIcon),
+            pixels(16));
+        shield_icon.set(nullptr, false, reinterpret_cast<LPARAM>(TD_SHIELD_ICON), pixels(16));
+        make_text(footer, config.pszFooter, links);
+        if (details_in_footer) make_text(details, config.pszExpandedInformation, links);
+
+        can_cancel = has(TDF_ALLOW_DIALOG_CANCELLATION) || find_button(buttons, IDCANCEL);
+        if (!can_cancel) EnableMenuItem(GetSystemMenu(hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+        HWND default_button = config.nDefaultButton ? find_button(buttons, config.nDefaultButton) : nullptr;
+        if (!default_button) default_button = buttons.front().hwnd;
+        return default_button;
+    }
+
+    const std::wstring &expando_label() const { return expanded ? collapse_label : expand_label; }
+
+    static void place(HWND child, int x, int y, int width, int height)
+    {
+        SetWindowPos(child, nullptr, x, y, width, height,
+            SWP_NOZORDER | SWP_NOACTIVATE | (height > 0 ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    }
+
+    void layout(bool center)
+    {
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        const HWND owner = config.hwndParent;
+        GetMonitorInfoW(MonitorFromWindow(owner ? owner : hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+        const RECT &work = monitor.rcWork;
+        RECT window{}, client{};
+        GetWindowRect(hwnd, &window);
+        GetClientRect(hwnd, &client);
+        const int frame_x = window.right - window.left - client.right;
+        const int frame_y = window.bottom - window.top - client.bottom;
+        const int margin = pixels(10), gap = pixels(8);
+        const int button_min_width = pixels(68), button_height = pixels(21);
+        const int large_icon = pixels(32), small_icon = pixels(16);
+        const int main_inset = main_icon.handle ? large_icon + gap : 0;
+
+        HDC dc = GetDC(hwnd);
+        if (!dc) throw static_cast<HRESULT>(E_FAIL);
+        const auto old_font = SelectObject(dc, font);
+        const auto measure = [&](const std::wstring &text, int width, UINT flags) {
+            RECT rect{0, 0, width, 0};
+            DrawTextW(dc, text.c_str(), -1, &rect, DT_CALCRECT | flags);
+            return rect;
+        };
+        const auto text_width = [&](const std::wstring &text) { return measure(text, 0, 0).right; };
+
+        // Task dialog widths use system dialog units, independently of the control font.
+        int width = MulDiv(static_cast<int>((std::min)(config.cxWidth, 32767U)), LOWORD(GetDialogBaseUnits()), 4);
+        if (!config.cxWidth)
+        {
+            width = pixels(360);
+            if (has(TDF_SIZE_TO_CONTENT))
+            {
+                LONG ideal = (std::max)({measure(instruction.value, 0, DT_NOPREFIX).right,
+                    measure(content.value, 0, DT_NOPREFIX).right, measure(footer.value, 0, DT_NOPREFIX).right});
+                for (const auto &radio : radios) ideal = (std::max)(ideal, text_width(radio.label) + pixels(24));
+                width = (std::clamp)(static_cast<int>(ideal), pixels(220), pixels(600)) + 2 * margin + main_inset;
+            }
+        }
+        const int minimum_width = 2 * margin + main_inset + button_min_width;
+        width = (std::clamp)(width, minimum_width,
+            (std::max)(minimum_width, static_cast<int>(work.right - work.left - frame_x)));
+        const int inner = width - 2 * margin;
+        const int body_x = margin + main_inset, body_width = inner - main_inset;
+        int y = margin;
+        const auto text_height = [&](const Text &text, int available) {
+            if (text.value.empty()) return 0;
+            if (text.link)
+            {
+                const int height = static_cast<int>(SendMessageW(text.hwnd, LM_GETIDEALHEIGHT, available, 0));
+                if (height > 0) return height;
+            }
+            SelectObject(dc, &text == &instruction && instruction_font ? instruction_font : font);
+            const int height = measure(text.value, available, DT_WORDBREAK | DT_NOPREFIX).bottom;
+            SelectObject(dc, font);
+            return height;
+        };
+        const auto place_text = [&](const Text &text, int x, int available, bool visible) {
+            const int height = visible ? text_height(text, available) : 0;
+            place(text.hwnd, x, y, available, height);
+            if (height) y += height + gap;
+        };
+
+        const int heading_height = text_height(instruction, body_width);
+        const int heading_row = (std::max)(heading_height, main_icon.handle ? large_icon : 0);
+        const int heading_offset = heading_height < heading_row
+            ? (heading_row - heading_height) / 2 - heading_height / 4 : 0;
+        place(main_icon.hwnd, margin, y, large_icon, main_icon.handle ? large_icon : 0);
+        place(instruction.hwnd, body_x, (std::max)(0, y + heading_offset), body_width, heading_height);
+        if (heading_height)
+            y += heading_row + gap;
+        else if (!content.value.empty())
+        {
+            TEXTMETRICW metrics{};
+            GetTextMetricsW(dc, &metrics);
+            int content_top = main_icon.handle
+                ? (std::max)(0, (large_icon - static_cast<int>(metrics.tmHeight)) / 2) : 0;
+            const HTHEME task_theme = OpenThemeData(hwnd, L"TaskDialog");
+            if (task_theme)
+            {
+                MARGINS margins{};
+                if (SUCCEEDED(GetThemeMargins(task_theme, dc, TDLG_CONTENTPANE, TDLGCPS_STANDALONE,
+                    TMT_CONTENTMARGINS, nullptr, &margins)))
+                    content_top = margins.cyTopHeight;
+                CloseThemeData(task_theme);
+            }
+            y += content_top;
+        }
+        place_text(content, body_x, body_width, true);
+        if (main_icon.handle) y = (std::max)(y, margin + large_icon + gap);
+        const bool details_in_footer = has(TDF_EXPAND_FOOTER_AREA);
+        if (!details_in_footer) place_text(details, body_x, body_width, expanded);
+        if (progress)
+        {
+            place(progress, body_x, y, body_width, pixels(15));
+            y += pixels(15) + gap;
+        }
+
+        const int option_height = pixels(18);
+        for (const auto &radio : radios)
+        {
+            place(radio.hwnd, body_x + gap, y, (std::max)(1, body_width - gap), option_height);
+            y += option_height + pixels(4);
+        }
+        const size_t command_count = command_links ? config.cButtons : 0;
+        if (!radios.empty() && command_count) y += pixels(6);
+        for (size_t i = 0; i < command_count; ++i)
+        {
+            const auto &button = buttons[i];
+            const bool glyph = has(TDF_USE_COMMAND_LINKS) || !has(TDF_USE_COMMAND_LINKS_NO_ICON) || button.shield;
+            const int text_space = (std::max)(1, body_width - 2 * gap - (glyph ? small_icon + gap : 0));
+            SelectObject(dc, instruction_font ? instruction_font : font);
+            int height = measure(button.label, text_space, DT_WORDBREAK).bottom;
+            SelectObject(dc, font);
+            if (!button.note.empty())
+                height += pixels(2) + measure(button.note, text_space, DT_WORDBREAK | DT_NOPREFIX).bottom;
+            height = (std::max)(height + 2 * gap, pixels(48));
+            place(button.hwnd, body_x, y, body_width, height);
+            y += height;
+        }
+
+        controls_top = y + pixels(4);
+        y = controls_top + margin;
+        const auto button_width = [&](size_t index) {
+            return (std::clamp)(static_cast<int>(text_width(buttons[index].label)) + 2 * gap,
+                button_min_width, inner);
+        };
+        int widest_button = button_min_width;
+        for (size_t i = command_count; i < buttons.size(); ++i)
+            widest_button = (std::max)(widest_button, button_width(i));
+        int left_width = 0;
+        if (expando) left_width = text_width(expando_label()) + small_icon + gap;
+        if (verification)
+            left_width = (std::max)(left_width, static_cast<int>(text_width(verification_label)) + small_icon + gap);
+        left_width = (std::min)(left_width, inner);
+        const bool share_row = left_width && left_width + gap + widest_button <= inner;
+        const int left_available = share_row ? inner - left_width - gap : inner;
+        const int buttons_y = y;
+        for (size_t row = command_count; row < buttons.size();)
+        {
+            size_t row_end = row + 1;
+            int row_width = button_width(row);
+            while (row_end < buttons.size() && row_width + gap + button_width(row_end) <= left_available)
+            {
+                row_width += gap + button_width(row_end);
+                ++row_end;
+            }
+            int x = width - margin - row_width;
+            for (size_t i = row; i < row_end; ++i)
+            {
+                const int item_width = button_width(i);
+                place(buttons[i].hwnd, x, y, item_width, button_height);
+                x += item_width + gap;
+            }
+            y += button_height + pixels(4);
+            row = row_end;
+        }
+        const int buttons_bottom = y;
+        y = share_row || buttons.size() == command_count ? buttons_y : y + pixels(4);
+        if (expando)
+        {
+            place(expando, margin, y, left_width, option_height);
+            y += option_height + pixels(4);
+        }
+        if (verification)
+        {
+            place(verification, margin, y, left_width, option_height);
+            y += option_height + pixels(4);
+        }
+        y = (std::max)(y, buttons_bottom) - pixels(4) + margin;
+        footer_top = y;
+        const bool show_footer = !footer.value.empty() || (details_in_footer && expanded && !details.value.empty());
+        if (show_footer) y += gap;
+        const bool show_footer_icon = footer_icon.handle && !footer.value.empty();
+        const int footer_inset = show_footer_icon ? small_icon + gap : 0;
+        const int footer_height =
+            (std::max)(text_height(footer, inner - footer_inset), show_footer_icon ? small_icon : 0);
+        place(footer_icon.hwnd, margin, y + (footer_height - small_icon) / 2, small_icon,
+            show_footer_icon ? small_icon : 0);
+        place_text(footer, margin + footer_inset, inner - footer_inset, true);
+        if (details_in_footer) place_text(details, margin, inner, expanded);
+        SelectObject(dc, old_font);
+        ReleaseDC(hwnd, dc);
+
+        const int outer_width = width + frame_x;
+        const int outer_height = y + frame_y;
+        RECT relative = work;
+        if (center && owner && has(TDF_POSITION_RELATIVE_TO_WINDOW)) GetWindowRect(owner, &relative);
+        const LONG x = center ? (relative.left + relative.right - outer_width) / 2 : window.left;
+        const LONG top = center ? (relative.top + relative.bottom - outer_height) / 2 : window.top;
+        SetWindowPos(hwnd, nullptr, (std::clamp)(x, work.left, (std::max)(work.left, work.right - outer_width)),
+            (std::clamp)(top, work.top, (std::max)(work.top, work.bottom - outer_height)), outer_width, outer_height,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+    }
+
+    COLORREF accent_color() const { return is_dark() ? RGB(117, 190, 255) : RGB(0, 80, 190); }
+
+    HBRUSH secondary_brush() const { return is_dark() ? theme_data.edit_bg_brush : theme_data.tab_normal_brush; }
+
+    void paint_background(HDC dc) const
+    {
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        FillRect(dc, &client, theme_data.bg_brush);
+        RECT panel{0, controls_top, client.right, client.bottom};
+        FillRect(dc, &panel, secondary_brush());
+        const auto previous_pen = SelectObject(dc, GetStockObject(DC_PEN));
+        const auto previous_color = SetDCPenColor(dc, theme_data.groupbox_border_color);
+        MoveToEx(dc, 0, controls_top, nullptr);
+        LineTo(dc, client.right, controls_top);
+        if (footer_top < client.bottom)
+        {
+            MoveToEx(dc, 0, footer_top, nullptr);
+            LineTo(dc, client.right, footer_top);
+        }
+        SetDCPenColor(dc, previous_color);
+        SelectObject(dc, previous_pen);
+    }
+
+    static LRESULT CALLBACK subclass_proc(
+        HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data)
+    {
+        auto &dialog = *reinterpret_cast<TaskDialog *>(data);
+        switch (msg)
+        {
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(hwnd, subclass_proc, id);
+            break;
+        case WM_ERASEBKGND:
+        case WM_PRINTCLIENT:
+            dialog.paint_background(reinterpret_cast<HDC>(wparam));
+            return TRUE;
+        case WM_CTLCOLORSTATIC:
+        case WM_CTLCOLORBTN: {
+            const HWND child = reinterpret_cast<HWND>(lparam);
+            const HDC dc = reinterpret_cast<HDC>(wparam);
+            const bool secondary = child == dialog.verification || child == dialog.expando ||
+                                   child == dialog.footer.hwnd ||
+                                   (child == dialog.details.hwnd && dialog.has(TDF_EXPAND_FOOTER_AREA));
+            SetTextColor(dc, child == dialog.instruction.hwnd ? dialog.accent_color()
+                             : IsWindowEnabled(child)         ? theme_data.text_1_color
+                                                              : theme_data.disabled_text_color);
+            SetBkColor(dc, secondary && is_dark() ? theme_data.edit_bg_color
+                           : secondary            ? theme_data.tab_normal_color
+                                                  : theme_data.bg_color);
+            return reinterpret_cast<LRESULT>(secondary ? dialog.secondary_brush() : theme_data.bg_brush);
+        }
+        }
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+
+    void draw_button(const NMCUSTOMDRAW &draw, const Button *button) const
+    {
+        const HWND child = draw.hdr.hwndFrom;
+        const HDC dc = draw.hdc;
+        const int saved = SaveDC(dc);
+        const bool toggle = child == expando;
+        const bool enabled = IsWindowEnabled(child) != FALSE;
+        const bool hot = (draw.uItemState & (CDIS_HOT | CDIS_SELECTED)) != 0;
+        const bool focused = GetFocus() == child;
+        const auto type = GetWindowLongPtrW(child, GWL_STYLE) & BS_TYPEMASK;
+        const bool default_button = type == BS_DEFCOMMANDLINK;
+        RECT rect = draw.rc;
+        FillRect(dc, &rect, toggle ? secondary_brush() : theme_data.bg_brush);
+        if (hot || (!toggle && default_button))
+        {
+            if (hot) FillRect(dc, &rect, theme_data.tab_normal_brush);
+            FrameRect(dc, &rect, theme_data.tab_hover_brush);
+        }
+        SetBkMode(dc, TRANSPARENT);
+        const UINT ui_state = static_cast<UINT>(SendMessageW(child, WM_QUERYUISTATE, 0, 0));
+        UINT flags = DT_WORDBREAK | (ui_state & UISF_HIDEACCEL ? DT_HIDEPREFIX : 0);
+        if (has(TDF_RTL_LAYOUT)) flags |= DT_RTLREADING;
+        RECT text = rect;
+        text.left += pixels(8);
+        text.right -= pixels(8);
+        text.top += pixels(8);
+        const int glyph_size = pixels(16);
+        const bool glyph =
+            toggle || button->shield || has(TDF_USE_COMMAND_LINKS) || !has(TDF_USE_COMMAND_LINKS_NO_ICON);
+        if (toggle)
+        {
+            text = rect;
+            text.left += glyph_size + pixels(8);
+            SelectObject(dc, font);
+            SetTextColor(dc, enabled ? theme_data.text_1_color : theme_data.disabled_text_color);
+            DrawTextW(dc, expando_label().c_str(), -1, &text, DT_SINGLELINE | DT_VCENTER | (flags & ~DT_WORDBREAK));
+            const COLORREF color = enabled ? theme_data.text_1_color : theme_data.disabled_text_color;
+            const int x = rect.left + pixels(8), y = (rect.top + rect.bottom) / 2;
+            const int half = pixels(3);
+            const int direction = expanded ? 1 : -1;
+            const int tip_y = y - direction * (half / 2);
+            for (int offset = 0; offset <= half; ++offset)
+            {
+                const int arm_y = tip_y + direction * offset;
+                SetPixelV(dc, x - offset, arm_y, color);
+                SetPixelV(dc, x + offset, arm_y, color);
+            }
+        }
+        else
+        {
+            if (glyph) text.left += glyph_size + pixels(8);
+            SelectObject(dc, instruction_font ? instruction_font : font);
+            SetTextColor(dc, enabled ? accent_color() : theme_data.disabled_text_color);
+            RECT heading = text;
+            DrawTextW(dc, button->label.c_str(), -1, &heading, flags | DT_CALCRECT);
+            DrawTextW(dc, button->label.c_str(), -1, &heading, flags);
+            if (glyph)
+            {
+                const int glyph_y = text.top + ((heading.bottom - heading.top) - glyph_size) / 2;
+                if (button->shield && shield_icon.handle)
+                    DrawIconEx(dc, rect.left + pixels(8), glyph_y, shield_icon.handle, glyph_size, glyph_size, 0,
+                        nullptr, DI_NORMAL);
+                else
+                {
+                    const COLORREF color = enabled ? accent_color() : theme_data.disabled_text_color;
+                    const HPEN pen = CreatePen(PS_SOLID, pixels(1), color);
+                    if (pen)
+                    {
+                        const auto previous_pen = SelectObject(dc, pen);
+                        const int tip_x = rect.left + pixels(8) + glyph_size - pixels(2);
+                        const int center_y = glyph_y + glyph_size / 2;
+                        const int head = pixels(5);
+                        MoveToEx(dc, tip_x, center_y, nullptr);
+                        LineTo(dc, rect.left + pixels(10), center_y);
+                        MoveToEx(dc, tip_x, center_y, nullptr);
+                        LineTo(dc, tip_x - head, center_y - head);
+                        MoveToEx(dc, tip_x, center_y, nullptr);
+                        LineTo(dc, tip_x - head, center_y + head);
+                        SelectObject(dc, previous_pen);
+                        DeleteObject(pen);
+                    }
+                }
+            }
+            if (!button->note.empty())
+            {
+                text.top = heading.bottom + pixels(2);
+                SelectObject(dc, font);
+                DrawTextW(dc, button->note.c_str(), -1, &text, flags | DT_NOPREFIX);
+            }
+        }
+        if (focused && !(ui_state & UISF_HIDEFOCUS))
+        {
+            InflateRect(&rect, -pixels(2), -pixels(2));
+            DrawFocusRect(dc, &rect);
+        }
+        if (saved) RestoreDC(dc, saved);
+    }
+
+    void click_button(int id)
+    {
+        const HWND button = find_button(buttons, id);
+        if (button ? !IsWindowEnabled(button) : id != IDCANCEL || !can_cancel) return;
+        if (notify(TDN_BUTTON_CLICKED, static_cast<WPARAM>(id)) == S_FALSE || closing) return;
+        button_id = id;
+        closing = true;
+        EndDialog(hwnd, 0);
+    }
+
+    void select_radio(const Button &selected)
+    {
+        if (!IsWindowEnabled(selected.hwnd)) return;
+        for (const auto &radio : radios)
+            SendMessageW(radio.hwnd, BM_SETCHECK, radio.hwnd == selected.hwnd ? BST_CHECKED : BST_UNCHECKED, 0);
+        radio_id = selected.id;
+        notify(TDN_RADIO_BUTTON_CLICKED, static_cast<WPARAM>(radio_id));
+    }
+
+    void command(WPARAM wparam, HWND child)
+    {
+        if (HIWORD(wparam) != BN_CLICKED) return;
+        if (child && child == verification)
+        {
+            checked = SendMessageW(verification, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            notify(TDN_VERIFICATION_CLICKED, checked);
+            return;
+        }
+        if (child && child == expando)
+        {
+            expanded = !expanded;
+            SetWindowTextW(expando, expando_label().c_str());
+            layout(false);
+            notify(TDN_EXPANDO_BUTTON_CLICKED, expanded);
+            return;
+        }
+        for (const auto &radio : radios)
+            if (child == radio.hwnd)
+            {
+                select_radio(radio);
+                return;
+            }
+        for (const auto &button : buttons)
+            if (child == button.hwnd || (!child && LOWORD(wparam) == GetDlgCtrlID(button.hwnd)))
+            {
+                click_button(button.id);
+                return;
+            }
+        if (!child && LOWORD(wparam) == IDCANCEL && can_cancel) click_button(IDCANCEL);
+    }
+
+    LRESULT task_message(UINT msg, WPARAM wparam, LPARAM lparam)
+    {
+        const int id = static_cast<int>(wparam);
+        switch (msg)
+        {
+        case TDM_NAVIGATE_PAGE:
+            return E_NOTIMPL;
+        case TDM_CLICK_BUTTON:
+            click_button(id);
+            break;
+        case TDM_CLICK_RADIO_BUTTON:
+            for (const auto &radio : radios)
+                if (radio.id == id)
+                {
+                    select_radio(radio);
+                    break;
+                }
+            break;
+        case TDM_ENABLE_BUTTON:
+        case TDM_ENABLE_RADIO_BUTTON:
+            if (const HWND child = find_button(msg == TDM_ENABLE_BUTTON ? buttons : radios, id))
+                EnableWindow(child, lparam != 0);
+            break;
+        case TDM_CLICK_VERIFICATION:
+            if (verification && IsWindowEnabled(verification))
+            {
+                checked = wparam != 0;
+                SendMessageW(verification, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+                if (lparam) SetFocus(verification);
+                notify(TDN_VERIFICATION_CLICKED, checked);
+            }
+            break;
+        case TDM_SET_BUTTON_ELEVATION_REQUIRED_STATE:
+            for (auto &button : buttons)
+                if (button.id == id)
+                {
+                    button.shield = lparam != 0;
+                    SendMessageW(button.hwnd, BCM_SETSHIELD, 0, button.shield);
+                    if (command_links) layout(false);
+                    InvalidateRect(button.hwnd, nullptr, FALSE);
+                    break;
+                }
+            break;
+        case TDM_SET_ELEMENT_TEXT:
+        case TDM_UPDATE_ELEMENT_TEXT: {
+            Text *text = nullptr;
+            switch (wparam)
+            {
+            case TDE_CONTENT:
+                text = &content;
+                break;
+            case TDE_EXPANDED_INFORMATION:
+                if (expando) text = &details;
+                break;
+            case TDE_FOOTER:
+                text = &footer;
+                break;
+            case TDE_MAIN_INSTRUCTION:
+                text = &instruction;
+                break;
+            }
+            if (text && (msg == TDM_SET_ELEMENT_TEXT || !text->value.empty()))
+            {
+                set_text(*text, reinterpret_cast<PCWSTR>(lparam));
+                if (msg == TDM_SET_ELEMENT_TEXT) layout(false);
+            }
+            break;
+        }
+        case TDM_UPDATE_ICON:
+            if (wparam == TDIE_ICON_MAIN && (main_icon.handle || !instruction.value.empty()))
+            {
+                main_icon.set(config.hInstance, has(TDF_USE_HICON_MAIN), lparam, pixels(32));
+                layout(false);
+                InvalidateRect(main_icon.hwnd, nullptr, FALSE);
+            }
+            else if (wparam == TDIE_ICON_FOOTER && !footer.value.empty())
+            {
+                footer_icon.set(config.hInstance, has(TDF_USE_HICON_FOOTER), lparam, pixels(16));
+                layout(false);
+                InvalidateRect(footer_icon.hwnd, nullptr, FALSE);
+            }
+            break;
+        case TDM_SET_MARQUEE_PROGRESS_BAR:
+            if (progress)
+            {
+                const auto style = GetWindowLongPtrW(progress, GWL_STYLE);
+                if (!wparam) SendMessageW(progress, PBM_SETMARQUEE, FALSE, 0);
+                SetWindowLongPtrW(progress, GWL_STYLE, wparam ? style | PBS_MARQUEE : style & ~PBS_MARQUEE);
+                InvalidateRect(progress, nullptr, TRUE);
+            }
+            break;
+        case TDM_SET_PROGRESS_BAR_STATE:
+            if (progress) return SendMessageW(progress, PBM_SETSTATE, wparam, 0);
+            break;
+        case TDM_SET_PROGRESS_BAR_RANGE:
+            if (progress) return SendMessageW(progress, PBM_SETRANGE, 0, lparam);
+            break;
+        case TDM_SET_PROGRESS_BAR_POS:
+            if (progress) return SendMessageW(progress, PBM_SETPOS, wparam, 0);
+            break;
+        case TDM_SET_PROGRESS_BAR_MARQUEE:
+            if (progress) return SendMessageW(progress, PBM_SETMARQUEE, wparam, lparam);
+            break;
+        }
+        return 0;
+    }
+
+    INT_PTR handle_message(UINT msg, WPARAM wparam, LPARAM lparam)
+    {
+        const auto timer_id = reinterpret_cast<UINT_PTR>(this);
+        if (msg == WM_INITDIALOG)
+        {
+            HWND default_button = build_controls();
+            layout(true);
+            WinDarkMode::attach(hwnd, {.is_dialog = true, .exclude = {}});
+            if (!SetWindowSubclass(hwnd, subclass_proc, 0, reinterpret_cast<DWORD_PTR>(this)))
+                throw static_cast<HRESULT>(E_FAIL);
+            SendMessageW(hwnd, DM_SETDEFID, GetDlgCtrlID(default_button), 0);
+            SetFocus(default_button);
+            constructed = true;
+            notify(TDN_DIALOG_CONSTRUCTED);
+            if (!closing) notify(TDN_CREATED);
+            if (!closing && has(TDF_CALLBACK_TIMER) && config.pfCallback)
+            {
+                timer_start = GetTickCount();
+                if (!SetTimer(hwnd, timer_id, 200, nullptr)) throw static_cast<HRESULT>(E_FAIL);
+            }
+            return FALSE; // Focus is already set.
+        }
+        if (closing) return FALSE;
+        if (msg >= TDM_NAVIGATE_PAGE && msg <= TDM_UPDATE_ICON)
+        {
+            const LRESULT value = task_message(msg, wparam, lparam);
+            SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, value);
+            return TRUE;
+        }
+        switch (msg)
+        {
+        case WM_COMMAND:
+            command(wparam, reinterpret_cast<HWND>(lparam));
+            return TRUE;
+        case WM_CLOSE:
+            if (can_cancel) click_button(IDCANCEL);
+            return TRUE;
+        case WM_HELP:
+            notify(TDN_HELP);
+            return TRUE;
+        case WM_TIMER:
+            if (wparam != timer_id || !has(TDF_CALLBACK_TIMER)) break;
+            if (notify(TDN_TIMER, GetTickCount() - timer_start) == S_FALSE) timer_start = GetTickCount();
+            return TRUE;
+        case WM_NOTIFY: {
+            const auto *header = reinterpret_cast<const NMHDR *>(lparam);
+            if (header->code == NM_CUSTOMDRAW)
+            {
+                const auto &draw = *reinterpret_cast<const NMCUSTOMDRAW *>(lparam);
+                if (draw.dwDrawStage == CDDS_PREPAINT)
+                {
+                    const Button *command = nullptr;
+                    const size_t count = command_links ? config.cButtons : 0;
+                    for (size_t i = 0; i < count; ++i)
+                        if (buttons[i].hwnd == header->hwndFrom) command = &buttons[i];
+                    if (header->hwndFrom == expando || command)
+                    {
+                        draw_button(draw, command);
+                        SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, CDRF_SKIPDEFAULT);
+                        return TRUE;
+                    }
+                }
+            }
+            if (header->hwndFrom != content.hwnd && header->hwndFrom != details.hwnd && header->hwndFrom != footer.hwnd)
+                break;
+            if (header->code == NM_CLICK || header->code == NM_RETURN)
+            {
+                const auto *link = reinterpret_cast<const NMLINK *>(lparam);
+                notify(TDN_HYPERLINK_CLICKED, 0, reinterpret_cast<LPARAM>(link->item.szUrl));
+                return TRUE;
+            }
+            break;
+        }
+        case WM_DRAWITEM: {
+            const auto &item = *reinterpret_cast<const DRAWITEMSTRUCT *>(lparam);
+            if (item.hwndItem != main_icon.hwnd && item.hwndItem != footer_icon.hwnd) break;
+            const auto &icon = item.hwndItem == main_icon.hwnd ? main_icon : footer_icon;
+            FillRect(
+                item.hDC, &item.rcItem, item.hwndItem == footer_icon.hwnd ? secondary_brush() : theme_data.bg_brush);
+            if (icon.handle)
+                DrawIconEx(item.hDC, item.rcItem.left, item.rcItem.top, icon.handle,
+                    item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top, 0, nullptr, DI_NORMAL);
+            return TRUE;
+        }
+        }
+        return FALSE;
+    }
+
+    static INT_PTR CALLBACK procedure(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+    {
+        auto *dialog = reinterpret_cast<TaskDialog *>(GetWindowLongPtrW(hwnd, DWLP_USER));
+        if (msg == WM_INITDIALOG)
+        {
+            dialog = reinterpret_cast<TaskDialog *>(lparam);
+            dialog->hwnd = hwnd;
+            SetWindowLongPtrW(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(dialog));
+        }
+        if (!dialog) return FALSE;
+        try
+        {
+            return dialog->handle_message(msg, wparam, lparam);
+        }
+        catch (HRESULT result)
+        {
+            dialog->result = result;
+        }
+        catch (const std::bad_alloc &)
+        {
+            dialog->result = E_OUTOFMEMORY;
+        }
+        catch (...)
+        {
+            dialog->result = E_FAIL;
+        }
+        dialog->closing = true;
+        EndDialog(hwnd, 0);
+        return TRUE;
+    }
+};
+
+inline bool use_dark_task_dialog()
+{
+    return initialization_thread_id.load() == GetCurrentThreadId() && dark_mode_supported && is_dark();
+}
+
+inline HRESULT dark_task_dialog(const TASKDIALOGCONFIG *config, int *button, int *radio, BOOL *verification)
+{
+    if (button) *button = 0;
+    if (radio) *radio = 0;
+    if (verification) *verification = FALSE;
+    if (!config || config->cbSize != sizeof(*config) || (config->cButtons && !config->pButtons) ||
+        (config->cRadioButtons && !config->pRadioButtons) || (config->hwndParent && !IsWindow(config->hwndParent)))
+        return E_INVALIDARG;
+
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS | ICC_LINK_CLASS};
+    InitCommonControlsEx(&controls);
+
+    // Empty dialog template with a Segoe UI font. The controls are created in WM_INITDIALOG.
+    struct alignas(DWORD) DialogTemplate
+    {
+        DLGTEMPLATE header;
+        WORD menu = 0, window_class = 0, title = 0, point_size = 9;
+        WCHAR typeface[9] = L"Segoe UI";
+    } data{};
+    static_assert(offsetof(DialogTemplate, menu) == sizeof(DLGTEMPLATE));
+    data.header.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN | DS_MODALFRAME | DS_SETFONT;
+    if (!config->hwndParent && (config->dwFlags & TDF_CAN_BE_MINIMIZED)) data.header.style |= WS_MINIMIZEBOX;
+    if (config->dwFlags & TDF_RTL_LAYOUT) data.header.dwExtendedStyle = WS_EX_LAYOUTRTL | WS_EX_RTLREADING;
+
+    TaskDialog dialog(*config, verification != nullptr);
+    const auto modal_result = DialogBoxIndirectParamW(GetModuleHandleW(nullptr), &data.header, config->hwndParent,
+        TaskDialog::procedure, reinterpret_cast<LPARAM>(&dialog));
+    if (dialog.constructed)
+    {
+        try
+        {
+            dialog.notify(TDN_DESTROYED);
+        }
+        catch (...)
+        {
+            return E_FAIL;
+        }
+    }
+    if (FAILED(dialog.result)) return dialog.result;
+    if (modal_result == -1 || !dialog.closing) return E_FAIL;
+
+    if (button) *button = dialog.button_id;
+    if (radio) *radio = dialog.radio_id;
+    if (verification) *verification = dialog.checked;
+    return S_OK;
+}
+
+} // namespace Internal
+
+/**
+ * @brief Same as `TaskDialogIndirect`. The native API is called in light mode.
+ * @remarks The dark dialog returns E_NOTIMPL for TDM_NAVIGATE_PAGE and does not implement TDF_NO_SET_FOREGROUND.
+ * @see task_dialog
+ */
+inline HRESULT WINAPI task_dialog_indirect(const TASKDIALOGCONFIG *config, int *button, int *radio, BOOL *verification)
+{
+    if (!Internal::use_dark_task_dialog()) return ::TaskDialogIndirect(config, button, radio, verification);
+    return Internal::dark_task_dialog(config, button, radio, verification);
+}
+
+/**
+ * @brief Same as `TaskDialog`. The native API is called in light mode.
+ */
+inline HRESULT WINAPI task_dialog(HWND owner, HINSTANCE instance, PCWSTR title, PCWSTR instruction, PCWSTR content,
+    TASKDIALOG_COMMON_BUTTON_FLAGS common_buttons, PCWSTR icon, int *button)
+{
+    if (!Internal::use_dark_task_dialog())
+        return ::TaskDialog(owner, instance, title, instruction, content, common_buttons, icon, button);
+
+    if (icon && !instance && icon != TD_WARNING_ICON && icon != TD_ERROR_ICON && icon != TD_INFORMATION_ICON &&
+        icon != TD_SHIELD_ICON)
+    {
+        if (button) *button = 0;
+        return E_INVALIDARG;
+    }
+
+    TASKDIALOGCONFIG config{};
+    config.cbSize = sizeof(config);
+    config.hwndParent = owner;
+    config.hInstance = instance;
+    config.pszWindowTitle = title;
+    config.pszMainInstruction = instruction;
+    config.pszContent = content;
+    config.dwCommonButtons = common_buttons;
+    config.pszMainIcon = icon;
+    return Internal::dark_task_dialog(&config, button, nullptr, nullptr);
 }
 
 } // namespace WinDarkMode

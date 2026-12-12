@@ -286,6 +286,7 @@ std::optional<std::string> ListboxItem::get_secondary_text() const
     if (std::holds_alternative<OptionData>(data))
     {
         const auto &item = std::get<OptionData>(data).item;
+        if (item->type == OptionItem::Type::Bool) return std::nullopt;
         return item->get_value_name();
     }
 
@@ -818,20 +819,27 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
             FillRect(pdis->hDC, &pdis->rcItem, bg_brush);
 
             // 2. Draw the checkbox if applicable
-            const auto has_checkbox = std::holds_alternative<ListboxItem::ActionData>(item->data) &&
-                                      std::get<ListboxItem::ActionData>(item->data).activatable;
-            int checkbox_width = 0;
-            if (has_checkbox)
+            std::optional<bool> checked;
+            if (const auto *action = std::get_if<ListboxItem::ActionData>(&item->data); action && action->activatable)
             {
-                const auto &action = std::get<ListboxItem::ActionData>(item->data);
+                checked = action->active;
+            }
+            else if (const auto *option = std::get_if<ListboxItem::OptionData>(&item->data);
+                option && option->item->type == OptionItem::Type::Bool)
+            {
+                checked = std::get<bool>(option->item->current_value.get());
+            }
+            int checkbox_width = 0;
+            if (checked.has_value())
+            {
                 int32_t state_id;
                 if (enabled)
                 {
-                    state_id = action.active ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL;
+                    state_id = *checked ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL;
                 }
                 else
                 {
-                    state_id = action.active ? CBS_CHECKEDDISABLED : CBS_UNCHECKEDDISABLED;
+                    state_id = *checked ? CBS_CHECKEDDISABLED : CBS_UNCHECKEDDISABLED;
                 }
 
                 SIZE checkbox_size{};

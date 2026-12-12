@@ -6,6 +6,10 @@
 
 #pragma once
 
+#include <filesystem>
+#include <vector>
+#include <Core/Types.hpp>
+
 /**
  * \brief A module responsible for implementing frontend components for the cheat feature.
  */
@@ -15,4 +19,9 @@ namespace Cheats
  * \brief Shows the cheats dialog
  */
 void show();
+
+/**
+ * \brief Appends cheats from a file to the current cheat list.
+ */
+bool import_file(const std::filesystem::path &path, std::vector<CoreCheat> *imported = nullptr);
 } // namespace Cheats
