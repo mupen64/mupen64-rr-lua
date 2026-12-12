@@ -49,6 +49,7 @@
 - Fixed assigning certain non-ASCII hotkeys (like `ä`) not working as expected.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed the option item editbox breaking when scrolling the settings list.
+- Fixed inconsistent capitalization of option item names.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance

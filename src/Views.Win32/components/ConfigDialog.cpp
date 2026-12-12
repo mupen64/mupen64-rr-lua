@@ -581,7 +581,7 @@ std::vector<OptionGroup> get_static_option_groups()
         }});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
-        .name = "Pause when unfocused",
+        .name = "Pause When Unfocused",
         .tooltip = "Pause emulation when the main window isn't in focus.",
         GENPROPS(bool, is_unfocused_pause_enabled)});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
@@ -607,7 +607,7 @@ std::vector<OptionGroup> get_static_option_groups()
         }});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
-        .name = "Keep working directory",
+        .name = "Keep Working Directory",
         .tooltip = "Keep the working directory specified by the caller program at startup.\nWhen "
                    "disabled, mupen changes the working directory to its current path.",
         GENPROPS(bool, keep_default_working_directory)});
@@ -619,12 +619,12 @@ std::vector<OptionGroup> get_static_option_groups()
 
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
-        .name = "Legacy statusbar",
+        .name = "Legacy Statusbar",
         .tooltip = "Use the legacy text-only statusbar instead of the default one.",
         GENPROPS(bool, use_legacy_statusbar)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
-        .name = "Show movie VIs",
+        .name = "Show Movie VIs",
         .tooltip = "Show vertical interrupts in addition to input samples in the statusbar's movie segment.\n"
                    "Can also be toggled by clicking the segment.",
         GENPROPS(bool, statusbar_show_movie_vis)});
@@ -635,39 +635,39 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(bool, vcr_0_index)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
-        .name = "Scale down to fit window",
+        .name = "Scale Down to Fit Window",
         .tooltip = "Whether the statusbar is allowed to scale its segments down.",
         GENPROPS(bool, statusbar_scale_down)});
     statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = statusbar_group.id,
-        .name = "Scale up to fill window",
+        .name = "Scale Up to Fill Window",
         .tooltip = "Whether the statusbar is allowed to scale its segments up.",
         GENPROPS(bool, statusbar_scale_up)});
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = piano_roll_group.id,
-        .name = "Constrain edit to column",
+        .name = "Constrain Edit to Column",
         .tooltip = "Whether piano roll edits are constrained to the column they started on.",
         GENPROPS(bool, piano_roll_constrain_edit_to_column),
     });
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
         .group_id = piano_roll_group.id,
-        .name = "History size",
+        .name = "History Size",
         .tooltip = "Maximum size of the history list.",
         GENPROPS(int32_t, piano_roll_undo_stack_size),
     });
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = piano_roll_group.id,
-        .name = "Keep selection visible",
+        .name = "Keep Selection Visible",
         .tooltip = "Whether the piano roll will try to keep the selection visible.",
         GENPROPS(bool, piano_roll_keep_selection_visible),
     });
     piano_roll_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = piano_roll_group.id,
-        .name = "Keep playhead visible",
+        .name = "Keep Playhead Visible",
         .tooltip = "Whether the piano roll will try to keep the playhead visible.",
         GENPROPS(bool, piano_roll_keep_playhead_visible),
     });
