@@ -7,6 +7,7 @@
 #include "VCR.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -55,6 +56,7 @@ constexpr auto latest_movie_version = 3;
 
 VCRState vcr{};
 std::mutex vcr_mtx{};
+static std::atomic_bool sync_override_active{};
 
 class vcr_anti_lock
 {
@@ -66,6 +68,30 @@ class vcr_anti_lock
 
 bool vcr_is_task_recording(CoreVCRTask task);
 
+// Called with the VCR lock held; UI queries only read the cached flag.
+static void refresh_sync_override_status()
+{
+    bool active = false;
+    if (vcr.sync_config)
+    {
+        const auto &chosen = *g_core->cfg;
+        const auto &effective = *vcr.sync_config;
+        active = chosen.c_eq_s_nan_accurate != effective.c_eq_s_nan_accurate ||
+                 chosen.accurate_rdp_completion != effective.accurate_rdp_completion ||
+                 chosen.wii_vc_emulation != effective.wii_vc_emulation || chosen.cpu_cf != effective.cpu_cf ||
+                 (chosen.rcp_lag_emulation ? chosen.rcp_lag_factor : 0.0) !=
+                     (effective.rcp_lag_emulation ? effective.rcp_lag_factor : 0.0);
+    }
+    sync_override_active.store(active, std::memory_order_relaxed);
+}
+
+static void set_sync_config(const CoreCfg &cfg)
+{
+    vcr.sync_config = cfg;
+    vcr.sync_config_changed = true;
+    refresh_sync_override_status();
+}
+
 static void upgrade_accuracy_format()
 {
     const auto current_version = CoreVCRMovieHeader{}.extended_version;
@@ -75,8 +101,7 @@ static void upgrade_accuracy_format()
     auto cfg = *g_core->cfg;
     cfg.c_eq_s_nan_accurate = modern;
     cfg.accurate_rdp_completion = modern;
-    vcr.sync_config = cfg;
-    vcr.sync_config_changed = true;
+    set_sync_config(cfg);
     vcr.hdr.extended_version = current_version;
     vcr.hdr.extended_flags.data = 0;
     vcr.hdr.extended_flags.modern = modern;
@@ -940,6 +965,8 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
 {
     std::unique_lock lock(vcr_mtx);
 
+    // Sync preferences can also change while a movie is running.
+    refresh_sync_override_status();
     if (std::exchange(vcr.sync_config_changed, false)) vr_recompile(UINT32_MAX);
 
     // NOTE: When we call reset_rom from another thread, we only request a reset to happen in the future.
@@ -1613,12 +1640,7 @@ CoreResult vcr_start_playback(std::filesystem::path path)
             cfg.rcp_lag_factor = *sync->rcp_lag_factor;
             cfg.rcp_lag_emulation = cfg.rcp_lag_factor != 0.0;
         }
-        vcr.sync_config = cfg;
-        vcr.sync_config_changed = true;
-        g_core->show_notification(CoreNotificationId::vcr_sync_settings_applied,
-            "Playback is using the movie's recorded synchronization settings. "
-            "Your settings will be restored when the movie stops.",
-            "VCR", CoreMessageTone::Info);
+        set_sync_config(cfg);
     }
     show_extended_format_warnings(header);
 
@@ -2048,6 +2070,7 @@ CoreResult vcr_stop_all()
     {
         vcr.sync_config.reset();
         vcr.sync_config_changed = true;
+        sync_override_active.store(false, std::memory_order_relaxed);
     }
 
     vcr_clear_seek_savestates(post_unlock_callbacks);
@@ -2121,6 +2144,11 @@ std::filesystem::path vcr_get_path()
 CoreVCRTask vcr_get_task()
 {
     return vcr.task;
+}
+
+bool vcr_has_sync_override()
+{
+    return sync_override_active.load(std::memory_order_relaxed);
 }
 
 uint32_t vcr_get_length_samples()

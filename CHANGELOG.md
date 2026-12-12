@@ -24,6 +24,7 @@
 - Added a drag-and-drop overlay to inform about supported file types.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 - Replaced individual accuracy options with Legacy and Modern modes.
+- Added a yellow statusbar indicator while movie synchronization overrides the chosen settings.
 
 ## 🐞 Bugfixes
 

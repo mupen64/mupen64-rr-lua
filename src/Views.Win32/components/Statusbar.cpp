@@ -38,6 +38,7 @@ HWND statusbar_hwnd;
 std::atomic_bool starting{}, state_pending{};
 std::atomic_uint64_t rerecords{};
 std::array<wil::unique_hicon, 18> icons{};
+wil::unique_hicon sync_warning_icon;
 bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
@@ -74,6 +75,8 @@ void refresh_icons()
         const auto resource_id = i >= 13 ? 29000 + static_cast<int>(i) : 29001 + static_cast<int>(i);
         icons[i] = load_tinted_png_icon(g_main_ctx.hinst, resource_id, {width, height}, tint);
     }
+    sync_warning_icon =
+        load_tinted_png_icon(g_main_ctx.hinst, 29022, {width, height}, dark ? RGB(255, 205, 64) : RGB(165, 120, 0));
     previous_background = background;
     previous_foreground = foreground;
     previous_width = width;
@@ -181,7 +184,7 @@ void refresh()
             g_config.statusbar_show_movie_vis ? "statusbar.movie.vis.tooltip" : "statusbar.movie.tooltip")),
         IOUtils::to_wide_string(I18n::get().get("statusbar.rerecords.tooltip"))};
 
-    std::array<BetterStatusbar::Part, 12> parts;
+    std::array<BetterStatusbar::Part, 13> parts;
     for (size_t i = 0; i < next.size(); ++i)
     {
         const auto part_index = i < 2 ? i : i + 5;
@@ -261,7 +264,17 @@ void refresh()
     cheats_tooltip += "\n\n" + shortcut(AppActions::CHEATS, "statusbar.shortcut.cheats");
     parts[5].tooltip = IOUtils::to_wide_string(cheats_tooltip);
     parts[5].on_click = [] { ActionManager::invoke(AppActions::CHEATS); };
-    BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), active ? 12 : 10),
+    size_t part_count = active ? 12 : 10;
+    if (core->vcr_has_sync_override())
+    {
+        std::move_backward(parts.begin() + 1, parts.begin() + part_count, parts.begin() + part_count + 1);
+        parts[1] = {.tooltip = IOUtils::to_wide_string(I18n::get().get("statusbar.sync_override.tooltip")),
+            .icon = sync_warning_icon.get(),
+            .reserve_icon = true,
+            .padding = 5};
+        ++part_count;
+    }
+    BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), part_count),
         g_config.statusbar_scale_down, g_config.statusbar_scale_up);
 }
 
@@ -320,6 +333,10 @@ void Statusbar::create()
     translations.add("statusbar.state.stopped", "Stopped", "en-us");
     translations.add("statusbar.state.stopped.tooltip", "The emulator is stopped.", "en-us");
     translations.add("statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
+    translations.add("statusbar.sync_override.tooltip",
+        "The emulator is operating in another accuracy mode to try to synchronize this movie.\n\n"
+        "It will return to your chosen accuracy mode when playback stops.",
+        "en-us");
     translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
     translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");
     translations.add("statusbar.shortcut.save_slot", "Save slot", "en-us");

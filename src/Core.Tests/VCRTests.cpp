@@ -565,6 +565,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     core_executing = previous_core_executing;
     REQUIRE(result == CoreResult::Res_Ok);
     REQUIRE(vcr.sync_config.has_value());
+    REQUIRE(g_core_ctx->vcr_has_sync_override() == (version < 5 || !accurate));
     REQUIRE(vr_get_sync_config().wii_vc_emulation == (version >= 1 && version <= 4));
     REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == (version >= 2 && accurate));
     REQUIRE(vr_get_sync_config().accurate_rdp_completion == (version == 5 ? accurate : version >= 3 && !accurate));
@@ -610,6 +611,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     REQUIRE(vcr_stop_all() == CoreResult::Res_Ok);
     REQUIRE_FALSE(vcr.sync_config.has_value());
     REQUIRE_FALSE(vcr.owns_cheat_layer);
+    REQUIRE_FALSE(g_core_ctx->vcr_has_sync_override());
     REQUIRE(&vr_get_sync_config() == &g_cfg);
     REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == true);
     REQUIRE(vr_get_sync_config().accurate_rdp_completion == true);

@@ -573,6 +573,11 @@ extern "C"
         std::function<CoreVCRTask()> vcr_get_task;
 
         /**
+         * Gets whether movie synchronization settings differ from the user's chosen settings.
+         */
+        std::function<bool()> vcr_has_sync_override;
+
+        /**
          * Gets the sample length of the current movie. If no movie is active, the function returns UINT32_MAX.
          */
         std::function<uint32_t()> vcr_get_length_samples;

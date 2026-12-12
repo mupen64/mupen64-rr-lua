@@ -140,6 +140,7 @@ CoreResult vcr_write_backup();
 CoreResult vcr_stop_all();
 std::filesystem::path vcr_get_path();
 CoreVCRTask vcr_get_task();
+bool vcr_has_sync_override();
 uint32_t vcr_get_length_samples();
 uint32_t vcr_get_length_vis();
 int32_t vcr_get_current_vi();
