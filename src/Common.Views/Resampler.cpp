@@ -10,14 +10,13 @@
 #include <span>
 #include <speex/speex_resampler.h>
 #include <speex/speexdsp_types.h> // NOLINT(misc-include-cleaner)
-#include <utility>
 
 void Resampler::Deleter::operator()(SpeexResamplerState_ *state) const
 {
     speex_resampler_destroy(state);
 }
 
-bool Resampler::process(std::span<const short> input, uint32_t source_rate, uint32_t output_rate, bool swap_channels)
+bool Resampler::process(std::span<const short> input, uint32_t source_rate, uint32_t output_rate)
 {
     constexpr size_t channels = 2;
     const auto frames = static_cast<spx_uint32_t>(input.size() / channels);
@@ -59,12 +58,5 @@ bool Resampler::process(std::span<const short> input, uint32_t source_rate, uint
         m_output.resize(output_offset);
     }
 
-    if (swap_channels)
-    {
-        for (size_t i = 0; i < m_output.size(); i += channels)
-        {
-            std::swap(m_output[i], m_output[i + 1]);
-        }
-    }
     return true;
 }

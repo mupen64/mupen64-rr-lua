@@ -19,6 +19,8 @@
 29013 RCDATA "icons/symbols/speed_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29014 RCDATA "icons/symbols/code_xml_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29015 RCDATA "icons/symbols/code_off_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29016 RCDATA "icons/symbols/rebase_48dp_00000_FILL1_wght700_GRAD0_opsz48.png"
+29017 RCDATA "icons/symbols/rebase_edit_48dp_00000_FILL1_wght700_GRAD0_opsz48.png"
 
 // Microsoft Visual C++ generated resource script.
 //
@@ -81,7 +83,7 @@ IDB_CURRENT             BITMAP                  "icons/BMPs/current.bmp"
 
 IDB_MARKER              BITMAP                  "icons/BMPs/marker.bmp"
 
-IDB_DENY                BITMAP                  "icons/BMPs/deny.bmp"
+IDB_CHANGED_DARK        BITMAP                  "icons/BMPs/changed-dark.bmp"
 
 IDB_CHANGED             BITMAP                  "icons/BMPs/changed.bmp"
 
@@ -205,7 +207,7 @@ BEGIN
     LISTBOX IDC_COMMAND_PALETTE_LIST,0,29,200,75,WS_TABSTOP | WS_VSCROLL | LBS_OWNERDRAWFIXED | LBS_NOTIFY | NOT WS_BORDER
 END
 
-IDD_TOAST DIALOGEX 0, 0, 300, 80
+IDD_TOAST DIALOGEX 0, 0, 300, 96
 STYLE DS_SETFONT | WS_POPUP
 EXSTYLE WS_EX_CONTROLPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
@@ -215,6 +217,7 @@ BEGIN
     LTEXT "",IDC_TOAST_CONTENT,38,30,206,34,SS_LEFT | SS_NOPREFIX
     CONTROL "",IDC_TOAST_SUBTITLE,"Static",SS_OWNERDRAW,38,64,206,12
     PUSHBUTTON "X",IDC_TOAST_CLOSE,262,14,6,3
+    PUSHBUTTON "Don't show again",IDC_TOAST_SILENCE,38,78,77,14
 END
 
 IDD_PARAMETER_PALETTE DIALOGEX 0, 0, 200, 160
@@ -337,8 +340,6 @@ IDI_SPAIN               ICON                    "icons/flag_sp.ico"
 IDI_UNKNOWN             ICON                    "icons/flag_unknown.ico"
 
 IDI_USA                 ICON                    "icons/flag_us.ico"
-
-IDI_DENY                ICON                    "icons/deny.ico"
 
 IDI_CHANGED             ICON                    "icons/changed.ico"
 
@@ -480,8 +481,8 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION MUPEN64RR_VERSION_MAJOR,MUPEN64RR_VERSION_MINOR,MUPEN64RR_VERSION_PATCH,0
- PRODUCTVERSION MUPEN64RR_VERSION_MAJOR,MUPEN64RR_VERSION_MINOR,MUPEN64RR_VERSION_PATCH,0
+ FILEVERSION MUPEN64RR_NUMERIC_VERSION
+ PRODUCTVERSION MUPEN64RR_NUMERIC_VERSION
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -497,13 +498,13 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Mupen64 Organization"
-            VALUE "FileDescription", "Mupen 64"
-            VALUE "FileVersion", CURRENT_VERSION
+            VALUE "FileDescription", "Mupen64"
+            VALUE "FileVersion", MUPEN64RR_DISPLAY_VERSION
             VALUE "InternalName", "mupen64"
             VALUE "LegalCopyright", "GPL-2.0-or-later"
             VALUE "OriginalFilename", "mupen64.exe"
-            VALUE "ProductName", "Mupen 64"
-            VALUE "ProductVersion", CURRENT_VERSION
+            VALUE "ProductName", "Mupen64"
+            VALUE "ProductVersion", MUPEN64RR_DISPLAY_VERSION
         END
     END
     BLOCK "VarFileInfo"

@@ -131,8 +131,7 @@ static void start_capture()
         return;
     }
 
-    CaptureManager::start_capture(
-        cli_params.avi.string().c_str(), static_cast<Config::EncoderType>(g_config.encoder_type), false);
+    CaptureManager::start_capture(cli_params.avi.string().c_str(), g_config.encoder_type, false);
 }
 
 static void on_movie_playback_stop()
@@ -281,15 +280,15 @@ void CLI::init()
     // EmuLaunchedChanged. The work is started, but then the rom is reset. At that point, the dacrate changes and breaks
     // the capture in some cases. To avoid this, we store the movie's start flag prior to doing anything, and ignore the
     // first EmuLaunchedChanged if it's set.
-    const auto movie_path = (cli_params.rom.extension().compare(".m64") == 0) ? cli_params.rom : cli_params.m64;
+    cli_state.rom_is_movie =
+        CompareStringOrdinal(cli_params.rom.extension().c_str(), -1, L".m64", -1, TRUE) == CSTR_EQUAL;
+    const auto &movie_path = cli_state.rom_is_movie ? cli_params.rom : cli_params.m64;
     if (!movie_path.empty())
     {
         CoreVCRMovieHeader hdr{};
         g_main_ctx.core_ctx->vcr_parse_header(movie_path, &hdr);
         cli_state.is_movie_from_start = hdr.start_flags & MOVIE_START_FROM_NOTHING;
     }
-
-    cli_state.rom_is_movie = cli_params.rom.extension().compare(".m64") == 0;
 
     log_cli_params(cli_params);
 }

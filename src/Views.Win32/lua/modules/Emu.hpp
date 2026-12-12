@@ -342,7 +342,8 @@ static int ConsoleWriteLua(lua_State *L)
 
 static int StatusbarWrite(lua_State *L)
 {
-    DialogService::show_notification(luaL_checkstring(L, 1), std::nullopt, CoreMessageTone::Info);
+    DialogService::show_notification(
+        ViewNotificationId::lua_statusbar_message, luaL_checkstring(L, 1), std::nullopt, CoreMessageTone::Info);
     return 0;
 }
 } // namespace LuaCore::Emu

@@ -13,11 +13,13 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 #include <Common.Win32/Common.hpp>
 #include <Common/IOUtils.hpp>
+#include <shobjidl.h>
 #include <wil/resource.h>
 #include <spdlog/spdlog.h>
 
@@ -371,6 +373,88 @@ inline std::filesystem::path get_desktop_path()
     char path[MAX_PATH + 1] = {0};
     SHGetSpecialFolderPath(HWND_DESKTOP, path, CSIDL_DESKTOP, FALSE);
     return path;
+}
+
+/**
+ * \brief Checks whether Windows uses the given executable by default for a file extension. Requires COM.
+ */
+inline bool is_default_file_handler(const wchar_t *extension, const std::wstring &exe_path)
+{
+    Microsoft::WRL::ComPtr<IApplicationAssociationRegistration> registration;
+    if (FAILED(CoCreateInstance(CLSID_ApplicationAssociationRegistration, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(registration.GetAddressOf()))))
+    {
+        return false;
+    }
+
+    wchar_t *default_prog_id = nullptr;
+    const auto result = registration->QueryCurrentDefault(extension, AT_FILEEXTENSION, AL_EFFECTIVE, &default_prog_id);
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> prog_id(default_prog_id, CoTaskMemFree);
+    if (FAILED(result) || !prog_id) return false;
+
+    constexpr auto flags = static_cast<ASSOCF>(ASSOCF_INIT_FIXED_PROGID | ASSOCF_NOTRUNCATE | ASSOCF_NOFIXUPS);
+    DWORD size = 0;
+    if (AssocQueryStringW(flags, ASSOCSTR_EXECUTABLE, prog_id.get(), nullptr, nullptr, &size) != S_FALSE || size == 0)
+    {
+        return false;
+    }
+
+    std::wstring handler(size, L'\0');
+    return AssocQueryStringW(flags, ASSOCSTR_EXECUTABLE, prog_id.get(), nullptr, handler.data(), &size) == S_OK &&
+           CompareStringOrdinal(handler.c_str(), -1, exe_path.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+struct FileAssociationRegistration
+{
+    const wchar_t *extension;
+    const wchar_t *prog_id;
+    const wchar_t *file_type_name;
+    const wchar_t *app_name;
+    const wchar_t *app_description;
+    const wchar_t *capabilities_key;
+};
+
+/**
+ * \brief Registers an executable as a candidate handler for the current user.
+ */
+inline bool register_file_association(
+    const FileAssociationRegistration &association, const std::wstring &exe_path, spdlog::logger &logger)
+{
+    const auto set_value = [&logger](const std::wstring &key, const wchar_t *name, const std::wstring &value) {
+        const auto size = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+        const auto result = RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, value.c_str(), size);
+        if (result != ERROR_SUCCESS) logger.warn("File association registration failed ({})", result);
+        return result == ERROR_SUCCESS;
+    };
+
+    const auto prog_id_key = std::wstring(L"Software\\Classes\\") + association.prog_id;
+    const std::wstring capabilities_key = association.capabilities_key;
+    if (!set_value(prog_id_key, nullptr, association.file_type_name) ||
+        !set_value(prog_id_key + L"\\shell\\open\\command", nullptr, L"\"" + exe_path + L"\" \"%1\"") ||
+        !set_value(capabilities_key, L"ApplicationName", association.app_name) ||
+        !set_value(capabilities_key, L"ApplicationDescription", association.app_description) ||
+        !set_value(capabilities_key + L"\\FileAssociations", association.extension, association.prog_id) ||
+        !set_value(L"Software\\RegisteredApplications", association.app_name, capabilities_key))
+    {
+        return false;
+    }
+
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    return true;
+}
+
+/**
+ * \brief Opens Default Apps for the current user and falls back to the main Default Apps page.
+ * \param registered_app_uri_name The URI-escaped RegisteredApplications value name.
+ */
+inline bool open_default_apps_settings(HWND owner, const std::wstring &registered_app_uri_name)
+{
+    const auto uri = L"ms-settings:defaultapps?registeredAppUser=" + registered_app_uri_name;
+    const auto result = ShellExecuteW(owner, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) > 32) return true;
+
+    const auto fallback = ShellExecuteW(owner, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(fallback) > 32;
 }
 
 /**

@@ -149,7 +149,7 @@ add_custom_command(TARGET Mupen64RR_Views_Win32 POST_BUILD
 # Dependencies of the resource file. These are specified manually,
 # but it wouldn't be impossible to write a scanner to gather this info automagically.
 set_source_files_properties(Resource.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/api.lua;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/sandbox.lua;${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/lua-modules/inspect.lua"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest;${PROJECT_BINARY_DIR}/generated/Common/VersionNameHelpers.hpp;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/api.lua;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/sandbox.lua;${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/lua-modules/inspect.lua"
 )
 target_include_directories(Mupen64RR_Views_Win32 PRIVATE ".")
 target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
@@ -200,10 +200,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
 
 target_compile_definitions(Mupen64RR_Views_Win32 PRIVATE
     "MINI_CASE_SENSITIVE"
-    "VERSION_SUFFIX=\"${MUPEN64RR_VERSION_SUFFIX}\""
-    "MUPEN64RR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}"
-    "MUPEN64RR_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
-    "MUPEN64RR_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
     "$<$<BOOL:${MUPEN64RR_NIGHTLY}>:NIGHTLY>"
 )
 

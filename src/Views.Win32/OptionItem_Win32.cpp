@@ -22,8 +22,7 @@ bool OptionItem::edit(const M64RRSpec::WindowHandle parent)
     switch (type)
     {
     case Type::Bool: {
-        const auto new_value = std::get<int32_t>(current_value.get()) == 0 ? 1 : 0;
-        current_value.set(new_value);
+        current_value.set(!std::get<bool>(current_value.get()));
         return true;
     }
     case Type::Number: {
@@ -79,13 +78,16 @@ bool OptionItem::edit(const M64RRSpec::WindowHandle parent)
         current_value.set(val);
         return true;
     }
-    case Type::String: {
-        const auto value = std::get<std::string>(current_value.get());
+    case Type::String:
+    case Type::Path: {
         const auto result = TextEditDialog::show(
-            {.parent_hwnd = hwnd, .text = value, .caption = std::format("Edit value for {}", name)});
+            {.parent_hwnd = hwnd, .text = get_value_name(), .caption = std::format("Edit value for {}", name)});
         if (result.has_value())
         {
-            current_value.set(result.value());
+            if (type == Type::Path)
+                current_value.set(std::filesystem::path(*result));
+            else
+                current_value.set(*result);
             return true;
         }
         break;
@@ -100,7 +102,7 @@ bool OptionItem::edit(const M64RRSpec::WindowHandle parent)
         const auto path = FilePicker::show_folder_dialog(this->name, hwnd);
         if (!path.empty())
         {
-            current_value.set(path.string());
+            current_value.set(path);
             return true;
         }
         break;

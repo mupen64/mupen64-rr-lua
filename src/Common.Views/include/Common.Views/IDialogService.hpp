@@ -7,6 +7,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <optional>
 #include <Core/Types.hpp>
@@ -16,6 +17,8 @@
  */
 namespace DialogService
 {
+inline constexpr auto movie_association_id = "VIEW_DLG_MOVIE_ASSOCIATION";
+
 /**
  * \brief Prompts the user to select from a provided collection of choices.
  * \param id The dialog's unique identifier. Used for correlating a user's choice with a dialog.
@@ -58,11 +61,12 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title = s
 
 /**
  * \brief Shows a non-modal notification to the user.
+ * \param id The id for this kind of notification.
  * \param str The notification text.
  * \param title The notification title. If `std::nullopt`, no title will be shown.
  * \param type The notification tone.
  * \param subtitle Optional smaller text shown below the content.
  */
-void show_notification(std::string str, std::optional<std::string> title = std::nullopt,
+void show_notification(std::string_view id, std::string str, std::optional<std::string> title = std::nullopt,
     CoreMessageTone type = CoreMessageTone::Warn, std::optional<std::string> subtitle = std::nullopt);
 } // namespace DialogService
