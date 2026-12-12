@@ -206,9 +206,8 @@ void OGL_ResizeWindow()
         if (format != GL_BGRA || type != GL_UNSIGNED_BYTE) g_read_format = GL_RGBA;
     }
 
-    // clear main buffer to black
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+    // clear main buffer to black; the new renderbuffer's contents are undefined
+    OGL_BlackoutColorBuffer();
 }
 
 bool OGL_InitContext()
@@ -319,8 +318,7 @@ void OGL_Stop()
     FrameBuffer_Destroy();
     TextureCache_Destroy();
 
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
+    OGL_BlackoutColorBuffer();
     glFinish();
 }
 
@@ -922,4 +920,13 @@ void OGL_ClearColorBuffer(float *color)
 {
     glClearColor(color[0], color[1], color[2], color[3]);
     glClear(GL_COLOR_BUFFER_BIT);
+}
+
+void OGL_BlackoutColorBuffer()
+{
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
 }

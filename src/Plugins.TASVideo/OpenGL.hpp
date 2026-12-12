@@ -97,5 +97,10 @@ void OGL_SetIdentityProjection();
 void OGL_SetOrthoProjection(float left, float right, float bottom, float top, float znear, float zfar);
 void OGL_ClearDepthBuffer();
 void OGL_ClearColorBuffer(float *color);
+
+/**
+ * @brief Clears the entire color buffer to black, ignoring the scissor test.
+ */
+void OGL_BlackoutColorBuffer();
 void OGL_ResizeWindow();
 bool OGL_DestroyContext();

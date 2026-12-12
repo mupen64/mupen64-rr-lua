@@ -139,8 +139,8 @@ void RSP_ThreadProc()
             OGL_ReadPixels();
             break;
         case RSPMSG_BLACKOUT:
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            OGL_BlackoutColorBuffer();
+            glClear(GL_DEPTH_BUFFER_BIT);
             break;
         default:
             break;
@@ -161,11 +161,7 @@ void RSP_ProcessDList()
 
         if (OGL.clear_override)
         {
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-            glDisable(GL_SCISSOR_TEST);
-            glClear(GL_COLOR_BUFFER_BIT);
-            if (scissor) glEnable(GL_SCISSOR_TEST);
+            OGL_BlackoutColorBuffer();
         }
     }
 

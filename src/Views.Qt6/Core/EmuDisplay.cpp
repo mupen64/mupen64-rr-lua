@@ -34,6 +34,23 @@ EmuDisplay::EmuDisplay(QQuickItem *parent)
     connect(this, &EmuDisplay::widthChanged, m_painterItem, [this] { m_painterItem->setWidth(width()); });
     connect(this, &EmuDisplay::heightChanged, m_painterItem, [this] { m_painterItem->setHeight(height()); });
 }
+
+void EmuDisplay::setContext(EmuContext *context)
+{
+    if (m_context == context) return;
+    if (m_context != nullptr) disconnect(m_context, nullptr, this, nullptr);
+
+    m_context = context;
+    if (m_context)
+    {
+        // tie in any signals for rendering
+        connect(m_context, &EmuContext::launchedChanged, this, [this] { clearFrame(); });
+    }
+    clearFrame();
+
+    contextChanged();
+}
+
 void EmuDisplay::reserveSize(uint32_t width, uint32_t height)
 {
     // TODO
@@ -50,11 +67,17 @@ void EmuDisplay::readPixels()
     m_painterItem->update();
 }
 
+void EmuDisplay::clearFrame()
+{
+    m_emuFrame = QImage();
+    m_painterItem->update();
+}
+
 void EmuDisplay::visibleChangedImpl()
 {
     if (!isVisible())
     {
-        // Don't constrain when we're not visible.
+        // Don't constrain the window when the display is hidden.
         setImplicitSize(0, 0);
     }
 }

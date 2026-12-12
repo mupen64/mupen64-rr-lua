@@ -50,12 +50,7 @@ class EmuDisplay : public QQuickItem
 
     EmuContext *context() const { return m_context; }
 
-    void setContext(EmuContext *context)
-    {
-        if (m_context == context) return;
-        m_context = context;
-        contextChanged();
-    }
+    void setContext(EmuContext *context);
 
     // Graphics updates
     // ============================================
@@ -82,6 +77,7 @@ class EmuDisplay : public QQuickItem
   private:
     friend class EmuDisplayRenderer;
     void visibleChangedImpl();
+    void clearFrame();
 
     QCanvasPainterItem* m_painterItem;
     QPointer<EmuContext> m_context;
