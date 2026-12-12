@@ -25,6 +25,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <vector>
 
@@ -64,11 +65,8 @@ class vcr_anti_lock
 
 bool vcr_is_task_recording(CoreVCRTask task);
 
-bool write_movie_impl(
-    const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, const std::filesystem::path &path)
+bool write_movie_impl(const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, std::ofstream &out)
 {
-    g_core->log_info(std::format("[VCR] write_movie_impl to {}...", vcr.movie_path.string()));
-
     CoreVCRMovieHeader hdr_copy = *hdr;
 
     if (!g_core->cfg->vcr_write_extended_format)
@@ -79,13 +77,13 @@ bool write_movie_impl(
         memset(&hdr_copy.extended_data, 0, sizeof(hdr_copy.extended_data));
     }
 
-    std::vector<uint8_t> out_buf(sizeof(CoreVCRMovieHeader) + sizeof(CoreButtons) * hdr_copy.length_samples);
-    std::memcpy(out_buf.data(), &hdr_copy, sizeof(CoreVCRMovieHeader));
-    std::memcpy(
-        out_buf.data() + sizeof(CoreVCRMovieHeader), inputs.data(), sizeof(CoreButtons) * hdr_copy.length_samples);
-    const auto written = IOUtils::write_entire_file(path, out_buf);
-
-    return written;
+    out.write(reinterpret_cast<const char *>(&hdr_copy), sizeof(CoreVCRMovieHeader));
+    if (hdr_copy.length_samples != 0)
+    {
+        out.write(reinterpret_cast<const char *>(inputs.data()), sizeof(CoreButtons) * hdr_copy.length_samples);
+    }
+    out.close();
+    return out.good();
 }
 
 // Writes the movie header + inputs to current movie_path
@@ -99,16 +97,37 @@ bool write_movie()
 
     g_core->log_info("[VCR] Flushing current movie...");
 
-    return write_movie_impl(&vcr.hdr, vcr.inputs, vcr.movie_path);
+    std::ofstream out(vcr.movie_path, std::ios::binary);
+    return out.is_open() && write_movie_impl(&vcr.hdr, vcr.inputs, out);
 }
 
 bool write_backup_impl()
 {
-    g_core->log_info("[VCR] Backing up movie...");
-    const auto filename =
-        std::format("{}.{}.m64", vcr.movie_path.stem().string(), static_cast<uint64_t>(time(nullptr)));
+    auto stem = g_core->get_backups_directory() / vcr.movie_path.stem();
+    stem += std::format(".{}", static_cast<uint64_t>(time(nullptr)));
+    auto path = stem;
+    path += ".m64";
 
-    return write_movie_impl(&vcr.hdr, vcr.inputs, g_core->get_backups_directory() / filename);
+    constexpr auto mode = std::ios::binary | std::ios::noreplace;
+    std::ofstream out(path, mode);
+    std::error_code error;
+    for (size_t suffix = 1; !out.is_open() && std::filesystem::exists(std::filesystem::symlink_status(path, error));
+        ++suffix)
+    {
+        path = stem;
+        path += std::format(".{}.m64", suffix);
+        out.open(path, mode);
+    }
+
+    if (out.is_open())
+    {
+        if (write_movie_impl(&vcr.hdr, vcr.inputs, out)) return true;
+
+        std::filesystem::remove(path, error);
+    }
+
+    g_core->log_error("[VCR] Failed to back up movie");
+    return false;
 }
 
 bool is_task_playback(const CoreVCRTask task)
@@ -445,6 +464,12 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
 
     if (!g_core->cfg->vcr_readonly && !is_task_starting_playback)
     {
+        // Back up the movie before changing the header or replacing inputs from the savestate.
+        if (!vcr.warp_modify_active && g_core->cfg->vcr_backups)
+        {
+            write_backup_impl();
+        }
+
         // here, we are going to take the input data from the savestate
         // and make it the input data for the current movie, then continue
         // writing new input data at the currentFrame pointer
@@ -458,13 +483,6 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         if (!vcr.warp_modify_active)
         {
             vcr.hdr.length_samples = freeze.current_sample;
-
-            // Before overwriting the input buffer, save a backup
-            if (g_core->cfg->vcr_backups)
-            {
-                write_backup_impl();
-            }
-
             vcr.inputs.resize(freeze.current_sample);
             memcpy(vcr.inputs.data(), freeze.input_buffer.data(), sizeof(CoreButtons) * freeze.current_sample);
 
@@ -496,6 +514,7 @@ finish:
 
 CoreResult vcr_write_backup()
 {
+    std::unique_lock lock(vcr_mtx);
     const auto result = write_backup_impl();
     return result ? CoreResult::Res_Ok : CoreResult::VCR_BadFile;
 }

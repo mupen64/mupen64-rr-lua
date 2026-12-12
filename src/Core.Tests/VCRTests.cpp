@@ -20,6 +20,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #include <Common/IOUtils.hpp>
@@ -912,7 +913,85 @@ TEST_CASE_METHOD(VcrFixture, "input_buffer_doesnt_change_if_seeking_while_record
     REQUIRE(vcr.current_sample == 0);
 }
 
-// TODO: More coverage for vcr_unfreeze!
+struct VcrBackupFixture : VcrFixture
+{
+    const std::filesystem::path test_directory = "vcr-backup-test";
+    const std::filesystem::path backup_directory = test_directory / "backups";
+
+    VcrBackupFixture()
+    {
+        REQUIRE(std::filesystem::create_directories(backup_directory));
+        g_core_params.get_backups_directory = [this] { return backup_directory; };
+        g_cfg.vcr_readonly = false;
+        vcr.task = CoreVCRTask::Recording;
+        vcr.movie_path = test_directory / "test.m64";
+        vcr.hdr.magic = 0x1a34364d;
+        vcr.hdr.version = 3;
+        vcr.hdr.uid = 1;
+        vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    }
+
+    ~VcrBackupFixture()
+    {
+        g_core_params.get_backups_directory = [] { return std::filesystem::path{}; };
+        vcr.task = CoreVCRTask::Idle;
+        std::error_code error;
+        std::filesystem::remove_all(test_directory, error);
+    }
+};
+
+TEST_CASE_METHOD(VcrBackupFixture, "read_write_load_preserves_the_full_previous_movie_in_its_backup", "[vcr_unfreeze]")
+{
+    const std::vector<CoreButtons> previous_inputs{{1}, {2}, {3}, {4}, {5}};
+    vcr.inputs = previous_inputs;
+    vcr.hdr.length_samples = previous_inputs.size();
+    vcr.hdr.length_vis = 10;
+    vcr.hdr.rerecord_count = 7;
+    vcr.current_sample = vcr.hdr.length_samples;
+    vcr.current_vi = vcr.hdr.length_vis;
+
+    const auto restored_inputs =
+        GENERATE(std::vector<CoreButtons>{{9}, {8}}, std::vector<CoreButtons>{{9}, {8}, {7}, {6}, {5}, {4}});
+    const auto restored_sample_count = static_cast<uint32_t>(restored_inputs.size());
+    vcr_freeze_info freeze{
+        .size = 16 + static_cast<uint32_t>(sizeof(CoreButtons)) * (restored_sample_count + 1),
+        .uid = vcr.hdr.uid,
+        .current_sample = restored_sample_count,
+        .current_vi = restored_sample_count * 2,
+        .length_samples = restored_sample_count,
+        .input_buffer = restored_inputs,
+    };
+    freeze.input_buffer.emplace_back();
+    REQUIRE(vcr_unfreeze(freeze) == CoreResult::Res_Ok);
+
+    auto backup = std::filesystem::directory_iterator(backup_directory);
+    REQUIRE(backup != std::filesystem::directory_iterator{});
+    const auto previous_backup_path = backup->path();
+    CoreVCRMovieHeader backup_header{};
+    REQUIRE(vcr_parse_header(previous_backup_path, &backup_header) == CoreResult::Res_Ok);
+    REQUIRE(backup_header.length_samples == previous_inputs.size());
+    REQUIRE(backup_header.length_vis == 10);
+    REQUIRE(backup_header.rerecord_count == 7);
+
+    std::vector<CoreButtons> written_inputs;
+    REQUIRE(vcr_read_movie_inputs(previous_backup_path, written_inputs) == CoreResult::Res_Ok);
+    REQUIRE(written_inputs == previous_inputs);
+    REQUIRE(++backup == std::filesystem::directory_iterator{});
+
+    REQUIRE(vcr_read_movie_inputs(vcr.movie_path, written_inputs) == CoreResult::Res_Ok);
+    REQUIRE(written_inputs == restored_inputs);
+    REQUIRE(vcr.hdr.rerecord_count == 8);
+
+    REQUIRE(vcr_write_backup() == CoreResult::Res_Ok);
+    size_t backup_count = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(backup_directory))
+    {
+        REQUIRE(vcr_read_movie_inputs(entry.path(), written_inputs) == CoreResult::Res_Ok);
+        REQUIRE(written_inputs == (entry.path() == previous_backup_path ? previous_inputs : restored_inputs));
+        ++backup_count;
+    }
+    REQUIRE(backup_count == 2);
+}
 
 /*
  * Tests that vcr_on_controller_poll unlocks the VCR mutex during the input callback when idle.
