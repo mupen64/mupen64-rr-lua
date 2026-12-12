@@ -37,6 +37,7 @@ constexpr UINT_PTR timer_id = 1;
 
 struct ToastWindow
 {
+    std::string id;
     std::string title;
     std::string content;
     std::string subtitle;
@@ -47,6 +48,8 @@ struct ToastWindow
     HWND content_hwnd{};
     HWND subtitle_hwnd{};
     HWND close_hwnd{};
+    HWND silence_hwnd{};
+    SIZE silence_size{};
 
     ~ToastWindow()
     {
@@ -148,6 +151,10 @@ INT_PTR CALLBACK toast_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         toast->content_hwnd = GetDlgItem(hwnd, IDC_TOAST_CONTENT);
         toast->subtitle_hwnd = GetDlgItem(hwnd, IDC_TOAST_SUBTITLE);
         toast->close_hwnd = GetDlgItem(hwnd, IDC_TOAST_CLOSE);
+        toast->silence_hwnd = GetDlgItem(hwnd, IDC_TOAST_SILENCE);
+        RECT silence_rect{};
+        GetWindowRect(toast->silence_hwnd, &silence_rect);
+        toast->silence_size = {silence_rect.right - silence_rect.left, silence_rect.bottom - silence_rect.top};
         SetDlgItemText(hwnd, IDC_TOAST_TITLE, toast->title.c_str());
         SetDlgItemText(hwnd, IDC_TOAST_CONTENT, toast->content.c_str());
         ShowWindow(toast->title_hwnd, toast->title.empty() ? SW_HIDE : SW_SHOW);
@@ -165,6 +172,8 @@ INT_PTR CALLBACK toast_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         if (!toast) break;
         const int width = LOWORD(lparam);
         const int height = HIWORD(lparam);
+        const int silence_y = height - padding - toast->silence_size.cy;
+        const int text_bottom = silence_y - gap;
         const int text_x = padding + icon_size + gap;
         const int text_width = std::max(1, width - text_x - close_size - padding - gap);
         const int title_height = !toast->title.empty() ? 16 : 0;
@@ -179,9 +188,12 @@ INT_PTR CALLBACK toast_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         ReleaseDC(hwnd, dc);
         const int subtitle_space = subtitle_height ? subtitle_height + gap : 0;
         SetWindowPos(toast->content_hwnd, nullptr, text_x, padding + title_height, text_width,
-            std::max(1, height - 2 * padding - title_height - subtitle_space), SWP_NOZORDER | SWP_NOACTIVATE);
-        SetWindowPos(toast->subtitle_hwnd, nullptr, text_x, height - padding - subtitle_height, text_width,
-            subtitle_height, SWP_NOZORDER | SWP_NOACTIVATE);
+            std::max(1, text_bottom - padding - title_height - subtitle_space), SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(toast->subtitle_hwnd, nullptr, text_x, text_bottom - subtitle_height, text_width, subtitle_height,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(toast->silence_hwnd, nullptr, text_x, silence_y,
+            std::min(static_cast<int>(toast->silence_size.cx), std::max(1, width - text_x - padding)),
+            toast->silence_size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
         RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
         return 0;
     }
@@ -210,6 +222,11 @@ INT_PTR CALLBACK toast_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 
     case WM_COMMAND:
         if (LOWORD(wparam) == close_button_id) DestroyWindow(hwnd);
+        if (LOWORD(wparam) == IDC_TOAST_SILENCE && HIWORD(wparam) == BN_CLICKED && toast)
+        {
+            g_config.silenced_notifications[toast->id] = true;
+            DestroyWindow(hwnd);
+        }
         return 0;
 
     case WM_TIMER:
@@ -231,6 +248,7 @@ void show_impl(const ToastData &data)
 {
 
     auto toast = std::make_unique<ToastWindow>();
+    toast->id = data.id;
     toast->title = data.title.value_or("");
     toast->content = data.content;
     toast->subtitle = data.subtitle.value_or("");
@@ -261,7 +279,8 @@ void show_impl(const ToastData &data)
     const int desired_text_width = std::max({static_cast<int>(content_measure.right), static_cast<int>(title_size.cx),
         static_cast<int>(subtitle_measure.right)});
     const int desired_width = desired_text_width + text_left_padding + text_right_padding;
-    const int minimum_width = text_left_padding + text_right_padding;
+    const int minimum_width =
+        text_left_padding + std::max(text_right_padding, static_cast<int>(created->silence_size.cx) + padding);
     const int width = std::min(max_width, std::max(minimum_width, desired_width));
     const int text_width = std::max(1, width - text_left_padding - text_right_padding);
     RECT text_rect{0, 0, text_width, 0};
@@ -271,8 +290,8 @@ void show_impl(const ToastData &data)
 
     const int title_height = created->title.empty() ? 0 : 16;
     const int subtitle_space = subtitle_height ? subtitle_height + gap : 0;
-    const int height = std::max(
-        icon_size + 2 * padding, title_height + static_cast<int>(text_rect.bottom) + subtitle_space + 2 * padding);
+    const int content_height = std::max(icon_size, title_height + static_cast<int>(text_rect.bottom) + subtitle_space);
+    const int height = content_height + gap + created->silence_size.cy + 2 * padding;
     SetWindowPos(hwnd, nullptr, 0, 0, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 
     auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(data.ttl).count();
@@ -286,20 +305,32 @@ namespace Toasts
 {
 void show(const ToastData &data)
 {
-    g_view_logger->info("Toast: title={}; content={}; subtitle={}; tone={}; ttl={}", data.title.value_or(""),
-        data.content, data.subtitle.value_or(""), static_cast<uint8_t>(data.tone), data.ttl.count());
+    g_view_logger->info("Toast: id={}; title={}; content={}; subtitle={}; tone={}; ttl={}", data.id,
+        data.title.value_or(""), data.content, data.subtitle.value_or(""), static_cast<uint8_t>(data.tone),
+        data.ttl.count());
 
-    const auto fallback_content =
-        data.subtitle && !data.subtitle->empty() ? std::format("{}\n\n{}", data.content, *data.subtitle) : data.content;
+    bool show_as_dialog = false;
+    g_main_ctx.dispatcher->invoke([&] {
+        const auto silenced = g_config.silenced_notifications.find(data.id);
+        if (silenced != g_config.silenced_notifications.end() && silenced->second) return;
 
-    switch ((Config::ToastMode)g_config.toast_mode)
+        switch (g_config.toast_mode)
+        {
+        case Config::ToastMode::Window:
+            show_impl(data);
+            break;
+        case Config::ToastMode::Dialog:
+            show_as_dialog = true;
+            break;
+        }
+    });
+
+    if (show_as_dialog)
     {
-    case Config::ToastMode::Window:
-        g_main_ctx.dispatcher->invoke([&] { show_impl(data); });
-        return;
-    case Config::ToastMode::Dialog:
+        const auto fallback_content = data.subtitle && !data.subtitle->empty()
+                                          ? std::format("{}\n\n{}", data.content, *data.subtitle)
+                                          : data.content;
         DialogService::show_dialog(fallback_content, data.title, data.tone);
-        return;
     }
 }
 

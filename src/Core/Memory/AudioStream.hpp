@@ -6,6 +6,10 @@
 
 #pragma once
 
-#define CURRENT_VERSION "1.6.0"
-
-#define VERSION_NAME_HELPER_GEN_NAME(base_name) base_name
+namespace AudioStream
+{
+void reset();
+void queue_dma();
+void before_rate_change();
+void on_vi();
+} // namespace AudioStream

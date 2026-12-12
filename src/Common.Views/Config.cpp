@@ -12,10 +12,13 @@
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/ConfigLegacy.hpp>
+#include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
 #include <Core/API.hpp>
 #include <Common.Views/ActionManager.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +27,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
-#include <nlohmann/json_fwd.hpp>
+#include <nlohmann/json.hpp>
 #include <ranges>
 #include <string>
 #include <unordered_map>
@@ -52,6 +55,17 @@ static std::unordered_map<std::string, size_t> get_merged_silent_mode_dialog_cho
     for (const auto &pair : BASE_CHOICES) choices.insert(pair);
     for (const auto &pair : get_silent_mode_dialog_choices()) choices.insert(pair);
     return choices;
+}
+
+bool AppConfig::is_persistent_dialog_choice(std::string_view id)
+{
+    constexpr std::array<std::string_view, 1> allowed_ids = {DialogService::movie_association_id};
+    return std::ranges::find(allowed_ids, id) != allowed_ids.end();
+}
+
+static void remove_session_dialog_choices(decltype(Config::dont_ask_again_dialog_choices) &choices)
+{
+    std::erase_if(choices, [](const auto &choice) { return !AppConfig::is_persistent_dialog_choice(choice.first); });
 }
 
 #pragma region JSON file parsing
@@ -90,6 +104,14 @@ template <class T> static bool convert_from_json(const json &j, T &value)
 {
     if (j.is_null()) return false;
     value = j.get<T>();
+    return true;
+}
+
+static bool convert_from_json(const json &j, bool &value)
+{
+    if (j.is_null()) return false;
+    // Older configs stored frontend flags as integers.
+    value = j.is_number() ? j.get<int32_t>() != 0 : j.get<bool>();
     return true;
 }
 
@@ -151,6 +173,7 @@ static void json_read_file(json &j)
     CORE_VALUE(is_audio_delay_enabled)
     CORE_VALUE(is_compiled_jump_enabled)
     CORE_VALUE(vcr_readonly)
+    CORE_VALUE(vcr_overwrite_in_place)
     CORE_VALUE(vcr_backups)
     CORE_VALUE(vcr_write_extended_format)
     CORE_VALUE(wait_at_movie_end)
@@ -177,13 +200,10 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(is_rombrowser_recursion_enabled)
     FRONTEND_VALUE(capture_mode)
     FRONTEND_VALUE(stop_capture_at_movie_end)
-    FRONTEND_VALUE(presenter_type)
-    FRONTEND_VALUE(lazy_renderer_init)
     FRONTEND_VALUE(encoder_type)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
     FRONTEND_VALUE(ffmpeg_path)
-    FRONTEND_VALUE(synchronization_mode)
     FRONTEND_VALUE(keep_default_working_directory)
     FRONTEND_VALUE(lua_script_path)
     FRONTEND_VALUE(recent_lua_script_paths)
@@ -215,6 +235,8 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(seeker_value)
     FRONTEND_VALUE(multi_frame_advance_count)
     FRONTEND_VALUE(silent_mode_dialog_choices)
+    FRONTEND_VALUE(dont_ask_again_dialog_choices)
+    remove_session_dialog_choices(g_config.dont_ask_again_dialog_choices);
     FRONTEND_VALUE(trusted_lua_paths)
     FRONTEND_VALUE(lua_paths)
     FRONTEND_VALUE(hotkeys)
@@ -252,6 +274,7 @@ static void json_write_file(json &j)
     CORE_VALUE(is_audio_delay_enabled)
     CORE_VALUE(is_compiled_jump_enabled)
     CORE_VALUE(vcr_readonly)
+    CORE_VALUE(vcr_overwrite_in_place)
     CORE_VALUE(vcr_backups)
     CORE_VALUE(vcr_write_extended_format)
     CORE_VALUE(wait_at_movie_end)
@@ -278,13 +301,10 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(is_rombrowser_recursion_enabled)
     FRONTEND_VALUE(capture_mode)
     FRONTEND_VALUE(stop_capture_at_movie_end)
-    FRONTEND_VALUE(presenter_type)
-    FRONTEND_VALUE(lazy_renderer_init)
     FRONTEND_VALUE(encoder_type)
     FRONTEND_VALUE(capture_delay)
     FRONTEND_VALUE(ffmpeg_options)
     FRONTEND_VALUE(ffmpeg_path)
-    FRONTEND_VALUE(synchronization_mode)
     FRONTEND_VALUE(keep_default_working_directory)
     FRONTEND_VALUE(lua_script_path)
     FRONTEND_VALUE(recent_lua_script_paths)
@@ -321,6 +341,10 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(hotkeys)
     FRONTEND_VALUE(inital_hotkeys)
 
+    auto persistent_choices = g_config.dont_ask_again_dialog_choices;
+    remove_session_dialog_choices(persistent_choices);
+    j["frontend"]["dont_ask_again_dialog_choices"] = convert_to_json(persistent_choices);
+
 #undef CORE_VALUE
 #undef FRONTEND_VALUE
 }
@@ -337,8 +361,9 @@ static std::filesystem::path get_config_path()
  */
 static void config_patch(Config &cfg)
 {
-    if (cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Window) &&
-        cfg.toast_mode != static_cast<int32_t>(Config::ToastMode::Dialog))
+    if (cfg.st_slot < 0 || cfg.st_slot >= SavestateSlots::slot_count) cfg.st_slot = AppConfig::default_config().st_slot;
+
+    if (cfg.toast_mode != Config::ToastMode::Window && cfg.toast_mode != Config::ToastMode::Dialog)
         cfg.toast_mode = AppConfig::default_config().toast_mode;
 
 #ifdef _WIN32
@@ -371,8 +396,6 @@ static void config_patch(Config &cfg)
             cfg.silent_mode_dialog_choices[key] = std::to_string(pair.second);
         }
     }
-
-    Messenger::broadcast<Messenger::Message::ConfigNeedsPatching>(cfg);
 
     cfg.core.cpu_cf = std::isfinite(cfg.core.cpu_cf) ? std::max(cfg.core.cpu_cf, 0.0) : 0.0;
     cfg.core.rcp_lag_factor = std::isfinite(cfg.core.rcp_lag_factor) ? std::max(cfg.core.rcp_lag_factor, 0.0) : 0.0;

@@ -154,6 +154,14 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Slot %1</source>
         <translation>Slot %1</translation>
     </message>
+    <message id="menu.emu.currentSlot.rowDown">
+        <source>Savestate Row Down</source>
+        <translation>Savestate Row Down</translation>
+    </message>
+    <message id="menu.emu.currentSlot.rowUp">
+        <source>Savestate Row Up</source>
+        <translation>Savestate Row Up</translation>
+    </message>
     <message id="menu.opts">
         <location filename="../Views/SettingsActions.qml" line="295"/>
         <source>Options</source>
@@ -199,6 +207,11 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <location filename="../Views/SettingsActions.qml" line="347"/>
         <source>Read-Only</source>
         <translation>Read-Only</translation>
+    </message>
+    <message id="menu.movie.overwriteInPlace">
+        <location filename="../Views/SettingsActions.qml" line="354"/>
+        <source>Overwrite in-place</source>
+        <translation>Overwrite in-place</translation>
     </message>
     <message id="menu.movie.waitAtEnd">
         <location filename="../Views/SettingsActions.qml" line="354"/>

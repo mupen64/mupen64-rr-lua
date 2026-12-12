@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <span>
 
 class Encoder
 {
@@ -66,13 +67,11 @@ class Encoder
 
     /**
      * \brief Adds samples of audio data
-     * \param audio The audio buffer. Must be freed with the provided audio free function.
-     * \param length The audio length
-     * \param bitrate The audio bitrate
+     * \param pcm Interleaved signed 16-bit PCM in left, right channel order. Consumed during this call.
      * \param source_rate The sample rate of the supplied audio
      * \return Whether the operation succeeded
      */
-    virtual bool append_audio(uint8_t *audio, size_t length, uint8_t bitrate, uint32_t source_rate) = 0;
+    virtual bool append_audio(std::span<const int16_t> pcm, uint32_t source_rate) = 0;
 
     /**
      * \brief Returns the desired extension for the encoder's output file.

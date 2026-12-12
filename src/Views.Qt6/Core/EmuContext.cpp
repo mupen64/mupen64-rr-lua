@@ -5,6 +5,7 @@
  */
 
 #include "EmuContext.hpp"
+#include "Common.Views/SavestateSlots.hpp"
 #include "Core/API.hpp"
 #include "Core/Plugin.hpp"
 #include "Core/Types.hpp"
@@ -275,47 +276,49 @@ CoreButtons EmuContext::luaControllerInput(int32_t controller) const
 // st_* functions
 // ==========================
 
-// -> st_do_memory (to save slot)
+void EmuContext::moveSavestateRow(bool down)
+{
+    const int delta = down ? -SavestateSlots::slots_per_row : SavestateSlots::slots_per_row;
+    m_savestate_slot_offset =
+        (m_savestate_slot_offset + delta + SavestateSlots::slot_count) % SavestateSlots::slot_count;
+    emit savestateSlotOffsetChanged();
+}
+
 void EmuContext::saveSlot(uint32_t index)
 {
-    if (index >= num_save_slots) return;
-    // TODO implement based on config directories
+    queueSavestateSlotJob(index, CoreSTJob::Save);
 }
 
-// -> st_do_file
-void EmuContext::saveFile(const QString &pathIn)
-{
-    std::filesystem::path path = std::u16string_view{pathIn};
-    std::println("saving to {}", path.string());
-
-    // Save operations must be issued asynchronously as they lock a mutex.
-    // To keep operations from running on the wrong frame, we also block the core from
-    // advancing until the operation is queued.
-    m_core_ctx->vr_wait_increment();
-    CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([coreCtx, path] {
-        coreCtx->vr_wait_decrement();
-        coreCtx->st_do_file(path, CoreSTJob::Save, nullptr, false);
-    });
-}
-
-// -> st_do_memory (to save slot)
 void EmuContext::loadSlot(uint32_t index)
 {
-    if (index >= num_save_slots) return;
-    // TODO implement based on config directories
+    queueSavestateSlotJob(index, CoreSTJob::Load);
 }
 
-// -> st_do_file
+void EmuContext::queueSavestateSlotJob(uint32_t index, CoreSTJob job)
+{
+    if (!isLaunched() || index >= SavestateSlots::slots_per_row) return;
+    const auto path =
+        m_paths->saveDirStdPath() / SavestateSlots::filename_for_slot(*m_core_ctx, m_savestate_slot_offset + index);
+    queueSavestateJob(path, job);
+}
+
+void EmuContext::saveFile(const QString &pathIn)
+{
+    queueSavestateJob(std::u16string_view{pathIn}, CoreSTJob::Save);
+}
+
 void EmuContext::loadFile(const QString &pathIn)
 {
-    std::filesystem::path path = std::u16string_view{pathIn};
-    // see saveFile()
+    queueSavestateJob(std::u16string_view{pathIn}, CoreSTJob::Load);
+}
+
+void EmuContext::queueSavestateJob(const std::filesystem::path &path, CoreSTJob job)
+{
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([coreCtx, path] {
+    QThreadPool::globalInstance()->start([coreCtx, path, job] {
         coreCtx->vr_wait_decrement();
-        coreCtx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+        coreCtx->st_do_file(path, job, nullptr, false);
     });
 }
 
@@ -496,6 +499,18 @@ void EmuContext::setVcrReadonly(bool value)
     if (m_core_cfg->vcr_readonly == value) return;
     m_core_cfg->vcr_readonly = value;
     vcrReadonlyChanged(value);
+}
+
+// -> .vcr_overwrite_in_place
+bool EmuContext::isVcrOverwriteInPlace() const
+{
+    return m_core_cfg->vcr_overwrite_in_place;
+}
+void EmuContext::setVcrOverwriteInPlace(bool value)
+{
+    if (m_core_cfg->vcr_overwrite_in_place == value) return;
+    m_core_cfg->vcr_overwrite_in_place = value;
+    vcrOverwriteInPlaceChanged(value);
 }
 
 // -> .is_movie_loop_enabled

@@ -27,8 +27,8 @@ std::filesystem::path FilePicker::show_open_dialog(const std::string &id, HWND h
 
     if (!result.empty())
     {
-        g_config.persistent_folder_paths[id] = result.string();
-        return g_config.persistent_folder_paths[id];
+        g_config.persistent_folder_paths[id] = result;
+        return result;
     }
 
     return {};
@@ -47,8 +47,8 @@ std::filesystem::path FilePicker::show_save_dialog(const std::string &id, HWND h
 
     if (!result.empty())
     {
-        g_config.persistent_folder_paths[id] = result.string();
-        return g_config.persistent_folder_paths[id];
+        g_config.persistent_folder_paths[id] = result;
+        return result;
     }
 
     return {};
@@ -70,8 +70,8 @@ std::filesystem::path FilePicker::show_folder_dialog(const std::string &id, HWND
 
     if (!result.empty())
     {
-        g_config.persistent_folder_paths[id] = result.string();
-        return g_config.persistent_folder_paths[id];
+        g_config.persistent_folder_paths[id] = result;
+        return result;
     }
 
     return {};

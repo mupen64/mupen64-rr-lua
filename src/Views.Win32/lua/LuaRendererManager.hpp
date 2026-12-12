@@ -54,5 +54,5 @@ class LuaRendererManager
     UINT get_screen_refresh_rate();
     void start_draw_clock();
     void stop_draw_clock();
-    void resize(uint32_t width, uint32_t height);
+    void resize_main_window();
 };

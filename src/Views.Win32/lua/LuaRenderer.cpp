@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <components/Statusbar.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <lua/LuaRealmManager.hpp>
@@ -145,8 +144,11 @@ void LuaRendererManager::start_draw_clock()
     m_draw_thread = std::jthread(draw_clock_proc);
 }
 
-void LuaRendererManager::resize(uint32_t width, uint32_t height)
+void LuaRendererManager::resize_main_window()
 {
+    const auto info = get_window_info();
+    const auto width = static_cast<uint32_t>(std::max(1L, info.width));
+    const auto height = static_cast<uint32_t>(std::max(1L, info.height));
     for (const auto &lua : LuaRealmManager::instance().realms()) lua->renderer.resize(width, height);
 }
 
@@ -322,8 +324,8 @@ void LuaRendererManager::init()
 
     m_alpha_mask_brush = CreateSolidBrush(LuaRenderer::lua_gdi_color_mask());
 
-    Messenger::subscribe<Messenger::Message::SizeChanged>(
-        [](const std::pair<int32_t, int32_t> &size) { instance().resize(size.first, size.second); });
+    Messenger::subscribe<Messenger::Message::SizeChanged>([](const auto &) { instance().resize_main_window(); });
+    Messenger::subscribe<Messenger::Message::StatusbarVisibilityChanged>([](bool) { instance().resize_main_window(); });
 
     Messenger::subscribe<Messenger::Message::MainWindowMoved>([] { instance().move_and_order_overlays(); });
 
@@ -362,18 +364,20 @@ void LuaRenderer::initialize(HWND parent)
 
     m_parent = parent ? parent : g_main_ctx.hwnd;
     const bool detached = LuaRendererManager::instance().detached_overlays();
-    RECT window_rect;
-    GetClientRect(m_parent, &window_rect);
-    if (!parent && Statusbar::hwnd())
+    RECT window_rect{};
+    if (parent)
+        GetClientRect(parent, &window_rect);
+    else
     {
-        // We don't want to paint over statusbar
-        RECT rc{};
-        GetWindowRect(Statusbar::hwnd(), &rc);
-        window_rect.bottom -= (WORD)(rc.bottom - rc.top);
+        const auto info = get_window_info();
+        window_rect.right = info.width;
+        window_rect.bottom = info.height;
     }
 
     // NOTE: We don't want negative or zero size on any axis, as that messes up comp surface creation
-    dc_size = {(UINT32)std::max(1, (int32_t)window_rect.right), (UINT32)std::max(1, (int32_t)window_rect.bottom)};
+    window_rect.right = std::max(1L, window_rect.right);
+    window_rect.bottom = std::max(1L, window_rect.bottom);
+    dc_size = {static_cast<UINT32>(window_rect.right), static_cast<UINT32>(window_rect.bottom)};
     g_view_logger->info("Lua dc size: {} {}", dc_size.width, dc_size.height);
 
     // Key 0 is reserved for clearing the image pool, too late to change it now...
@@ -417,12 +421,6 @@ void LuaRenderer::initialize(HWND parent)
     }
 
     present_gdi_content();
-
-    if (!g_config.lazy_renderer_init)
-    {
-        ensure_d2d_renderer_created();
-        mark_gdi_content_present();
-    }
 
     create_loadscreen();
 }
@@ -482,16 +480,15 @@ void LuaRenderer::ensure_d2d_renderer_created()
 
     g_view_logger->trace("[Lua] Creating D2D renderer...");
 
-    if (g_config.presenter_type != (int32_t)Config::PresenterType::GDI)
-        presenter = std::make_unique<DCompPresenter>();
-    else
+    // Wine's DirectComposition implementation is incomplete.
+    if (g_main_ctx.wine)
         presenter = std::make_unique<GDIPresenter>(m_lua_gdi_color_mask);
+    else
+        presenter = std::make_unique<DCompPresenter>();
 
     if (!presenter->init(m_d2d_overlay_hwnd))
     {
-        DialogService::show_dialog(
-            "Failed to initialize presenter.\r\nVerify that your system supports the selected presenter.", "Lua",
-            CoreMessageTone::Error);
+        DialogService::show_dialog("Failed to initialize the Lua graphics presenter.", "Lua", CoreMessageTone::Error);
         return;
     }
 

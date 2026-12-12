@@ -168,7 +168,7 @@ void show_connectivity_error(bool manual)
 {
     if (manual)
     {
-        DialogService::show_notification(
+        DialogService::show_notification(ViewNotificationId::update_check_failed,
             "Failed to fetch update information. Please try again later.", "Update Error", CoreMessageTone::Error);
     }
 }
@@ -223,8 +223,8 @@ void check(bool manual)
     {
         if (manual)
         {
-            DialogService::show_notification(
-                "You are already up-to-date.", "Already up-to-date", CoreMessageTone::Info);
+            DialogService::show_notification(ViewNotificationId::update_already_current, "You are already up-to-date.",
+                "Already up-to-date", CoreMessageTone::Info);
         }
 
         return;
