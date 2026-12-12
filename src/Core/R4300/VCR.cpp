@@ -855,27 +855,25 @@ void vcr_stop_seek_if_needed()
 
     assert(vcr.task != CoreVCRTask::Idle);
 
-    if (vcr.current_sample > vcr.seek_to_frame.value())
-    {
-        g_core->show_dialog("Seek frame exceeded without seek having been stopped!\nThis incident has been logged, "
-                            "please report this issue along with the log file.",
-            "VCR", CoreMessageTone::Error);
-    }
-
     if (vcr.current_sample >= vcr.seek_to_frame.value())
     {
-        g_core->log_info(
-            std::format("[VCR] Seek finished at frame {} (target: {})", vcr.current_sample, vcr.seek_to_frame.value()));
+        const auto target = vcr.seek_to_frame.value();
+        const auto current_sample = vcr.current_sample;
+        const auto pause_at_end = vcr.seek_pause_at_end;
+        g_core->log_info(std::format("[VCR] Seek finished at frame {} (target: {})", current_sample, target));
 
         {
             vcr_anti_lock bypass;
             g_ctx.vcr_stop_seek();
-        }
+            if (pause_at_end) g_ctx.vr_pause_emu();
 
-        if (vcr.seek_pause_at_end)
-        {
-            vcr_anti_lock bypass;
-            g_ctx.vr_pause_emu();
+            if (current_sample > target)
+            {
+                g_core->show_dialog(
+                    "Seek frame exceeded without seek having been stopped!\nThis incident has been logged, "
+                    "please report this issue along with the log file.",
+                    "VCR", CoreMessageTone::Error);
+            }
         }
     }
 }

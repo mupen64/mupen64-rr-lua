@@ -1228,6 +1228,30 @@ TEST_CASE_METHOD(
     REQUIRE(called);
 }
 
+TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr_on_controller_poll")
+{
+    bool dialog_called{};
+    g_core_params.show_dialog = [&](const char *, const char *, CoreMessageTone) {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        CHECK(g_core_ctx->vcr_get_seek_info().seek_target_sample == SIZE_MAX);
+    };
+
+    vcr.inputs = {{1}, {2}, {3}, {4}};
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    vcr.task = CoreVCRTask::Recording;
+    vcr.current_sample = 2;
+    vcr.seek_to_frame = 1;
+    vcr.seek_pause_at_end = true;
+
+    CoreButtons input{};
+    vcr_on_controller_poll(0, &input);
+
+    REQUIRE(dialog_called);
+    CHECK_FALSE(vcr.seek_to_frame.has_value());
+}
+
 TEST_CASE_METHOD(VcrFixture, "fails_when_not_playback", "vcr_continue_recording")
 {
     vcr.task = CoreVCRTask::Idle;
