@@ -84,9 +84,6 @@ class EmuContext : public QQuickItem
     // -> vr_reset_rom
     Q_INVOKABLE void resetROM(bool resetSaveData, bool stopVCR);
 
-    // -> vr_invalidate_visuals
-    Q_INVOKABLE void invalidateVisuals();
-
     // -> vr_frame_advance
     Q_INVOKABLE void frameAdvance(size_t frames);
 
@@ -306,11 +303,6 @@ class EmuContext : public QQuickItem
      */
     void gfxRequestSize(uint32_t width, uint32_t height);
 
-    /**
-     * @brief Requests that the video output be updated.
-     */
-    void updateScreen();
-
     // Dialog service
     // ============================================
 
@@ -376,6 +368,7 @@ class EmuContext : public QQuickItem
 
     std::optional<PluginSet> m_plugins;
     M64RRSpec::PtrReadVideo m_fn_read_video;
+    M64RRSpec::PtrVerticalInterrupt m_fn_vertical_interrupt{};
 
     QPointer<RomManager> m_rom_manager;
 

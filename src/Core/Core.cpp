@@ -102,7 +102,6 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vr_get_speed_mode = vr_get_speed_mode;
     g_ctx.vr_get_effective_speed_mode = vr_get_effective_speed_mode;
     g_ctx.vr_set_speed_mode = vr_set_speed_mode;
-    g_ctx.vr_get_frame_skipped = vr_get_frame_skipped;
     g_ctx.vr_get_gs_button = vr_get_gs_button;
     g_ctx.vr_set_gs_button = vr_set_gs_button;
     g_ctx.vr_get_vis_per_second = rom_get_vis_per_second;
@@ -111,8 +110,7 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vr_get_rom_header = rom_get_rom_header;
     g_ctx.vr_country_code_to_country_name = rom_country_code_to_country_name;
     g_ctx.vr_on_speed_modifier_changed = timer_on_speed_modifier_changed;
-    g_ctx.vr_on_render_throttling_changed = vr_update_effective_speed_mode;
-    g_ctx.vr_invalidate_visuals = vr_invalidate_visuals;
+    g_ctx.vr_on_allow_ultra_fast_forward_changed = vr_update_effective_speed_mode;
     g_ctx.vr_recompile = vr_recompile;
     g_ctx.vr_get_timings = timer_get_timings;
     g_ctx.vcr_parse_header = vcr_parse_header;

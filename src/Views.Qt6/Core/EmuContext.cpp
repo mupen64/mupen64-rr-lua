@@ -115,6 +115,10 @@ EmuContext::EmuContext(QQuickItem *parent)
         m_plugins.value().emu_stopped(*m_core_params);
         m_plugins.reset();
         m_fn_read_video = nullptr;
+        m_fn_vertical_interrupt = nullptr;
+    };
+    m_core_params->callbacks.frame_advance_completed = [&] {
+        if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
     };
 
     m_core_params->load_plugins = [&] {
@@ -130,6 +134,8 @@ EmuContext::EmuContext(QQuickItem *parent)
 
             // Read video functions
             m_fn_read_video = (M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo");
+            m_fn_vertical_interrupt =
+                (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().load_symbol("M64RRVerticalInterrupt");
             return true;
         }
         catch (const std::exception &err)
@@ -162,7 +168,6 @@ EmuContext::EmuContext(QQuickItem *parent)
 
 #pragma region Signals and properties
     // propagate signals from core
-    m_core_params->update_screen = [&] { QMetaObject::invokeMethod(this, &EmuContext::updateScreen); };
     m_core_params->callbacks.emu_launched_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::launchedChanged, value);
     };
@@ -172,7 +177,10 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->callbacks.core_executing_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::coreExecutingChanged, value);
     };
-    m_core_params->callbacks.vi = [&](bool) { QMetaObject::invokeMethod(this, &EmuContext::luaVI); };
+    m_core_params->callbacks.vi = [&](bool) {
+        if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
+        QMetaObject::invokeMethod(this, &EmuContext::luaVI);
+    };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
         // apply any pending joypad.set() override and stash the input on the core thread
         luaApplyControllerInput(index, input);
@@ -241,11 +249,6 @@ void EmuContext::resetROM(bool resetSaveData, bool stopVCR)
         auto result = coreCtx->vr_reset_rom(resetSaveData, stopVCR);
         if (self) self->startDialogForCoreResult(result);
     });
-}
-
-void EmuContext::invalidateVisuals()
-{
-    m_core_ctx->vr_invalidate_visuals();
 }
 
 void EmuContext::frameAdvance(size_t frames)
@@ -698,7 +701,6 @@ void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &
 
 void CoreUtil::clear_plugin_funcs(CoreParams &params)
 {
-    params.video_process_dlist = [](auto...) {};
     params.video_process_rdp_list = [](auto...) {};
     params.video_show_cfb = [](auto...) {};
     params.video_vi_status_changed = [](auto...) {};

@@ -10,6 +10,7 @@
 - Improved TASVideo widescreen support.
 - Overhauled the piano roll to accept inputs from TASInput.
 - Added tooltips to the TASVideo config dialog.
+- Increased game refresh rate to match the monitor's when using TAS Video.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
 - Added an Overwrite in-place movie toggle for recording over existing input samples.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
@@ -55,7 +56,7 @@
 
 ## ⚡ Performance
 
-- Improved TASVideo performance.
+- Greatly improved emulation, TAS Video plugin, and graphics presentation performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
 - Improved game graphics presentation performance.

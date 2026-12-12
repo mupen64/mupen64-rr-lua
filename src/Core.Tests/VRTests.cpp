@@ -62,11 +62,12 @@ TEST_CASE_METHOD(VrFixture, "cheat serialization follows the effective override 
     REQUIRE(cht_serialize() == "--Host\n80000000 0001\n");
 }
 
-TEST_CASE_METHOD(VrFixture, "frame_advance_outstanding_over_one_uses_ultra_fast_forward_when_render_throttling_enabled",
+TEST_CASE_METHOD(VrFixture,
+    "frame_advance_outstanding_over_one_uses_ultra_fast_forward_when_ultra_fast_forward_allowed",
     "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 1;
+    g_cfg.allow_ultra_fast_forward = 1;
     g_r4300.frame_advance_outstanding.store(2);
 
     vr_update_effective_speed_mode();
@@ -74,11 +75,11 @@ TEST_CASE_METHOD(VrFixture, "frame_advance_outstanding_over_one_uses_ultra_fast_
     REQUIRE(g_r4300.effective_speed_mode.load() == CoreSpeedMode::UltraFastForward);
 }
 
-TEST_CASE_METHOD(VrFixture, "frame_advance_outstanding_over_one_uses_fast_forward_when_render_throttling_disabled",
+TEST_CASE_METHOD(VrFixture, "frame_advance_outstanding_over_one_uses_fast_forward_when_ultra_fast_forward_disallowed",
     "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 0;
+    g_cfg.allow_ultra_fast_forward = 0;
     g_r4300.frame_advance_outstanding.store(2);
 
     vr_update_effective_speed_mode();
@@ -86,11 +87,11 @@ TEST_CASE_METHOD(VrFixture, "frame_advance_outstanding_over_one_uses_fast_forwar
     REQUIRE(g_r4300.effective_speed_mode.load() == CoreSpeedMode::FastForward);
 }
 
-TEST_CASE_METHOD(
-    VrFixture, "seek_to_frame_uses_ultra_fast_forward_when_render_throttling_enabled", "vr_update_effective_speed_mode")
+TEST_CASE_METHOD(VrFixture, "seek_to_frame_uses_ultra_fast_forward_when_ultra_fast_forward_allowed",
+    "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 1;
+    g_cfg.allow_ultra_fast_forward = 1;
     vcr.seek_to_frame = 7;
 
     vr_update_effective_speed_mode();
@@ -99,10 +100,10 @@ TEST_CASE_METHOD(
 }
 
 TEST_CASE_METHOD(
-    VrFixture, "seek_to_frame_uses_fast_forward_when_render_throttling_disabled", "vr_update_effective_speed_mode")
+    VrFixture, "seek_to_frame_uses_fast_forward_when_ultra_fast_forward_disallowed", "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 0;
+    g_cfg.allow_ultra_fast_forward = 0;
     vcr.seek_to_frame = 7;
 
     vr_update_effective_speed_mode();
@@ -113,7 +114,7 @@ TEST_CASE_METHOD(
 TEST_CASE_METHOD(VrFixture, "desired_speed_mode_uses_requested_value_when_not_normal", "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 1;
+    g_cfg.allow_ultra_fast_forward = 1;
     g_r4300.desired_speed_mode.store(CoreSpeedMode::FastForward);
 
     vr_update_effective_speed_mode();
@@ -121,11 +122,11 @@ TEST_CASE_METHOD(VrFixture, "desired_speed_mode_uses_requested_value_when_not_no
     REQUIRE(g_r4300.effective_speed_mode.load() == CoreSpeedMode::FastForward);
 }
 
-TEST_CASE_METHOD(VrFixture, "desired_speed_mode_ultra_fast_forward_downgraded_when_render_throttling_disabled",
+TEST_CASE_METHOD(VrFixture, "desired_speed_mode_ultra_fast_forward_downgraded_when_ultra_fast_forward_disallowed",
     "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 0;
+    g_cfg.allow_ultra_fast_forward = 0;
     g_r4300.desired_speed_mode.store(CoreSpeedMode::UltraFastForward);
 
     vr_update_effective_speed_mode();
@@ -133,11 +134,11 @@ TEST_CASE_METHOD(VrFixture, "desired_speed_mode_ultra_fast_forward_downgraded_wh
     REQUIRE(g_r4300.effective_speed_mode.load() == CoreSpeedMode::FastForward);
 }
 
-TEST_CASE_METHOD(VrFixture, "desired_speed_mode_ultra_fast_forward_preserved_when_render_throttling_enabled",
+TEST_CASE_METHOD(VrFixture, "desired_speed_mode_ultra_fast_forward_preserved_when_ultra_fast_forward_allowed",
     "vr_update_effective_speed_mode")
 {
     g_r4300.effective_speed_mode.store(CoreSpeedMode::Normal);
-    g_cfg.render_throttling = 1;
+    g_cfg.allow_ultra_fast_forward = 1;
     g_r4300.desired_speed_mode.store(CoreSpeedMode::UltraFastForward);
 
     vr_update_effective_speed_mode();
