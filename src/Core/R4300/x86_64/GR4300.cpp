@@ -25,18 +25,19 @@ static int32_t eax, ebx, ecx, edx, esp, ebp, esi, edi;
 
 uint8_t branch_taken;
 
-// EAX holds the store's final address and the register cache is empty.
-static void gen_check_invalidate()
+static void gen_check_invalidate(int32_t address_reg = EAX)
 {
-    mov_m32_reg32((void *)&address, EAX);
+    mov_m32_reg32(&address, address_reg);
     // The helper has no work when this page is already invalid.
-    shr_reg32_imm8(EAX, 12);
-    cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)invalid_code, 0);
-    jne_rj(0);
-    int32_t skip = code_length - 1;
+    shr_reg32_imm8(address_reg, 12);
+    cmp_preg32pimm32_imm8_r11(address_reg, (uintptr_t)invalid_code, 0);
+    jne_near_rj(0);
+    int32_t skip = code_length - 4;
+    write_back_registers_for_call();
     mov_reg64_imm64(EAX, (uintptr_t)dyna_mem_invalidate);
     call_reg64(EAX);
-    rj_patch(skip);
+    reload_registers_after_call();
+    rj_patch_near(skip);
 }
 
 void gennotcompiled()
@@ -1335,47 +1336,208 @@ void genldr()
     gencallinterp((uintptr_t)LDR, 0);
 }
 
+enum class MemorySize
+{
+    Byte,
+    Half,
+    Word,
+    Doubleword,
+};
+
+using MemoryHandler = void (*)();
+
+// R8 holds the guest address. R9 holds the handler pointer on the table path.
+static void gen_rdram_test(MemoryHandler *handlers, MemoryHandler rdram_handler)
+{
+    mov_reg32_reg32(R9, R8);
+    if (fast_memory)
+    {
+        and_reg32_imm32(R9, 0xDF800000);
+        cmp_reg32_imm32(R9, 0x80000000);
+    }
+    else
+    {
+        shr_reg32_imm8(R9, 16);
+        mov_reg32_preg32x4pimm64(R9, R9, (uintptr_t)handlers);
+        mov_reg64_imm64(R10, (uintptr_t)rdram_handler);
+        cmp_reg64_reg64(R9, R10);
+    }
+}
+
+static void gen_memory_handler_call(MemoryHandler *handlers)
+{
+    if (fast_memory)
+    {
+        mov_reg32_reg32(R9, R8);
+        shr_reg32_imm8(R9, 16);
+        mov_reg32_preg32x4pimm64(R9, R9, (uintptr_t)handlers);
+    }
+    call_reg64(R9);
+}
+
+// Use R8/R9 as scratch so normal register allocation continues across the RDRAM path.
+static void gen_integer_load(MemorySize size, bool sign_extend, MemoryHandler *handlers, MemoryHandler rdram_handler)
+{
+    const auto target = (uintptr_t)dst->f.i.rt;
+    const auto base = allocate_register((uintptr_t)dst->f.i.rs);
+    lea_reg32_reg32_imm32(R8, base, dst->f.i.immediate);
+    gen_rdram_test(handlers, rdram_handler);
+    je_near_rj(0);
+    const int32_t fast = code_length - 4;
+
+    write_back_registers_for_call();
+    mov_m64_imm64(&PC, (uintptr_t)(dst + 1));
+    mov_m32_reg32(&address, R8);
+    mov_m64_imm64(&rdword, target);
+    gen_memory_handler_call(handlers);
+    reload_registers_after_call(target);
+
+    switch (size)
+    {
+    case MemorySize::Byte:
+        if (sign_extend)
+            movsx_reg32_m8(R8, (unsigned char *)target);
+        else
+        {
+            mov_reg32_m32(R8, (void *)target);
+            and_reg32_imm32(R8, 0xFF);
+        }
+        break;
+    case MemorySize::Half:
+        if (sign_extend)
+            movsx_reg32_m16(R8, (uint16_t *)target);
+        else
+        {
+            mov_reg32_m32(R8, (void *)target);
+            and_reg32_imm32(R8, 0xFFFF);
+        }
+        break;
+    case MemorySize::Doubleword:
+        mov_reg32_m32(R9, (void *)(target + 4));
+        [[fallthrough]];
+    case MemorySize::Word:
+        mov_reg32_m32(R8, (void *)target);
+        break;
+    }
+
+    jmp_imm_short(0);
+    const int32_t done = code_length - 1;
+
+    rj_patch_near(fast);
+    and_reg32_imm32(R8, 0x7FFFFF);
+    switch (size)
+    {
+    case MemorySize::Byte:
+        xor_reg8_imm8(R8, 3);
+        if (sign_extend)
+            movsx_reg32_8preg32pimm32_r11(R8, R8, (uintptr_t)rdram);
+        else
+            movzx_reg32_8preg32pimm32_r11(R8, R8, (uintptr_t)rdram);
+        break;
+    case MemorySize::Half:
+        xor_reg8_imm8(R8, 2);
+        if (sign_extend)
+            movsx_reg32_16preg32pimm32_r11(R8, R8, (uintptr_t)rdram);
+        else
+            movzx_reg32_16preg32pimm32_r11(R8, R8, (uintptr_t)rdram);
+        break;
+    case MemorySize::Doubleword:
+        mov_reg32_preg32pimm32_r11(R9, R8, (uintptr_t)rdram);
+        mov_reg32_preg32pimm32_r11(R8, R8, (uintptr_t)rdram + 4);
+        break;
+    case MemorySize::Word:
+        mov_reg32_preg32pimm32_r11(R8, R8, (uintptr_t)rdram);
+        break;
+    }
+    rj_patch(done);
+
+    discard_clean_32bit_mappings();
+    if (size == MemorySize::Doubleword || (size == MemorySize::Word && !sign_extend))
+    {
+        int32_t low, high;
+        allocate_64_register_overwrite(target, low, high);
+        mov_reg32_reg32(low, R8);
+        if (size == MemorySize::Doubleword)
+            mov_reg32_reg32(high, R9);
+        else
+            xor_reg32_reg32(high, high);
+    }
+    else
+    {
+        mov_reg32_reg32(allocate_register_w(target), R8);
+    }
+}
+
+static void gen_integer_store(MemorySize size, MemoryHandler *handlers, MemoryHandler rdram_handler)
+{
+    const auto base = allocate_register((uintptr_t)dst->f.i.rs);
+    lea_reg32_reg32_imm32(R8, base, dst->f.i.immediate);
+    const auto target = (uintptr_t)dst->f.i.rt;
+    const auto low = size == MemorySize::Doubleword ? allocate_64_register1(target) : allocate_register(target);
+    const auto high = size == MemorySize::Doubleword ? allocate_64_register2(target) : -1;
+    gen_rdram_test(handlers, rdram_handler);
+    je_near_rj(0);
+    const int32_t fast = code_length - 4;
+
+    write_back_registers_for_call();
+    mov_m32_reg32(&address, R8);
+    switch (size)
+    {
+    case MemorySize::Byte:
+        mov_m8_reg8(&g_byte, low);
+        break;
+    case MemorySize::Half:
+        mov_m16_reg16(&hword, low);
+        break;
+    case MemorySize::Word:
+        mov_m32_reg32(&word, low);
+        break;
+    case MemorySize::Doubleword:
+        mov_m32_reg32(&dword, low);
+        mov_m32_reg32((uint32_t *)&dword + 1, high);
+        break;
+    }
+    mov_m64_imm64(&PC, (uintptr_t)(dst + 1));
+    gen_memory_handler_call(handlers);
+    reload_registers_after_call();
+    mov_reg32_m32(R8, &address);
+
+    jmp_imm_short(0);
+    const int32_t done = code_length - 1;
+
+    rj_patch_near(fast);
+    mov_reg32_reg32(R9, R8);
+    and_reg32_imm32(R9, 0x7FFFFF);
+    switch (size)
+    {
+    case MemorySize::Byte:
+        xor_reg8_imm8(R9, 3);
+        mov_preg32pimm32_reg8_r11(R9, (uintptr_t)rdram, low);
+        break;
+    case MemorySize::Half:
+        xor_reg8_imm8(R9, 2);
+        mov_preg32pimm32_reg16_r11(R9, (uintptr_t)rdram, low);
+        break;
+    case MemorySize::Doubleword:
+        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)rdram + 4, low);
+        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)rdram, high);
+        break;
+    case MemorySize::Word:
+        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)rdram, low);
+        break;
+    }
+    rj_patch(done);
+
+    discard_clean_32bit_mappings();
+    gen_check_invalidate(R8);
+}
+
 void genlb()
 {
 #ifdef INTERPRET_LB
     gencallinterp((uintptr_t)LB, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uint64_t)readmemb);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdramb);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4_r10(EBX, EBX, (uint64_t)readmemb);
-    call_reg64(EBX);
-    movsx_reg32_m8(EAX, (unsigned char *)dst->f.i.rt);
-    jmp_imm_short(0);
-    int32_t jdone = code_length - 1;
-
-    rj_patch_near(jhit);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    xor_reg8_imm8(BL, 3);
-    movsx_reg32_8preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
-    rj_patch(jdone);
-
-    set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Byte, true, readmemb, read_rdramb);
 #endif
 }
 
@@ -1384,42 +1546,7 @@ void genlh()
 #ifdef INTERPRET_LH
     gencallinterp((uintptr_t)LH, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uint64_t)readmemh);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdramh);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4_r10(EBX, EBX, (uint64_t)readmemh);
-    call_reg64(EBX);
-    movsx_reg32_m16(EAX, (uint16_t *)dst->f.i.rt);
-    jmp_imm_short(0);
-    int32_t jdone = code_length - 1;
-
-    rj_patch_near(jhit);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    xor_reg8_imm8(BL, 2);
-    movsx_reg32_16preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
-    rj_patch(jdone);
-
-    set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Half, true, readmemh, read_rdramh);
 #endif
 }
 
@@ -1433,41 +1560,7 @@ void genlw()
 #ifdef INTERPRET_LW
     gencallinterp((uintptr_t)LW, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uint64_t)readmem);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdram);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4_r10(EBX, EBX, (uint64_t)readmem);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));
-    jmp_imm_short(0);
-    int32_t jdone = code_length - 1;
-
-    rj_patch_near(jhit);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
-    rj_patch(jdone);
-
-    set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Word, true, readmem, read_rdram);
 #endif
 }
 
@@ -1476,43 +1569,7 @@ void genlbu()
 #ifdef INTERPRET_LBU
     gencallinterp((uintptr_t)LBU, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uint64_t)readmemb);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdramb);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)readmemb);
-    call_reg64(EBX);
-    mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);
-    and_eax_imm32(0xFF);
-    jmp_imm_short(0);
-    int32_t jdone = code_length - 1;
-
-    rj_patch_near(jhit);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    xor_reg8_imm8(BL, 3);
-    movzx_reg32_8preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
-    rj_patch(jdone);
-
-    set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Byte, false, readmemb, read_rdramb);
 #endif
 }
 
@@ -1521,43 +1578,7 @@ void genlhu()
 #ifdef INTERPRET_LHU
     gencallinterp((uintptr_t)LHU, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)readmemh);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdramh);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)readmemh);
-    call_reg64(EBX);
-    mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);
-    and_eax_imm32(0xFFFF);
-    jmp_imm_short(0);
-    int32_t jdone = code_length - 1;
-
-    rj_patch_near(jhit);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    xor_reg8_imm8(BL, 2);
-    movzx_reg32_16preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
-    rj_patch(jdone);
-
-    set_register_state(EAX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Half, false, readmemh, read_rdramh);
 #endif
 }
 
@@ -1571,43 +1592,7 @@ void genlwu()
 #ifdef INTERPRET_LWU
     gencallinterp((uintptr_t)LWU, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)readmem);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdram);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)readmem);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));
-    jmp_imm_short(0);
-    int32_t jdone = code_length - 1;
-
-    rj_patch_near(jhit);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram);
-    rj_patch(jdone);
-
-    xor_reg32_reg32(EBX, EBX);
-
-    set_64_register_state(EAX, EBX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Word, false, readmem, read_rdram);
 #endif
 }
 
@@ -1616,46 +1601,7 @@ void gensb()
 #ifdef INTERPRET_SB
     gencallinterp((uintptr_t)SB, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_reg8_m8(CL, (unsigned char *)dst->f.i.rt);
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)writememb);
-        cmp_reg32_imm32(EAX, (uintptr_t)write_rdramb);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m8_reg8((unsigned char *)(&g_byte), CL);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)writememb);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(&address));
-    jmp_imm_short(0);
-    int32_t jstore_done = code_length - 1;
-
-    rj_patch_near(jhit);
-    mov_reg32_reg32(EAX, EBX);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    xor_reg8_imm8(BL, 3);
-    mov_preg32pimm32_reg8_r11(EBX, (uintptr_t)rdram, CL);
-
-    rj_patch(jstore_done);
-    // EAX holds the store's target address here. Do the self-modifying-code
-    // invalidation check in C (no 64-bit pointer truncation).
-    gen_check_invalidate();
+    gen_integer_store(MemorySize::Byte, writememb, write_rdramb);
 #endif
 }
 
@@ -1664,46 +1610,7 @@ void gensh()
 #ifdef INTERPRET_SH
     gencallinterp((uintptr_t)SH, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_reg16_m16(CX, (uint16_t *)dst->f.i.rt);
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)writememh);
-        cmp_reg32_imm32(EAX, (uintptr_t)write_rdramh);
-    }
-    je_near_rj(0);
-    int32_t jhit = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m16_reg16((uint16_t *)(&hword), CX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)writememh);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(&address));
-    jmp_imm_short(0);
-    int32_t jstore_done = code_length - 1;
-
-    rj_patch_near(jhit);
-    mov_reg32_reg32(EAX, EBX);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    xor_reg8_imm8(BL, 2);
-    mov_preg32pimm32_reg16_r11(EBX, (uintptr_t)rdram, CX);
-
-    rj_patch(jstore_done);
-    // EAX holds the store's target address here. Do the self-modifying-code
-    // invalidation check in C (no 64-bit pointer truncation).
-    gen_check_invalidate();
+    gen_integer_store(MemorySize::Half, writememh, write_rdramh);
 #endif
 }
 
@@ -1717,45 +1624,7 @@ void gensw()
 #ifdef INTERPRET_SW
     gencallinterp((uintptr_t)SW, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_reg32_m32(ECX, (uint32_t *)dst->f.i.rt);
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)writemem);
-        cmp_reg32_imm32(EAX, (uintptr_t)write_rdram);
-    }
-    je_near_rj(0);
-    int32_t jfast = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m32_reg32((void *)(&word), ECX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)writemem);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(&address));
-    jmp_imm_short(0);
-    int32_t jafter = code_length - 1;
-
-    rj_patch_near(jfast);
-    mov_reg32_reg32(EAX, EBX);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)rdram, ECX);
-
-    rj_patch(jafter);
-    // EAX holds the store's target address here. Do the self-modifying-code
-    // invalidation check in C (no 64-bit pointer truncation).
-    gen_check_invalidate();
+    gen_integer_store(MemorySize::Word, writemem, write_rdram);
 #endif
 }
 
@@ -1902,43 +1771,7 @@ void genld()
 #ifdef INTERPRET_LD
     gencallinterp((uintptr_t)LD, 0);
 #else
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)readmemd);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdramd);
-    }
-    je_near_rj(0);
-    int32_t jfast = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m64_imm64((void *)(&rdword), (uintptr_t)dst->f.i.rt);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)readmemd);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));
-    mov_reg32_m32(ECX, (uint32_t *)(dst->f.i.rt) + 1);
-    jmp_imm_short(0);
-    int32_t jcommon = code_length - 1;
-
-    rj_patch_near(jfast);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)rdram + 4);
-    mov_reg32_preg32pimm32_r11(ECX, EBX, (uintptr_t)rdram);
-
-    rj_patch(jcommon);
-    set_64_register_state(EAX, ECX, (uintptr_t)dst->f.i.rt, 1);
+    gen_integer_load(MemorySize::Doubleword, false, readmemd, read_rdramd);
 #endif
 }
 
@@ -2046,49 +1879,7 @@ void gensd()
 #ifdef INTERPRET_SD
     gencallinterp((uintptr_t)SD, 0);
 #else
-    free_all_registers();
-    simplify_access();
-
-    mov_reg32_m32(ECX, (uint32_t *)dst->f.i.rt);
-    mov_reg32_m32(EDX, ((uint32_t *)dst->f.i.rt) + 1);
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    add_eax_imm32((int32_t)dst->f.i.immediate);
-    mov_reg32_reg32(EBX, EAX);
-    if (fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uint64_t)writememd);
-        cmp_reg32_imm32(EAX, (uintptr_t)write_rdramd);
-    }
-    je_near_rj(0);
-    int32_t jfast = code_length - 4;
-
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_m32_reg32((void *)(&address), EBX);
-    mov_m32_reg32((void *)(&dword), ECX);
-    mov_m32_reg32((uint32_t *)(&dword) + 1, EDX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uint64_t)writememd);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(&address));
-    jmp_imm_short(0);
-    int32_t jafter = code_length - 1;
-
-    rj_patch_near(jfast);
-    mov_reg32_reg32(EAX, EBX);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)rdram + 4, ECX);
-    mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)rdram, EDX);
-
-    rj_patch(jafter);
-    // EAX holds the store's target address here. Do the self-modifying-code
-    // invalidation check in C (no 64-bit pointer truncation).
-    gen_check_invalidate();
+    gen_integer_store(MemorySize::Doubleword, writememd, write_rdramd);
 #endif
 }
 

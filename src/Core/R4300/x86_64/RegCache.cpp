@@ -48,6 +48,49 @@ void free_all_registers()
     }
 }
 
+static void write_back_register(int32_t host)
+{
+    if (r64[host] == -1)
+    {
+        movsxd_reg64_reg32(host, host);
+        mov_m64_reg64((void *)reg_content[host], host);
+    }
+    else
+    {
+        mov_m32_reg32((void *)reg_content[host], host);
+    }
+}
+
+void write_back_registers_for_call()
+{
+    for (int32_t host = 0; host < 8; ++host)
+    {
+        if (!last_access[host] || !dirty[host]) continue;
+
+        for (auto *instr = last_access[host] + 1; instr <= dst; ++instr)
+            instr->reg_cache_infos.needed_registers[host] = (void *)reg_content[host];
+        last_access[host] = dst;
+        write_back_register(host);
+    }
+}
+
+void reload_registers_after_call(uintptr_t overwritten)
+{
+    for (int32_t host = 0; host < 8; ++host)
+    {
+        if (!last_access[host]) continue;
+        if (overwritten && (reg_content[host] == overwritten || reg_content[host] == overwritten + 4)) continue;
+
+        mov_reg32_m32(host, (void *)reg_content[host]);
+    }
+}
+
+void discard_clean_32bit_mappings()
+{
+    for (int32_t host = 0; host < 8; ++host)
+        if (last_access[host] && !dirty[host] && r64[host] == -1) free_register(host);
+}
+
 // this function frees a specific X86 GPR
 void free_register(int32_t reg)
 {
@@ -90,23 +133,10 @@ void free_register(int32_t reg)
 
     if (dirty[reg])
     {
-        if (r64[reg] == -1)
+        write_back_register(reg);
+        if (r64[reg] != -1)
         {
-            // Standalone 32-bit value: the x86 register holds a 32-bit result
-            // whose canonical 64-bit form is its sign extension. 32-bit x86 ALU
-            // ops zero-extend into the upper 32 bits, so storing the raw 64-bit
-            // register would zero-extend (wrong). Sign-extend first.
-            movsxd_reg64_reg32(reg, reg);
-            mov_m64_reg64((void *)reg_content[reg], reg);
-        }
-        else
-        {
-            // 64-bit pair: low and high halves live in two separate x86
-            // registers. Write each as an independent 32-bit store so the high
-            // 32 bits survive (a single 64-bit store of the low register would
-            // zero reg[]'s high dword and drop the high half entirely).
-            mov_m32_reg32((void *)reg_content[reg], reg);
-            mov_m32_reg32((void *)reg_content[r64[reg]], r64[reg]);
+            write_back_register(r64[reg]);
             dirty[r64[reg]] = 0;
         }
         dirty[reg] = 0;
@@ -324,7 +354,7 @@ int32_t is64(uintptr_t addr)
     return -1;
 }
 
-int32_t allocate_register_w(uintptr_t addr)
+static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
 {
     uintptr_t oldest_access = UINTPTR_MAX;
     int32_t reg = 0, i;
@@ -363,7 +393,7 @@ int32_t allocate_register_w(uintptr_t addr)
     // if it's not cached, we take the least recently used register
     for (i = 0; i < 8; i++)
     {
-        if (i != ESP && (uintptr_t)last_access[i] < oldest_access)
+        if (i != ESP && i != exclude && (uintptr_t)last_access[i] < oldest_access)
         {
             oldest_access = (uintptr_t)last_access[i];
             reg = i;
@@ -387,6 +417,18 @@ int32_t allocate_register_w(uintptr_t addr)
     r64[reg] = -1;
 
     return reg;
+}
+
+int32_t allocate_register_w(uintptr_t addr)
+{
+    return allocate_register_for_write(addr, -1);
+}
+
+void allocate_64_register_overwrite(uintptr_t addr, int32_t &low, int32_t &high)
+{
+    low = allocate_register_w(addr);
+    high = allocate_register_for_write(addr + 4, low);
+    set_64_register_state(low, high, addr, 1);
 }
 
 int32_t allocate_64_register1_w(uintptr_t addr)

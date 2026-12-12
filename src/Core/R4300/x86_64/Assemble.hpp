@@ -17,6 +17,10 @@
 #define ESI 6
 #define EDI 7
 
+constexpr int32_t R8 = 8;
+constexpr int32_t R9 = 9;
+constexpr int32_t R10 = 10;
+
 #define AX 0
 #define CX 1
 #define DX 2
@@ -288,6 +292,7 @@ void adc_reg32_m32(uint32_t reg32, void *_m32);
 void sub_m32_imm32(void *_m32, uint32_t imm32);
 void jbe_rj(unsigned char saut);
 void cmp_reg32_reg32(int32_t reg1, int32_t reg2);
+void cmp_reg64_reg64(int32_t reg1, int32_t reg2);
 void or_reg32_imm32(int32_t reg32, uint32_t imm32);
 void adc_reg32_imm32(uint32_t reg32, uint32_t imm32);
 void and_al_imm8(unsigned char imm8);
