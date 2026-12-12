@@ -8,6 +8,7 @@
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
+- Overhauled the piano roll to accept inputs from TASInput.
 - Added tooltips to the TASVideo config dialog.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
 - Added an Overwrite in-place movie toggle for recording over existing input samples.
