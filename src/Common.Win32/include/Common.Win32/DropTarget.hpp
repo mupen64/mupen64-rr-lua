@@ -76,7 +76,7 @@ class Target final : public IDropTarget
 
     bool accepts(const std::optional<std::filesystem::path> &path) const
     {
-        return path && (!options.can_drop || options.can_drop(*path));
+        return IsWindowEnabled(owner) && path && (!options.can_drop || options.can_drop(*path));
     }
 
   public:
@@ -131,13 +131,14 @@ class Target final : public IDropTarget
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject *data, DWORD, POINTL, DWORD *effect) override
     {
         m_dragged_file = read_file(data);
-        layout(true);
+        if (IsWindowEnabled(owner)) layout(true);
         *effect = accepts(m_dragged_file) ? *effect & DROPEFFECT_COPY : DROPEFFECT_NONE;
         return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD *effect) override
     {
+        if (IsWindowEnabled(owner) && !IsWindowVisible(overlay)) layout(true);
         *effect = accepts(m_dragged_file) ? *effect & DROPEFFECT_COPY : DROPEFFECT_NONE;
         return S_OK;
     }
@@ -220,6 +221,10 @@ inline LRESULT CALLBACK owner_proc(HWND hwnd, UINT message, WPARAM wparam, LPARA
 {
     if (message == WM_NCDESTROY)
         detach(hwnd);
+    else if (message == WM_ENABLE && !wparam)
+    {
+        if (auto *target = context(hwnd)) ShowWindow(target->overlay, SW_HIDE);
+    }
     else if (message == drop_message)
     {
         if (auto *target = context(hwnd); target && !target->pending.empty())
