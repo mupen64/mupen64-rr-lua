@@ -16,6 +16,7 @@
 EmuDisplayPainter::EmuDisplayPainter(EmuDisplay *display) : QCanvasPainterItem(display), m_display(display)
 {
     setFlag(ItemHasContents);
+    setFillColor(QColorConstants::Black);
 }
 
 QCanvasPainterItemRenderer *EmuDisplayPainter::createItemRenderer() const
@@ -36,6 +37,7 @@ EmuDisplay::EmuDisplay(QQuickItem *parent)
 void EmuDisplay::reserveSize(uint32_t width, uint32_t height)
 {
     // TODO
+    setImplicitSize(width, height);
 }
 
 void EmuDisplay::readPixels()
@@ -45,7 +47,7 @@ void EmuDisplay::readPixels()
     if (m_context == nullptr) return;
     m_context->readVideoOutput(m_emuFrame);
     setImplicitSize(m_emuFrame.width(), m_emuFrame.height());
-    update();
+    m_painterItem->update();
 }
 
 void EmuDisplay::visibleChangedImpl()

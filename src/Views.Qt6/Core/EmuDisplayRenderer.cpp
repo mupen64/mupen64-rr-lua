@@ -22,7 +22,13 @@ void EmuDisplayRenderer::paint(QCanvasPainter *painter)
 {
     if (!m_emuFrame.isNull())
     {
-        auto emuImage = painter->addImage(m_emuFrame);
-        painter->drawImage(emuImage, 0, 0, emuImage.width(), emuImage.height());
+        auto emuImage = painter->addImage(m_emuFrame, QCanvasPainter::ImageFlag::FlipY);
+        painter->drawImage(emuImage, 0, 0, m_emuFrame.width(), m_emuFrame.height());
+
+    }
+    else {
+        painter->setFillStyle(QColor::fromRgbF(1.0f, 0.5f, 0.0f));
+        painter->circle(100, 100, 50);
+        painter->fill();
     }
 }
