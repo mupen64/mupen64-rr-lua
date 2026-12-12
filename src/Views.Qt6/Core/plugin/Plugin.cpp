@@ -146,6 +146,7 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_init_data->config_path = get_config_path;
 
     m_init_data->request_size = nullptr;
+    m_init_data->apply_input = [](uint8_t, CoreButtons) {};
 
     if (post_init) post_init(m_init_data.get());
 
