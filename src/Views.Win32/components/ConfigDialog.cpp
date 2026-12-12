@@ -595,7 +595,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Suppresses all dialogs and chooses reasonable defaults for multiple-choice dialogs.\nCan cause "
                    "data loss during normal usage; only enable in automation scenarios!",
         GENPROPS(bool, silent_mode)});
-    statusbar_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
+    interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Enum,
         .group_id = interface_group.id,
         .name = "Toast Mode",
         .tooltip = "The way toasts are displayed.\nWindow - Toasts are shown in non-modal windows.\n"
