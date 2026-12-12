@@ -87,6 +87,7 @@ void rj_patch(int32_t disp_pos);
 // so it targets the current emission point. `disp_pos` is the offset of the
 // 4-byte displacement field (code_length-4 right after emitting the jump).
 void rj_patch_near(int32_t disp_pos);
+void defer_slow_path(int32_t branch, int32_t continuation);
 void mov_reg32_imm32(int32_t reg32, uint32_t imm32);
 void mov_reg64_imm64(int32_t reg32, uintptr_t imm64);
 void add_reg64_reg64(uint32_t reg1, uint32_t reg2);

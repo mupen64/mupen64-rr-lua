@@ -17,6 +17,7 @@
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <format>
+#include <vector>
 
 typedef struct _jump_table
 {
@@ -27,8 +28,22 @@ typedef struct _jump_table
 static jump_table *jumps_table = NULL;
 static int32_t jumps_number, max_jumps_number;
 
+struct SlowPath
+{
+    int32_t branch;
+    int32_t continuation;
+    int32_t start;
+    int32_t return_branch;
+};
+
+static std::vector<SlowPath> slow_paths;
+static std::vector<unsigned char> slow_path_code;
+static void emit_slow_paths();
+
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
+    slow_paths.clear();
+    slow_path_code.clear();
     if (block_jumps_table)
     {
         jumps_table = (jump_table *)block_jumps_table;
@@ -68,6 +83,7 @@ void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *bloc
     uint32_t i, real_code_length;
     uintptr_t addr_dest;
     build_wrappers(dest, start, end, block);
+    emit_slow_paths();
     real_code_length = code_length;
 
     for (i = 0; i < jumps_number; i++)
@@ -102,7 +118,7 @@ void debug()
 {
 }
 
-inline void grow_buffer()
+inline void grow_buffer(int32_t required = 0)
 {
     // Copy the FULL old allocation, not the transient `code_length`. During
     // passe2's jump-patching loop, code_length is temporarily rewound to a jump
@@ -113,6 +129,7 @@ inline void grow_buffer()
     // The buffer holds up to `max_code_length` (old) valid bytes, so copy that.
     size_t old_size = max_code_length;
     max_code_length += JUMP_TABLE_SIZE;
+    if (required > max_code_length) max_code_length = required;
     unsigned char *new_buffer = (unsigned char *)realloc_exec(*inst_pointer, old_size, max_code_length);
     if (!new_buffer)
     {
@@ -494,16 +511,50 @@ void rj_patch(int32_t disp_pos)
     (*inst_pointer)[disp_pos] = (unsigned char)(int8_t)rel;
 }
 
+static void patch_rel32(int32_t disp_pos, int32_t target)
+{
+    const int32_t rel = target - (disp_pos + 4);
+    std::memcpy(*inst_pointer + disp_pos, &rel, sizeof(rel));
+}
+
 void rj_patch_near(int32_t disp_pos)
 {
-    // Patch a rel32 displacement (near jcc/jmp) emitted with a placeholder.
-    // `disp_pos` is the offset of the 4-byte displacement field.
-    int32_t rel = code_length - (disp_pos + 4);
-    unsigned char *p = &(*inst_pointer)[disp_pos];
-    p[0] = (unsigned char)(rel & 0xFF);
-    p[1] = (unsigned char)((rel >> 8) & 0xFF);
-    p[2] = (unsigned char)((rel >> 16) & 0xFF);
-    p[3] = (unsigned char)((rel >> 24) & 0xFF);
+    patch_rel32(disp_pos, code_length);
+}
+
+void defer_slow_path(int32_t branch, int32_t continuation)
+{
+    // Emit with the current register cache and guest PC, then set the bytes aside.
+    // All references in the body must be position independent when copied.
+    jmp_imm(0);
+    const auto start = static_cast<int32_t>(slow_path_code.size());
+    const auto return_branch = start + code_length - continuation - 4;
+    slow_paths.push_back({branch, continuation, start, return_branch});
+    slow_path_code.insert(slow_path_code.end(), *inst_pointer + continuation, *inst_pointer + code_length);
+    code_length = continuation;
+}
+
+static void emit_slow_paths()
+{
+    if (slow_paths.empty()) return;
+
+    // The main code ends in a block exit. Guard against falling into a helper
+    // that expects registers prepared by a particular memory instruction.
+    ud2();
+    const int32_t start = code_length;
+    const auto size = static_cast<int32_t>(slow_path_code.size());
+    if (max_code_length - code_length < size) grow_buffer(code_length + size);
+    std::memcpy(*inst_pointer + start, slow_path_code.data(), size);
+    code_length += size;
+
+    for (const auto &path : slow_paths)
+    {
+        patch_rel32(path.branch, start + path.start);
+        patch_rel32(start + path.return_branch, path.continuation);
+    }
+
+    slow_paths.clear();
+    slow_path_code.clear();
 }
 
 void je_rj(unsigned char saut)
