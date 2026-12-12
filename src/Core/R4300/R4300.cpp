@@ -116,10 +116,15 @@ FILE *g_mpak_file;
     if (!invalid_code[address >> 12])                                                                                  \
         if (blocks[address >> 12]->block[(address & 0xFFF) / 4].ops != NOTCOMPILED) invalid_code[address >> 12] = 1;
 
+const CoreCfg &vr_get_sync_config()
+{
+    return vcr.sync_config && g_core->cfg->vcr_adjust_settings_for_sync ? *vcr.sync_config : *g_core->cfg;
+}
+
 bool vr_is_ceqs_effectively_accurate()
 {
     if (g_core->cfg->core_type != 1) return true;
-    return g_core->cfg->c_eq_s_nan_accurate;
+    return vr_get_sync_config().c_eq_s_nan_accurate;
 }
 
 static std::filesystem::path get_save_path(const std::string_view extension)

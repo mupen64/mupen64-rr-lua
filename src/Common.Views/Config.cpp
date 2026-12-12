@@ -175,6 +175,7 @@ static void json_read_file(json &j)
     CORE_VALUE(vcr_readonly)
     CORE_VALUE(vcr_overwrite_in_place)
     CORE_VALUE(vcr_backups)
+    CORE_VALUE(vcr_adjust_settings_for_sync)
     CORE_VALUE(vcr_write_extended_format)
     CORE_VALUE(wait_at_movie_end)
     CORE_VALUE(max_lag)
@@ -276,6 +277,7 @@ static void json_write_file(json &j)
     CORE_VALUE(vcr_readonly)
     CORE_VALUE(vcr_overwrite_in_place)
     CORE_VALUE(vcr_backups)
+    CORE_VALUE(vcr_adjust_settings_for_sync)
     CORE_VALUE(vcr_write_extended_format)
     CORE_VALUE(wait_at_movie_end)
     CORE_VALUE(max_lag)
@@ -482,6 +484,11 @@ void AppConfig::load()
         g_config = AppConfig::default_config();
         save();
     }
+
+    // Migrate old combinations of accuracy flags to Modern mode.
+    const bool modern = g_config.core.c_eq_s_nan_accurate || g_config.core.accurate_rdp_completion;
+    g_config.core.c_eq_s_nan_accurate = modern;
+    g_config.core.accurate_rdp_completion = modern;
 
     config_patch(g_config);
 

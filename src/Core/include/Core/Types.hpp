@@ -335,6 +335,9 @@ struct CoreCfg
     /// </summary>
     int32_t vcr_backups = 1;
 
+    /// Whether playback automatically adjusts settings to try to synchronize the movie.
+    int32_t vcr_adjust_settings_for_sync = 1;
+
     /// <summary>
     /// Whether movies are written using the new extended format.
     /// If disabled, the extended format sections are set to 0.
@@ -596,19 +599,11 @@ union CoreVCRExtendedMovieFlags {
     struct
     {
         /**
-         * Whether the movie was recorded with WiiVC mode enabled.
+         * Emulation accuracy mode.
          */
-        bool wii_vc : 1;
-        /**
-         * Whether the movie was recorded with an accurate implementation of the `c.eq.s` instruction where `(NaN ==
-         * any) == false` instead of `(NaN == any) == true` (legacy behavior).
-         */
-        bool c_eq_s_accurate : 1;
-        /**
-         * Whether the movie was recorded with RDP task completion signalled after RSP task completion, instead of
-         * both being signalled at the same instant (legacy behavior).
-         */
-        bool accurate_rdp_completion : 1;
+        bool modern : 1;
+        bool unused_1 : 1;
+        bool unused_2 : 1;
         bool unused_3 : 1;
         bool unused_4 : 1;
         bool unused_5 : 1;
@@ -637,18 +632,7 @@ struct CoreVCRExtendedMovieData
      */
     uint32_t rerecord_count;
 
-    /**
-     * The CPU counter factor the movie was recorded with. Only valid if the extended version is at least 4.
-     */
-    double cpu_cf;
-
-    /**
-     * The factor by which RCP lag was multiplied when the movie was recorded. Only valid if the extended version is
-     * at least 4.
-     */
-    double rcp_lag_factor;
-
-    uint32_t unused_3;
+    uint8_t reserved[20]{};
 };
 
 /**
@@ -699,7 +683,7 @@ typedef struct CoreVCRMovieHeader
     /**
      * The extended format version. Old movies have it set to <c>0</c>.
      */
-    uint8_t extended_version = 4;
+    uint8_t extended_version = 5;
 
     /**
      * The extended movie flags. Only valid if <c>extended_version != 0</c>.

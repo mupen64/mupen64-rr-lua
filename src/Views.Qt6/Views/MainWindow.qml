@@ -130,6 +130,7 @@ ApplicationWindow {
         options.ceqsNaNAccurate: settingsCore.ceqsNaNAccurate
         options.accurateRDPCompletion: settingsCore.accurateRDPCompletion
         options.vcrBackups: settingsCore.vcrBackups
+        options.vcrAdjustSettingsForSync: settingsCore.vcrAdjustSettingsForSync
         options.vcrWriteExtendedFormat: settingsCore.vcrWriteExtendedFormat
 
         // Config paths
@@ -197,6 +198,8 @@ ApplicationWindow {
 
     ConfigWindow {
         id: winConfig
+        emulationRunning: core.launched
+        movieActive: core.vcrTask !== VCRTask.Idle
         settingsActions: settingsActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths

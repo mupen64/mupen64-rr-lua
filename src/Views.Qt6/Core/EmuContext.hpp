@@ -412,6 +412,8 @@ class EmuOptions : public QObject
     Q_PROPERTY(bool accurateRDPCompletion READ accurateRDPCompletion WRITE setAccurateRdpCompletion NOTIFY
             accurateRDPCompletionChanged)
     Q_PROPERTY(bool vcrBackups READ vcrBackups WRITE setVcrBackups NOTIFY vcrBackupsChanged)
+    Q_PROPERTY(bool vcrAdjustSettingsForSync READ vcrAdjustSettingsForSync WRITE setVcrAdjustSettingsForSync NOTIFY
+            vcrAdjustSettingsForSyncChanged)
     Q_PROPERTY(bool vcrWriteExtendedFormat READ vcrWriteExtendedFormat WRITE setVcrWriteExtendedFormat NOTIFY
             vcrWriteExtendedFormatChanged)
   public:
@@ -536,6 +538,13 @@ class EmuOptions : public QObject
         m_context->m_core_cfg->vcr_backups = value;
         vcrBackupsChanged();
     }
+    bool vcrAdjustSettingsForSync() { return m_context->m_core_cfg->vcr_adjust_settings_for_sync; }
+    void setVcrAdjustSettingsForSync(bool value)
+    {
+        if (value == m_context->m_core_cfg->vcr_adjust_settings_for_sync) return;
+        m_context->m_core_cfg->vcr_adjust_settings_for_sync = value;
+        vcrAdjustSettingsForSyncChanged();
+    }
     bool vcrWriteExtendedFormat() { return m_context->m_core_cfg->vcr_write_extended_format; }
     void setVcrWriteExtendedFormat(bool value)
     {
@@ -561,6 +570,7 @@ class EmuOptions : public QObject
     bool ceqsNaNAccurateChanged();
     bool accurateRDPCompletionChanged();
     bool vcrBackupsChanged();
+    bool vcrAdjustSettingsForSyncChanged();
     bool vcrWriteExtendedFormatChanged();
     bool vcrResetRecordingEnabledChanged();
 

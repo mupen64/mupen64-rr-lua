@@ -51,6 +51,11 @@ struct VCRState
     std::filesystem::path movie_path{};
     CoreVCRTask task = CoreVCRTask::Idle;
 
+    // Only sync-related fields of this snapshot are used by the core.
+    std::optional<CoreCfg> sync_config;
+    bool sync_config_changed = false;
+    bool owns_cheat_layer = false;
+
     bool reset_pending{};
 
     std::optional<size_t> seek_to_frame{};
@@ -88,6 +93,7 @@ struct vcr_freeze_info
 
 struct SyncData
 {
+    bool accuracy_mode_only = false;
     std::optional<bool> wii_vc;
     std::optional<bool> c_eq_s_accurate;
     std::optional<bool> accurate_rdp_completion;
@@ -134,6 +140,7 @@ CoreResult vcr_write_backup();
 CoreResult vcr_stop_all();
 std::filesystem::path vcr_get_path();
 CoreVCRTask vcr_get_task();
+bool vcr_has_sync_override();
 uint32_t vcr_get_length_samples();
 uint32_t vcr_get_length_vis();
 int32_t vcr_get_current_vi();

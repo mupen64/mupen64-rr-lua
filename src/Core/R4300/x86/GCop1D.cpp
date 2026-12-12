@@ -321,7 +321,7 @@ void gencvt_s_d()
     gencallinterp((uint32_t)CVT_S_D, 0);
 #else
     gencheck_cop1_unusable();
-    if (g_core->cfg->wii_vc_emulation)
+    if (vr_get_sync_config().wii_vc_emulation)
     {
         fldcw_m16((uint16_t *)&trunc_mode);
     }
@@ -331,7 +331,7 @@ void gencvt_s_d()
     gencheck_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&reg_cop1_simple[dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
-    if (g_core->cfg->wii_vc_emulation)
+    if (vr_get_sync_config().wii_vc_emulation)
     {
         fldcw_m16((uint16_t *)&rounding_mode);
     }

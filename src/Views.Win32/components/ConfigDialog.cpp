@@ -770,6 +770,29 @@ std::vector<OptionGroup> get_static_option_groups()
         .get_readonly_reason = readonly_when_emu_running,
     });
     core_group.items.emplace_back(OptionItem{
+        .type = OptionItem::Type::Enum,
+        .group_id = core_group.id,
+        .name = "Accuracy Mode",
+        .tooltip = "Legacy preserves emulation behavior for movies dating back to Mupen64 0.5.\n"
+                   "Modern enables the latest accuracy improvements and may change between releases. Its behavior can "
+                   "change between releases, so movies recorded in Modern mode are not guaranteed to sync when played "
+                   "back on older versions of Mupen64.\n"
+                   "Playback automatically uses the movie's recorded sync settings without changing your preferences.",
+        .current_value = OptionItem::WritableProp(
+            [] { return int32_t(g_config.core.c_eq_s_nan_accurate || g_config.core.accurate_rdp_completion); },
+            [](const OptionItem::DataVariant &value) {
+                const auto modern = std::get<int32_t>(value) != 0;
+                g_config.core.c_eq_s_nan_accurate = modern;
+                g_config.core.accurate_rdp_completion = modern;
+            }),
+        .default_value = OptionItem::ReadableProp([] {
+            const auto &cfg = AppConfig::default_config().core;
+            return int32_t(cfg.c_eq_s_nan_accurate || cfg.accurate_rdp_completion);
+        }),
+        .possible_values = {{"Legacy", 0}, {"Modern", 1}},
+        .get_readonly_reason = readonly_when_emu_running,
+    });
+    core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = core_group.id,
         .name = "Undo Savestate Load",
@@ -789,6 +812,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "WiiVC Mode",
         .tooltip = "Enables WiiVC emulation.",
         GENPROPS(bool, core.wii_vc_emulation),
+        .get_readonly_reason = readonly_when_vcr_active,
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -796,6 +820,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Emulate RCP Lag",
         .tooltip = "Enables RCP lag emulation, which is a more accurate emulation of lag frames.",
         GENPROPS(bool, core.rcp_lag_emulation),
+        .get_readonly_reason = readonly_when_vcr_active,
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
@@ -803,6 +828,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "CPU Counter Factor",
         .tooltip = "The CPU counter factor. Higher values reduce effective lag.",
         GENPROPS(double, core.cpu_cf),
+        .get_readonly_reason = readonly_when_vcr_active,
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Number,
@@ -810,6 +836,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "RCP Lag Factor",
         .tooltip = "The RCP lag factor. Lower values reduce effective lag, higher values increase it.",
         GENPROPS(double, core.rcp_lag_factor),
+        .get_readonly_reason = readonly_when_vcr_active,
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
@@ -854,6 +881,14 @@ std::vector<OptionGroup> get_static_option_groups()
     vcr_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = vcr_group.id,
+        .name = "Adjust Settings for Sync",
+        .tooltip = "Automatically adjust emulation settings during playback to try to synchronize movies. "
+                   "Turn this off to keep your chosen settings, which may cause movies to desynchronize.",
+        GENPROPS(bool, core.vcr_adjust_settings_for_sync),
+    });
+    vcr_group.items.emplace_back(OptionItem{
+        .type = OptionItem::Type::Bool,
+        .group_id = vcr_group.id,
         .name = "Movie Backups",
         .tooltip = "Generate a backup of the currently recorded movie when loading a savestate.\nBackups are saved in "
                    "the backups folder.",
@@ -891,27 +926,6 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Whether the Dynamic Recompiler core compiles jumps.",
         GENPROPS(bool, core.is_compiled_jump_enabled),
     });
-    debug_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Bool,
-        .group_id = debug_group.id,
-        .name = "Accurate C.EQ.S",
-        .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
-                   "option for legacy compatibility, where those comparisons return true.\n"
-                   "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
-        GENPROPS(bool, core.c_eq_s_nan_accurate),
-        .get_readonly_reason = readonly_when_emu_running,
-    });
-    debug_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Bool,
-        .group_id = debug_group.id,
-        .name = "Accurate RDP Completion",
-        .tooltip = "Whether RDP task completion is signalled after RSP task completion instead of at the same "
-                   "instant.\nThe RDP consumes the RSP's output, so on hardware it always finishes later. The legacy "
-                   "behaviour signals both at once, but is kept as the default for backwards-compatibility.\nEnabling "
-                   "this desynchronizes movies recorded with the legacy timing.",
-        GENPROPS(bool, core.accurate_rdp_completion),
-        .get_readonly_reason = readonly_when_emu_running,
-    });
 
     return {folders_group, interface_group, statusbar_group, piano_roll_group, seek_group, capture_group, core_group,
         vcr_group, debug_group};
@@ -937,7 +951,7 @@ static void finish_inline_edit(TabContext &ctx, bool commit)
     if (commit)
     {
         const auto &item = g_option_items[ctx.item_index_map.at(index)];
-        if (const auto text = get_window_text(editor))
+        if (const auto text = get_window_text(editor); text && !item.get_readonly_reason().has_value())
         {
             try
             {

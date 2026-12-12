@@ -37,6 +37,7 @@ DelegateChooser {
 
     required property QtObject dataSource
     property double itemWidth
+    property list<string> disabledKeys: []
 
     role: "type"
 
@@ -47,6 +48,8 @@ DelegateChooser {
             id: boolRow
             required property string key
             readonly property string keyName: priv.keyName(key)
+
+            enabled: !root.disabledKeys.includes(keyName)
 
             name: qsTrId(key)
             width: root.itemWidth
@@ -64,6 +67,8 @@ DelegateChooser {
             required property string key
             required property var choices
             readonly property string keyName: priv.keyName(key)
+
+            enabled: !root.disabledKeys.includes(keyName)
 
             name: qsTrId(key)
             width: root.itemWidth
@@ -87,6 +92,8 @@ DelegateChooser {
             required property int to
             property int stepSize: 1
             readonly property string keyName: priv.keyName(key)
+
+            enabled: !root.disabledKeys.includes(keyName)
 
             name: qsTrId(key)
             width: root.itemWidth
@@ -112,6 +119,8 @@ DelegateChooser {
             property int decimals: 2
             readonly property string keyName: priv.keyName(key)
 
+            enabled: !root.disabledKeys.includes(keyName)
+
             name: qsTrId(key)
             width: root.itemWidth
 
@@ -135,6 +144,8 @@ DelegateChooser {
             property string acceptLabel
             property string rejectLabel
             readonly property string keyName: priv.keyName(key)
+
+            enabled: !root.disabledKeys.includes(keyName)
 
             width: root.itemWidth
             title: qsTrId(key)
