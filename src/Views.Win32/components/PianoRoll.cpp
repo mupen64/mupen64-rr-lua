@@ -1249,13 +1249,13 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         piano_roll.hwnd = nullptr;
         break;
     case WM_CLOSE:
-        EndDialog(hwnd, IDCANCEL);
+        DestroyWindow(hwnd);
         break;
     case WM_COMMAND:
         switch (LOWORD(wParam))
         {
         case IDCANCEL:
-            EndDialog(hwnd, IDCANCEL);
+            DestroyWindow(hwnd);
             break;
         default:
             break;
