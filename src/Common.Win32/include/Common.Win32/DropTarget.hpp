@@ -64,16 +64,19 @@ class Target final : public IDropTarget
             }
         }
         ReleaseStgMedium(&medium);
+        if (path)
+        {
+            const auto attributes = GetFileAttributesW(path->c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                !PathMatchSpecW(path->filename().c_str(), options.filter.c_str()))
+                path.reset();
+        }
         return path;
     }
 
     bool accepts(const std::optional<std::filesystem::path> &path) const
     {
-        if (!path) return false;
-        const auto attributes = GetFileAttributesW(path->c_str());
-        return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY) &&
-               PathMatchSpecW(path->filename().c_str(), options.filter.c_str()) &&
-               (!options.can_drop || options.can_drop(*path));
+        return path && (!options.can_drop || options.can_drop(*path));
     }
 
   public:
@@ -87,6 +90,23 @@ class Target final : public IDropTarget
     ~Target()
     {
         if (IsWindow(overlay)) DestroyWindow(overlay);
+    }
+
+    void layout(bool show = false)
+    {
+        if (!show && !IsWindowVisible(overlay)) return;
+        RECT client{};
+        GetClientRect(owner, &client);
+        POINT origin{};
+        ClientToScreen(owner, &origin);
+        RECT previous{};
+        GetWindowRect(overlay, &previous);
+        const bool resized =
+            previous.right - previous.left != client.right || previous.bottom - previous.top != client.bottom;
+        if (!show && !resized && previous.left == origin.x && previous.top == origin.y) return;
+        SetWindowPos(overlay, HWND_TOP, origin.x, origin.y, client.right, client.bottom,
+            SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_NOZORDER));
+        if (show || resized) InvalidateRect(overlay, nullptr, FALSE);
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **object) override
@@ -111,8 +131,7 @@ class Target final : public IDropTarget
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject *data, DWORD, POINTL, DWORD *effect) override
     {
         m_dragged_file = read_file(data);
-        relayout(owner);
-        ShowWindow(overlay, SW_SHOWNOACTIVATE);
+        layout(true);
         *effect = accepts(m_dragged_file) ? *effect & DROPEFFECT_COPY : DROPEFFECT_NONE;
         return S_OK;
     }
@@ -223,13 +242,7 @@ inline LRESULT CALLBACK owner_proc(HWND hwnd, UINT message, WPARAM wparam, LPARA
 inline void relayout(HWND hwnd)
 {
     auto *target = detail::context(hwnd);
-    if (!target) return;
-    RECT rect{};
-    GetClientRect(hwnd, &rect);
-    POINT origin{};
-    ClientToScreen(hwnd, &origin);
-    SetWindowPos(target->overlay, HWND_TOP, origin.x, origin.y, rect.right, rect.bottom, SWP_NOACTIVATE);
-    InvalidateRect(target->overlay, nullptr, FALSE);
+    if (target) target->layout();
 }
 
 /**
