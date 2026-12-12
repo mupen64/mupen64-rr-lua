@@ -334,8 +334,8 @@ void Statusbar::create()
     translations.add("statusbar.state.stopped.tooltip", "The emulator is stopped.", "en-us");
     translations.add("statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
     translations.add("statusbar.sync_override.tooltip",
-        "The emulator is operating in another accuracy mode to try to synchronize this movie.\n\n"
-        "It will return to your chosen accuracy mode when playback stops.",
+        "The emulator is operating with different settings to try to synchronize this movie.\n\n"
+        "It will return to your chosen settings when playback stops.",
         "en-us");
     translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
     translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");
