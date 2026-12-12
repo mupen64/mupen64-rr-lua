@@ -770,6 +770,27 @@ std::vector<OptionGroup> get_static_option_groups()
         .get_readonly_reason = readonly_when_emu_running,
     });
     core_group.items.emplace_back(OptionItem{
+        .type = OptionItem::Type::Enum,
+        .group_id = core_group.id,
+        .name = "Accuracy Mode",
+        .tooltip = "Legacy preserves emulation behavior for movies dating back to Mupen64 0.5.\n"
+        "Modern enables the latest accuracy improvements and may change between releases. Its behavior can change between releases, so movies recorded in Modern mode are not guaranteed to sync when played back on older versions of Mupen64.\n"
+                   "Playback automatically uses the movie's recorded sync settings without changing your preferences.",
+        .current_value = OptionItem::WritableProp(
+            [] { return int32_t(g_config.core.c_eq_s_nan_accurate || g_config.core.accurate_rdp_completion); },
+            [](const OptionItem::DataVariant &value) {
+                const auto modern = std::get<int32_t>(value) != 0;
+                g_config.core.c_eq_s_nan_accurate = modern;
+                g_config.core.accurate_rdp_completion = modern;
+            }),
+        .default_value = OptionItem::ReadableProp([] {
+            const auto &cfg = AppConfig::default_config().core;
+            return int32_t(cfg.c_eq_s_nan_accurate || cfg.accurate_rdp_completion);
+        }),
+        .possible_values = {{"Legacy", 0}, {"Modern", 1}},
+        .get_readonly_reason = readonly_when_emu_running,
+    });
+    core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = core_group.id,
         .name = "Undo Savestate Load",
@@ -890,27 +911,6 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "Compiled Jump",
         .tooltip = "Whether the Dynamic Recompiler core compiles jumps.",
         GENPROPS(bool, core.is_compiled_jump_enabled),
-    });
-    debug_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Bool,
-        .group_id = debug_group.id,
-        .name = "Accurate C.EQ.S",
-        .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
-                   "option for legacy compatibility, where those comparisons return true.\n"
-                   "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
-        GENPROPS(bool, core.c_eq_s_nan_accurate),
-        .get_readonly_reason = readonly_when_emu_running,
-    });
-    debug_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Bool,
-        .group_id = debug_group.id,
-        .name = "Accurate RDP Completion",
-        .tooltip = "Whether RDP task completion is signalled after RSP task completion instead of at the same "
-                   "instant.\nThe RDP consumes the RSP's output, so on hardware it always finishes later. The legacy "
-                   "behaviour signals both at once, but is kept as the default for backwards-compatibility.\nEnabling "
-                   "this desynchronizes movies recorded with the legacy timing.",
-        GENPROPS(bool, core.accurate_rdp_completion),
-        .get_readonly_reason = readonly_when_emu_running,
     });
 
     return {folders_group, interface_group, statusbar_group, piano_roll_group, seek_group, capture_group, core_group,

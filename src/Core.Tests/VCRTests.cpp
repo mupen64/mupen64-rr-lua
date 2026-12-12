@@ -58,6 +58,17 @@ struct VcrFixture
     }
 };
 
+static void set_historical_flag(CoreVCRMovieHeader &header, uint8_t mask, bool value)
+{
+    header.extended_flags.data = value ? header.extended_flags.data | mask : header.extended_flags.data & ~mask;
+}
+
+static void set_historical_timing(CoreVCRMovieHeader &header, double cpu_cf, double rcp_lag_factor)
+{
+    std::memcpy(header.extended_data.reserved, &cpu_cf, sizeof(cpu_cf));
+    std::memcpy(header.extended_data.reserved + sizeof(cpu_cf), &rcp_lag_factor, sizeof(rcp_lag_factor));
+}
+
 static bool is_vcr_lock_held()
 {
     bool unlocked;
@@ -461,16 +472,16 @@ TEST_CASE_METHOD(VcrFixture, "writes_zero_extended_header_when_extended_format_i
     }
 }
 
-TEST_CASE_METHOD(VcrFixture, "stores_zero_rcp_lag_factor_when_emulation_is_disabled", "vcr_start_record")
+TEST_CASE_METHOD(VcrFixture, "records_only_the_mode_in_the_current_extended_format", "vcr_start_record")
 {
-    g_cfg.rcp_lag_emulation = 0;
-    g_cfg.rcp_lag_factor = 1.0;
-
+    const auto modern = GENERATE(false, true);
+    g_cfg.c_eq_s_nan_accurate = modern;
+    g_cfg.accurate_rdp_completion = modern;
     const auto result = vcr_start_record("test.m64", MOVIE_START_FROM_NOTHING, "author", "description");
-
     REQUIRE(result == CoreResult::Res_Ok);
-    REQUIRE(vcr.hdr.extended_data.rcp_lag_factor == 0.0);
-    REQUIRE(vcr.hdr.extended_data.rcp_lag_factor != 1.0);
+    REQUIRE(vcr.hdr.extended_version == 5);
+    REQUIRE(vcr.hdr.extended_flags.data == (modern ? 1 : 0));
+    for (const auto byte : vcr.hdr.extended_data.reserved) REQUIRE(byte == 0);
 }
 
 TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version", "vcr_start_playback")
@@ -507,10 +518,133 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     g_core_params.show_notification = [](const auto &...) {};
 
     REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE_FALSE(vcr.sync_config.has_value());
     REQUIRE(g_last_notification_id == "vcr_newer_movie_format");
     REQUIRE(g_last_notification_message == VCR::extended_format_from_future);
     REQUIRE(g_last_notification_title == "VCR");
     REQUIRE(g_last_notification_tone == CoreMessageTone::Warn);
+}
+
+TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_preferences", "vcr_start_playback")
+{
+    const auto version = GENERATE(0, 1, 2, 3, 4, 5);
+    const auto accurate = GENERATE(false, true);
+    CAPTURE(version, accurate);
+    CoreVCRMovieHeader header{};
+    header.magic = 0x1a34364d;
+    header.version = 3;
+    header.extended_version = version;
+    set_historical_flag(header, 0x01, true);
+    set_historical_flag(header, 0x02, accurate);
+    set_historical_flag(header, 0x04, !accurate);
+    set_historical_timing(header, 2.5, 1.75);
+    if (version == 5)
+    {
+        header.extended_flags.data = accurate ? 1 : 0;
+        std::fill(std::begin(header.extended_data.reserved), std::end(header.extended_data.reserved), 0);
+    }
+    std::memcpy(header.rom_name, ROM_HEADER.nom, sizeof(ROM_HEADER.nom));
+    header.rom_crc1 = ROM_HEADER.CRC1;
+    header.rom_country = ROM_HEADER.Country_code;
+
+    std::ofstream movie("test.m64", std::ios::binary);
+    movie.write(reinterpret_cast<const char *>(&header), sizeof(header));
+    movie.close();
+    REQUIRE(movie.good());
+
+    g_cfg.core_type = 1;
+    g_cfg.c_eq_s_nan_accurate = true;
+    g_cfg.accurate_rdp_completion = true;
+    g_cfg.cpu_cf = 1.5;
+    g_cfg.rcp_lag_emulation = true;
+    g_cfg.rcp_lag_factor = 3.0;
+
+    const auto previous_core_executing = core_executing;
+    core_executing = true;
+    const auto result = vcr_start_playback("test.m64");
+    core_executing = previous_core_executing;
+    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(vcr.sync_config.has_value());
+    REQUIRE(vr_get_sync_config().wii_vc_emulation == (version >= 1 && version <= 4));
+    REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == (version >= 2 && accurate));
+    REQUIRE(vr_get_sync_config().accurate_rdp_completion == (version == 5 ? accurate : version >= 3 && !accurate));
+    REQUIRE(vr_get_sync_config().cpu_cf == (version == 5 ? 1.5 : version == 4 ? 2.5 : 1.0));
+    REQUIRE(vr_get_sync_config().rcp_lag_emulation == (version >= 4));
+    REQUIRE(vr_get_sync_config().rcp_lag_factor == (version == 5 ? 3.0 : version == 4 ? 1.75 : 0.0));
+    REQUIRE(vcr_get_sync_warnings(*vcr_get_sync_data_from_header(header)).empty());
+
+    REQUIRE(g_cfg.wii_vc_emulation == false);
+    REQUIRE(g_cfg.c_eq_s_nan_accurate == true);
+    REQUIRE(g_cfg.accurate_rdp_completion == true);
+    REQUIRE(g_cfg.cpu_cf == 1.5);
+    REQUIRE(g_cfg.rcp_lag_factor == 3.0);
+
+    bool rerecord = false;
+    SECTION("stop playback")
+    {
+    }
+    SECTION("continue recording upgrades to the mode format")
+    {
+        REQUIRE(vcr_continue_recording() == CoreResult::Res_Ok);
+        rerecord = true;
+    }
+    SECTION("read-write savestate load upgrades to the mode format")
+    {
+        vcr.task = CoreVCRTask::Playback;
+        vcr_freeze_info freeze;
+        REQUIRE(vcr_freeze(freeze));
+        g_cfg.vcr_readonly = false;
+        REQUIRE(vcr_unfreeze(freeze) == CoreResult::Res_Ok);
+        rerecord = true;
+    }
+    if (rerecord)
+    {
+        REQUIRE(vcr.sync_config.has_value());
+        const bool modern = version == 5 ? accurate : (version >= 2 && accurate) || (version >= 3 && !accurate);
+        REQUIRE(vcr.hdr.extended_version == 5);
+        REQUIRE(vcr.hdr.extended_flags.data == (modern ? 1 : 0));
+        REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == modern);
+        REQUIRE(vr_get_sync_config().accurate_rdp_completion == modern);
+        for (const auto byte : vcr.hdr.extended_data.reserved) REQUIRE(byte == 0);
+    }
+    REQUIRE(vcr_stop_all() == CoreResult::Res_Ok);
+    REQUIRE_FALSE(vcr.sync_config.has_value());
+    REQUIRE_FALSE(vcr.owns_cheat_layer);
+    REQUIRE(&vr_get_sync_config() == &g_cfg);
+    REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == true);
+    REQUIRE(vr_get_sync_config().accurate_rdp_completion == true);
+    REQUIRE(vr_get_sync_config().cpu_cf == 1.5);
+    REQUIRE(vr_get_sync_config().rcp_lag_factor == 3.0);
+
+    // Compiled comparisons must be regenerated after returning to the user's mode.
+    invalid_code[17] = 0;
+    CoreButtons input{};
+    vcr_on_controller_poll(0, &input);
+    REQUIRE(invalid_code[17] == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "missing_snapshot_does_not_override_settings", "vcr_start_playback")
+{
+    CoreVCRMovieHeader header{};
+    header.magic = 0x1a34364d;
+    header.version = 3;
+    header.start_flags = MOVIE_START_FROM_SNAPSHOT;
+    std::memcpy(header.rom_name, ROM_HEADER.nom, sizeof(ROM_HEADER.nom));
+    header.rom_crc1 = ROM_HEADER.CRC1;
+    header.rom_country = ROM_HEADER.Country_code;
+    std::ofstream movie("test.m64", std::ios::binary);
+    movie.write(reinterpret_cast<const char *>(&header), sizeof(header));
+    movie.close();
+    REQUIRE(movie.good());
+
+    const auto previous_core_executing = core_executing;
+    core_executing = true;
+    const auto result = vcr_start_playback("test.m64");
+    core_executing = previous_core_executing;
+    REQUIRE(result == CoreResult::VCR_InvalidSavestate);
+    REQUIRE_FALSE(vcr.sync_config.has_value());
+    REQUIRE_FALSE(vcr.owns_cheat_layer);
+    REQUIRE(&vr_get_sync_config() == &g_cfg);
 }
 
 #pragma endregion
@@ -1326,11 +1460,10 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_0",
 {
     CoreVCRMovieHeader header{};
     header.extended_version = 0;
-    header.extended_flags.wii_vc = true;
-    header.extended_flags.c_eq_s_accurate = true;
-    header.extended_flags.accurate_rdp_completion = true;
-    header.extended_data.cpu_cf = 2.0;
-    header.extended_data.rcp_lag_factor = 1.5;
+    set_historical_flag(header, 0x01, true);
+    set_historical_flag(header, 0x02, true);
+    set_historical_flag(header, 0x04, true);
+    set_historical_timing(header, 2.0, 1.5);
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
 
@@ -1346,7 +1479,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_1",
 {
     CoreVCRMovieHeader header{};
     header.extended_version = 1;
-    header.extended_flags.wii_vc = true;
+    set_historical_flag(header, 0x01, true);
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
 
@@ -1362,8 +1495,8 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_2",
 {
     CoreVCRMovieHeader header{};
     header.extended_version = 2;
-    header.extended_flags.wii_vc = true;
-    header.extended_flags.c_eq_s_accurate = true;
+    set_historical_flag(header, 0x01, true);
+    set_historical_flag(header, 0x02, true);
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
 
@@ -1379,9 +1512,9 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_3",
 {
     CoreVCRMovieHeader header{};
     header.extended_version = 3;
-    header.extended_flags.wii_vc = false;
-    header.extended_flags.c_eq_s_accurate = true;
-    header.extended_flags.accurate_rdp_completion = true;
+    set_historical_flag(header, 0x01, false);
+    set_historical_flag(header, 0x02, true);
+    set_historical_flag(header, 0x04, true);
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
 
@@ -1397,11 +1530,10 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_4",
 {
     CoreVCRMovieHeader header{};
     header.extended_version = 4;
-    header.extended_flags.wii_vc = true;
-    header.extended_flags.c_eq_s_accurate = false;
-    header.extended_flags.accurate_rdp_completion = true;
-    header.extended_data.cpu_cf = 2.0;
-    header.extended_data.rcp_lag_factor = 1.5;
+    set_historical_flag(header, 0x01, true);
+    set_historical_flag(header, 0x02, false);
+    set_historical_flag(header, 0x04, true);
+    set_historical_timing(header, 2.0, 1.5);
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
 
@@ -1413,10 +1545,27 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_4",
     REQUIRE(sync_data->rcp_lag_factor == 1.5);
 }
 
+TEST_CASE_METHOD(VcrFixture, "decodes_the_mode_bit_without_historical_metadata", "vcr_get_sync_data_from_header")
+{
+    const auto modern = GENERATE(false, true);
+    CoreVCRMovieHeader header{};
+    header.extended_flags.modern = modern;
+    // These bytes are reserved in version 5, even if they look like historical data.
+    set_historical_timing(header, 2.0, 1.5);
+    const auto sync = vcr_get_sync_data_from_header(header);
+    REQUIRE(sync.has_value());
+    REQUIRE(sync->accuracy_mode_only);
+    REQUIRE(sync->c_eq_s_accurate == modern);
+    REQUIRE(sync->accurate_rdp_completion == modern);
+    REQUIRE_FALSE(sync->wii_vc.has_value());
+    REQUIRE_FALSE(sync->cpu_cf.has_value());
+    REQUIRE_FALSE(sync->rcp_lag_factor.has_value());
+}
+
 TEST_CASE_METHOD(VcrFixture, "returns_nullopt_for_invalid_extended_version", "vcr_get_sync_data_from_header")
 {
     CoreVCRMovieHeader header{};
-    header.extended_version = 5;
+    header.extended_version = 6;
 
     const auto sync_data = vcr_get_sync_data_from_header(header);
 

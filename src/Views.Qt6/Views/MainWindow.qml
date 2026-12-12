@@ -197,6 +197,7 @@ ApplicationWindow {
 
     ConfigWindow {
         id: winConfig
+        emulationRunning: core.launched
         settingsActions: settingsActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths

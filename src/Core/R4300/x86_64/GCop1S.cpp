@@ -457,7 +457,10 @@ void genc_eq_s()
 #ifdef INTERPRET_C_EQ_S
     gencallinterp((uintptr_t)C_EQ_S, 0);
 #else
-    gen_ccond_clearjump_s(jne_rj); // C = ordered && equal (always NaN-accurate, matches interpreter)
+    if (vr_get_sync_config().c_eq_s_nan_accurate)
+        gen_ccond_clearjump_s(jne_rj); // C = ordered && equal
+    else
+        gen_ccond_setjump_s(je_rj); // Legacy: C = unordered || equal
 #endif
 }
 

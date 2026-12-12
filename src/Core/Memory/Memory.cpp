@@ -1161,7 +1161,8 @@ void update_SP()
             // release their queue slot before the chain reaches the task that arms the display.
             // The legacy timing stays the default because changing it desynchronizes existing movies.
             add_interrupt_event(SP_INT, sp_int_delay);
-            add_interrupt_event(DP_INT, g_core->cfg->accurate_rdp_completion ? dp_int_accurate_delay : sp_int_delay);
+            add_interrupt_event(
+                DP_INT, vr_get_sync_config().accurate_rdp_completion ? dp_int_accurate_delay : sp_int_delay);
 
             g_core->callbacks.frame();
 

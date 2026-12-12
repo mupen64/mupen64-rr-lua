@@ -19,6 +19,7 @@ inline constexpr auto vcr_missing_rumblepak = "vcr_missing_rumblepak";
 inline constexpr auto vcr_extra_controller_pak = "vcr_extra_controller_pak";
 inline constexpr auto vcr_newer_movie_format = "vcr_newer_movie_format";
 inline constexpr auto vcr_unexpected_extended_flags = "vcr_unexpected_extended_flags";
+inline constexpr auto vcr_sync_settings_applied = "vcr_sync_settings_applied";
 inline constexpr auto vcr_sync_settings_mismatch = "vcr_sync_settings_mismatch";
 inline constexpr auto vcr_cheat_load_failed = "vcr_cheat_load_failed";
 } // namespace CoreNotificationId

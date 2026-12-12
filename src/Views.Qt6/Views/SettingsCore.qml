@@ -5,6 +5,7 @@
  */
 
 import QtCore
+import QtQml
 
 Settings {
     category: "core"
@@ -34,6 +35,12 @@ Settings {
     property bool compiledJumpEnabled: true
     property bool ceqsNaNAccurate: true
     property bool accurateRDPCompletion: true
+
+    Component.onCompleted: {
+        const modern = ceqsNaNAccurate || accurateRDPCompletion;
+        ceqsNaNAccurate = modern;
+        accurateRDPCompletion = modern;
+    }
 
     // Win32 "vcr" -> CoreCfg
     property bool vcrBackups: true

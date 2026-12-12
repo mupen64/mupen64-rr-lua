@@ -392,7 +392,7 @@ void genc_eq_s()
     fld_preg32_dword(EAX);
     fucomip_fpreg(1);
     ffree_fpreg(0);
-    if (g_core->cfg->c_eq_s_nan_accurate)
+    if (vr_get_sync_config().c_eq_s_nan_accurate)
     {
         jp_rj(12);
     }

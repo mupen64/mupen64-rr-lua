@@ -377,7 +377,7 @@ void gencvt_s_d()
     gencallinterp((uintptr_t)CVT_S_D, 0);
 #else
     // WiiVC emulation forces truncation for this narrowing; keep that case interpreted.
-    if (g_core->cfg->wii_vc_emulation)
+    if (vr_get_sync_config().wii_vc_emulation)
     {
         gencallinterp((uintptr_t)CVT_S_D, 0);
         return;
