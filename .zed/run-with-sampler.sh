@@ -6,7 +6,7 @@
 set -euo pipefail
 
 if [[ ! -f build/out/mupen64.exe ]]; then
-    printf 'Build mupen64.exe with the mingw-linux-x64 Debug preset first.\n' >&2
+    printf 'Build mupen64.exe with the mingw-linux-x64-release preset first.\n' >&2
     exit 1
 fi
 
