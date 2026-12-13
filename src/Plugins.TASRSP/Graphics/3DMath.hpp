@@ -8,77 +8,77 @@
 
 #include <cmath>
 #include <cstring>
+#include <xmmintrin.h>
 
-static void mat_cpy(float m0[4][4], float m1[4][4])
+static void mat_cpy(float m0[4][4], const float m1[4][4])
 {
     std::memcpy(m0, m1, 16 * sizeof(float));
 }
 
-static void mat_mul(float m0[4][4], float m1[4][4])
+template <int Lane> static __m128 broadcast_lane(__m128 row)
 {
-    float result[4][4]{};
+    return _mm_shuffle_ps(row, row, _MM_SHUFFLE(Lane, Lane, Lane, Lane));
+}
 
-    for (int row = 0; row < 4; ++row)
-    {
-        for (int col = 0; col < 4; ++col)
-        {
-            for (int k = 0; k < 4; ++k)
-            {
-                result[row][col] += m1[row][k] * m0[k][col];
-            }
-        }
-    }
+static void mat_mul(float m0[4][4], const float m1[4][4])
+{
+    const auto row0 = _mm_loadu_ps(m0[0]);
+    const auto row1 = _mm_loadu_ps(m0[1]);
+    const auto row2 = _mm_loadu_ps(m0[2]);
+    const auto row3 = _mm_loadu_ps(m0[3]);
 
-    for (int row = 0; row < 4; ++row)
+    const __m128 lhs[] = {_mm_loadu_ps(m1[0]), _mm_loadu_ps(m1[1]), _mm_loadu_ps(m1[2]), _mm_loadu_ps(m1[3])};
+
+    for (int i = 0; i < 4; ++i)
     {
-        for (int col = 0; col < 4; ++col)
-        {
-            m0[row][col] = result[row][col];
-        }
+        const auto src = lhs[i];
+
+        auto row = _mm_add_ps(_mm_setzero_ps(), _mm_mul_ps(broadcast_lane<0>(src), row0));
+        row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<1>(src), row1));
+        row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<2>(src), row2));
+        row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<3>(src), row3));
+        _mm_storeu_ps(m0[i], row);
     }
 }
 
-static void vert_transform(float vtx[4], float mtx[4][4])
+static void vert_transform(float vtx[4], const float mtx[4][4])
 {
-    float original_vtx[4];
-
-    std::memcpy(original_vtx, vtx, 4 * sizeof(float));
-
-    vtx[0] = original_vtx[0] * mtx[0][0] + original_vtx[1] * mtx[1][0] + original_vtx[2] * mtx[2][0] + mtx[3][0];
-    vtx[1] = original_vtx[0] * mtx[0][1] + original_vtx[1] * mtx[1][1] + original_vtx[2] * mtx[2][1] + mtx[3][1];
-    vtx[2] = original_vtx[0] * mtx[0][2] + original_vtx[1] * mtx[1][2] + original_vtx[2] * mtx[2][2] + mtx[3][2];
-    vtx[3] = original_vtx[0] * mtx[0][3] + original_vtx[1] * mtx[1][3] + original_vtx[2] * mtx[2][3] + mtx[3][3];
+    const float x = vtx[0];
+    const float y = vtx[1];
+    const float z = vtx[2];
+    float result[4];
+    for (int col = 0; col < 4; ++col)
+    {
+        result[col] = x * mtx[0][col] + y * mtx[1][col] + z * mtx[2][col] + mtx[3][col];
+    }
+    std::memcpy(vtx, result, sizeof result);
 }
 
-static void vec_transform(float vec[3], float mtx[4][4])
+static void vec_transform(float vec[3], const float mtx[4][4])
 {
-    const float temp_x = vec[0];
-    const float temp_y = vec[1];
-    const float temp_z = vec[2];
+    const auto x = _mm_mul_ps(_mm_set1_ps(vec[0]), _mm_loadu_ps(mtx[0]));
+    const auto y = _mm_mul_ps(_mm_set1_ps(vec[1]), _mm_loadu_ps(mtx[1]));
+    const auto z = _mm_mul_ps(_mm_set1_ps(vec[2]), _mm_loadu_ps(mtx[2]));
+    const auto result = _mm_add_ps(_mm_add_ps(x, y), z);
 
-    vec[0] = temp_x * mtx[0][0] + temp_y * mtx[1][0] + temp_z * mtx[2][0];
-    vec[1] = temp_x * mtx[0][1] + temp_y * mtx[1][1] + temp_z * mtx[2][1];
-    vec[2] = temp_x * mtx[0][2] + temp_y * mtx[1][2] + temp_z * mtx[2][2];
+    vec[0] = _mm_cvtss_f32(result);
+    vec[1] = _mm_cvtss_f32(broadcast_lane<1>(result));
+    vec[2] = _mm_cvtss_f32(broadcast_lane<2>(result));
+}
+
+static float dot_product(const float v0[3], const float v1[3])
+{
+    return v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2];
 }
 
 static void vec_normalize(float v[3])
 {
-    const float v0 = v[0];
-    const float v1 = v[1];
-    const float v2 = v[2];
-
-    const float length_squared = v0 * v0 + v1 * v1 + v2 * v2;
-
-    if (length_squared != 0.0f)
+    const float length_squared = dot_product(v, v);
+    if (length_squared != 0.0f) [[likely]]
     {
         const float inverse_length = 1.0f / std::sqrt(length_squared);
-        v[0] = v0 * inverse_length;
-        v[1] = v1 * inverse_length;
-        v[2] = v2 * inverse_length;
+        v[0] *= inverse_length;
+        v[1] *= inverse_length;
+        v[2] *= inverse_length;
     }
-}
-
-static float dot_product(float v0[3], float v1[3])
-{
-    return v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2];
 }
