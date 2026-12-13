@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <qobject.h>
 #include <qtypes.h>
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -140,6 +141,17 @@ LuaWindow *LuaInstance::mainWindow()
     return m_mainWindow.get();
 }
 
+LuaWindow *LuaInstance::findWindow(std::string_view id) const
+{
+    auto it = std::ranges::find(m_windows, id, [](const auto &window) { return std::string_view(window->id()); });
+    return it != m_windows.end() ? it->get() : nullptr;
+}
+
+LuaWindow *LuaInstance::addWindow(std::unique_ptr<LuaWindow> window)
+{
+    return m_windows.emplace_back(std::move(window)).get();
+}
+
 bool LuaInstance::start()
 {
     if (m_running) return false;
@@ -243,9 +255,16 @@ void LuaInstance::stop()
 
     if (m_lua)
     {
+        m_stopping = true;
         invokeCallback(LuaCallbackKey::Stop);
 
-        // like on Windows, the main window is detached rather than closed, so its `closed` callbacks don't run
+        // as on Windows, script-owned windows are closed, running their `closed` callbacks, while the main window is
+        // only detached
+        for (const auto &window : m_windows)
+        {
+            window->close();
+            window->releaseLua();
+        }
         if (m_mainWindow) m_mainWindow->releaseLua();
 
         // references must be released before their state closes
@@ -256,6 +275,8 @@ void LuaInstance::stop()
         auto closing = std::exchange(m_lua, std::nullopt);
         closing.reset();
         m_mainWindow.reset();
+        m_windows.clear();
+        m_stopping = false;
     }
 
     if (m_running)

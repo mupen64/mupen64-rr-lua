@@ -15,6 +15,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <lua.hpp>
 #include <sol/sol.hpp>
@@ -88,6 +90,16 @@ class LuaInstance : public QObject
     /** This script's handle to the main window, or null if the script is not running. */
     LuaWindow *mainWindow();
 
+    EmuDisplay *mainDisplay() const { return m_mainDisplay; }
+
+    /** Whether stop() is running; scripts can't create windows then. */
+    bool isStopping() const { return m_stopping; }
+
+    /** The script-owned window with this id, including closed ones, or null. */
+    LuaWindow *findWindow(std::string_view id) const;
+    /** Takes ownership of a script-owned window until the script stops. */
+    LuaWindow *addWindow(std::unique_ptr<LuaWindow> window);
+
     // Input polls seen by this instance (emu.inputcount).
     quint64 inputCount() const { return m_inputCount; }
 
@@ -136,11 +148,14 @@ class LuaInstance : public QObject
     LuaCallbackMap<LuaCallbackKey> m_callbacks;
     // Outlives the Lua state while it closes, so that finalizers using the window see it closed rather than freed.
     std::unique_ptr<LuaWindow> m_mainWindow;
+    // Closed windows stay here until the script stops, keeping their ids taken, as on Windows.
+    std::vector<std::unique_ptr<LuaWindow>> m_windows;
     QPointer<EmuDisplay> m_mainDisplay;
 
     QString m_path;
     QString m_name;
     bool m_running{false};
+    bool m_stopping{false};
     bool m_trusted{false};
     quint64 m_inputCount{0};
     QString m_logs;

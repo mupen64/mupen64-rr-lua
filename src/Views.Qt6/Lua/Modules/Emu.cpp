@@ -183,6 +183,7 @@ void registerEmuAPIs(sol::state_view &lua)
         reg<"set_hint", setHint>,
         reg<"get_pref", getPref>,
         reg<"main_window", mainWindow>,
+        reg<"create_window", &LuaWindow::luaCreate>,
     });
     // clang-format on
 }

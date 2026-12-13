@@ -11,8 +11,11 @@
 #include <QSize>
 
 #include <algorithm>
+#include <array>
+#include <format>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 
 #include <EmuDisplay.hpp>
 
@@ -48,6 +51,29 @@ void pushEventArgs(lua_State *L, const LuaMouseEventArgs &args)
     setOptional(table, "pressed", args.pressed);
     setOptional(table, "double_click", args.double_click);
     setOptional(table, "triple_click", args.triple_click);
+}
+
+constexpr std::array<std::string_view, 8> ANCHORS{
+    "left", "right", "top", "bottom", "left_full", "right_full", "top_full", "bottom_full"};
+
+/** Reads `table[key]` as a `T`; `name` names the option in errors. */
+template <class T, class Table> T requiredOption(const Table &table, const char *key, std::string_view name)
+{
+    auto value = table.template get<sol::optional<T>>(key);
+    if (!value) throw std::runtime_error(std::format("window option '{}' is missing or has the wrong type", name));
+    return *std::move(value);
+}
+
+/** Like requiredOption, but returns `fallback` when the option is nil. */
+template <class T, class Table> T optionalOption(const Table &table, const char *key, T fallback)
+{
+    if (!table[key].valid()) return fallback;
+    return requiredOption<T>(table, key, key);
+}
+
+int clampSize(int64_t size)
+{
+    return static_cast<int>(std::clamp<int64_t>(size, 1, 32767));
 }
 
 LuaWindow &checkOpen(LuaWindow &self)
@@ -206,6 +232,42 @@ void LuaWindow::disconnectSignals()
 {
     if (m_display) disconnect(m_display, nullptr, this, nullptr);
     if (m_host) disconnect(m_host.get(), nullptr, this, nullptr);
+}
+
+sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table &options)
+{
+    auto *instance = LuaInstance::fromState(L);
+    if (!instance) throw std::runtime_error("script is not running");
+    if (instance->isStopping()) throw std::runtime_error("cannot create windows while the script is stopping");
+
+    auto id = requiredOption<std::string>(options, "id", "id");
+    if (id.empty() || id.contains('\0'))
+        throw std::runtime_error("window option 'id' must be nonempty and contain no NUL bytes");
+    if (instance->findWindow(id)) throw std::runtime_error(std::format("window id already exists: {}", id));
+
+    const auto sizeTable = requiredOption<sol::table>(options, "size", "size");
+    const QSize size(clampSize(requiredOption<int64_t>(sizeTable, "x", "size.x")),
+        clampSize(requiredOption<int64_t>(sizeTable, "y", "size.y")));
+
+    auto anchor = optionalOption<std::string>(options, "anchor", {});
+    if (!anchor.empty() && !std::ranges::contains(ANCHORS, anchor))
+        throw std::runtime_error(std::format("invalid window anchor: {}", anchor));
+
+    const bool minimizable = optionalOption(options, "minimizable", true);
+    const bool maximizable = optionalOption(options, "maximizable", false);
+    const bool closable = optionalOption(options, "closable", true);
+
+    EmuDisplay *mainDisplay = instance->mainDisplay();
+    auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
+    host->setClosable(closable);
+
+    auto *window = instance->addWindow(std::make_unique<LuaWindow>(instance, std::move(id), host));
+    window->m_anchor = std::move(anchor);
+    window->resize(size);
+    host->show();
+
+    window->push(L);
+    return sol::stack_object(L, -1);
 }
 
 void LuaWindow::registerType(sol::state_view &lua)

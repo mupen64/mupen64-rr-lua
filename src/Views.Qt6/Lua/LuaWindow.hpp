@@ -80,6 +80,9 @@ class LuaWindow : public QObject
     /** Registers the `Window` type. */
     static void registerType(sol::state_view &lua);
 
+    /** `emu.create_window`: creates and shows a script-owned window. See `WindowOptions` in `api.lua`. */
+    static sol::stack_object luaCreate(sol::this_state L, const sol::stack_table &options);
+
   private:
     /** Calls the callbacks for `key` with the top `nargs` stack values; stops the script on error. */
     bool invokeCallback(LuaWindowCallback key, int nargs);
@@ -95,6 +98,8 @@ class LuaWindow : public QObject
 
     LuaInstance *m_owner;
     std::string m_id;
+    // TODO(lua-windowing): position the window against the main window.
+    std::string m_anchor;
     // deleted later, as a stop can come from inside one of its event handlers
     std::unique_ptr<LuaWindowHost, DeleteLater> m_host;
     QPointer<EmuDisplay> m_display;
