@@ -20,10 +20,10 @@ namespace InputConversion
 namespace
 {
 
-// The first key of Qt's non-printable range; every key below it is a Unicode code point.
+// keys below this are Unicode code points
 constexpr int special_key_base = 0x01000000;
 
-/** Whether Qt swaps Control and Meta, which it does on macOS so that Key_Control is the Command key. */
+/** Whether Qt swaps Control and Meta (macOS). */
 bool controlMetaSwapped()
 {
 #ifdef Q_OS_MACOS
@@ -43,7 +43,7 @@ template <class Args> void fillModifiers(Args &args, Qt::KeyboardModifiers modif
     args.shift = modifiers.testFlag(Qt::ShiftModifier);
 }
 
-/** Whether a key is a modifier, the only keys identified from native key data. */
+/** Whether a key is a modifier. */
 bool isModifierKey(int key)
 {
     switch (key)
@@ -61,10 +61,7 @@ bool isModifierKey(int key)
     }
 }
 
-/**
- * Identifies a modifier key and its side from the platform's native key data. Scan codes are used where available, as
- * they identify the physical key regardless of layout.
- */
+/** Identifies a modifier key and its side from native key data. */
 std::optional<SDL_Keycode> nativeModifierKey(const QKeyEvent &event)
 {
 #ifdef Q_OS_WIN
@@ -381,7 +378,7 @@ std::optional<LuaKeyEventArgs> keyEventArgs(const QKeyEvent &event)
     args.pressed = pressed;
     args.repeat = pressed && event.isAutoRepeat();
 
-    // platforms disagree on whether a modifier's own event includes it; Win32 includes it
+    // Win32 includes a modifier key in its own event's flags
     switch (args.keycode2.value_or(SDLK_UNKNOWN))
     {
     case SDLK_LSHIFT:
@@ -445,7 +442,7 @@ std::optional<LuaMouseButton> luaMouseButton(Qt::MouseButton button)
 
 std::optional<LuaMouseEventArgs> wheelEventArgs(const QWheelEvent &event)
 {
-    // angleDelta() uses the same units as Win32 (120 per notch); Qt's horizontal axis is reversed from Win32's
+    // same units as Win32; Qt's horizontal axis is reversed
     const QPoint delta = event.angleDelta();
     if (delta.isNull()) return std::nullopt;
 

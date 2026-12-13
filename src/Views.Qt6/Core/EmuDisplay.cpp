@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <type_traits>
@@ -24,8 +25,7 @@
 
 #include "EmuDisplayRenderer.hpp"
 
-// TODO(lua-windowing): temporary, for testing input delivery. Silence with
-// QT_LOGGING_RULES="mupen.display.input=false".
+// TODO(lua-windowing): temporary, for testing input delivery.
 Q_STATIC_LOGGING_CATEGORY(lcDisplayInput, "mupen.display.input")
 
 namespace
@@ -88,7 +88,6 @@ EmuDisplay::EmuDisplay(QQuickItem *parent) : QQuickItem(parent), m_painterItem(n
     connect(this, &EmuDisplay::visibleChanged, this, &EmuDisplay::visibleChangedImpl);
     connect(this, &QQuickItem::windowChanged, this, &EmuDisplay::windowChangedImpl);
 
-    // receive input: the buttons and wheel reported to Lua, hover for the mouse position, and keys while focused
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
     setAcceptHoverEvents(true);
     setFocusPolicy(Qt::StrongFocus);
@@ -118,7 +117,16 @@ void EmuDisplay::setContext(EmuContext *context)
 
 void EmuDisplay::resizeArea(uint32_t width, uint32_t height)
 {
-    setImplicitSize(width, height);
+    setArea(QSize(static_cast<int>(std::min<uint32_t>(width, std::numeric_limits<int>::max())),
+        static_cast<int>(std::min<uint32_t>(height, std::numeric_limits<int>::max()))));
+}
+
+void EmuDisplay::setArea(QSize size)
+{
+    setImplicitSize(size.width(), size.height());
+    if (m_areaSize == size) return;
+    m_areaSize = size;
+    areaSizeChanged();
 }
 
 void EmuDisplay::windowChangedImpl(QQuickWindow *window)
@@ -158,8 +166,7 @@ void EmuDisplay::visibleChangedImpl()
     if (!isVisible())
     {
         // Don't constrain the window when the display is hidden.
-        setImplicitSize(0, 0);
-        // a hidden item gets no more hover or mouse events, and the cursor has no edge to have left through
+        setArea(QSize(0, 0));
         setMousePosition({-1, -1});
     }
 }
@@ -223,14 +230,13 @@ void EmuDisplay::mousePressEvent(QMouseEvent *event)
     forceActiveFocus(Qt::MouseFocusReason);
     setMousePosition(event->position());
     emitMouseInput(m_clickTracker.convert(*event));
-    // accepting the press grabs the mouse, so that mouseMoveEvent keeps tracking it until the release, which is
-    // delivered here too, even outside the display
+    // accepting grabs the mouse, so moves and the release arrive even outside the display
     event->accept();
 }
 
 void EmuDisplay::mouseMoveEvent(QMouseEvent *event)
 {
-    // only delivered while a button is held (during the grab), when hover events stop; tracks the mouse position
+    // only delivered during a grab
     qCDebug(lcDisplayInput).nospace() << "mouseMove pos=" << event->position() << " buttons=" << event->buttons()
                                       << " t=" << event->timestamp();
     setMousePosition(event->position());
@@ -242,7 +248,6 @@ void EmuDisplay::mouseReleaseEvent(QMouseEvent *event)
     qCDebug(lcDisplayInput).nospace() << "mouseRelease pos=" << event->position() << " button=" << event->button()
                                       << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
                                       << " t=" << event->timestamp();
-    // a drag released outside the display keeps its real position there, until the cursor returns
     setMousePosition(event->position());
     emitMouseInput(m_clickTracker.convert(*event));
     event->accept();
@@ -260,14 +265,12 @@ void EmuDisplay::wheelEvent(QWheelEvent *event)
 
 void EmuDisplay::hoverEnterEvent(QHoverEvent *event)
 {
-    // the entry point arrives here rather than as a hover move
     setMousePosition(event->position());
     QQuickItem::hoverEnterEvent(event);
 }
 
 void EmuDisplay::hoverMoveEvent(QHoverEvent *event)
 {
-    // tracks the mouse position, as QCursor::pos() is unreliable on Wayland
     setMousePosition(event->position());
     // qCDebug(lcDisplayInput).nospace() << "hoverMove pos=" << event->position();
     QQuickItem::hoverMoveEvent(event);
@@ -275,9 +278,7 @@ void EmuDisplay::hoverMoveEvent(QHoverEvent *event)
 
 void EmuDisplay::hoverLeaveEvent(QHoverEvent *event)
 {
-    // Also sent when the cursor leaves the window. Qt often reports the last position inside the display here, so place
-    // the cursor just beyond the nearest edge instead, so that hover effects end. The far edges use width + 1 and
-    // height + 1, as hit tests (such as UGUI's) often include the far edge of a rectangle.
+    // move the position just past the nearest edge; +1 on the far edges, as hit tests often include them
     QPointF position = event->position();
     if (contains(position))
     {
