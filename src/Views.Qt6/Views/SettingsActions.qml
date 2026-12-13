@@ -455,7 +455,7 @@ ActionManager {
             diaMoviePlayback.visible,
             // config dialog
             root.winConfig.visible,
-            root.winLua?.visible ?? false
+            // root.winLua?.visible ?? false
         ].some(value => value)
 
         // Tie relevant core states to their UI actions

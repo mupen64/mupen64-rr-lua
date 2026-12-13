@@ -11,53 +11,88 @@
 #include <QSGImageNode>
 #include <qsgnode.h>
 
-EmuDisplay::EmuDisplay(QQuickItem *parent) : QQuickItem(parent), m_frame()
+#include "EmuDisplayRenderer.hpp"
+
+EmuDisplayPainter::EmuDisplayPainter(EmuDisplay *display) : QCanvasPainterItem(display), m_display(display)
 {
-    setFlags(QQuickItem::ItemHasContents);
-    connect(this, &EmuDisplay::visibleChanged, this, &EmuDisplay::visibleChangedImpl);
+    setFlag(ItemHasContents);
+    setFillColor(QColorConstants::Black);
 }
-void EmuDisplay::reserveSize(uint32_t width, uint32_t height)
+
+QCanvasPainterItemRenderer *EmuDisplayPainter::createItemRenderer() const
 {
-    // constrains minimum size for layout.
+    return new EmuDisplayRenderer();
+}
+
+EmuDisplay::EmuDisplay(QQuickItem *parent) : QQuickItem(parent), m_painterItem(new EmuDisplayPainter(this))
+{
+    connect(this, &EmuDisplay::visibleChanged, this, &EmuDisplay::visibleChangedImpl);
+    connect(this, &QQuickItem::windowChanged, this, &EmuDisplay::windowChangedImpl);
+
+    m_painterItem->setPosition({0, 0});
+    m_painterItem->setSize(size());
+    connect(this, &EmuDisplay::widthChanged, m_painterItem, [this] { m_painterItem->setWidth(width()); });
+    connect(this, &EmuDisplay::heightChanged, m_painterItem, [this] { m_painterItem->setHeight(height()); });
+}
+
+void EmuDisplay::setContext(EmuContext *context)
+{
+    if (m_context == context) return;
+    if (m_context != nullptr) disconnect(m_context, nullptr, this, nullptr);
+
+    m_context = context;
+    m_videoSource = m_context ? m_context->videoSource() : nullptr;
+    if (m_context)
+    {
+        // tie in any signals for rendering
+        connect(m_context, &EmuContext::launchedChanged, this, &EmuDisplay::launchedChangedImpl);
+    }
+    clearFrame();
+
+    contextChanged();
+}
+
+void EmuDisplay::resizeArea(uint32_t width, uint32_t height)
+{
     setImplicitSize(width, height);
 }
 
-void EmuDisplay::readPixels()
+void EmuDisplay::windowChangedImpl(QQuickWindow *window)
 {
-    static int counter = 10;
-
-    if (m_context == nullptr) return;
-    m_context->readVideoOutput(m_frame);
-    update();
+    disconnect(m_frameSwappedConnection);
+    // frameSwapped is emitted on the render thread; the connection queues it to this object's (GUI) thread.
+    if (window)
+        m_frameSwappedConnection = connect(window, &QQuickWindow::frameSwapped, this, &EmuDisplay::frameSwappedImpl);
 }
 
-QSGNode *EmuDisplay::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
+void EmuDisplay::launchedChangedImpl(bool launched)
 {
-    auto *window = this->window();
+    clearFrame();
+    // start the frame loop; frameSwappedImpl() keeps it going while the ROM runs
+    if (launched) m_painterItem->update();
+}
 
-    if (m_frame.isNull()) return nullptr;
+void EmuDisplay::frameSwappedImpl()
+{
+    if (m_context == nullptr || !m_context->isLaunched()) return;
 
-    auto *imageNode = (oldNode) ? static_cast<QSGImageNode *>(oldNode) : window->createImageNode();
+    // Request another frame, so that the display keeps reading the video plugin at the screen's refresh rate, as the
+    // Win32 render thread does. Reads are skipped while the plugin's frame sequence is unchanged.
+    m_painterItem->update();
+    m_context->notifyDisplayFrame();
+}
 
-    // set texture from current frame
-    imageNode->setTexture(window->createTextureFromImage(m_frame));
-    imageNode->setOwnsTexture(true);
-
-    // set display bounding boxes
-    imageNode->setSourceRect(QRectF(QPoint(0, 0), m_frame.size()));
-    imageNode->setRect(boundingRect());
-
-    // OpenGL returns pixel data flipped, reflip the texture
-    imageNode->setTextureCoordinatesTransform(QSGImageNode::MirrorVertically);
-
-    return imageNode;
+void EmuDisplay::clearFrame()
+{
+    m_clearPending = true;
+    m_painterItem->update();
 }
 
 void EmuDisplay::visibleChangedImpl()
 {
     if (!isVisible())
     {
-        // Don't constrain when we're not visible.
+        // Don't constrain the window when the display is hidden.
         setImplicitSize(0, 0);
     }
 }

@@ -87,11 +87,16 @@ endif()
 
 target_compile_definitions(Mupen64RR_Plugins_TASRSP PRIVATE
     PLUGIN_NAMESPACE=BuiltinTAS::TASRSP
-    # g_plugin=M64RRBuiltinTASRSPPlugin
 )
 
 if (MUPEN64RR_BUILD_WIN32)
-    target_sources(Mupen64RR_Plugins_TASRSP PRIVATE Graphics/MicrocodeDialog_Win32.cpp Graphics/Resource.rc)
-    target_compile_definitions(Mupen64RR_Plugins_TASRSP PRIVATE TASRSP_MICROCODE_DIALOG)
-    target_link_libraries(Mupen64RR_Plugins_TASRSP PRIVATE Mupen64RR_Plugins_Win32_Common)
+    target_sources(Mupen64RR_Plugins_TASRSP PRIVATE
+        Graphics/MicrocodeDialog_Win32.cpp Graphics/Resource.rc
+    )
+    target_compile_definitions(Mupen64RR_Plugins_TASRSP PRIVATE
+        TASRSP_MICROCODE_DIALOG
+    )
+    target_link_libraries(Mupen64RR_Plugins_TASRSP PRIVATE
+        Mupen64RR_Plugins_Win32_Common
+    )
 endif()

@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "../LuaInstance.hpp"
-#include "../LuaInternal.hpp"
+#include "LuaInstance.hpp"
+#include "LuaInternal.hpp"
 
 #include <cstddef>
 
@@ -112,6 +112,7 @@ sol::object getPref(sol::this_state L, std::string_view pref)
 {
     using namespace std::string_view_literals;
     if (!qGuiApp) throw std::runtime_error("Qt not initialized!");
+    // TODO: simplify this somehow
     if (pref == "theme"sv)
     {
         bool isDark = qGuiApp->palette().color(QPalette::Window).lightness() < 128;

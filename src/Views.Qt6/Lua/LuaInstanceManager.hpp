@@ -60,13 +60,7 @@ class LuaInstanceManager : public QAbstractListModel
     Q_INVOKABLE void restartAll();
     Q_INVOKABLE void clearAll();
 
-    void dispatchUpdateScreen();
-    void dispatchVI();
-    void dispatchInput(int controllerIndex);
-    void dispatchInterval();
-    void dispatchReset();
-    void dispatchSaveState();
-    void dispatchLoadState();
+    template <LuaCallbackKey Key, class... Args> void dispatchCallback(Args &&...args);
 
   signals:
     void countChanged();
@@ -81,3 +75,11 @@ class LuaInstanceManager : public QAbstractListModel
     QList<LuaInstance *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
 };
+
+template <LuaCallbackKey Key, class... Args> void LuaInstanceManager::dispatchCallback(Args &&...args)
+{
+    for (auto *inst : m_instances)
+    {
+        if (inst->isRunning()) inst->dispatchCallback<Key>(std::forward<Args>(args)...);
+    }
+}

@@ -22,15 +22,6 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
-    },
-    {
-      "name": "vcpkg-linux-appimage",
-      "description": "Linux: build for host architecture, dependencies from vcpkg (build for release only)",
-
-      "inherits": "vcpkg-linux-release",
-      "cacheVariables": {
-        "VCPKG_TARGET_TRIPLET": "x64-linux-release"
-      }
     }
   ]
 }

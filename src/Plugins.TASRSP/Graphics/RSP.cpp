@@ -11,6 +11,8 @@
 #include "CRC.hpp"
 #include "VI.hpp"
 
+#include <cstring>
+
 RSPInfo RSP;
 M64RRSpec::PluginInit *graphics_plugin;
 void RSP_LoadMatrix(f32 mtx[4][4], u32 address)

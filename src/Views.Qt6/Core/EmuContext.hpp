@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <functional>
 #include <future>
 #include <mutex>
@@ -22,6 +23,7 @@
 
 #include "CoreEnums.hpp"
 #include "RomManager.hpp"
+#include "VideoSource.hpp"
 
 class EmuOptions;
 class EmuPaths;
@@ -189,12 +191,14 @@ class EmuContext : public QQuickItem
     Q_INVOKABLE EmuPaths *paths();
 
     /**
-     * @brief Calls the video plugin's `ReadVideo` function, reading out to an image.
-     * @note May reallocate the image if needed.
-     *
-     * @param image The image to read to.
+     * @brief The source of frames from the video plugin, for the display to read on its render thread.
      */
-    void readVideoOutput(QImage &image);
+    std::shared_ptr<VideoSource> videoSource() const { return m_video_source; }
+
+    /**
+     * @brief Called by the display once per displayed frame while a ROM is running; emits displayFrame().
+     */
+    void notifyDisplayFrame();
 
     // Lua-related state
     // ============================================
@@ -235,24 +239,6 @@ class EmuContext : public QQuickItem
     // -> callbacks.emu_launched_changed
     void launchedChanged(bool value);
 
-    // -> callbacks.vi
-    void luaVI();
-
-    // -> callbacks.input
-    void luaInput(int32_t index);
-
-    // -> callbacks.interval
-    void luaInterval();
-
-    // -> callbacks.save_state
-    void luaSaveState();
-
-    // -> callbacks.load_state
-    void luaLoadState();
-
-    // -> callbacks.reset
-    void luaReset();
-
     // -> callbacks.emu_paused_changed
     void pausedChanged(bool value);
 
@@ -285,6 +271,32 @@ class EmuContext : public QQuickItem
 
     // -> .wait_at_movie_end
     void waitAtMovieEndChanged(bool value);
+
+    // Lua signals
+    // ==========================
+
+    // -> callbacks.vi
+    void newVI();
+
+    // -> callbacks.input
+    void overrideInput(int32_t index);
+
+    // -> callbacks.interval
+    void interval();
+
+    // -> callbacks.save_state
+    void stateSaved();
+
+    // -> callbacks.load_state
+    void stateLoaded();
+
+    // -> callbacks.reset
+    void emuReset();
+
+    /**
+     * @brief Emitted once per displayed frame while a ROM is running.
+     */
+    void displayFrame();
 
     // extra properties
     // ==========================
@@ -338,7 +350,13 @@ class EmuContext : public QQuickItem
      */
     void openInfoDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
+  protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
   private:
+    // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
+    bool m_quit_after_close{false};
+
     int registerDialog(std::move_only_function<void(int)> finish);
     void cancelPendingDialogs();
     void startDialogForCoreResult(CoreResult result);
@@ -353,12 +371,18 @@ class EmuContext : public QQuickItem
     bool luaApplyControllerInput(int32_t controller, CoreButtons *input);
     /** Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
+    /**
+     * Emits overrideInput() on the GUI thread and waits for its handlers (the Lua atinput callbacks) to finish, so
+     * that joypad.set() calls made in them apply to this input poll. Called on the core thread.
+     */
+    void luaDispatchInputBlocking(int32_t controller);
 
     CoreCfg *m_core_cfg;
     CoreParams *m_core_params;
     CoreCtx *m_core_ctx;
 
-    mutable std::mutex m_read_video_mutex;
+    // locked while the video plugin is loaded or unloaded, see VideoSource
+    std::shared_ptr<VideoSource> m_video_source;
 
     // Lua controller overrides (joypad.set), protected against the core thread
     mutable std::mutex m_lua_controller_mutex;
@@ -367,7 +391,6 @@ class EmuContext : public QQuickItem
     CoreButtons m_lua_last_controller_data[4]{};
 
     std::optional<PluginSet> m_plugins;
-    M64RRSpec::PtrReadVideo m_fn_read_video;
     M64RRSpec::PtrVerticalInterrupt m_fn_vertical_interrupt{};
 
     QPointer<RomManager> m_rom_manager;
