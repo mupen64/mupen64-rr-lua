@@ -18,33 +18,35 @@
 namespace
 {
 
-template <class T> void setOptional(sol::table &table, const char *key, const std::optional<T> &value)
+template <class T> void setOptional(sol::stack_table &table, const char *key, const std::optional<T> &value)
 {
-    if (value) table[key] = *value;
+    if (value) table.raw_set(key, *value);
 }
+
+// Each leaves the table on the stack; it is built there to avoid a registry reference.
 
 void pushEventArgs(lua_State *L, const LuaKeyEventArgs &args)
 {
-    sol::table table(L, sol::new_table{0, 9});
-    table.set("ctrl", args.ctrl, "alt", args.alt, "shift", args.shift, "meta", args.meta, "repeat", args.repeat);
+    // new table is pushed to the top of the stack
+    sol::stack_table table(L, sol::new_table{0, 9});
+    table.raw_set("ctrl", args.ctrl, "alt", args.alt, "shift", args.shift, "meta", args.meta, "repeat", args.repeat);
     setOptional(table, "keycode", args.keycode);
     setOptional(table, "keycode2", args.keycode2);
     setOptional(table, "pressed", args.pressed);
     setOptional(table, "text", args.text);
-    table.push(L);
 }
 
 void pushEventArgs(lua_State *L, const LuaMouseEventArgs &args)
 {
-    sol::table table(L, sol::new_table{0, 12});
-    table.set("x", args.x, "y", args.y, "ctrl", args.ctrl, "alt", args.alt, "shift", args.shift, "meta", args.meta);
+    // new table is pushed to the top of the stack
+    sol::stack_table table(L, sol::new_table{0, 12});
+    table.raw_set("x", args.x, "y", args.y, "ctrl", args.ctrl, "alt", args.alt, "shift", args.shift, "meta", args.meta);
     setOptional(table, "x_wheel", args.x_wheel);
     setOptional(table, "y_wheel", args.y_wheel);
     setOptional(table, "button", args.button);
     setOptional(table, "pressed", args.pressed);
     setOptional(table, "double_click", args.double_click);
     setOptional(table, "triple_click", args.triple_click);
-    table.push(L);
 }
 
 LuaWindow &checkOpen(LuaWindow &self)
@@ -180,7 +182,8 @@ void LuaWindow::disconnectInput()
 void LuaWindow::registerType(sol::state_view &lua)
 {
     // clang-format off
-    lua.new_usertype<LuaWindow>("Window", sol::no_constructor,
+    lua.new_usertype<LuaWindow>("Window",
+        sol::no_constructor,
         "atpaint", subscribe<LuaWindowCallback::Paint>,
         "atkey", subscribe<LuaWindowCallback::Key>,
         "atmouse", subscribe<LuaWindowCallback::Mouse>,

@@ -5,6 +5,7 @@
  */
 #include "LuaInternal.hpp"
 #include "EmuContext.hpp"
+#include "LuaUtils.hpp"
 #include <Core/API.hpp>
 #include <cstdint>
 

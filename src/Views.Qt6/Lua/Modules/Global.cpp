@@ -5,6 +5,7 @@
  */
 #include "LuaInstance.hpp"
 #include "LuaInternal.hpp"
+#include "LuaUtils.hpp"
 #include <cstddef>
 
 #include <QtTypes>
