@@ -11,7 +11,6 @@
 #include <QSize>
 #include <QPointer>
 #include <QQuickItem>
-#include <QQuickWindow>
 
 #include <cstdint>
 #include <memory>
@@ -51,6 +50,7 @@ class EmuDisplay : public QQuickItem
     Q_PROPERTY(EmuContext *context READ context WRITE setContext NOTIFY contextChanged)
     Q_PROPERTY(QSize areaSize READ areaSize NOTIFY areaSizeChanged)
     Q_PROPERTY(QPointF mousePosition READ mousePosition NOTIFY mousePositionChanged)
+    Q_PROPERTY(bool showEmu READ showEmu WRITE setShowEmu NOTIFY showEmuChanged)
   public:
     // Inherited stuff
     // ============================================
@@ -64,6 +64,10 @@ class EmuDisplay : public QQuickItem
     EmuContext *context() const { return m_context; }
 
     void setContext(EmuContext *context);
+
+    /** Whether the emulator's frame is drawn; off for windows that only show Lua drawing. */
+    bool showEmu() const { return m_showEmu; }
+    void setShowEmu(bool showEmu);
 
     // Graphics updates
     // ============================================
@@ -99,6 +103,7 @@ class EmuDisplay : public QQuickItem
     // ============================================
     void contextChanged();
     void areaSizeChanged();
+    void showEmuChanged();
 
     // Input
     // ============================================
@@ -135,10 +140,9 @@ class EmuDisplay : public QQuickItem
   private:
     friend class EmuDisplayRenderer;
     void visibleChangedImpl();
-    void windowChangedImpl(QQuickWindow *window);
     void launchedChangedImpl(bool launched);
-    /** Called on the GUI thread after each frame of the window is shown. */
-    void frameSwappedImpl();
+    /** Queued to the GUI thread by the renderer for each frame it renders while m_frameLoop is set. */
+    void frameRenderedImpl();
     void clearFrame();
     /** Emits keyInput() for the key and for any text it types. */
     void emitKeyInput(const QKeyEvent &event);
@@ -149,12 +153,16 @@ class EmuDisplay : public QQuickItem
 
     QCanvasPainterItem *m_painterItem;
     QPointer<EmuContext> m_context;
-    QMetaObject::Connection m_frameSwappedConnection;
 
-    // Picked up by the renderer in synchronizeData() when a clear is pending: call clearFrame() after changing it.
+    // The fields below are read by the renderer in synchronizeData(), while the GUI thread is blocked.
+
+    // Call clearFrame() after changing it, so the renderer drops the old source's frame.
     std::shared_ptr<VideoSource> m_videoSource;
-    // Set by clearFrame(); the renderer drops its frame, picks up m_videoSource and resets this in synchronizeData().
+    // Set by clearFrame(); the renderer drops its frame and resets this.
     bool m_clearPending{false};
+    bool m_showEmu{true};
+    // While set, the renderer requests another frame after each one; set while a ROM is running.
+    bool m_frameLoop{false};
 
     InputConversion::ClickTracker m_clickTracker;
     QPointF m_mousePosition{-1, -1};

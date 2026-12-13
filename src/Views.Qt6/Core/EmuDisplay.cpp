@@ -17,7 +17,6 @@
 #include <QKeyEvent>
 #include <QLoggingCategory>
 #include <QMouseEvent>
-#include <QQuickWindow>
 #include <QString>
 #include <QWheelEvent>
 #include <QSGImageNode>
@@ -86,7 +85,6 @@ QCanvasPainterItemRenderer *EmuDisplayPainter::createItemRenderer() const
 EmuDisplay::EmuDisplay(QQuickItem *parent) : QQuickItem(parent), m_painterItem(new EmuDisplayPainter(this))
 {
     connect(this, &EmuDisplay::visibleChanged, this, &EmuDisplay::visibleChangedImpl);
-    connect(this, &QQuickItem::windowChanged, this, &EmuDisplay::windowChangedImpl);
 
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
     setAcceptHoverEvents(true);
@@ -105,6 +103,7 @@ void EmuDisplay::setContext(EmuContext *context)
 
     m_context = context;
     m_videoSource = m_context ? m_context->videoSource() : nullptr;
+    m_frameLoop = m_context && m_context->isLaunched();
     if (m_context)
     {
         // tie in any signals for rendering
@@ -130,30 +129,25 @@ void EmuDisplay::setArea(QSize size)
     areaSizeChanged();
 }
 
-void EmuDisplay::windowChangedImpl(QQuickWindow *window)
+void EmuDisplay::setShowEmu(bool showEmu)
 {
-    disconnect(m_frameSwappedConnection);
-    // frameSwapped is emitted on the render thread; the connection queues it to this object's (GUI) thread.
-    if (window)
-        m_frameSwappedConnection = connect(window, &QQuickWindow::frameSwapped, this, &EmuDisplay::frameSwappedImpl);
+    if (showEmu == m_showEmu) return;
+    m_showEmu = showEmu;
+    clearFrame();
+    showEmuChanged();
 }
 
 void EmuDisplay::launchedChangedImpl(bool launched)
 {
+    m_frameLoop = launched;
+    // also starts the frame loop, which the renderer keeps going while m_frameLoop is set
     clearFrame();
     if (launched) forceActiveFocus(Qt::OtherFocusReason);
-    // start the frame loop; frameSwappedImpl() keeps it going while the ROM runs
-    if (launched) m_painterItem->update();
 }
 
-void EmuDisplay::frameSwappedImpl()
+void EmuDisplay::frameRenderedImpl()
 {
-    if (m_context == nullptr || !m_context->isLaunched()) return;
-
-    // Request another frame, so that the display keeps reading the video plugin at the screen's refresh rate, as the
-    // Win32 render thread does. Reads are skipped while the plugin's frame sequence is unchanged.
-    m_painterItem->update();
-    m_context->notifyDisplayFrame();
+    if (m_context) m_context->notifyDisplayFrame();
 }
 
 void EmuDisplay::clearFrame()
