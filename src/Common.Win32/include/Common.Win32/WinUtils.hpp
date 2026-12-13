@@ -20,8 +20,19 @@
 #include <Common.Win32/Common.hpp>
 #include <Common/IOUtils.hpp>
 #include <shobjidl.h>
-#include <wil/resource.h>
 #include <spdlog/spdlog.h>
+
+// NOTE: Fix for GCC
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__)
+#pragma push_macro("__annotation")
+#ifndef __annotation
+#define __annotation(...) ((void)0)
+#endif
+#endif
+#include <wil/resource.h>
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__)
+#pragma pop_macro("__annotation")
+#endif
 
 #define ComboBox_ResetContentKeepEdit(hwnd)                                                                            \
     do                                                                                                                 \

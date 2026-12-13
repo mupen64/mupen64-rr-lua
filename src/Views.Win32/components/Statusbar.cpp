@@ -27,7 +27,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <wil/resource.h>
 #include <Common.Win32/BetterStatusbar.hpp>
 #include <atomic>
 #include <array>
