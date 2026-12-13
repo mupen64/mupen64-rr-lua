@@ -740,6 +740,15 @@ void mov_reg64_preg64(int32_t dst, int32_t base)
     put8(((dst & 7) << 3) | (base & 7));
 }
 
+void mov_reg64_preg64pimm32(int32_t dst, int32_t base, int32_t disp)
+{
+    put8(0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1));
+    put8(0x8B);
+    put8(0x80 | ((dst & 7) << 3) | (base & 7));
+    if ((base & 7) == ESP) put8(0x24);
+    put32(disp);
+}
+
 void jmp_imm(int32_t saut)
 {
     put8(0xE9);
@@ -932,6 +941,18 @@ void cmp_m32_imm8(void *_m32, unsigned char imm8)
     put8(0x83);
     put8(0x3B);
     put8(imm8);
+}
+
+void cmp_m8_imm8(const void *mem, uint8_t imm)
+{
+    if (!try_r15_mem(mem, 7, false, 0x80, false))
+    {
+        mov_r11_imm64((uintptr_t)mem);
+        put8(0x41);
+        put8(0x80);
+        put8(0x3B);
+    }
+    put8(imm);
 }
 
 void cmp_eax_imm32(uint32_t imm32)
