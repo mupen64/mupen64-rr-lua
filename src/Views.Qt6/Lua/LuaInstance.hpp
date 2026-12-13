@@ -12,6 +12,7 @@
 #include <qqmlintegration.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -21,7 +22,11 @@
 #include <Common/StrUtils.hpp>
 #include <Core/Types.hpp>
 
+#include <EmuDisplay.hpp>
+
 #include "LuaCallbackList.hpp"
+
+class LuaWindow;
 
 enum class LuaCallbackKey : uint8_t
 {
@@ -74,6 +79,15 @@ class LuaInstance : public QObject
 
     lua_State *state() const { return m_lua ? m_lua->lua_state() : nullptr; }
 
+    /** The handler that callbacks pass errors through. */
+    const sol::reference &errorHandler() const { return m_errorHandler; }
+
+    /** The display that `emu.main_window()` wraps; takes effect from the next start. */
+    void setMainDisplay(EmuDisplay *display);
+
+    /** This script's handle to the main window, or null if the script is not running. */
+    LuaWindow *mainWindow();
+
     // Input polls seen by this instance (emu.inputcount).
     quint64 inputCount() const { return m_inputCount; }
 
@@ -91,6 +105,9 @@ class LuaInstance : public QObject
     bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
 
     template <LuaCallbackKey Key, class... Args> void dispatchCallback(Args &&...args);
+
+    /** Logs an error raised by a callback. */
+    void logCallbackError(const sol::error &err);
 
   signals:
     void nameChanged();
@@ -117,6 +134,9 @@ class LuaInstance : public QObject
     // Saved before any script runs, as scripts can overwrite sol's default handler.
     sol::reference m_errorHandler;
     LuaCallbackMap<LuaCallbackKey> m_callbacks;
+    // Outlives the Lua state while it closes, so that finalizers using the window see it closed rather than freed.
+    std::unique_ptr<LuaWindow> m_mainWindow;
+    QPointer<EmuDisplay> m_mainDisplay;
 
     QString m_path;
     QString m_name;

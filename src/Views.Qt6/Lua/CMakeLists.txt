@@ -16,6 +16,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "LuaCallbackList.cpp"
         "LuaInstance.hpp"
         "LuaInstanceManager.hpp"
+        "LuaWindow.hpp"
         "Resources.hpp"
 
         "Modules/Global.cpp"
@@ -25,6 +26,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "LuaInstance.cpp"
         "LuaInstanceManager.cpp"
         "LuaInternal.cpp"
+        "LuaWindow.cpp"
         "LuaInternal.hpp"
         "Resources.cpp"
 )

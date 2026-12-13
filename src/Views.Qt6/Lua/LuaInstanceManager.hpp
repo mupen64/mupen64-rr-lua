@@ -13,6 +13,7 @@
 #include <Core/Types.hpp>
 #include "LuaInstance.hpp"
 #include "EmuContext.hpp"
+#include "EmuDisplay.hpp"
 
 class LuaInstanceManager : public QAbstractListModel
 {
@@ -21,6 +22,7 @@ class LuaInstanceManager : public QAbstractListModel
 
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(EmuContext *context READ context WRITE setContext NOTIFY contextChanged)
+    Q_PROPERTY(EmuDisplay *mainDisplay READ mainDisplay WRITE setMainDisplay NOTIFY mainDisplayChanged)
     Q_PROPERTY(QList<LuaInstance *> instances READ instances NOTIFY instancesChanged)
 
   public:
@@ -49,6 +51,10 @@ class LuaInstanceManager : public QAbstractListModel
     EmuContext *context() const { return m_context; }
     void setContext(EmuContext *ctx);
 
+    /** The display that scripts get from `emu.main_window()`. */
+    EmuDisplay *mainDisplay() const { return m_mainDisplay; }
+    void setMainDisplay(EmuDisplay *display);
+
     Q_INVOKABLE LuaInstance *addInstance(const QString &path, bool autoStart = false);
     Q_INVOKABLE void removeInstance(int index);
     Q_INVOKABLE void removeInstance(LuaInstance *instance);
@@ -65,6 +71,7 @@ class LuaInstanceManager : public QAbstractListModel
   signals:
     void countChanged();
     void contextChanged();
+    void mainDisplayChanged();
     void instancesChanged();
     void instanceAdded(LuaInstance *instance);
     void instanceRemoved(LuaInstance *instance);
@@ -74,6 +81,7 @@ class LuaInstanceManager : public QAbstractListModel
 
     QList<LuaInstance *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
+    QPointer<EmuDisplay> m_mainDisplay{nullptr};
 };
 
 template <LuaCallbackKey Key, class... Args> void LuaInstanceManager::dispatchCallback(Args &&...args)

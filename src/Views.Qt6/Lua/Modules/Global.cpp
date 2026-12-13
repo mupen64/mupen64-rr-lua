@@ -43,7 +43,11 @@ void print(sol::this_state L, sol::variadic_args args)
 
 void registerGlobalAPIs(sol::state_view &lua)
 {
-    lua.set_function("print", print);
+    // clang-format off
+    setGlobalFunctions(lua, {
+        reg<"print", print>,
+    });
+    // clang-format on
 }
 
 } // namespace LuaInternal

@@ -150,6 +150,7 @@ ApplicationWindow {
     LuaInstanceManager {
         id: luaManager
         context: core
+        mainDisplay: coreDisplay
     }
 
     // Settings objects

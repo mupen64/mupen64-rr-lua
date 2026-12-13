@@ -205,29 +205,29 @@ void EmuDisplay::setMousePosition(QPointF position)
 
 void EmuDisplay::keyPressEvent(QKeyEvent *event)
 {
-    qCDebug(lcDisplayInput).nospace() << "keyPress key=" << Qt::Key(event->key()) << " text=" << event->text()
-                                      << " modifiers=" << event->modifiers() << " scan=" << Qt::hex
-                                      << event->nativeScanCode() << " vk=" << event->nativeVirtualKey() << Qt::dec
-                                      << " repeat=" << event->isAutoRepeat() << " t=" << event->timestamp();
+    // qCDebug(lcDisplayInput).nospace() << "keyPress key=" << Qt::Key(event->key()) << " text=" << event->text()
+    //                                   << " modifiers=" << event->modifiers() << " scan=" << Qt::hex
+    //                                   << event->nativeScanCode() << " vk=" << event->nativeVirtualKey() << Qt::dec
+    //                                   << " repeat=" << event->isAutoRepeat() << " t=" << event->timestamp();
     emitKeyInput(*event);
     event->accept();
 }
 
 void EmuDisplay::keyReleaseEvent(QKeyEvent *event)
 {
-    qCDebug(lcDisplayInput).nospace() << "keyRelease key=" << Qt::Key(event->key()) << " text=" << event->text()
-                                      << " modifiers=" << event->modifiers() << " scan=" << Qt::hex
-                                      << event->nativeScanCode() << " vk=" << event->nativeVirtualKey() << Qt::dec
-                                      << " repeat=" << event->isAutoRepeat() << " t=" << event->timestamp();
+    // qCDebug(lcDisplayInput).nospace() << "keyRelease key=" << Qt::Key(event->key()) << " text=" << event->text()
+    //                                   << " modifiers=" << event->modifiers() << " scan=" << Qt::hex
+    //                                   << event->nativeScanCode() << " vk=" << event->nativeVirtualKey() << Qt::dec
+    //                                   << " repeat=" << event->isAutoRepeat() << " t=" << event->timestamp();
     emitKeyInput(*event);
     event->accept();
 }
 
 void EmuDisplay::mousePressEvent(QMouseEvent *event)
 {
-    qCDebug(lcDisplayInput).nospace() << "mousePress pos=" << event->position() << " button=" << event->button()
-                                      << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
-                                      << " t=" << event->timestamp();
+    // qCDebug(lcDisplayInput).nospace() << "mousePress pos=" << event->position() << " button=" << event->button()
+    //                                   << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
+    //                                   << " t=" << event->timestamp();
     forceActiveFocus(Qt::MouseFocusReason);
     setMousePosition(event->position());
     emitMouseInput(m_clickTracker.convert(*event));
@@ -238,17 +238,17 @@ void EmuDisplay::mousePressEvent(QMouseEvent *event)
 void EmuDisplay::mouseMoveEvent(QMouseEvent *event)
 {
     // only delivered during a grab
-    qCDebug(lcDisplayInput).nospace() << "mouseMove pos=" << event->position() << " buttons=" << event->buttons()
-                                      << " t=" << event->timestamp();
+    // qCDebug(lcDisplayInput).nospace() << "mouseMove pos=" << event->position() << " buttons=" << event->buttons()
+    //                                   << " t=" << event->timestamp();
     setMousePosition(event->position());
     event->accept();
 }
 
 void EmuDisplay::mouseReleaseEvent(QMouseEvent *event)
 {
-    qCDebug(lcDisplayInput).nospace() << "mouseRelease pos=" << event->position() << " button=" << event->button()
-                                      << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
-                                      << " t=" << event->timestamp();
+    // qCDebug(lcDisplayInput).nospace() << "mouseRelease pos=" << event->position() << " button=" << event->button()
+    //                                   << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
+    //                                   << " t=" << event->timestamp();
     setMousePosition(event->position());
     emitMouseInput(m_clickTracker.convert(*event));
     event->accept();
@@ -256,9 +256,9 @@ void EmuDisplay::mouseReleaseEvent(QMouseEvent *event)
 
 void EmuDisplay::wheelEvent(QWheelEvent *event)
 {
-    qCDebug(lcDisplayInput).nospace() << "wheel pos=" << event->position() << " angleDelta=" << event->angleDelta()
-                                      << " pixelDelta=" << event->pixelDelta() << " phase=" << event->phase()
-                                      << " inverted=" << event->inverted() << " modifiers=" << event->modifiers();
+    // qCDebug(lcDisplayInput).nospace() << "wheel pos=" << event->position() << " angleDelta=" << event->angleDelta()
+    //                                   << " pixelDelta=" << event->pixelDelta() << " phase=" << event->phase()
+    //                                   << " inverted=" << event->inverted() << " modifiers=" << event->modifiers();
     setMousePosition(event->position());
     emitMouseInput(InputConversion::wheelEventArgs(*event));
     event->accept();
@@ -272,8 +272,8 @@ void EmuDisplay::hoverEnterEvent(QHoverEvent *event)
 
 void EmuDisplay::hoverMoveEvent(QHoverEvent *event)
 {
-    setMousePosition(event->position());
     // qCDebug(lcDisplayInput).nospace() << "hoverMove pos=" << event->position();
+    setMousePosition(event->position());
     QQuickItem::hoverMoveEvent(event);
 }
 
@@ -298,7 +298,7 @@ void EmuDisplay::hoverLeaveEvent(QHoverEvent *event)
             position.setY(height() + 1);
     }
     // TODO(lua-windowing): temporary, for testing input delivery.
-    qCDebug(lcDisplayInput).nospace() << "hoverLeave pos=" << event->position() << " -> mousePosition " << position;
+    // qCDebug(lcDisplayInput).nospace() << "hoverLeave pos=" << event->position() << " -> mousePosition " << position;
     setMousePosition(position);
     QQuickItem::hoverLeaveEvent(event);
 }

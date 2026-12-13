@@ -5,6 +5,7 @@
  */
 #include "LuaInstance.hpp"
 #include "LuaInternal.hpp"
+#include "LuaWindow.hpp"
 #include "Resources.hpp"
 
 #include <lua.hpp>
@@ -117,9 +118,26 @@ bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_referen
 void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
 {
     m_callbacks[key].invoke(state(), nargs, [this](const sol::error &err) {
-        appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
+        logCallbackError(err);
         return true;
     });
+}
+
+void LuaInstance::logCallbackError(const sol::error &err)
+{
+    appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
+}
+
+void LuaInstance::setMainDisplay(EmuDisplay *display)
+{
+    m_mainDisplay = display;
+}
+
+LuaWindow *LuaInstance::mainWindow()
+{
+    if (!m_lua) return nullptr;
+    if (!m_mainWindow) m_mainWindow = std::make_unique<LuaWindow>(this, m_mainDisplay);
+    return m_mainWindow.get();
 }
 
 bool LuaInstance::start()
@@ -175,6 +193,7 @@ bool LuaInstance::start()
         LuaInternal::registerEmuAPIs(lua);
         LuaInternal::registerMemoryAPIs(lua);
         LuaInternal::registerJoypadAPIs(lua);
+        LuaWindow::registerType(lua);
 
         // import inspect.lua
         if (!check(lua.safe_script(LuaResources::inspect(), sol::script_pass_on_error, "=inspect.lua"))) return false;
@@ -226,12 +245,17 @@ void LuaInstance::stop()
     {
         invokeCallback(LuaCallbackKey::Stop);
 
+        // like on Windows, the main window is detached rather than closed, so its `closed` callbacks don't run
+        if (m_mainWindow) m_mainWindow->releaseLua();
+
         // references must be released before their state closes
         m_callbacks.clear();
         m_errorHandler.reset();
 
         // free the Lua state; m_lua is emptied first so finalizers can't register callbacks on the closing state
         auto closing = std::exchange(m_lua, std::nullopt);
+        closing.reset();
+        m_mainWindow.reset();
     }
 
     if (m_running)

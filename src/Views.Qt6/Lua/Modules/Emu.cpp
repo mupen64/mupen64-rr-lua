@@ -17,6 +17,7 @@
 #include <lua.hpp>
 
 #include "LuaInternal.hpp"
+#include "LuaWindow.hpp"
 #include "EmuContext.hpp"
 
 namespace LuaInternal
@@ -140,33 +141,49 @@ sol::object getPref(sol::this_state L, std::string_view pref)
     return sol::nil;
 }
 
+sol::object mainWindow(sol::this_state L)
+{
+    auto *inst = getInstance(L);
+    auto *window = inst ? inst->mainWindow() : nullptr;
+    if (!window) throw std::runtime_error("script is not running");
+
+    window->push(L);
+    return sol::stack::pop<sol::object>(L);
+}
+
+// static const luaL_Reg funcs[] = {
+//     LuaInternal::reg<"atvi", handleCallback<LuaCallbackKey::VI>>,
+//     {nullptr, nullptr}
+// };
+
 } // namespace
 
 void registerEmuAPIs(sol::state_view &lua)
 {
     // clang-format off
-    lua.create_named_table("emu",
-        "atvi", handleCallback<LuaCallbackKey::VI>,
-        "atupdatescreen", handleCallback<LuaCallbackKey::UpdateScreen>,
-        "atinput", handleCallback<LuaCallbackKey::Input>,
-        "atstop", handleCallback<LuaCallbackKey::Stop>,
-        "atinterval", handleCallback<LuaCallbackKey::Interval>,
-        "atreset", handleCallback<LuaCallbackKey::Reset>,
-        "atsavestate", handleCallback<LuaCallbackKey::SaveState>,
-        "atloadstate", handleCallback<LuaCallbackKey::LoadState>,
-        "framecount", frameCount,
-        "samplecount", sampleCount,
-        "inputcount", inputCount,
-        "pause", pause,
-        "getpause", getPause,
-        "speed", speed,
-        "getspeed", getSpeed,
-        "get_speed_mode", getSpeedMode,
-        "set_speed_mode", setSpeedMode,
-        "get_hint", getHint,
-        "set_hint", setHint,
-        "get_pref", getPref
-    );
+    createNamedFunctionTable(lua, "emu", {
+        reg<"atvi", handleCallback<LuaCallbackKey::VI>>,
+        reg<"atupdatescreen", handleCallback<LuaCallbackKey::UpdateScreen>>,
+        reg<"atinput", handleCallback<LuaCallbackKey::Input>>,
+        reg<"atstop", handleCallback<LuaCallbackKey::Stop>>,
+        reg<"atinterval", handleCallback<LuaCallbackKey::Interval>>,
+        reg<"atreset", handleCallback<LuaCallbackKey::Reset>>,
+        reg<"atsavestate", handleCallback<LuaCallbackKey::SaveState>>,
+        reg<"atloadstate", handleCallback<LuaCallbackKey::LoadState>>,
+        reg<"framecount", frameCount>,
+        reg<"samplecount", sampleCount>,
+        reg<"inputcount", inputCount>,
+        reg<"pause", pause>,
+        reg<"getpause", getPause>,
+        reg<"speed", speed>,
+        reg<"getspeed", getSpeed>,
+        reg<"get_speed_mode", getSpeedMode>,
+        reg<"set_speed_mode", setSpeedMode>,
+        reg<"get_hint", getHint>,
+        reg<"set_hint", setHint>,
+        reg<"get_pref", getPref>,
+        reg<"main_window", mainWindow>,
+    });
     // clang-format on
 }
 
