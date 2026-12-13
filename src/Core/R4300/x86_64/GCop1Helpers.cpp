@@ -13,160 +13,155 @@
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/Gcop1Helpers.hpp>
 #include <cstdint>
-#include <format>
+#include <type_traits>
 
 uint32_t g_saved_mxcsr = 0, g_scratch_mxcsr = 0;
 
 const int32_t g_n64_rounding_modes[4] = {MUP_ROUND_NEAREST, MUP_ROUND_TRUNC, MUP_ROUND_CEIL, MUP_ROUND_FLOOR};
-
-static void patch_jump(uint32_t addr, uint32_t target)
-{
-    int32_t diff = target - addr;
-    if (diff < -128 || diff > 127)
-    {
-        g_core->log_error(std::format("[Dynarec] FATAL: patch_jump rel8 out of range ({}) at addr={}", diff, addr));
-        abort();
-    }
-    (*inst_pointer)[addr - 1] = (unsigned char)(diff & 0xFF);
-}
 
 static void gencall_noret(void (*fn)())
 {
     mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
     mov_reg64_imm64(EAX, (uintptr_t)fn);
     call_reg64(EAX);
+    // COMPAT: Trap if exception dispatch returns to the faulting JIT instruction.
     ud2();
 }
 
-// --- SSE single-precision denormal/NaN checks (FP JIT port) ---
-// Bit masks to compute abs()/copysign() on a 32-bit float held in an xmm register.
-static uint32_t sse_abs_mask_s = 0x7FFFFFFF;
-static uint32_t sse_sign_mask_s = 0x80000000;
+static constexpr uint32_t sse_abs_mask_s = 0x7FFFFFFF;
+static constexpr uint32_t sse_sign_mask_s = 0x80000000;
+static constexpr uint64_t sse_abs_mask_d = 0x7FFFFFFFFFFFFFFFULL;
+static constexpr uint64_t sse_sign_mask_d = 0x8000000000000000ULL;
 
-// Mirrors CHECK_INPUT for the single-precision input at *(&reg_cop1_simple[X]) == fpr_slot.
-// Fails (fail_float_input) on denormal-nonzero or NaN; passes normal/inf/zero. Gated on
-// float_exception_emulation at compile time, like the x87 helpers. Clobbers EAX/EBX, xmm1-3.
-void gencheck_input_s(void *fpr_slot)
+template <typename Float> static constexpr bool single = std::is_same_v<Float, float>;
+
+template <typename Float> static constexpr auto load_fp = single<Float> ? movss_xmm_preg64 : movsd_xmm_preg64;
+
+template <typename Float> static constexpr auto store_fp = single<Float> ? movss_preg64_xmm : movsd_preg64_xmm;
+
+template <typename Float> static constexpr auto and_fp = single<Float> ? andps_xmm_xmm : andpd_xmm_xmm;
+
+template <typename Float> static constexpr auto compare_fp = single<Float> ? ucomiss_xmm_xmm : ucomisd_xmm_xmm;
+
+template <typename Float> static void gen_abs(int32_t xmm)
 {
-    if (!g_core->cfg->float_exception_emulation) return;
+    const void *mask = single<Float> ? (const void *)&sse_abs_mask_s : (const void *)&sse_abs_mask_d;
+    mov_reg64_imm64(EBX, (uintptr_t)mask);
+    load_fp<Float>(2, EBX);
+    and_fp<Float>(2, xmm); // xmm2 = |x|
+}
 
-    mov_reg64_m64(EAX, fpr_slot); // EAX = float* (the FPR pointer)
-    movss_xmm_preg64(1, EAX);     // xmm1 = x
-    mov_reg64_imm64(EBX, (uintptr_t)&sse_abs_mask_s);
-    movss_xmm_preg64(2, EBX);
-    andps_xmm_xmm(1, 2); // xmm1 = |x|
-    mov_reg64_imm64(EBX, (uintptr_t)&largest_denormal_float);
-    movss_xmm_preg64(3, EBX);
-    ucomiss_xmm_xmm(1, 3);
-    ja_rj(0); // |x| > largest -> pass (normal/inf)
-    uint32_t jpass1 = code_length;
-    xorps_xmm_xmm(2, 2); // xmm2 = 0
-    ucomiss_xmm_xmm(1, 2);
-    jp_rj(0); // NaN -> fail
-    uint32_t jfail = code_length;
-    je_rj(0); // |x| == 0 -> pass (zero)
-    uint32_t jpass2 = code_length;
-    // denormal-nonzero falls through here -> fail (NaN jumps here too)
-    patch_jump(jfail, code_length);
+template <typename Float> static void gen_compare_abs(int32_t xmm)
+{
+    gen_abs<Float>(xmm);
+    const void *largest_denormal =
+        single<Float> ? (const void *)&largest_denormal_float : (const void *)&largest_denormal_double;
+    mov_reg64_imm64(EBX, (uintptr_t)largest_denormal);
+    load_fp<Float>(3, EBX);
+    // COMPAT: The comparison uses the current MXCSR, including denormals-are-zero.
+    compare_fp<Float>(2, 3);
+}
+
+template <typename Float> static void gencheck_input(int32_t xmm)
+{
+    gen_compare_abs<Float>(xmm);
+    ja_rj(0); // Normal or infinity.
+    const auto normal = code_length - 1;
+
+    xorps_xmm_xmm(3, 3);
+    compare_fp<Float>(2, 3);
+    jp_rj(0); // NaN.
+    const auto nan = code_length - 1;
+    je_rj(0); // Either sign of zero.
+    const auto zero = code_length - 1;
+
+    rj_patch(nan); // Denormals fall through here too.
     gencall_noret(fail_float_input);
-    patch_jump(jpass1, code_length);
-    patch_jump(jpass2, code_length);
+    rj_patch(normal);
+    rj_patch(zero);
 }
 
-// Mirrors CHECK_OUTPUT for the single-precision result at fpr_slot. When |x| <= largest:
-// NaN -> fail_float_output; otherwise flush x to copysign(0, x) in place. Normal/inf unchanged.
-void gencheck_output_s(void *fpr_slot)
+template <typename Float> static void genload_checked(void *fpr_slot, int32_t xmm)
 {
+    mov_reg64_m64(EAX, fpr_slot);
+    load_fp<Float>(xmm, EAX);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<Float>(xmm);
+}
+
+template <typename Float> static void genstore_checked(void *fpr_slot, int32_t xmm)
+{
+    mov_reg64_m64(EAX, fpr_slot);
+    // COMPAT: The raw result is visible in fd before the output check can raise an exception.
+    store_fp<Float>(EAX, xmm);
     if (!g_core->cfg->float_exception_emulation) return;
 
-    mov_reg64_m64(EAX, fpr_slot); // EAX = float* (fd pointer)
-    movss_xmm_preg64(1, EAX);     // xmm1 = x
-    mov_reg64_imm64(EBX, (uintptr_t)&sse_abs_mask_s);
-    movss_xmm_preg64(2, EBX);
-    andps_xmm_xmm(1, 2); // xmm1 = |x|
-    mov_reg64_imm64(EBX, (uintptr_t)&largest_denormal_float);
-    movss_xmm_preg64(3, EBX);
-    ucomiss_xmm_xmm(1, 3);
-    ja_rj(0); // |x| > largest -> done (no change)
-    uint32_t jdone1 = code_length;
-    jp_rj(0); // NaN -> fail
-    uint32_t jfail = code_length;
-    // denormal/zero -> flush to copysign(0, x):
-    movss_xmm_preg64(2, EAX); // xmm2 = original x (keeps sign)
-    mov_reg64_imm64(EBX, (uintptr_t)&sse_sign_mask_s);
-    movss_xmm_preg64(3, EBX);
-    andps_xmm_xmm(2, 3);      // xmm2 = sign(x) = +-0.0
-    movss_preg64_xmm(EAX, 2); // store +-0.0 -> *fd
-    jmp_imm_short(0);         // -> done
-    uint32_t jdone2 = code_length;
-    // fail:
-    patch_jump(jfail, code_length);
+    gen_compare_abs<Float>(xmm);
+    ja_rj(0); // Normal or infinity.
+    const auto normal = code_length - 1;
+    jp_rj(0); // NaN.
+    const auto nan = code_length - 1;
+
+    const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
+    mov_reg64_imm64(EBX, (uintptr_t)mask);
+    load_fp<Float>(2, EBX);
+    and_fp<Float>(2, xmm); // Flush denormals to zero and keep the sign bit.
+    store_fp<Float>(EAX, 2);
+    jmp_imm_short(0);
+    const auto flushed = code_length - 1;
+
+    rj_patch(nan);
     gencall_noret(fail_float_output);
-    // done:
-    patch_jump(jdone1, code_length);
-    patch_jump(jdone2, code_length);
+    rj_patch(normal);
+    rj_patch(flushed);
 }
 
-// --- SSE double-precision denormal/NaN checks (FP JIT port) ---
-static uint64_t sse_abs_mask_d = 0x7FFFFFFFFFFFFFFFULL;
-static uint64_t sse_sign_mask_d = 0x8000000000000000ULL;
-
-void gencheck_input_d(void *fpr_slot)
+template <typename Float> static void gen_sign(void *fs, void *fd, bool negate)
 {
-    if (!g_core->cfg->float_exception_emulation) return;
-
-    mov_reg64_m64(EAX, fpr_slot); // EAX = double* (the FPR pointer)
-    movsd_xmm_preg64(1, EAX);     // xmm1 = x
-    mov_reg64_imm64(EBX, (uintptr_t)&sse_abs_mask_d);
-    movsd_xmm_preg64(2, EBX);
-    andpd_xmm_xmm(1, 2); // xmm1 = |x|
-    mov_reg64_imm64(EBX, (uintptr_t)&largest_denormal_double);
-    movsd_xmm_preg64(3, EBX);
-    ucomisd_xmm_xmm(1, 3);
-    ja_rj(0); // |x| > largest -> pass
-    uint32_t jpass1 = code_length;
-    xorps_xmm_xmm(2, 2); // xmm2 = 0
-    ucomisd_xmm_xmm(1, 2);
-    jp_rj(0); // NaN -> fail
-    uint32_t jfail = code_length;
-    je_rj(0); // |x| == 0 -> pass
-    uint32_t jpass2 = code_length;
-    patch_jump(jfail, code_length);
-    gencall_noret(fail_float_input);
-    patch_jump(jpass1, code_length);
-    patch_jump(jpass2, code_length);
+    genload_checked<Float>(fs, 0);
+    if (negate)
+    {
+        const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
+        mov_reg64_imm64(EBX, (uintptr_t)mask);
+        load_fp<Float>(2, EBX);
+        xorps_xmm_xmm(2, 0);
+    }
+    else if (!g_core->cfg->float_exception_emulation)
+    {
+        // The input check already computed |fs| in xmm2 when enabled.
+        gen_abs<Float>(0);
+    }
+    mov_reg64_m64(EAX, fd);
+    store_fp<Float>(EAX, 2);
 }
 
-void gencheck_output_d(void *fpr_slot)
+void genload_checked_s(void *fpr_slot, int32_t xmm)
 {
-    if (!g_core->cfg->float_exception_emulation) return;
+    genload_checked<float>(fpr_slot, xmm);
+}
 
-    mov_reg64_m64(EAX, fpr_slot); // EAX = double* (fd pointer)
-    movsd_xmm_preg64(1, EAX);     // xmm1 = x
-    mov_reg64_imm64(EBX, (uintptr_t)&sse_abs_mask_d);
-    movsd_xmm_preg64(2, EBX);
-    andpd_xmm_xmm(1, 2); // xmm1 = |x|
-    mov_reg64_imm64(EBX, (uintptr_t)&largest_denormal_double);
-    movsd_xmm_preg64(3, EBX);
-    ucomisd_xmm_xmm(1, 3);
-    ja_rj(0); // |x| > largest -> done
-    uint32_t jdone1 = code_length;
-    jp_rj(0); // NaN -> fail
-    uint32_t jfail = code_length;
-    // denormal/zero -> flush to copysign(0, x):
-    movsd_xmm_preg64(2, EAX); // xmm2 = original x (keeps sign)
-    mov_reg64_imm64(EBX, (uintptr_t)&sse_sign_mask_d);
-    movsd_xmm_preg64(3, EBX);
-    andpd_xmm_xmm(2, 3);      // xmm2 = sign(x) = +-0.0
-    movsd_preg64_xmm(EAX, 2); // store +-0.0 -> *fd
-    jmp_imm_short(0);         // -> done
-    uint32_t jdone2 = code_length;
-    // fail:
-    patch_jump(jfail, code_length);
-    gencall_noret(fail_float_output);
-    // done:
-    patch_jump(jdone1, code_length);
-    patch_jump(jdone2, code_length);
+void genstore_checked_s(void *fpr_slot, int32_t xmm)
+{
+    genstore_checked<float>(fpr_slot, xmm);
+}
+
+void genload_checked_d(void *fpr_slot, int32_t xmm)
+{
+    genload_checked<double>(fpr_slot, xmm);
+}
+
+void genstore_checked_d(void *fpr_slot, int32_t xmm)
+{
+    genstore_checked<double>(fpr_slot, xmm);
+}
+
+void gen_sign_s(void *fs, void *fd, bool negate)
+{
+    gen_sign<float>(fs, fd, negate);
+}
+
+void gen_sign_d(void *fs, void *fd, bool negate)
+{
+    gen_sign<double>(fs, fd, negate);
 }
 
 // ROUND/CEIL/FLOOR: temporarily force the SSE rounding mode (MXCSR RC bits 13-14), then a
@@ -183,5 +178,6 @@ void gen_mxcsr_set_round(uint32_t rc_bits)
 }
 void gen_mxcsr_restore()
 {
-    ldmxcsr_m32(&g_saved_mxcsr); // restore the FCR31 mode
+    // COMPAT: Restore the entire MXCSR, including the exception flags from before the conversion.
+    ldmxcsr_m32(&g_saved_mxcsr);
 }
