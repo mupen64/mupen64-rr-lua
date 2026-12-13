@@ -390,6 +390,48 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_when_end_reached", "vcr_on_controller_p
     REQUIRE(!vcr.seek_to_frame.has_value());
 }
 
+TEST_CASE_METHOD(VcrFixture, "seek_savestate_eviction_uses_the_oldest_eligible_sample", "[vcr_on_controller_poll]")
+{
+    g_cfg.seek_savestate_interval = 1;
+    g_cfg.seek_savestate_max_count = 2;
+    vcr.task = CoreVCRTask::Playback;
+    vcr.inputs.resize(10'000);
+    vcr.hdr.length_samples = vcr.inputs.size();
+    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
+    vcr.current_sample = 9'900;
+    vcr.seek_savestates = {{0, {0}}, {10'000, {1}}, {10'001, {2}}};
+
+    std::vector<size_t> expected_evictions;
+    SECTION("Evicts the oldest of multiple eligible checkpoints")
+    {
+        vcr.seek_savestates[9'600] = {3};
+        vcr.seek_savestates[4'800] = {4};
+        expected_evictions = {4'800};
+    }
+    SECTION("Keeps sample zero and checkpoints at or beyond the movie end")
+    {
+    }
+
+    auto expected_savestates = vcr.seek_savestates;
+    for (const auto sample : expected_evictions) expected_savestates.erase(sample);
+
+    std::vector<size_t> evicted_samples;
+    g_core_params.callbacks.seek_savestate_changed = [&](size_t sample) {
+        CHECK_FALSE(is_vcr_lock_held());
+        evicted_samples.push_back(sample);
+    };
+    const auto st_do_memory = g_core_ctx->st_do_memory;
+    g_core_ctx->st_do_memory = [](const auto &, CoreSTJob, const auto &, bool) { return true; };
+
+    CoreButtons input{};
+    vcr_on_controller_poll(0, &input);
+
+    g_core_ctx->st_do_memory = st_do_memory;
+    g_core_params.callbacks = {};
+    CHECK(vcr.seek_savestates == expected_savestates);
+    CHECK(evicted_samples == expected_evictions);
+}
+
 TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_start", "vcr_get_generated_file_info")
 {
     CoreVCRGeneratedFileInfo info = vcr_get_generated_file_info("test.m64", MOVIE_START_FROM_NOTHING);
