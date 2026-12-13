@@ -5,11 +5,13 @@
  */
 #pragma once
 
-#include <QMetaObject>
+#include <QObject>
 #include <QPointer>
+#include <QSize>
 
 #include <cstdint>
-#include <vector>
+#include <memory>
+#include <string>
 
 #include <lua.hpp>
 #include <sol/sol.hpp>
@@ -20,6 +22,7 @@
 
 class EmuDisplay;
 class LuaInstance;
+class LuaWindowHost;
 
 enum class LuaWindowCallback : uint8_t
 {
@@ -35,18 +38,28 @@ enum class LuaWindowCallback : uint8_t
 /**
  * @brief A script's handle to a window it can draw on and receive input from. See `Window` in `api.lua`.
  */
-class LuaWindow
+class LuaWindow : public QObject
 {
-  public:
-    LuaWindow(LuaInstance *owner, EmuDisplay *display);
-    ~LuaWindow();
+    Q_OBJECT
 
-    LuaWindow(const LuaWindow &) = delete;
-    LuaWindow &operator=(const LuaWindow &) = delete;
+  public:
+    /** A handle to an existing display, such as the main window's. */
+    LuaWindow(LuaInstance *owner, EmuDisplay *display);
+    /** A script-owned window; takes ownership of `host`, which is hidden on close and deleted with this. */
+    LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host);
+    ~LuaWindow() override;
 
     LuaInstance *owner() const { return m_owner; }
     EmuDisplay *display() const { return m_display; }
+    /** The script's id for the window; empty for the main window. */
+    const std::string &id() const { return m_id; }
+    /** The window this owns, or null for the main window. */
+    LuaWindowHost *host() const { return m_host.get(); }
     bool isClosed() const { return m_closed; }
+
+    /** The drawing area's size: the client area for script windows, the requested render area otherwise. */
+    QSize size() const;
+    void resize(QSize size);
 
     /** Pushes this window's userdata, which is the same object on every call. */
     void push(lua_State *L);
@@ -55,7 +68,10 @@ class LuaWindow
     /** Returns false if `func` was not registered for `key`. */
     bool unregisterCallback(LuaWindowCallback key, const sol::main_reference &func);
 
-    /** Marks the window closed, stops its input and runs its `closed` callbacks; returns false if one failed. */
+    /**
+     * @brief Marks the window closed, hides it if it is script-owned, stops its input and runs its `closed` callbacks.
+     * @return false if a callback failed.
+     */
     bool close();
 
     /** Drops every Lua reference; call before the owner's Lua state is closed. */
@@ -67,13 +83,23 @@ class LuaWindow
   private:
     /** Calls the callbacks for `key` with the top `nargs` stack values; stops the script on error. */
     bool invokeCallback(LuaWindowCallback key, int nargs);
-    void disconnectInput();
+    void onKeyInput(const LuaKeyEventArgs &args);
+    void onMouseInput(const LuaMouseEventArgs &args);
+    /** Drops the connections to the display and host; the rest go when this is destroyed. */
+    void disconnectSignals();
+
+    struct DeleteLater
+    {
+        void operator()(LuaWindowHost *host) const;
+    };
 
     LuaInstance *m_owner;
+    std::string m_id;
+    // deleted later, as a stop can come from inside one of its event handlers
+    std::unique_ptr<LuaWindowHost, DeleteLater> m_host;
     QPointer<EmuDisplay> m_display;
     bool m_closed{false};
 
     LuaCallbackMap<LuaWindowCallback> m_callbacks;
     sol::reference m_userdata;
-    std::vector<QMetaObject::Connection> m_connections;
 };

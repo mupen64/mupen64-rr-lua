@@ -5,6 +5,7 @@
  */
 #include "LuaWindow.hpp"
 #include "LuaInstance.hpp"
+#include "LuaWindowHost.hpp"
 
 #include <QPoint>
 #include <QSize>
@@ -76,19 +77,21 @@ void subscribe(LuaWindow &self, const sol::main_object &func, const sol::object 
         throw std::runtime_error("callback is not registered on this window");
 }
 
-sol::table getSize(LuaWindow &self, sol::this_state L)
+sol::table luaSize(LuaWindow &self, sol::this_state L)
 {
-    const QSize size = checkDisplay(self).areaSize();
+    checkDisplay(self);
+    const QSize size = self.size();
     return sol::state_view(L).create_table_with("x", size.width(), "y", size.height());
 }
 
-void resize(LuaWindow &self, int64_t width, int64_t height)
+void luaResize(LuaWindow &self, int64_t width, int64_t height)
 {
-    checkDisplay(self).resizeArea(static_cast<uint32_t>(std::clamp<int64_t>(width, 1, 32767)),
-        static_cast<uint32_t>(std::clamp<int64_t>(height, 1, 32767)));
+    checkDisplay(self);
+    self.resize(QSize(static_cast<int>(std::clamp<int64_t>(width, 1, 32767)),
+        static_cast<int>(std::clamp<int64_t>(height, 1, 32767))));
 }
 
-sol::table mousePosition(LuaWindow &self, sol::this_state L)
+sol::table luaMousePosition(LuaWindow &self, sol::this_state L)
 {
     const QPoint position = checkDisplay(self).mousePosition().toPoint();
     return sol::state_view(L).create_table_with("x", position.x(), "y", position.y());
@@ -101,25 +104,37 @@ LuaWindow::LuaWindow(LuaInstance *owner, EmuDisplay *display) : m_owner(owner), 
     if (!m_display) return;
 
     // the arguments are only valid during emission, so these must be direct connections
-    m_connections.push_back(QObject::connect(
-        m_display, &EmuDisplay::keyInput, m_owner,
-        [this](const LuaKeyEventArgs &args) {
-            pushEventArgs(m_owner->state(), args);
-            invokeCallback(LuaWindowCallback::Key, 1);
-        },
-        Qt::DirectConnection));
-    m_connections.push_back(QObject::connect(
-        m_display, &EmuDisplay::mouseInput, m_owner,
-        [this](const LuaMouseEventArgs &args) {
-            pushEventArgs(m_owner->state(), args);
-            invokeCallback(LuaWindowCallback::Mouse, 1);
-        },
-        Qt::DirectConnection));
+    connect(m_display, &EmuDisplay::keyInput, this, &LuaWindow::onKeyInput, Qt::DirectConnection);
+    connect(m_display, &EmuDisplay::mouseInput, this, &LuaWindow::onMouseInput, Qt::DirectConnection);
 }
 
-LuaWindow::~LuaWindow()
+LuaWindow::LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host) : LuaWindow(owner, host->display())
 {
-    disconnectInput();
+    m_id = std::move(id);
+    m_host.reset(host);
+    m_host->setTitle(QString::fromStdString(m_id));
+    connect(m_host.get(), &LuaWindowHost::closeRequested, this, &LuaWindow::close);
+}
+
+LuaWindow::~LuaWindow() = default;
+
+void LuaWindow::DeleteLater::operator()(LuaWindowHost *host) const
+{
+    host->deleteLater();
+}
+
+QSize LuaWindow::size() const
+{
+    if (m_host) return m_host->size();
+    return m_display ? m_display->areaSize() : QSize();
+}
+
+void LuaWindow::resize(QSize size)
+{
+    if (m_host)
+        m_host->setClientSize(size);
+    else if (m_display)
+        m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
 }
 
 void LuaWindow::push(lua_State *L)
@@ -142,13 +157,14 @@ bool LuaWindow::close()
 {
     if (m_closed) return true;
     m_closed = true;
-    disconnectInput();
+    disconnectSignals();
+    if (m_host) m_host->hide();
     return invokeCallback(LuaWindowCallback::Closed, 0);
 }
 
 void LuaWindow::releaseLua()
 {
-    disconnectInput();
+    disconnectSignals();
     m_callbacks.clear();
     m_userdata.reset();
 }
@@ -162,7 +178,8 @@ bool LuaWindow::invokeCallback(LuaWindowCallback key, int nargs)
     });
     if (!success)
     {
-        // stopping now would destroy this window while it is still in use, so wait until control returns to Qt
+        // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This
+        // isn't queued on the window itself, as the stop destroys it while it would be handling the call.
         QMetaObject::invokeMethod(
             m_owner,
             [owner = m_owner, state] {
@@ -173,10 +190,22 @@ bool LuaWindow::invokeCallback(LuaWindowCallback key, int nargs)
     return success;
 }
 
-void LuaWindow::disconnectInput()
+void LuaWindow::onKeyInput(const LuaKeyEventArgs &args)
 {
-    for (const auto &connection : m_connections) QObject::disconnect(connection);
-    m_connections.clear();
+    pushEventArgs(m_owner->state(), args);
+    invokeCallback(LuaWindowCallback::Key, 1);
+}
+
+void LuaWindow::onMouseInput(const LuaMouseEventArgs &args)
+{
+    pushEventArgs(m_owner->state(), args);
+    invokeCallback(LuaWindowCallback::Mouse, 1);
+}
+
+void LuaWindow::disconnectSignals()
+{
+    if (m_display) disconnect(m_display, nullptr, this, nullptr);
+    if (m_host) disconnect(m_host.get(), nullptr, this, nullptr);
 }
 
 void LuaWindow::registerType(sol::state_view &lua)
@@ -188,9 +217,9 @@ void LuaWindow::registerType(sol::state_view &lua)
         "atkey", subscribe<LuaWindowCallback::Key>,
         "atmouse", subscribe<LuaWindowCallback::Mouse>,
         "closed", subscribe<LuaWindowCallback::Closed>,
-        "size", getSize,
-        "resize", resize,
-        "mouse_position", mousePosition
+        "size", luaSize,
+        "resize", luaResize,
+        "mouse_position", luaMousePosition
     );
     // clang-format on
 
