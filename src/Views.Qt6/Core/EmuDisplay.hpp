@@ -126,7 +126,6 @@ class EmuDisplay : public QQuickItem
     // Input hooks
     // ============================================
 
-    // TODO(lua-windowing): remove debug output once tested.
     void keyPressEvent(QKeyEvent *event) override;
     void keyReleaseEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;

@@ -152,15 +152,21 @@ void LuaWindow::DeleteLater::operator()(LuaWindowHost *host) const
 QSize LuaWindow::size() const
 {
     if (m_host) return m_host->size();
-    return m_display ? m_display->areaSize() : QSize();
+    if (!m_display) return QSize();
+    // the window manager may not give the display the size it asked for
+    return m_display->isVisible() ? m_display->size().toSize() : m_display->areaSize();
 }
 
 void LuaWindow::resize(QSize size)
 {
     if (m_host)
+    {
         m_host->setClientSize(size);
-    else if (m_display)
-        m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
+        return;
+    }
+    // without a ROM, the request would only constrain the ROM browser; the video plugin sets the size on launch anyway
+    if (!m_display || !m_display->context() || !m_display->context()->isLaunched()) return;
+    m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
 }
 
 void LuaWindow::push(lua_State *L)

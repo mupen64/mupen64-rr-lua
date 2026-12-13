@@ -57,8 +57,9 @@ class LuaWindow : public QObject
     LuaWindowHost *host() const { return m_host.get(); }
     bool isClosed() const { return m_closed; }
 
-    /** The drawing area's size: the client area for script windows, the requested render area otherwise. */
+    /** The drawing area's actual size; for a hidden main display, the size last requested. */
     QSize size() const;
+    /** Resizes the drawing area; does nothing for the main window while no ROM is running. */
     void resize(QSize size);
 
     /** Pushes this window's userdata, which is the same object on every call. */

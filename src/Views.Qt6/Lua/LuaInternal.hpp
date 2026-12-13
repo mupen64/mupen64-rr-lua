@@ -8,7 +8,6 @@
 // Private header shared by the Lua API modules (LuaGlobal, LuaEmu, LuaMemory).
 // Not part of the public interface of the Lua library.
 
-
 #include <lua.hpp>
 #include <sol/sol.hpp>
 

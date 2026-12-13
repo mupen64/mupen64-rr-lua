@@ -6,8 +6,10 @@
 #include "LuaInstance.hpp"
 
 #include <cstddef>
+#include <format>
 #include <stdexcept>
 
+#include <QAccessibilityHints>
 #include <QColor>
 #include <QGuiApplication>
 #include <QPalette>
@@ -37,12 +39,31 @@ void handleCallbackImpl(
         if (!inst->unregisterCallback(key, f)) throw std::runtime_error("callback is not registered");
     }
     else
+    {
         inst->registerCallback(key, f);
+    }
 }
 template <LuaCallbackKey key>
 void handleCallback(sol::this_state L, const sol::main_protected_function &f, std::optional<bool> unregisterIn)
 {
     handleCallbackImpl(L, key, f, unregisterIn.value_or(false));
+}
+
+void console(sol::stack_object obj)
+{
+    // like luaL_checkstring: numbers are converted, other types are rejected
+    const sol::type type = obj.get_type();
+    if (type != sol::type::string && type != sol::type::number)
+        throw std::runtime_error("bad argument #1 to 'console' (string expected)");
+
+    lua_State *L = obj.lua_state();
+    auto *inst = getInstance(L);
+    if (!inst) return;
+
+    size_t len = 0;
+    const char *data = lua_tolstring(L, obj.stack_index(), &len);
+    // Windows ends the message with a newline, despite what api.lua says
+    inst->appendLog(QString::fromUtf8(data, static_cast<qsizetype>(len)) + u'\n');
 }
 
 int32_t frameCount()
@@ -116,29 +137,47 @@ sol::object getPref(sol::this_state L, std::string_view pref)
 {
     using namespace std::string_view_literals;
     if (!qGuiApp) throw std::runtime_error("Qt not initialized!");
-    // TODO: simplify this somehow
+    const QStyleHints *hints = qGuiApp->styleHints();
+
     if (pref == "theme"sv)
     {
         bool isDark = qGuiApp->palette().color(QPalette::Window).lightness() < 128;
-        return sol::make_object(L, isDark);
+        return sol::make_object(L, isDark ? "dark"sv : "light"sv);
     }
     if (pref == "accent_color"sv)
     {
-        QColor accent = qGuiApp->palette().color(QPalette::Highlight);
+        // opaque, as on Windows
+        QColor accent = qGuiApp->palette().color(QPalette::Accent);
         sol::table result{L, sol::new_table{0, 4}};
-        result.set("r", accent.redF(), "g", accent.greenF(), "b", accent.blueF(), "a", accent.alphaF());
+        result.set("r", accent.redF(), "g", accent.greenF(), "b", accent.blueF(), "a", 1.0);
         return result;
+    }
+    if (pref == "lang"sv)
+    {
+        // only en_US is supported for now
+        return sol::make_object(L, "en_US"sv);
     }
     if (pref == "reduced_motion"sv)
     {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        return sol::make_object(L, hints->accessibility()->motionPreference() == Qt::MotionPreference::ReducedMotion);
+#else
         return sol::make_object(L, false);
+#endif
+    }
+    if (pref == "high_contrast"sv)
+    {
+        return sol::make_object(
+            L, hints->accessibility()->contrastPreference() == Qt::ContrastPreference::HighContrast);
     }
     if (pref == "caret_blink_time"sv)
     {
-        int blinkTime = qGuiApp->styleHints()->cursorFlashTime();
-        return sol::make_object(L, blinkTime);
+        // Qt's flash time is a full on-off cycle; Windows' blink time is half of one
+        const int flashTime = hints->cursorFlashTime();
+        if (flashTime <= 0) return sol::make_object(L, false);
+        return sol::make_object(L, flashTime / 2);
     }
-    return sol::nil;
+    throw std::runtime_error(std::format("Unknown preference '{}'", pref));
 }
 
 sol::object mainWindow(sol::this_state L)
@@ -151,17 +190,13 @@ sol::object mainWindow(sol::this_state L)
     return sol::stack::pop<sol::object>(L);
 }
 
-// static const luaL_Reg funcs[] = {
-//     LuaInternal::reg<"atvi", handleCallback<LuaCallbackKey::VI>>,
-//     {nullptr, nullptr}
-// };
-
 } // namespace
 
 void registerEmuAPIs(sol::state_view &lua)
 {
     // clang-format off
     createNamedFunctionTable(lua, "emu", {
+        reg<"console", console>,
         reg<"atvi", handleCallback<LuaCallbackKey::VI>>,
         reg<"atupdatescreen", handleCallback<LuaCallbackKey::UpdateScreen>>,
         reg<"atinput", handleCallback<LuaCallbackKey::Input>>,

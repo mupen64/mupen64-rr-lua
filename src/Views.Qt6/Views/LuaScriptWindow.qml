@@ -25,9 +25,7 @@ ApplicationWindow {
 
     required property LuaInstanceManager instanceManager
 
-    property LuaInstance selectedInstance: (instanceManager && instanceManager.count > 0 && scriptList.currentIndex >= 0 && scriptList.currentIndex < instanceManager.count)
-        ? instanceManager.get(scriptList.currentIndex)
-        : null
+    property LuaInstance selectedInstance: (instanceManager && instanceManager.count > 0 && scriptList.currentIndex >= 0 && scriptList.currentIndex < instanceManager.count) ? instanceManager.get(scriptList.currentIndex) : null
 
     Dialogs.FileDialog {
         id: fileDialog
@@ -35,9 +33,10 @@ ApplicationWindow {
         title: qsTrId("lua.manager.chooseScript")
         nameFilters: ["Lua scripts (*.lua)", "All files (*)"]
         onAccepted: {
-            let localPath = Paths.toLocalFile(fileDialog.selectedFile)
-            if (!localPath) return
-            window.instanceManager.addInstance(localPath, false)
+            let localPath = Paths.toLocalFile(fileDialog.selectedFile);
+            if (!localPath)
+                return;
+            window.instanceManager.addInstance(localPath, false);
         }
     }
 
@@ -72,7 +71,7 @@ ApplicationWindow {
                         enabled: window.selectedInstance !== null
                         onClicked: {
                             if (scriptList.currentIndex >= 0) {
-                                window.instanceManager.removeInstance(scriptList.currentIndex)
+                                window.instanceManager.removeInstance(scriptList.currentIndex);
                             }
                         }
                     }
@@ -114,14 +113,14 @@ ApplicationWindow {
                             highlighted: scriptList.currentIndex === delegateItem.index
 
                             onClicked: {
-                                scriptList.currentIndex = delegateItem.index
+                                scriptList.currentIndex = delegateItem.index;
                             }
 
                             // surface failures in the console pane without requiring a click
                             Connections {
                                 target: delegateItem.instance
                                 function onErrorOccurred(error) {
-                                    scriptList.currentIndex = delegateItem.index
+                                    scriptList.currentIndex = delegateItem.index;
                                 }
                             }
 
@@ -132,9 +131,7 @@ ApplicationWindow {
                                     width: 10
                                     height: 10
                                     radius: 5
-                                    color: delegateItem.running
-                                        ? "#4CAF50"
-                                        : (delegateItem.lastError !== "" ? "#F44336" : "#9E9E9E")
+                                    color: delegateItem.running ? "#4CAF50" : (delegateItem.lastError !== "" ? "#F44336" : "#9E9E9E")
                                     Layout.alignment: Qt.AlignVCenter
                                 }
 
@@ -175,9 +172,9 @@ ApplicationWindow {
                                     text: delegateItem.running ? stopLabel : startLabel
                                     onClicked: {
                                         if (delegateItem.running) {
-                                            delegateItem.instance.stop()
+                                            delegateItem.instance.stop();
                                         } else {
-                                            delegateItem.instance.start()
+                                            delegateItem.instance.start();
                                         }
                                     }
                                 }
@@ -194,7 +191,7 @@ ApplicationWindow {
                     checked: window.selectedInstance ? window.selectedInstance.trusted : false
                     onToggled: {
                         if (window.selectedInstance) {
-                            window.selectedInstance.trusted = checked
+                            window.selectedInstance.trusted = checked;
                         }
                     }
                 }
@@ -218,13 +215,13 @@ ApplicationWindow {
                         property string consoleForLabel: qsTrId("lua.manager.consoleFor")
                         //% "Console"
                         property string consoleLabel: qsTrId("lua.manager.console")
-                        text: window.selectedInstance
-                            ? consoleForLabel.arg(window.selectedInstance.name)
-                            : consoleLabel
+                        text: window.selectedInstance ? consoleForLabel.arg(window.selectedInstance.name) : consoleLabel
                         font.bold: true
                     }
 
-                    Item { Layout.fillWidth: true }
+                    Item {
+                        Layout.fillWidth: true
+                    }
 
                     Button {
                         //% "Restart"
@@ -232,7 +229,7 @@ ApplicationWindow {
                         enabled: window.selectedInstance !== null
                         onClicked: {
                             if (window.selectedInstance) {
-                                window.selectedInstance.restart()
+                                window.selectedInstance.restart();
                             }
                         }
                     }
@@ -243,7 +240,7 @@ ApplicationWindow {
                         enabled: window.selectedInstance !== null
                         onClicked: {
                             if (window.selectedInstance) {
-                                window.selectedInstance.clearLogs()
+                                window.selectedInstance.clearLogs();
                             }
                         }
                     }
@@ -253,10 +250,15 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                    }
+
                     TextArea {
                         id: logArea
                         readOnly: true
                         wrapMode: TextEdit.Wrap
+
                         font.family: "Monospace"
                         font.pointSize: 9
                         text: window.selectedInstance ? window.selectedInstance.logs : ""

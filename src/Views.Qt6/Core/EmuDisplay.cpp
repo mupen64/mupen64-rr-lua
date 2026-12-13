@@ -9,67 +9,15 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <string>
-#include <type_traits>
 
-#include <QDebug>
 #include <QHoverEvent>
 #include <QKeyEvent>
-#include <QLoggingCategory>
 #include <QMouseEvent>
-#include <QString>
 #include <QWheelEvent>
 #include <QSGImageNode>
 #include <qsgnode.h>
 
 #include "EmuDisplayRenderer.hpp"
-
-// TODO(lua-windowing): temporary, for testing input delivery.
-Q_STATIC_LOGGING_CATEGORY(lcDisplayInput, "mupen.display.input")
-
-namespace
-{
-
-// TODO(lua-windowing): temporary, for testing input delivery.
-template <class T> QString describeOptional(const std::optional<T> &value)
-{
-    if (!value) return QStringLiteral("nil");
-    if constexpr (std::is_same_v<T, std::string>)
-        return QString::fromStdString(*value);
-    else if constexpr (std::is_same_v<T, bool>)
-        return *value ? QStringLiteral("true") : QStringLiteral("false");
-    else
-        return QString::number(*value, 16);
-}
-
-QString describe(const LuaKeyEventArgs &args)
-{
-    return QStringLiteral("keycode2=%1 pressed=%2 text=%3 repeat=%4 ctrl=%5 alt=%6 shift=%7 meta=%8")
-        .arg(describeOptional(args.keycode2), describeOptional(args.pressed), describeOptional(args.text))
-        .arg(args.repeat)
-        .arg(args.ctrl)
-        .arg(args.alt)
-        .arg(args.shift)
-        .arg(args.meta);
-}
-
-QString describe(const LuaMouseEventArgs &args)
-{
-    return QStringLiteral("x=%1 y=%2 button=%3 pressed=%4 double=%5 triple=%6 x_wheel=%7 y_wheel=%8 ctrl=%9 alt=%10 "
-                          "shift=%11 meta=%12")
-        .arg(args.x)
-        .arg(args.y)
-        .arg(describeOptional(args.button), describeOptional(args.pressed), describeOptional(args.double_click),
-            describeOptional(args.triple_click))
-        .arg(args.x_wheel ? QString::number(*args.x_wheel) : QStringLiteral("nil"),
-            args.y_wheel ? QString::number(*args.y_wheel) : QStringLiteral("nil"))
-        .arg(args.ctrl)
-        .arg(args.alt)
-        .arg(args.shift)
-        .arg(args.meta);
-}
-
-} // namespace
 
 EmuDisplayPainter::EmuDisplayPainter(EmuDisplay *display) : QCanvasPainterItem(display), m_display(display)
 {
@@ -173,12 +121,10 @@ void EmuDisplay::emitKeyInput(const QKeyEvent &event)
 {
     if (const auto args = InputConversion::keyEventArgs(event))
     {
-        qCDebug(lcDisplayInput).noquote() << "  -> keyInput" << describe(*args);
         keyInput(*args);
     }
     if (const auto args = InputConversion::textEventArgs(event))
     {
-        qCDebug(lcDisplayInput).noquote() << "  -> keyInput" << describe(*args);
         keyInput(*args);
     }
 }
@@ -186,7 +132,6 @@ void EmuDisplay::emitKeyInput(const QKeyEvent &event)
 void EmuDisplay::emitMouseInput(const std::optional<LuaMouseEventArgs> &args)
 {
     if (!args) return;
-    qCDebug(lcDisplayInput).noquote() << "  -> mouseInput" << describe(*args);
     mouseInput(*args);
 }
 
@@ -199,29 +144,18 @@ void EmuDisplay::setMousePosition(QPointF position)
 
 void EmuDisplay::keyPressEvent(QKeyEvent *event)
 {
-    // qCDebug(lcDisplayInput).nospace() << "keyPress key=" << Qt::Key(event->key()) << " text=" << event->text()
-    //                                   << " modifiers=" << event->modifiers() << " scan=" << Qt::hex
-    //                                   << event->nativeScanCode() << " vk=" << event->nativeVirtualKey() << Qt::dec
-    //                                   << " repeat=" << event->isAutoRepeat() << " t=" << event->timestamp();
     emitKeyInput(*event);
     event->accept();
 }
 
 void EmuDisplay::keyReleaseEvent(QKeyEvent *event)
 {
-    // qCDebug(lcDisplayInput).nospace() << "keyRelease key=" << Qt::Key(event->key()) << " text=" << event->text()
-    //                                   << " modifiers=" << event->modifiers() << " scan=" << Qt::hex
-    //                                   << event->nativeScanCode() << " vk=" << event->nativeVirtualKey() << Qt::dec
-    //                                   << " repeat=" << event->isAutoRepeat() << " t=" << event->timestamp();
     emitKeyInput(*event);
     event->accept();
 }
 
 void EmuDisplay::mousePressEvent(QMouseEvent *event)
 {
-    // qCDebug(lcDisplayInput).nospace() << "mousePress pos=" << event->position() << " button=" << event->button()
-    //                                   << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
-    //                                   << " t=" << event->timestamp();
     forceActiveFocus(Qt::MouseFocusReason);
     setMousePosition(event->position());
     emitMouseInput(m_clickTracker.convert(*event));
@@ -232,17 +166,12 @@ void EmuDisplay::mousePressEvent(QMouseEvent *event)
 void EmuDisplay::mouseMoveEvent(QMouseEvent *event)
 {
     // only delivered during a grab
-    // qCDebug(lcDisplayInput).nospace() << "mouseMove pos=" << event->position() << " buttons=" << event->buttons()
-    //                                   << " t=" << event->timestamp();
     setMousePosition(event->position());
     event->accept();
 }
 
 void EmuDisplay::mouseReleaseEvent(QMouseEvent *event)
 {
-    // qCDebug(lcDisplayInput).nospace() << "mouseRelease pos=" << event->position() << " button=" << event->button()
-    //                                   << " buttons=" << event->buttons() << " modifiers=" << event->modifiers()
-    //                                   << " t=" << event->timestamp();
     setMousePosition(event->position());
     emitMouseInput(m_clickTracker.convert(*event));
     event->accept();
@@ -250,9 +179,6 @@ void EmuDisplay::mouseReleaseEvent(QMouseEvent *event)
 
 void EmuDisplay::wheelEvent(QWheelEvent *event)
 {
-    // qCDebug(lcDisplayInput).nospace() << "wheel pos=" << event->position() << " angleDelta=" << event->angleDelta()
-    //                                   << " pixelDelta=" << event->pixelDelta() << " phase=" << event->phase()
-    //                                   << " inverted=" << event->inverted() << " modifiers=" << event->modifiers();
     setMousePosition(event->position());
     emitMouseInput(InputConversion::wheelEventArgs(*event));
     event->accept();
@@ -266,7 +192,6 @@ void EmuDisplay::hoverEnterEvent(QHoverEvent *event)
 
 void EmuDisplay::hoverMoveEvent(QHoverEvent *event)
 {
-    // qCDebug(lcDisplayInput).nospace() << "hoverMove pos=" << event->position();
     setMousePosition(event->position());
     QQuickItem::hoverMoveEvent(event);
 }
@@ -291,8 +216,6 @@ void EmuDisplay::hoverLeaveEvent(QHoverEvent *event)
         else
             position.setY(height() + 1);
     }
-    // TODO(lua-windowing): temporary, for testing input delivery.
-    // qCDebug(lcDisplayInput).nospace() << "hoverLeave pos=" << event->position() << " -> mousePosition " << position;
     setMousePosition(position);
     QQuickItem::hoverLeaveEvent(event);
 }
