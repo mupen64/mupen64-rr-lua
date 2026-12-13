@@ -117,8 +117,9 @@ void EmuDisplay::setContext(EmuContext *context)
 
 void EmuDisplay::resizeArea(uint32_t width, uint32_t height)
 {
-    setArea(QSize(static_cast<int>(std::min<uint32_t>(width, std::numeric_limits<int>::max())),
-        static_cast<int>(std::min<uint32_t>(height, std::numeric_limits<int>::max()))));
+    int qtWidth = static_cast<int>(std::min<uint32_t>(width, std::numeric_limits<int>::max()));
+    int qtHeight = static_cast<int>(std::min<uint32_t>(height, std::numeric_limits<int>::max()));
+    setArea(QSize(qtWidth, qtHeight));
 }
 
 void EmuDisplay::setArea(QSize size)

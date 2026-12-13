@@ -13,10 +13,8 @@
 #include <QFileInfo>
 #include <qobject.h>
 #include <qtypes.h>
-#include <algorithm>
 #include <string>
 #include <utility>
-#include <vector>
 
 LuaInstance::LuaInstance(QObject *parent) : QObject(parent)
 {
@@ -107,54 +105,21 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
 void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)
 {
     if (!m_lua) return;
-    m_callbacks[key].emplace_back(state(), func, m_errorHandler);
+    m_callbacks[key].add(state(), func, m_errorHandler);
 }
 
 bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_reference &func)
 {
     if (!m_lua) return false;
-
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end()) return false;
-
-    // find the callback by identicality
-    auto &callbacks = it->second;
-    auto match = std::ranges::find_if(callbacks, [&](const auto &callback) { return callback == func; });
-    if (match == callbacks.end()) return false;
-
-    callbacks.erase(match);
-    return true;
+    return m_callbacks[key].remove(func);
 }
 
 void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
 {
-    // if (!m_lua || !m_running) return;
-    lua_State *L = state();
-
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end() || it->second.empty())
-    {
-        // pop arguments off the stack
-        sol::stack::remove(L, -nargs, nargs);
-        return;
-    }
-
-    // refers to the arguments on the stack; each call pushes its own copy of them
-    const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
-
-    // iterate over a copy, because callbacks can register or unregister callbacks while they run
-    const auto callbacks = it->second;
-    for (const auto &callback : callbacks)
-    {
-        sol::protected_function_result result = callback(args);
-        if (!result.valid())
-        {
-            sol::error err = result;
-            appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
-        }
-    }
-    // pop arguments off the stack
-    sol::stack::remove(L, -nargs, nargs);
+    m_callbacks[key].invoke(state(), nargs, [this](const sol::error &err) {
+        appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
+        return true;
+    });
 }
 
 bool LuaInstance::start()

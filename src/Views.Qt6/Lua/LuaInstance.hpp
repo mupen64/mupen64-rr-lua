@@ -14,14 +14,14 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
 #include <Common/StrUtils.hpp>
 #include <Core/Types.hpp>
+
+#include "LuaCallbackList.hpp"
 
 enum class LuaCallbackKey : uint8_t
 {
@@ -36,8 +36,6 @@ enum class LuaCallbackKey : uint8_t
     SaveState,
     Reset,
     SeekCompleted,
-    Key,
-    Mouse,
 
     //
     NumKeys,
@@ -89,6 +87,7 @@ class LuaInstance : public QObject
     void setHint(std::string_view key, std::string_view value);
 
     void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
+    /** Returns false if `func` was not registered for `key`. */
     bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
 
     template <LuaCallbackKey Key, class... Args> void dispatchCallback(Args &&...args);
@@ -117,7 +116,7 @@ class LuaInstance : public QObject
     std::optional<sol::state> m_lua;
     // Saved before any script runs, as scripts can overwrite sol's default handler.
     sol::reference m_errorHandler;
-    std::unordered_map<LuaCallbackKey, std::vector<sol::main_protected_function>> m_callbacks;
+    LuaCallbackMap<LuaCallbackKey> m_callbacks;
 
     QString m_path;
     QString m_name;
@@ -130,7 +129,8 @@ class LuaInstance : public QObject
     StrUtils::unordered_string_map<std::string> m_hints;
 };
 
-template <LuaCallbackKey Key, class... Args> void LuaInstance::dispatchCallback(Args &&...args) {
+template <LuaCallbackKey Key, class... Args> void LuaInstance::dispatchCallback(Args &&...args)
+{
     if (!m_lua || !m_running) return;
 
     // pre-callback behaviour for specific callbacks

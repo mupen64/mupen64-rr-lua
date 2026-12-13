@@ -7,6 +7,7 @@
 #include "LuaInternal.hpp"
 
 #include <cstddef>
+#include <stdexcept>
 
 #include <QColor>
 #include <QGuiApplication>
@@ -31,7 +32,9 @@ void handleCallbackImpl(
     if (!inst) return;
 
     if (unregister)
-        inst->unregisterCallback(key, f);
+    {
+        if (!inst->unregisterCallback(key, f)) throw std::runtime_error("callback is not registered");
+    }
     else
         inst->registerCallback(key, f);
 }
