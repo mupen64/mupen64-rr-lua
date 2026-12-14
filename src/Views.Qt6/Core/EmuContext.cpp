@@ -30,6 +30,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QIcon>
+#include <QMetaMethod>
 #include <QQmlEngine>
 #include <QThread>
 #include <QThreadPool>
@@ -75,12 +76,23 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->find_available_rom =
         [&](const std::function<bool(const CoreROMHeader &)> &predicate) -> std::filesystem::path {
         // fetch ROM list from UI. If the UI is loading the ROM list, this will wait for that loading to finish.
-        std::promise<RomManager::RomList> romListPromise;
-        auto romListFuture = romListPromise.get_future();
-        QMetaObject::invokeMethod(this, [this, romListPromise = std::move(romListPromise)] mutable {
-            auto func = [romListPromise = std::move(romListPromise)](
-                            const RomManager::RomList &list) mutable { romListPromise.set_value(list); };
-            m_rom_manager->requestRomData(std::move(func));
+        auto request = std::make_shared<RomListRequest>();
+        auto romListFuture = request->promise.get_future();
+        {
+            // registered first, so disableGuiDispatch() can release this thread (it holds g_emu_cs)
+            std::lock_guard lock(m_gui_dispatch_mutex);
+            if (!m_gui_dispatch_enabled) return {};
+            std::erase_if(m_rom_list_requests, [](const auto &r) { return r->finished.test(); });
+            m_rom_list_requests.push_back(request);
+        }
+        QMetaObject::invokeMethod(this, [this, request] {
+            if (request->finished.test()) return;
+            if (!m_rom_manager)
+            {
+                request->complete({});
+                return;
+            }
+            m_rom_manager->requestRomData([request](const RomManager::RomList &list) { request->complete(list); });
         });
 
         // Filter according to the core-provided predicate.
@@ -176,6 +188,12 @@ EmuContext::EmuContext(QQuickItem *parent)
     // propagate signals from core
     m_core_params->callbacks.emu_launched_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::launchedChanged, value);
+        static const auto emuLaunchedSignal = QMetaMethod::fromSignal(&EmuContext::emuLaunched);
+        if (value) emitOnGuiBlocking(emuLaunchedSignal, [this] { emuLaunched(); });
+    };
+    m_core_params->callbacks.emu_stopping = [&] {
+        static const auto emuStoppingSignal = QMetaMethod::fromSignal(&EmuContext::emuStopping);
+        emitOnGuiBlocking(emuStoppingSignal, [this] { emuStopping(); });
     };
     m_core_params->callbacks.emu_paused_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::pausedChanged, value);
@@ -185,21 +203,49 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.vi = [&](bool) {
         if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
-        QMetaObject::invokeMethod(this, &EmuContext::newVI);
+        static const auto intervalSignal = QMetaMethod::fromSignal(&EmuContext::interval);
+        static const auto newVISignal = QMetaMethod::fromSignal(&EmuContext::newVI);
+        if (!isSignalConnected(intervalSignal) && !isSignalConnected(newVISignal)) return;
+        invokeOnGuiBlocking([this] {
+            interval();
+            newVI();
+        });
     };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
-        // run atinput first and wait for it, so that joypad.set() calls made there apply to this poll (as on Win32)
-        luaDispatchInputBlocking(static_cast<int32_t>(index));
-        // then apply any pending joypad.set() override and stash the input on the core thread
-        luaApplyControllerInput(index, input);
+        m_input_poll_count.fetch_add(1, std::memory_order_relaxed);
+        // stash the raw input first, so joypad.get() in atinput sees this poll (as on Win32)
         luaStashControllerInput(index, *input);
+        // run atinput and wait for it, so that joypad.set() calls made there apply to this poll
+        static const auto overrideInputSignal = QMetaMethod::fromSignal(&EmuContext::overrideInput);
+        emitOnGuiBlocking(overrideInputSignal, [this, index] { overrideInput(static_cast<int32_t>(index)); });
+        // then apply any pending joypad.set() override, and stash the overridden input
+        if (luaApplyControllerInput(index, input)) luaStashControllerInput(index, *input);
     };
-    m_core_params->callbacks.interval = [&] { QMetaObject::invokeMethod(this, &EmuContext::interval); };
-    m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateSaved); };
-    m_core_params->callbacks.load_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateLoaded); };
-    m_core_params->callbacks.reset = [&] { QMetaObject::invokeMethod(this, &EmuContext::emuReset); };
-    m_core_params->callbacks.play_movie = [&] { QMetaObject::invokeMethod(this, &EmuContext::moviePlayed); };
-    m_core_params->callbacks.stop_movie = [&] { QMetaObject::invokeMethod(this, &EmuContext::movieStopped); };
+    // these feed Lua handlers, so they block like on Win32; LuaInstanceManager only connects them while handlers exist
+    m_core_params->callbacks.interval = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::interval);
+        emitOnGuiBlocking(signal, [this] { interval(); });
+    };
+    m_core_params->callbacks.save_state = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::stateSaved);
+        emitOnGuiBlocking(signal, [this] { stateSaved(); });
+    };
+    m_core_params->callbacks.load_state = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::stateLoaded);
+        emitOnGuiBlocking(signal, [this] { stateLoaded(); });
+    };
+    m_core_params->callbacks.reset = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::emuReset);
+        emitOnGuiBlocking(signal, [this] { emuReset(); });
+    };
+    m_core_params->callbacks.play_movie = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::moviePlayed);
+        emitOnGuiBlocking(signal, [this] { moviePlayed(); });
+    };
+    m_core_params->callbacks.stop_movie = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::movieStopped);
+        emitOnGuiBlocking(signal, [this] { movieStopped(); });
+    };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
     };
@@ -224,7 +270,7 @@ bool EmuContext::eventFilter(QObject *watched, QEvent *event)
     {
         m_quit_after_close = true;
         CoreCtx *coreCtx = m_core_ctx;
-        QThreadPool::globalInstance()->start([coreCtx] {
+        m_task_pool.start([coreCtx] {
             coreCtx->vr_close_rom(true);
             QMetaObject::invokeMethod(QCoreApplication::instance(), &QCoreApplication::quit);
         });
@@ -235,7 +281,10 @@ bool EmuContext::eventFilter(QObject *watched, QEvent *event)
 
 EmuContext::~EmuContext()
 {
-    cancelPendingDialogs();
+    // the event loop no longer runs, so release threads waiting on it before waiting for the core
+    closePendingRequests();
+    // tasks use this object, so they must finish before it is destroyed
+    m_task_pool.waitForDone();
 
     // ensure ROM is closed
     m_core_ctx->vr_close_rom(true);
@@ -253,31 +302,28 @@ EmuContext *EmuContext::instance()
 void EmuContext::startROM(const QString &pathIn)
 {
     std::filesystem::path path = std::u16string_view{pathIn};
-    QPointer<EmuContext> self(this);
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([self, coreCtx, path] {
+    m_task_pool.start([this, coreCtx, path] {
         auto result = coreCtx->vr_start_rom(path);
-        if (self) self->startDialogForCoreResult(result);
+        startDialogForCoreResult(result);
     });
 }
 
 void EmuContext::closeROM(bool resetVCR)
 {
-    QPointer<EmuContext> self(this);
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([self, coreCtx, resetVCR] {
+    m_task_pool.start([this, coreCtx, resetVCR] {
         auto result = coreCtx->vr_close_rom(resetVCR);
-        if (self) self->startDialogForCoreResult(result);
+        startDialogForCoreResult(result);
     });
 }
 
 void EmuContext::resetROM(bool resetSaveData, bool stopVCR)
 {
-    QPointer<EmuContext> self(this);
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([self, coreCtx, resetSaveData, stopVCR] {
+    m_task_pool.start([this, coreCtx, resetSaveData, stopVCR] {
         auto result = coreCtx->vr_reset_rom(resetSaveData, stopVCR);
-        if (self) self->startDialogForCoreResult(result);
+        startDialogForCoreResult(result);
     });
 }
 
@@ -374,11 +420,10 @@ void EmuContext::doSavestateFile(
 {
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start(
-        [coreCtx, path, job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
-            coreCtx->vr_wait_decrement();
-            coreCtx->st_do_file(path, job, coreCallback, ignoreWarnings);
-        });
+    m_task_pool.start([coreCtx, path, job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
+        coreCtx->vr_wait_decrement();
+        coreCtx->st_do_file(path, job, coreCallback, ignoreWarnings);
+    });
 }
 
 void EmuContext::doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
@@ -392,7 +437,7 @@ void EmuContext::doSavestateMemory(
 {
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start(
+    m_task_pool.start(
         [coreCtx, buffer = std::move(buffer), job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
             coreCtx->vr_wait_decrement();
             coreCtx->st_do_memory(buffer, job, coreCallback, ignoreWarnings);
@@ -406,16 +451,15 @@ void EmuContext::doSavestateMemory(
 void EmuContext::vcrStartPlayback(
     const QString &path, const QVariant &author, const QVariant &description, bool showErrors)
 {
-    QThreadPool::globalInstance()->start(
-        [self = QPointer<EmuContext>(this), path = (std::filesystem::path)(std::u16string_view)path,
-            author = author.isNull() ? std::nullopt : std::make_optional(author.toString().toStdString()),
-            description =
-                description.isNull() ? std::nullopt : std::make_optional(description.toString().toStdString()),
-            showErrors] {
-            self->m_core_ctx->vcr_replace_author_info(path, author, description);
-            const auto result = self->m_core_ctx->vcr_start_playback(path);
-            if (showErrors && result != CoreResult::Res_Ok) self->startDialogForCoreResult(result);
-        });
+    m_task_pool.start([this, path = (std::filesystem::path)(std::u16string_view)path,
+                          author = author.isNull() ? std::nullopt : std::make_optional(author.toString().toStdString()),
+                          description = description.isNull() ? std::nullopt
+                                                             : std::make_optional(description.toString().toStdString()),
+                          showErrors] {
+        m_core_ctx->vcr_replace_author_info(path, author, description);
+        const auto result = m_core_ctx->vcr_start_playback(path);
+        if (showErrors && result != CoreResult::Res_Ok) startDialogForCoreResult(result);
+    });
 }
 
 // -> vcr_start_recording
@@ -425,13 +469,12 @@ void EmuContext::vcrStartRecording(
     if (path_qstr.isEmpty()) return;
 
     // operation needs to be executed asynchronously to avoid blocking the UI thread
-    QThreadPool::globalInstance()->start(
-        [self = QPointer<EmuContext>(this), path = (std::filesystem::path)(std::u16string_view)path_qstr,
-            flags = (uint16_t)flags_quint, author = author_qstr.toStdString(),
-            description = description_qstr.toStdString()
+    m_task_pool.start(
+        [this, path = (std::filesystem::path)(std::u16string_view)path_qstr, flags = (uint16_t)flags_quint,
+            author = author_qstr.toStdString(), description = description_qstr.toStdString()
 
     ] {
-            const auto file_info = self->m_core_ctx->vcr_get_generated_file_info(path, flags);
+            const auto file_info = m_core_ctx->vcr_get_generated_file_info(path, flags);
             const auto any_file_exists = std::filesystem::exists(file_info.movie_path) ||
                                          (!file_info.st_path.empty() && std::filesystem::exists(file_info.st_path)) ||
                                          (!file_info.cht_path.empty() && std::filesystem::exists(file_info.cht_path));
@@ -444,17 +487,17 @@ void EmuContext::vcrStartRecording(
                 //% "The specified movie file (or one of its accompanying files) already exists."
                 //% " Do you want to overwrite it?"
                 auto content = qtTrId("core.dialog.movieOverwriteWarning");
-                const auto overwrite = self->startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
+                const auto overwrite = startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
 
                 if (!overwrite) return;
             }
 
-            self->m_core_ctx->vr_wait_increment();
-            auto vcr_result = self->m_core_ctx->vcr_start_record(path, flags, author, description);
-            self->m_core_ctx->vr_wait_decrement();
+            m_core_ctx->vr_wait_increment();
+            auto vcr_result = m_core_ctx->vcr_start_record(path, flags, author, description);
+            m_core_ctx->vr_wait_decrement();
             if (vcr_result != CoreResult::Res_Ok)
             {
-                self->startDialogForCoreResult(vcr_result);
+                startDialogForCoreResult(vcr_result);
                 return;
             }
         });
@@ -463,14 +506,13 @@ void EmuContext::vcrStartRecording(
 // -> vcr_continue_recording
 void EmuContext::vcrContinueRecording()
 {
-    QPointer<EmuContext> self(this);
     CoreCtx *coreCtx = m_core_ctx;
 
     coreCtx->vr_wait_increment();
-    QThreadPool::globalInstance()->start([self, coreCtx] {
+    m_task_pool.start([this, coreCtx] {
         auto result = coreCtx->vcr_continue_recording();
         coreCtx->vr_wait_decrement();
-        if (self) self->startDialogForCoreResult(result);
+        startDialogForCoreResult(result);
     });
 }
 
@@ -479,7 +521,7 @@ void EmuContext::vcrStopAll()
 {
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([coreCtx] {
+    m_task_pool.start([coreCtx] {
         coreCtx->vcr_stop_all();
         coreCtx->vr_wait_decrement();
     });
@@ -488,11 +530,10 @@ void EmuContext::vcrStopAll()
 // -> vcr_write_backup
 void EmuContext::vcrWriteBackup()
 {
-    QPointer<EmuContext> self(this);
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([self, coreCtx] {
+    m_task_pool.start([this, coreCtx] {
         auto result = coreCtx->vcr_write_backup();
-        if (self) self->startDialogForCoreResult(result);
+        startDialogForCoreResult(result);
     });
 }
 
@@ -627,10 +668,11 @@ std::future<size_t> EmuContext::startMultiDialog(
     std::promise<size_t> promise;
     auto future = promise.get_future();
 
-    QMetaObject::invokeMethod(this, [=, this, promise = std::move(promise), title = title.toString(),
-                                        content = content.toString(), choices = choices] mutable {
-        const int id = registerDialog(
-            [promise = std::move(promise)](int result) mutable { promise.set_value(static_cast<size_t>(result)); });
+    // registered on the calling thread, so disableGuiDispatch() also cancels dialogs not yet opened
+    const int id = registerDialog(
+        [promise = std::move(promise)](int result) mutable { promise.set_value(static_cast<size_t>(result)); });
+    if (id < 0) return future;
+    QMetaObject::invokeMethod(this, [=, this, title = title.toString(), content = content.toString()] {
         openMultiDialog(id, title, content, choices, type);
     });
 
@@ -643,12 +685,11 @@ std::future<bool> EmuContext::startAskDialog(
     std::promise<bool> promise;
     auto future = promise.get_future();
 
-    QMetaObject::invokeMethod(
-        this, [=, this, promise = std::move(promise), title = title.toString(), content = content.toString()] mutable {
-            const int id =
-                registerDialog([promise = std::move(promise)](int result) mutable { promise.set_value(result == 1); });
-            openAskDialog(id, title, content, type);
-        });
+    const int id =
+        registerDialog([promise = std::move(promise)](int result) mutable { promise.set_value(result == 1); });
+    if (id < 0) return future;
+    QMetaObject::invokeMethod(this,
+        [=, this, title = title.toString(), content = content.toString()] { openAskDialog(id, title, content, type); });
 
     return future;
 }
@@ -658,22 +699,25 @@ std::future<void> EmuContext::startInfoDialog(
     std::promise<void> promise;
     auto future = promise.get_future();
 
-    QMetaObject::invokeMethod(
-        this, [=, this, promise = std::move(promise), title = title.toString(), content = content.toString()] mutable {
-            const int id = registerDialog([promise = std::move(promise)](int) mutable { promise.set_value(); });
-            openInfoDialog(id, title, content, type);
-        });
+    const int id = registerDialog([promise = std::move(promise)](int) mutable { promise.set_value(); });
+    if (id < 0) return future;
+    QMetaObject::invokeMethod(this, [=, this, title = title.toString(), content = content.toString()] {
+        openInfoDialog(id, title, content, type);
+    });
 
     return future;
 }
 
 void EmuContext::finishDialog(int id, int result)
 {
-    auto it = m_pending_dialogs.find(id);
-    if (it == m_pending_dialogs.end()) return;
-
-    auto finish = std::move(it->second.finish);
-    m_pending_dialogs.erase(it);
+    std::move_only_function<void(int)> finish;
+    {
+        std::lock_guard lock(m_gui_dispatch_mutex);
+        auto it = m_pending_dialogs.find(id);
+        if (it == m_pending_dialogs.end()) return;
+        finish = std::move(it->second.finish);
+        m_pending_dialogs.erase(it);
+    }
     finish(result);
 }
 
@@ -713,17 +757,17 @@ void EmuContext::setRomManager(RomManager *value)
 
 int EmuContext::registerDialog(std::move_only_function<void(int)> finish)
 {
-    const int id = m_next_dialog_id++;
-    m_pending_dialogs.emplace(id, PendingDialog{std::move(finish)});
-    return id;
-}
-
-void EmuContext::cancelPendingDialogs()
-{
-    auto pending = std::move(m_pending_dialogs);
-    m_pending_dialogs.clear();
-
-    for (auto &entry : pending) entry.second.finish(-1);
+    {
+        std::lock_guard lock(m_gui_dispatch_mutex);
+        if (m_gui_dispatch_enabled)
+        {
+            const int id = m_next_dialog_id++;
+            m_pending_dialogs.emplace(id, PendingDialog{std::move(finish)});
+            return id;
+        }
+    }
+    finish(-1);
+    return -1;
 }
 
 void EmuContext::startDialogForCoreResult(CoreResult result)
@@ -764,22 +808,74 @@ void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &
     m_lua_last_controller_data[controller] = input;
 }
 
-void EmuContext::luaDispatchInputBlocking(int32_t controller)
+void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
 {
     if (QThread::currentThread() == thread())
     {
-        overrideInput(controller);
+        bool enabled;
+        {
+            std::lock_guard lock(m_gui_dispatch_mutex);
+            enabled = m_gui_dispatch_enabled;
+        }
+        if (enabled) fn();
         return;
     }
 
-    std::promise<void> promise;
-    auto future = promise.get_future();
-    QMetaObject::invokeMethod(this, [this, controller, promise = std::move(promise)] mutable {
-        overrideInput(controller);
-        promise.set_value();
+    // the invocation owns a copy of fn, as disableGuiDispatch() can release this thread before the GUI runs it
+    auto invocation = std::make_shared<GuiInvocation>(GuiInvocation{fn, {}});
+    auto future = invocation->done.get_future();
+    {
+        // checked and registered under one lock, so disableGuiDispatch() can't miss this invocation
+        std::lock_guard lock(m_gui_dispatch_mutex);
+        if (!m_gui_dispatch_enabled) return;
+        m_gui_invocations.push_back(invocation);
+    }
+
+    QMetaObject::invokeMethod(this, [this, invocation] {
+        {
+            std::lock_guard lock(m_gui_dispatch_mutex);
+            if (invocation->finished) return;
+        }
+        invocation->fn();
+
+        std::lock_guard lock(m_gui_dispatch_mutex);
+        if (invocation->finished) return;
+        invocation->finished = true;
+        invocation->done.set_value();
+        std::erase(m_gui_invocations, invocation);
     });
     // wait() rather than get(): if this object is destroyed first, the queued call is dropped and its promise broken
     future.wait();
+}
+
+void EmuContext::emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn)
+{
+    // may be stale by the time the GUI runs; a missed or empty emission is harmless
+    if (isSignalConnected(signal)) invokeOnGuiBlocking(emitFn);
+}
+
+void EmuContext::closePendingRequests()
+{
+    std::unordered_map<int, PendingDialog> dialogs;
+    std::vector<std::shared_ptr<RomListRequest>> romListRequests;
+    {
+        std::lock_guard lock(m_gui_dispatch_mutex);
+        m_gui_dispatch_enabled = false;
+        for (const auto &invocation : m_gui_invocations)
+        {
+            if (invocation->finished) continue;
+            invocation->finished = true;
+            invocation->done.set_value();
+        }
+        m_gui_invocations.clear();
+        dialogs = std::exchange(m_pending_dialogs, {});
+        romListRequests = std::exchange(m_rom_list_requests, {});
+    }
+
+    // completed outside the lock, as their continuations may register new requests
+    for (auto &[id, dialog] : dialogs) dialog.finish(-1);
+    // an empty list makes vr_start_rom() fail with VR_NoMatchingRom
+    for (const auto &request : romListRequests) request->complete({});
 }
 
 void CoreUtil::clear_plugin_funcs(CoreParams &params)

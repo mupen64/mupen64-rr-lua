@@ -27,6 +27,7 @@ class LuaHandlerList
     bool remove(const sol::main_reference &func);
     void clear() { m_handlers.clear(); }
     bool empty() const { return m_handlers.empty(); }
+    size_t size() const { return m_handlers.size(); }
 
     /**
      * @brief Calls each handler with the top `nargs` values on the Lua stack, then pops them.

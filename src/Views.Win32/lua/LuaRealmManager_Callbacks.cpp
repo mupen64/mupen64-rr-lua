@@ -420,13 +420,7 @@ std::string LuaRealm::query_hint(const std::string &name)
 
 std::expected<void, std::string> LuaRealm::try_set_hint(const std::string &name, const std::string &value)
 {
-    if (!LUA_HINTS.contains(name)) return std::unexpected(std::format("Unknown hint '{}'", name));
-
-    const auto &hint = LUA_HINTS.at(name);
-    const auto valid = std::find(hint.second.begin(), hint.second.end(), value) != hint.second.end();
-    if (!valid)
-        return std::unexpected(
-            std::format("Invalid value '{}' for hint '{}'. Allowed values: {}", value, name, hint.second));
+    if (auto result = lua_check_hint(name, value); !result) return result;
 
     m_hints[name] = value;
     return {};

@@ -21,6 +21,7 @@
 
 #include <lua.hpp>
 
+#include <Common.Views/LuaHints.hpp>
 #include <Common/StrUtils.hpp>
 #include <Common/VersionNameHelpers.hpp>
 
@@ -55,21 +56,27 @@ void subscribe(sol::this_state L, const sol::main_protected_function &f, std::op
     subscribeImpl(L, key, f, unregisterIn.value_or(false));
 }
 
-void console(sol::stack_object obj)
+/** Reads an argument of `func` like luaL_checkstring: numbers are converted, other types are rejected. */
+std::string_view checkString(sol::stack_object obj, std::string_view func)
 {
-    // like luaL_checkstring: numbers are converted, other types are rejected
     const sol::type type = obj.get_type();
     if (type != sol::type::string && type != sol::type::number)
-        throw std::runtime_error("bad argument #1 to 'console' (string expected)");
-
-    lua_State *L = obj.lua_state();
-    auto *inst = getInstance(L);
-    if (!inst) return;
+        throw std::invalid_argument(std::format("bad argument #{} to '{}' (string expected)", obj.stack_index(), func));
 
     size_t len = 0;
-    const char *data = lua_tolstring(L, obj.stack_index(), &len);
+    const char *data = lua_tolstring(obj.lua_state(), obj.stack_index(), &len);
+    return {data, len};
+}
+
+void console(sol::stack_object obj)
+{
+    const auto text = checkString(obj, "console");
+
+    auto *inst = getInstance(obj.lua_state());
+    if (!inst) return;
+
     // Windows ends the message with a newline, despite what api.lua says
-    inst->appendLog(QString::fromUtf8(data, static_cast<qsizetype>(len)) + u'\n');
+    inst->appendLog(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())) + u'\n');
 }
 
 int32_t frameCount()
@@ -127,22 +134,27 @@ void setSpeedModeLegacy(std::string_view mode)
     EmuContext::instance()->setSpeedModifier(mode == "normal" ? 100 : 10000);
 }
 
-std::optional<std::string> getHint(sol::this_state L, std::string_view key)
+std::optional<std::string> getHint(sol::this_state L, sol::stack_object keyObj)
 {
+    const auto key = checkString(keyObj, "get_hint");
+    if (!LUA_HINTS.contains(key)) throw std::runtime_error(std::format("Unknown hint '{}'", key));
+
     auto *inst = getInstance(L);
     if (!inst) return std::nullopt;
 
     return inst->queryHint(key);
 }
 
-void setHint(sol::this_state L, std::string_view key, const std::optional<std::string_view> &value)
+void setHint(sol::this_state L, sol::stack_object keyObj, sol::stack_object valueObj)
 {
-    using namespace std::literals;
+    const auto key = checkString(keyObj, "set_hint");
+    const auto value = checkString(valueObj, "set_hint");
+    if (auto result = lua_check_hint(key, value); !result) throw std::runtime_error(result.error());
 
     auto *inst = getInstance(L);
     if (!inst) return;
 
-    inst->setHint(key, value.value_or(""s));
+    inst->setHint(key, value);
 }
 
 sol::object getPref(sol::this_state L, std::string_view pref)

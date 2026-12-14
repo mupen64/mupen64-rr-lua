@@ -10,6 +10,7 @@ add_library(Mupen64RR_Common_Views STATIC
     "include/Common.Views/Hotkey.hpp"
     "include/Common.Views/LuaEventArgs.hpp"
     "include/Common.Views/LuaHelpers.hpp"
+    "include/Common.Views/LuaHints.hpp"
     "include/Common.Views/Messages.hpp"
     "include/Common.Views/Messenger.hpp"
     "include/Common.Views/ActionManager.hpp"

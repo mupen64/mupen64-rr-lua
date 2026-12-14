@@ -4,9 +4,12 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "LuaInstance.hpp"
+#include "EmuContext.hpp"
 #include "LuaInternal.hpp"
 #include "LuaWindow.hpp"
 #include "Resources.hpp"
+
+#include <Common.Views/LuaHints.hpp>
 
 #include <lua.hpp>
 
@@ -89,8 +92,9 @@ void LuaInstance::appendLog(QStringView text)
 std::string LuaInstance::queryHint(std::string_view key) const
 {
     using namespace std::string_literals;
-    auto it = m_hints.find(key);
-    return (it != m_hints.end()) ? it->second : ""s;
+    if (auto it = m_hints.find(key); it != m_hints.end()) return it->second;
+    if (auto it = LUA_HINTS.find(key); it != LUA_HINTS.end()) return it->second.first;
+    return ""s;
 }
 
 void LuaInstance::setHint(std::string_view key, std::string_view value)
@@ -104,16 +108,25 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
     m_hints.emplace(key, value);
 }
 
+quint64 LuaInstance::inputCount() const
+{
+    const auto *ctx = EmuContext::instance();
+    return ctx ? ctx->inputPollCount() - m_inputCountBase : 0;
+}
+
 void LuaInstance::addHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return;
     m_handlers[key].add(state(), func, m_messageHandler);
+    handlerCountChanged(key, 1);
 }
 
 bool LuaInstance::removeHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return false;
-    return m_handlers[key].remove(func);
+    if (!m_handlers[key].remove(func)) return false;
+    handlerCountChanged(key, -1);
+    return true;
 }
 
 void LuaInstance::invokeHandlers(LuaEvent key, int nargs)
@@ -125,9 +138,11 @@ void LuaInstance::invokeHandlers(LuaEvent key, int nargs)
         return;
     }
 
+    // as on Win32, an error stops the script and skips its remaining handlers for this event
     m_handlers[key].invoke(state(), nargs, [this](const sol::error &err) {
         logScriptError(err);
-        return !m_stopRequested;
+        if (!m_stopping) requestStop();
+        return false;
     });
 }
 
@@ -199,8 +214,10 @@ bool LuaInstance::start()
     // remove any previously set error (it isn't applicable)
     setLastError(QString());
 
-    // reset any local state
-    m_inputCount = 0;
+    // reset any local state; hints start from their defaults, as each Win32 run gets a fresh realm
+    m_hints.clear();
+    const auto *ctx = EmuContext::instance();
+    m_inputCountBase = ctx ? ctx->inputPollCount() : 0;
 
     if (m_path.isEmpty())
     {
@@ -263,7 +280,7 @@ bool LuaInstance::start()
         }
         if (!check((*applyShims)())) return false;
         // we don't want to expose the shim function to the script
-        lua["__mupen_apply_shims"] = sol::lua_nil;
+        lua.set("__mupen_apply_shims", sol::lua_nil);
 
         // apply sandbox.lua if not trusted
         if (!m_trusted && !check(lua.safe_script(LuaResources::sandbox(), sol::script_pass_on_error, "=sandbox.lua")))
@@ -313,6 +330,11 @@ void LuaInstance::stop()
         if (m_mainWindow) m_mainWindow->releaseLua();
 
         // references must be released before their state closes
+        for (size_t i = 0; i < static_cast<size_t>(LuaEvent::NumKeys); ++i)
+        {
+            const auto key = static_cast<LuaEvent>(i);
+            if (const auto n = m_handlers[key].size()) handlerCountChanged(key, -static_cast<int>(n));
+        }
         m_handlers.clear();
         m_pendingCallbacks.clear();
         m_messageHandler.reset();

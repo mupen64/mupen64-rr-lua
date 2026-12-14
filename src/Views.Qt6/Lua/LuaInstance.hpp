@@ -104,8 +104,8 @@ class LuaInstance : public QObject
     /** Takes ownership of a script-owned window until the script stops. */
     LuaWindow *addWindow(std::unique_ptr<LuaWindow> window);
 
-    // Input polls seen by this instance (emu.inputcount).
-    quint64 inputCount() const { return m_inputCount; }
+    /** Input polls since this instance started (emu.inputcount). */
+    quint64 inputCount() const;
 
     Q_INVOKABLE bool start();
     Q_INVOKABLE void stop();
@@ -139,6 +139,8 @@ class LuaInstance : public QObject
     void lastErrorChanged();
     void logAdded(QStringView text);
     void errorOccurred(QStringView error);
+    /** The number of handlers registered for `key` changed by `delta`. */
+    void handlerCountChanged(LuaEvent key, int delta);
     void started();
     void stopped();
 
@@ -170,7 +172,8 @@ class LuaInstance : public QObject
     bool m_stopping{false};
     bool m_stopRequested{false};
     bool m_trusted{false};
-    quint64 m_inputCount{0};
+    // EmuContext::inputPollCount() when this instance started
+    quint64 m_inputCountBase{0};
     QString m_logs;
     QString m_lastError;
 
@@ -180,12 +183,6 @@ class LuaInstance : public QObject
 template <LuaEvent Key, class... Args> void LuaInstance::dispatchEvent(Args &&...args)
 {
     if (!m_lua || !m_running) return;
-
-    // pre-dispatch behaviour for specific events
-    if constexpr (Key == LuaEvent::Input)
-    {
-        ++m_inputCount;
-    }
 
     // invoke arguments
     sol::stack::multi_push(*m_lua, std::forward<Args>(args)...);

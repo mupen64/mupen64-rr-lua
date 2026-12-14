@@ -5,6 +5,10 @@
  */
 #include "LuaInstanceManager.hpp"
 #include "EmuContext.hpp"
+
+#include <Common.Views/LuaHints.hpp>
+
+#include <utility>
 #include <qabstractitemmodel.h>
 #include <QHash>
 #include <QHashFunctions>
@@ -88,25 +92,103 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     {
         // clear all old signal handlers
         disconnect(m_context, nullptr, this, nullptr);
+        m_eventConnections = {};
     }
 
     m_context = ctx;
 
     if (m_context)
     {
-        // dispatch emulator events to Lua handlers
+        // emitted on the GUI thread, so it costs the core nothing
         connect(m_context, &EmuContext::displayFrame, this, Dispatch<LuaEvent::UpdateScreen>{this});
-        connect(m_context, &EmuContext::newVI, this, Dispatch<LuaEvent::VI>{this});
-        connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaEvent::Input, int32_t>{this});
-        connect(m_context, &EmuContext::interval, this, Dispatch<LuaEvent::Interval>{this});
-        connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaEvent::SaveState>{this});
-        connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaEvent::LoadState>{this});
-        connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaEvent::Reset>{this});
-        connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaEvent::PlayMovie>{this});
-        connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaEvent::StopMovie>{this});
+        connect(m_context, &EmuContext::emuStopping, this, &LuaInstanceManager::storeAndStopAll);
+        connect(m_context, &EmuContext::emuLaunched, this, &LuaInstanceManager::restoreStored);
+        for (size_t i = 0; i < m_handlerCounts.size(); ++i)
+        {
+            if (m_handlerCounts[i] > 0) connectEvent(static_cast<LuaEvent>(i));
+        }
     }
 
     contextChanged();
+}
+
+void LuaInstanceManager::storeAndStopAll()
+{
+    m_storedInstances.clear();
+    for (auto *inst : m_instances)
+    {
+        if (!inst->isRunning()) continue;
+        // as on Win32, scripts opting out keep running
+        if (inst->queryHint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
+        m_storedInstances.append(inst);
+    }
+
+    for (const auto &inst : m_storedInstances) inst->stop();
+}
+
+void LuaInstanceManager::restoreStored()
+{
+    const auto stored = std::exchange(m_storedInstances, {});
+    for (const auto &inst : stored)
+    {
+        // skip removed instances, which may not be deleted yet, and ones the user started meanwhile
+        if (!inst || !m_instances.contains(inst.get()) || inst->isRunning()) continue;
+        inst->start();
+    }
+}
+
+void LuaInstanceManager::onHandlerCountChanged(LuaEvent key, int delta)
+{
+    const auto i = static_cast<size_t>(key);
+    const int old = m_handlerCounts[i];
+    m_handlerCounts[i] += delta;
+
+    if (old == 0 && m_handlerCounts[i] > 0)
+    {
+        connectEvent(key);
+    }
+    else if (old > 0 && m_handlerCounts[i] == 0)
+    {
+        disconnect(m_eventConnections[i]);
+        m_eventConnections[i] = {};
+    }
+}
+
+void LuaInstanceManager::connectEvent(LuaEvent key)
+{
+    auto &connection = m_eventConnections[static_cast<size_t>(key)];
+    if (!m_context || connection) return;
+
+    switch (key)
+    {
+    case LuaEvent::VI:
+        connection = connect(m_context, &EmuContext::newVI, this, Dispatch<LuaEvent::VI>{this});
+        break;
+    case LuaEvent::Input:
+        connection = connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaEvent::Input, int32_t>{this});
+        break;
+    case LuaEvent::Interval:
+        connection = connect(m_context, &EmuContext::interval, this, Dispatch<LuaEvent::Interval>{this});
+        break;
+    case LuaEvent::SaveState:
+        connection = connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaEvent::SaveState>{this});
+        break;
+    case LuaEvent::LoadState:
+        connection = connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaEvent::LoadState>{this});
+        break;
+    case LuaEvent::Reset:
+        connection = connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaEvent::Reset>{this});
+        break;
+    case LuaEvent::PlayMovie:
+        connection = connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaEvent::PlayMovie>{this});
+        break;
+    case LuaEvent::StopMovie:
+        connection = connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaEvent::StopMovie>{this});
+        break;
+    default:
+        // not fed by a blocking core callback
+        break;
+    }
 }
 
 void LuaInstanceManager::setMainDisplay(EmuDisplay *display)
@@ -134,6 +216,7 @@ void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
     connect(inst, &LuaInstance::trustedChanged, this, notifyRowChanged);
     connect(inst, &LuaInstance::nameChanged, this, notifyRowChanged);
     connect(inst, &LuaInstance::pathChanged, this, notifyRowChanged);
+    connect(inst, &LuaInstance::handlerCountChanged, this, &LuaInstanceManager::onHandlerCountChanged);
 }
 
 LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart)
