@@ -102,6 +102,8 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
         connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaCallbackKey::SaveState>{this});
         connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaCallbackKey::LoadState>{this});
         connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaCallbackKey::Reset>{this});
+        connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaCallbackKey::PlayMovie>{this});
+        connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaCallbackKey::StopMovie>{this});
     }
 
     contextChanged();

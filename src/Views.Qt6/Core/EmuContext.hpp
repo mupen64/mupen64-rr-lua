@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <functional>
 #include <future>
@@ -116,8 +117,9 @@ class EmuContext : public QQuickItem
     // vcr_* functions
     // ==========================
 
-    // -> vcr_start_playback
-    Q_INVOKABLE void vcrStartPlayback(const QString &path, const QVariant &author, const QVariant &description);
+    // -> vcr_start_playback; Lua scripts pass showErrors = false, as on Windows
+    Q_INVOKABLE void vcrStartPlayback(
+        const QString &path, const QVariant &author, const QVariant &description, bool showErrors = true);
 
     // -> vcr_start_recording
     Q_INVOKABLE void vcrStartRecording(
@@ -157,6 +159,8 @@ class EmuContext : public QQuickItem
     void setSpeedMode(QmlCoreSpeedMode::Value speedMode);
 
     QmlCoreVCRTask::Value vcrTask() const;
+    // -> vcr_get_path
+    std::filesystem::path vcrPath() const;
 
     // CoreCfg properties
     // ==========================
@@ -298,6 +302,12 @@ class EmuContext : public QQuickItem
 
     // -> callbacks.reset
     void emuReset();
+
+    // -> callbacks.play_movie
+    void moviePlayed();
+
+    // -> callbacks.stop_movie
+    void movieStopped();
 
     /**
      * @brief Emitted once per displayed frame while a ROM is running.

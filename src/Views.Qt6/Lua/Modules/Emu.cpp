@@ -247,6 +247,8 @@ void registerEmuAPIs(sol::state_view &lua)
         reg<"atstop", handleCallback<LuaCallbackKey::Stop>>,
         reg<"atinterval", handleCallback<LuaCallbackKey::Interval>>,
         reg<"atreset", handleCallback<LuaCallbackKey::Reset>>,
+        reg<"atplaymovie", handleCallback<LuaCallbackKey::PlayMovie>>,
+        reg<"atstopmovie", handleCallback<LuaCallbackKey::StopMovie>>,
         reg<"atsavestate", handleCallback<LuaCallbackKey::SaveState>>,
         reg<"atloadstate", handleCallback<LuaCallbackKey::LoadState>>,
         reg<"framecount", frameCount>,

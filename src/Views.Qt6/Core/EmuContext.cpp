@@ -111,7 +111,16 @@ EmuContext::EmuContext(QQuickItem *parent)
 
 #pragma region Plugin integration
 
-    m_core_params->callbacks.emu_starting = [this] { m_plugins.value().emu_started(*m_core_params); };
+    m_core_params->callbacks.emu_starting = [this] {
+        m_plugins.value().emu_started(*m_core_params);
+
+        // only once the renderer runs: starting it needs the GUI thread, which a display read would block
+        const auto lock = m_video_source->lock();
+        m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo"),
+            (M64RRSpec::PtrGetVideoSequence)m_plugins->video().load_symbol("M64RRGetVideoSequence"));
+        m_fn_vertical_interrupt =
+            (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().load_symbol("M64RRVerticalInterrupt");
+    };
     m_core_params->callbacks.emu_stopped = [this] {
         const auto lock = m_video_source->lock();
         m_plugins.value().emu_stopped(*m_core_params);
@@ -133,12 +142,6 @@ EmuContext::EmuContext(QQuickItem *parent)
             const auto lock = m_video_source->lock();
             m_plugins.emplace(
                 std::move(video_plugin), std::move(audio_plugin), std::move(input_plugin), std::move(rsp_plugin));
-
-            // Read video functions
-            m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo"),
-                (M64RRSpec::PtrGetVideoSequence)m_plugins->video().load_symbol("M64RRGetVideoSequence"));
-            m_fn_vertical_interrupt =
-                (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().load_symbol("M64RRVerticalInterrupt");
             return true;
         }
         catch (const std::exception &err)
@@ -195,6 +198,8 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateSaved); };
     m_core_params->callbacks.load_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateLoaded); };
     m_core_params->callbacks.reset = [&] { QMetaObject::invokeMethod(this, &EmuContext::emuReset); };
+    m_core_params->callbacks.play_movie = [&] { QMetaObject::invokeMethod(this, &EmuContext::moviePlayed); };
+    m_core_params->callbacks.stop_movie = [&] { QMetaObject::invokeMethod(this, &EmuContext::movieStopped); };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
     };
@@ -319,7 +324,7 @@ void EmuContext::moveSavestateRow(bool down)
     const int delta = down ? -SavestateSlots::slots_per_row : SavestateSlots::slots_per_row;
     m_savestate_slot_offset =
         (m_savestate_slot_offset + delta + SavestateSlots::slot_count) % SavestateSlots::slot_count;
-    emit savestateSlotOffsetChanged();
+    savestateSlotOffsetChanged();
 }
 
 void EmuContext::saveSlot(uint32_t index)
@@ -364,16 +369,18 @@ void EmuContext::queueSavestateJob(const std::filesystem::path &path, CoreSTJob 
 // ==========================
 
 // -> vcr_start_playback
-void EmuContext::vcrStartPlayback(const QString &path, const QVariant &author, const QVariant &description)
+void EmuContext::vcrStartPlayback(
+    const QString &path, const QVariant &author, const QVariant &description, bool showErrors)
 {
     QThreadPool::globalInstance()->start(
         [self = QPointer<EmuContext>(this), path = (std::filesystem::path)(std::u16string_view)path,
             author = author.isNull() ? std::nullopt : std::make_optional(author.toString().toStdString()),
             description =
-                description.isNull() ? std::nullopt : std::make_optional(description.toString().toStdString())] {
+                description.isNull() ? std::nullopt : std::make_optional(description.toString().toStdString()),
+            showErrors] {
             self->m_core_ctx->vcr_replace_author_info(path, author, description);
             const auto result = self->m_core_ctx->vcr_start_playback(path);
-            if (result != CoreResult::Res_Ok) self->startDialogForCoreResult(result);
+            if (showErrors && result != CoreResult::Res_Ok) self->startDialogForCoreResult(result);
         });
 }
 
@@ -509,6 +516,11 @@ void EmuContext::setSpeedMode(QmlCoreSpeedMode::Value speedMode)
 QmlCoreVCRTask::Value EmuContext::vcrTask() const
 {
     return QmlCoreVCRTask::from_core(m_core_ctx->vcr_get_task());
+}
+
+std::filesystem::path EmuContext::vcrPath() const
+{
+    return m_core_ctx->vcr_get_path();
 }
 
 // CoreCfg properties

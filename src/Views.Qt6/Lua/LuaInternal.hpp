@@ -50,4 +50,9 @@ void registerJoypadAPIs(sol::state_view &state);
  */
 void registerDebuggerAPIs(sol::state_view &lua);
 
+/**
+ * Registers the `movie` table.
+ */
+void registerMovieAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal
