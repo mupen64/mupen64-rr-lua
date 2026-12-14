@@ -172,10 +172,7 @@ void genjr()
     je_near_rj(0);
     temp = code_length;
 
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_register_jump_out();
 
     // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
     // computation below (an out-of-page target would build a bogus local_addr and jump into
@@ -269,10 +266,7 @@ void genjalr()
     je_near_rj(0);
     temp = code_length;
 
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_register_jump_out();
 
     // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
     // computation below (an out-of-page target would build a bogus local_addr and jump into

@@ -917,6 +917,14 @@ void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp)
         put32(static_cast<uint32_t>(disp));
 }
 
+void lea_reg64_rip_relative(int32_t dst, int32_t disp)
+{
+    put8(0x48 | ((dst & 8) >> 1));
+    put8(0x8D);
+    put8(((dst & 7) << 3) | 5);
+    put32(static_cast<uint32_t>(disp));
+}
+
 void inc_m32(void *_m32)
 {
     mov_r11_imm64((uintptr_t)(_m32));
@@ -1219,6 +1227,12 @@ void imul_m32(void *_m32)
 void imul_reg32(uint32_t reg32)
 {
     emit_reg32(0xF7, 5, reg32);
+}
+
+void imul_reg32_imm32(int32_t reg, uint32_t imm)
+{
+    emit_reg32(0x69, reg, reg);
+    put32(imm);
 }
 
 void mul_reg32(uint32_t reg32)

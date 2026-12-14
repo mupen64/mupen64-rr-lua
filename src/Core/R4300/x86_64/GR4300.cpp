@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <utility>
 
 extern uint32_t src; // recomp.c
 
@@ -157,6 +158,38 @@ void gencheck_interrupt_out(uint32_t addr)
     rj_patch(skip);
 }
 
+static void gen_jump_to_compiled_slot(std::initializer_list<int32_t> guards)
+{
+    mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
+    cmp_rax_imm64((uintptr_t)NOTCOMPILED);
+    je_near_rj(0);
+    const int32_t uncompiled = code_length - 4;
+    cmp_rax_imm64((uintptr_t)NOTCOMPILED2);
+    je_near_rj(0);
+    const int32_t uncompiled_alias = code_length - 4;
+
+    mov_m64_reg64(&actual, EDX);
+    mov_m64_reg64(&PC, ECX);
+    constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
+    mov_reg32_preg32pimm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, need_map));
+    cmp_reg32_imm8(EAX, 0);
+    je_rj(0);
+    const int32_t unmapped_entry = code_length - 1;
+    mov_reg32_imm32(EAX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
+    add_reg64_reg64(EAX, ECX);
+    jmp_reg64(EAX);
+
+    rj_patch(unmapped_entry);
+    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, code));
+    mov_reg64_preg64pimm32(EDX, ECX, offsetof(precomp_instr, local_addr));
+    add_reg64_reg64(EAX, EDX);
+    jmp_reg64(EAX);
+
+    rj_patch_near(uncompiled);
+    rj_patch_near(uncompiled_alias);
+    for (const auto guard : guards) rj_patch_near(guard);
+}
+
 static void gen_jump_to_compiled_page(uint32_t target)
 {
     const uint32_t page = target >> 12;
@@ -190,34 +223,95 @@ static void gen_jump_to_compiled_page(uint32_t target)
     mov_reg32_imm32(ECX, slot_offset);
     add_reg64_reg64(ECX, EAX);
 
-    mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
-    cmp_rax_imm64((uintptr_t)NOTCOMPILED);
-    je_near_rj(0);
-    const int32_t uncompiled = code_length - 4;
-    cmp_rax_imm64((uintptr_t)NOTCOMPILED2);
-    je_near_rj(0);
-    const int32_t uncompiled_alias = code_length - 4;
+    gen_jump_to_compiled_slot({pending_exception, invalid_page, invalid_alias, missing_block, missing_slots});
+}
 
-    mov_m64_reg64(&actual, EDX);
-    mov_m64_reg64(&PC, ECX);
-    constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
-    mov_reg32_preg32pimm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, need_map));
+static unsigned char *build_register_jump_dispatcher()
+{
+    constexpr int32_t initial_size = 256;
+    auto *code = static_cast<unsigned char *>(malloc_exec(initial_size));
+    if (!code) return nullptr;
+
+    const auto saved_buffer = std::exchange(inst_pointer, &code);
+    const auto saved_length = std::exchange(code_length, 0);
+    const auto saved_capacity = std::exchange(max_code_length, initial_size);
+
+    constexpr uint32_t alias_bit = 0x20000000;
+    mov_reg32_reg32(EAX, EBX);
+    and_eax_imm32(~alias_bit);
+    sub_eax_imm32(0x80000000);
+    cmp_eax_imm32(sizeof(rdram));
+    jb_rj(0);
+    const int32_t rdram_target = code_length - 1;
+    jmp_reg64(R8);
+    rj_patch(rdram_target);
+
+    test_reg32_imm32(EBX, 3);
+    jne_near_rj(0);
+    const int32_t unaligned = code_length - 4;
+
+    mov_reg32_m32(EAX, &skip_jump);
     cmp_reg32_imm8(EAX, 0);
-    je_rj(0);
-    const int32_t unmapped_entry = code_length - 1;
-    mov_reg32_imm32(EAX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
-    add_reg64_reg64(EAX, ECX);
-    jmp_reg64(EAX);
+    jne_near_rj(0);
+    const int32_t pending_exception = code_length - 4;
 
-    rj_patch(unmapped_entry);
-    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, code));
-    mov_reg64_preg64pimm32(EDX, ECX, offsetof(precomp_instr, local_addr));
-    add_reg64_reg64(EAX, EDX);
-    jmp_reg64(EAX);
+    mov_reg32_reg32(EAX, EBX);
+    shr_reg32_imm8(EAX, 12);
+    cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)invalid_code, 0);
+    jne_near_rj(0);
+    const int32_t invalid_page = code_length - 4;
+    xor_reg32_imm32(EAX, alias_bit >> 12);
+    cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)invalid_code, 0);
+    jne_near_rj(0);
+    const int32_t invalid_alias = code_length - 4;
+    xor_reg32_imm32(EAX, alias_bit >> 12);
 
-    for (const auto branch :
-        {pending_exception, invalid_page, invalid_alias, missing_block, missing_slots, uncompiled, uncompiled_alias})
-        rj_patch_near(branch);
+    shl_reg32_imm8(EAX, 3);
+    mov_reg64_imm64(EDX, (uintptr_t)blocks);
+    add_reg64_reg64(EDX, EAX);
+    mov_reg64_preg64(EDX, EDX);
+    xor_reg32_reg32(ECX, ECX);
+    cmp_reg64_reg64(EDX, ECX);
+    je_near_rj(0);
+    const int32_t missing_block = code_length - 4;
+
+    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, block));
+    cmp_reg64_reg64(EAX, ECX);
+    je_near_rj(0);
+    const int32_t missing_slots = code_length - 4;
+
+    mov_reg32_reg32(ECX, EBX);
+    and_reg32_imm32(ECX, 0xFFF);
+    shr_reg32_imm8(ECX, 2);
+    imul_reg32_imm32(ECX, sizeof(precomp_instr));
+    add_reg64_reg64(ECX, EAX);
+    gen_jump_to_compiled_slot(
+        {unaligned, pending_exception, invalid_page, invalid_alias, missing_block, missing_slots});
+    jmp_reg64(R8);
+
+    inst_pointer = saved_buffer;
+    code_length = saved_length;
+    max_code_length = saved_capacity;
+    return code;
+}
+
+// target in EBX
+void gen_register_jump_out()
+{
+    static const auto *dispatcher = build_register_jump_dispatcher();
+    if (dispatcher)
+    {
+        lea_reg64_rip_relative(R8, 0);
+        const int32_t fallback = code_length - 4;
+        mov_reg64_imm64(EAX, (uintptr_t)dispatcher);
+        jmp_reg64(EAX);
+        rj_patch_near(fallback);
+    }
+
+    mov_m32_reg32(&jump_to_address, EBX);
+    mov_m64_imm64(&PC, (uintptr_t)(dst + 1));
+    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
+    call_reg64(EAX);
 }
 
 static void gen_jump_out_to(uint32_t target)
