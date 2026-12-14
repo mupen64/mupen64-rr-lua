@@ -8,6 +8,7 @@
 #include "LuaUtils.hpp"
 #include <cstddef>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 #include <QString>
@@ -23,46 +24,63 @@ namespace LuaInternal
 namespace
 {
 
-/** Formats a value as Windows' print() does: with inspect.lua, without the quotes around a string. */
-QString inspectForPrint(lua_State *L, int index)
+sol::protected_function getInspect(sol::state_view &lua)
 {
-    lua_getglobal(L, "__mupeninspect");
-    if (!lua_istable(L, -1))
-    {
-        lua_pop(L, 1);
-        throw std::runtime_error("__mupeninspect not in global scope");
-    }
-    lua_getfield(L, -1, "inspect");
-    lua_pushvalue(L, index);
-    // as on Windows, an error message is printed in place of the value
-    lua_pcall(L, 1, 1, 0);
+    sol::optional<sol::table> inspectLib = lua["__mupeninspect"];
+    if (!inspectLib) throw std::runtime_error("__mupeninspect not in global scope");
+    return (*inspectLib)["inspect"];
+}
 
-    size_t len = 0;
-    const char *data = lua_tolstring(L, -1, &len);
-    QString result = QStringLiteral("???");
-    if (data)
+/** Formats an inspect() result as Windows does: unquoted, or the error message if inspect failed. */
+std::string formatInspected(const sol::protected_function_result &result, std::string_view quotes)
+{
+    if (!result.valid())
     {
-        std::string_view str(data, len);
-        if (str.size() > 1 && (str.front() == '"' || str.front() == '\'') && str.back() == str.front())
-            str = str.substr(1, str.size() - 2);
-        result = QString::fromUtf8(str.data(), static_cast<qsizetype>(str.size()));
+        sol::error err = result;
+        return err.what();
     }
-    lua_pop(L, 2);
-    return result;
+
+    auto str = result.get<sol::optional<std::string>>();
+    if (!str) return "???";
+
+    if (str->size() > 1 && quotes.find(str->front()) != std::string_view::npos && str->back() == str->front())
+        return str->substr(1, str->size() - 2);
+    return *str;
 }
 
 void print(sol::this_state L, sol::variadic_args args)
 {
-    QString out;
-    const int start = args.stack_index();
-    for (int i = start; i <= args.top(); i++)
+    sol::state_view lua(L);
+    auto inspect = getInspect(lua);
+
+    std::string out;
+    bool first = true;
+    for (auto arg : args)
     {
-        if (i != start) out += '\t';
-        out += inspectForPrint(L, i);
+        if (!first) out += '\t';
+        first = false;
+        out += formatInspected(inspect(arg), "\"'");
     }
     out += '\n';
 
-    if (auto *inst = getInstance(L)) inst->appendLog(out);
+    if (auto *inst = getInstance(L)) inst->appendLog(QString::fromStdString(out));
+}
+
+std::string tostringex(sol::this_state L, sol::variadic_args args)
+{
+    sol::state_view lua(L);
+    auto inspect = getInspect(lua);
+    sol::table options = lua.create_table_with("newline", "");
+
+    std::string out;
+    bool first = true;
+    for (auto arg : args)
+    {
+        if (!first) out += '\t';
+        first = false;
+        out += formatInspected(inspect(arg, options), "\"");
+    }
+    return out;
 }
 
 } // namespace
@@ -72,6 +90,7 @@ void registerGlobalAPIs(sol::state_view &lua)
     // clang-format off
     setGlobalFunctions(lua, {
         reg<"print", print>,
+        reg<"tostringex", tostringex>,
     });
     // clang-format on
 }
