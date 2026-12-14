@@ -30,7 +30,6 @@ enum VertexClip : u8
 struct SPVertex
 {
     f32 x, y, z, w;
-    f32 nx, ny, nz;
     f32 r, g, b, a;
     f32 s, t;
     s16 flag;
@@ -100,11 +99,11 @@ struct gSPInfo : SPDrawState
     u32 vertexColorBase;
     u32 vertexi;
 
-    struct
+    struct alignas(16)
     {
-        f32 r, g, b;
-        f32 x, y, z;
-    } lights[8];
+        f32 color[4];
+        f32 direction[4];
+    } lights[LIGHT_8 + 1];
 
     s32 numLights;
 

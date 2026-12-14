@@ -86,44 +86,44 @@ static VertexBatch begin_vertex_batch(u32 first, u32 count)
         orthographic && !depth_enabled && !billboard, lighting_enabled, lighting_enabled && recording};
 }
 
-static void light_vertex(SPVertex &vertex)
+static void light_vertex(SPVertex &vertex, f32 x, f32 y, f32 z)
 {
-    vec_transform(&vertex.nx, gSP.matrix.modelView[gSP.matrix.modelViewi]);
-    vec_normalize(&vertex.nx);
-
-    const auto &ambient = gSP.lights[gSP.numLights];
-    f32 r = ambient.r;
-    f32 g = ambient.g;
-    f32 b = ambient.b;
-    for (int i = 0; i < gSP.numLights; i++)
+    const auto num_lights = gSP.numLights;
+    const bool texgen = gSP.geometryMode & G_TEXTURE_GEN;
+    const auto &ambient = gSP.lights[num_lights];
+    if (num_lights == 0 && !texgen)
     {
-        const auto &light = gSP.lights[i];
-        f32 intensity = dot_product(&vertex.nx, &light.x);
-        if (intensity < 0.0f) intensity = 0.0f;
-
-        r += light.r * intensity;
-        g += light.g * intensity;
-        b += light.b * intensity;
+        vertex.r = ambient.color[0];
+        vertex.g = ambient.color[1];
+        vertex.b = ambient.color[2];
+        return;
     }
 
-    vertex.r = r;
-    vertex.g = g;
-    vertex.b = b;
-
-    if (gSP.geometryMode & G_TEXTURE_GEN)
+    auto normal = vec_normalize(vec_transform(_mm_set_ps(0.0f, z, y, x), gSP.matrix.modelView[gSP.matrix.modelViewi]));
+    auto color = _mm_load_ps(ambient.color);
+    for (int i = 0; i < num_lights; ++i)
     {
-        vec_transform(&vertex.nx, gSP.matrix.projection);
-        vec_normalize(&vertex.nx);
+        const auto &light = gSP.lights[i];
+        const auto intensity = _mm_max_ss(_mm_setzero_ps(), dot_product(normal, _mm_load_ps(light.direction)));
+        color = _mm_add_ps(color, _mm_mul_ps(_mm_load_ps(light.color), broadcast_lane<0>(intensity)));
+    }
+    store_vec3(&vertex.r, color);
+
+    if (texgen)
+    {
+        normal = vec_normalize(vec_transform(normal, gSP.matrix.projection));
+        const auto nx = _mm_cvtss_f32(normal);
+        const auto ny = _mm_cvtss_f32(broadcast_lane<1>(normal));
 
         if (gSP.geometryMode & G_TEXTURE_GEN_LINEAR)
         {
-            vertex.s = acosf(vertex.nx) * 325.94931f;
-            vertex.t = acosf(vertex.ny) * 325.94931f;
+            vertex.s = acosf(nx) * 325.94931f;
+            vertex.t = acosf(ny) * 325.94931f;
         }
         else
         {
-            vertex.s = (vertex.nx + 1.0f) * 512.0f;
-            vertex.t = (vertex.ny + 1.0f) * 512.0f;
+            vertex.s = (nx + 1.0f) * 512.0f;
+            vertex.t = (ny + 1.0f) * 512.0f;
         }
     }
 }
@@ -156,8 +156,6 @@ static inline void gSPProcessVertex(SPVertex &vertex, const VertexBatch &batch)
     else if (vertex.z > w)
         z_clip = CLIP_FAR;
     vertex.clip = x_clip | y_clip | z_clip;
-
-    if (batch.applyLighting) light_vertex(vertex);
 }
 
 void gSPNoOp()
@@ -317,17 +315,15 @@ void gSPLight(u32 l, s32 n)
 
     auto light = (Light *)&RDRAM[address];
 
-    if (n < 8)
+    if (n >= 0 && n < LIGHT_8)
     {
-        gSP.lights[n].r = light->r * 0.0039215689f;
-        gSP.lights[n].g = light->g * 0.0039215689f;
-        gSP.lights[n].b = light->b * 0.0039215689f;
+        auto &dst = gSP.lights[n];
+        dst.color[0] = light->r * 0.0039215689f;
+        dst.color[1] = light->g * 0.0039215689f;
+        dst.color[2] = light->b * 0.0039215689f;
 
-        gSP.lights[n].x = light->x;
-        gSP.lights[n].y = light->y;
-        gSP.lights[n].z = light->z;
-
-        vec_normalize(&gSP.lights[n].x);
+        const auto direction = _mm_set_ps(0.0f, light->z, light->y, light->x);
+        _mm_store_ps(dst.direction, vec_normalize(direction));
     }
 
     DebugMsg(L"// x = %2.6f    y = %2.6f    z = %2.6f\n", _FIXED2FLOAT(light->x, 7), _FIXED2FLOAT(light->y, 7),
@@ -369,18 +365,14 @@ void gSPVertex(u32 v, u32 n, u32 v0)
 
             dst.a = vertex->color.a * 0.0039215689f;
 
-            if (batch.lightingEnabled)
-            {
-                dst.nx = vertex->normal.x;
-                dst.ny = vertex->normal.y;
-                dst.nz = vertex->normal.z;
-            }
-            else
+            if (!batch.lightingEnabled)
             {
                 dst.r = vertex->color.r * 0.0039215689f;
                 dst.g = vertex->color.g * 0.0039215689f;
                 dst.b = vertex->color.b * 0.0039215689f;
             }
+            else if (batch.applyLighting)
+                light_vertex(dst, vertex->normal.x, vertex->normal.y, vertex->normal.z);
 
             DebugMsg(L"// x = %6i    y = %6i    z = %6i \n", vertex->x, vertex->y, vertex->z);
             DebugMsg(L"// s = %5.5f    t = %5.5f    flag = %i \n", vertex->s, vertex->t, vertex->flag);
@@ -438,18 +430,14 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
 
             dst.a = color[0] * 0.0039215689f;
 
-            if (batch.lightingEnabled)
-            {
-                dst.nx = (s8)color[3];
-                dst.ny = (s8)color[2];
-                dst.nz = (s8)color[1];
-            }
-            else
+            if (!batch.lightingEnabled)
             {
                 dst.r = color[3] * 0.0039215689f;
                 dst.g = color[2] * 0.0039215689f;
                 dst.b = color[1] * 0.0039215689f;
             }
+            else if (batch.applyLighting)
+                light_vertex(dst, (s8)color[3], (s8)color[2], (s8)color[1]);
 
             gSPProcessVertex(dst, batch);
 
@@ -486,18 +474,15 @@ void gSPDMAVertex(u32 v, u32 n, u32 v0)
 
             dst.a = *(u8 *)&RDRAM[(address + 9) ^ 3] * 0.0039215689f;
 
-            if (batch.lightingEnabled)
-            {
-                dst.nx = *(s8 *)&RDRAM[(address + 6) ^ 3];
-                dst.ny = *(s8 *)&RDRAM[(address + 7) ^ 3];
-                dst.nz = *(s8 *)&RDRAM[(address + 8) ^ 3];
-            }
-            else
+            if (!batch.lightingEnabled)
             {
                 dst.r = *(u8 *)&RDRAM[(address + 6) ^ 3] * 0.0039215689f;
                 dst.g = *(u8 *)&RDRAM[(address + 7) ^ 3] * 0.0039215689f;
                 dst.b = *(u8 *)&RDRAM[(address + 8) ^ 3] * 0.0039215689f;
             }
+            else if (batch.applyLighting)
+                light_vertex(dst, *(s8 *)&RDRAM[(address + 6) ^ 3], *(s8 *)&RDRAM[(address + 7) ^ 3],
+                    *(s8 *)&RDRAM[(address + 8) ^ 3]);
 
             gSPProcessVertex(dst, batch);
 
@@ -902,7 +887,7 @@ void gSPModifyVertex(u32 vtx, u32 where, u32 val)
 
 void gSPNumLights(s32 n)
 {
-    if (n <= 8)
+    if (n >= 0 && n <= LIGHT_8)
         gSP.numLights = n;
     else
         DebugMsg(L"// Setting an invalid number of lights\n");
@@ -914,11 +899,12 @@ void gSPLightColor(u32 lightNum, u32 packedColor)
 {
     lightNum--;
 
-    if (lightNum < 8)
+    if (lightNum < LIGHT_8)
     {
-        gSP.lights[lightNum].r = _SHIFTR(packedColor, 24, 8) * 0.0039215689f;
-        gSP.lights[lightNum].g = _SHIFTR(packedColor, 16, 8) * 0.0039215689f;
-        gSP.lights[lightNum].b = _SHIFTR(packedColor, 8, 8) * 0.0039215689f;
+        auto &color = gSP.lights[lightNum].color;
+        color[0] = _SHIFTR(packedColor, 24, 8) * 0.0039215689f;
+        color[1] = _SHIFTR(packedColor, 16, 8) * 0.0039215689f;
+        color[2] = _SHIFTR(packedColor, 8, 8) * 0.0039215689f;
     }
     DebugMsg(L"gSPLightColor( %i, 0x%08X );\n", lightNum, packedColor);
 }

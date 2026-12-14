@@ -8,7 +8,7 @@
 
 #include <cmath>
 #include <cstring>
-#include <xmmintrin.h>
+#include <emmintrin.h>
 
 static void mat_cpy(float m0[4][4], const float m1[4][4])
 {
@@ -41,44 +41,39 @@ static void mat_mul(float m0[4][4], const float m1[4][4])
     }
 }
 
+static inline void store_vec3(float *v, __m128 value)
+{
+    _mm_storel_epi64(reinterpret_cast<__m128i *>(v), _mm_castps_si128(value));
+    _mm_store_ss(v + 2, broadcast_lane<2>(value));
+}
+
+static inline __m128 vec_transform(__m128 v, const float mtx[4][4])
+{
+    const auto x = _mm_mul_ps(broadcast_lane<0>(v), _mm_loadu_ps(mtx[0]));
+    const auto y = _mm_mul_ps(broadcast_lane<1>(v), _mm_loadu_ps(mtx[1]));
+    const auto z = _mm_mul_ps(broadcast_lane<2>(v), _mm_loadu_ps(mtx[2]));
+    return _mm_add_ps(_mm_add_ps(x, y), z);
+}
+
 static void vert_transform(float vtx[4], const float mtx[4][4])
 {
-    const float x = vtx[0];
-    const float y = vtx[1];
-    const float z = vtx[2];
-    float result[4];
-    for (int col = 0; col < 4; ++col)
+    const auto position = _mm_set_ps(0.0f, vtx[2], vtx[1], vtx[0]);
+    _mm_storeu_ps(vtx, _mm_add_ps(vec_transform(position, mtx), _mm_loadu_ps(mtx[3])));
+}
+
+static inline __m128 dot_product(__m128 a, __m128 b)
+{
+    const auto products = _mm_mul_ps(a, b);
+    return _mm_add_ss(_mm_add_ss(products, broadcast_lane<1>(products)), broadcast_lane<2>(products));
+}
+
+static inline __m128 vec_normalize(__m128 v)
+{
+    const auto length_squared = dot_product(v, v);
+    if (_mm_cvtss_f32(length_squared) != 0.0f) [[likely]]
     {
-        result[col] = x * mtx[0][col] + y * mtx[1][col] + z * mtx[2][col] + mtx[3][col];
+        const auto inverse_length = _mm_div_ss(_mm_set_ss(1.0f), _mm_sqrt_ss(length_squared));
+        v = _mm_mul_ps(v, broadcast_lane<0>(inverse_length));
     }
-    std::memcpy(vtx, result, sizeof result);
-}
-
-static void vec_transform(float vec[3], const float mtx[4][4])
-{
-    const auto x = _mm_mul_ps(_mm_set1_ps(vec[0]), _mm_loadu_ps(mtx[0]));
-    const auto y = _mm_mul_ps(_mm_set1_ps(vec[1]), _mm_loadu_ps(mtx[1]));
-    const auto z = _mm_mul_ps(_mm_set1_ps(vec[2]), _mm_loadu_ps(mtx[2]));
-    const auto result = _mm_add_ps(_mm_add_ps(x, y), z);
-
-    vec[0] = _mm_cvtss_f32(result);
-    vec[1] = _mm_cvtss_f32(broadcast_lane<1>(result));
-    vec[2] = _mm_cvtss_f32(broadcast_lane<2>(result));
-}
-
-static float dot_product(const float v0[3], const float v1[3])
-{
-    return v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2];
-}
-
-static void vec_normalize(float v[3])
-{
-    const float length_squared = dot_product(v, v);
-    if (length_squared != 0.0f) [[likely]]
-    {
-        const float inverse_length = 1.0f / std::sqrt(length_squared);
-        v[0] *= inverse_length;
-        v[1] *= inverse_length;
-        v[2] *= inverse_length;
-    }
+    return v;
 }
