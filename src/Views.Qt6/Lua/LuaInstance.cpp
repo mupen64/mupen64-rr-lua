@@ -5,6 +5,7 @@
  */
 #include "LuaInstance.hpp"
 #include "LuaInternal.hpp"
+#include "LuaWindow.hpp"
 #include "Resources.hpp"
 
 #include <lua.hpp>
@@ -16,7 +17,6 @@
 #include <algorithm>
 #include <string>
 #include <utility>
-#include <vector>
 
 LuaInstance::LuaInstance(QObject *parent) : QObject(parent)
 {
@@ -107,54 +107,49 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
 void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)
 {
     if (!m_lua) return;
-    m_callbacks[key].emplace_back(state(), func, m_errorHandler);
+    m_callbacks[key].add(state(), func, m_errorHandler);
 }
 
 bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_reference &func)
 {
     if (!m_lua) return false;
-
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end()) return false;
-
-    // find the callback by identicality
-    auto &callbacks = it->second;
-    auto match = std::ranges::find_if(callbacks, [&](const auto &callback) { return callback == func; });
-    if (match == callbacks.end()) return false;
-
-    callbacks.erase(match);
-    return true;
+    return m_callbacks[key].remove(func);
 }
 
 void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
 {
-    // if (!m_lua || !m_running) return;
-    lua_State *L = state();
+    m_callbacks[key].invoke(state(), nargs, [this](const sol::error &err) {
+        logCallbackError(err);
+        return true;
+    });
+}
 
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end() || it->second.empty())
-    {
-        // pop arguments off the stack
-        sol::stack::remove(L, -nargs, nargs);
-        return;
-    }
+void LuaInstance::logCallbackError(const sol::error &err)
+{
+    appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
+}
 
-    // refers to the arguments on the stack; each call pushes its own copy of them
-    const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
+void LuaInstance::setMainDisplay(EmuDisplay *display)
+{
+    m_mainDisplay = display;
+}
 
-    // iterate over a copy, because callbacks can register or unregister callbacks while they run
-    const auto callbacks = it->second;
-    for (const auto &callback : callbacks)
-    {
-        sol::protected_function_result result = callback(args);
-        if (!result.valid())
-        {
-            sol::error err = result;
-            appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
-        }
-    }
-    // pop arguments off the stack
-    sol::stack::remove(L, -nargs, nargs);
+LuaWindow *LuaInstance::mainWindow()
+{
+    if (!m_lua) return nullptr;
+    if (!m_mainWindow) m_mainWindow = std::make_unique<LuaWindow>(this, m_mainDisplay);
+    return m_mainWindow.get();
+}
+
+LuaWindow *LuaInstance::findWindow(std::string_view id) const
+{
+    auto it = std::ranges::find(m_windows, id, [](const auto &window) { return std::string_view(window->id()); });
+    return it != m_windows.end() ? it->get() : nullptr;
+}
+
+LuaWindow *LuaInstance::addWindow(std::unique_ptr<LuaWindow> window)
+{
+    return m_windows.emplace_back(std::move(window)).get();
 }
 
 bool LuaInstance::start()
@@ -210,6 +205,7 @@ bool LuaInstance::start()
         LuaInternal::registerEmuAPIs(lua);
         LuaInternal::registerMemoryAPIs(lua);
         LuaInternal::registerJoypadAPIs(lua);
+        LuaWindow::registerType(lua);
 
         // import inspect.lua
         if (!check(lua.safe_script(LuaResources::inspect(), sol::script_pass_on_error, "=inspect.lua"))) return false;
@@ -259,7 +255,17 @@ void LuaInstance::stop()
 
     if (m_lua)
     {
+        m_stopping = true;
         invokeCallback(LuaCallbackKey::Stop);
+
+        // as on Windows, script-owned windows are closed, running their `closed` callbacks, while the main window is
+        // only detached
+        for (const auto &window : m_windows)
+        {
+            window->close();
+            window->releaseLua();
+        }
+        if (m_mainWindow) m_mainWindow->releaseLua();
 
         // references must be released before their state closes
         m_callbacks.clear();
@@ -267,6 +273,10 @@ void LuaInstance::stop()
 
         // free the Lua state; m_lua is emptied first so finalizers can't register callbacks on the closing state
         auto closing = std::exchange(m_lua, std::nullopt);
+        closing.reset();
+        m_mainWindow.reset();
+        m_windows.clear();
+        m_stopping = false;
     }
 
     if (m_running)

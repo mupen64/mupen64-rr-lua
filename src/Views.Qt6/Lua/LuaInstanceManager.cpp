@@ -107,6 +107,14 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     contextChanged();
 }
 
+void LuaInstanceManager::setMainDisplay(EmuDisplay *display)
+{
+    if (m_mainDisplay == display) return;
+    m_mainDisplay = display;
+    for (auto *inst : m_instances) inst->setMainDisplay(display);
+    mainDisplayChanged();
+}
+
 void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
 {
     auto notifyRowChanged = [this, inst]() {
@@ -132,6 +140,7 @@ LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart
     beginInsertRows(QModelIndex(), newRow, newRow);
 
     auto *inst = new LuaInstance(path, this);
+    inst->setMainDisplay(m_mainDisplay);
     m_instances.append(inst);
     connectInstance(inst, newRow);
 

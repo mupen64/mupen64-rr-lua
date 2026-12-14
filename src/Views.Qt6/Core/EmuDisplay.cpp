@@ -5,9 +5,15 @@
  */
 #include "EmuDisplay.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <optional>
 
-#include <QQuickWindow>
+#include <QHoverEvent>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QWheelEvent>
 #include <QSGImageNode>
 #include <qsgnode.h>
 
@@ -27,7 +33,10 @@ QCanvasPainterItemRenderer *EmuDisplayPainter::createItemRenderer() const
 EmuDisplay::EmuDisplay(QQuickItem *parent) : QQuickItem(parent), m_painterItem(new EmuDisplayPainter(this))
 {
     connect(this, &EmuDisplay::visibleChanged, this, &EmuDisplay::visibleChangedImpl);
-    connect(this, &QQuickItem::windowChanged, this, &EmuDisplay::windowChangedImpl);
+
+    setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
+    setAcceptHoverEvents(true);
+    setFocusPolicy(Qt::StrongFocus);
 
     m_painterItem->setPosition({0, 0});
     m_painterItem->setSize(size());
@@ -42,6 +51,7 @@ void EmuDisplay::setContext(EmuContext *context)
 
     m_context = context;
     m_videoSource = m_context ? m_context->videoSource() : nullptr;
+    m_frameLoop = m_context && m_context->isLaunched();
     if (m_context)
     {
         // tie in any signals for rendering
@@ -54,32 +64,38 @@ void EmuDisplay::setContext(EmuContext *context)
 
 void EmuDisplay::resizeArea(uint32_t width, uint32_t height)
 {
-    setImplicitSize(width, height);
+    int qtWidth = static_cast<int>(std::min<uint32_t>(width, std::numeric_limits<int>::max()));
+    int qtHeight = static_cast<int>(std::min<uint32_t>(height, std::numeric_limits<int>::max()));
+    setArea(QSize(qtWidth, qtHeight));
 }
 
-void EmuDisplay::windowChangedImpl(QQuickWindow *window)
+void EmuDisplay::setArea(QSize size)
 {
-    disconnect(m_frameSwappedConnection);
-    // frameSwapped is emitted on the render thread; the connection queues it to this object's (GUI) thread.
-    if (window)
-        m_frameSwappedConnection = connect(window, &QQuickWindow::frameSwapped, this, &EmuDisplay::frameSwappedImpl);
+    setImplicitSize(size.width(), size.height());
+    if (m_areaSize == size) return;
+    m_areaSize = size;
+    areaSizeChanged();
+}
+
+void EmuDisplay::setShowEmu(bool showEmu)
+{
+    if (showEmu == m_showEmu) return;
+    m_showEmu = showEmu;
+    clearFrame();
+    showEmuChanged();
 }
 
 void EmuDisplay::launchedChangedImpl(bool launched)
 {
+    m_frameLoop = launched;
+    // also starts the frame loop, which the renderer keeps going while m_frameLoop is set
     clearFrame();
-    // start the frame loop; frameSwappedImpl() keeps it going while the ROM runs
-    if (launched) m_painterItem->update();
+    if (launched) forceActiveFocus(Qt::OtherFocusReason);
 }
 
-void EmuDisplay::frameSwappedImpl()
+void EmuDisplay::frameRenderedImpl()
 {
-    if (m_context == nullptr || !m_context->isLaunched()) return;
-
-    // Request another frame, so that the display keeps reading the video plugin at the screen's refresh rate, as the
-    // Win32 render thread does. Reads are skipped while the plugin's frame sequence is unchanged.
-    m_painterItem->update();
-    m_context->notifyDisplayFrame();
+    if (m_context) m_context->notifyDisplayFrame();
 }
 
 void EmuDisplay::clearFrame()
@@ -93,6 +109,114 @@ void EmuDisplay::visibleChangedImpl()
     if (!isVisible())
     {
         // Don't constrain the window when the display is hidden.
-        setImplicitSize(0, 0);
+        setArea(QSize(0, 0));
+        setMousePosition({-1, -1});
+        m_clickTracker.reset();
     }
+}
+
+// Input hooks
+// ============================================
+
+void EmuDisplay::emitKeyInput(const QKeyEvent &event)
+{
+    if (const auto args = InputConversion::keyEventArgs(event))
+    {
+        keyInput(*args);
+    }
+    if (const auto args = InputConversion::textEventArgs(event))
+    {
+        keyInput(*args);
+    }
+}
+
+void EmuDisplay::emitMouseInput(const std::optional<LuaMouseEventArgs> &args)
+{
+    if (!args) return;
+    mouseInput(*args);
+}
+
+void EmuDisplay::setMousePosition(QPointF position)
+{
+    if (m_mousePosition == position) return;
+    m_mousePosition = position;
+    mousePositionChanged();
+}
+
+void EmuDisplay::keyPressEvent(QKeyEvent *event)
+{
+    emitKeyInput(*event);
+    event->accept();
+}
+
+void EmuDisplay::keyReleaseEvent(QKeyEvent *event)
+{
+    emitKeyInput(*event);
+    event->accept();
+}
+
+void EmuDisplay::mousePressEvent(QMouseEvent *event)
+{
+    forceActiveFocus(Qt::MouseFocusReason);
+    setMousePosition(event->position());
+    emitMouseInput(m_clickTracker.convert(*event));
+    // accepting grabs the mouse, so moves and the release arrive even outside the display
+    event->accept();
+}
+
+void EmuDisplay::mouseMoveEvent(QMouseEvent *event)
+{
+    // only delivered during a grab
+    setMousePosition(event->position());
+    event->accept();
+}
+
+void EmuDisplay::mouseReleaseEvent(QMouseEvent *event)
+{
+    setMousePosition(event->position());
+    emitMouseInput(m_clickTracker.convert(*event));
+    event->accept();
+}
+
+void EmuDisplay::wheelEvent(QWheelEvent *event)
+{
+    setMousePosition(event->position());
+    emitMouseInput(InputConversion::wheelEventArgs(*event));
+    event->accept();
+}
+
+void EmuDisplay::hoverEnterEvent(QHoverEvent *event)
+{
+    setMousePosition(event->position());
+    QQuickItem::hoverEnterEvent(event);
+}
+
+void EmuDisplay::hoverMoveEvent(QHoverEvent *event)
+{
+    setMousePosition(event->position());
+    QQuickItem::hoverMoveEvent(event);
+}
+
+void EmuDisplay::hoverLeaveEvent(QHoverEvent *event)
+{
+    // move the position just past the nearest edge; +1 on the far edges, as hit tests often include them
+    QPointF position = event->position();
+    if (contains(position))
+    {
+        const qreal to_left = position.x();
+        const qreal to_right = width() - position.x();
+        const qreal to_top = position.y();
+        const qreal to_bottom = height() - position.y();
+        const qreal nearest = std::min({to_left, to_right, to_top, to_bottom});
+        if (nearest == to_left)
+            position.setX(-1);
+        else if (nearest == to_right)
+            position.setX(width() + 1);
+        else if (nearest == to_top)
+            position.setY(-1);
+        else
+            position.setY(height() + 1);
+    }
+    setMousePosition(position);
+    QQuickItem::hoverLeaveEvent(event);
 }

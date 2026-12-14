@@ -12,9 +12,10 @@
 #include <qqmlintegration.h>
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <vector>
 
 #include <lua.hpp>
@@ -22,6 +23,12 @@
 
 #include <Common/StrUtils.hpp>
 #include <Core/Types.hpp>
+
+#include <EmuDisplay.hpp>
+
+#include "LuaCallbackList.hpp"
+
+class LuaWindow;
 
 enum class LuaCallbackKey : uint8_t
 {
@@ -36,8 +43,6 @@ enum class LuaCallbackKey : uint8_t
     SaveState,
     Reset,
     SeekCompleted,
-    Key,
-    Mouse,
 
     //
     NumKeys,
@@ -76,6 +81,25 @@ class LuaInstance : public QObject
 
     lua_State *state() const { return m_lua ? m_lua->lua_state() : nullptr; }
 
+    /** The handler that callbacks pass errors through. */
+    const sol::reference &errorHandler() const { return m_errorHandler; }
+
+    /** The display that `emu.main_window()` wraps; takes effect from the next start. */
+    void setMainDisplay(EmuDisplay *display);
+
+    /** This script's handle to the main window, or null if the script is not running. */
+    LuaWindow *mainWindow();
+
+    EmuDisplay *mainDisplay() const { return m_mainDisplay; }
+
+    /** Whether stop() is running; scripts can't create windows then. */
+    bool isStopping() const { return m_stopping; }
+
+    /** The script-owned window with this id, including closed ones, or null. */
+    LuaWindow *findWindow(std::string_view id) const;
+    /** Takes ownership of a script-owned window until the script stops. */
+    LuaWindow *addWindow(std::unique_ptr<LuaWindow> window);
+
     // Input polls seen by this instance (emu.inputcount).
     quint64 inputCount() const { return m_inputCount; }
 
@@ -89,9 +113,13 @@ class LuaInstance : public QObject
     void setHint(std::string_view key, std::string_view value);
 
     void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
+    /** Returns false if `func` was not registered for `key`. */
     bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
 
     template <LuaCallbackKey Key, class... Args> void dispatchCallback(Args &&...args);
+
+    /** Logs an error raised by a callback. */
+    void logCallbackError(const sol::error &err);
 
   signals:
     void nameChanged();
@@ -117,11 +145,17 @@ class LuaInstance : public QObject
     std::optional<sol::state> m_lua;
     // Saved before any script runs, as scripts can overwrite sol's default handler.
     sol::reference m_errorHandler;
-    std::unordered_map<LuaCallbackKey, std::vector<sol::main_protected_function>> m_callbacks;
+    LuaCallbackMap<LuaCallbackKey> m_callbacks;
+    // Outlives the Lua state while it closes, so that finalizers using the window see it closed rather than freed.
+    std::unique_ptr<LuaWindow> m_mainWindow;
+    // Closed windows stay here until the script stops, keeping their ids taken, as on Windows.
+    std::vector<std::unique_ptr<LuaWindow>> m_windows;
+    QPointer<EmuDisplay> m_mainDisplay;
 
     QString m_path;
     QString m_name;
     bool m_running{false};
+    bool m_stopping{false};
     bool m_trusted{false};
     quint64 m_inputCount{0};
     QString m_logs;
@@ -130,7 +164,8 @@ class LuaInstance : public QObject
     StrUtils::unordered_string_map<std::string> m_hints;
 };
 
-template <LuaCallbackKey Key, class... Args> void LuaInstance::dispatchCallback(Args &&...args) {
+template <LuaCallbackKey Key, class... Args> void LuaInstance::dispatchCallback(Args &&...args)
+{
     if (!m_lua || !m_running) return;
 
     // pre-callback behaviour for specific callbacks

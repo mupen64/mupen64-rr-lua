@@ -5,6 +5,7 @@
  */
 #include "LuaInstance.hpp"
 #include "LuaInternal.hpp"
+#include "LuaUtils.hpp"
 #include "EmuContext.hpp"
 
 namespace LuaInternal
@@ -110,10 +111,10 @@ void setPort1(sol::this_state L, const sol::table &value)
 void registerJoypadAPIs(sol::state_view &state)
 {
     // clang-format off
-    state.create_named_table("joypad",
-        "get", get,
-        "set", sol::overload(set, setPort1)
-    );
+    createNamedFunctionTable(state, "joypad", {
+        reg<"get", get>,
+        reg_overload<"set", set, setPort1>,
+    });
     // clang-format on
 }
 

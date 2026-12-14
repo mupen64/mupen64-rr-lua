@@ -10,9 +10,11 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Utils
     URI "Mupen64.Utils"
     SOURCES
         "include/ApplicationExt.hpp"
+        "include/InputConversion.hpp"
         "include/PathsUtil.hpp"
         "include/QtIconImageProvider.hpp"
         "include/QtUtils.hpp"
+        "InputConversion.cpp"
         "QtIconImageProvider.cpp"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Utils PUBLIC cxx_std_26)

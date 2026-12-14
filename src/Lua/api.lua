@@ -827,7 +827,7 @@ function emu.atupdatescreen(f, unregister) end
 ---@class WindowOptions
 ---@field id string Unique identifier for the window.
 ---@field size WindowSize The window size.
----@field anchor? WindowAnchor Anchor position relative to the main window. `_full` also matches the main window's outer height (left/right) or width (top/bottom).
+---@field anchor? WindowAnchor Anchor position relative to the main window. `_full` also matches the main window's outer height (left/right) or width (top/bottom). Has no effect on Wayland, where the compositor places new windows.
 ---@field minimizable? boolean Whether the window can be minimized. Defaults to true.
 ---@field maximizable? boolean Whether the window can be maximized. Defaults to false.
 ---@field closable? boolean Whether the user can close the window. Defaults to true.

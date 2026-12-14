@@ -5,6 +5,7 @@
  */
 #include "LuaInternal.hpp"
 #include "EmuContext.hpp"
+#include "LuaUtils.hpp"
 #include <Core/API.hpp>
 #include <cstdint>
 
@@ -62,24 +63,24 @@ void writeQword(uint32_t addr, sol::as_table_t<std::array<uint32_t, 2>> valTable
 void registerMemoryAPIs(sol::state_view &lua)
 {
     // clang-format off
-    lua.create_named_table("memory",
-        "readbyte", readGeneric<uint8_t>,
-        "readbytesigned", readGeneric<int8_t>,
-        "readword", readGeneric<uint16_t>,
-        "readwordsigned", readGeneric<int16_t>,
-        "readdword", readGeneric<uint32_t>,
-        "readdwordsigned", readGeneric<int32_t>,
-        "readqword", readQword,
-        "readqwordsigned", readQword,
-        "readfloat", readGeneric<float>,
-        "readdouble", readGeneric<double>,
-        "writebyte", writeGeneric<uint8_t>,
-        "writeword", writeGeneric<uint16_t>,
-        "writedword", writeGeneric<uint32_t>,
-        "writeqword", writeQword,
-        "writefloat", writeGeneric<float>,
-        "writedouble", writeGeneric<double>
-    );
+    createNamedFunctionTable(lua, "memory", {
+        reg<"readbyte", readGeneric<uint8_t>>,
+        reg<"readbytesigned", readGeneric<int8_t>>,
+        reg<"readword", readGeneric<uint16_t>>,
+        reg<"readwordsigned", readGeneric<int16_t>>,
+        reg<"readdword", readGeneric<uint32_t>>,
+        reg<"readdwordsigned", readGeneric<int32_t>>,
+        reg<"readqword", readQword>,
+        reg<"readqwordsigned", readQword>,
+        reg<"readfloat", readGeneric<float>>,
+        reg<"readdouble", readGeneric<double>>,
+        reg<"writebyte", writeGeneric<uint8_t>>,
+        reg<"writeword", writeGeneric<uint16_t>>,
+        reg<"writedword", writeGeneric<uint32_t>>,
+        reg<"writeqword", writeQword>,
+        reg<"writefloat", writeGeneric<float>>,
+        reg<"writedouble", writeGeneric<double>>,
+    });
     // clang-format on
 }
 

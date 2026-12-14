@@ -12,8 +12,13 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         TARGET Mupen64RR_Views_Qt6_Core
         TARGET Mupen64RR_Views_Qt6_Utils
     SOURCES
+        "LuaCallbackList.hpp"
+        "LuaCallbackList.cpp"
         "LuaInstance.hpp"
         "LuaInstanceManager.hpp"
+        "LuaUtils.hpp"
+        "LuaWindow.hpp"
+        "LuaWindowHost.hpp"
         "Resources.hpp"
 
         "Modules/Global.cpp"
@@ -23,6 +28,8 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "LuaInstance.cpp"
         "LuaInstanceManager.cpp"
         "LuaInternal.cpp"
+        "LuaWindow.cpp"
+        "LuaWindowHost.cpp"
         "LuaInternal.hpp"
         "Resources.cpp"
 )

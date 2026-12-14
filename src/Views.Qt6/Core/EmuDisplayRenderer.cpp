@@ -20,21 +20,25 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
     // runs while the GUI thread is blocked: only pick up shared state here, the read happens in paint()
     EmuDisplay *display = static_cast<EmuDisplayPainter *>(item)->display();
 
-    if (display->m_clearPending)
+    // windows that only show Lua drawing don't read the emulator at all
+    m_videoSource = display->m_showEmu ? display->m_videoSource : nullptr;
+    if (display->m_clearPending || !m_videoSource)
     {
         display->m_clearPending = false;
         m_emuFrame = QImage();
         m_lastSequence.reset();
-        m_videoSource = display->m_videoSource;
     }
-    else if (!m_videoSource)
-    {
-        // a renderer recreated by the scene graph missed the last clear, so pick up the source anyway
-        m_videoSource = display->m_videoSource;
-    }
+
+    m_frameLoop = display->m_frameLoop;
+
+    // signal rendered frames back to the UI thread
+    if (m_frameLoop) QMetaObject::invokeMethod(display, &EmuDisplay::frameRenderedImpl, Qt::QueuedConnection);
+
+    // TODO(painter): sync painter command buffer
 }
 void EmuDisplayRenderer::paint(QCanvasPainter *painter)
 {
+    // ensure we don't screw up painter settings by accident
     painter->save();
     auto guard = qScopeGuard([painter] { painter->restore(); });
 
@@ -46,11 +50,8 @@ void EmuDisplayRenderer::paint(QCanvasPainter *painter)
         auto emuImage = painter->addImage(m_emuFrame, QCanvasPainter::ImageFlag::FlipY);
         painter->drawImage(emuImage, 0, 0, m_emuFrame.width(), m_emuFrame.height());
     }
-    else
-    {
-        // for diagnostic purposes
-        painter->setFillStyle(QColor::fromRgbF(1.0f, 0.5f, 0.0f));
-        painter->circle(100, 100, 50);
-        painter->fill();
-    }
+
+    // this schedules the next frame's repaint, so that we repaint every single frame.
+    // this also includes reading off the next frame from the video plugin (if required).
+    if (m_frameLoop) update();
 }

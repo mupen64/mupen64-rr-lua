@@ -31,4 +31,5 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     std::shared_ptr<VideoSource> m_videoSource;
     QImage m_emuFrame;
     std::optional<uint64_t> m_lastSequence;
+    bool m_frameLoop{false};
 };
