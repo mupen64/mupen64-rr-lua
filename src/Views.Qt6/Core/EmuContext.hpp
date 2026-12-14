@@ -404,11 +404,8 @@ class EmuContext : public QQuickItem
     bool luaApplyControllerInput(int32_t controller, CoreButtons *input);
     /** Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
-    /**
-     * Emits overrideInput() on the GUI thread and waits for its handlers (the Lua atinput handlers) to finish, so
-     * that joypad.set() calls made in them apply to this input poll. Called on the core thread.
-     */
-    void luaDispatchInputBlocking(int32_t controller);
+    /** Runs `fn` on the GUI thread and waits for it to finish, so Lua handlers see the core paused (as on Win32). */
+    void invokeOnGuiBlocking(const std::function<void()> &fn);
 
     CoreCfg *m_core_cfg;
     CoreParams *m_core_params;

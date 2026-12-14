@@ -185,21 +185,22 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.vi = [&](bool) {
         if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
-        QMetaObject::invokeMethod(this, &EmuContext::newVI);
+        invokeOnGuiBlocking([this] { interval(); newVI(); });
     };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
         // run atinput first and wait for it, so that joypad.set() calls made there apply to this poll (as on Win32)
-        luaDispatchInputBlocking(static_cast<int32_t>(index));
+        invokeOnGuiBlocking([this, index] { overrideInput(static_cast<int32_t>(index)); });
         // then apply any pending joypad.set() override and stash the input on the core thread
         luaApplyControllerInput(index, input);
         luaStashControllerInput(index, *input);
     };
-    m_core_params->callbacks.interval = [&] { QMetaObject::invokeMethod(this, &EmuContext::interval); };
-    m_core_params->callbacks.save_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateSaved); };
-    m_core_params->callbacks.load_state = [&] { QMetaObject::invokeMethod(this, &EmuContext::stateLoaded); };
-    m_core_params->callbacks.reset = [&] { QMetaObject::invokeMethod(this, &EmuContext::emuReset); };
-    m_core_params->callbacks.play_movie = [&] { QMetaObject::invokeMethod(this, &EmuContext::moviePlayed); };
-    m_core_params->callbacks.stop_movie = [&] { QMetaObject::invokeMethod(this, &EmuContext::movieStopped); };
+    // these feed Lua handlers, so they block like on Win32
+    m_core_params->callbacks.interval = [&] { invokeOnGuiBlocking([this] { interval(); }); };
+    m_core_params->callbacks.save_state = [&] { invokeOnGuiBlocking([this] { stateSaved(); }); };
+    m_core_params->callbacks.load_state = [&] { invokeOnGuiBlocking([this] { stateLoaded(); }); };
+    m_core_params->callbacks.reset = [&] { invokeOnGuiBlocking([this] { emuReset(); }); };
+    m_core_params->callbacks.play_movie = [&] { invokeOnGuiBlocking([this] { moviePlayed(); }); };
+    m_core_params->callbacks.stop_movie = [&] { invokeOnGuiBlocking([this] { movieStopped(); }); };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
     };
@@ -764,18 +765,18 @@ void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &
     m_lua_last_controller_data[controller] = input;
 }
 
-void EmuContext::luaDispatchInputBlocking(int32_t controller)
+void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
 {
     if (QThread::currentThread() == thread())
     {
-        overrideInput(controller);
+        fn();
         return;
     }
 
     std::promise<void> promise;
     auto future = promise.get_future();
-    QMetaObject::invokeMethod(this, [this, controller, promise = std::move(promise)] mutable {
-        overrideInput(controller);
+    QMetaObject::invokeMethod(this, [&fn, promise = std::move(promise)] mutable {
+        fn();
         promise.set_value();
     });
     // wait() rather than get(): if this object is destroyed first, the queued call is dropped and its promise broken
