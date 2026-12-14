@@ -104,29 +104,29 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
     m_hints.emplace(key, value);
 }
 
-void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)
+void LuaInstance::addHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return;
-    m_callbacks[key].add(state(), func, m_errorHandler);
+    m_handlers[key].add(state(), func, m_messageHandler);
 }
 
-bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_reference &func)
+bool LuaInstance::removeHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return false;
-    return m_callbacks[key].remove(func);
+    return m_handlers[key].remove(func);
 }
 
-void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
+void LuaInstance::invokeHandlers(LuaEvent key, int nargs)
 {
     // after stop(), only atstop still runs
-    if (m_stopRequested && key != LuaCallbackKey::Stop)
+    if (m_stopRequested && key != LuaEvent::Stop)
     {
         lua_pop(state(), nargs);
         return;
     }
 
-    m_callbacks[key].invoke(state(), nargs, [this](const sol::error &err) {
-        logCallbackError(err);
+    m_handlers[key].invoke(state(), nargs, [this](const sol::error &err) {
+        logScriptError(err);
         return !m_stopRequested;
     });
 }
@@ -146,7 +146,7 @@ void LuaInstance::requestStop()
 uint64_t LuaInstance::addPendingCallback(const sol::main_reference &func)
 {
     const auto id = m_nextPendingId++;
-    m_pendingCallbacks.emplace(id, sol::main_protected_function(state(), func, m_errorHandler));
+    m_pendingCallbacks.emplace(id, sol::main_protected_function(state(), func, m_messageHandler));
     return id;
 }
 
@@ -158,15 +158,15 @@ void LuaInstance::invokePendingCallback(uint64_t id, int nargs)
     {
         const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
         sol::protected_function_result result = node.mapped()(args);
-        if (!result.valid()) logCallbackError(result.get<sol::error>());
+        if (!result.valid()) logScriptError(result.get<sol::error>());
     }
     sol::stack::remove(L, -nargs, nargs);
 }
 
-void LuaInstance::logCallbackError(const sol::error &err)
+void LuaInstance::logScriptError(const sol::error &err)
 {
     if (m_stopRequested) return;
-    appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
+    appendLog(QString("[Error handler] %1\n").arg(QString::fromUtf8(err.what())));
 }
 
 void LuaInstance::setMainDisplay(EmuDisplay *display)
@@ -222,7 +222,7 @@ bool LuaInstance::start()
 
     sol::state &lua = m_lua.emplace();
     lua.open_libraries();
-    m_errorHandler = sol::main_protected_function::get_default_handler(lua);
+    m_messageHandler = sol::main_protected_function::get_default_handler(lua);
 
     // store a pointer to the current instance on the registry
     lua.registry()[LuaInternal::INSTANCE_KEY] = sol::lightuserdata_value(this);
@@ -300,9 +300,9 @@ void LuaInstance::stop()
     if (m_lua)
     {
         m_stopping = true;
-        invokeCallback(LuaCallbackKey::Stop);
+        invokeHandlers(LuaEvent::Stop);
 
-        // as on Windows, script-owned windows are closed, running their `closed` callbacks, while the main window is
+        // as on Windows, script-owned windows are closed, running their `closed` handlers, while the main window is
         // only detached
         for (const auto &window : m_windows)
         {
@@ -312,11 +312,11 @@ void LuaInstance::stop()
         if (m_mainWindow) m_mainWindow->releaseLua();
 
         // references must be released before their state closes
-        m_callbacks.clear();
+        m_handlers.clear();
         m_pendingCallbacks.clear();
-        m_errorHandler.reset();
+        m_messageHandler.reset();
 
-        // free the Lua state; m_lua is emptied first so finalizers can't register callbacks on the closing state
+        // free the Lua state; m_lua is emptied first so finalizers can't add handlers on the closing state
         auto closing = std::exchange(m_lua, std::nullopt);
         closing.reset();
         m_mainWindow.reset();

@@ -18,13 +18,13 @@
 
 #include <Common.Views/LuaEventArgs.hpp>
 
-#include "LuaCallbackList.hpp"
+#include "LuaHandlerList.hpp"
 
 class EmuDisplay;
 class LuaInstance;
 class LuaWindowHost;
 
-enum class LuaWindowCallback : uint8_t
+enum class LuaWindowEvent : uint8_t
 {
     Paint = 0,
     Key,
@@ -65,13 +65,13 @@ class LuaWindow : public QObject
     /** Pushes this window's userdata, which is the same object on every call. */
     void push(lua_State *L);
 
-    void registerCallback(LuaWindowCallback key, const sol::main_reference &func);
+    void addHandler(LuaWindowEvent key, const sol::main_reference &func);
     /** Returns false if `func` was not registered for `key`. */
-    bool unregisterCallback(LuaWindowCallback key, const sol::main_reference &func);
+    bool removeHandler(LuaWindowEvent key, const sol::main_reference &func);
 
     /**
-     * @brief Marks the window closed, hides it if it is script-owned, stops its input and runs its `closed` callbacks.
-     * @return false if a callback failed.
+     * @brief Marks the window closed, hides it if it is script-owned, stops its input and runs its `closed` handlers.
+     * @return false if a handler failed.
      */
     bool close();
 
@@ -85,8 +85,8 @@ class LuaWindow : public QObject
     static sol::stack_object luaCreate(sol::this_state L, const sol::stack_table &options);
 
   private:
-    /** Calls the callbacks for `key` with the top `nargs` stack values; stops the script on error. */
-    bool invokeCallback(LuaWindowCallback key, int nargs);
+    /** Calls the handlers for `key` with the top `nargs` stack values; stops the script on error. */
+    bool invokeHandlers(LuaWindowEvent key, int nargs);
     void onKeyInput(const LuaKeyEventArgs &args);
     void onMouseInput(const LuaMouseEventArgs &args);
     /** Drops the connections to the display and host; the rest go when this is destroyed. */
@@ -107,6 +107,6 @@ class LuaWindow : public QObject
     QPointer<EmuDisplay> m_display;
     bool m_closed{false};
 
-    LuaCallbackMap<LuaWindowCallback> m_callbacks;
+    LuaHandlerMap<LuaWindowEvent> m_handlers;
     sol::reference m_userdata;
 };

@@ -15,10 +15,10 @@
 
 namespace
 {
-template <LuaCallbackKey Key, class... Args> struct Dispatch
+template <LuaEvent Key, class... Args> struct Dispatch
 {
     LuaInstanceManager *self;
-    void operator()(Args... args) const { self->dispatchCallback<Key>(args...); }
+    void operator()(Args... args) const { self->dispatchEvent<Key>(args...); }
 };
 } // namespace
 
@@ -94,16 +94,16 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
 
     if (m_context)
     {
-        // hook into necessary callbacks for Lua
-        connect(m_context, &EmuContext::displayFrame, this, Dispatch<LuaCallbackKey::UpdateScreen>{this});
-        connect(m_context, &EmuContext::newVI, this, Dispatch<LuaCallbackKey::VI>{this});
-        connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaCallbackKey::Input, int32_t>{this});
-        connect(m_context, &EmuContext::interval, this, Dispatch<LuaCallbackKey::Interval>{this});
-        connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaCallbackKey::SaveState>{this});
-        connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaCallbackKey::LoadState>{this});
-        connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaCallbackKey::Reset>{this});
-        connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaCallbackKey::PlayMovie>{this});
-        connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaCallbackKey::StopMovie>{this});
+        // dispatch emulator events to Lua handlers
+        connect(m_context, &EmuContext::displayFrame, this, Dispatch<LuaEvent::UpdateScreen>{this});
+        connect(m_context, &EmuContext::newVI, this, Dispatch<LuaEvent::VI>{this});
+        connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaEvent::Input, int32_t>{this});
+        connect(m_context, &EmuContext::interval, this, Dispatch<LuaEvent::Interval>{this});
+        connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaEvent::SaveState>{this});
+        connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaEvent::LoadState>{this});
+        connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaEvent::Reset>{this});
+        connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaEvent::PlayMovie>{this});
+        connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaEvent::StopMovie>{this});
     }
 
     contextChanged();

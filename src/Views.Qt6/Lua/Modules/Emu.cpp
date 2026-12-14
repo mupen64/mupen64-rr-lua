@@ -34,25 +34,24 @@ namespace LuaInternal
 namespace
 {
 
-void handleCallbackImpl(
-    sol::this_state L, LuaCallbackKey key, const sol::main_protected_function &f, bool unregister = false)
+void subscribeImpl(sol::this_state L, LuaEvent key, const sol::main_protected_function &f, bool unregister = false)
 {
     auto *inst = getInstance(L);
     if (!inst) return;
 
     if (unregister)
     {
-        if (!inst->unregisterCallback(key, f)) throw std::runtime_error("callback is not registered");
+        if (!inst->removeHandler(key, f)) throw std::runtime_error("handler is not registered");
     }
     else
     {
-        inst->registerCallback(key, f);
+        inst->addHandler(key, f);
     }
 }
-template <LuaCallbackKey key>
-void handleCallback(sol::this_state L, const sol::main_protected_function &f, std::optional<bool> unregisterIn)
+template <LuaEvent key>
+void subscribe(sol::this_state L, const sol::main_protected_function &f, std::optional<bool> unregisterIn)
 {
-    handleCallbackImpl(L, key, f, unregisterIn.value_or(false));
+    subscribeImpl(L, key, f, unregisterIn.value_or(false));
 }
 
 void console(sol::stack_object obj)
@@ -241,16 +240,16 @@ void registerEmuAPIs(sol::state_view &lua)
     // clang-format off
     createNamedFunctionTable(lua, "emu", {
         reg<"console", console>,
-        reg<"atvi", handleCallback<LuaCallbackKey::VI>>,
-        reg<"atupdatescreen", handleCallback<LuaCallbackKey::UpdateScreen>>,
-        reg<"atinput", handleCallback<LuaCallbackKey::Input>>,
-        reg<"atstop", handleCallback<LuaCallbackKey::Stop>>,
-        reg<"atinterval", handleCallback<LuaCallbackKey::Interval>>,
-        reg<"atreset", handleCallback<LuaCallbackKey::Reset>>,
-        reg<"atplaymovie", handleCallback<LuaCallbackKey::PlayMovie>>,
-        reg<"atstopmovie", handleCallback<LuaCallbackKey::StopMovie>>,
-        reg<"atsavestate", handleCallback<LuaCallbackKey::SaveState>>,
-        reg<"atloadstate", handleCallback<LuaCallbackKey::LoadState>>,
+        reg<"atvi", subscribe<LuaEvent::VI>>,
+        reg<"atupdatescreen", subscribe<LuaEvent::UpdateScreen>>,
+        reg<"atinput", subscribe<LuaEvent::Input>>,
+        reg<"atstop", subscribe<LuaEvent::Stop>>,
+        reg<"atinterval", subscribe<LuaEvent::Interval>>,
+        reg<"atreset", subscribe<LuaEvent::Reset>>,
+        reg<"atplaymovie", subscribe<LuaEvent::PlayMovie>>,
+        reg<"atstopmovie", subscribe<LuaEvent::StopMovie>>,
+        reg<"atsavestate", subscribe<LuaEvent::SaveState>>,
+        reg<"atloadstate", subscribe<LuaEvent::LoadState>>,
         reg<"framecount", frameCount>,
         reg<"samplecount", sampleCount>,
         reg<"inputcount", inputCount>,

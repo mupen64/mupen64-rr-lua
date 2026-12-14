@@ -12,8 +12,8 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         TARGET Mupen64RR_Views_Qt6_Core
         TARGET Mupen64RR_Views_Qt6_Utils
     SOURCES
-        "LuaCallbackList.hpp"
-        "LuaCallbackList.cpp"
+        "LuaHandlerList.hpp"
+        "LuaHandlerList.cpp"
         "LuaInstance.hpp"
         "LuaInstanceManager.hpp"
         "LuaUtils.hpp"

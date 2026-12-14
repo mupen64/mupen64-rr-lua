@@ -27,11 +27,11 @@
 
 #include <EmuDisplay.hpp>
 
-#include "LuaCallbackList.hpp"
+#include "LuaHandlerList.hpp"
 
 class LuaWindow;
 
-enum class LuaCallbackKey : uint8_t
+enum class LuaEvent : uint8_t
 {
     UpdateScreen = 0,
     VI,
@@ -82,8 +82,8 @@ class LuaInstance : public QObject
 
     lua_State *state() const { return m_lua ? m_lua->lua_state() : nullptr; }
 
-    /** The handler that callbacks pass errors through. */
-    const sol::reference &errorHandler() const { return m_errorHandler; }
+    /** The message handler that handlers and callbacks pass errors through. */
+    const sol::reference &messageHandler() const { return m_messageHandler; }
 
     /** The display that `emu.main_window()` wraps; takes effect from the next start. */
     void setMainDisplay(EmuDisplay *display);
@@ -116,14 +116,14 @@ class LuaInstance : public QObject
     std::string queryHint(std::string_view key) const;
     void setHint(std::string_view key, std::string_view value);
 
-    void registerCallback(LuaCallbackKey key, const sol::main_reference &func);
+    void addHandler(LuaEvent key, const sol::main_reference &func);
     /** Returns false if `func` was not registered for `key`. */
-    bool unregisterCallback(LuaCallbackKey key, const sol::main_reference &func);
+    bool removeHandler(LuaEvent key, const sol::main_reference &func);
 
-    template <LuaCallbackKey Key, class... Args> void dispatchCallback(Args &&...args);
+    template <LuaEvent Key, class... Args> void dispatchEvent(Args &&...args);
 
-    /** Logs an error raised by a callback. */
-    void logCallbackError(const sol::error &err);
+    /** Logs an error raised by a handler or callback. */
+    void logScriptError(const sol::error &err);
 
     /** Holds a one-shot callback until it is invoked or the script stops; returns its id. */
     uint64_t addPendingCallback(const sol::main_reference &func);
@@ -144,17 +144,17 @@ class LuaInstance : public QObject
 
   private:
     /**
-     * Invokes one of the callbacks, using the top `nargs` arguments on the Lua stack as parameters.
-     * @param key the callback key
+     * Invokes the handlers for an event, using the top `nargs` arguments on the Lua stack as parameters.
+     * @param key the event
      * @param nargs the number of arguments
      */
-    void invokeCallback(LuaCallbackKey key, int nargs = 0);
+    void invokeHandlers(LuaEvent key, int nargs = 0);
 
     // m_lua must be declared before anything holding Lua references, so that they are destroyed before the state.
     std::optional<sol::state> m_lua;
     // Saved before any script runs, as scripts can overwrite sol's default handler.
-    sol::reference m_errorHandler;
-    LuaCallbackMap<LuaCallbackKey> m_callbacks;
+    sol::reference m_messageHandler;
+    LuaHandlerMap<LuaEvent> m_handlers;
     std::unordered_map<uint64_t, sol::main_protected_function> m_pendingCallbacks;
     // not reset on restart, so a job from an earlier run finds no callback
     uint64_t m_nextPendingId{};
@@ -177,17 +177,17 @@ class LuaInstance : public QObject
     StrUtils::unordered_string_map<std::string> m_hints;
 };
 
-template <LuaCallbackKey Key, class... Args> void LuaInstance::dispatchCallback(Args &&...args)
+template <LuaEvent Key, class... Args> void LuaInstance::dispatchEvent(Args &&...args)
 {
     if (!m_lua || !m_running) return;
 
-    // pre-callback behaviour for specific callbacks
-    if constexpr (Key == LuaCallbackKey::Input)
+    // pre-dispatch behaviour for specific events
+    if constexpr (Key == LuaEvent::Input)
     {
         ++m_inputCount;
     }
 
     // invoke arguments
     sol::stack::multi_push(*m_lua, std::forward<Args>(args)...);
-    invokeCallback(Key, sizeof...(args));
+    invokeHandlers(Key, sizeof...(args));
 }

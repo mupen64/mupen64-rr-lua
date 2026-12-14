@@ -257,7 +257,6 @@ class EmuContext : public QQuickItem
     // Misc. overrides
     // ==========================
 
-
     bool eventFilter(QObject *watched, QEvent *event) override;
 
   signals:
@@ -386,7 +385,6 @@ class EmuContext : public QQuickItem
     void openInfoDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
   protected:
-
   private:
     // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
     bool m_quit_after_close{false};
@@ -407,7 +405,7 @@ class EmuContext : public QQuickItem
     /** Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
     /**
-     * Emits overrideInput() on the GUI thread and waits for its handlers (the Lua atinput callbacks) to finish, so
+     * Emits overrideInput() on the GUI thread and waits for its handlers (the Lua atinput handlers) to finish, so
      * that joypad.set() calls made in them apply to this input poll. Called on the core thread.
      */
     void luaDispatchInputBlocking(int32_t controller);
