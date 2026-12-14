@@ -17,6 +17,7 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QMetaMethod>
 #include <QQuickItem>
 #include <QThreadPool>
 #include <QUrl>
@@ -240,6 +241,9 @@ class EmuContext : public QQuickItem
      */
     CoreButtons luaControllerInput(int32_t controller) const;
 
+    /** Input polls since the emulator context was created; thread-safe (emu.inputcount). */
+    uint64_t inputPollCount() const { return m_input_poll_count.load(std::memory_order_relaxed); }
+
     // Dialog service
     // ============================================
 
@@ -409,6 +413,8 @@ class EmuContext : public QQuickItem
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
     /** Runs `fn` on the GUI thread and waits for it to finish, so Lua handlers see the core paused (as on Win32). */
     void invokeOnGuiBlocking(const std::function<void()> &fn);
+    /** Like invokeOnGuiBlocking(), but skips the round trip if `signal` has no receivers. */
+    void emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn);
     /** Releases all pending GUI requests (blocking calls, dialogs, ROM list) and refuses new ones. */
     void closePendingRequests();
 
@@ -424,6 +430,7 @@ class EmuContext : public QQuickItem
     CoreButtons m_lua_controller_data[4]{};
     bool m_lua_controller_overwrite[4]{};
     CoreButtons m_lua_last_controller_data[4]{};
+    std::atomic<uint64_t> m_input_poll_count{0};
 
     std::optional<PluginSet> m_plugins;
     M64RRSpec::PtrVerticalInterrupt m_fn_vertical_interrupt{};

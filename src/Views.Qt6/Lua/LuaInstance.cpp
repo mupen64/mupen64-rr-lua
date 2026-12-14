@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "LuaInstance.hpp"
+#include "EmuContext.hpp"
 #include "LuaInternal.hpp"
 #include "LuaWindow.hpp"
 #include "Resources.hpp"
@@ -104,16 +105,25 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
     m_hints.emplace(key, value);
 }
 
+quint64 LuaInstance::inputCount() const
+{
+    const auto *ctx = EmuContext::instance();
+    return ctx ? ctx->inputPollCount() - m_inputCountBase : 0;
+}
+
 void LuaInstance::addHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return;
     m_handlers[key].add(state(), func, m_messageHandler);
+    handlerCountChanged(key, 1);
 }
 
 bool LuaInstance::removeHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return false;
-    return m_handlers[key].remove(func);
+    if (!m_handlers[key].remove(func)) return false;
+    handlerCountChanged(key, -1);
+    return true;
 }
 
 void LuaInstance::invokeHandlers(LuaEvent key, int nargs)
@@ -200,7 +210,8 @@ bool LuaInstance::start()
     setLastError(QString());
 
     // reset any local state
-    m_inputCount = 0;
+    const auto *ctx = EmuContext::instance();
+    m_inputCountBase = ctx ? ctx->inputPollCount() : 0;
 
     if (m_path.isEmpty())
     {
@@ -263,7 +274,7 @@ bool LuaInstance::start()
         }
         if (!check((*applyShims)())) return false;
         // we don't want to expose the shim function to the script
-        lua["__mupen_apply_shims"] = sol::lua_nil;
+        lua.set("__mupen_apply_shims", sol::lua_nil);
 
         // apply sandbox.lua if not trusted
         if (!m_trusted && !check(lua.safe_script(LuaResources::sandbox(), sol::script_pass_on_error, "=sandbox.lua")))
@@ -313,6 +324,11 @@ void LuaInstance::stop()
         if (m_mainWindow) m_mainWindow->releaseLua();
 
         // references must be released before their state closes
+        for (size_t i = 0; i < static_cast<size_t>(LuaEvent::NumKeys); ++i)
+        {
+            const auto key = static_cast<LuaEvent>(i);
+            if (const auto n = m_handlers[key].size()) handlerCountChanged(key, -static_cast<int>(n));
+        }
         m_handlers.clear();
         m_pendingCallbacks.clear();
         m_messageHandler.reset();

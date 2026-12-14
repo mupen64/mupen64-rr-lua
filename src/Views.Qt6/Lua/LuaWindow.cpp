@@ -262,6 +262,7 @@ sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table
     const bool maximizable = optionalOption(options, "maximizable", false);
     const bool closable = optionalOption(options, "closable", true);
 
+    // Construct new Lua window host
     EmuDisplay *mainDisplay = instance->mainDisplay();
     auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
     host->setClosable(closable);
@@ -297,5 +298,5 @@ void LuaWindow::registerType(sol::state_view &lua)
     // clang-format on
 
     // the metatable stays in the registry; scripts shouldn't see the type as a global
-    lua["Window"] = sol::lua_nil;
+    lua.set("Window", sol::lua_nil);
 }

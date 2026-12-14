@@ -30,6 +30,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QIcon>
+#include <QMetaMethod>
 #include <QQmlEngine>
 #include <QThread>
 #include <QThreadPool>
@@ -196,25 +197,48 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.vi = [&](bool) {
         if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
+        static const auto intervalSignal = QMetaMethod::fromSignal(&EmuContext::interval);
+        static const auto newVISignal = QMetaMethod::fromSignal(&EmuContext::newVI);
+        if (!isSignalConnected(intervalSignal) && !isSignalConnected(newVISignal)) return;
         invokeOnGuiBlocking([this] {
             interval();
             newVI();
         });
     };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
+        m_input_poll_count.fetch_add(1, std::memory_order_relaxed);
         // run atinput first and wait for it, so that joypad.set() calls made there apply to this poll (as on Win32)
-        invokeOnGuiBlocking([this, index] { overrideInput(static_cast<int32_t>(index)); });
+        static const auto overrideInputSignal = QMetaMethod::fromSignal(&EmuContext::overrideInput);
+        emitOnGuiBlocking(overrideInputSignal, [this, index] { overrideInput(static_cast<int32_t>(index)); });
         // then apply any pending joypad.set() override and stash the input on the core thread
         luaApplyControllerInput(index, input);
         luaStashControllerInput(index, *input);
     };
-    // these feed Lua handlers, so they block like on Win32
-    m_core_params->callbacks.interval = [&] { invokeOnGuiBlocking([this] { interval(); }); };
-    m_core_params->callbacks.save_state = [&] { invokeOnGuiBlocking([this] { stateSaved(); }); };
-    m_core_params->callbacks.load_state = [&] { invokeOnGuiBlocking([this] { stateLoaded(); }); };
-    m_core_params->callbacks.reset = [&] { invokeOnGuiBlocking([this] { emuReset(); }); };
-    m_core_params->callbacks.play_movie = [&] { invokeOnGuiBlocking([this] { moviePlayed(); }); };
-    m_core_params->callbacks.stop_movie = [&] { invokeOnGuiBlocking([this] { movieStopped(); }); };
+    // these feed Lua handlers, so they block like on Win32; LuaInstanceManager only connects them while handlers exist
+    m_core_params->callbacks.interval = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::interval);
+        emitOnGuiBlocking(signal, [this] { interval(); });
+    };
+    m_core_params->callbacks.save_state = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::stateSaved);
+        emitOnGuiBlocking(signal, [this] { stateSaved(); });
+    };
+    m_core_params->callbacks.load_state = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::stateLoaded);
+        emitOnGuiBlocking(signal, [this] { stateLoaded(); });
+    };
+    m_core_params->callbacks.reset = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::emuReset);
+        emitOnGuiBlocking(signal, [this] { emuReset(); });
+    };
+    m_core_params->callbacks.play_movie = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::moviePlayed);
+        emitOnGuiBlocking(signal, [this] { moviePlayed(); });
+    };
+    m_core_params->callbacks.stop_movie = [&] {
+        static const auto signal = QMetaMethod::fromSignal(&EmuContext::movieStopped);
+        emitOnGuiBlocking(signal, [this] { movieStopped(); });
+    };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
     };
@@ -815,6 +839,12 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
     });
     // wait() rather than get(): if this object is destroyed first, the queued call is dropped and its promise broken
     future.wait();
+}
+
+void EmuContext::emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn)
+{
+    // may be stale by the time the GUI runs; a missed or empty emission is harmless
+    if (isSignalConnected(signal)) invokeOnGuiBlocking(emitFn);
 }
 
 void EmuContext::closePendingRequests()

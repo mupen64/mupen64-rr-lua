@@ -5,6 +5,8 @@
  */
 #pragma once
 
+#include <array>
+
 #include <QAbstractListModel>
 #include <QList>
 #include <QPointer>
@@ -78,10 +80,17 @@ class LuaInstanceManager : public QAbstractListModel
 
   private:
     void connectInstance(LuaInstance *inst, int row);
+    void onHandlerCountChanged(LuaEvent key, int delta);
+    /** Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
+    void connectEvent(LuaEvent key);
 
     QList<LuaInstance *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
     QPointer<EmuDisplay> m_mainDisplay{nullptr};
+
+    // handlers registered for each event across all instances
+    std::array<int, static_cast<size_t>(LuaEvent::NumKeys)> m_handlerCounts{};
+    std::array<QMetaObject::Connection, static_cast<size_t>(LuaEvent::NumKeys)> m_eventConnections;
 };
 
 template <LuaEvent Key, class... Args> void LuaInstanceManager::dispatchEvent(Args &&...args)
