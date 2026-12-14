@@ -7,6 +7,7 @@
 #include "R4300/Recomp.hpp"
 #include <R4300/x86_64/Assemble.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -118,19 +119,14 @@ void debug()
 {
 }
 
-inline void grow_buffer(int32_t required = 0)
+static void grow_buffer(size_t required)
 {
-    // Copy the FULL old allocation, not the transient `code_length`. During
-    // passe2's jump-patching loop, code_length is temporarily rewound to a jump
-    // site (a small mid-buffer offset) before each put32. If a grow fires while
-    // code_length is rewound, copying only `code_length` bytes would truncate
-    // all real code/stubs emitted past that offset, zeroing the buffer tail and
-    // leaving instructions whose local_addr points there jumping into zeros.
-    // The buffer holds up to `max_code_length` (old) valid bytes, so copy that.
-    size_t old_size = max_code_length;
-    max_code_length += JUMP_TABLE_SIZE;
-    if (required > max_code_length) max_code_length = required;
-    unsigned char *new_buffer = (unsigned char *)realloc_exec(*inst_pointer, old_size, max_code_length);
+    constexpr auto capacity_limit = static_cast<size_t>(INT32_MAX);
+    const auto old_size = static_cast<size_t>(max_code_length);
+    const auto new_size = std::max(required, std::min(old_size + old_size / 2, capacity_limit));
+    auto *new_buffer = new_size <= capacity_limit
+                           ? static_cast<unsigned char *>(realloc_exec(*inst_pointer, old_size, new_size))
+                           : nullptr;
     if (!new_buffer)
     {
         g_core->log_error(std::format("[Dynarec] FATAL: code buffer growth failed (code_length={}, max_code_length={})",
@@ -138,13 +134,14 @@ inline void grow_buffer(int32_t required = 0)
         abort();
     }
     *inst_pointer = new_buffer;
+    max_code_length = static_cast<int32_t>(new_size);
 }
 
 void put8(unsigned char octet)
 {
     if (code_length == max_code_length)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 1);
     }
     (*inst_pointer)[code_length] = octet;
     code_length++;
@@ -152,9 +149,9 @@ void put8(unsigned char octet)
 
 void put32(uint32_t dword)
 {
-    if ((code_length + 4) >= max_code_length)
+    if (max_code_length - code_length < 4)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 4);
     }
     std::memcpy(&(*inst_pointer)[code_length], &dword, sizeof(dword));
     code_length += 4;
@@ -162,9 +159,9 @@ void put32(uint32_t dword)
 
 void put64(uint64_t qword)
 {
-    if ((code_length + 8) >= max_code_length)
+    if (max_code_length - code_length < 8)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 8);
     }
     std::memcpy(&(*inst_pointer)[code_length], &qword, sizeof(qword));
     code_length += 8;
@@ -172,9 +169,9 @@ void put64(uint64_t qword)
 
 void put16(uint16_t word)
 {
-    if ((code_length + 2) >= max_code_length)
+    if (max_code_length - code_length < 2)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 2);
     }
     std::memcpy(&(*inst_pointer)[code_length], &word, sizeof(word));
     code_length += 2;
@@ -539,7 +536,7 @@ static void emit_slow_paths()
     ud2();
     const int32_t start = code_length;
     const auto size = static_cast<int32_t>(slow_path_code.size());
-    if (max_code_length - code_length < size) grow_buffer(code_length + size);
+    if (max_code_length - code_length < size) grow_buffer(static_cast<size_t>(code_length) + size);
     std::memcpy(*inst_pointer + start, slow_path_code.data(), size);
     code_length += size;
 

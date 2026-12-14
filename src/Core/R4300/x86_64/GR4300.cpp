@@ -1788,35 +1788,17 @@ void genswr()
     gencallinterp((uintptr_t)SWR, 0);
 }
 
-inline void put8gr(unsigned char octet)
-{
-    (*inst_pointer)[code_length] = octet;
-    code_length++;
-    if (code_length == max_code_length)
-    {
-        // realloc_exec (not plain realloc): the buffer is executable (malloc_exec/VirtualAlloc);
-        // plain realloc would move it to non-executable heap. See grow_buffer in Assemble.cpp.
-        size_t old_size = max_code_length;
-        max_code_length += JUMP_TABLE_SIZE;
-        *inst_pointer = (unsigned char *)realloc_exec(*inst_pointer, old_size, max_code_length);
-    }
-}
-
 void gencheck_cop1_unusable()
 {
-    uint32_t temp, temp2;
     free_all_registers();
     simplify_access();
     test_m32_imm32((uint32_t *)&core_Status, 0x20000000);
     jne_rj(0);
-    temp = code_length;
+    const int32_t skip = code_length - 1;
 
     gencallinterp((uintptr_t)check_cop1_unusable, 0);
 
-    temp2 = code_length;
-    code_length = temp - 1;
-    put8gr(temp2 - temp);
-    code_length = temp2;
+    rj_patch(skip);
 }
 
 void genlwc1()
