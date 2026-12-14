@@ -207,12 +207,13 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
         m_input_poll_count.fetch_add(1, std::memory_order_relaxed);
-        // run atinput first and wait for it, so that joypad.set() calls made there apply to this poll (as on Win32)
+        // stash the raw input first, so joypad.get() in atinput sees this poll (as on Win32)
+        luaStashControllerInput(index, *input);
+        // run atinput and wait for it, so that joypad.set() calls made there apply to this poll
         static const auto overrideInputSignal = QMetaMethod::fromSignal(&EmuContext::overrideInput);
         emitOnGuiBlocking(overrideInputSignal, [this, index] { overrideInput(static_cast<int32_t>(index)); });
-        // then apply any pending joypad.set() override and stash the input on the core thread
-        luaApplyControllerInput(index, input);
-        luaStashControllerInput(index, *input);
+        // then apply any pending joypad.set() override, and stash the overridden input
+        if (luaApplyControllerInput(index, input)) luaStashControllerInput(index, *input);
     };
     // these feed Lua handlers, so they block like on Win32; LuaInstanceManager only connects them while handlers exist
     m_core_params->callbacks.interval = [&] {

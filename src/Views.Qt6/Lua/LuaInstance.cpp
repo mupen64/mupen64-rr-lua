@@ -135,9 +135,11 @@ void LuaInstance::invokeHandlers(LuaEvent key, int nargs)
         return;
     }
 
+    // as on Win32, an error stops the script and skips its remaining handlers for this event
     m_handlers[key].invoke(state(), nargs, [this](const sol::error &err) {
         logScriptError(err);
-        return !m_stopRequested;
+        if (!m_stopping) requestStop();
+        return false;
     });
 }
 
