@@ -214,7 +214,8 @@ bool LuaInstance::start()
     // remove any previously set error (it isn't applicable)
     setLastError(QString());
 
-    // reset any local state
+    // reset any local state; hints start from their defaults, as each Win32 run gets a fresh realm
+    m_hints.clear();
     const auto *ctx = EmuContext::instance();
     m_inputCountBase = ctx ? ctx->inputPollCount() : 0;
 

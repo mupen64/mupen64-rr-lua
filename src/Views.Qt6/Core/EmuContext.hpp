@@ -334,6 +334,12 @@ class EmuContext : public QQuickItem
     // -> callbacks.stop_movie
     void movieStopped();
 
+    // -> callbacks.emu_launched_changed(true); the core waits for handlers, so scripts restart before it runs
+    void emuLaunched();
+
+    // -> callbacks.emu_stopping; the core waits for handlers, so scripts stop before it does
+    void emuStopping();
+
     /**
      * @brief Emitted once per displayed frame while a ROM is running.
      */

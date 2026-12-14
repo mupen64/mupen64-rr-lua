@@ -755,7 +755,7 @@ function emu.get_hint(hint) end
 
 ---Sets a hint.
 ---@param hint MupenHint
----@param value string
+---@param value string|number
 function emu.set_hint(hint, value) end
 
 ---Gets the value of a user preference.

@@ -5,6 +5,10 @@
  */
 #include "LuaInstanceManager.hpp"
 #include "EmuContext.hpp"
+
+#include <Common.Views/LuaHints.hpp>
+
+#include <utility>
 #include <qabstractitemmodel.h>
 #include <QHash>
 #include <QHashFunctions>
@@ -97,6 +101,8 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     {
         // emitted on the GUI thread, so it costs the core nothing
         connect(m_context, &EmuContext::displayFrame, this, Dispatch<LuaEvent::UpdateScreen>{this});
+        connect(m_context, &EmuContext::emuStopping, this, &LuaInstanceManager::storeAndStopAll);
+        connect(m_context, &EmuContext::emuLaunched, this, &LuaInstanceManager::restoreStored);
         for (size_t i = 0; i < m_handlerCounts.size(); ++i)
         {
             if (m_handlerCounts[i] > 0) connectEvent(static_cast<LuaEvent>(i));
@@ -104,6 +110,31 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     }
 
     contextChanged();
+}
+
+void LuaInstanceManager::storeAndStopAll()
+{
+    m_storedInstances.clear();
+    for (auto *inst : m_instances)
+    {
+        if (!inst->isRunning()) continue;
+        // as on Win32, scripts opting out keep running
+        if (inst->queryHint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
+        m_storedInstances.append(inst);
+    }
+
+    for (const auto &inst : m_storedInstances) inst->stop();
+}
+
+void LuaInstanceManager::restoreStored()
+{
+    const auto stored = std::exchange(m_storedInstances, {});
+    for (const auto &inst : stored)
+    {
+        // skip removed instances, which may not be deleted yet, and ones the user started meanwhile
+        if (!inst || !m_instances.contains(inst.get()) || inst->isRunning()) continue;
+        inst->start();
+    }
 }
 
 void LuaInstanceManager::onHandlerCountChanged(LuaEvent key, int delta)

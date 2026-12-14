@@ -83,6 +83,10 @@ class LuaInstanceManager : public QAbstractListModel
     void onHandlerCountChanged(LuaEvent key, int delta);
     /** Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
     void connectEvent(LuaEvent key);
+    /** Stops running scripts when emulation stops, remembering those to restart (hint restart_with_emu). */
+    void storeAndStopAll();
+    /** Restarts the scripts stopped by storeAndStopAll(). */
+    void restoreStored();
 
     QList<LuaInstance *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
@@ -91,6 +95,9 @@ class LuaInstanceManager : public QAbstractListModel
     // handlers registered for each event across all instances
     std::array<int, static_cast<size_t>(LuaEvent::NumKeys)> m_handlerCounts{};
     std::array<QMetaObject::Connection, static_cast<size_t>(LuaEvent::NumKeys)> m_eventConnections;
+
+    // scripts stopped with emulation, restarted when it launches again
+    QList<QPointer<LuaInstance>> m_storedInstances;
 };
 
 template <LuaEvent Key, class... Args> void LuaInstanceManager::dispatchEvent(Args &&...args)

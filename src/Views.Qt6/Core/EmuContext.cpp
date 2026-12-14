@@ -188,6 +188,12 @@ EmuContext::EmuContext(QQuickItem *parent)
     // propagate signals from core
     m_core_params->callbacks.emu_launched_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::launchedChanged, value);
+        static const auto emuLaunchedSignal = QMetaMethod::fromSignal(&EmuContext::emuLaunched);
+        if (value) emitOnGuiBlocking(emuLaunchedSignal, [this] { emuLaunched(); });
+    };
+    m_core_params->callbacks.emu_stopping = [&] {
+        static const auto emuStoppingSignal = QMetaMethod::fromSignal(&EmuContext::emuStopping);
+        emitOnGuiBlocking(emuStoppingSignal, [this] { emuStopping(); });
     };
     m_core_params->callbacks.emu_paused_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::pausedChanged, value);
