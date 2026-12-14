@@ -9,6 +9,8 @@
 #include "LuaWindow.hpp"
 #include "Resources.hpp"
 
+#include <Common.Views/LuaHints.hpp>
+
 #include <lua.hpp>
 
 #include <QFile>
@@ -90,8 +92,9 @@ void LuaInstance::appendLog(QStringView text)
 std::string LuaInstance::queryHint(std::string_view key) const
 {
     using namespace std::string_literals;
-    auto it = m_hints.find(key);
-    return (it != m_hints.end()) ? it->second : ""s;
+    if (auto it = m_hints.find(key); it != m_hints.end()) return it->second;
+    if (auto it = LUA_HINTS.find(key); it != LUA_HINTS.end()) return it->second.first;
+    return ""s;
 }
 
 void LuaInstance::setHint(std::string_view key, std::string_view value)
