@@ -99,7 +99,8 @@ class LuaWindow : public QObject
 
     LuaInstance *m_owner;
     std::string m_id;
-    // TODO(lua-windowing): position the window against the main window.
+    // Only places the window at creation: it doesn't follow the main window, and `_full` doesn't stretch it.
+    // Wayland compositors ignore the placement.
     std::string m_anchor;
     // deleted later, as a stop can come from inside one of its event handlers
     std::unique_ptr<LuaWindowHost, DeleteLater> m_host;

@@ -31,14 +31,14 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
 
     m_frameLoop = display->m_frameLoop;
 
-    // Lua must run on the GUI thread, so the per-frame notification is queued there
+    // signal rendered frames back to the UI thread
     if (m_frameLoop) QMetaObject::invokeMethod(display, &EmuDisplay::frameRenderedImpl, Qt::QueuedConnection);
 
     // TODO(painter): sync painter command buffer
 }
 void EmuDisplayRenderer::paint(QCanvasPainter *painter)
 {
-    // ensure we don't fuck up painter settings by accident
+    // ensure we don't screw up painter settings by accident
     painter->save();
     auto guard = qScopeGuard([painter] { painter->restore(); });
 
@@ -52,6 +52,6 @@ void EmuDisplayRenderer::paint(QCanvasPainter *painter)
     }
 
     // this schedules the next frame's repaint, so that we repaint every single frame.
-    // this also incldues reading off the next frame from the video plugin (if required).
+    // this also includes reading off the next frame from the video plugin (if required).
     if (m_frameLoop) update();
 }

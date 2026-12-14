@@ -111,6 +111,7 @@ void EmuDisplay::visibleChangedImpl()
         // Don't constrain the window when the display is hidden.
         setArea(QSize(0, 0));
         setMousePosition({-1, -1});
+        m_clickTracker.reset();
     }
 }
 

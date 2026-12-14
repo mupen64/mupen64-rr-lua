@@ -7,6 +7,9 @@
 
 #include <QCloseEvent>
 #include <QColor>
+#include <QMargins>
+#include <QPoint>
+#include <QRect>
 #include <QQuickItem>
 
 #include <EmuDisplay.hpp>
@@ -44,6 +47,26 @@ void LuaWindowHost::setClientSize(QSize size)
         setMaximumSize(size);
     }
     resize(size);
+}
+
+void LuaWindowHost::placeBeside(std::string_view side)
+{
+    QWindow *parent = transientParent();
+    if (!parent) return;
+
+    const QRect main = parent->frameGeometry();
+    // this window's frame isn't known until it is shown; assume the same decorations as the main window
+    const QSize frame = size().grownBy(parent->frameMargins());
+    QPoint position = main.topLeft();
+    if (side == "right")
+        position.setX(main.x() + main.width());
+    else if (side == "left")
+        position.setX(main.x() - frame.width());
+    else if (side == "bottom")
+        position.setY(main.y() + main.height());
+    else if (side == "top")
+        position.setY(main.y() - frame.height());
+    setFramePosition(position);
 }
 
 void LuaWindowHost::closeEvent(QCloseEvent *event)

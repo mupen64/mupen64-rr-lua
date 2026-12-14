@@ -113,8 +113,7 @@ sol::table luaSize(LuaWindow &self, sol::this_state L)
 void luaResize(LuaWindow &self, int64_t width, int64_t height)
 {
     checkDisplay(self);
-    self.resize(QSize(static_cast<int>(std::clamp<int64_t>(width, 1, 32767)),
-        static_cast<int>(std::clamp<int64_t>(height, 1, 32767))));
+    self.resize(QSize(clampSize(width), clampSize(height)));
 }
 
 sol::table luaMousePosition(LuaWindow &self, sol::this_state L)
@@ -270,6 +269,12 @@ sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table
     auto *window = instance->addWindow(std::make_unique<LuaWindow>(instance, std::move(id), host));
     window->m_anchor = std::move(anchor);
     window->resize(size);
+    if (!window->m_anchor.empty())
+    {
+        std::string_view side = window->m_anchor;
+        if (side.ends_with("_full")) side.remove_suffix(5);
+        host->placeBeside(side);
+    }
     host->show();
 
     window->push(L);
