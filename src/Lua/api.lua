@@ -1022,8 +1022,8 @@ function emu.set_speed_mode(mode) end
 ---@return nil
 function emu.speed(speed_limit) end
 
----Sets the speed mode of the emulator. Use [emu.setff](lua://emu.set_ff) instead.
----@deprecated Use emu.setff instead.
+---Sets the speed of the emulator to 100% for `"normal"`, or to the maximum speed otherwise. Use [emu.speed](lua://emu.speed) instead.
+---@deprecated Use emu.speed instead.
 ---@param mode "normal"|"maximum"
 ---@return nil
 function emu.speedmode(mode) end

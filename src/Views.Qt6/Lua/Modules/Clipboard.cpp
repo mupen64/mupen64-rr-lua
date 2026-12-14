@@ -30,10 +30,11 @@ void checkType(std::string_view type)
     if (type != "text") throw std::invalid_argument(std::format("Unknown clipboard type: {}", type));
 }
 
+// after clear(), some platforms report empty text rather than no data
 bool hasText()
 {
     const QMimeData *data = QGuiApplication::clipboard()->mimeData();
-    return data && data->hasText();
+    return data && data->hasText() && !data->text().isEmpty();
 }
 
 std::optional<std::string> get(std::string_view type)

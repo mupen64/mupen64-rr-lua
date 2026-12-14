@@ -16,6 +16,7 @@
 #include <QColor>
 #include <QGuiApplication>
 #include <QPalette>
+#include <QQuickWindow>
 #include <QStyleHints>
 
 #include <lua.hpp>
@@ -118,6 +119,12 @@ int getSpeedMode()
 void setSpeedMode(int32_t speed)
 {
     EmuContext::instance()->setSpeedMode((QmlCoreSpeedMode::Value)speed);
+}
+
+// deprecated emu.speedmode: sets the speed percentage, as on Windows (setSpeedModifier caps it at 1000)
+void setSpeedModeLegacy(std::string_view mode)
+{
+    EmuContext::instance()->setSpeedModifier(mode == "normal" ? 100 : 10000);
 }
 
 std::optional<std::string> getHint(sol::this_state L, std::string_view key)
@@ -233,6 +240,14 @@ lua_Integer getAddress(const char *name)
     throw std::invalid_argument(std::format("Invalid variable name. ({})", name));
 }
 
+bool isMainWindowInForeground(sol::this_state L)
+{
+    auto *inst = getInstance(L);
+    auto *display = inst ? inst->mainDisplay() : nullptr;
+    auto *window = display ? display->window() : nullptr;
+    return window && window->isActive();
+}
+
 } // namespace
 
 void registerEmuAPIs(sol::state_view &lua)
@@ -255,12 +270,14 @@ void registerEmuAPIs(sol::state_view &lua)
         reg<"inputcount", inputCount>,
         reg<"getversion", getVersion>,
         reg<"getaddress", getAddress>,
+        reg<"ismainwindowinforeground", isMainWindowInForeground>,
         reg<"pause", pause>,
         reg<"getpause", getPause>,
         reg<"speed", speed>,
         reg<"getspeed", getSpeed>,
         reg<"get_speed_mode", getSpeedMode>,
         reg<"set_speed_mode", setSpeedMode>,
+        reg<"speedmode", setSpeedModeLegacy>,
         reg<"get_hint", getHint>,
         reg<"set_hint", setHint>,
         reg<"get_pref", getPref>,
