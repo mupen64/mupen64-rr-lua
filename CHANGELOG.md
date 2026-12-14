@@ -59,10 +59,9 @@
 
 ## ⚡ Performance
 
-- Greatly improved emulation, TAS Video plugin, and graphics presentation performance.
+- Greatly improved end-to-end performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
-- Improved game graphics presentation performance.
 - Improved performance of the dynamic recompiler core (better code generation).
 - Improved state save and load performance.
 - Slightly improved TASRSP performance.
