@@ -95,6 +95,9 @@ class LuaInstance : public QObject
     /** Whether stop() is running; scripts can't create windows then. */
     bool isStopping() const { return m_stopping; }
 
+    /** Stops the script once the current Lua call returns, without reporting the error that unwinds it. */
+    void requestStop();
+
     /** The script-owned window with this id, including closed ones, or null. */
     LuaWindow *findWindow(std::string_view id) const;
     /** Takes ownership of a script-owned window until the script stops. */
@@ -156,6 +159,7 @@ class LuaInstance : public QObject
     QString m_name;
     bool m_running{false};
     bool m_stopping{false};
+    bool m_stopRequested{false};
     bool m_trusted{false};
     quint64 m_inputCount{0};
     QString m_logs;

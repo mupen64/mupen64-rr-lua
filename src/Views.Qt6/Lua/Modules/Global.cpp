@@ -83,6 +83,13 @@ std::string tostringex(sol::this_state L, sol::variadic_args args)
     return out;
 }
 
+[[noreturn]] void stopScript(sol::this_state L)
+{
+    // the error only unwinds the script, as on Windows; the instance doesn't report it
+    if (auto *inst = getInstance(L)) inst->requestStop();
+    throw std::runtime_error("Stop requested");
+}
+
 } // namespace
 
 void registerGlobalAPIs(sol::state_view &lua)
@@ -91,6 +98,7 @@ void registerGlobalAPIs(sol::state_view &lua)
     setGlobalFunctions(lua, {
         reg<"print", print>,
         reg<"tostringex", tostringex>,
+        reg<"stop", stopScript>,
     });
     // clang-format on
 }

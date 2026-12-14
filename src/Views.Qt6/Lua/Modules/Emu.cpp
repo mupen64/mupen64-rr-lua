@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <format>
 #include <stdexcept>
+#include <string>
 
 #include <QAccessibilityHints>
 #include <QColor>
@@ -16,6 +17,8 @@
 #include <QStyleHints>
 
 #include <lua.hpp>
+
+#include <Common/VersionNameHelpers.hpp>
 
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
@@ -190,6 +193,13 @@ sol::object mainWindow(sol::this_state L)
     return sol::stack::pop<sol::object>(L);
 }
 
+std::string getVersion(sol::optional<int> type)
+{
+    // 0 = name and version number, anything greater = version number only
+    if (type.value_or(0) > 0) return MUPEN64RR_DISPLAY_VERSION;
+    return "Mupen 64 " MUPEN64RR_DISPLAY_VERSION;
+}
+
 } // namespace
 
 void registerEmuAPIs(sol::state_view &lua)
@@ -208,6 +218,7 @@ void registerEmuAPIs(sol::state_view &lua)
         reg<"framecount", frameCount>,
         reg<"samplecount", sampleCount>,
         reg<"inputcount", inputCount>,
+        reg<"getversion", getVersion>,
         reg<"pause", pause>,
         reg<"getpause", getPause>,
         reg<"speed", speed>,

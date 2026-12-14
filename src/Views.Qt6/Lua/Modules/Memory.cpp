@@ -8,6 +8,7 @@
 #include "LuaUtils.hpp"
 #include <Core/API.hpp>
 #include <cstdint>
+#include <stdexcept>
 
 #include <lua.hpp>
 
@@ -58,6 +59,64 @@ void writeQword(uint32_t addr, sol::as_table_t<std::array<uint32_t, 2>> valTable
     uint64_t val = static_cast<uint64_t>(rawVal[0]) | (static_cast<uint64_t>(rawVal[1]) << 32);
     writeGeneric<uint64_t>(addr, val);
 }
+
+sol::object readSize(sol::this_state L, uint32_t addr, int32_t size)
+{
+    sol::state_view lua(L);
+    switch (size)
+    {
+    case 1:
+        return sol::make_object(lua, readGeneric<uint8_t>(addr));
+    case 2:
+        return sol::make_object(lua, readGeneric<uint16_t>(addr));
+    case 4:
+        return sol::make_object(lua, readGeneric<uint32_t>(addr));
+    case -1:
+        return sol::make_object(lua, readGeneric<int8_t>(addr));
+    case -2:
+        return sol::make_object(lua, readGeneric<int16_t>(addr));
+    case -4:
+        return sol::make_object(lua, readGeneric<int32_t>(addr));
+    // as on Windows, signed qwords are also returned as two unsigned halves
+    case 8:
+    case -8:
+        return sol::make_object(lua, readQword(addr));
+    default:
+        throw std::invalid_argument("size must be 1, 2, 4, 8, -1, -2, -4, -8");
+    }
+}
+
+void writeSize(uint32_t addr, int32_t size, sol::object data)
+{
+    const auto integer = [&data] {
+        if (!data.is<lua_Integer>()) throw std::invalid_argument("data must be an integer");
+        return data.as<lua_Integer>();
+    };
+
+    // signedness doesn't matter when storing, so only the width is switched on
+    switch (size)
+    {
+    case 1:
+    case -1:
+        writeGeneric<uint8_t>(addr, static_cast<uint8_t>(integer()));
+        break;
+    case 2:
+    case -2:
+        writeGeneric<uint16_t>(addr, static_cast<uint16_t>(integer()));
+        break;
+    case 4:
+    case -4:
+        writeGeneric<uint32_t>(addr, static_cast<uint32_t>(integer()));
+        break;
+    case 8:
+    case -8:
+        if (!data.is<sol::table>()) throw std::invalid_argument("data must be a qword table");
+        writeQword(addr, data.as<sol::as_table_t<std::array<uint32_t, 2>>>());
+        break;
+    default:
+        throw std::invalid_argument("size must be 1, 2, 4, 8, -1, -2, -4, -8");
+    }
+}
 } // namespace
 
 void registerMemoryAPIs(sol::state_view &lua)
@@ -74,12 +133,14 @@ void registerMemoryAPIs(sol::state_view &lua)
         reg<"readqwordsigned", readQword>,
         reg<"readfloat", readGeneric<float>>,
         reg<"readdouble", readGeneric<double>>,
+        reg<"readsize", readSize>,
         reg<"writebyte", writeGeneric<uint8_t>>,
         reg<"writeword", writeGeneric<uint16_t>>,
         reg<"writedword", writeGeneric<uint32_t>>,
         reg<"writeqword", writeQword>,
         reg<"writefloat", writeGeneric<float>>,
         reg<"writedouble", writeGeneric<double>>,
+        reg<"writesize", writeSize>,
     });
     // clang-format on
 }

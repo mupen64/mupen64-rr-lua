@@ -118,14 +118,34 @@ bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_referen
 
 void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
 {
+    // after stop(), only atstop still runs
+    if (m_stopRequested && key != LuaCallbackKey::Stop)
+    {
+        lua_pop(state(), nargs);
+        return;
+    }
+
     m_callbacks[key].invoke(state(), nargs, [this](const sol::error &err) {
         logCallbackError(err);
-        return true;
+        return !m_stopRequested;
     });
+}
+
+void LuaInstance::requestStop()
+{
+    if (m_stopRequested) return;
+    m_stopRequested = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            if (m_stopRequested) stop();
+        },
+        Qt::QueuedConnection);
 }
 
 void LuaInstance::logCallbackError(const sol::error &err)
 {
+    if (m_stopRequested) return;
     appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
 }
 
@@ -228,7 +248,8 @@ bool LuaInstance::start()
         return check(lua.safe_script_file(m_path.toStdString(), sol::script_pass_on_error));
     }();
 
-    if (!ok)
+    // a top-level stop() isn't an error: the script starts, then the queued stop ends it
+    if (!ok && !m_stopRequested)
     {
         // log the error
         appendLog(QString("[Error] %1\n").arg(error));
@@ -278,6 +299,7 @@ void LuaInstance::stop()
         m_windows.clear();
         m_stopping = false;
     }
+    m_stopRequested = false;
 
     if (m_running)
     {
