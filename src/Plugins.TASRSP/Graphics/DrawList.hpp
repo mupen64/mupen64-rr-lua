@@ -35,7 +35,7 @@ struct DrawVertex
 struct DrawInputVertex
 {
     DrawVertex vertex;
-    f32 zClip;
+    bool outsideNearPlane;
     bool widescreenAdjusted2D;
 };
 

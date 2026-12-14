@@ -59,98 +59,105 @@ void gSPCombineMatrices()
     gSP.changed &= ~CHANGED_MATRIX;
 }
 
-void gSPProcessVertex(u32 v)
+struct VertexBatch
 {
-    f32 intensity;
-    f32 r, g, b;
+    bool billboard;
+    bool depthEnabled;
+    bool background;
+    bool widescreenAdjusted2D;
+    bool lightingEnabled;
+    bool applyLighting;
+};
 
+static VertexBatch begin_vertex_batch(u32 first, u32 count)
+{
+    const bool recording = DrawList_IsRecording();
+    if (recording) DrawList_VerticesChanged(first, count);
     if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
-
-    vert_transform(&gSP.vertices[v].x, gSP.matrix.combined);
 
     const auto &m = gSP.matrix.combined;
     const bool orthographic = m[0][3] == 0.0f && m[1][3] == 0.0f && m[2][3] == 0.0f && m[3][3] == 1.0f;
-
     if (!orthographic) RSP.frameHas3D = true;
 
-    gSP.vertices[v].background = orthographic && !(gSP.geometryMode & G_ZBUFFER) && !RSP.frameHas3D;
-    gSP.vertices[v].widescreenAdjusted2D = orthographic && !(gSP.geometryMode & G_ZBUFFER) && !gSP.matrix.billboard;
-    if (gSP.matrix.billboard)
+    const bool billboard = gSP.matrix.billboard;
+    const bool depth_enabled = gSP.geometryMode & G_ZBUFFER;
+    const bool lighting_enabled = gSP.geometryMode & G_LIGHTING;
+    return {billboard, depth_enabled, orthographic && !depth_enabled && !RSP.frameHas3D,
+        orthographic && !depth_enabled && !billboard, lighting_enabled, lighting_enabled && recording};
+}
+
+static void light_vertex(SPVertex &vertex)
+{
+    vec_transform(&vertex.nx, gSP.matrix.modelView[gSP.matrix.modelViewi]);
+    vec_normalize(&vertex.nx);
+
+    const auto &ambient = gSP.lights[gSP.numLights];
+    f32 r = ambient.r;
+    f32 g = ambient.g;
+    f32 b = ambient.b;
+    for (int i = 0; i < gSP.numLights; i++)
     {
-        gSP.vertices[v].x += gSP.vertices[0].x;
-        gSP.vertices[v].y += gSP.vertices[0].y;
-        gSP.vertices[v].z += gSP.vertices[0].z;
-        gSP.vertices[v].w += gSP.vertices[0].w;
+        const auto &light = gSP.lights[i];
+        f32 intensity = dot_product(&vertex.nx, &light.x);
+        if (intensity < 0.0f) intensity = 0.0f;
+
+        r += light.r * intensity;
+        g += light.g * intensity;
+        b += light.b * intensity;
     }
 
-    if (!(gSP.geometryMode & G_ZBUFFER))
+    vertex.r = r;
+    vertex.g = g;
+    vertex.b = b;
+
+    if (gSP.geometryMode & G_TEXTURE_GEN)
     {
-        gSP.vertices[v].z = -gSP.vertices[v].w;
-    }
+        vec_transform(&vertex.nx, gSP.matrix.projection);
+        vec_normalize(&vertex.nx);
 
-    if (gSP.vertices[v].x < -gSP.vertices[v].w)
-        gSP.vertices[v].xClip = -1.0f;
-    else if (gSP.vertices[v].x > gSP.vertices[v].w)
-        gSP.vertices[v].xClip = 1.0f;
-    else
-        gSP.vertices[v].xClip = 0.0f;
-
-    if (gSP.vertices[v].y < -gSP.vertices[v].w)
-        gSP.vertices[v].yClip = -1.0f;
-    else if (gSP.vertices[v].y > gSP.vertices[v].w)
-        gSP.vertices[v].yClip = 1.0f;
-    else
-        gSP.vertices[v].yClip = 0.0f;
-
-    if (gSP.vertices[v].w <= 0.0f)
-        gSP.vertices[v].zClip = -1.0f;
-    else if (gSP.vertices[v].z < -gSP.vertices[v].w)
-        gSP.vertices[v].zClip = -0.1f;
-    else if (gSP.vertices[v].z > gSP.vertices[v].w)
-        gSP.vertices[v].zClip = 1.0f;
-    else
-        gSP.vertices[v].zClip = 0.0f;
-
-    if ((gSP.geometryMode & G_LIGHTING) && DrawList_IsRecording())
-    {
-        vec_transform(&gSP.vertices[v].nx, gSP.matrix.modelView[gSP.matrix.modelViewi]);
-        vec_normalize(&gSP.vertices[v].nx);
-
-        r = gSP.lights[gSP.numLights].r;
-        g = gSP.lights[gSP.numLights].g;
-        b = gSP.lights[gSP.numLights].b;
-
-        for (int i = 0; i < gSP.numLights; i++)
+        if (gSP.geometryMode & G_TEXTURE_GEN_LINEAR)
         {
-            intensity = dot_product(&gSP.vertices[v].nx, &gSP.lights[i].x);
-            if (intensity < 0.0f) intensity = 0.0f;
-
-            r += gSP.lights[i].r * intensity;
-            g += gSP.lights[i].g * intensity;
-            b += gSP.lights[i].b * intensity;
+            vertex.s = acosf(vertex.nx) * 325.94931f;
+            vertex.t = acosf(vertex.ny) * 325.94931f;
         }
-
-        gSP.vertices[v].r = r;
-        gSP.vertices[v].g = g;
-        gSP.vertices[v].b = b;
-
-        if (gSP.geometryMode & G_TEXTURE_GEN)
+        else
         {
-            vec_transform(&gSP.vertices[v].nx, gSP.matrix.projection);
-            vec_normalize(&gSP.vertices[v].nx);
-
-            if (gSP.geometryMode & G_TEXTURE_GEN_LINEAR)
-            {
-                gSP.vertices[v].s = acosf(gSP.vertices[v].nx) * 325.94931f;
-                gSP.vertices[v].t = acosf(gSP.vertices[v].ny) * 325.94931f;
-            }
-            else
-            {
-                gSP.vertices[v].s = (gSP.vertices[v].nx + 1.0f) * 512.0f;
-                gSP.vertices[v].t = (gSP.vertices[v].ny + 1.0f) * 512.0f;
-            }
+            vertex.s = (vertex.nx + 1.0f) * 512.0f;
+            vertex.t = (vertex.ny + 1.0f) * 512.0f;
         }
     }
+}
+
+static inline void gSPProcessVertex(SPVertex &vertex, const VertexBatch &batch)
+{
+    vert_transform(&vertex.x, gSP.matrix.combined);
+
+    vertex.background = batch.background;
+    vertex.widescreenAdjusted2D = batch.widescreenAdjusted2D;
+    if (batch.billboard)
+    {
+        vertex.x += gSP.vertices[0].x;
+        vertex.y += gSP.vertices[0].y;
+        vertex.z += gSP.vertices[0].z;
+        vertex.w += gSP.vertices[0].w;
+    }
+
+    const f32 w = vertex.w;
+    const f32 neg_w = -w;
+    if (!batch.depthEnabled) vertex.z = neg_w;
+
+    const u8 x_clip = vertex.x < neg_w ? CLIP_LEFT : vertex.x > w ? CLIP_RIGHT : 0;
+    const u8 y_clip = vertex.y < neg_w ? CLIP_BOTTOM : vertex.y > w ? CLIP_TOP : 0;
+    u8 z_clip = 0;
+    if (w <= 0.0f)
+        z_clip = CLIP_NEAR | CLIP_BEHIND_EYE;
+    else if (vertex.z < neg_w)
+        z_clip = CLIP_NEAR;
+    else if (vertex.z > w)
+        z_clip = CLIP_FAR;
+    vertex.clip = x_clip | y_clip | z_clip;
+
+    if (batch.applyLighting) light_vertex(vertex);
 }
 
 void gSPNoOp()
@@ -344,39 +351,41 @@ void gSPVertex(u32 v, u32 n, u32 v0)
         return;
     }
 
-    auto vertex = (Vertex *)&RDRAM[address];
+    auto vertex = reinterpret_cast<const Vertex *>(&RDRAM[address]);
 
     if (v0 < 80 && n < 80 - v0)
     {
-        DrawList_VerticesChanged(v0, n);
-        for (int i = v0; i < n + v0; i++)
+        if (!n) return;
+        const auto batch = begin_vertex_batch(v0, n);
+        for (u32 i = v0; i < n + v0; i++)
         {
-            gSP.vertices[i].x = vertex->x;
-            gSP.vertices[i].y = vertex->y;
-            gSP.vertices[i].z = vertex->z;
-            gSP.vertices[i].flag = vertex->flag;
-            gSP.vertices[i].s = _FIXED2FLOAT(vertex->s, 5);
-            gSP.vertices[i].t = _FIXED2FLOAT(vertex->t, 5);
+            auto &dst = gSP.vertices[i];
+            dst.x = vertex->x;
+            dst.y = vertex->y;
+            dst.z = vertex->z;
+            dst.flag = vertex->flag;
+            dst.s = _FIXED2FLOAT(vertex->s, 5);
+            dst.t = _FIXED2FLOAT(vertex->t, 5);
 
-            if (gSP.geometryMode & G_LIGHTING)
+            dst.a = vertex->color.a * 0.0039215689f;
+
+            if (batch.lightingEnabled)
             {
-                gSP.vertices[i].nx = vertex->normal.x;
-                gSP.vertices[i].ny = vertex->normal.y;
-                gSP.vertices[i].nz = vertex->normal.z;
-                gSP.vertices[i].a = vertex->color.a * 0.0039215689f;
+                dst.nx = vertex->normal.x;
+                dst.ny = vertex->normal.y;
+                dst.nz = vertex->normal.z;
             }
             else
             {
-                gSP.vertices[i].r = vertex->color.r * 0.0039215689f;
-                gSP.vertices[i].g = vertex->color.g * 0.0039215689f;
-                gSP.vertices[i].b = vertex->color.b * 0.0039215689f;
-                gSP.vertices[i].a = vertex->color.a * 0.0039215689f;
+                dst.r = vertex->color.r * 0.0039215689f;
+                dst.g = vertex->color.g * 0.0039215689f;
+                dst.b = vertex->color.b * 0.0039215689f;
             }
 
             DebugMsg(L"// x = %6i    y = %6i    z = %6i \n", vertex->x, vertex->y, vertex->z);
             DebugMsg(L"// s = %5.5f    t = %5.5f    flag = %i \n", vertex->s, vertex->t, vertex->flag);
 
-            if (gSP.geometryMode & G_LIGHTING)
+            if (batch.lightingEnabled)
             {
                 DebugMsg(L"// nx = %2.6f    ny = %2.6f    nz = %2.6f\n", _FIXED2FLOAT(vertex->normal.x, 7),
                     _FIXED2FLOAT(vertex->normal.y, 7), _FIXED2FLOAT(vertex->normal.z, 7));
@@ -387,7 +396,7 @@ void gSPVertex(u32 v, u32 n, u32 v0)
                     vertex->color.b, vertex->color.a);
             }
 
-            gSPProcessVertex(i);
+            gSPProcessVertex(dst, batch);
 
             vertex++;
         }
@@ -409,38 +418,40 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
         return;
     }
 
-    auto vertex = (PDVertex *)&RDRAM[address];
+    auto vertex = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
 
     if (v0 < 80 && n < 80 - v0)
     {
-        DrawList_VerticesChanged(v0, n);
-        for (int i = v0; i < n + v0; i++)
+        if (!n) return;
+        const auto batch = begin_vertex_batch(v0, n);
+        for (u32 i = v0; i < n + v0; i++)
         {
-            gSP.vertices[i].x = vertex->x;
-            gSP.vertices[i].y = vertex->y;
-            gSP.vertices[i].z = vertex->z;
-            gSP.vertices[i].flag = 0;
-            gSP.vertices[i].s = _FIXED2FLOAT(vertex->s, 5);
-            gSP.vertices[i].t = _FIXED2FLOAT(vertex->t, 5);
+            auto &dst = gSP.vertices[i];
+            dst.x = vertex->x;
+            dst.y = vertex->y;
+            dst.z = vertex->z;
+            dst.flag = 0;
+            dst.s = _FIXED2FLOAT(vertex->s, 5);
+            dst.t = _FIXED2FLOAT(vertex->t, 5);
 
-            u8 *color = &RDRAM[gSP.vertexColorBase + (vertex->ci & 0xff)];
+            const u8 *color = &RDRAM[gSP.vertexColorBase + (vertex->ci & 0xff)];
 
-            if (gSP.geometryMode & G_LIGHTING)
+            dst.a = color[0] * 0.0039215689f;
+
+            if (batch.lightingEnabled)
             {
-                gSP.vertices[i].nx = (s8)color[3];
-                gSP.vertices[i].ny = (s8)color[2];
-                gSP.vertices[i].nz = (s8)color[1];
-                gSP.vertices[i].a = color[0] * 0.0039215689f;
+                dst.nx = (s8)color[3];
+                dst.ny = (s8)color[2];
+                dst.nz = (s8)color[1];
             }
             else
             {
-                gSP.vertices[i].r = color[3] * 0.0039215689f;
-                gSP.vertices[i].g = color[2] * 0.0039215689f;
-                gSP.vertices[i].b = color[1] * 0.0039215689f;
-                gSP.vertices[i].a = color[0] * 0.0039215689f;
+                dst.r = color[3] * 0.0039215689f;
+                dst.g = color[2] * 0.0039215689f;
+                dst.b = color[1] * 0.0039215689f;
             }
 
-            gSPProcessVertex(i);
+            gSPProcessVertex(dst, batch);
 
             vertex++;
         }
@@ -464,29 +475,31 @@ void gSPDMAVertex(u32 v, u32 n, u32 v0)
 
     if (v0 < 80 && n < 80 - v0)
     {
-        DrawList_VerticesChanged(v0, n);
-        for (int i = v0; i < n + v0; i++)
+        if (!n) return;
+        const auto batch = begin_vertex_batch(v0, n);
+        for (u32 i = v0; i < n + v0; i++)
         {
-            gSP.vertices[i].x = *(s16 *)&RDRAM[address ^ 2];
-            gSP.vertices[i].y = *(s16 *)&RDRAM[(address + 2) ^ 2];
-            gSP.vertices[i].z = *(s16 *)&RDRAM[(address + 4) ^ 2];
+            auto &dst = gSP.vertices[i];
+            dst.x = *(s16 *)&RDRAM[address ^ 2];
+            dst.y = *(s16 *)&RDRAM[(address + 2) ^ 2];
+            dst.z = *(s16 *)&RDRAM[(address + 4) ^ 2];
 
-            if (gSP.geometryMode & G_LIGHTING)
+            dst.a = *(u8 *)&RDRAM[(address + 9) ^ 3] * 0.0039215689f;
+
+            if (batch.lightingEnabled)
             {
-                gSP.vertices[i].nx = *(s8 *)&RDRAM[(address + 6) ^ 3];
-                gSP.vertices[i].ny = *(s8 *)&RDRAM[(address + 7) ^ 3];
-                gSP.vertices[i].nz = *(s8 *)&RDRAM[(address + 8) ^ 3];
-                gSP.vertices[i].a = *(u8 *)&RDRAM[(address + 9) ^ 3] * 0.0039215689f;
+                dst.nx = *(s8 *)&RDRAM[(address + 6) ^ 3];
+                dst.ny = *(s8 *)&RDRAM[(address + 7) ^ 3];
+                dst.nz = *(s8 *)&RDRAM[(address + 8) ^ 3];
             }
             else
             {
-                gSP.vertices[i].r = *(u8 *)&RDRAM[(address + 6) ^ 3] * 0.0039215689f;
-                gSP.vertices[i].g = *(u8 *)&RDRAM[(address + 7) ^ 3] * 0.0039215689f;
-                gSP.vertices[i].b = *(u8 *)&RDRAM[(address + 8) ^ 3] * 0.0039215689f;
-                gSP.vertices[i].a = *(u8 *)&RDRAM[(address + 9) ^ 3] * 0.0039215689f;
+                dst.r = *(u8 *)&RDRAM[(address + 6) ^ 3] * 0.0039215689f;
+                dst.g = *(u8 *)&RDRAM[(address + 7) ^ 3] * 0.0039215689f;
+                dst.b = *(u8 *)&RDRAM[(address + 8) ^ 3] * 0.0039215689f;
             }
 
-            gSPProcessVertex(i);
+            gSPProcessVertex(dst, batch);
 
             address += 10;
         }
@@ -611,33 +624,27 @@ void gSPSprite2DBase(u32 base)
 
 void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
 {
+    const bool recording = DrawList_IsRecording();
+    auto *const depth = depthBuffer.current;
+    if (!recording && (!depth || !depth->cleared)) return;
+
     if (u32(v0) < 80 && u32(v1) < 80 && u32(v2) < 80)
     {
-        // Video applies its horizontal projection before clipping. Geometry beyond
-        // the native left and right planes can still be visible in widescreen.
-        if (((gSP.vertices[v0].yClip < 0.0f) && (gSP.vertices[v1].yClip < 0.0f) && (gSP.vertices[v2].yClip < 0.0f)) ||
-            ((gSP.vertices[v0].yClip > 0.0f) && (gSP.vertices[v1].yClip > 0.0f) && (gSP.vertices[v2].yClip > 0.0f)) ||
-            ((gSP.vertices[v0].zClip > 0.1f) && (gSP.vertices[v1].zClip > 0.1f) && (gSP.vertices[v2].zClip > 0.1f)) ||
-            ((gSP.vertices[v0].zClip < -0.1f) && (gSP.vertices[v1].zClip < -0.1f) && (gSP.vertices[v2].zClip < -0.1f)))
-            return;
+        const auto clip = gSP.vertices[v0].clip & gSP.vertices[v1].clip & gSP.vertices[v2].clip;
+        if (clip & (CLIP_BOTTOM | CLIP_TOP | CLIP_FAR | CLIP_BEHIND_EYE)) return;
 
-        if (DrawList_IsRecording())
+        if (recording)
         {
             const auto mode = GBI.current->NoN ? DrawTriangleMode::ClampNearPlane : DrawTriangleMode::Normal;
             Draw_Triangle(v0, v1, v2, mode);
         }
 
-        // Framebuffer bookkeeping still uses the native clip volume.
-        if ((gSP.vertices[v0].xClip < 0 && gSP.vertices[v1].xClip < 0 && gSP.vertices[v2].xClip < 0) ||
-            (gSP.vertices[v0].xClip > 0 && gSP.vertices[v1].xClip > 0 && gSP.vertices[v2].xClip > 0))
-            return;
+        if (clip & (CLIP_LEFT | CLIP_RIGHT)) return;
     }
     else
         DebugMsg(L"// Vertex index out of range\n");
 
-    if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
-    gDP.colorImage.changed = TRUE;
-    gDP.colorImage.height = std::max(gDP.colorImage.height, (u32)gDP.scissor.lry);
+    if (depth) depth->cleared = FALSE;
 }
 
 void gSP1Triangle(s32 v0, s32 v1, s32 v2, s32 flag)
@@ -730,64 +737,14 @@ bool gSPCullVertices(u32 v0, u32 vn)
     const u32 vertex_count = sizeof(gSP.vertices) / sizeof(gSP.vertices[0]);
     if (v0 >= vertex_count || vn >= vertex_count || v0 > vn) return FALSE;
 
-    float xClip, yClip, zClip;
-
-    xClip = yClip = zClip = 0.0f;
-
-    for (int i = v0; i <= vn; i++)
+    u8 common_clip = CLIP_LEFT | CLIP_RIGHT | CLIP_BOTTOM | CLIP_TOP | CLIP_NEAR | CLIP_FAR;
+    for (u32 i = v0; i <= vn; ++i)
     {
-        if (gSP.vertices[i].xClip == 0.0f)
+        common_clip &= gSP.vertices[i].clip;
+        if (!(common_clip & (CLIP_LEFT | CLIP_RIGHT)) || !(common_clip & (CLIP_BOTTOM | CLIP_TOP)) ||
+            !(common_clip & (CLIP_NEAR | CLIP_FAR)))
             return FALSE;
-        else if (gSP.vertices[i].xClip < 0.0f)
-        {
-            if (xClip > 0.0f)
-                return FALSE;
-            else
-                xClip = gSP.vertices[i].xClip;
-        }
-        else if (gSP.vertices[i].xClip > 0.0f)
-        {
-            if (xClip < 0.0f)
-                return FALSE;
-            else
-                xClip = gSP.vertices[i].xClip;
-        }
-
-        if (gSP.vertices[i].yClip == 0.0f)
-            return FALSE;
-        else if (gSP.vertices[i].yClip < 0.0f)
-        {
-            if (yClip > 0.0f)
-                return FALSE;
-            else
-                yClip = gSP.vertices[i].yClip;
-        }
-        else if (gSP.vertices[i].yClip > 0.0f)
-        {
-            if (yClip < 0.0f)
-                return FALSE;
-            else
-                yClip = gSP.vertices[i].yClip;
-        }
-
-        if (gSP.vertices[i].zClip == 0.0f)
-            return FALSE;
-        else if (gSP.vertices[i].zClip < 0.0f)
-        {
-            if (zClip > 0.0f)
-                return FALSE;
-            else
-                zClip = gSP.vertices[i].zClip;
-        }
-        else if (gSP.vertices[i].zClip > 0.0f)
-        {
-            if (zClip < 0.0f)
-                return FALSE;
-            else
-                zClip = gSP.vertices[i].zClip;
-        }
     }
-
     return TRUE;
 }
 
@@ -1291,8 +1248,6 @@ void gSPObjSprite(u32 sp)
     Draw_Control(DrawControl::IdentityProjection);
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
-    gDP.colorImage.changed = TRUE;
-    gDP.colorImage.height = std::max(gDP.colorImage.height, (u32)gDP.scissor.lry);
 }
 
 void gSPObjLoadTxSprite(u32 txsp)

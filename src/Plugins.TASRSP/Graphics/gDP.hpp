@@ -222,8 +222,8 @@ struct gDPInfo : DPPipelineState
 {
     struct
     {
-        u32 format, size, width, height, bpl;
-        u32 address, changed;
+        u32 format, size, width, bpl;
+        u32 address;
         u32 depthImage;
     } colorImage;
 
