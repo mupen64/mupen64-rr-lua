@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <functional>
 #include <future>
@@ -89,6 +90,12 @@ class EmuContext : public QQuickItem
     // -> vr_frame_advance
     Q_INVOKABLE void frameAdvance(size_t frames);
 
+    // -> vr_recompile; UINT32_MAX queues every block
+    void recompile(uint32_t addr);
+
+    // -> dbg_disassemble
+    std::string disassemble(const CoreDbgCPUState &state);
+
     // st_* functions
     // ==========================
 
@@ -107,11 +114,25 @@ class EmuContext : public QQuickItem
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
 
+    /** Receives a savestate job's result and buffer on the GUI thread. */
+    using SavestateCallback = std::function<void(CoreResult result, const std::vector<uint8_t> &buffer)>;
+
+    // -> st_do_file
+    void doSavestateFile(
+        const std::filesystem::path &path, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
+    // -> st_do_file (to a slot, counted from 0 across all rows)
+    void doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
+    // -> st_do_memory
+    void doSavestateMemory(std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
     // vcr_* functions
     // ==========================
 
-    // -> vcr_start_playback
-    Q_INVOKABLE void vcrStartPlayback(const QString &path, const QVariant &author, const QVariant &description);
+    // -> vcr_start_playback; Lua scripts pass showErrors = false, as on Windows
+    Q_INVOKABLE void vcrStartPlayback(
+        const QString &path, const QVariant &author, const QVariant &description, bool showErrors = true);
 
     // -> vcr_start_recording
     Q_INVOKABLE void vcrStartRecording(
@@ -151,6 +172,8 @@ class EmuContext : public QQuickItem
     void setSpeedMode(QmlCoreSpeedMode::Value speedMode);
 
     QmlCoreVCRTask::Value vcrTask() const;
+    // -> vcr_get_path
+    std::filesystem::path vcrPath() const;
 
     // CoreCfg properties
     // ==========================
@@ -231,6 +254,11 @@ class EmuContext : public QQuickItem
     RomManager *romManager();
     void setRomManager(RomManager *value);
 
+    // Misc. overrides
+    // ==========================
+
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
   signals:
 
     // vr_* properties
@@ -293,6 +321,12 @@ class EmuContext : public QQuickItem
     // -> callbacks.reset
     void emuReset();
 
+    // -> callbacks.play_movie
+    void moviePlayed();
+
+    // -> callbacks.stop_movie
+    void movieStopped();
+
     /**
      * @brief Emitted once per displayed frame while a ROM is running.
      */
@@ -351,8 +385,6 @@ class EmuContext : public QQuickItem
     void openInfoDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
   protected:
-    bool eventFilter(QObject *watched, QEvent *event) override;
-
   private:
     // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
     bool m_quit_after_close{false};
@@ -361,6 +393,7 @@ class EmuContext : public QQuickItem
     void cancelPendingDialogs();
     void startDialogForCoreResult(CoreResult result);
     void queueSavestateJob(const std::filesystem::path &path, CoreSTJob job);
+    CoreSTCallback toCoreCallback(SavestateCallback callback);
     void queueSavestateSlotJob(uint32_t index, CoreSTJob job);
     int m_savestate_slot_offset = 0;
 
@@ -372,7 +405,7 @@ class EmuContext : public QQuickItem
     /** Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
     /**
-     * Emits overrideInput() on the GUI thread and waits for its handlers (the Lua atinput callbacks) to finish, so
+     * Emits overrideInput() on the GUI thread and waits for its handlers (the Lua atinput handlers) to finish, so
      * that joypad.set() calls made in them apply to this input poll. Called on the core thread.
      */
     void luaDispatchInputBlocking(int32_t controller);

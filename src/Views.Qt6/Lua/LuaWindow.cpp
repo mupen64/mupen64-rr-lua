@@ -89,18 +89,18 @@ EmuDisplay &checkDisplay(LuaWindow &self)
     return *display;
 }
 
-template <LuaWindowCallback Key>
+template <LuaWindowEvent Key>
 void subscribe(LuaWindow &self, const sol::main_object &func, const sol::object &unregister)
 {
     const bool remove = unregister.valid() && unregister.as<bool>();
-    // a closed window can still drop its `closed` callbacks
-    if (Key != LuaWindowCallback::Closed || !remove) checkOpen(self);
-    if (func.get_type() != sol::type::function) throw std::runtime_error("callback must be a function");
+    // a closed window can still drop its `closed` handlers
+    if (Key != LuaWindowEvent::Closed || !remove) checkOpen(self);
+    if (func.get_type() != sol::type::function) throw std::runtime_error("handler must be a function");
 
     if (!remove)
-        self.registerCallback(Key, func);
-    else if (!self.unregisterCallback(Key, func))
-        throw std::runtime_error("callback is not registered on this window");
+        self.addHandler(Key, func);
+    else if (!self.removeHandler(Key, func))
+        throw std::runtime_error("handler is not registered on this window");
 }
 
 sol::table luaSize(LuaWindow &self, sol::this_state L)
@@ -174,14 +174,14 @@ void LuaWindow::push(lua_State *L)
     m_userdata.push(L);
 }
 
-void LuaWindow::registerCallback(LuaWindowCallback key, const sol::main_reference &func)
+void LuaWindow::addHandler(LuaWindowEvent key, const sol::main_reference &func)
 {
-    m_callbacks[key].add(m_owner->state(), func, m_owner->errorHandler());
+    m_handlers[key].add(m_owner->state(), func, m_owner->messageHandler());
 }
 
-bool LuaWindow::unregisterCallback(LuaWindowCallback key, const sol::main_reference &func)
+bool LuaWindow::removeHandler(LuaWindowEvent key, const sol::main_reference &func)
 {
-    return m_callbacks[key].remove(func);
+    return m_handlers[key].remove(func);
 }
 
 bool LuaWindow::close()
@@ -190,21 +190,21 @@ bool LuaWindow::close()
     m_closed = true;
     disconnectSignals();
     if (m_host) m_host->hide();
-    return invokeCallback(LuaWindowCallback::Closed, 0);
+    return invokeHandlers(LuaWindowEvent::Closed, 0);
 }
 
 void LuaWindow::releaseLua()
 {
     disconnectSignals();
-    m_callbacks.clear();
+    m_handlers.clear();
     m_userdata.reset();
 }
 
-bool LuaWindow::invokeCallback(LuaWindowCallback key, int nargs)
+bool LuaWindow::invokeHandlers(LuaWindowEvent key, int nargs)
 {
     lua_State *state = m_owner->state();
-    const bool success = m_callbacks[key].invoke(state, nargs, [this](const sol::error &err) {
-        m_owner->logCallbackError(err);
+    const bool success = m_handlers[key].invoke(state, nargs, [this](const sol::error &err) {
+        m_owner->logScriptError(err);
         return false;
     });
     if (!success)
@@ -224,13 +224,13 @@ bool LuaWindow::invokeCallback(LuaWindowCallback key, int nargs)
 void LuaWindow::onKeyInput(const LuaKeyEventArgs &args)
 {
     pushEventArgs(m_owner->state(), args);
-    invokeCallback(LuaWindowCallback::Key, 1);
+    invokeHandlers(LuaWindowEvent::Key, 1);
 }
 
 void LuaWindow::onMouseInput(const LuaMouseEventArgs &args)
 {
     pushEventArgs(m_owner->state(), args);
-    invokeCallback(LuaWindowCallback::Mouse, 1);
+    invokeHandlers(LuaWindowEvent::Mouse, 1);
 }
 
 void LuaWindow::disconnectSignals()
@@ -286,10 +286,10 @@ void LuaWindow::registerType(sol::state_view &lua)
     // clang-format off
     lua.new_usertype<LuaWindow>("Window",
         sol::no_constructor,
-        "atpaint", subscribe<LuaWindowCallback::Paint>,
-        "atkey", subscribe<LuaWindowCallback::Key>,
-        "atmouse", subscribe<LuaWindowCallback::Mouse>,
-        "closed", subscribe<LuaWindowCallback::Closed>,
+        "atpaint", subscribe<LuaWindowEvent::Paint>,
+        "atkey", subscribe<LuaWindowEvent::Key>,
+        "atmouse", subscribe<LuaWindowEvent::Mouse>,
+        "closed", subscribe<LuaWindowEvent::Closed>,
         "size", luaSize,
         "resize", luaResize,
         "mouse_position", luaMousePosition

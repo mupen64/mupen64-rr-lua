@@ -818,13 +818,13 @@ retest.describe('mupen64', function()
     retest.describe('trust', function()
         local function print_test_wrapper(func)
             __prev_print = print
-            local printed_str
-            print = function(str) printed_str = str end
+            local printed_str = ""
+            print = function(str) printed_str = printed_str .. tostring(str) .. "\n" end
 
             func()
 
             print = __prev_print
-            retest.expect(printed_str:find("dangerous") ~= nil).to.equal(true)
+            retest.expect(printed_str:find("malicious") ~= nil).to.equal(true)
         end
         local function print_suppression_wrapper_begin()
             __prev_print = print

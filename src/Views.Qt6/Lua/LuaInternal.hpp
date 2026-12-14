@@ -45,4 +45,24 @@ void registerMemoryAPIs(sol::state_view &lua);
  */
 void registerJoypadAPIs(sol::state_view &state);
 
+/**
+ * Registers the `debugger` table.
+ */
+void registerDebuggerAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `movie` table.
+ */
+void registerMovieAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `savestate` table.
+ */
+void registerSavestateAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `clipboard` table.
+ */
+void registerClipboardAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal
