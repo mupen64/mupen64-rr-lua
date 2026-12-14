@@ -788,9 +788,7 @@ function emu.get_pref(pref) end
 ---@return integer|false
 function emu.get_pref(pref) end
 
----Displays the text `message` in the console. Similar to `print`, but only accepts strings or numbers.
----Also, `emu.console` does not insert a newline character.
----Because of this, `print` should be used instead.
+---Displays the text `message` in the console, followed by a newline. Similar to `print`, but only accepts strings or numbers.
 ---@deprecated Use `print` instead.
 ---@param message tostringusable The string to print to the console.
 ---@return nil
