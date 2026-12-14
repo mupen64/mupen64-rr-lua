@@ -60,4 +60,9 @@ void registerMovieAPIs(sol::state_view &lua);
  */
 void registerSavestateAPIs(sol::state_view &lua);
 
+/**
+ * Registers the `clipboard` table.
+ */
+void registerClipboardAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal
