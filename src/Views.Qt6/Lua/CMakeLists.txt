@@ -27,6 +27,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "Modules/Joypad.cpp"
         "Modules/Debugger.cpp"
         "Modules/Movie.cpp"
+        "Modules/Savestate.cpp"
         "LuaInstance.cpp"
         "LuaInstanceManager.cpp"
         "LuaInternal.cpp"

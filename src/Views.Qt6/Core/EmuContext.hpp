@@ -114,6 +114,19 @@ class EmuContext : public QQuickItem
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
 
+    /** Receives a savestate job's result and buffer on the GUI thread. */
+    using SavestateCallback = std::function<void(CoreResult result, const std::vector<uint8_t> &buffer)>;
+
+    // -> st_do_file
+    void doSavestateFile(
+        const std::filesystem::path &path, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
+    // -> st_do_file (to a slot, counted from 0 across all rows)
+    void doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
+    // -> st_do_memory
+    void doSavestateMemory(std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
     // vcr_* functions
     // ==========================
 
@@ -241,6 +254,12 @@ class EmuContext : public QQuickItem
     RomManager *romManager();
     void setRomManager(RomManager *value);
 
+    // Misc. overrides
+    // ==========================
+
+
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
   signals:
 
     // vr_* properties
@@ -367,7 +386,6 @@ class EmuContext : public QQuickItem
     void openInfoDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
   protected:
-    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
@@ -377,6 +395,7 @@ class EmuContext : public QQuickItem
     void cancelPendingDialogs();
     void startDialogForCoreResult(CoreResult result);
     void queueSavestateJob(const std::filesystem::path &path, CoreSTJob job);
+    CoreSTCallback toCoreCallback(SavestateCallback callback);
     void queueSavestateSlotJob(uint32_t index, CoreSTJob job);
     int m_savestate_slot_offset = 0;
 

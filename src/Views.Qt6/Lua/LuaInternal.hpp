@@ -55,4 +55,9 @@ void registerDebuggerAPIs(sol::state_view &lua);
  */
 void registerMovieAPIs(sol::state_view &lua);
 
+/**
+ * Registers the `savestate` table.
+ */
+void registerSavestateAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal

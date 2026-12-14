@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include <lua.hpp>
@@ -124,6 +125,11 @@ class LuaInstance : public QObject
     /** Logs an error raised by a callback. */
     void logCallbackError(const sol::error &err);
 
+    /** Holds a one-shot callback until it is invoked or the script stops; returns its id. */
+    uint64_t addPendingCallback(const sol::main_reference &func);
+    /** Calls a pending callback with the top `nargs` values on the Lua stack, then pops them. */
+    void invokePendingCallback(uint64_t id, int nargs);
+
   signals:
     void nameChanged();
     void pathChanged();
@@ -149,6 +155,9 @@ class LuaInstance : public QObject
     // Saved before any script runs, as scripts can overwrite sol's default handler.
     sol::reference m_errorHandler;
     LuaCallbackMap<LuaCallbackKey> m_callbacks;
+    std::unordered_map<uint64_t, sol::main_protected_function> m_pendingCallbacks;
+    // not reset on restart, so a job from an earlier run finds no callback
+    uint64_t m_nextPendingId{};
     // Outlives the Lua state while it closes, so that finalizers using the window see it closed rather than freed.
     std::unique_ptr<LuaWindow> m_mainWindow;
     // Closed windows stay here until the script stops, keeping their ids taken, as on Windows.

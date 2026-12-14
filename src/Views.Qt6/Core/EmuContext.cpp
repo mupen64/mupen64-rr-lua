@@ -357,12 +357,46 @@ void EmuContext::loadFile(const QString &pathIn)
 
 void EmuContext::queueSavestateJob(const std::filesystem::path &path, CoreSTJob job)
 {
+    doSavestateFile(path, job, nullptr, false);
+}
+
+CoreSTCallback EmuContext::toCoreCallback(SavestateCallback callback)
+{
+    if (!callback) return nullptr;
+    return [self = QPointer<EmuContext>(this), callback = std::move(callback)](
+               const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
+        QMetaObject::invokeMethod(self, [callback, result = info.result, buffer] { callback(result, buffer); });
+    };
+}
+
+void EmuContext::doSavestateFile(
+    const std::filesystem::path &path, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
+{
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
-    QThreadPool::globalInstance()->start([coreCtx, path, job] {
-        coreCtx->vr_wait_decrement();
-        coreCtx->st_do_file(path, job, nullptr, false);
-    });
+    QThreadPool::globalInstance()->start(
+        [coreCtx, path, job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
+            coreCtx->vr_wait_decrement();
+            coreCtx->st_do_file(path, job, coreCallback, ignoreWarnings);
+        });
+}
+
+void EmuContext::doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
+{
+    const auto path = m_paths->saveDirStdPath() / SavestateSlots::filename_for_slot(*m_core_ctx, slot);
+    doSavestateFile(path, job, std::move(callback), ignoreWarnings);
+}
+
+void EmuContext::doSavestateMemory(
+    std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
+{
+    m_core_ctx->vr_wait_increment();
+    CoreCtx *coreCtx = m_core_ctx;
+    QThreadPool::globalInstance()->start(
+        [coreCtx, buffer = std::move(buffer), job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
+            coreCtx->vr_wait_decrement();
+            coreCtx->st_do_memory(buffer, job, coreCallback, ignoreWarnings);
+        });
 }
 
 // vcr_* functions

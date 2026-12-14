@@ -143,6 +143,26 @@ void LuaInstance::requestStop()
         Qt::QueuedConnection);
 }
 
+uint64_t LuaInstance::addPendingCallback(const sol::main_reference &func)
+{
+    const auto id = m_nextPendingId++;
+    m_pendingCallbacks.emplace(id, sol::main_protected_function(state(), func, m_errorHandler));
+    return id;
+}
+
+void LuaInstance::invokePendingCallback(uint64_t id, int nargs)
+{
+    lua_State *L = state();
+    auto node = m_pendingCallbacks.extract(id);
+    if (!node.empty() && !m_stopRequested)
+    {
+        const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
+        sol::protected_function_result result = node.mapped()(args);
+        if (!result.valid()) logCallbackError(result.get<sol::error>());
+    }
+    sol::stack::remove(L, -nargs, nargs);
+}
+
 void LuaInstance::logCallbackError(const sol::error &err)
 {
     if (m_stopRequested) return;
@@ -227,6 +247,7 @@ bool LuaInstance::start()
         LuaInternal::registerJoypadAPIs(lua);
         LuaInternal::registerDebuggerAPIs(lua);
         LuaInternal::registerMovieAPIs(lua);
+        LuaInternal::registerSavestateAPIs(lua);
         LuaWindow::registerType(lua);
 
         // import inspect.lua
@@ -292,6 +313,7 @@ void LuaInstance::stop()
 
         // references must be released before their state closes
         m_callbacks.clear();
+        m_pendingCallbacks.clear();
         m_errorHandler.reset();
 
         // free the Lua state; m_lua is emptied first so finalizers can't register callbacks on the closing state
