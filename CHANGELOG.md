@@ -53,7 +53,8 @@
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed the option item editbox breaking when scrolling the settings list.
 - Fixed inconsistent capitalization of option item names.
-- Fixed a crash when hittesting zero-length strings with painter API under wine. 
+- Fixed a crash when hittesting zero-length strings with painter API under wine.
+- Fixed TASInput taking focus away from Mupen when appearing.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance

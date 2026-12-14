@@ -17,6 +17,7 @@
 #include <Alloc.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 
 extern uint32_t src; // recomp.c
 
@@ -156,6 +157,82 @@ void gencheck_interrupt_out(uint32_t addr)
     rj_patch(skip);
 }
 
+static void gen_jump_to_compiled_page(uint32_t target)
+{
+    const uint32_t page = target >> 12;
+    const uint32_t alias = page ^ (0x20000000 >> 12);
+    const uint32_t slot_offset = ((target & 0xFFF) / 4) * sizeof(precomp_instr);
+
+    mov_reg32_m32(EAX, &skip_jump);
+    cmp_reg32_imm8(EAX, 0);
+    jne_near_rj(0);
+    const int32_t pending_exception = code_length - 4;
+
+    // jump_to_func propagates invalidation between the two direct-mapped aliases.
+    cmp_m8_imm8(&invalid_code[page], 0);
+    jne_near_rj(0);
+    const int32_t invalid_page = code_length - 4;
+    cmp_m8_imm8(&invalid_code[alias], 0);
+    jne_near_rj(0);
+    const int32_t invalid_alias = code_length - 4;
+
+    // Read the live block, slot and code offset on every transfer. Recompilation can move the host code.
+    mov_reg64_m64(EDX, &blocks[page]);
+    xor_reg32_reg32(ECX, ECX);
+    cmp_reg64_reg64(EDX, ECX);
+    je_near_rj(0);
+    const int32_t missing_block = code_length - 4;
+
+    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, block));
+    cmp_reg64_reg64(EAX, ECX);
+    je_near_rj(0);
+    const int32_t missing_slots = code_length - 4;
+    mov_reg32_imm32(ECX, slot_offset);
+    add_reg64_reg64(ECX, EAX);
+
+    mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
+    cmp_rax_imm64((uintptr_t)NOTCOMPILED);
+    je_near_rj(0);
+    const int32_t uncompiled = code_length - 4;
+    cmp_rax_imm64((uintptr_t)NOTCOMPILED2);
+    je_near_rj(0);
+    const int32_t uncompiled_alias = code_length - 4;
+
+    mov_m64_reg64(&actual, EDX);
+    mov_m64_reg64(&PC, ECX);
+    constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
+    mov_reg32_preg32pimm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, need_map));
+    cmp_reg32_imm8(EAX, 0);
+    je_rj(0);
+    const int32_t unmapped_entry = code_length - 1;
+    mov_reg32_imm32(EAX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
+    add_reg64_reg64(EAX, ECX);
+    jmp_reg64(EAX);
+
+    rj_patch(unmapped_entry);
+    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, code));
+    mov_reg64_preg64pimm32(EDX, ECX, offsetof(precomp_instr, local_addr));
+    add_reg64_reg64(EAX, EDX);
+    jmp_reg64(EAX);
+
+    for (const auto branch :
+        {pending_exception, invalid_page, invalid_alias, missing_block, missing_slots, uncompiled, uncompiled_alias})
+        rj_patch_near(branch);
+}
+
+static void gen_jump_out_to(uint32_t target)
+{
+    mov_m32_imm32(&last_addr, target);
+    gencheck_interrupt_out(target);
+    mov_m32_imm32(&jump_to_address, target);
+    if (target >= 0x80000000 && target < 0xC0000000 && (target & 0x1FFFFFFF) < sizeof(rdram))
+        gen_jump_to_compiled_page(target);
+
+    mov_m64_imm64(&PC, (uintptr_t)(dst + 1));
+    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
+    call_reg64(EAX);
+}
+
 void gencheck_interrupt_reg() // addr is in EAX
 {
     mov_reg32_m32(EBX, (void *)&next_interrupt);
@@ -213,12 +290,7 @@ void genj_out()
     gendelayslot();
     naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
 
-    mov_m32_imm32((void *)(&last_addr), naddr);
-    gencheck_interrupt_out(naddr);
-    mov_m32_imm32(&jump_to_address, naddr);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_jump_out_to(naddr);
 #endif
 }
 
@@ -302,12 +374,7 @@ void genjal_out()
 
     naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
 
-    mov_m32_imm32((void *)(&last_addr), naddr);
-    gencheck_interrupt_out(naddr);
-    mov_m32_imm32(&jump_to_address, naddr);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_jump_out_to(naddr);
 #endif
 }
 
@@ -468,12 +535,7 @@ void gentest_out()
     test_reg8(branch_result_reg);
     je_near_rj(0);
     temp = code_length;
-    mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
-    gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
-    mov_m32_imm32(&jump_to_address, dst->addr + (dst - 1)->f.i.immediate * 4);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_jump_out_to(dst->addr + (dst - 1)->f.i.immediate * 4);
 
     temp2 = code_length;
     code_length = temp - 4;
@@ -1077,12 +1139,7 @@ void gentestl_out()
     je_near_rj(0);
     temp = code_length;
     gendelayslot();
-    mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
-    gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
-    mov_m32_imm32(&jump_to_address, dst->addr + (dst - 1)->f.i.immediate * 4);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_jump_out_to(dst->addr + (dst - 1)->f.i.immediate * 4);
 
     temp2 = code_length;
     code_length = temp - 4;

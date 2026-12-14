@@ -740,6 +740,15 @@ void mov_reg64_preg64(int32_t dst, int32_t base)
     put8(((dst & 7) << 3) | (base & 7));
 }
 
+void mov_reg64_preg64pimm32(int32_t dst, int32_t base, int32_t disp)
+{
+    put8(0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1));
+    put8(0x8B);
+    put8(0x80 | ((dst & 7) << 3) | (base & 7));
+    if ((base & 7) == ESP) put8(0x24);
+    put32(disp);
+}
+
 void jmp_imm(int32_t saut)
 {
     put8(0xE9);
@@ -932,6 +941,18 @@ void cmp_m32_imm8(void *_m32, unsigned char imm8)
     put8(0x83);
     put8(0x3B);
     put8(imm8);
+}
+
+void cmp_m8_imm8(const void *mem, uint8_t imm)
+{
+    if (!try_r15_mem(mem, 7, false, 0x80, false))
+    {
+        mov_r11_imm64((uintptr_t)mem);
+        put8(0x41);
+        put8(0x80);
+        put8(0x3B);
+    }
+    put8(imm);
 }
 
 void cmp_eax_imm32(uint32_t imm32)
@@ -1775,6 +1796,14 @@ static inline unsigned char sse_modrm_reg(int32_t dst, int32_t src)
     return (unsigned char)(0xC0 | (dst << 3) | src);
 }
 
+static void sse_scalar_reg(uint8_t prefix, uint8_t opcode, int32_t dst, int32_t src)
+{
+    put8(prefix);
+    put8(0x0F);
+    put8(opcode);
+    put8(sse_modrm_reg(dst, src));
+}
+
 void movss_xmm_preg64(int32_t xmm, int32_t reg64) // movss xmm, [reg64]
 {
     put8(0xF3);
@@ -1789,12 +1818,20 @@ void movss_preg64_xmm(int32_t reg64, int32_t xmm) // movss [reg64], xmm
     put8(0x11);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void addss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x58, dst, src);
+}
 void addss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF3);
     put8(0x0F);
     put8(0x58);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void subss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x5C, dst, src);
 }
 void subss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1803,12 +1840,20 @@ void subss_xmm_preg64(int32_t xmm, int32_t reg64)
     put8(0x5C);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void mulss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x59, dst, src);
+}
 void mulss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF3);
     put8(0x0F);
     put8(0x59);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void divss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x5E, dst, src);
 }
 void divss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1858,12 +1903,20 @@ void movsd_preg64_xmm(int32_t reg64, int32_t xmm) // movsd [reg64], xmm
     put8(0x11);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void addsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x58, dst, src);
+}
 void addsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF2);
     put8(0x0F);
     put8(0x58);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void subsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x5C, dst, src);
 }
 void subsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1872,12 +1925,20 @@ void subsd_xmm_preg64(int32_t xmm, int32_t reg64)
     put8(0x5C);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void mulsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x59, dst, src);
+}
 void mulsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF2);
     put8(0x0F);
     put8(0x59);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void divsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x5E, dst, src);
 }
 void divsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1914,19 +1975,13 @@ void ucomisd_xmm_xmm(int32_t a, int32_t b)
     put8(0x2E);
     put8(sse_modrm_reg(a, b));
 }
-void sqrtsd_xmm_xmm(int32_t dst, int32_t src) // sqrtsd dst, src (double sqrt, reg form)
+void sqrtsd_xmm_xmm(int32_t dst, int32_t src)
 {
-    put8(0xF2);
-    put8(0x0F);
-    put8(0x51);
-    put8(sse_modrm_reg(dst, src));
+    sse_scalar_reg(0xF2, 0x51, dst, src);
 }
-void cvtsd2ss_xmm_xmm(int32_t dst, int32_t src) // cvtsd2ss dst, src (double->float, reg form)
+void cvtsd2ss_xmm_xmm(int32_t dst, int32_t src)
 {
-    put8(0xF2);
-    put8(0x0F);
-    put8(0x5A);
-    put8(sse_modrm_reg(dst, src));
+    sse_scalar_reg(0xF2, 0x5A, dst, src);
 }
 // MXCSR save/load (the SSE analogue of x87 fnstcw/fldcw), used to swap the SSE rounding
 // mode for ROUND/CEIL/FLOOR the way the interpreter does with fesetround.
@@ -1945,6 +2000,10 @@ void ldmxcsr_m32(void *m32) // ldmxcsr [m32]
     put8(0x0F);
     put8(0xAE);
     put8(0x13);
+}
+void cvtss2sd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x5A, dst, src);
 }
 void cvtss2sd_xmm_preg64(int32_t xmm, int32_t reg64) // xmm(double) = (double)[reg64](float)
 {
@@ -2012,6 +2071,18 @@ void mov_preg64_reg64(int32_t base, int32_t src) // mov qword [base], r64 (store
     put8((unsigned char)(((src & 7) << 3) | (base & 7)));
 }
 // double -> int (source is a qword double in [base]). F2 prefix.
+void cvttsd2si_reg32_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF2, 0x2C, dst, xmm);
+}
+void cvttsd2si_reg64_xmm(int32_t dst, int32_t xmm)
+{
+    put8(0xF2);
+    put8(0x48);
+    put8(0x0F);
+    put8(0x2C);
+    put8(sse_modrm_reg(dst, xmm));
+}
 void cvttsd2si_reg32_preg64(int32_t dst, int32_t base) // cvttsd2si r32, qword [base]
 {
     put8(0xF2);
@@ -2020,6 +2091,18 @@ void cvttsd2si_reg32_preg64(int32_t dst, int32_t base) // cvttsd2si r32, qword [
     put8(0x0F);
     put8(0x2C);
     put8((unsigned char)(((dst & 7) << 3) | (base & 7)));
+}
+void cvtsd2si_reg32_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF2, 0x2D, dst, xmm);
+}
+void cvtsd2si_reg64_xmm(int32_t dst, int32_t xmm)
+{
+    put8(0xF2);
+    put8(0x48);
+    put8(0x0F);
+    put8(0x2D);
+    put8(sse_modrm_reg(dst, xmm));
 }
 void cvtsd2si_reg32_preg64(int32_t dst, int32_t base) // cvtsd2si r32, qword [base]
 {

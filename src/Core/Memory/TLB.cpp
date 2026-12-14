@@ -6,6 +6,7 @@
 
 #include "TLB.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <xxh64.h>
@@ -23,6 +24,20 @@ uint32_t tlb_LUT_r[0x100000];
 uint32_t tlb_LUT_w[0x100000];
 extern uint32_t interp_addr;
 int32_t jump_marker = 0;
+
+void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writable)
+{
+    if (start >= end || (start >= 0x80000000 && end < 0xC0000000) || physical >= 0x20000000) return;
+
+    const uint32_t last_address = end - 1;
+    for (uint32_t page = start >> 12; page <= (last_address >> 12); ++page)
+    {
+        const uint32_t address = std::min((page << 12) | 0xFFF, last_address);
+        const uint32_t mapping = 0x80000000 | (physical + (address - start));
+        tlb_LUT_r[page] = mapping;
+        if (writable) tlb_LUT_w[page] = mapping;
+    }
+}
 
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w)
 {
@@ -159,18 +174,8 @@ void TLBWI()
 
     if (tlb_e[core_Index & 0x3F].v_even)
     {
-        if (tlb_e[core_Index & 0x3F].start_even < tlb_e[core_Index & 0x3F].end_even &&
-            !(tlb_e[core_Index & 0x3F].start_even >= 0x80000000 && tlb_e[core_Index & 0x3F].end_even < 0xC0000000) &&
-            tlb_e[core_Index & 0x3F].phys_even < 0x20000000)
-        {
-            for (i = tlb_e[core_Index & 0x3F].start_even; i < tlb_e[core_Index & 0x3F].end_even; i++)
-                tlb_LUT_r[i >> 12] =
-                    0x80000000 | (tlb_e[core_Index & 0x3F].phys_even + (i - tlb_e[core_Index & 0x3F].start_even));
-            if (tlb_e[core_Index & 0x3F].d_even)
-                for (i = tlb_e[core_Index & 0x3F].start_even; i < tlb_e[core_Index & 0x3F].end_even; i++)
-                    tlb_LUT_w[i >> 12] =
-                        0x80000000 | (tlb_e[core_Index & 0x3F].phys_even + (i - tlb_e[core_Index & 0x3F].start_even));
-        }
+        map_tlb_pages(tlb_e[core_Index & 0x3F].start_even, tlb_e[core_Index & 0x3F].end_even,
+            tlb_e[core_Index & 0x3F].phys_even, tlb_e[core_Index & 0x3F].d_even);
 
         for (i = tlb_e[core_Index & 0x3F].start_even >> 12; i <= tlb_e[core_Index & 0x3F].end_even >> 12; i++)
         {
@@ -188,18 +193,8 @@ void TLBWI()
 
     if (tlb_e[core_Index & 0x3F].v_odd)
     {
-        if (tlb_e[core_Index & 0x3F].start_odd < tlb_e[core_Index & 0x3F].end_odd &&
-            !(tlb_e[core_Index & 0x3F].start_odd >= 0x80000000 && tlb_e[core_Index & 0x3F].end_odd < 0xC0000000) &&
-            tlb_e[core_Index & 0x3F].phys_odd < 0x20000000)
-        {
-            for (i = tlb_e[core_Index & 0x3F].start_odd; i < tlb_e[core_Index & 0x3F].end_odd; i++)
-                tlb_LUT_r[i >> 12] =
-                    0x80000000 | (tlb_e[core_Index & 0x3F].phys_odd + (i - tlb_e[core_Index & 0x3F].start_odd));
-            if (tlb_e[core_Index & 0x3F].d_odd)
-                for (i = tlb_e[core_Index & 0x3F].start_odd; i < tlb_e[core_Index & 0x3F].end_odd; i++)
-                    tlb_LUT_w[i >> 12] =
-                        0x80000000 | (tlb_e[core_Index & 0x3F].phys_odd + (i - tlb_e[core_Index & 0x3F].start_odd));
-        }
+        map_tlb_pages(tlb_e[core_Index & 0x3F].start_odd, tlb_e[core_Index & 0x3F].end_odd,
+            tlb_e[core_Index & 0x3F].phys_odd, tlb_e[core_Index & 0x3F].d_odd);
 
         for (i = tlb_e[core_Index & 0x3F].start_odd >> 12; i <= tlb_e[core_Index & 0x3F].end_odd >> 12; i++)
         {
@@ -279,17 +274,8 @@ void TLBWR()
 
     if (tlb_e[core_Random].v_even)
     {
-        if (tlb_e[core_Random].start_even < tlb_e[core_Random].end_even &&
-            !(tlb_e[core_Random].start_even >= 0x80000000 && tlb_e[core_Random].end_even < 0xC0000000) &&
-            tlb_e[core_Random].phys_even < 0x20000000)
-        {
-            for (i = tlb_e[core_Random].start_even; i < tlb_e[core_Random].end_even; i++)
-                tlb_LUT_r[i >> 12] = 0x80000000 | (tlb_e[core_Random].phys_even + (i - tlb_e[core_Random].start_even));
-            if (tlb_e[core_Random].d_even)
-                for (i = tlb_e[core_Random].start_even; i < tlb_e[core_Random].end_even; i++)
-                    tlb_LUT_w[i >> 12] =
-                        0x80000000 | (tlb_e[core_Random].phys_even + (i - tlb_e[core_Random].start_even));
-        }
+        map_tlb_pages(tlb_e[core_Random].start_even, tlb_e[core_Random].end_even, tlb_e[core_Random].phys_even,
+            tlb_e[core_Random].d_even);
 
         for (i = tlb_e[core_Random].start_even >> 12; i <= tlb_e[core_Random].end_even >> 12; i++)
         {
@@ -306,17 +292,8 @@ void TLBWR()
 
     if (tlb_e[core_Random].v_odd)
     {
-        if (tlb_e[core_Random].start_odd < tlb_e[core_Random].end_odd &&
-            !(tlb_e[core_Random].start_odd >= 0x80000000 && tlb_e[core_Random].end_odd < 0xC0000000) &&
-            tlb_e[core_Random].phys_odd < 0x20000000)
-        {
-            for (i = tlb_e[core_Random].start_odd; i < tlb_e[core_Random].end_odd; i++)
-                tlb_LUT_r[i >> 12] = 0x80000000 | (tlb_e[core_Random].phys_odd + (i - tlb_e[core_Random].start_odd));
-            if (tlb_e[core_Random].d_odd)
-                for (i = tlb_e[core_Random].start_odd; i < tlb_e[core_Random].end_odd; i++)
-                    tlb_LUT_w[i >> 12] =
-                        0x80000000 | (tlb_e[core_Random].phys_odd + (i - tlb_e[core_Random].start_odd));
-        }
+        map_tlb_pages(tlb_e[core_Random].start_odd, tlb_e[core_Random].end_odd, tlb_e[core_Random].phys_odd,
+            tlb_e[core_Random].d_odd);
 
         for (i = tlb_e[core_Random].start_odd >> 12; i <= tlb_e[core_Random].end_odd >> 12; i++)
         {

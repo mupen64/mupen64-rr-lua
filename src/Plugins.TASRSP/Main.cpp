@@ -96,19 +96,11 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
         g_plugin->mi_register->mi_intr_reg |= 0x1;
     }
 
-    uint32_t sum = 0;
-
-    if (task->ucode_size <= 0x1000)
-    {
-        for (uint32_t i = 0; i < task->ucode_size / 2; i++) sum += *(g_plugin->rdram + task->ucode + i);
-    }
-    else
-    {
-        for (uint32_t i = 0; i < 0x1000 / 2; i++) sum += *(g_plugin->imem + i);
-    }
-
     if (task->ucode_size > 0x1000)
     {
+        uint32_t sum = 0;
+        for (uint32_t i = 0; i < 0x1000 / 2; i++) sum += *(g_plugin->imem + i);
+
         if (sum == 0x9E2)
         {
             // banjo tooie (U) boot code
@@ -157,6 +149,9 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
 
     if (task->type == 4)
     {
+        uint32_t sum = 0;
+        for (uint32_t i = 0; i < task->ucode_size / 2; i++) sum += *(g_plugin->rdram + task->ucode + i);
+
         if (sum == 0x278)
         {
             g_plugin->sp_register->sp_status_reg |= 0x200;
