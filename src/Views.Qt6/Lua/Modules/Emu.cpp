@@ -7,6 +7,8 @@
 
 #include <cstddef>
 #include <format>
+#include <cstdint>
+#include <utility>
 #include <stdexcept>
 #include <string>
 
@@ -18,6 +20,7 @@
 
 #include <lua.hpp>
 
+#include <Common/StrUtils.hpp>
 #include <Common/VersionNameHelpers.hpp>
 
 #include "LuaInternal.hpp"
@@ -200,6 +203,37 @@ std::string getVersion(sol::optional<int> type)
     return "Mupen 64 " MUPEN64RR_DISPLAY_VERSION;
 }
 
+lua_Integer getAddress(const char *name)
+{
+    auto *ctx = EmuContext::rawContext();
+    if (!ctx) throw std::runtime_error("Core not available");
+
+    // the fields point at the core's memory, so their values (not their addresses) are returned
+    const std::pair<const char *, const void *> list[] = {
+        {"rdram", ctx->rdram},
+        {"rdram_register", ctx->rdram_register},
+        {"MI_register", ctx->mi_register},
+        {"pi_register", ctx->pi_register},
+        {"sp_register", ctx->sp_register},
+        {"rsp_register", ctx->rsp_register},
+        {"si_register", ctx->si_register},
+        {"vi_register", ctx->vi_register},
+        {"ri_register", ctx->ri_register},
+        {"ai_register", ctx->ai_register},
+        {"dpc_register", ctx->dpc_register},
+        {"dps_register", ctx->dps_register},
+        {"SP_DMEM", ctx->sp_dmem},
+        {"PIF_RAM", ctx->pif_ram},
+    };
+
+    for (const auto &[entryName, pointer] : list)
+    {
+        if (StrUtils::c_icmp(entryName, name) == 0)
+            return static_cast<lua_Integer>(reinterpret_cast<uintptr_t>(pointer));
+    }
+    throw std::invalid_argument(std::format("Invalid variable name. ({})", name));
+}
+
 } // namespace
 
 void registerEmuAPIs(sol::state_view &lua)
@@ -219,6 +253,7 @@ void registerEmuAPIs(sol::state_view &lua)
         reg<"samplecount", sampleCount>,
         reg<"inputcount", inputCount>,
         reg<"getversion", getVersion>,
+        reg<"getaddress", getAddress>,
         reg<"pause", pause>,
         reg<"getpause", getPause>,
         reg<"speed", speed>,

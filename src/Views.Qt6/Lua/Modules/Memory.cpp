@@ -7,6 +7,8 @@
 #include "EmuContext.hpp"
 #include "LuaUtils.hpp"
 #include <Core/API.hpp>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <stdexcept>
 
@@ -47,17 +49,53 @@ template <class T> void writeGeneric(uint32_t addr, T val)
     }
 }
 
-sol::as_table_t<std::array<uint32_t, 2>> readQword(uint32_t addr)
+using QwordTable = sol::as_table_t<std::array<uint32_t, 2>>;
+
+/** Qwords are {high, low} tables, as on Windows. */
+QwordTable toQwordTable(uint64_t val)
 {
-    auto val = readGeneric<uint64_t>(addr);
-    return std::array{static_cast<uint32_t>(val), static_cast<uint32_t>(val >> 32)};
+    return std::array{static_cast<uint32_t>(val >> 32), static_cast<uint32_t>(val)};
 }
 
-void writeQword(uint32_t addr, sol::as_table_t<std::array<uint32_t, 2>> valTable)
+uint64_t fromQwordTable(const QwordTable &table)
 {
-    const auto &rawVal = valTable.value();
-    uint64_t val = static_cast<uint64_t>(rawVal[0]) | (static_cast<uint64_t>(rawVal[1]) << 32);
-    writeGeneric<uint64_t>(addr, val);
+    const auto &halves = table.value();
+    return (static_cast<uint64_t>(halves[0]) << 32) | halves[1];
+}
+
+QwordTable readQword(uint32_t addr)
+{
+    return toQwordTable(readGeneric<uint64_t>(addr));
+}
+
+void writeQword(uint32_t addr, QwordTable val)
+{
+    writeGeneric<uint64_t>(addr, fromQwordTable(val));
+}
+
+float intToFloat(lua_Integer n)
+{
+    return std::bit_cast<float>(static_cast<uint32_t>(n));
+}
+
+double intToDouble(QwordTable n)
+{
+    return std::bit_cast<double>(fromQwordTable(n));
+}
+
+uint32_t floatToInt(float n)
+{
+    return std::bit_cast<uint32_t>(n);
+}
+
+QwordTable doubleToInt(double n)
+{
+    return toQwordTable(std::bit_cast<uint64_t>(n));
+}
+
+double qwordToNumber(QwordTable n)
+{
+    return static_cast<double>(fromQwordTable(n));
 }
 
 sol::object readSize(sol::this_state L, uint32_t addr, int32_t size)
@@ -111,18 +149,33 @@ void writeSize(uint32_t addr, int32_t size, sol::object data)
     case 8:
     case -8:
         if (!data.is<sol::table>()) throw std::invalid_argument("data must be a qword table");
-        writeQword(addr, data.as<sol::as_table_t<std::array<uint32_t, 2>>>());
+        writeQword(addr, data.as<QwordTable>());
         break;
     default:
         throw std::invalid_argument("size must be 1, 2, 4, 8, -1, -2, -4, -8");
     }
 }
+void recompile(uint32_t addr)
+{
+    EmuContext::instance()->recompile(addr);
+}
+
+void recompileNextAll()
+{
+    EmuContext::instance()->recompile(UINT32_MAX);
+}
+
 } // namespace
 
 void registerMemoryAPIs(sol::state_view &lua)
 {
     // clang-format off
     createNamedFunctionTable(lua, "memory", {
+        reg<"inttofloat", intToFloat>,
+        reg<"inttodouble", intToDouble>,
+        reg<"floattoint", floatToInt>,
+        reg<"doubletoint", doubleToInt>,
+        reg<"qwordtonumber", qwordToNumber>,
         reg<"readbyte", readGeneric<uint8_t>>,
         reg<"readbytesigned", readGeneric<int8_t>>,
         reg<"readword", readGeneric<uint16_t>>,
@@ -141,6 +194,8 @@ void registerMemoryAPIs(sol::state_view &lua)
         reg<"writefloat", writeGeneric<float>>,
         reg<"writedouble", writeGeneric<double>>,
         reg<"writesize", writeSize>,
+        reg<"recompile", recompile>,
+        reg<"recompilenextall", recompileNextAll>,
     });
     // clang-format on
 }

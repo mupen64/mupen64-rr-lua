@@ -225,6 +225,7 @@ bool LuaInstance::start()
         LuaInternal::registerEmuAPIs(lua);
         LuaInternal::registerMemoryAPIs(lua);
         LuaInternal::registerJoypadAPIs(lua);
+        LuaInternal::registerDebuggerAPIs(lua);
         LuaWindow::registerType(lua);
 
         // import inspect.lua

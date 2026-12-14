@@ -281,6 +281,16 @@ void EmuContext::frameAdvance(size_t frames)
     m_core_ctx->vr_frame_advance(frames);
 }
 
+void EmuContext::recompile(uint32_t addr)
+{
+    m_core_ctx->vr_recompile(addr);
+}
+
+std::string EmuContext::disassemble(const CoreDbgCPUState &state)
+{
+    return m_core_ctx->dbg_disassemble(state);
+}
+
 // Lua-related state
 // ============================================
 

@@ -1093,10 +1093,10 @@ function memory.inttodouble(n) end
 ---@return integer
 function memory.floattoint(n) end
 
----Reinterprets the bits of a 8 byte integer `n` as a double and returns it.
+---Reinterprets the bits of a double `n` as an 8 byte integer and returns it.
 ---@nodiscard
----@param n qword
----@return number
+---@param n number
+---@return qword
 function memory.doubletoint(n) end
 
 ---Takes in an 8 byte integer as a table of two 4 bytes integers and returns it as a lua number.

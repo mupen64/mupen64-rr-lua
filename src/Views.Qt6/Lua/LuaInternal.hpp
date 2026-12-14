@@ -45,4 +45,9 @@ void registerMemoryAPIs(sol::state_view &lua);
  */
 void registerJoypadAPIs(sol::state_view &state);
 
+/**
+ * Registers the `debugger` table.
+ */
+void registerDebuggerAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal

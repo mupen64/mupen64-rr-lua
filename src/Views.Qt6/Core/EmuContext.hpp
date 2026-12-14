@@ -89,6 +89,12 @@ class EmuContext : public QQuickItem
     // -> vr_frame_advance
     Q_INVOKABLE void frameAdvance(size_t frames);
 
+    // -> vr_recompile; UINT32_MAX queues every block
+    void recompile(uint32_t addr);
+
+    // -> dbg_disassemble
+    std::string disassemble(const CoreDbgCPUState &state);
+
     // st_* functions
     // ==========================
 
