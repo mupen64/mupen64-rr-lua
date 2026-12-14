@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -12,10 +13,12 @@
 #include <future>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include <QObject>
 #include <QPointer>
 #include <QQuickItem>
+#include <QThreadPool>
 #include <QUrl>
 #include <qqmlintegration.h>
 
@@ -389,8 +392,8 @@ class EmuContext : public QQuickItem
     // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
     bool m_quit_after_close{false};
 
+    /** Registers a dialog from any thread; if dispatch is disabled, finishes it with -1 and returns -1. */
     int registerDialog(std::move_only_function<void(int)> finish);
-    void cancelPendingDialogs();
     void startDialogForCoreResult(CoreResult result);
     void queueSavestateJob(const std::filesystem::path &path, CoreSTJob job);
     CoreSTCallback toCoreCallback(SavestateCallback callback);
@@ -406,6 +409,8 @@ class EmuContext : public QQuickItem
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
     /** Runs `fn` on the GUI thread and waits for it to finish, so Lua handlers see the core paused (as on Win32). */
     void invokeOnGuiBlocking(const std::function<void()> &fn);
+    /** Releases all pending GUI requests (blocking calls, dialogs, ROM list) and refuses new ones. */
+    void closePendingRequests();
 
     CoreCfg *m_core_cfg;
     CoreParams *m_core_params;
@@ -433,8 +438,36 @@ class EmuContext : public QQuickItem
         std::move_only_function<void(int)> finish;
     };
 
+    struct GuiInvocation
+    {
+        std::function<void()> fn;
+        std::promise<void> done;
+        // set by whichever of the GUI thread or disableGuiDispatch() completes `done` first
+        bool finished{};
+    };
+
+    struct RomListRequest
+    {
+        std::promise<RomManager::RomList> promise;
+        std::atomic_flag finished;
+
+        /** Fulfils the request unless it was already fulfilled. */
+        void complete(const RomManager::RomList &list)
+        {
+            if (!finished.test_and_set()) promise.set_value(list);
+        }
+    };
+
+    // runs this object's background tasks; waited for on destruction, as the tasks use this object
+    QThreadPool m_task_pool;
+
+    // guards the fields below, which other threads read and write
+    std::mutex m_gui_dispatch_mutex;
+    bool m_gui_dispatch_enabled{true};
+    std::vector<std::shared_ptr<GuiInvocation>> m_gui_invocations;
     std::unordered_map<int, PendingDialog> m_pending_dialogs;
     int m_next_dialog_id = 0;
+    std::vector<std::shared_ptr<RomListRequest>> m_rom_list_requests;
 };
 
 /**
