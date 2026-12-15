@@ -131,7 +131,8 @@ void EmuDisplay::discardImagePaint()
 
 void EmuDisplay::destroyImage(PaintImageId id)
 {
-    m_imageQueue.destroy(id);
+    // the buffer may hold a drawing not yet handed over, or one being recorded
+    m_imageQueue.destroy(id, m_paintBuffer->drawsImage(id));
     m_painterItem->update();
 }
 

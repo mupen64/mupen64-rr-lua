@@ -5,10 +5,12 @@
  */
 #include "PaintImageStore.hpp"
 
+#include <algorithm>
+
 QCanvasOffscreenCanvas *PaintImageStore::create(QCanvasPainter *painter, PaintImageId id, QSize size)
 {
     // delete any existing image with this ID (there shouldn't be one)
-    destroy(painter, id);
+    release(painter, id);
     if (size.isEmpty()) return nullptr;
 
     QCanvasOffscreenCanvas canvas = painter->createCanvas(size, 1, QCanvasOffscreenCanvas::Flag::PreserveContents);
@@ -19,6 +21,36 @@ QCanvasOffscreenCanvas *PaintImageStore::create(QCanvasPainter *painter, PaintIm
 }
 
 void PaintImageStore::destroy(QCanvasPainter *painter, PaintImageId id)
+{
+    // the drawing on display may still need to be replayed, e.g. after a resize
+    if (std::ranges::binary_search(m_liveImages, id))
+    {
+        m_retained.push_back(id);
+        return;
+    }
+    release(painter, id);
+}
+
+void PaintImageStore::setLiveBuffer(QCanvasPainter *painter, const PaintCommandBuffer &buffer)
+{
+    // check which images we're using
+    m_liveImages.clear();
+    buffer.collectImages(m_liveImages);
+    std::ranges::sort(m_liveImages);
+
+    // clear any duplicates
+    const auto duplicates = std::ranges::unique(m_liveImages);
+    m_liveImages.erase(duplicates.begin(), duplicates.end());
+
+    // free retained images that are no longer in active use
+    std::erase_if(m_retained, [&](PaintImageId id) {
+        if (std::ranges::binary_search(m_liveImages, id)) return false;
+        release(painter, id);
+        return true;
+    });
+}
+
+void PaintImageStore::release(QCanvasPainter *painter, PaintImageId id)
 {
     auto it = m_canvases.find(id);
     if (it == m_canvases.end()) return;
@@ -31,6 +63,8 @@ void PaintImageStore::clear(QCanvasPainter *painter)
 {
     for (auto &[id, canvas] : m_canvases) painter->destroyCanvas(canvas);
     m_canvases.clear();
+    m_liveImages.clear();
+    m_retained.clear();
 }
 
 QCanvasOffscreenCanvas *PaintImageStore::canvas(PaintImageId id)

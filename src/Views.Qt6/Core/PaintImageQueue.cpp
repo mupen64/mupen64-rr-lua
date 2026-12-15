@@ -63,9 +63,16 @@ void PaintImageQueue::discardPaint()
     m_paintTarget = 0;
 }
 
-void PaintImageQueue::destroy(PaintImageId id)
+void PaintImageQueue::destroy(PaintImageId id, bool drawn)
 {
     if (m_paintTarget == id) discardPaint();
+
+    // the renderer must still create the image for the drawing, then keep it until that drawing is replaced
+    if (drawn)
+    {
+        m_ops.emplace_back(OpDestroy{.id = id});
+        return;
+    }
 
     // the renderer never needs to see operations on an image that is already gone
     bool createdHere = false;
@@ -121,7 +128,7 @@ void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
                            QCanvasOffscreenCanvas *canvas = store.canvas(cmd.id);
                            if (!canvas || !cmd.commands) return;
                            beginCanvas(*canvas);
-                           cmd.commands->replay(painter, canvas->size());
+                           cmd.commands->replay(painter, canvas->size(), QTransform(), &store);
                            endCanvas();
                        },
                        [&](const OpDestroy &cmd) { store.destroy(painter, cmd.id); },

@@ -40,6 +40,7 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
         display->m_paintPending = false;
         std::swap(m_paintBuffer, display->m_paintBuffer);
         m_paintLayerDirty = true;
+        m_liveBufferChanged = true;
     }
     // take the pending image operations; the display gets the applied ones back to reuse their buffers
     if (!display->m_imageQueue.isEmpty())
@@ -60,6 +61,13 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
 }
 void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
+    // before the image operations, so destroying an image the new drawing uses is deferred
+    if (m_liveBufferChanged)
+    {
+        m_liveBufferChanged = false;
+        m_imageStore.setLiveBuffer(painter, *m_paintBuffer);
+    }
+
     // images first, so this frame's drawing sees them
     if (m_imageOpsPending)
     {
@@ -106,7 +114,8 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 
     // repaint the Lua graphics
     beginCanvasPainting(m_paintLayer);
-    m_paintBuffer->replay(painter, logicalSize, QTransform::fromScale(m_devicePixelRatio, m_devicePixelRatio));
+    m_paintBuffer->replay(
+        painter, logicalSize, QTransform::fromScale(m_devicePixelRatio, m_devicePixelRatio), &m_imageStore);
     endCanvasPainting();
 }
 void EmuDisplayRenderer::paint(QCanvasPainter *painter)

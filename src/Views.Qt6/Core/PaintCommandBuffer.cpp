@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "PaintCommandBuffer.hpp"
+#include "NineSlice.hpp"
+#include "PaintImageStore.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -52,7 +54,8 @@ void PaintCommandBuffer::resetStack()
     m_stateStack.push_back({.transform = QTransform(), .alpha = 1.0, .clip = std::nullopt});
 }
 
-void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize, const QTransform &base) const
+void PaintCommandBuffer::replay(
+    QCanvasPainter *painter, QSizeF targetSize, const QTransform &base, const PaintImageStore *images) const
 {
     // clips are applied in device space (under base); QCanvasPainter's save()/restore() is avoided as it breaks
     // clipping
@@ -104,17 +107,22 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize, cons
                        },
                        [&](const CmdFill &cmd) {
                            if (clippedOut) return;
+
                            // the transform must be set first so gradients are positioned in local coordinates
                            const QTransform transform = cmd.transform * base;
                            painter->setTransform(transform);
                            painter->setGlobalAlpha(cmd.alpha);
                            applyStyle(cmd.style, false);
+
+                           // draw path (if there is a path)
                            if (cmd.pathCount > 0)
                            {
                                painter->beginPath();
                                painter->addPath(m_path, cmd.pathStart, cmd.pathCount);
                                painter->fill();
                            }
+
+                           // draw text runs (if there are text runs)
                            for (size_t i = cmd.textStart; i < cmd.textStart + cmd.textCount; ++i)
                                replayText(painter, m_textRuns[i], transform);
                        },
@@ -127,9 +135,39 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize, cons
                            painter->setLineCap(cmd.params.lineCap);
                            painter->setLineJoin(cmd.params.lineJoin);
                            painter->setMiterLimit(cmd.params.miterLimit);
+
+                           // draw path (there will always be a path)
                            painter->beginPath();
                            painter->addPath(m_path, cmd.pathStart, cmd.pathCount);
                            painter->stroke();
+                       },
+                       [&](const CmdImage &cmd) {
+                           if (clippedOut || !images) return;
+
+                           // pull image from store
+                           std::optional<QCanvasImage> image = images->image(painter, cmd.image,
+                               cmd.nearest ? QCanvasPainter::ImageFlag::Nearest : QCanvasPainter::ImageFlags());
+                           if (!image) return;
+
+                           // apply image options
+                           image->setTintColor(cmd.tint);
+                           const QTransform transform = cmd.transform * base;
+                           painter->setTransform(transform);
+                           painter->setGlobalAlpha(cmd.alpha);
+
+                           if (cmd.center)
+                           {
+                               // draw ninesliced image
+                               const NineSlice::SliceList slices =
+                                   NineSlice::compute(cmd.source, *cmd.center, cmd.destination, cmd.transform, transform);
+                               for (const NineSlice::Slice &slice : slices.view())
+                                   painter->drawImage(*image, slice.source, slice.destination);
+                           }
+                           else
+                           {
+                               // draw regular image
+                               painter->drawImage(*image, cmd.source, cmd.destination);
+                           }
                        },
                    },
             command);
@@ -140,6 +178,20 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize, cons
     applyClip();
     painter->resetTransform();
     painter->setGlobalAlpha(1.0);
+}
+
+void PaintCommandBuffer::collectImages(std::vector<PaintImageId> &ids) const
+{
+    for (const Command &command : m_commands)
+        if (const auto *cmd = std::get_if<CmdImage>(&command)) ids.push_back(cmd->image);
+}
+
+bool PaintCommandBuffer::drawsImage(PaintImageId id) const
+{
+    return std::ranges::any_of(m_commands, [id](const Command &command) {
+        const auto *cmd = std::get_if<CmdImage>(&command);
+        return cmd && cmd->image == id;
+    });
 }
 
 void PaintCommandBuffer::replayText(QCanvasPainter *painter, const TextRun &run, const QTransform &transform)
@@ -417,6 +469,24 @@ void PaintCommandBuffer::text(QStringView text, const QRectF &rect, const PaintT
     converted.replace(QChar('\n'), QChar(QChar::LineSeparator));
 
     m_textRuns.push_back({.text = std::move(converted), .rect = rect, .params = textParams});
+}
+
+void PaintCommandBuffer::image(PaintImageId id, const QRectF &destination, const PaintImageParams &imageParams)
+{
+    if (id == 0) return;
+
+    const double opacity = std::isfinite(imageParams.opacity) ? std::clamp(imageParams.opacity, 0.0, 1.0) : 1.0;
+    const auto &state = m_stateStack.back();
+    m_commands.emplace_back(CmdImage{
+        .transform = state.transform,
+        .alpha = state.alpha * opacity,
+        .image = id,
+        .source = imageParams.source,
+        .destination = destination,
+        .center = imageParams.center,
+        .tint = imageParams.tint,
+        .nearest = imageParams.nearest,
+    });
 }
 
 // COMPOSITE DRAWING OPERATIONS

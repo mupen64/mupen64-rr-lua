@@ -5,7 +5,6 @@
  */
 #pragma once
 
-#include <cstdint>
 #include <memory>
 #include <variant>
 #include <vector>
@@ -19,9 +18,6 @@
 #include <std23/function_ref.h>
 
 #include "PaintCommandBuffer.hpp"
-
-/** Identifies a Lua image within one display; 0 is never a valid id. */
-using PaintImageId = uint32_t;
 
 class PaintImageStore;
 
@@ -47,8 +43,11 @@ class PaintImageQueue
     /** Whether a paint is being recorded. */
     bool isPainting() const { return m_paintTarget != 0; }
 
-    /** Queues an image's release, dropping its pending operations. */
-    void destroy(PaintImageId id);
+    /**
+     * @brief Queues an image's release, dropping its pending operations.
+     * @param drawn Whether pending drawing uses the image; its operations are then kept.
+     */
+    void destroy(PaintImageId id, bool drawn);
 
     /** Whether no operations are pending. */
     bool isEmpty() const { return m_ops.empty(); }

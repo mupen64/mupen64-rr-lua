@@ -58,4 +58,6 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     bool m_imageOpsPending{false};
     // Set when the display had more operations while the last ones were still pending.
     bool m_imageOpsDeferred{false};
+    // Set when a new paint buffer arrived; the image store must learn which images it draws.
+    bool m_liveBufferChanged{false};
 };

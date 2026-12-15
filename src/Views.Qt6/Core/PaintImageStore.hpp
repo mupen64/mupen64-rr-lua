@@ -7,6 +7,7 @@
 
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 #include <QSize>
 
@@ -27,8 +28,11 @@ class PaintImageStore
      */
     QCanvasOffscreenCanvas *create(QCanvasPainter *painter, PaintImageId id, QSize size);
 
-    /** Destroys an image's canvas, if it has one. */
+    /** Destroys an image's canvas, keeping it until the live buffer no longer draws it. */
     void destroy(QCanvasPainter *painter, PaintImageId id);
+
+    /** Sets the buffer on display, releasing destroyed images that it doesn't draw. */
+    void setLiveBuffer(QCanvasPainter *painter, const PaintCommandBuffer &buffer);
 
     /** Destroys every canvas. */
     void clear(QCanvasPainter *painter);
@@ -41,5 +45,12 @@ class PaintImageStore
         QCanvasPainter *painter, PaintImageId id, QCanvasPainter::ImageFlags flags = {}) const;
 
   private:
+    /** Destroys an image's canvas right away. */
+    void release(QCanvasPainter *painter, PaintImageId id);
+
     std::unordered_map<PaintImageId, QCanvasOffscreenCanvas> m_canvases;
+    // Images the live buffer draws, sorted.
+    std::vector<PaintImageId> m_liveImages;
+    // Destroyed images kept for the live buffer.
+    std::vector<PaintImageId> m_retained;
 };

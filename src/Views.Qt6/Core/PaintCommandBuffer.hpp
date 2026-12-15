@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <variant>
@@ -22,6 +23,11 @@
 #include <QtCanvasPainter/QCanvasBrush>
 #include <QtCanvasPainter/QCanvasPainter>
 #include <QtCanvasPainter/QCanvasPath>
+
+/** Identifies a Lua image within one display; 0 is never a valid id. */
+using PaintImageId = uint32_t;
+
+class PaintImageStore;
 
 // analogous to Lua PainterStrokeStyle
 struct PaintStrokeParams
@@ -50,6 +56,18 @@ struct PaintTextParams
     // TODO: overflow and clipping (if possible)
 };
 
+// analogous to Lua PainterImageOptions
+struct PaintImageParams
+{
+    // in image pixels; the whole image if Lua gives none
+    QRectF source;
+    // nine-slice center rect in image pixels
+    std::optional<QRectF> center;
+    double opacity{1.0};
+    bool nearest{false};
+    QColor tint{Qt::white};
+};
+
 /** Fill or stroke paint: a solid color or a gradient brush. */
 using PaintStyle = std::variant<QColor, QCanvasBrush>;
 
@@ -69,8 +87,16 @@ class PaintCommandBuffer
     /**
      * @brief Replays all recorded commands to a QCanvasPainter whose target is targetSize large.
      * @param base Maps recorded coordinates to the target's, e.g. a device pixel ratio scale.
+     * @param images Resolves image draws; they are skipped without it.
      */
-    void replay(QCanvasPainter *painter, QSizeF targetSize, const QTransform &base = QTransform()) const;
+    void replay(QCanvasPainter *painter, QSizeF targetSize, const QTransform &base = QTransform(),
+        const PaintImageStore *images = nullptr) const;
+
+    /** Appends the ids of every image drawn, possibly with repeats. */
+    void collectImages(std::vector<PaintImageId> &ids) const;
+
+    /** Whether an image is drawn. */
+    bool drawsImage(PaintImageId id) const;
 
     // UTILITY OPERATIONS
     // ===================================
@@ -131,6 +157,8 @@ class PaintCommandBuffer
     void stroke(const PaintStyle &style, const PaintStrokeParams &strokeParams);
 
     void text(QStringView text, const QRectF &rect, const PaintTextParams &textParams);
+
+    void image(PaintImageId id, const QRectF &destination, const PaintImageParams &imageParams);
 
     // COMPOSITE DRAWING OPERATIONS
     // ===================================
@@ -209,8 +237,21 @@ class PaintCommandBuffer
         qsizetype pathCount;
     };
 
+    /** Draws an image, in nine slices if center is set. */
+    struct CmdImage
+    {
+        QTransform transform;
+        double alpha;
+        PaintImageId image;
+        QRectF source;
+        QRectF destination;
+        std::optional<QRectF> center;
+        QColor tint;
+        bool nearest;
+    };
+
     // Command variant
-    using Command = std::variant<CmdClear, CmdSetClip, CmdFill, CmdStroke>;
+    using Command = std::variant<CmdClear, CmdSetClip, CmdFill, CmdStroke, CmdImage>;
 
     // current state
     std::vector<StackState> m_stateStack;
