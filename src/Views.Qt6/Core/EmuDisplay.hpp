@@ -163,7 +163,10 @@ class EmuDisplay : public QQuickItem
     QCanvasPainterItem *m_painterItem;
     QPointer<EmuContext> m_context;
 
-    // The fields below are read by the renderer in synchronizeData(), while the GUI thread is blocked.
+    QSize m_areaSize{0, 0};
+
+    // RENDERING STATE
+    // =========================================================================
 
     // Call clearFrame() after changing it, so the renderer drops the old source's frame.
     std::shared_ptr<VideoSource> m_videoSource;
@@ -176,8 +179,10 @@ class EmuDisplay : public QQuickItem
     std::unique_ptr<PaintCommandBuffer> m_paintBuffer{std::make_unique<PaintCommandBuffer>()};
     bool m_paintPending{false};
 
+    // INPUT TRACKING
+    // =========================================================================
+
     InputConversion::ClickTracker m_clickTracker;
     QPointF m_mousePosition{-1, -1};
 
-    QSize m_areaSize{0, 0};
 };
