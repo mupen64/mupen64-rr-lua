@@ -16,6 +16,9 @@
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
+#include "PaintImageQueue.hpp"
+#include "PaintImageStore.hpp"
+
 class EmuDisplay;
 class PaintCommandBuffer;
 class VideoSource;
@@ -47,4 +50,12 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     // Set when the layer must be redrawn: a new buffer arrived, or the layer was recreated.
     bool m_paintLayerDirty{false};
     qreal m_devicePixelRatio{1.0};
+
+    // Lua images; the queue holds the last operations taken from the display until the next swap.
+    PaintImageQueue m_imageQueue;
+    PaintImageStore m_imageStore;
+    // Set when new image operations arrived; they must only be applied once.
+    bool m_imageOpsPending{false};
+    // Set when the display had more operations while the last ones were still pending.
+    bool m_imageOpsDeferred{false};
 };

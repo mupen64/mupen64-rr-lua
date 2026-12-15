@@ -25,6 +25,7 @@
 
 #include "EmuContext.hpp"
 #include "PaintCommandBuffer.hpp"
+#include "PaintImageQueue.hpp"
 #include "VideoSource.hpp"
 
 class EmuDisplay;
@@ -95,6 +96,27 @@ class EmuDisplay : public QQuickItem
 
     /** Hands the buffer from beginPaint() to the renderer, replacing the previous drawing. */
     void endPaint();
+
+    // Images
+    // ============================================
+
+    /** Creates a transparent image of the given pixel size. */
+    PaintImageId createImage(QSize size);
+
+    /** Creates an image holding a decoded picture. */
+    PaintImageId uploadImage(QImage image);
+
+    /** Starts recording a paint onto an image; finish with endImagePaint() or discardImagePaint(). */
+    PaintCommandBuffer &beginImagePaint(PaintImageId id);
+
+    /** Hands the paint started by beginImagePaint() to the renderer. */
+    void endImagePaint();
+
+    /** Drops the paint started by beginImagePaint(). */
+    void discardImagePaint();
+
+    /** Releases an image. */
+    void destroyImage(PaintImageId id);
 
     // Input
     // ============================================
@@ -178,11 +200,12 @@ class EmuDisplay : public QQuickItem
     // Recorded on the GUI thread; swapped with the renderer's buffer while m_paintPending is set.
     std::unique_ptr<PaintCommandBuffer> m_paintBuffer{std::make_unique<PaintCommandBuffer>()};
     bool m_paintPending{false};
+    // Recorded on the GUI thread; handed to the renderer's queue in synchronizeData().
+    PaintImageQueue m_imageQueue;
 
     // INPUT TRACKING
     // =========================================================================
 
     InputConversion::ClickTracker m_clickTracker;
     QPointF m_mousePosition{-1, -1};
-
 };

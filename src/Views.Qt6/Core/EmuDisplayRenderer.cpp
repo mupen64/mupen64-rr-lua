@@ -41,10 +41,46 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
         std::swap(m_paintBuffer, display->m_paintBuffer);
         m_paintLayerDirty = true;
     }
+    // take the pending image operations; the display gets the applied ones back to reuse their buffers
+    if (!display->m_imageQueue.isEmpty())
+    {
+        if (m_imageOpsPending)
+        {
+            // the last operations haven't been applied yet; swapping now would hand them back unapplied
+            m_imageOpsDeferred = true;
+        }
+        else
+        {
+            display->m_imageQueue.swapOps(m_imageQueue);
+            m_imageOpsPending = true;
+        }
+    }
+
     m_devicePixelRatio = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
 }
 void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
+    // images first, so this frame's drawing sees them
+    if (m_imageOpsPending)
+    {
+        m_imageOpsPending = false;
+        m_imageQueue.replay(
+            painter, m_imageStore, [this](QCanvasOffscreenCanvas &canvas) { beginCanvasPainting(canvas); },
+            [this] { endCanvasPainting(); });
+
+        if (m_imageOpsDeferred)
+        {
+            m_imageOpsDeferred = false;
+            // ask for another sync to pick up the operations left on the display
+            QMetaObject::invokeMethod(
+                qApp,
+                [display = m_display] {
+                    if (display) display->m_painterItem->update();
+                },
+                Qt::QueuedConnection);
+        }
+    }
+
     // Delete the offscreen canvas if we have no paint buffer to play on it
     if (m_paintBuffer->isEmpty())
     {

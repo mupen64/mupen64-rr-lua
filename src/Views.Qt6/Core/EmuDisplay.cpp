@@ -99,6 +99,42 @@ void EmuDisplay::endPaint()
     m_painterItem->update();
 }
 
+PaintImageId EmuDisplay::createImage(QSize size)
+{
+    const PaintImageId id = m_imageQueue.create(size);
+    m_painterItem->update();
+    return id;
+}
+
+PaintImageId EmuDisplay::uploadImage(QImage image)
+{
+    const PaintImageId id = m_imageQueue.upload(std::move(image));
+    m_painterItem->update();
+    return id;
+}
+
+PaintCommandBuffer &EmuDisplay::beginImagePaint(PaintImageId id)
+{
+    return m_imageQueue.beginPaint(id);
+}
+
+void EmuDisplay::endImagePaint()
+{
+    m_imageQueue.endPaint();
+    m_painterItem->update();
+}
+
+void EmuDisplay::discardImagePaint()
+{
+    m_imageQueue.discardPaint();
+}
+
+void EmuDisplay::destroyImage(PaintImageId id)
+{
+    m_imageQueue.destroy(id);
+    m_painterItem->update();
+}
+
 void EmuDisplay::launchedChangedImpl(bool launched)
 {
     m_frameLoop = launched;
