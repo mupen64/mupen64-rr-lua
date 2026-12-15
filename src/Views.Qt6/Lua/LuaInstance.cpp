@@ -255,9 +255,10 @@ bool LuaInstance::start()
     // Mirrors LuaRealm::start() on Windows. Each step must succeed before the next one runs: in particular, the user
     // script must never run if a prelude failed, as that could compromise the sandbox.
     const bool ok = [&] {
-        // API definitions and stubs; the native functions registered below replace them.
+        // import API definitions, stubs, and shims; the native functions registered below replace them.
         if (!check(lua.safe_script(LuaResources::api(), sol::script_pass_on_error, "=api.lua"))) return false;
 
+        // register implemented APIs
         LuaInternal::registerGlobalAPIs(lua);
         LuaInternal::registerEmuAPIs(lua);
         LuaInternal::registerMemoryAPIs(lua);
@@ -320,8 +321,7 @@ void LuaInstance::stop()
         m_stopping = true;
         invokeHandlers(LuaEvent::Stop);
 
-        // as on Windows, script-owned windows are closed, running their `closed` handlers, while the main window is
-        // only detached
+        // close script-owned windows, free window-owned handlers
         for (const auto &window : m_windows)
         {
             window->close();
@@ -329,11 +329,11 @@ void LuaInstance::stop()
         }
         if (m_mainWindow) m_mainWindow->releaseLua();
 
-        // references must be released before their state closes
+        // free handlers and callbacks
         for (size_t i = 0; i < static_cast<size_t>(LuaEvent::NumKeys); ++i)
         {
             const auto key = static_cast<LuaEvent>(i);
-            if (const auto n = m_handlers[key].size()) handlerCountChanged(key, -static_cast<int>(n));
+            if (const auto n = m_handlers[key].size(); n > 0) handlerCountChanged(key, -static_cast<int>(n));
         }
         m_handlers.clear();
         m_pendingCallbacks.clear();
@@ -342,6 +342,8 @@ void LuaInstance::stop()
         // free the Lua state; m_lua is emptied first so finalizers can't add handlers on the closing state
         auto closing = std::exchange(m_lua, std::nullopt);
         closing.reset();
+
+        // free window objects
         m_mainWindow.reset();
         m_windows.clear();
         m_stopping = false;

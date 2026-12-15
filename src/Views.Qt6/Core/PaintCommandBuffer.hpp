@@ -1,0 +1,218 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#pragma once
+
+#include <optional>
+#include <span>
+#include <stack>
+#include <variant>
+#include <vector>
+
+#include <QColor>
+#include <QFont>
+#include <QPointF>
+#include <QRectF>
+#include <QSizeF>
+#include <QString>
+#include <QStringView>
+#include <QTransform>
+
+#include <QtCanvasPainter/QCanvasBrush>
+#include <QtCanvasPainter/QCanvasPainter>
+#include <QtCanvasPainter/QCanvasPath>
+
+// analogous to Lua PainterStrokeStyle
+struct PaintStrokeParams
+{
+    double width;
+    QCanvasPainter::LineCap lineCap;
+    QCanvasPainter::LineJoin lineJoin;
+    double miterLimit;
+
+    // TODO: dashes when Qt Canvas Painter implements them
+};
+// analogous to Lua PainterTextStyle
+struct PaintTextParams
+{
+    QFont font;
+    double lineHeight;
+    bool antialias;
+    bool fit;
+    // align_x in Lua
+    QCanvasPainter::TextAlign align;
+    // align_y in Lua
+    QCanvasPainter::TextBaseline baseline;
+    QCanvasPainter::WrapMode wrap;
+
+    // TODO: overflow and clipping (if possible)
+};
+
+/** Fill or stroke paint: a solid color or a gradient brush. */
+using PaintStyle = std::variant<QColor, QCanvasBrush>;
+
+class PaintCommandBuffer
+{
+  public:
+    PaintCommandBuffer();
+
+    /**
+     * @brief Clears all recorded commands.
+     */
+    void reset();
+
+    /**
+     * @brief Replays all recorded commands to a QCanvasPainter.
+     */
+    void replay(QCanvasPainter *painter);
+
+    // UTILITY OPERATIONS
+    // ===================================
+
+    /**
+     * @brief Starts a new scope with a clean state: default parameters, empty state stack and empty path.
+     */
+    void newScope();
+
+    /**
+     * @brief Discards everything recorded since the last newScope() and returns to a clean state.
+     */
+    void discardScope();
+
+    /**
+     * @brief Clears the canvas to a single color.
+     */
+    void clearColor(QColor color);
+
+    // PATH DRAWING OPERATIONS
+    // ===================================
+
+    void beginPath();
+
+    void moveTo(QPointF point);
+    void lineTo(QPointF point);
+    void cubicTo(QPointF c1, QPointF c2, QPointF point);
+    void quadraticTo(QPointF c1, QPointF point);
+    void arc(QPointF center, double radius, double startAngle, double endAngle, bool ccw);
+
+    void closePath();
+
+    // DRAWING STATE STACK
+    // ===================================
+
+    void save();
+    /** Returns false if there is no matching save(). */
+    bool restore();
+
+    QTransform transform() const;
+    void setTransform(const QTransform &txf);
+
+    double alpha() const;
+    void setAlpha(double alpha);
+
+    /** Device-space clip, or nullopt if unclipped. */
+    std::optional<QRectF> clip() const;
+    void addClip(QRectF rect);
+
+    void translate(QPointF offset);
+    void rotate(double angle);
+    void scale(QSizeF factor);
+
+    // RENDERING OPERATIONS
+    // ===================================
+
+    void fill(const PaintStyle &style);
+    void stroke(const PaintStyle &style, const PaintStrokeParams &strokeParams);
+
+    void text(QStringView text, const QRectF &rect, const PaintTextParams &textParams);
+
+    // COMPOSITE DRAWING OPERATIONS
+    // ===================================
+
+    void rect(const QRectF &rect);
+    void roundRect(const QRectF &rect, double radius);
+    void circle(const QRectF &rect);
+
+    void line(QPointF start, QPointF end);
+
+    void polyline(std::span<const QPointF> points);
+    void polygon(std::span<const QPointF> points);
+
+  private:
+    /** Resets the state stack to its base entry. */
+    void resetStack();
+
+    // TRACKED STATE
+    // =============================
+
+    /** Text queued on the current path. */
+    struct TextRun
+    {
+        QString text;
+        QRectF rect;
+        PaintTextParams params;
+    };
+    /** The current state of the transform stack. */
+    struct StackState
+    {
+        QTransform transform;
+        double alpha;
+        std::optional<QRectF> clip;
+    };
+
+    // COMMANDS
+    // =============================
+
+    /** Clears the whole target, ignoring the clip. */
+    struct CmdClear
+    {
+        QColor color;
+    };
+
+    /** Replaces the clip with a device-space rect, or removes it if empty. */
+    struct CmdSetClip
+    {
+        std::optional<QRectF> rect;
+    };
+
+    /** Fills a range of m_path, then draws a range of m_textRuns. */
+    struct CmdFill
+    {
+        QTransform transform;
+        PaintStyle style;
+        double alpha;
+        qsizetype pathStart;
+        qsizetype pathCount;
+        size_t textStart;
+        size_t textCount;
+    };
+
+    /** Strokes a range of m_path. */
+    struct CmdStroke
+    {
+        QTransform transform;
+        PaintStyle style;
+        double alpha;
+        PaintStrokeParams params;
+        qsizetype pathStart;
+        qsizetype pathCount;
+    };
+
+    // Command variant
+    using Command = std::variant<CmdClear, CmdSetClip, CmdFill, CmdStroke>;
+
+    // current state
+    std::stack<StackState, std::vector<StackState>> m_stateStack;
+    qsizetype m_pathStart;
+    size_t m_textStart;
+    size_t m_scopeCommandStart;
+    size_t m_scopeTextStart;
+    qsizetype m_scopePathStart;
+
+    // recorded commands
+    std::vector<Command> m_commands;
+    QCanvasPath m_path;
+    std::vector<TextRun> m_textRuns;
+};
