@@ -85,6 +85,20 @@ void EmuDisplay::setShowEmu(bool showEmu)
     showEmuChanged();
 }
 
+PaintCommandBuffer &EmuDisplay::beginPaint()
+{
+    // the renderer may have handed back its old buffer, or the last one may never have been picked up
+    (*m_paintBuffer).reset();
+    return *m_paintBuffer;
+}
+
+void EmuDisplay::endPaint()
+{
+    m_paintPending = true;
+    // not covered by the frame loop while no ROM is running
+    m_painterItem->update();
+}
+
 void EmuDisplay::launchedChangedImpl(bool launched)
 {
     m_frameLoop = launched;

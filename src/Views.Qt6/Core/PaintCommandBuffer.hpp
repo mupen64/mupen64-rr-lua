@@ -63,10 +63,14 @@ class PaintCommandBuffer
      */
     void reset();
 
+    /** Whether no commands have been recorded. */
+    bool isEmpty() const { return m_commands.empty(); }
+
     /**
      * @brief Replays all recorded commands to a QCanvasPainter whose target is targetSize large.
+     * @param base Maps recorded coordinates to the target's, e.g. a device pixel ratio scale.
      */
-    void replay(QCanvasPainter *painter, QSizeF targetSize) const;
+    void replay(QCanvasPainter *painter, QSizeF targetSize, const QTransform &base = QTransform()) const;
 
     // UTILITY OPERATIONS
     // ===================================

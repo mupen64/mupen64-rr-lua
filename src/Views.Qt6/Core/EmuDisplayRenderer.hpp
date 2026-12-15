@@ -6,14 +6,18 @@
 #pragma once
 
 #include <QImage>
+#include <QPointer>
 
 #include <cstdint>
 #include <memory>
 #include <optional>
 
+#include <QtCanvasPainter/QCanvasOffscreenCanvas>
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
+class EmuDisplay;
+class PaintCommandBuffer;
 class VideoSource;
 
 /** Renderer underlying EmuDisplay; handles both game rendering and painting. */
@@ -25,6 +29,7 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
 
   protected:
     virtual void synchronizeData(QCanvasPainterItem *item) override;
+    virtual void prePaint(QCanvasPainter *painter) override;
     virtual void paint(QCanvasPainter *painter) override;
 
   private:
@@ -33,4 +38,13 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     QImage m_emuFrame;
     std::optional<uint64_t> m_lastSequence;
     bool m_frameLoop{false};
+    // Set in synchronizeData(); only copied on the render thread, and checked on the GUI thread.
+    QPointer<EmuDisplay> m_display;
+
+    // Drawing layer, kept separate from the game frame like on Windows.
+    std::unique_ptr<PaintCommandBuffer> m_paintBuffer;
+    QCanvasOffscreenCanvas m_paintLayer;
+    // Set when the layer must be redrawn: a new buffer arrived, or the layer was recreated.
+    bool m_paintLayerDirty{false};
+    qreal m_devicePixelRatio{1.0};
 };

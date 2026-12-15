@@ -24,6 +24,7 @@
 #include <InputConversion.hpp>
 
 #include "EmuContext.hpp"
+#include "PaintCommandBuffer.hpp"
 #include "VideoSource.hpp"
 
 class EmuDisplay;
@@ -86,6 +87,15 @@ class EmuDisplay : public QQuickItem
      */
     QSize areaSize() const { return m_areaSize; }
 
+    // Painting
+    // ============================================
+
+    /** Resets and returns the buffer to record the next drawing into; call endPaint() when done. */
+    PaintCommandBuffer &beginPaint();
+
+    /** Hands the buffer from beginPaint() to the renderer, replacing the previous drawing. */
+    void endPaint();
+
     // Input
     // ============================================
 
@@ -140,7 +150,7 @@ class EmuDisplay : public QQuickItem
     friend class EmuDisplayRenderer;
     void visibleChangedImpl();
     void launchedChangedImpl(bool launched);
-    /** Queued to the GUI thread by the renderer for each frame it renders while m_frameLoop is set. */
+    /** Queued to the GUI thread by the renderer's paint() for each frame it renders while m_frameLoop is set. */
     void frameRenderedImpl();
     void clearFrame();
     /** Emits keyInput() for the key and for any text it types. */
@@ -162,6 +172,9 @@ class EmuDisplay : public QQuickItem
     bool m_showEmu{true};
     // While set, the renderer requests another frame after each one; set while a ROM is running.
     bool m_frameLoop{false};
+    // Recorded on the GUI thread; swapped with the renderer's buffer while m_paintPending is set.
+    std::unique_ptr<PaintCommandBuffer> m_paintBuffer{std::make_unique<PaintCommandBuffer>()};
+    bool m_paintPending{false};
 
     InputConversion::ClickTracker m_clickTracker;
     QPointF m_mousePosition{-1, -1};

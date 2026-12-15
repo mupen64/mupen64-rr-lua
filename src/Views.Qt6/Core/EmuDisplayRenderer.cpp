@@ -5,11 +5,13 @@
  */
 #include "EmuDisplayRenderer.hpp"
 #include "EmuDisplay.hpp"
+#include "PaintCommandBuffer.hpp"
 #include "VideoSource.hpp"
 
-#include <QScopeGuard>
+#include <QGuiApplication>
+#include <QQuickWindow>
 
-EmuDisplayRenderer::EmuDisplayRenderer()
+EmuDisplayRenderer::EmuDisplayRenderer() : m_paintBuffer(std::make_unique<PaintCommandBuffer>())
 {
 }
 EmuDisplayRenderer::~EmuDisplayRenderer()
@@ -30,18 +32,49 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
     }
 
     m_frameLoop = display->m_frameLoop;
+    m_display = display;
 
-    // signal rendered frames back to the UI thread
-    if (m_frameLoop) QMetaObject::invokeMethod(display, &EmuDisplay::frameRenderedImpl, Qt::QueuedConnection);
+    // take the newest drawing; the display gets the old buffer back to record into
+    if (display->m_paintPending)
+    {
+        display->m_paintPending = false;
+        std::swap(m_paintBuffer, display->m_paintBuffer);
+        m_paintLayerDirty = true;
+    }
+    m_devicePixelRatio = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
+}
+void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
+{
+    // Delete the offscreen canvas if we have no paint buffer to play on it
+    if (m_paintBuffer->isEmpty())
+    {
+        if (!m_paintLayer.isNull()) painter->destroyCanvas(m_paintLayer);
+        return;
+    }
 
-    // TODO(painter): sync painter command buffer
+    // offscreen canvases always render at a device pixel ratio of 1, so size and scale it to match the screen
+    const QSizeF logicalSize(width(), height());
+    const QSize pixelSize = (logicalSize * m_devicePixelRatio).toSize();
+    if (pixelSize.isEmpty()) return;
+    if (m_paintLayer.size() != pixelSize)
+    {
+        if (!m_paintLayer.isNull()) painter->destroyCanvas(m_paintLayer);
+        m_paintLayer = painter->createCanvas(pixelSize);
+        m_paintLayer.setFillColor(Qt::transparent);
+        m_paintLayerDirty = true;
+    }
+
+    // the layer keeps its contents, so only redraw when it changes
+    if (!m_paintLayerDirty) return;
+    m_paintLayerDirty = false;
+
+    // repaint the Lua graphics
+    beginCanvasPainting(m_paintLayer);
+    m_paintBuffer->replay(painter, logicalSize, QTransform::fromScale(m_devicePixelRatio, m_devicePixelRatio));
+    endCanvasPainting();
 }
 void EmuDisplayRenderer::paint(QCanvasPainter *painter)
 {
-    // ensure we don't screw up painter settings by accident
-    painter->save();
-    auto guard = qScopeGuard([painter] { painter->restore(); });
-
     // Read on the render thread, as reading waits for the video plugin's own renderer.
     if (m_videoSource) m_videoSource->readIfNew(m_emuFrame, m_lastSequence);
 
@@ -51,7 +84,26 @@ void EmuDisplayRenderer::paint(QCanvasPainter *painter)
         painter->drawImage(emuImage, 0, 0, m_emuFrame.width(), m_emuFrame.height());
     }
 
+    if (!m_paintLayer.isNull())
+    {
+        // canvas textures hold premultiplied alpha
+        auto paintImage = painter->addImage(m_paintLayer, QCanvasPainter::ImageFlag::Premultiplied);
+        painter->drawImage(paintImage, 0, 0, width(), height());
+    }
+
     // this schedules the next frame's repaint, so that we repaint every single frame.
     // this also includes reading off the next frame from the video plugin (if required).
-    if (m_frameLoop) update();
+    // it does not call synchronizeData() again; only updates from the GUI side do.
+    if (m_frameLoop)
+    {
+        update();
+
+        // signal the rendered frame back to the GUI thread; the display is checked there, as it may be gone by then
+        QMetaObject::invokeMethod(
+            qApp,
+            [display = m_display] {
+                if (display) display->frameRenderedImpl();
+            },
+            Qt::QueuedConnection);
+    }
 }

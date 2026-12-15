@@ -52,13 +52,14 @@ void PaintCommandBuffer::resetStack()
     m_stateStack.push_back({.transform = QTransform(), .alpha = 1.0, .clip = std::nullopt});
 }
 
-void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize) const
+void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize, const QTransform &base) const
 {
-    // clips are applied in device space; QCanvasPainter's save()/restore() is avoided as it breaks clipping
+    // clips are applied in device space (under base); QCanvasPainter's save()/restore() is avoided as it breaks
+    // clipping
     std::optional<QRectF> clip;
     bool clippedOut = false;
     const auto applyClip = [&] {
-        painter->resetTransform();
+        painter->setTransform(base);
         clippedOut = clip && clip->isEmpty();
         // an empty clip rect would disable clipping instead, so those draws are skipped above
         if (clip && !clippedOut)
@@ -86,7 +87,7 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize) cons
                        [&](const CmdClear &cmd) {
                            // ignores the clip, like Windows
                            const QRectF bounds(QPointF(0, 0), targetSize);
-                           painter->resetTransform();
+                           painter->setTransform(base);
                            painter->resetClipping();
                            painter->setGlobalAlpha(1.0);
                            painter->clearRect(bounds);
@@ -104,7 +105,8 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize) cons
                        [&](const CmdFill &cmd) {
                            if (clippedOut) return;
                            // the transform must be set first so gradients are positioned in local coordinates
-                           painter->setTransform(cmd.transform);
+                           const QTransform transform = cmd.transform * base;
+                           painter->setTransform(transform);
                            painter->setGlobalAlpha(cmd.alpha);
                            applyStyle(cmd.style, false);
                            if (cmd.pathCount > 0)
@@ -114,11 +116,11 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize) cons
                                painter->fill();
                            }
                            for (size_t i = cmd.textStart; i < cmd.textStart + cmd.textCount; ++i)
-                               replayText(painter, m_textRuns[i], cmd.transform);
+                               replayText(painter, m_textRuns[i], transform);
                        },
                        [&](const CmdStroke &cmd) {
                            if (clippedOut) return;
-                           painter->setTransform(cmd.transform);
+                           painter->setTransform(cmd.transform * base);
                            painter->setGlobalAlpha(cmd.alpha);
                            applyStyle(cmd.style, true);
                            painter->setLineWidth(cmd.params.width);
@@ -136,6 +138,7 @@ void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize) cons
     // leave the painter as we found it
     clip.reset();
     applyClip();
+    painter->resetTransform();
     painter->setGlobalAlpha(1.0);
 }
 
