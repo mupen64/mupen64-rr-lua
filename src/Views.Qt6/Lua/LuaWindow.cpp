@@ -12,10 +12,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #include <EmuDisplay.hpp>
 
@@ -189,6 +191,7 @@ bool LuaWindow::close()
     if (m_closed) return true;
     m_closed = true;
     disconnectSignals();
+    removePaintLayer();
     if (m_host) m_host->hide();
     return invokeHandlers(LuaWindowEvent::Closed, 0);
 }
@@ -196,17 +199,75 @@ bool LuaWindow::close()
 void LuaWindow::releaseLua()
 {
     disconnectSignals();
+    removePaintLayer();
     m_handlers.clear();
     m_userdata.reset();
 }
 
-bool LuaWindow::invokeHandlers(LuaWindowEvent key, int nargs)
+bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
+{
+    if (m_closed) return false;
+
+    // check if we can wait for a repaint; this also paces the main window's atupdatescreen, so it comes first
+    if (!force && m_targetFps && now - m_lastPaint < std::chrono::duration<double>(1.0 / *m_targetFps)) return false;
+    m_lastPaint = now;
+
+    if (!m_display) return true;
+    if (m_handlers[LuaWindowEvent::Paint].empty())
+    {
+        // the drawing goes away with the last handler
+        removePaintLayer();
+        return true;
+    }
+
+    // acquire a paint layer
+    if (!m_paintLayer) m_paintLayer = m_display->addPaintLayer();
+    const PaintLayerId layer = *m_paintLayer;
+    PaintCommandBuffer &buffer = m_display->beginPaint(layer);
+
+    // like each painter on Windows, every handler gets a scope of its own, which its error discards
+    m_painting = true;
+    invokeHandlers(LuaWindowEvent::Paint, 0, [&buffer] { buffer.newScope(); }, [&buffer] { buffer.discardScope(); });
+    m_painting = false;
+
+    // free the paint layer if we're done with it
+    if (std::exchange(m_paintLayerRemovalPending, false)) removePaintLayer();
+
+    // complete painting
+    else if (m_display)
+        m_display->endPaint(layer);
+    return true;
+}
+
+void LuaWindow::setTargetFps(std::optional<double> fps)
+{
+    if (fps && (!std::isfinite(*fps) || *fps <= 0)) return;
+    m_targetFps = fps;
+}
+
+void LuaWindow::removePaintLayer()
+{
+    if (m_painting)
+    {
+        m_paintLayerRemovalPending = true;
+        return;
+    }
+    if (m_paintLayer && m_display) m_display->removePaintLayer(*m_paintLayer);
+    m_paintLayer.reset();
+}
+
+bool LuaWindow::invokeHandlers(
+    LuaWindowEvent key, int nargs, const std::function<void()> &beforeEach, const std::function<void()> &onError)
 {
     lua_State *state = m_owner->state();
-    const bool success = m_handlers[key].invoke(state, nargs, [this](const sol::error &err) {
-        m_owner->logScriptError(err);
-        return false;
-    });
+    const bool success = m_handlers[key].invoke(
+        state, nargs,
+        [this, &onError](const sol::error &err) {
+            if (onError) onError();
+            m_owner->logScriptError(err);
+            return false;
+        },
+        beforeEach);
     if (!success)
     {
         // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This

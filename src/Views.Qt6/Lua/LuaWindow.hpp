@@ -9,14 +9,19 @@
 #include <QPointer>
 #include <QSize>
 
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
 #include <Common.Views/LuaEventArgs.hpp>
+
+#include <PaintCommandBuffer.hpp>
 
 #include "LuaHandlerList.hpp"
 
@@ -78,6 +83,18 @@ class LuaWindow : public QObject
     /** Drops every Lua reference; call before the owner's Lua state is closed. */
     void releaseLua();
 
+    /**
+     * @brief Runs the `atpaint` handlers into this window's drawing layer, if a paint is due.
+     * @param force Paints even if the target frame rate says it isn't due.
+     * @return Whether a paint was due, even if there was nothing to paint.
+     */
+    bool paint(std::chrono::steady_clock::time_point now, bool force);
+
+    /** The target paint rate, or nullopt to paint on every tick of the paint clock. */
+    std::optional<double> targetFps() const { return m_targetFps; }
+    /** Ignores non-finite and non-positive rates. */
+    void setTargetFps(std::optional<double> fps);
+
     /** Registers the `Window` type. */
     static void registerType(sol::state_view &lua);
 
@@ -85,8 +102,15 @@ class LuaWindow : public QObject
     static sol::stack_object luaCreate(sol::this_state L, const sol::stack_table &options);
 
   private:
-    /** Calls the handlers for `key` with the top `nargs` stack values; stops the script on error. */
-    bool invokeHandlers(LuaWindowEvent key, int nargs);
+    /**
+     * @brief Calls the handlers for `key` with the top `nargs` stack values; stops the script on error.
+     * @param beforeEach Runs before each handler.
+     * @param onError Runs after a handler fails, before the error is logged.
+     */
+    bool invokeHandlers(LuaWindowEvent key, int nargs, const std::function<void()> &beforeEach = {},
+        const std::function<void()> &onError = {});
+    /** Removes this window's drawing layer from the display, if it has one. */
+    void removePaintLayer();
     void onKeyInput(const LuaKeyEventArgs &args);
     void onMouseInput(const LuaMouseEventArgs &args);
     /** Drops the connections to the display and host; the rest go when this is destroyed. */
@@ -109,4 +133,12 @@ class LuaWindow : public QObject
 
     LuaHandlerMap<LuaWindowEvent> m_handlers;
     sol::reference m_userdata;
+
+    // Created on the first paint; scripts sharing a display each draw into their own layer.
+    std::optional<PaintLayerId> m_paintLayer;
+    // While set, removePaintLayer() waits for the paint to finish, as its buffer is in use.
+    bool m_painting{false};
+    bool m_paintLayerRemovalPending{false};
+    std::optional<double> m_targetFps;
+    std::chrono::steady_clock::time_point m_lastPaint{};
 };

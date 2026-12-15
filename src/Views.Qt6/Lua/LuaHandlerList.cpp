@@ -21,7 +21,7 @@ bool LuaHandlerList::remove(const sol::main_reference &func)
     return true;
 }
 
-bool LuaHandlerList::invoke(lua_State *L, int nargs, const OnError &onError)
+bool LuaHandlerList::invoke(lua_State *L, int nargs, const OnError &onError, const BeforeEach &beforeEach)
 {
     bool success = true;
     if (!m_handlers.empty())
@@ -33,6 +33,7 @@ bool LuaHandlerList::invoke(lua_State *L, int nargs, const OnError &onError)
         const auto handlers = m_handlers;
         for (const auto &handler : handlers)
         {
+            if (beforeEach) beforeEach();
             sol::protected_function_result result = handler(args);
             if (result.valid()) continue;
 

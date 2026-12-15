@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 #include <qqmlintegration.h>
 
 #include <QtCanvasPainter/QCanvasPainterItem>
@@ -91,11 +92,17 @@ class EmuDisplay : public QQuickItem
     // Painting
     // ============================================
 
-    /** Resets and returns the buffer to record the next drawing into; call endPaint() when done. */
-    PaintCommandBuffer &beginPaint();
+    /** Adds an empty drawing layer above the existing ones. */
+    PaintLayerId addPaintLayer();
 
-    /** Hands the buffer from beginPaint() to the renderer, replacing the previous drawing. */
-    void endPaint();
+    /** Removes a layer and its drawing. */
+    void removePaintLayer(PaintLayerId id);
+
+    /** Resets and returns a layer's buffer to record its next drawing into; call endPaint() when done. */
+    PaintCommandBuffer &beginPaint(PaintLayerId id);
+
+    /** Hands a layer's buffer from beginPaint() to the renderer, replacing that layer's previous drawing. */
+    void endPaint(PaintLayerId id);
 
     // Images
     // ============================================
@@ -182,6 +189,15 @@ class EmuDisplay : public QQuickItem
     /** Sets the implicit size and areaSize(). */
     void setArea(QSize size);
 
+    struct PaintLayer
+    {
+        PaintLayerId id;
+        std::unique_ptr<PaintCommandBuffer> buffer;
+        // Set by endPaint(); the renderer takes the buffer and resets this.
+        bool pending{false};
+    };
+    PaintLayer &paintLayer(PaintLayerId id);
+
     QCanvasPainterItem *m_painterItem;
     QPointer<EmuContext> m_context;
 
@@ -197,9 +213,10 @@ class EmuDisplay : public QQuickItem
     bool m_showEmu{true};
     // While set, the renderer requests another frame after each one; set while a ROM is running.
     bool m_frameLoop{false};
-    // Recorded on the GUI thread; swapped with the renderer's buffer while m_paintPending is set.
-    std::unique_ptr<PaintCommandBuffer> m_paintBuffer{std::make_unique<PaintCommandBuffer>()};
-    bool m_paintPending{false};
+    // Bottom to top; recorded on the GUI thread, and synced to the renderer while m_paintLayersChanged is set.
+    std::vector<PaintLayer> m_paintLayers;
+    bool m_paintLayersChanged{false};
+    PaintLayerId m_nextPaintLayerId{1};
     // Recorded on the GUI thread; handed to the renderer's queue in synchronizeData().
     PaintImageQueue m_imageQueue;
 

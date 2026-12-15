@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include <QtCanvasPainter/QCanvasOffscreenCanvas>
 #include <QtCanvasPainter/QCanvasPainterItem>
@@ -44,11 +45,19 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     // Set in synchronizeData(); only copied on the render thread, and checked on the GUI thread.
     QPointer<EmuDisplay> m_display;
 
-    // Drawing layer, kept separate from the game frame like on Windows.
-    std::unique_ptr<PaintCommandBuffer> m_paintBuffer;
-    QCanvasOffscreenCanvas m_paintLayer;
-    // Set when the layer must be redrawn: a new buffer arrived, or the layer was recreated.
-    bool m_paintLayerDirty{false};
+    // Drawing layers, each with its own canvas so a clear only affects its own layer, like on Windows.
+    struct PaintLayer
+    {
+        PaintLayerId id;
+        std::unique_ptr<PaintCommandBuffer> buffer;
+        QCanvasOffscreenCanvas canvas;
+        // Set when the canvas must be redrawn: a new buffer arrived, or the canvas was recreated.
+        bool dirty{true};
+    };
+    // Bottom to top, in the display's order.
+    std::vector<PaintLayer> m_paintLayers;
+    // Canvases of removed layers; destroyed in prePaint(), which has the painter.
+    std::vector<QCanvasOffscreenCanvas> m_droppedCanvases;
     qreal m_devicePixelRatio{1.0};
 
     // Lua images; the queue holds the last operations taken from the display until the next swap.
@@ -58,6 +67,6 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     bool m_imageOpsPending{false};
     // Set when the display had more operations while the last ones were still pending.
     bool m_imageOpsDeferred{false};
-    // Set when a new paint buffer arrived; the image store must learn which images it draws.
-    bool m_liveBufferChanged{false};
+    // Set when the layers changed; the image store must learn which images they draw.
+    bool m_liveBuffersChanged{false};
 };

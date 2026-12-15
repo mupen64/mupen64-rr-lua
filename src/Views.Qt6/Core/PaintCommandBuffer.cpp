@@ -158,8 +158,8 @@ void PaintCommandBuffer::replay(
                            if (cmd.center)
                            {
                                // draw ninesliced image
-                               const NineSlice::SliceList slices =
-                                   NineSlice::compute(cmd.source, *cmd.center, cmd.destination, cmd.transform, transform);
+                               const NineSlice::SliceList slices = NineSlice::compute(
+                                   cmd.source, *cmd.center, cmd.destination, cmd.transform, transform);
                                for (const NineSlice::Slice &slice : slices.view())
                                    painter->drawImage(*image, slice.source, slice.destination);
                            }

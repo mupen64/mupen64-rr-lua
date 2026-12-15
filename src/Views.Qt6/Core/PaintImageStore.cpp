@@ -31,11 +31,11 @@ void PaintImageStore::destroy(QCanvasPainter *painter, PaintImageId id)
     release(painter, id);
 }
 
-void PaintImageStore::setLiveBuffer(QCanvasPainter *painter, const PaintCommandBuffer &buffer)
+void PaintImageStore::setLiveBuffers(QCanvasPainter *painter, std::span<const PaintCommandBuffer *const> buffers)
 {
     // check which images we're using
     m_liveImages.clear();
-    buffer.collectImages(m_liveImages);
+    for (const PaintCommandBuffer *buffer : buffers) buffer->collectImages(m_liveImages);
     std::ranges::sort(m_liveImages);
 
     // clear any duplicates

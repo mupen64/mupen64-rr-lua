@@ -8,8 +8,14 @@
 
 #include <Common.Views/LuaHints.hpp>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <utility>
 #include <qabstractitemmodel.h>
+#include <QGuiApplication>
+#include <QQuickWindow>
+#include <QScreen>
 #include <QHash>
 #include <QHashFunctions>
 #include <QObject>
@@ -28,6 +34,9 @@ template <LuaEvent Key, class... Args> struct Dispatch
 
 LuaInstanceManager::LuaInstanceManager(QObject *parent) : QAbstractListModel(parent)
 {
+    m_paintClock.setTimerType(Qt::PreciseTimer);
+    connect(&m_paintClock, &QTimer::timeout, this, [this] { paintAll(false); });
+    followRefreshRate();
 }
 
 LuaInstanceManager::~LuaInstanceManager()
@@ -99,8 +108,6 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
 
     if (m_context)
     {
-        // emitted on the GUI thread, so it costs the core nothing
-        connect(m_context, &EmuContext::displayFrame, this, Dispatch<LuaEvent::UpdateScreen>{this});
         connect(m_context, &EmuContext::emuStopping, this, &LuaInstanceManager::storeAndStopAll);
         connect(m_context, &EmuContext::emuLaunched, this, &LuaInstanceManager::restoreStored);
         for (size_t i = 0; i < m_handlerCounts.size(); ++i)
@@ -196,7 +203,54 @@ void LuaInstanceManager::setMainDisplay(EmuDisplay *display)
     if (m_mainDisplay == display) return;
     m_mainDisplay = display;
     for (auto *inst : m_instances) inst->setMainDisplay(display);
+
+    disconnect(m_displayWindowConnection);
+    if (m_mainDisplay)
+        m_displayWindowConnection =
+            connect(m_mainDisplay, &QQuickItem::windowChanged, this, &LuaInstanceManager::followRefreshRate);
+    followRefreshRate();
+
     mainDisplayChanged();
+}
+
+void LuaInstanceManager::paintNow()
+{
+    paintAll(true);
+}
+
+void LuaInstanceManager::paintAll(bool force)
+{
+    const auto now = std::chrono::steady_clock::now();
+    // a copy, as a handler's error stops its script, which other scripts must not notice mid-loop
+    const auto instances = m_instances;
+    for (auto *inst : instances) inst->paintWindows(now, force);
+}
+
+void LuaInstanceManager::updatePaintClock()
+{
+    const bool anyRunning = std::ranges::any_of(m_instances, &LuaInstance::isRunning);
+    if (anyRunning && !m_paintClock.isActive())
+        m_paintClock.start();
+    else if (!anyRunning)
+        m_paintClock.stop();
+}
+
+void LuaInstanceManager::followRefreshRate()
+{
+    disconnect(m_screenConnection);
+    disconnect(m_refreshRateConnection);
+
+    QQuickWindow *window = m_mainDisplay ? m_mainDisplay->window() : nullptr;
+    QScreen *screen = window ? window->screen() : QGuiApplication::primaryScreen();
+    if (window)
+        m_screenConnection = connect(window, &QWindow::screenChanged, this, &LuaInstanceManager::followRefreshRate);
+    if (screen)
+        m_refreshRateConnection =
+            connect(screen, &QScreen::refreshRateChanged, this, &LuaInstanceManager::followRefreshRate);
+
+    const qreal rate = screen && screen->refreshRate() > 0 ? screen->refreshRate() : 60.0;
+    // rounded up: a tick shorter than a frame would make a target of the refresh rate skip every other tick
+    m_paintClock.setInterval(static_cast<int>(std::ceil(1000.0 / rate)));
 }
 
 void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
@@ -217,6 +271,7 @@ void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
     connect(inst, &LuaInstance::nameChanged, this, notifyRowChanged);
     connect(inst, &LuaInstance::pathChanged, this, notifyRowChanged);
     connect(inst, &LuaInstance::handlerCountChanged, this, &LuaInstanceManager::onHandlerCountChanged);
+    connect(inst, &LuaInstance::runningChanged, this, &LuaInstanceManager::updatePaintClock);
 }
 
 LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart)

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -31,8 +32,8 @@ class PaintImageStore
     /** Destroys an image's canvas, keeping it until the live buffer no longer draws it. */
     void destroy(QCanvasPainter *painter, PaintImageId id);
 
-    /** Sets the buffer on display, releasing destroyed images that it doesn't draw. */
-    void setLiveBuffer(QCanvasPainter *painter, const PaintCommandBuffer &buffer);
+    /** Sets the buffers on display, releasing destroyed images that they don't draw. */
+    void setLiveBuffers(QCanvasPainter *painter, std::span<const PaintCommandBuffer *const> buffers);
 
     /** Destroys every canvas. */
     void clear(QCanvasPainter *painter);

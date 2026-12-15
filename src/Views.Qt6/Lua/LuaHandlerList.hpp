@@ -21,6 +21,8 @@ class LuaHandlerList
   public:
     /** Called with each handler error; returns whether to keep invoking the remaining handlers. */
     using OnError = std::function<bool(const sol::error &)>;
+    /** Called before each handler runs. */
+    using BeforeEach = std::function<void()>;
 
     void add(lua_State *L, const sol::main_reference &func, const sol::reference &messageHandler);
     /** Removes one registration of `func`; returns false if it was not registered. */
@@ -33,7 +35,7 @@ class LuaHandlerList
      * @brief Calls each handler with the top `nargs` values on the Lua stack, then pops them.
      * @return false if any handler raised an error.
      */
-    bool invoke(lua_State *L, int nargs, const OnError &onError);
+    bool invoke(lua_State *L, int nargs, const OnError &onError, const BeforeEach &beforeEach = {});
 
   private:
     std::vector<sol::main_protected_function> m_handlers;

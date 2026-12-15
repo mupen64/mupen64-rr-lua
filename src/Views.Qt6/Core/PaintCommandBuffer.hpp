@@ -27,6 +27,9 @@
 /** Identifies a Lua image within one display; 0 is never a valid id. */
 using PaintImageId = uint32_t;
 
+/** Identifies a drawing layer within one display; 0 is never a valid id. */
+using PaintLayerId = uint64_t;
+
 class PaintImageStore;
 
 // analogous to Lua PainterStrokeStyle

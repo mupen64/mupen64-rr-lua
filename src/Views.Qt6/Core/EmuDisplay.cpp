@@ -85,18 +85,42 @@ void EmuDisplay::setShowEmu(bool showEmu)
     showEmuChanged();
 }
 
-PaintCommandBuffer &EmuDisplay::beginPaint()
+PaintLayerId EmuDisplay::addPaintLayer()
 {
-    // the renderer may have handed back its old buffer, or the last one may never have been picked up
-    (*m_paintBuffer).reset();
-    return *m_paintBuffer;
+    const PaintLayerId id = m_nextPaintLayerId++;
+    m_paintLayers.push_back({.id = id, .buffer = std::make_unique<PaintCommandBuffer>()});
+    // an empty layer draws nothing, so the renderer can pick it up with the next drawing
+    return id;
 }
 
-void EmuDisplay::endPaint()
+void EmuDisplay::removePaintLayer(PaintLayerId id)
 {
-    m_paintPending = true;
+    std::erase_if(m_paintLayers, [id](const PaintLayer &layer) { return layer.id == id; });
+    m_paintLayersChanged = true;
+    m_painterItem->update();
+}
+
+PaintCommandBuffer &EmuDisplay::beginPaint(PaintLayerId id)
+{
+    // the renderer may have handed back its old buffer, or the last one may never have been picked up
+    PaintCommandBuffer &buffer = *paintLayer(id).buffer;
+    buffer.reset();
+    return buffer;
+}
+
+void EmuDisplay::endPaint(PaintLayerId id)
+{
+    paintLayer(id).pending = true;
+    m_paintLayersChanged = true;
     // not covered by the frame loop while no ROM is running
     m_painterItem->update();
+}
+
+EmuDisplay::PaintLayer &EmuDisplay::paintLayer(PaintLayerId id)
+{
+    auto it = std::ranges::find(m_paintLayers, id, &PaintLayer::id);
+    Q_ASSERT(it != m_paintLayers.end());
+    return *it;
 }
 
 PaintImageId EmuDisplay::createImage(QSize size)
@@ -131,8 +155,10 @@ void EmuDisplay::discardImagePaint()
 
 void EmuDisplay::destroyImage(PaintImageId id)
 {
-    // the buffer may hold a drawing not yet handed over, or one being recorded
-    m_imageQueue.destroy(id, m_paintBuffer->drawsImage(id));
+    // the buffers may hold drawings not yet handed over, or one being recorded
+    const bool drawn =
+        std::ranges::any_of(m_paintLayers, [id](const PaintLayer &layer) { return layer.buffer->drawsImage(id); });
+    m_imageQueue.destroy(id, drawn);
     m_painterItem->update();
 }
 

@@ -11,6 +11,7 @@
 #include <QString>
 #include <qqmlintegration.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -103,6 +104,12 @@ class LuaInstance : public QObject
     LuaWindow *findWindow(std::string_view id) const;
     /** Takes ownership of a script-owned window until the script stops. */
     LuaWindow *addWindow(std::unique_ptr<LuaWindow> window);
+
+    /**
+     * @brief Paints the main window and this script's windows that are due.
+     * @param force Paints every window, ignoring target frame rates.
+     */
+    void paintWindows(std::chrono::steady_clock::time_point now, bool force);
 
     /** Input polls since this instance started (emu.inputcount). */
     quint64 inputCount() const;

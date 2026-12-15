@@ -10,6 +10,7 @@
 #include <QAbstractListModel>
 #include <QList>
 #include <QPointer>
+#include <QTimer>
 #include <qqmlintegration.h>
 
 #include <Core/Types.hpp>
@@ -70,6 +71,9 @@ class LuaInstanceManager : public QAbstractListModel
 
     template <LuaEvent Key, class... Args> void dispatchEvent(Args &&...args);
 
+    /** Runs `atpaint` for every script's windows now, ignoring their target frame rates; e.g. before a capture. */
+    void paintNow();
+
   signals:
     void countChanged();
     void contextChanged();
@@ -88,6 +92,13 @@ class LuaInstanceManager : public QAbstractListModel
     /** Restarts the scripts stopped by storeAndStopAll(). */
     void restoreStored();
 
+    /** Runs `atpaint` for the windows that are due, or all of them if `force` is set. */
+    void paintAll(bool force);
+    /** Runs the paint clock while any script is running. */
+    void updatePaintClock();
+    /** Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
+    void followRefreshRate();
+
     QList<LuaInstance *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
     QPointer<EmuDisplay> m_mainDisplay{nullptr};
@@ -98,6 +109,12 @@ class LuaInstanceManager : public QAbstractListModel
 
     // scripts stopped with emulation, restarted when it launches again
     QList<QPointer<LuaInstance>> m_storedInstances;
+
+    // Drives `atpaint` independently of emulation, like the draw clock on Windows.
+    QTimer m_paintClock;
+    QMetaObject::Connection m_displayWindowConnection;
+    QMetaObject::Connection m_screenConnection;
+    QMetaObject::Connection m_refreshRateConnection;
 };
 
 template <LuaEvent Key, class... Args> void LuaInstanceManager::dispatchEvent(Args &&...args)

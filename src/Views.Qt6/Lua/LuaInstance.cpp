@@ -108,6 +108,17 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
     m_hints.emplace(key, value);
 }
 
+void LuaInstance::paintWindows(std::chrono::steady_clock::time_point now, bool force)
+{
+    if (!m_lua || !m_running || m_stopRequested) return;
+
+    // like Windows, atupdatescreen runs at the main window's paint rate, so the main window is needed even unused
+    if (mainWindow()->paint(now, force)) invokeHandlers(LuaEvent::UpdateScreen);
+
+    // by index, as a handler can create windows
+    for (size_t i = 0; i < m_windows.size(); ++i) m_windows[i]->paint(now, force);
+}
+
 quint64 LuaInstance::inputCount() const
 {
     const auto *ctx = EmuContext::instance();

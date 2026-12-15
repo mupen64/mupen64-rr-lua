@@ -8,10 +8,12 @@
 #include "PaintCommandBuffer.hpp"
 #include "VideoSource.hpp"
 
+#include <algorithm>
+
 #include <QGuiApplication>
 #include <QQuickWindow>
 
-EmuDisplayRenderer::EmuDisplayRenderer() : m_paintBuffer(std::make_unique<PaintCommandBuffer>())
+EmuDisplayRenderer::EmuDisplayRenderer()
 {
 }
 EmuDisplayRenderer::~EmuDisplayRenderer()
@@ -34,13 +36,35 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
     m_frameLoop = display->m_frameLoop;
     m_display = display;
 
-    // take the newest drawing; the display gets the old buffer back to record into
-    if (display->m_paintPending)
+    // follow the display's layers, taking each newest drawing; the display gets the old buffer back to record into
+    if (display->m_paintLayersChanged)
     {
-        display->m_paintPending = false;
-        std::swap(m_paintBuffer, display->m_paintBuffer);
-        m_paintLayerDirty = true;
-        m_liveBufferChanged = true;
+        display->m_paintLayersChanged = false;
+
+        std::vector<PaintLayer> layers;
+        layers.reserve(display->m_paintLayers.size());
+        for (auto &source : display->m_paintLayers)
+        {
+            auto it = std::ranges::find(m_paintLayers, source.id, &PaintLayer::id);
+            PaintLayer layer = it != m_paintLayers.end()
+                                   ? std::move(*it)
+                                   : PaintLayer{.id = source.id, .buffer = std::make_unique<PaintCommandBuffer>()};
+            if (it != m_paintLayers.end()) m_paintLayers.erase(it);
+
+            if (source.pending)
+            {
+                source.pending = false;
+                std::swap(layer.buffer, source.buffer);
+                layer.dirty = true;
+            }
+            layers.push_back(std::move(layer));
+        }
+
+        // whatever is left was removed from the display
+        for (auto &removed : m_paintLayers)
+            if (!removed.canvas.isNull()) m_droppedCanvases.push_back(std::move(removed.canvas));
+        m_paintLayers = std::move(layers);
+        m_liveBuffersChanged = true;
     }
     // take the pending image operations; the display gets the applied ones back to reuse their buffers
     if (!display->m_imageQueue.isEmpty())
@@ -61,11 +85,17 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
 }
 void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
-    // before the image operations, so destroying an image the new drawing uses is deferred
-    if (m_liveBufferChanged)
+    for (auto &canvas : m_droppedCanvases) painter->destroyCanvas(canvas);
+    m_droppedCanvases.clear();
+
+    // before the image operations, so destroying an image the new drawings use is deferred
+    if (m_liveBuffersChanged)
     {
-        m_liveBufferChanged = false;
-        m_imageStore.setLiveBuffer(painter, *m_paintBuffer);
+        m_liveBuffersChanged = false;
+        std::vector<const PaintCommandBuffer *> buffers;
+        buffers.reserve(m_paintLayers.size());
+        for (const auto &layer : m_paintLayers) buffers.push_back(layer.buffer.get());
+        m_imageStore.setLiveBuffers(painter, buffers);
     }
 
     // images first, so this frame's drawing sees them
@@ -89,34 +119,37 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
         }
     }
 
-    // Delete the offscreen canvas if we have no paint buffer to play on it
-    if (m_paintBuffer->isEmpty())
-    {
-        if (!m_paintLayer.isNull()) painter->destroyCanvas(m_paintLayer);
-        return;
-    }
-
-    // offscreen canvases always render at a device pixel ratio of 1, so size and scale it to match the screen
+    // offscreen canvases always render at a device pixel ratio of 1, so size and scale them to match the screen
     const QSizeF logicalSize(width(), height());
     const QSize pixelSize = (logicalSize * m_devicePixelRatio).toSize();
-    if (pixelSize.isEmpty()) return;
-    if (m_paintLayer.size() != pixelSize)
+    const QTransform base = QTransform::fromScale(m_devicePixelRatio, m_devicePixelRatio);
+
+    for (auto &layer : m_paintLayers)
     {
-        if (!m_paintLayer.isNull()) painter->destroyCanvas(m_paintLayer);
-        m_paintLayer = painter->createCanvas(pixelSize);
-        m_paintLayer.setFillColor(Qt::transparent);
-        m_paintLayerDirty = true;
+        // an empty layer draws nothing, so it needs no canvas
+        if (layer.buffer->isEmpty() || pixelSize.isEmpty())
+        {
+            if (!layer.canvas.isNull()) painter->destroyCanvas(layer.canvas);
+            layer.dirty = true;
+            continue;
+        }
+
+        if (layer.canvas.size() != pixelSize)
+        {
+            if (!layer.canvas.isNull()) painter->destroyCanvas(layer.canvas);
+            layer.canvas = painter->createCanvas(pixelSize);
+            layer.canvas.setFillColor(Qt::transparent);
+            layer.dirty = true;
+        }
+
+        // the canvas keeps its contents, so only redraw when it changes
+        if (!layer.dirty) continue;
+        layer.dirty = false;
+
+        beginCanvasPainting(layer.canvas);
+        layer.buffer->replay(painter, logicalSize, base, &m_imageStore);
+        endCanvasPainting();
     }
-
-    // the layer keeps its contents, so only redraw when it changes
-    if (!m_paintLayerDirty) return;
-    m_paintLayerDirty = false;
-
-    // repaint the Lua graphics
-    beginCanvasPainting(m_paintLayer);
-    m_paintBuffer->replay(
-        painter, logicalSize, QTransform::fromScale(m_devicePixelRatio, m_devicePixelRatio), &m_imageStore);
-    endCanvasPainting();
 }
 void EmuDisplayRenderer::paint(QCanvasPainter *painter)
 {
@@ -129,10 +162,11 @@ void EmuDisplayRenderer::paint(QCanvasPainter *painter)
         painter->drawImage(emuImage, 0, 0, m_emuFrame.width(), m_emuFrame.height());
     }
 
-    if (!m_paintLayer.isNull())
+    for (const auto &layer : m_paintLayers)
     {
+        if (layer.canvas.isNull()) continue;
         // canvas textures hold premultiplied alpha
-        auto paintImage = painter->addImage(m_paintLayer, QCanvasPainter::ImageFlag::Premultiplied);
+        auto paintImage = painter->addImage(layer.canvas, QCanvasPainter::ImageFlag::Premultiplied);
         painter->drawImage(paintImage, 0, 0, width(), height());
     }
 
