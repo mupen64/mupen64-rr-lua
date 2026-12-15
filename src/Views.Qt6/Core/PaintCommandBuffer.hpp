@@ -7,7 +7,6 @@
 
 #include <optional>
 #include <span>
-#include <stack>
 #include <variant>
 #include <vector>
 
@@ -38,7 +37,8 @@ struct PaintStrokeParams
 struct PaintTextParams
 {
     QFont font;
-    double lineHeight;
+    // multiple of the font size; nullopt for the font's natural line height
+    std::optional<double> lineHeight;
     bool antialias;
     bool fit;
     // align_x in Lua
@@ -64,9 +64,9 @@ class PaintCommandBuffer
     void reset();
 
     /**
-     * @brief Replays all recorded commands to a QCanvasPainter.
+     * @brief Replays all recorded commands to a QCanvasPainter whose target is targetSize large.
      */
-    void replay(QCanvasPainter *painter);
+    void replay(QCanvasPainter *painter, QSizeF targetSize) const;
 
     // UTILITY OPERATIONS
     // ===================================
@@ -141,6 +141,11 @@ class PaintCommandBuffer
     void polygon(std::span<const QPointF> points);
 
   private:
+    struct TextRun;
+
+    /** Draws a text run under a fill command's transform, using the current fill style. */
+    static void replayText(QCanvasPainter *painter, const TextRun &run, const QTransform &transform);
+
     /** Resets the state stack to its base entry. */
     void resetStack();
 
@@ -204,7 +209,7 @@ class PaintCommandBuffer
     using Command = std::variant<CmdClear, CmdSetClip, CmdFill, CmdStroke>;
 
     // current state
-    std::stack<StackState, std::vector<StackState>> m_stateStack;
+    std::vector<StackState> m_stateStack;
     qsizetype m_pathStart;
     size_t m_textStart;
     size_t m_scopeCommandStart;

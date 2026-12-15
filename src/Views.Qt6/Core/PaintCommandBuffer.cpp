@@ -9,6 +9,24 @@
 #include <cmath>
 #include <numbers>
 
+#include <QFontMetricsF>
+
+#include <QFontMetricsF>
+
+namespace
+{
+template <class... Ts> struct Overloaded : Ts...
+{
+    using Ts::operator()...;
+};
+
+/** Font size in canvas units, which are device-independent pixels at 96 DPI. */
+double fontPixelSize(const QFont &font)
+{
+    return font.pixelSize() > 0 ? font.pixelSize() : font.pointSizeF() * 96.0 / 72.0;
+}
+} // namespace
+
 PaintCommandBuffer::PaintCommandBuffer()
 {
     reset();
@@ -30,8 +48,160 @@ void PaintCommandBuffer::reset()
 
 void PaintCommandBuffer::resetStack()
 {
-    m_stateStack = {};
-    m_stateStack.push({.transform = QTransform(), .alpha = 1.0, .clip = std::nullopt});
+    m_stateStack.clear();
+    m_stateStack.push_back({.transform = QTransform(), .alpha = 1.0, .clip = std::nullopt});
+}
+
+void PaintCommandBuffer::replay(QCanvasPainter *painter, QSizeF targetSize) const
+{
+    // clips are applied in device space; QCanvasPainter's save()/restore() is avoided as it breaks clipping
+    std::optional<QRectF> clip;
+    bool clippedOut = false;
+    const auto applyClip = [&] {
+        painter->resetTransform();
+        clippedOut = clip && clip->isEmpty();
+        // an empty clip rect would disable clipping instead, so those draws are skipped above
+        if (clip && !clippedOut)
+            painter->setClipRect(*clip);
+        else
+            painter->resetClipping();
+    };
+    const auto applyStyle = [&](const PaintStyle &style, bool stroke) {
+        std::visit(
+            [&](const auto &value) {
+                if (stroke)
+                    painter->setStrokeStyle(value);
+                else
+                    painter->setFillStyle(value);
+            },
+            style);
+    };
+
+    painter->setGlobalAlpha(1.0);
+    applyClip();
+
+    for (const Command &command : m_commands)
+    {
+        std::visit(Overloaded{
+                       [&](const CmdClear &cmd) {
+                           // ignores the clip, like Windows
+                           const QRectF bounds(QPointF(0, 0), targetSize);
+                           painter->resetTransform();
+                           painter->resetClipping();
+                           painter->setGlobalAlpha(1.0);
+                           painter->clearRect(bounds);
+                           if (cmd.color.alpha() > 0)
+                           {
+                               painter->setFillStyle(cmd.color);
+                               painter->fillRect(bounds);
+                           }
+                           applyClip();
+                       },
+                       [&](const CmdSetClip &cmd) {
+                           clip = cmd.rect;
+                           applyClip();
+                       },
+                       [&](const CmdFill &cmd) {
+                           if (clippedOut) return;
+                           // the transform must be set first so gradients are positioned in local coordinates
+                           painter->setTransform(cmd.transform);
+                           painter->setGlobalAlpha(cmd.alpha);
+                           applyStyle(cmd.style, false);
+                           if (cmd.pathCount > 0)
+                           {
+                               painter->beginPath();
+                               painter->addPath(m_path, cmd.pathStart, cmd.pathCount);
+                               painter->fill();
+                           }
+                           for (size_t i = cmd.textStart; i < cmd.textStart + cmd.textCount; ++i)
+                               replayText(painter, m_textRuns[i], cmd.transform);
+                       },
+                       [&](const CmdStroke &cmd) {
+                           if (clippedOut) return;
+                           painter->setTransform(cmd.transform);
+                           painter->setGlobalAlpha(cmd.alpha);
+                           applyStyle(cmd.style, true);
+                           painter->setLineWidth(cmd.params.width);
+                           painter->setLineCap(cmd.params.lineCap);
+                           painter->setLineJoin(cmd.params.lineJoin);
+                           painter->setMiterLimit(cmd.params.miterLimit);
+                           painter->beginPath();
+                           painter->addPath(m_path, cmd.pathStart, cmd.pathCount);
+                           painter->stroke();
+                       },
+                   },
+            command);
+    }
+
+    // leave the painter as we found it
+    clip.reset();
+    applyClip();
+    painter->setGlobalAlpha(1.0);
+}
+
+void PaintCommandBuffer::replayText(QCanvasPainter *painter, const TextRun &run, const QTransform &transform)
+{
+    using enum QCanvasPainter::TextAlign;
+    using enum QCanvasPainter::TextBaseline;
+
+    const auto &params = run.params;
+    const QRectF &rect = run.rect;
+    if (run.text.isEmpty() || !(rect.width() > 0) || !(rect.height() > 0)) return;
+
+    painter->setFont(params.font);
+    painter->setTextAntialias(params.antialias ? 1.0 : 0.0);
+
+    // setTextLineHeight() adds to the natural line height in pixels; Lua gives a multiple of the font size.
+    // the canvas rounds the natural line height up to whole pixels
+    double lineOffset = 0;
+    if (params.lineHeight)
+    {
+        const double natural = std::ceil(QFontMetricsF(params.font).lineSpacing());
+        lineOffset = (*params.lineHeight * fontPixelSize(params.font)) - natural;
+    }
+    painter->setTextLineHeight(lineOffset);
+
+    if (!params.fit)
+    {
+        painter->setTextAlign(params.align);
+        painter->setTextBaseline(params.baseline);
+        painter->setTextWrapMode(params.wrap);
+        painter->fillText(run.text, rect);
+        return;
+    }
+
+    // like Windows: lay out unconstrained, scale down uniformly to fit, then align the scaled box
+    painter->setTextAlign(Left);
+    painter->setTextBaseline(Top);
+    painter->setTextWrapMode(QCanvasPainter::WrapMode::NoWrap);
+    const QRectF bounds = painter->textBoundingBox(run.text, 0, 0);
+
+    // Compute necessary scale
+    double scale = 1.0;
+    if (bounds.width() > 0) scale = std::min(scale, rect.width() / bounds.width());
+    if (bounds.height() > 0) scale = std::min(scale, rect.height() / bounds.height());
+
+    // determine text position inside scaled box
+    const double slackX = rect.width() - bounds.width() * scale;
+    const double slackY = rect.height() - bounds.height() * scale;
+    double x = rect.left();
+    double y = rect.top();
+    if (params.align == Center)
+        x += slackX / 2;
+    else if (params.align == Right)
+        x += slackX;
+    if (params.baseline == Middle)
+        y += slackY / 2;
+    else if (params.baseline == Bottom)
+        y += slackY;
+
+    // use the new transform to render the text, then restore
+    QTransform fitted = transform;
+    fitted.translate(x, y);
+    fitted.scale(scale, scale);
+    painter->setTransform(fitted);
+    painter->fillText(run.text, -bounds.x(), -bounds.y());
+    painter->setTransform(transform);
 }
 
 // UTILITY OPERATIONS
@@ -40,7 +210,7 @@ void PaintCommandBuffer::resetStack()
 void PaintCommandBuffer::newScope()
 {
     // the clip reset belongs to the previous scope, so it survives discardScope()
-    if (m_stateStack.top().clip) m_commands.emplace_back(CmdSetClip{.rect = std::nullopt});
+    if (m_stateStack.back().clip) m_commands.emplace_back(CmdSetClip{.rect = std::nullopt});
 
     resetStack();
     beginPath();
@@ -100,20 +270,20 @@ void PaintCommandBuffer::arc(QPointF center, double radius, double startAngle, d
 {
     // normalize the sweep like Windows: zero adds nothing, multiples of 2pi make a full turn, otherwise wrap into
     // (0, 2pi) in the requested direction
-    constexpr double two_pi = 2 * std::numbers::pi;
+    constexpr double twoPi = 2 * std::numbers::pi;
     constexpr double epsilon = 1e-6;
 
     if (radius == 0) return;
     const double delta = endAngle - startAngle;
     if (std::abs(delta) < epsilon) return;
 
-    double sweep = std::fmod(delta, two_pi);
+    double sweep = std::fmod(delta, twoPi);
     if (std::abs(sweep) < epsilon)
-        sweep = ccw ? -two_pi : two_pi;
+        sweep = ccw ? -twoPi : twoPi;
     else if (ccw && sweep > 0)
-        sweep -= two_pi;
+        sweep -= twoPi;
     else if (!ccw && sweep < 0)
-        sweep += two_pi;
+        sweep += twoPi;
 
     m_path.arc(center, radius, startAngle, startAngle + sweep,
         ccw ? QCanvasPainter::PathWinding::CounterClockWise : QCanvasPainter::PathWinding::ClockWise,
@@ -130,7 +300,7 @@ void PaintCommandBuffer::closePath()
 
 void PaintCommandBuffer::save()
 {
-    m_stateStack.push(m_stateStack.top());
+    m_stateStack.push_back(m_stateStack.back());
 }
 
 bool PaintCommandBuffer::restore()
@@ -138,42 +308,42 @@ bool PaintCommandBuffer::restore()
     // the bottom entry is the base state, not a save()
     if (m_stateStack.size() <= 1) return false;
 
-    const auto old_clip = m_stateStack.top().clip;
-    m_stateStack.pop();
-    const auto &new_clip = m_stateStack.top().clip;
+    const auto oldClip = m_stateStack.back().clip;
+    m_stateStack.pop_back();
+    const auto &newClip = m_stateStack.back().clip;
 
-    if (new_clip != old_clip) m_commands.emplace_back(CmdSetClip{.rect = new_clip});
+    if (newClip != oldClip) m_commands.emplace_back(CmdSetClip{.rect = newClip});
     return true;
 }
 
 QTransform PaintCommandBuffer::transform() const
 {
-    return m_stateStack.top().transform;
+    return m_stateStack.back().transform;
 }
 
 void PaintCommandBuffer::setTransform(const QTransform &txf)
 {
-    m_stateStack.top().transform = txf;
+    m_stateStack.back().transform = txf;
 }
 
 double PaintCommandBuffer::alpha() const
 {
-    return m_stateStack.top().alpha;
+    return m_stateStack.back().alpha;
 }
 
 void PaintCommandBuffer::setAlpha(double alpha)
 {
-    m_stateStack.top().alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0, 1.0) : 1.0;
+    m_stateStack.back().alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0, 1.0) : 1.0;
 }
 
 std::optional<QRectF> PaintCommandBuffer::clip() const
 {
-    return m_stateStack.top().clip;
+    return m_stateStack.back().clip;
 }
 
 void PaintCommandBuffer::addClip(QRectF rect)
 {
-    auto &state = m_stateStack.top();
+    auto &state = m_stateStack.back();
 
     // like Windows: clip to the device-space bounding box, intersected with the current clip
     const QRectF device = state.transform.mapRect(rect.normalized());
@@ -184,17 +354,17 @@ void PaintCommandBuffer::addClip(QRectF rect)
 
 void PaintCommandBuffer::translate(QPointF offset)
 {
-    m_stateStack.top().transform.translate(offset.x(), offset.y());
+    m_stateStack.back().transform.translate(offset.x(), offset.y());
 }
 
 void PaintCommandBuffer::rotate(double angle)
 {
-    m_stateStack.top().transform.rotateRadians(angle);
+    m_stateStack.back().transform.rotateRadians(angle);
 }
 
 void PaintCommandBuffer::scale(QSizeF factor)
 {
-    m_stateStack.top().transform.scale(factor.width(), factor.height());
+    m_stateStack.back().transform.scale(factor.width(), factor.height());
 }
 
 // RENDERING OPERATIONS
@@ -202,42 +372,48 @@ void PaintCommandBuffer::scale(QSizeF factor)
 
 void PaintCommandBuffer::fill(const PaintStyle &style)
 {
-    const qsizetype path_count = m_path.commandsSize() - m_pathStart;
-    const size_t text_count = m_textRuns.size() - m_textStart;
-    if (path_count == 0 && text_count == 0) return;
+    const qsizetype pathCount = m_path.commandsSize() - m_pathStart;
+    const size_t textCount = m_textRuns.size() - m_textStart;
+    if (pathCount == 0 && textCount == 0) return;
 
-    const auto &state = m_stateStack.top();
+    const auto &state = m_stateStack.back();
     m_commands.emplace_back(CmdFill{
         .transform = state.transform,
         .style = style,
         .alpha = state.alpha,
         .pathStart = m_pathStart,
-        .pathCount = path_count,
+        .pathCount = pathCount,
         .textStart = m_textStart,
-        .textCount = text_count,
+        .textCount = textCount,
     });
 }
 
 void PaintCommandBuffer::stroke(const PaintStyle &style, const PaintStrokeParams &strokeParams)
 {
     // text is never stroked
-    const qsizetype path_count = m_path.commandsSize() - m_pathStart;
-    if (path_count == 0) return;
+    const qsizetype pathCount = m_path.commandsSize() - m_pathStart;
+    if (pathCount == 0) return;
 
-    const auto &state = m_stateStack.top();
+    const auto &state = m_stateStack.back();
     m_commands.emplace_back(CmdStroke{
         .transform = state.transform,
         .style = style,
         .alpha = state.alpha,
         .params = strokeParams,
         .pathStart = m_pathStart,
-        .pathCount = path_count,
+        .pathCount = pathCount,
     });
 }
 
 void PaintCommandBuffer::text(QStringView text, const QRectF &rect, const PaintTextParams &textParams)
 {
-    m_textRuns.push_back({.text = text.toString(), .rect = rect, .params = textParams});
+    // QCanvasPainter ignores '\n'; only U+2028 breaks lines
+    QString converted = text.toString();
+    converted.replace(QStringLiteral("\r\n"), QChar(QChar::LineSeparator));
+    converted.replace(QChar('\r'), QChar(QChar::LineSeparator));
+    converted.replace(QChar('\n'), QChar(QChar::LineSeparator));
+
+    m_textRuns.push_back({.text = std::move(converted), .rect = rect, .params = textParams});
 }
 
 // COMPOSITE DRAWING OPERATIONS
