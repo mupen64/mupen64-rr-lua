@@ -188,12 +188,12 @@ EmuContext::EmuContext(QQuickItem *parent)
     // propagate signals from core
     m_core_params->callbacks.emu_launched_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::launchedChanged, value);
-        static const auto emuLaunchedSignal = QMetaMethod::fromSignal(&EmuContext::emuLaunched);
-        if (value) emitOnGuiBlocking(emuLaunchedSignal, [this] { emuLaunched(); });
+        static const auto s_emuLaunchedSignal = QMetaMethod::fromSignal(&EmuContext::emuLaunched);
+        if (value) emitOnGuiBlocking(s_emuLaunchedSignal, [this] { emuLaunched(); });
     };
     m_core_params->callbacks.emu_stopping = [&] {
-        static const auto emuStoppingSignal = QMetaMethod::fromSignal(&EmuContext::emuStopping);
-        emitOnGuiBlocking(emuStoppingSignal, [this] { emuStopping(); });
+        static const auto s_emuStoppingSignal = QMetaMethod::fromSignal(&EmuContext::emuStopping);
+        emitOnGuiBlocking(s_emuStoppingSignal, [this] { emuStopping(); });
     };
     m_core_params->callbacks.emu_paused_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::pausedChanged, value);
@@ -203,9 +203,9 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.vi = [&](bool) {
         if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
-        static const auto intervalSignal = QMetaMethod::fromSignal(&EmuContext::interval);
-        static const auto newVISignal = QMetaMethod::fromSignal(&EmuContext::newVI);
-        if (!isSignalConnected(intervalSignal) && !isSignalConnected(newVISignal)) return;
+        static const auto s_intervalSignal = QMetaMethod::fromSignal(&EmuContext::interval);
+        static const auto s_newVISignal = QMetaMethod::fromSignal(&EmuContext::newVI);
+        if (!isSignalConnected(s_intervalSignal) && !isSignalConnected(s_newVISignal)) return;
         invokeOnGuiBlocking([this] {
             interval();
             newVI();
@@ -216,35 +216,35 @@ EmuContext::EmuContext(QQuickItem *parent)
         // stash the raw input first, so joypad.get() in atinput sees this poll (as on Win32)
         luaStashControllerInput(index, *input);
         // run atinput and wait for it, so that joypad.set() calls made there apply to this poll
-        static const auto overrideInputSignal = QMetaMethod::fromSignal(&EmuContext::overrideInput);
-        emitOnGuiBlocking(overrideInputSignal, [this, index] { overrideInput(static_cast<int32_t>(index)); });
+        static const auto s_overrideInputSignal = QMetaMethod::fromSignal(&EmuContext::overrideInput);
+        emitOnGuiBlocking(s_overrideInputSignal, [this, index] { overrideInput(static_cast<int32_t>(index)); });
         // then apply any pending joypad.set() override, and stash the overridden input
         if (luaApplyControllerInput(index, input)) luaStashControllerInput(index, *input);
     };
     // these feed Lua handlers, so they block like on Win32; LuaInstanceManager only connects them while handlers exist
     m_core_params->callbacks.interval = [&] {
-        static const auto signal = QMetaMethod::fromSignal(&EmuContext::interval);
-        emitOnGuiBlocking(signal, [this] { interval(); });
+        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::interval);
+        emitOnGuiBlocking(s_signal, [this] { interval(); });
     };
     m_core_params->callbacks.save_state = [&] {
-        static const auto signal = QMetaMethod::fromSignal(&EmuContext::stateSaved);
-        emitOnGuiBlocking(signal, [this] { stateSaved(); });
+        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::stateSaved);
+        emitOnGuiBlocking(s_signal, [this] { stateSaved(); });
     };
     m_core_params->callbacks.load_state = [&] {
-        static const auto signal = QMetaMethod::fromSignal(&EmuContext::stateLoaded);
-        emitOnGuiBlocking(signal, [this] { stateLoaded(); });
+        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::stateLoaded);
+        emitOnGuiBlocking(s_signal, [this] { stateLoaded(); });
     };
     m_core_params->callbacks.reset = [&] {
-        static const auto signal = QMetaMethod::fromSignal(&EmuContext::emuReset);
-        emitOnGuiBlocking(signal, [this] { emuReset(); });
+        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::emuReset);
+        emitOnGuiBlocking(s_signal, [this] { emuReset(); });
     };
     m_core_params->callbacks.play_movie = [&] {
-        static const auto signal = QMetaMethod::fromSignal(&EmuContext::moviePlayed);
-        emitOnGuiBlocking(signal, [this] { moviePlayed(); });
+        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::moviePlayed);
+        emitOnGuiBlocking(s_signal, [this] { moviePlayed(); });
     };
     m_core_params->callbacks.stop_movie = [&] {
-        static const auto signal = QMetaMethod::fromSignal(&EmuContext::movieStopped);
-        emitOnGuiBlocking(signal, [this] { movieStopped(); });
+        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::movieStopped);
+        emitOnGuiBlocking(s_signal, [this] { movieStopped(); });
     };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
@@ -474,13 +474,13 @@ void EmuContext::vcrStartRecording(
             author = author_qstr.toStdString(), description = description_qstr.toStdString()
 
     ] {
-            const auto file_info = m_core_ctx->vcr_get_generated_file_info(path, flags);
-            const auto any_file_exists = std::filesystem::exists(file_info.movie_path) ||
-                                         (!file_info.st_path.empty() && std::filesystem::exists(file_info.st_path)) ||
-                                         (!file_info.cht_path.empty() && std::filesystem::exists(file_info.cht_path));
+            const auto fileInfo = m_core_ctx->vcr_get_generated_file_info(path, flags);
+            const auto anyFileExists = std::filesystem::exists(fileInfo.movie_path) ||
+                                       (!fileInfo.st_path.empty() && std::filesystem::exists(fileInfo.st_path)) ||
+                                       (!fileInfo.cht_path.empty() && std::filesystem::exists(fileInfo.cht_path));
 
             // show warning if *any* files could be overwritten
-            if (any_file_exists)
+            if (anyFileExists)
             {
                 //% "Overwrite Movie"
                 auto title = qtTrId("core.dialog.movieOverwriteWarning.title");

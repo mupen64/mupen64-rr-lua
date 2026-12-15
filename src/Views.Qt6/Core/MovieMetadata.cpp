@@ -225,7 +225,7 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
 
     // Lag frames, assuming 30 Hz input polling.
     // This is somewhat SM64-specific and generally isn't applicable to other games.
-    const auto lag_frames = std::max((int64_t)0, (int64_t)header.length_vis - (2 * (int64_t)header.length_samples));
+    const auto lagFrames = std::max((int64_t)0, (int64_t)header.length_vis - (2 * (int64_t)header.length_samples));
 
     append_block(metadata,
         {
@@ -263,7 +263,7 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
             {"C< Presses", QString::number(count_button_presses(inputs, 9))},
             {"C> Presses", QString::number(count_button_presses(inputs, 8))},
             // misc input stats
-            {"Lag Frames (approximation)", QString::number(lag_frames)},
+            {"Lag Frames (approximation)", QString::number(lagFrames)},
             {"Empty Frames", QString::number(count_empty_frames(inputs))},
             {"Joystick Frames", QString::number(count_joystick_frames(inputs))},
             {"Input Changes", QString::number(count_input_changes(inputs))},

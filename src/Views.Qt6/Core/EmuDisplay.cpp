@@ -203,16 +203,16 @@ void EmuDisplay::hoverLeaveEvent(QHoverEvent *event)
     QPointF position = event->position();
     if (contains(position))
     {
-        const qreal to_left = position.x();
-        const qreal to_right = width() - position.x();
-        const qreal to_top = position.y();
-        const qreal to_bottom = height() - position.y();
-        const qreal nearest = std::min({to_left, to_right, to_top, to_bottom});
-        if (nearest == to_left)
+        const qreal toLeft = position.x();
+        const qreal toRight = width() - position.x();
+        const qreal toTop = position.y();
+        const qreal toBottom = height() - position.y();
+        const qreal nearest = std::min({toLeft, toRight, toTop, toBottom});
+        if (nearest == toLeft)
             position.setX(-1);
-        else if (nearest == to_right)
+        else if (nearest == toRight)
             position.setX(width() + 1);
-        else if (nearest == to_top)
+        else if (nearest == toTop)
             position.setY(-1);
         else
             position.setY(height() + 1);

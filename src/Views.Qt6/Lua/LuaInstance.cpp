@@ -79,11 +79,11 @@ void LuaInstance::clearLogs()
 
 void LuaInstance::appendLog(QStringView text)
 {
-    constexpr qsizetype MAX_LOG_LENGTH = 0x10000;
+    constexpr qsizetype maxLogLength = 0x10000;
     m_logs.append(text);
-    if (m_logs.size() > MAX_LOG_LENGTH)
+    if (m_logs.size() > maxLogLength)
     {
-        m_logs.remove(0, m_logs.size() - MAX_LOG_LENGTH / 2);
+        m_logs.remove(0, m_logs.size() - maxLogLength / 2);
     }
     logAdded(text);
     logsChanged();

@@ -72,7 +72,7 @@ QVariant LuaInstanceManager::data(const QModelIndex &index, int role) const
 
 QHash<int, QByteArray> LuaInstanceManager::roleNames() const
 {
-    static const QHash<int, QByteArray> roles = {
+    static const QHash<int, QByteArray> s_roles = {
         {NameRole, "name"},
         {PathRole, "path"},
         {RunningRole, "running"},
@@ -81,7 +81,7 @@ QHash<int, QByteArray> LuaInstanceManager::roleNames() const
         {LastErrorRole, "lastError"},
         {InstanceRole, "instance"},
     };
-    return roles;
+    return s_roles;
 }
 
 void LuaInstanceManager::setContext(EmuContext *ctx)
