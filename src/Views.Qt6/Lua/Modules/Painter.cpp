@@ -64,6 +64,7 @@ void registerPainterAPIs(sol::state_view &lua)
         reg<"new_image", &LuaPainterImage::luaNewImage>,
         reg<"load_image", &LuaPainterImage::luaLoadImage>,
         reg<"decode_image", &LuaPainterImage::luaDecodeImage>,
+        reg<"image_formats", &LuaPainterImage::luaImageFormats>,
         reg<"measure_text", &LuaPainter::luaMeasureText>,
         reg<"hittest_text_position", &LuaPainter::luaHitTestTextPosition>,
         reg<"hittest_text_index", &LuaPainter::luaHitTestTextIndex>,

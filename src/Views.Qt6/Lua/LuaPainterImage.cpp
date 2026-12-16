@@ -18,6 +18,7 @@
 #include <QByteArray>
 #include <QImage>
 #include <QImageReader>
+#include <QList>
 #include <QString>
 
 #include <EmuDisplay.hpp>
@@ -151,6 +152,16 @@ std::tuple<sol::object, sol::object> LuaPainterImage::luaLoadImage(sol::this_sta
 {
     QImageReader reader(QString::fromUtf8(path.data(), static_cast<qsizetype>(path.size())));
     return decode(L, reader, "image file decoding");
+}
+
+sol::table LuaPainterImage::luaImageFormats(sol::this_state L)
+{
+    // Qt's names, e.g. "jpg" and "jpeg" both; Windows lists a fixed set
+    const QList<QByteArray> formats = QImageReader::supportedImageFormats();
+    sol::table result = sol::state_view(L).create_table(static_cast<int>(formats.size()), 0);
+    for (qsizetype i = 0; i < formats.size(); ++i)
+        result.set(i + 1, std::string_view(formats[i].constData(), static_cast<size_t>(formats[i].size())));
+    return result;
 }
 
 std::tuple<sol::object, sol::object> LuaPainterImage::luaDecodeImage(sol::this_state L, std::string_view data)

@@ -649,6 +649,14 @@ void luaImage(Self self, State L, const LuaPainterImage &image, const sol::stack
         if (hasField(*table, "tint")) params.tint = checkColor(table->get<sol::object>("tint"));
         // same message as Windows
         if (params.center && !hasField(*table, "source")) fail("nine-sliced images require a source rectangle");
+        // Windows fails on these when the paint ends, as the slices around the center come out negative
+        if (params.center)
+        {
+            const QRectF &c = *params.center;
+            const QRectF &s = params.source;
+            if (c.left() < s.left() || c.top() < s.top() || c.right() > s.right() || c.bottom() > s.bottom())
+                fail("nine-slice center must be within the source rectangle");
+        }
     }
 
     buffer.image(id, checkRect(destination), params);

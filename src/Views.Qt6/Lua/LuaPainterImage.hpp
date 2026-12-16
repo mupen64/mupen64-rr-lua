@@ -51,6 +51,8 @@ class LuaPainterImage
     static std::tuple<sol::object, sol::object> luaLoadImage(sol::this_state L, std::string_view path);
     /** `painter.decode_image`. See `api.lua`. */
     static std::tuple<sol::object, sol::object> luaDecodeImage(sol::this_state L, std::string_view data);
+    /** `painter.image_formats`: the formats load_image and decode_image can read. */
+    static sol::table luaImageFormats(sol::this_state L);
 
     /** Registers the `PainterImage` type. */
     static void registerType(sol::state_view &lua);
