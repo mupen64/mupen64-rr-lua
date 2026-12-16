@@ -9,12 +9,10 @@
 #include "LuaPainter.hpp"
 #include "LuaWindow.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <format>
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
 #include <QBuffer>
 #include <QByteArray>
@@ -28,9 +26,6 @@ namespace
 {
 // larger than Direct2D's usual limit, but well within what GPUs take as a texture
 constexpr int max_image_size = 16384;
-
-// displays with an image paint being recorded; each display's queue records one at a time
-thread_local std::vector<const EmuDisplay *> paintingDisplays;
 
 EmuDisplay *activeDisplay(lua_State *L)
 {
@@ -107,19 +102,14 @@ void LuaPainterImage::paint(sol::this_state L, const sol::protected_function &ca
     EmuDisplay *target = display();
     // same message as Windows
     if (m_painting) throw std::runtime_error("a PainterImage cannot recursively paint itself");
-    // TODO: Windows allows this; the display's image queue records one paint at a time
-    if (std::ranges::contains(paintingDisplays, target))
-        throw std::runtime_error("a PainterImage cannot be painted while painting another image on the same window");
 
     PaintCommandBuffer &buffer = target->beginImagePaint(m_id);
     m_painting = true;
-    paintingDisplays.push_back(target);
     sol::protected_function_result result;
     {
         const LuaPainter::Scope scope(L, buffer, target);
         result = callback(LuaPainter::currentObject(L));
     }
-    paintingDisplays.pop_back();
     m_painting = false;
 
     // the callback may have closed the window, taking the display and the paint with it

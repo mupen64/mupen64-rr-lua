@@ -30,16 +30,16 @@ class PaintImageStore
     QCanvasOffscreenCanvas *create(QCanvasPainter *painter, PaintImageId id, QSize size);
 
     /** Destroys an image's canvas, keeping it until the live buffer no longer draws it. */
-    void destroy(QCanvasPainter *painter, PaintImageId id);
+    void destroy(PaintImageId id);
 
     /** Sets the buffers on display, releasing destroyed images that they don't draw. */
-    void setLiveBuffers(QCanvasPainter *painter, std::span<const PaintCommandBuffer *const> buffers);
+    void setLiveBuffers(std::span<const PaintCommandBuffer *const> buffers);
 
-    /** Keeps an uploaded picture's texture until releaseUploads(), as drawing it into a canvas is deferred. */
+    /** Keeps an uploaded picture's texture until releaseDeferred(), as drawing it into a canvas is deferred. */
     void addUpload(const QCanvasImage &source) { m_uploads.push_back(source); }
 
-    /** Releases the textures given to addUpload(); call once the frame that drew them is submitted. */
-    void releaseUploads(QCanvasPainter *painter);
+    /** Releases upload textures and destroyed canvases; call once the frame that drew them is submitted. */
+    void releaseDeferred(QCanvasPainter *painter);
 
     /** Destroys every canvas and upload texture. */
     void clear(QCanvasPainter *painter);
@@ -52,8 +52,8 @@ class PaintImageStore
         QCanvasPainter *painter, PaintImageId id, QCanvasPainter::ImageFlags flags = {}) const;
 
   private:
-    /** Destroys an image's canvas right away. */
-    void release(QCanvasPainter *painter, PaintImageId id);
+    /** Removes an image's canvas, keeping it until releaseDeferred() as drawing it into a canvas is deferred. */
+    void release(PaintImageId id);
 
     std::unordered_map<PaintImageId, QCanvasOffscreenCanvas> m_canvases;
     // Images the live buffer draws, sorted.
@@ -62,4 +62,6 @@ class PaintImageStore
     std::vector<PaintImageId> m_retained;
     // Uploaded pictures' textures; drawing them into canvases is deferred, so they must outlive the frame that does it.
     std::vector<QCanvasImage> m_uploads;
+    // Canvases of released images, kept for the same reason.
+    std::vector<QCanvasOffscreenCanvas> m_releasedCanvases;
 };

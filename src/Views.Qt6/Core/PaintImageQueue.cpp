@@ -6,6 +6,7 @@
 #include "PaintImageQueue.hpp"
 #include "PaintImageStore.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <utility>
 
@@ -38,37 +39,64 @@ PaintImageId PaintImageQueue::upload(QImage image)
 
 PaintCommandBuffer &PaintImageQueue::beginPaint(PaintImageId id)
 {
-    assert(!isPainting() && id != 0);
-    m_paintTarget = id;
-    m_paintBuffer = takeBuffer();
-    return *m_paintBuffer;
+    assert(id != 0);
+    assert(std::ranges::none_of(m_paints, [id](const Paint &paint) { return paint.id == id; }));
+    m_paints.push_back({.id = id, .commands = takeBuffer()});
+    return *m_paints.back().commands;
 }
 
 void PaintImageQueue::endPaint()
 {
-    assert(isPainting());
-    if (m_paintBuffer->isEmpty())
-    {
-        discardPaint();
-        return;
-    }
-    m_ops.emplace_back(OpPaint{.id = m_paintTarget, .commands = std::move(m_paintBuffer)});
-    m_paintTarget = 0;
+    finishPaint(true);
 }
 
 void PaintImageQueue::discardPaint()
 {
+    finishPaint(false);
+}
+
+void PaintImageQueue::finishPaint(bool keep)
+{
     assert(isPainting());
-    m_spareBuffers.push_back(std::move(m_paintBuffer));
-    m_paintTarget = 0;
+    Paint paint = std::move(m_paints.back());
+    m_paints.pop_back();
+
+    if (keep && paint.id != 0 && !paint.commands->isEmpty())
+        m_ops.emplace_back(OpPaint{.id = paint.id, .commands = std::move(paint.commands)});
+    else
+        m_spareBuffers.push_back(std::move(paint.commands));
+
+    // with this paint queued or gone, each destroy can go ahead, or wait on an outer paint that also draws the image
+    for (const auto &[id, drawn] : paint.destroyAfter) destroy(id, drawn);
+}
+
+bool PaintImageQueue::queuedPaintsDraw(PaintImageId id) const
+{
+    return std::ranges::any_of(m_ops, [id](const Op &op) {
+        const auto *paint = std::get_if<OpPaint>(&op);
+        return paint && paint->commands && paint->commands->drawsImage(id);
+    });
 }
 
 void PaintImageQueue::destroy(PaintImageId id, bool drawn)
 {
-    if (m_paintTarget == id) discardPaint();
+    // paints end in order, so one on the destroyed image is only marked, to be dropped when it ends
+    for (Paint &paint : m_paints)
+        if (paint.id == id) paint.id = 0;
 
-    // the renderer must still create the image for the drawing, then keep it until that drawing is replaced
-    if (drawn)
+    // an open paint that draws the image is queued after anything appended now, so wait for the innermost one to end
+    for (auto paint = m_paints.rbegin(); paint != m_paints.rend(); ++paint)
+    {
+        if (paint->id != 0 && paint->commands->drawsImage(id))
+        {
+            paint->destroyAfter.emplace_back(id, drawn);
+            return;
+        }
+    }
+
+    // the renderer must still create the image for the drawing, then keep it until that drawing is replaced; queued
+    // paints are replayed before the destroy appended here
+    if (drawn || queuedPaintsDraw(id))
     {
         m_ops.emplace_back(OpDestroy{.id = id});
         return;
@@ -131,7 +159,7 @@ void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
                            cmd.commands->replay(painter, canvas->size(), QTransform(), &store);
                            endCanvas();
                        },
-                       [&](const OpDestroy &cmd) { store.destroy(painter, cmd.id); },
+                       [&](const OpDestroy &cmd) { store.destroy(cmd.id); },
                    },
             op);
     }

@@ -10,7 +10,7 @@
 QCanvasOffscreenCanvas *PaintImageStore::create(QCanvasPainter *painter, PaintImageId id, QSize size)
 {
     // delete any existing image with this ID (there shouldn't be one)
-    release(painter, id);
+    release(id);
     if (size.isEmpty()) return nullptr;
 
     QCanvasOffscreenCanvas canvas = painter->createCanvas(size, 1, QCanvasOffscreenCanvas::Flag::PreserveContents);
@@ -20,7 +20,7 @@ QCanvasOffscreenCanvas *PaintImageStore::create(QCanvasPainter *painter, PaintIm
     return &m_canvases.insert_or_assign(id, std::move(canvas)).first->second;
 }
 
-void PaintImageStore::destroy(QCanvasPainter *painter, PaintImageId id)
+void PaintImageStore::destroy(PaintImageId id)
 {
     // the drawing on display may still need to be replayed, e.g. after a resize
     if (std::ranges::binary_search(m_liveImages, id))
@@ -28,10 +28,10 @@ void PaintImageStore::destroy(QCanvasPainter *painter, PaintImageId id)
         m_retained.push_back(id);
         return;
     }
-    release(painter, id);
+    release(id);
 }
 
-void PaintImageStore::setLiveBuffers(QCanvasPainter *painter, std::span<const PaintCommandBuffer *const> buffers)
+void PaintImageStore::setLiveBuffers(std::span<const PaintCommandBuffer *const> buffers)
 {
     // check which images we're using
     m_liveImages.clear();
@@ -45,29 +45,31 @@ void PaintImageStore::setLiveBuffers(QCanvasPainter *painter, std::span<const Pa
     // free retained images that are no longer in active use
     std::erase_if(m_retained, [&](PaintImageId id) {
         if (std::ranges::binary_search(m_liveImages, id)) return false;
-        release(painter, id);
+        release(id);
         return true;
     });
 }
 
-void PaintImageStore::release(QCanvasPainter *painter, PaintImageId id)
+void PaintImageStore::release(PaintImageId id)
 {
     auto it = m_canvases.find(id);
     if (it == m_canvases.end()) return;
 
-    painter->destroyCanvas(it->second);
+    m_releasedCanvases.push_back(it->second);
     m_canvases.erase(it);
 }
 
-void PaintImageStore::releaseUploads(QCanvasPainter *painter)
+void PaintImageStore::releaseDeferred(QCanvasPainter *painter)
 {
     for (const QCanvasImage &source : m_uploads) painter->removeImage(source);
     m_uploads.clear();
+    for (QCanvasOffscreenCanvas &canvas : m_releasedCanvases) painter->destroyCanvas(canvas);
+    m_releasedCanvases.clear();
 }
 
 void PaintImageStore::clear(QCanvasPainter *painter)
 {
-    releaseUploads(painter);
+    releaseDeferred(painter);
     for (auto &[id, canvas] : m_canvases) painter->destroyCanvas(canvas);
     m_canvases.clear();
     m_liveImages.clear();

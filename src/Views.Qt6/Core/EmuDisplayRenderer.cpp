@@ -87,8 +87,8 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
     for (auto &canvas : m_droppedCanvases) painter->destroyCanvas(canvas);
     m_droppedCanvases.clear();
-    // the previous frame drew these into their canvases
-    m_imageStore.releaseUploads(painter);
+    // the previous frame drew these into canvases
+    m_imageStore.releaseDeferred(painter);
 
     // before the image operations, so destroying an image the new drawings use is deferred
     if (m_liveBuffersChanged)
@@ -97,7 +97,7 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
         std::vector<const PaintCommandBuffer *> buffers;
         buffers.reserve(m_paintLayers.size());
         for (const auto &layer : m_paintLayers) buffers.push_back(layer.buffer.get());
-        m_imageStore.setLiveBuffers(painter, buffers);
+        m_imageStore.setLiveBuffers(buffers);
     }
 
     // images first, so this frame's drawing sees them

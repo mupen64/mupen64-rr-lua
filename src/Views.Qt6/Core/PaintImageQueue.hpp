@@ -6,6 +6,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -31,17 +32,18 @@ class PaintImageQueue
     /** Queues an image holding a decoded picture and returns its id. */
     PaintImageId upload(QImage image);
 
-    /** Starts recording a paint onto an image; finish with endPaint() or discardPaint(). */
+    /** Starts recording a paint onto an image, inside any paint already recording; finish with endPaint() or
+     * discardPaint(). */
     PaintCommandBuffer &beginPaint(PaintImageId id);
 
-    /** Queues the paint started by beginPaint(). */
+    /** Queues the innermost paint started by beginPaint(). */
     void endPaint();
 
-    /** Drops the paint started by beginPaint(). */
+    /** Drops the innermost paint started by beginPaint(). */
     void discardPaint();
 
     /** Whether a paint is being recorded. */
-    bool isPainting() const { return m_paintTarget != 0; }
+    bool isPainting() const { return !m_paints.empty(); }
 
     /**
      * @brief Queues an image's release, dropping its pending operations.
@@ -96,7 +98,22 @@ class PaintImageQueue
 
     using Op = std::variant<OpCreate, OpUpload, OpPaint, OpDestroy>;
 
+    /** A paint being recorded; an id of 0 means its image was destroyed, so it's dropped when it ends. */
+    struct Paint
+    {
+        PaintImageId id;
+        std::unique_ptr<PaintCommandBuffer> commands;
+        // destroy() calls on images this paint draws, made again once it ends
+        std::vector<std::pair<PaintImageId, bool>> destroyAfter;
+    };
+
     static PaintImageId opId(const Op &op);
+
+    /** Pops the innermost paint, queueing it if keep is set, then retries the destroys waiting on it. */
+    void finishPaint(bool keep);
+
+    /** Whether a queued paint operation draws an image. */
+    bool queuedPaintsDraw(PaintImageId id) const;
 
     /** Moves the buffers of paint operations into the spare pool. */
     void recycleBuffers();
@@ -106,8 +123,8 @@ class PaintImageQueue
     std::vector<Op> m_ops;
     std::vector<std::unique_ptr<PaintCommandBuffer>> m_spareBuffers;
 
-    std::unique_ptr<PaintCommandBuffer> m_paintBuffer;
-    PaintImageId m_paintTarget{0};
+    // Innermost last; the buffers are heap-allocated, so references to outer ones survive nested paints.
+    std::vector<Paint> m_paints;
 
     PaintImageId m_nextId{1};
 };
