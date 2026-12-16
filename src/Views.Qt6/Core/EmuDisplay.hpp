@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 #include <qqmlintegration.h>
 
 #include <QtCanvasPainter/QCanvasPainterItem>
@@ -24,6 +25,8 @@
 #include <InputConversion.hpp>
 
 #include "EmuContext.hpp"
+#include "PaintCommandBuffer.hpp"
+#include "PaintImageQueue.hpp"
 #include "VideoSource.hpp"
 
 class EmuDisplay;
@@ -86,6 +89,42 @@ class EmuDisplay : public QQuickItem
      */
     QSize areaSize() const { return m_areaSize; }
 
+    // Painting
+    // ============================================
+
+    /** Adds an empty drawing layer above the existing ones. */
+    PaintLayerId addPaintLayer();
+
+    /** Removes a layer and its drawing. */
+    void removePaintLayer(PaintLayerId id);
+
+    /** Resets and returns a layer's buffer to record its next drawing into; call endPaint() when done. */
+    PaintCommandBuffer &beginPaint(PaintLayerId id);
+
+    /** Hands a layer's buffer from beginPaint() to the renderer, replacing that layer's previous drawing. */
+    void endPaint(PaintLayerId id);
+
+    // Images
+    // ============================================
+
+    /** Creates a transparent image of the given pixel size. */
+    PaintImageId createImage(QSize size);
+
+    /** Creates an image holding a decoded picture. */
+    PaintImageId uploadImage(QImage image);
+
+    /** Starts recording a paint onto an image; finish with endImagePaint() or discardImagePaint(). */
+    PaintCommandBuffer &beginImagePaint(PaintImageId id);
+
+    /** Hands the paint started by beginImagePaint() to the renderer. */
+    void endImagePaint();
+
+    /** Drops the paint started by beginImagePaint(). */
+    void discardImagePaint();
+
+    /** Releases an image. */
+    void destroyImage(PaintImageId id);
+
     // Input
     // ============================================
 
@@ -140,7 +179,7 @@ class EmuDisplay : public QQuickItem
     friend class EmuDisplayRenderer;
     void visibleChangedImpl();
     void launchedChangedImpl(bool launched);
-    /** Queued to the GUI thread by the renderer for each frame it renders while m_frameLoop is set. */
+    /** Queued to the GUI thread by the renderer's paint() for each frame it renders while m_frameLoop is set. */
     void frameRenderedImpl();
     void clearFrame();
     /** Emits keyInput() for the key and for any text it types. */
@@ -150,10 +189,22 @@ class EmuDisplay : public QQuickItem
     /** Sets the implicit size and areaSize(). */
     void setArea(QSize size);
 
+    struct PaintLayer
+    {
+        PaintLayerId id;
+        std::unique_ptr<PaintCommandBuffer> buffer;
+        // Set by endPaint(); the renderer takes the buffer and resets this.
+        bool pending{false};
+    };
+    PaintLayer &paintLayer(PaintLayerId id);
+
     QCanvasPainterItem *m_painterItem;
     QPointer<EmuContext> m_context;
 
-    // The fields below are read by the renderer in synchronizeData(), while the GUI thread is blocked.
+    QSize m_areaSize{0, 0};
+
+    // RENDERING STATE
+    // =========================================================================
 
     // Call clearFrame() after changing it, so the renderer drops the old source's frame.
     std::shared_ptr<VideoSource> m_videoSource;
@@ -162,9 +213,16 @@ class EmuDisplay : public QQuickItem
     bool m_showEmu{true};
     // While set, the renderer requests another frame after each one; set while a ROM is running.
     bool m_frameLoop{false};
+    // Bottom to top; recorded on the GUI thread, and synced to the renderer while m_paintLayersChanged is set.
+    std::vector<PaintLayer> m_paintLayers;
+    bool m_paintLayersChanged{false};
+    PaintLayerId m_nextPaintLayerId{1};
+    // Recorded on the GUI thread; handed to the renderer's queue in synchronizeData().
+    PaintImageQueue m_imageQueue;
+
+    // INPUT TRACKING
+    // =========================================================================
 
     InputConversion::ClickTracker m_clickTracker;
     QPointF m_mousePosition{-1, -1};
-
-    QSize m_areaSize{0, 0};
 };

@@ -6,6 +6,8 @@
 #include "LuaInstance.hpp"
 #include "EmuContext.hpp"
 #include "LuaInternal.hpp"
+#include "LuaPainter.hpp"
+#include "LuaPainterImage.hpp"
 #include "LuaWindow.hpp"
 #include "Resources.hpp"
 
@@ -79,11 +81,11 @@ void LuaInstance::clearLogs()
 
 void LuaInstance::appendLog(QStringView text)
 {
-    constexpr qsizetype MAX_LOG_LENGTH = 0x10000;
+    constexpr qsizetype maxLogLength = 0x10000;
     m_logs.append(text);
-    if (m_logs.size() > MAX_LOG_LENGTH)
+    if (m_logs.size() > maxLogLength)
     {
-        m_logs.remove(0, m_logs.size() - MAX_LOG_LENGTH / 2);
+        m_logs.remove(0, m_logs.size() - maxLogLength / 2);
     }
     logAdded(text);
     logsChanged();
@@ -106,6 +108,17 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
         return;
     }
     m_hints.emplace(key, value);
+}
+
+void LuaInstance::paintWindows(std::chrono::steady_clock::time_point now, bool force)
+{
+    if (!m_lua || !m_running || m_stopRequested) return;
+
+    // like Windows, atupdatescreen runs at the main window's paint rate, so the main window is needed even unused
+    if (mainWindow()->paint(now, force)) invokeHandlers(LuaEvent::UpdateScreen);
+
+    // by index, as a handler can create windows
+    for (size_t i = 0; i < m_windows.size(); ++i) m_windows[i]->paint(now, force);
 }
 
 quint64 LuaInstance::inputCount() const
@@ -196,6 +209,12 @@ LuaWindow *LuaInstance::mainWindow()
     return m_mainWindow.get();
 }
 
+LuaWindow *LuaInstance::activeWindow()
+{
+    if (!m_lua) return nullptr;
+    return m_activeWindow ? m_activeWindow : mainWindow();
+}
+
 LuaWindow *LuaInstance::findWindow(std::string_view id) const
 {
     auto it = std::ranges::find(m_windows, id, [](const auto &window) { return std::string_view(window->id()); });
@@ -255,9 +274,10 @@ bool LuaInstance::start()
     // Mirrors LuaRealm::start() on Windows. Each step must succeed before the next one runs: in particular, the user
     // script must never run if a prelude failed, as that could compromise the sandbox.
     const bool ok = [&] {
-        // API definitions and stubs; the native functions registered below replace them.
+        // import API definitions, stubs, and shims; the native functions registered below replace them.
         if (!check(lua.safe_script(LuaResources::api(), sol::script_pass_on_error, "=api.lua"))) return false;
 
+        // register implemented APIs
         LuaInternal::registerGlobalAPIs(lua);
         LuaInternal::registerEmuAPIs(lua);
         LuaInternal::registerMemoryAPIs(lua);
@@ -266,7 +286,10 @@ bool LuaInstance::start()
         LuaInternal::registerMovieAPIs(lua);
         LuaInternal::registerSavestateAPIs(lua);
         LuaInternal::registerClipboardAPIs(lua);
+        LuaInternal::registerPainterAPIs(lua);
         LuaWindow::registerType(lua);
+        LuaPainter::registerType(lua);
+        LuaPainterImage::registerType(lua);
 
         // import inspect.lua
         if (!check(lua.safe_script(LuaResources::inspect(), sol::script_pass_on_error, "=inspect.lua"))) return false;
@@ -320,8 +343,7 @@ void LuaInstance::stop()
         m_stopping = true;
         invokeHandlers(LuaEvent::Stop);
 
-        // as on Windows, script-owned windows are closed, running their `closed` handlers, while the main window is
-        // only detached
+        // close script-owned windows, free window-owned handlers
         for (const auto &window : m_windows)
         {
             window->close();
@@ -329,11 +351,11 @@ void LuaInstance::stop()
         }
         if (m_mainWindow) m_mainWindow->releaseLua();
 
-        // references must be released before their state closes
+        // free handlers and callbacks
         for (size_t i = 0; i < static_cast<size_t>(LuaEvent::NumKeys); ++i)
         {
             const auto key = static_cast<LuaEvent>(i);
-            if (const auto n = m_handlers[key].size()) handlerCountChanged(key, -static_cast<int>(n));
+            if (const auto n = m_handlers[key].size(); n > 0) handlerCountChanged(key, -static_cast<int>(n));
         }
         m_handlers.clear();
         m_pendingCallbacks.clear();
@@ -342,6 +364,9 @@ void LuaInstance::stop()
         // free the Lua state; m_lua is emptied first so finalizers can't add handlers on the closing state
         auto closing = std::exchange(m_lua, std::nullopt);
         closing.reset();
+
+        // free window objects
+        m_activeWindow = nullptr;
         m_mainWindow.reset();
         m_windows.clear();
         m_stopping = false;

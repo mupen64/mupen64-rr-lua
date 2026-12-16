@@ -6,6 +6,7 @@
 #include "LuaHandlerList.hpp"
 
 #include <algorithm>
+#include <optional>
 
 void LuaHandlerList::add(lua_State *L, const sol::main_reference &func, const sol::reference &messageHandler)
 {
@@ -21,7 +22,7 @@ bool LuaHandlerList::remove(const sol::main_reference &func)
     return true;
 }
 
-bool LuaHandlerList::invoke(lua_State *L, int nargs, const OnError &onError)
+bool LuaHandlerList::invoke(lua_State *L, int nargs, const OnError &onError, const AroundEach &aroundEach)
 {
     bool success = true;
     if (!m_handlers.empty())
@@ -33,11 +34,20 @@ bool LuaHandlerList::invoke(lua_State *L, int nargs, const OnError &onError)
         const auto handlers = m_handlers;
         for (const auto &handler : handlers)
         {
-            sol::protected_function_result result = handler(args);
-            if (result.valid()) continue;
+            // errors are handled after the wrapper returns
+            std::optional<sol::error> error;
+            const auto call = [&] {
+                const sol::protected_function_result result = handler(args);
+                if (!result.valid()) error = result.get<sol::error>();
+            };
+            if (aroundEach)
+                aroundEach(call);
+            else
+                call();
+            if (!error) continue;
 
             success = false;
-            if (!onError(result.get<sol::error>())) break;
+            if (!onError(*error)) break;
         }
     }
 

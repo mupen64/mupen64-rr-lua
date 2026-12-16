@@ -85,6 +85,83 @@ void EmuDisplay::setShowEmu(bool showEmu)
     showEmuChanged();
 }
 
+PaintLayerId EmuDisplay::addPaintLayer()
+{
+    const PaintLayerId id = m_nextPaintLayerId++;
+    m_paintLayers.push_back({.id = id, .buffer = std::make_unique<PaintCommandBuffer>()});
+    // an empty layer draws nothing, so the renderer can pick it up with the next drawing
+    return id;
+}
+
+void EmuDisplay::removePaintLayer(PaintLayerId id)
+{
+    std::erase_if(m_paintLayers, [id](const PaintLayer &layer) { return layer.id == id; });
+    m_paintLayersChanged = true;
+    m_painterItem->update();
+}
+
+PaintCommandBuffer &EmuDisplay::beginPaint(PaintLayerId id)
+{
+    // the renderer may have handed back its old buffer, or the last one may never have been picked up
+    PaintCommandBuffer &buffer = *paintLayer(id).buffer;
+    buffer.reset();
+    return buffer;
+}
+
+void EmuDisplay::endPaint(PaintLayerId id)
+{
+    paintLayer(id).pending = true;
+    m_paintLayersChanged = true;
+    // not covered by the frame loop while no ROM is running
+    m_painterItem->update();
+}
+
+EmuDisplay::PaintLayer &EmuDisplay::paintLayer(PaintLayerId id)
+{
+    auto it = std::ranges::find(m_paintLayers, id, &PaintLayer::id);
+    Q_ASSERT(it != m_paintLayers.end());
+    return *it;
+}
+
+PaintImageId EmuDisplay::createImage(QSize size)
+{
+    const PaintImageId id = m_imageQueue.create(size);
+    m_painterItem->update();
+    return id;
+}
+
+PaintImageId EmuDisplay::uploadImage(QImage image)
+{
+    const PaintImageId id = m_imageQueue.upload(std::move(image));
+    m_painterItem->update();
+    return id;
+}
+
+PaintCommandBuffer &EmuDisplay::beginImagePaint(PaintImageId id)
+{
+    return m_imageQueue.beginPaint(id);
+}
+
+void EmuDisplay::endImagePaint()
+{
+    m_imageQueue.endPaint();
+    m_painterItem->update();
+}
+
+void EmuDisplay::discardImagePaint()
+{
+    m_imageQueue.discardPaint();
+}
+
+void EmuDisplay::destroyImage(PaintImageId id)
+{
+    // the buffers may hold drawings not yet handed over, or one being recorded
+    const bool drawn =
+        std::ranges::any_of(m_paintLayers, [id](const PaintLayer &layer) { return layer.buffer->drawsImage(id); });
+    m_imageQueue.destroy(id, drawn);
+    m_painterItem->update();
+}
+
 void EmuDisplay::launchedChangedImpl(bool launched)
 {
     m_frameLoop = launched;
@@ -203,16 +280,16 @@ void EmuDisplay::hoverLeaveEvent(QHoverEvent *event)
     QPointF position = event->position();
     if (contains(position))
     {
-        const qreal to_left = position.x();
-        const qreal to_right = width() - position.x();
-        const qreal to_top = position.y();
-        const qreal to_bottom = height() - position.y();
-        const qreal nearest = std::min({to_left, to_right, to_top, to_bottom});
-        if (nearest == to_left)
+        const qreal toLeft = position.x();
+        const qreal toRight = width() - position.x();
+        const qreal toTop = position.y();
+        const qreal toBottom = height() - position.y();
+        const qreal nearest = std::min({toLeft, toRight, toTop, toBottom});
+        if (nearest == toLeft)
             position.setX(-1);
-        else if (nearest == to_right)
+        else if (nearest == toRight)
             position.setX(width() + 1);
-        else if (nearest == to_top)
+        else if (nearest == toTop)
             position.setY(-1);
         else
             position.setY(height() + 1);
