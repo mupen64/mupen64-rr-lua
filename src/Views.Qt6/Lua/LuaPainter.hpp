@@ -5,10 +5,30 @@
  */
 #pragma once
 
+#include <cmath>
+
+#include <QTransform>
+
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
 class PaintCommandBuffer;
+
+/** A script's copy of a painter transform, in Direct2D's 3x2 layout. See `PainterMatrix3x2` in `api.lua`. */
+struct LuaPainterMatrix
+{
+    double m11, m12, m21, m22, m31, m32;
+
+    double dx() const { return m31; }
+    double dy() const { return m32; }
+    /** X-axis scale, including any rotation. */
+    double sx() const { return std::hypot(m11, m12); }
+    /** Y-axis scale, including any rotation. */
+    double sy() const { return std::hypot(m21, m22); }
+
+    static LuaPainterMatrix fromTransform(const QTransform &transform);
+    QTransform toTransform() const;
+};
 
 /**
  * @brief A script's handle to one painter scope, recording into a PaintCommandBuffer. See `Painter` in `api.lua`.
@@ -25,7 +45,7 @@ class LuaPainter
     /** The innermost running painter, or null outside any painter scope. */
     static LuaPainter *current(lua_State *L);
 
-    /** Registers the `Painter` type. */
+    /** Registers the `Painter` and `PainterMatrix3x2` types. */
     static void registerType(sol::state_view &lua);
 
     /** Runs a painter scope: creates a painter over a buffer and makes it current until destroyed. */
