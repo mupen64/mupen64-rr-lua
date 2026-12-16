@@ -5,6 +5,7 @@
  */
 #include "LuaInternal.hpp"
 #include "LuaPainter.hpp"
+#include "LuaPainterImage.hpp"
 #include "LuaUtils.hpp"
 #include "LuaWindow.hpp"
 #include <optional>
@@ -55,12 +56,14 @@ void setTargetFps(sol::this_state L, const std::variant<sol::lua_nil_t, double> 
 
 void registerPainterAPIs(sol::state_view &lua)
 {
-    // TODO: images
     // clang-format off
     createNamedFunctionTable(lua, "painter", {
         reg<"current", current>,
         reg<"get_target_fps", getTargetFps>,
         reg<"set_target_fps", setTargetFps>,
+        reg<"new_image", &LuaPainterImage::luaNewImage>,
+        reg<"load_image", &LuaPainterImage::luaLoadImage>,
+        reg<"decode_image", &LuaPainterImage::luaDecodeImage>,
         reg<"measure_text", &LuaPainter::luaMeasureText>,
         reg<"hittest_text_position", &LuaPainter::luaHitTestTextPosition>,
         reg<"hittest_text_index", &LuaPainter::luaHitTestTextIndex>,

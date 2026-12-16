@@ -121,8 +121,8 @@ void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
                            const QCanvasImage source = painter->addImage(cmd.image);
                            painter->drawImage(source, 0, 0, cmd.image.width(), cmd.image.height());
                            endCanvas();
-                           // the texture is only released once this frame is submitted
-                           painter->removeImage(source);
+                           // removing the texture now would drop it before the canvas is drawn
+                           store.addUpload(source);
                        },
                        [&](const OpPaint &cmd) {
                            QCanvasOffscreenCanvas *canvas = store.canvas(cmd.id);

@@ -87,6 +87,8 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
     for (auto &canvas : m_droppedCanvases) painter->destroyCanvas(canvas);
     m_droppedCanvases.clear();
+    // the previous frame drew these into their canvases
+    m_imageStore.releaseUploads(painter);
 
     // before the image operations, so destroying an image the new drawings use is deferred
     if (m_liveBuffersChanged)

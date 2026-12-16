@@ -231,9 +231,9 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     m_painting = true;
     invokeHandlers(
         LuaWindowEvent::Paint, 0,
-        [&buffer, state](std23::function_ref<void()> call) {
+        [&buffer, state, display = m_display.get()](std23::function_ref<void()> call) {
             buffer.newScope();
-            const LuaPainter::Scope scope(state, buffer);
+            const LuaPainter::Scope scope(state, buffer, display);
             call();
         },
         [&buffer] { buffer.discardScope(); });

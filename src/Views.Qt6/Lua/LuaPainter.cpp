@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "LuaPainter.hpp"
+#include "LuaPainterImage.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -98,7 +99,7 @@ template <typename Table> std::optional<sol::table> fieldTable(const Table &tabl
     return value.template as<sol::table>();
 }
 
-QRectF checkRect(const sol::stack_table &table)
+template <typename Table> QRectF checkRect(const Table &table)
 {
     double x = fieldNumber(table, "x", std::nullopt);
     double y = fieldNumber(table, "y", std::nullopt);
@@ -626,6 +627,32 @@ void luaPolygon(Self self, State L, const sol::stack_table &points)
     if (parsed.size() < 3) fail("a polygon requires at least three points");
     buffer.polygon(parsed);
 }
+
+void luaImage(Self self, State L, const LuaPainterImage &image, const sol::stack_table &destination,
+    const OptionalArg<sol::stack_table> &options)
+{
+    PaintCommandBuffer &buffer = self.buffer(L);
+    const PaintImageId id = image.id(self.display());
+    if (image.isPainting()) fail("a PainterImage cannot draw itself while it is being painted");
+
+    PaintImageParams params{.source = QRectF(QPointF(), image.size())};
+    if (const auto *table = std::get_if<sol::stack_table>(&options))
+    {
+        params.opacity = fieldNumber(*table, "opacity", 1.0);
+        const std::string sampling = fieldString(*table, "sampling", "linear");
+        if (sampling == "nearest")
+            params.nearest = true;
+        else if (sampling != "linear")
+            fail(std::format("invalid image sampling mode '{}'", sampling));
+        if (const auto source = fieldTable(*table, "source")) params.source = checkRect(*source);
+        if (const auto center = fieldTable(*table, "center")) params.center = checkRect(*center);
+        if (hasField(*table, "tint")) params.tint = checkColor(table->get<sol::object>("tint"));
+        // same message as Windows
+        if (params.center && !hasField(*table, "source")) fail("nine-sliced images require a source rectangle");
+    }
+
+    buffer.image(id, checkRect(destination), params);
+}
 } // namespace
 
 LuaPainterMatrix LuaPainterMatrix::fromTransform(const QTransform &transform)
@@ -740,7 +767,6 @@ void LuaPainter::registerType(sol::state_view &lua)
 {
     registerMatrixType(lua);
 
-    // TODO: image, with PainterImage
     // clang-format off
     lua.new_usertype<LuaPainter>("Painter",
         sol::no_constructor,
@@ -770,7 +796,8 @@ void LuaPainter::registerType(sol::state_view &lua)
         "circle", luaCircle,
         "line", luaLine,
         "polyline", luaPolyline,
-        "polygon", luaPolygon
+        "polygon", luaPolygon,
+        "image", luaImage
     );
     // clang-format on
 
@@ -778,9 +805,9 @@ void LuaPainter::registerType(sol::state_view &lua)
     lua.set("Painter", sol::lua_nil);
 }
 
-LuaPainter::Scope::Scope(lua_State *L, PaintCommandBuffer &buffer) : m_state(L)
+LuaPainter::Scope::Scope(lua_State *L, PaintCommandBuffer &buffer, const EmuDisplay *display) : m_state(L)
 {
-    sol::stack::push(L, LuaPainter(buffer));
+    sol::stack::push(L, LuaPainter(buffer, display));
     m_painter = sol::stack::get<LuaPainter *>(L, -1);
     m_userdata = sol::reference(L, -1);
     lua_pop(L, 1);

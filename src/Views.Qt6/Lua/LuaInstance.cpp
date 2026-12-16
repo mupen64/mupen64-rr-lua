@@ -7,6 +7,7 @@
 #include "EmuContext.hpp"
 #include "LuaInternal.hpp"
 #include "LuaPainter.hpp"
+#include "LuaPainterImage.hpp"
 #include "LuaWindow.hpp"
 #include "Resources.hpp"
 
@@ -288,6 +289,7 @@ bool LuaInstance::start()
         LuaInternal::registerPainterAPIs(lua);
         LuaWindow::registerType(lua);
         LuaPainter::registerType(lua);
+        LuaPainterImage::registerType(lua);
 
         // import inspect.lua
         if (!check(lua.safe_script(LuaResources::inspect(), sol::script_pass_on_error, "=inspect.lua"))) return false;

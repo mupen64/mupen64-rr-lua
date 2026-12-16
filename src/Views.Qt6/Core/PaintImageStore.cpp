@@ -59,8 +59,15 @@ void PaintImageStore::release(QCanvasPainter *painter, PaintImageId id)
     m_canvases.erase(it);
 }
 
+void PaintImageStore::releaseUploads(QCanvasPainter *painter)
+{
+    for (const QCanvasImage &source : m_uploads) painter->removeImage(source);
+    m_uploads.clear();
+}
+
 void PaintImageStore::clear(QCanvasPainter *painter)
 {
+    releaseUploads(painter);
     for (auto &[id, canvas] : m_canvases) painter->destroyCanvas(canvas);
     m_canvases.clear();
     m_liveImages.clear();

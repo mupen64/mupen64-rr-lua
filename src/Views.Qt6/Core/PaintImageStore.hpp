@@ -35,7 +35,13 @@ class PaintImageStore
     /** Sets the buffers on display, releasing destroyed images that they don't draw. */
     void setLiveBuffers(QCanvasPainter *painter, std::span<const PaintCommandBuffer *const> buffers);
 
-    /** Destroys every canvas. */
+    /** Keeps an uploaded picture's texture until releaseUploads(), as drawing it into a canvas is deferred. */
+    void addUpload(const QCanvasImage &source) { m_uploads.push_back(source); }
+
+    /** Releases the textures given to addUpload(); call once the frame that drew them is submitted. */
+    void releaseUploads(QCanvasPainter *painter);
+
+    /** Destroys every canvas and upload texture. */
     void clear(QCanvasPainter *painter);
 
     /** The canvas for an image, or nullptr if it has none. */
@@ -54,4 +60,6 @@ class PaintImageStore
     std::vector<PaintImageId> m_liveImages;
     // Destroyed images kept for the live buffer.
     std::vector<PaintImageId> m_retained;
+    // Uploaded pictures' textures; drawing them into canvases is deferred, so they must outlive the frame that does it.
+    std::vector<QCanvasImage> m_uploads;
 };
