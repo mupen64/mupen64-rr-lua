@@ -5,6 +5,7 @@
  */
 #include "LuaWindow.hpp"
 #include "LuaInstance.hpp"
+#include "LuaPainter.hpp"
 #include "LuaWindowHost.hpp"
 
 #include <QPoint>
@@ -225,9 +226,17 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     const PaintLayerId layer = *m_paintLayer;
     PaintCommandBuffer &buffer = m_display->beginPaint(layer);
 
-    // like each painter on Windows, every handler gets a scope of its own, which its error discards
+    // like on Windows, every handler gets a painter and buffer scope of its own; an error discards the scope
+    lua_State *state = m_owner->state();
     m_painting = true;
-    invokeHandlers(LuaWindowEvent::Paint, 0, [&buffer] { buffer.newScope(); }, [&buffer] { buffer.discardScope(); });
+    invokeHandlers(
+        LuaWindowEvent::Paint, 0,
+        [&buffer, state](std23::function_ref<void()> call) {
+            buffer.newScope();
+            const LuaPainter::Scope scope(state, buffer);
+            call();
+        },
+        [&buffer] { buffer.discardScope(); });
     m_painting = false;
 
     // free the paint layer if we're done with it
@@ -257,7 +266,7 @@ void LuaWindow::removePaintLayer()
 }
 
 bool LuaWindow::invokeHandlers(
-    LuaWindowEvent key, int nargs, const std::function<void()> &beforeEach, const std::function<void()> &onError)
+    LuaWindowEvent key, int nargs, const LuaHandlerList::AroundEach &aroundEach, const std::function<void()> &onError)
 {
     lua_State *state = m_owner->state();
     const bool success = m_handlers[key].invoke(
@@ -267,7 +276,7 @@ bool LuaWindow::invokeHandlers(
             m_owner->logScriptError(err);
             return false;
         },
-        beforeEach);
+        aroundEach);
     if (!success)
     {
         // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This

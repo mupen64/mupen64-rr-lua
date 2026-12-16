@@ -104,10 +104,10 @@ class LuaWindow : public QObject
   private:
     /**
      * @brief Calls the handlers for `key` with the top `nargs` stack values; stops the script on error.
-     * @param beforeEach Runs before each handler.
+     * @param aroundEach Wraps each handler. See LuaHandlerList::AroundEach.
      * @param onError Runs after a handler fails, before the error is logged.
      */
-    bool invokeHandlers(LuaWindowEvent key, int nargs, const std::function<void()> &beforeEach = {},
+    bool invokeHandlers(LuaWindowEvent key, int nargs, const LuaHandlerList::AroundEach &aroundEach = {},
         const std::function<void()> &onError = {});
     /** Removes this window's drawing layer from the display, if it has one. */
     void removePaintLayer();
