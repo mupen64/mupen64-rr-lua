@@ -6,14 +6,11 @@
 #include "PaintCommandBuffer.hpp"
 #include "NineSlice.hpp"
 #include "PaintImageStore.hpp"
+#include "PaintTextLayout.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <numbers>
-
-#include <QFontMetricsF>
-
-#include <QFontMetricsF>
 
 namespace
 {
@@ -21,12 +18,6 @@ template <class... Ts> struct Overloaded : Ts...
 {
     using Ts::operator()...;
 };
-
-/** Font size in canvas units, which are device-independent pixels at 96 DPI. */
-double fontPixelSize(const QFont &font)
-{
-    return font.pixelSize() > 0 ? font.pixelSize() : font.pointSizeF() * 96.0 / 72.0;
-}
 } // namespace
 
 PaintCommandBuffer::PaintCommandBuffer()
@@ -206,15 +197,7 @@ void PaintCommandBuffer::replayText(QCanvasPainter *painter, const TextRun &run,
     painter->setFont(params.font);
     painter->setTextAntialias(params.antialias ? 1.0 : 0.0);
 
-    // setTextLineHeight() adds to the natural line height in pixels; Lua gives a multiple of the font size.
-    // the canvas rounds the natural line height up to whole pixels
-    double lineOffset = 0;
-    if (params.lineHeight)
-    {
-        const double natural = std::ceil(QFontMetricsF(params.font).lineSpacing());
-        lineOffset = (*params.lineHeight * fontPixelSize(params.font)) - natural;
-    }
-    painter->setTextLineHeight(lineOffset);
+    painter->setTextLineHeight(PaintTextLayout::lineHeightOffset(params));
 
     if (!params.fit)
     {
@@ -225,37 +208,14 @@ void PaintCommandBuffer::replayText(QCanvasPainter *painter, const TextRun &run,
         return;
     }
 
-    // like Windows: lay out unconstrained, scale down uniformly to fit, then align the scaled box
+    // like Windows: lay out unconstrained, scale down uniformly to fit, then align the scaled box; the transform maps
+    // layout coordinates, which fillText() at the origin draws in
+    const PaintTextLayout layout(run.text, params, std::nullopt);
     painter->setTextAlign(Left);
     painter->setTextBaseline(Top);
     painter->setTextWrapMode(QCanvasPainter::WrapMode::NoWrap);
-    const QRectF bounds = painter->textBoundingBox(run.text, 0, 0);
-
-    // Compute necessary scale
-    double scale = 1.0;
-    if (bounds.width() > 0) scale = std::min(scale, rect.width() / bounds.width());
-    if (bounds.height() > 0) scale = std::min(scale, rect.height() / bounds.height());
-
-    // determine text position inside scaled box
-    const double slackX = rect.width() - bounds.width() * scale;
-    const double slackY = rect.height() - bounds.height() * scale;
-    double x = rect.left();
-    double y = rect.top();
-    if (params.align == Center)
-        x += slackX / 2;
-    else if (params.align == Right)
-        x += slackX;
-    if (params.baseline == Middle)
-        y += slackY / 2;
-    else if (params.baseline == Bottom)
-        y += slackY;
-
-    // use the new transform to render the text, then restore
-    QTransform fitted = transform;
-    fitted.translate(x, y);
-    fitted.scale(scale, scale);
-    painter->setTransform(fitted);
-    painter->fillText(run.text, -bounds.x(), -bounds.y());
+    painter->setTransform(layout.fitTransform(rect) * transform);
+    painter->fillText(run.text, 0, 0);
     painter->setTransform(transform);
 }
 
@@ -462,13 +422,7 @@ void PaintCommandBuffer::stroke(const PaintStyle &style, const PaintStrokeParams
 
 void PaintCommandBuffer::text(QStringView text, const QRectF &rect, const PaintTextParams &textParams)
 {
-    // QCanvasPainter ignores '\n'; only U+2028 breaks lines
-    QString converted = text.toString();
-    converted.replace(QStringLiteral("\r\n"), QChar(QChar::LineSeparator));
-    converted.replace(QChar('\r'), QChar(QChar::LineSeparator));
-    converted.replace(QChar('\n'), QChar(QChar::LineSeparator));
-
-    m_textRuns.push_back({.text = std::move(converted), .rect = rect, .params = textParams});
+    m_textRuns.push_back({.text = PaintTextLayout::canvasText(text), .rect = rect, .params = textParams});
 }
 
 void PaintCommandBuffer::image(PaintImageId id, const QRectF &destination, const PaintImageParams &imageParams)

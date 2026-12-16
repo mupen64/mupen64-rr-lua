@@ -6,6 +6,8 @@
 #pragma once
 
 #include <cmath>
+#include <string_view>
+#include <variant>
 
 #include <QTransform>
 
@@ -46,6 +48,16 @@ class LuaPainter
     static LuaPainter *current(lua_State *L);
     /** The innermost running painter's userdata, or nil outside any painter scope. */
     static sol::object currentObject(lua_State *L);
+
+    /** `painter.measure_text`. See `api.lua`. */
+    static sol::table luaMeasureText(sol::this_state L, std::string_view text, const sol::stack_table &style,
+        const std::variant<sol::lua_nil_t, sol::stack_table> &constraints);
+    /** `painter.hittest_text_position`. See `api.lua`. */
+    static sol::table luaHitTestTextPosition(sol::this_state L, std::string_view text, double x, double y,
+        const sol::stack_table &style, const std::variant<sol::lua_nil_t, sol::stack_table> &options);
+    /** `painter.hittest_text_index`. See `api.lua`. */
+    static sol::table luaHitTestTextIndex(sol::this_state L, std::string_view text, lua_Integer index,
+        const sol::stack_table &style, const std::variant<sol::lua_nil_t, sol::stack_table> &options);
 
     /** Registers the `Painter` and `PainterMatrix3x2` types. */
     static void registerType(sol::state_view &lua);

@@ -55,12 +55,17 @@ void setTargetFps(sol::this_state L, const std::variant<sol::lua_nil_t, double> 
 
 void registerPainterAPIs(sol::state_view &lua)
 {
-    // TODO: measure_text, the text hit tests, and images
+    // TODO: images
     // clang-format off
     createNamedFunctionTable(lua, "painter", {
         reg<"current", current>,
         reg<"get_target_fps", getTargetFps>,
         reg<"set_target_fps", setTargetFps>,
+        reg<"measure_text", &LuaPainter::luaMeasureText>,
+        reg<"hittest_text_position", &LuaPainter::luaHitTestTextPosition>,
+        reg<"hittest_text_index", &LuaPainter::luaHitTestTextIndex>,
+        // the historical misspelling, kept for compatibility
+        reg<"hitest_text_index", &LuaPainter::luaHitTestTextIndex>,
     });
     // clang-format on
 }

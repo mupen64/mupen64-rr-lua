@@ -24,6 +24,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Core
         "PaintImageStore.hpp"
         "MovieMetadata.hpp"
         "NineSlice.hpp"
+        "PaintTextLayout.hpp"
         "RomManager.hpp"
         "VideoSource.hpp"
 
@@ -40,6 +41,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Core
         "PaintImageStore.cpp"
         "MovieMetadata.cpp"
         "NineSlice.cpp"
+        "PaintTextLayout.cpp"
         "RomManager.cpp"
         "VideoSource.cpp"
 )

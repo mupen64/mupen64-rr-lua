@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,7 @@
 #include <QtCanvasPainter/QCanvasRadialGradient>
 
 #include <PaintCommandBuffer.hpp>
+#include <PaintTextLayout.hpp>
 
 namespace
 {
@@ -265,6 +267,37 @@ PaintStrokeParams checkStroke(const OptionalArg<sol::stack_table> &style)
     return params;
 }
 
+QCanvasPainter::TextAlign parseAlignX(const std::string &value)
+{
+    if (value == "left" || value == "justify") return QCanvasPainter::TextAlign::Left; // TODO: justify
+    if (value == "center") return QCanvasPainter::TextAlign::Center;
+    if (value == "right") return QCanvasPainter::TextAlign::Right;
+    fail(std::format("invalid horizontal text alignment '{}'", value));
+}
+
+QCanvasPainter::TextBaseline parseAlignY(const std::string &value)
+{
+    if (value == "top") return QCanvasPainter::TextBaseline::Top;
+    if (value == "center") return QCanvasPainter::TextBaseline::Middle;
+    if (value == "bottom") return QCanvasPainter::TextBaseline::Bottom;
+    fail(std::format("invalid vertical text alignment '{}'", value));
+}
+
+QCanvasPainter::WrapMode parseWrap(const std::string &value)
+{
+    if (value == "none") return QCanvasPainter::WrapMode::NoWrap;
+    if (value == "word") return QCanvasPainter::WrapMode::Wrap;
+    if (value == "character") return QCanvasPainter::WrapMode::WrapAnywhere;
+    fail(std::format("invalid text wrap mode '{}'", value));
+}
+
+// TODO: overflow; validated so scripts get the same errors as on Windows
+void checkOverflow(const std::string &value)
+{
+    if (value != "visible" && value != "clip" && value != "ellipsis")
+        fail(std::format("invalid text overflow mode '{}'", value));
+}
+
 PaintTextParams checkTextStyle(const sol::stack_table &table)
 {
     QFont font;
@@ -325,40 +358,11 @@ PaintTextParams checkTextStyle(const sol::stack_table &table)
     };
     if (hasField(table, "line_height")) params.lineHeight = fieldNumber(table, "line_height", std::nullopt);
 
-    const std::string alignX = fieldString(table, "align_x", "left");
-    if (alignX == "left" || alignX == "justify") // TODO: justify, which Qt Canvas Painter lacks
-        params.align = QCanvasPainter::TextAlign::Left;
-    else if (alignX == "center")
-        params.align = QCanvasPainter::TextAlign::Center;
-    else if (alignX == "right")
-        params.align = QCanvasPainter::TextAlign::Right;
-    else
-        fail(std::format("invalid horizontal text alignment '{}'", alignX));
-
-    const std::string alignY = fieldString(table, "align_y", "top");
-    if (alignY == "top")
-        params.baseline = QCanvasPainter::TextBaseline::Top;
-    else if (alignY == "center")
-        params.baseline = QCanvasPainter::TextBaseline::Middle;
-    else if (alignY == "bottom")
-        params.baseline = QCanvasPainter::TextBaseline::Bottom;
-    else
-        fail(std::format("invalid vertical text alignment '{}'", alignY));
-
-    const std::string wrap = fieldString(table, "wrap", "word");
-    if (wrap == "none")
-        params.wrap = QCanvasPainter::WrapMode::NoWrap;
-    else if (wrap == "word")
-        params.wrap = QCanvasPainter::WrapMode::Wrap;
-    else if (wrap == "character")
-        params.wrap = QCanvasPainter::WrapMode::WrapAnywhere;
-    else
-        fail(std::format("invalid text wrap mode '{}'", wrap));
-
-    // TODO: overflow and clip; validated so scripts get the same errors as on Windows
-    const std::string overflow = fieldString(table, "overflow", "clip");
-    if (overflow != "visible" && overflow != "clip" && overflow != "ellipsis")
-        fail(std::format("invalid text overflow mode '{}'", overflow));
+    params.align = parseAlignX(fieldString(table, "align_x", "left"));
+    params.baseline = parseAlignY(fieldString(table, "align_y", "top"));
+    params.wrap = parseWrap(fieldString(table, "wrap", "word"));
+    // TODO: clip
+    checkOverflow(fieldString(table, "overflow", "clip"));
 
     return params;
 }
@@ -379,6 +383,111 @@ std::vector<QPointF> checkPoints(const sol::stack_table &table)
     }
     return points;
 }
+
+// Text measuring and hit testing. Lua indexes text by UTF-8 byte; the layout by UTF-16 position.
+
+/** The byte length of the UTF-8 sequence starting with `first`, judged by its lead byte like Windows. */
+size_t utf8Length(unsigned char first)
+{
+    if (first >= 0xF0) return 4;
+    if (first >= 0xE0) return 3;
+    if (first >= 0xC0) return 2;
+    return 1;
+}
+
+/** The UTF-16 position of byte offset `offset`, which must be at a code point boundary. */
+qsizetype utf16Position(std::string_view text, size_t offset)
+{
+    qsizetype position = 0;
+    for (size_t byte = 0; byte < offset;)
+    {
+        const size_t length = utf8Length(static_cast<unsigned char>(text[byte]));
+        if (byte + length > offset) fail("text index must be at a UTF-8 codepoint boundary");
+        byte += length;
+        position += length == 4 ? 2 : 1;
+    }
+    return position;
+}
+
+/** The 1-based byte index of UTF-16 position `position`. */
+lua_Integer luaIndex(std::string_view text, qsizetype position)
+{
+    qsizetype units = 0;
+    size_t byte = 0;
+    while (byte < text.size() && units < position)
+    {
+        const size_t length = utf8Length(static_cast<unsigned char>(text[byte]));
+        const qsizetype unitLength = length == 4 ? 2 : 1;
+        if (units + unitLength > position) break;
+        units += unitLength;
+        byte += length;
+    }
+    return static_cast<lua_Integer>(byte) + 1;
+}
+
+/** The options of the text hit tests. See `PainterTextHitTestOptions` in `api.lua`. */
+struct TextHitTestOptions
+{
+    std::optional<double> width;
+    std::optional<double> height;
+    bool clip = true;
+};
+
+/** Parses hit test options, applying their layout settings to `params`. */
+TextHitTestOptions checkHitTestOptions(const OptionalArg<sol::stack_table> &arg, PaintTextParams &params)
+{
+    TextHitTestOptions options;
+    params.align = QCanvasPainter::TextAlign::Left;
+    params.baseline = QCanvasPainter::TextBaseline::Top;
+    params.wrap = QCanvasPainter::WrapMode::NoWrap;
+    params.fit = false;
+    if (std::holds_alternative<sol::lua_nil_t>(arg)) return options;
+    const auto &table = std::get<sol::stack_table>(arg);
+
+    if (hasField(table, "w")) options.width = fieldNumber(table, "w", std::nullopt);
+    if (hasField(table, "h")) options.height = fieldNumber(table, "h", std::nullopt);
+    params.wrap = parseWrap(fieldString(table, "wrap", options.width ? "word" : "none"));
+    // TODO: ellipsis, which drawing doesn't do yet
+    checkOverflow(fieldString(table, "overflow", "clip"));
+    options.clip = fieldBool(table, "clip", true);
+    params.fit = fieldBool(table, "fit", false);
+    params.align = parseAlignX(fieldString(table, "align_x", "left"));
+    params.baseline = parseAlignY(fieldString(table, "align_y", "top"));
+    return options;
+}
+
+/** A hit test's layout, and the transform from it to the layout rectangle's coordinates. */
+struct HitTestLayout
+{
+    HitTestLayout(const QString &text, const PaintTextParams &params, const TextHitTestOptions &options)
+        : layout(text, layoutParams(params, options), params.fit ? std::nullopt : options.width),
+          toRect(rectTransform(params.fit, options))
+    {
+    }
+
+    PaintTextLayout layout;
+    QTransform toRect;
+
+  private:
+    // fit lays out unconstrained and scales into the rectangle; a missing dimension neither limits nor aligns
+    static PaintTextParams layoutParams(PaintTextParams params, const TextHitTestOptions &options)
+    {
+        if (!params.fit) return params;
+        if (!options.width) params.align = QCanvasPainter::TextAlign::Left;
+        if (!options.height) params.baseline = QCanvasPainter::TextBaseline::Top;
+        return params;
+    }
+
+    QTransform rectTransform(bool fit, const TextHitTestOptions &options) const
+    {
+        if (fit)
+            return layout.fitTransform(
+                QRectF(0, 0, options.width.value_or(layout.width()), options.height.value_or(layout.height())));
+        // without a height there's no box to align in, like Windows' unconstrained layout at the top
+        if (options.height) return QTransform::fromTranslate(0, layout.verticalOffset(*options.height));
+        return {};
+    }
+};
 
 void registerMatrixType(sol::state_view &lua)
 {
@@ -528,6 +637,82 @@ LuaPainterMatrix LuaPainterMatrix::fromTransform(const QTransform &transform)
 QTransform LuaPainterMatrix::toTransform() const
 {
     return QTransform(m11, m12, m21, m22, m31, m32);
+}
+
+sol::table LuaPainter::luaMeasureText(sol::this_state L, std::string_view text, const sol::stack_table &style,
+    const std::variant<sol::lua_nil_t, sol::stack_table> &constraints)
+{
+    PaintTextParams params = checkTextStyle(style);
+    std::optional<double> width;
+    std::optional<double> height;
+    lua_Integer maxLines = 0;
+    std::string wrap = "none";
+    if (const auto *table = std::get_if<sol::stack_table>(&constraints))
+    {
+        if (hasField(*table, "w")) width = fieldNumber(*table, "w", std::nullopt);
+        if (hasField(*table, "h")) height = fieldNumber(*table, "h", std::nullopt);
+        wrap = fieldString(*table, "wrap", width ? "word" : "none");
+        const auto maxLinesField = table->get<sol::optional<lua_Integer>>("max_lines");
+        if (!maxLinesField && hasField(*table, "max_lines")) fail("field 'max_lines' must be an integer");
+        maxLines = maxLinesField.value_or(0);
+    }
+    params.wrap = parseWrap(wrap);
+    params.align = QCanvasPainter::TextAlign::Left;
+
+    const PaintTextLayout layout(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())), params, width,
+        static_cast<int>(std::clamp<lua_Integer>(maxLines, 0, std::numeric_limits<int>::max())));
+
+    // like Windows: the extents are clamped to the constraints, which then count as truncating
+    bool truncated = layout.truncated();
+    double measuredWidth = layout.width();
+    double measuredHeight = layout.height();
+    if (width && measuredWidth > *width)
+    {
+        if (params.wrap == QCanvasPainter::WrapMode::NoWrap) truncated = true;
+        measuredWidth = *width;
+    }
+    if (height && measuredHeight > *height)
+    {
+        truncated = true;
+        measuredHeight = *height;
+    }
+
+    return sol::state_view(L).create_table_with("w", measuredWidth, "h", measuredHeight, "line_count",
+        layout.lineCount(), "baseline", layout.baseline(), "truncated", truncated);
+}
+
+sol::table LuaPainter::luaHitTestTextPosition(sol::this_state L, std::string_view text, double x, double y,
+    const sol::stack_table &style, const std::variant<sol::lua_nil_t, sol::stack_table> &options)
+{
+    PaintTextParams params = checkTextStyle(style);
+    const TextHitTestOptions parsed = checkHitTestOptions(options, params);
+    const QString qtext = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+    const HitTestLayout hit(qtext, params, parsed);
+
+    const PaintTextLayout::Hit result = hit.layout.hitTest(hit.toRect.inverted().map(QPointF(x, y)));
+    bool inside = result.inside;
+    if (parsed.clip && (x < 0 || y < 0 || (parsed.width && x > *parsed.width) || (parsed.height && y > *parsed.height)))
+        inside = false;
+
+    // like Windows, the line is the one holding the resulting position
+    return sol::state_view(L).create_table_with(
+        "index", luaIndex(text, result.position), "line", hit.layout.caret(result.position).line + 1, "inside", inside);
+}
+
+sol::table LuaPainter::luaHitTestTextIndex(sol::this_state L, std::string_view text, lua_Integer index,
+    const sol::stack_table &style, const std::variant<sol::lua_nil_t, sol::stack_table> &options)
+{
+    if (index < 1 || static_cast<size_t>(index - 1) > text.size()) fail("text index is out of range");
+    const qsizetype position = utf16Position(text, static_cast<size_t>(index - 1));
+
+    PaintTextParams params = checkTextStyle(style);
+    const TextHitTestOptions parsed = checkHitTestOptions(options, params);
+    const QString qtext = QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+    const HitTestLayout hit(qtext, params, parsed);
+
+    const PaintTextLayout::Caret caret = hit.layout.caret(position);
+    const QPointF point = hit.toRect.map(caret.point);
+    return sol::state_view(L).create_table_with("x", point.x(), "y", point.y(), "line", caret.line + 1);
 }
 
 PaintCommandBuffer &LuaPainter::buffer(lua_State *L) const
