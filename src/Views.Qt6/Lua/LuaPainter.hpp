@@ -44,6 +44,8 @@ class LuaPainter
 
     /** The innermost running painter, or null outside any painter scope. */
     static LuaPainter *current(lua_State *L);
+    /** The innermost running painter's userdata, or nil outside any painter scope. */
+    static sol::object currentObject(lua_State *L);
 
     /** Registers the `Painter` and `PainterMatrix3x2` types. */
     static void registerType(sol::state_view &lua);

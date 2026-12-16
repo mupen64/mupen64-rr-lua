@@ -30,6 +30,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "Modules/Movie.cpp"
         "Modules/Savestate.cpp"
         "Modules/Clipboard.cpp"
+        "Modules/Painter.cpp"
         "LuaInstance.cpp"
         "LuaInstanceManager.cpp"
         "LuaInternal.cpp"

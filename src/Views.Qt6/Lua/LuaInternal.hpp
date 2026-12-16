@@ -65,4 +65,9 @@ void registerSavestateAPIs(sol::state_view &lua);
  */
 void registerClipboardAPIs(sol::state_view &lua);
 
+/**
+ * Registers the `painter` table.
+ */
+void registerPainterAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal

@@ -546,6 +546,11 @@ LuaPainter *LuaPainter::current(lua_State *L)
     return painter;
 }
 
+sol::object LuaPainter::currentObject(lua_State *L)
+{
+    return sol::state_view(L).registry()[current_painter_key];
+}
+
 void LuaPainter::registerType(sol::state_view &lua)
 {
     registerMatrixType(lua);
