@@ -6,7 +6,10 @@
 #include "LuaInternal.hpp"
 #include "LuaPainter.hpp"
 #include "LuaUtils.hpp"
+#include "LuaWindow.hpp"
+#include <optional>
 #include <stdexcept>
+#include <variant>
 
 #include <sol/sol.hpp>
 
@@ -25,14 +28,39 @@ sol::object current(sol::this_state L)
     return painter;
 }
 
+LuaWindow &activeWindow(lua_State *L)
+{
+    LuaInstance *inst = getInstance(L);
+    LuaWindow *window = inst ? inst->activeWindow() : nullptr;
+    // same message as Windows
+    if (!window) throw std::runtime_error("painter is unavailable outside a Lua realm");
+    return *window;
+}
+
+std::optional<double> getTargetFps(sol::this_state L)
+{
+    return activeWindow(L).targetFps();
+}
+
+void setTargetFps(sol::this_state L, const std::variant<sol::lua_nil_t, double> &fps)
+{
+    // nil follows the monitor's refresh rate; the window ignores non-finite and non-positive rates
+    if (const auto *value = std::get_if<double>(&fps))
+        activeWindow(L).setTargetFps(*value);
+    else
+        activeWindow(L).setTargetFps(std::nullopt);
+}
+
 } // namespace
 
 void registerPainterAPIs(sol::state_view &lua)
 {
-    // TODO: get_target_fps, set_target_fps, measure_text, the text hit tests, and images
+    // TODO: measure_text, the text hit tests, and images
     // clang-format off
     createNamedFunctionTable(lua, "painter", {
         reg<"current", current>,
+        reg<"get_target_fps", getTargetFps>,
+        reg<"set_target_fps", setTargetFps>,
     });
     // clang-format on
 }

@@ -18,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <lua.hpp>
@@ -91,6 +92,11 @@ class LuaInstance : public QObject
 
     /** This script's handle to the main window, or null if the script is not running. */
     LuaWindow *mainWindow();
+
+    /** The window whose handlers are running, else the main window; null if the script is not running. */
+    LuaWindow *activeWindow();
+    /** Sets the window whose handlers are running, or null for none; returns the previous one, for restoring. */
+    LuaWindow *setActiveWindow(LuaWindow *window) { return std::exchange(m_activeWindow, window); }
 
     EmuDisplay *mainDisplay() const { return m_mainDisplay; }
 
@@ -171,6 +177,8 @@ class LuaInstance : public QObject
     std::unique_ptr<LuaWindow> m_mainWindow;
     // Closed windows stay here until the script stops, keeping their ids taken, as on Windows.
     std::vector<std::unique_ptr<LuaWindow>> m_windows;
+    // Set while a window's handlers run, as painter.get_target_fps() and set_target_fps() apply to that window.
+    LuaWindow *m_activeWindow{};
     QPointer<EmuDisplay> m_mainDisplay;
 
     QString m_path;

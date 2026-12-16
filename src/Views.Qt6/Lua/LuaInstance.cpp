@@ -208,6 +208,12 @@ LuaWindow *LuaInstance::mainWindow()
     return m_mainWindow.get();
 }
 
+LuaWindow *LuaInstance::activeWindow()
+{
+    if (!m_lua) return nullptr;
+    return m_activeWindow ? m_activeWindow : mainWindow();
+}
+
 LuaWindow *LuaInstance::findWindow(std::string_view id) const
 {
     auto it = std::ranges::find(m_windows, id, [](const auto &window) { return std::string_view(window->id()); });
@@ -358,6 +364,7 @@ void LuaInstance::stop()
         closing.reset();
 
         // free window objects
+        m_activeWindow = nullptr;
         m_mainWindow.reset();
         m_windows.clear();
         m_stopping = false;

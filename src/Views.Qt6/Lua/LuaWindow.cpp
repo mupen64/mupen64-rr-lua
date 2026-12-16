@@ -269,6 +269,8 @@ bool LuaWindow::invokeHandlers(
     LuaWindowEvent key, int nargs, const LuaHandlerList::AroundEach &aroundEach, const std::function<void()> &onError)
 {
     lua_State *state = m_owner->state();
+    // like on Windows, painter functions that aren't per painter apply to the window whose handlers are running
+    LuaWindow *const previousActive = m_owner->setActiveWindow(this);
     const bool success = m_handlers[key].invoke(
         state, nargs,
         [this, &onError](const sol::error &err) {
@@ -277,6 +279,7 @@ bool LuaWindow::invokeHandlers(
             return false;
         },
         aroundEach);
+    m_owner->setActiveWindow(previousActive);
     if (!success)
     {
         // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This
