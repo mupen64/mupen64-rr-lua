@@ -13,6 +13,7 @@
 #include <QQuickItem>
 
 #include <cstdint>
+#include <flat_set>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -57,6 +58,11 @@ class EmuDisplay : public QQuickItem
     Q_PROPERTY(QSize areaSize READ areaSize NOTIFY areaSizeChanged)
     Q_PROPERTY(QPointF mousePosition READ mousePosition NOTIFY mousePositionChanged)
     Q_PROPERTY(bool showEmu READ showEmu WRITE setShowEmu NOTIFY showEmuChanged)
+  private:
+    // Input
+    // ============================================
+    using KeySet = std::flat_set<SDL_Keycode>;
+
   public:
     // Inherited stuff
     // ============================================
@@ -138,6 +144,17 @@ class EmuDisplay : public QQuickItem
      * possible on Wayland.
      */
     QPointF mousePosition() const { return m_mousePosition; }
+
+    /**
+     * @brief Returns iterators to a set of SDL key codes that are currently being pressed.
+     */
+    KeySet::iterator keysBegin() const { return m_pressedKeys.cbegin(); }
+    KeySet::iterator keysEnd() const { return m_pressedKeys.cend(); }
+
+    /**
+     * @brief Returns the last wheel direction: +1 for up, -1 for down, 0 if no wheel events have been detected.
+     */
+    int lastWheelDir() const { return m_lastWheelDir; }
 
   signals:
 
@@ -228,4 +245,6 @@ class EmuDisplay : public QQuickItem
 
     InputConversion::ClickTracker m_clickTracker;
     QPointF m_mousePosition{-1, -1};
+    KeySet m_pressedKeys{};
+    int m_lastWheelDir{0};
 };
