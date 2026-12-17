@@ -45,6 +45,9 @@ class EmuDisplayPainter : public QCanvasPainterItem
     EmuDisplay *m_display;
 };
 
+/**
+ * @brief Displays emulator output and/or Lua drawings.
+ */
 class EmuDisplay : public QQuickItem
 {
     Q_OBJECT
@@ -129,7 +132,7 @@ class EmuDisplay : public QQuickItem
     // ============================================
 
     /**
-     * @brief The mouse position in the display's coordinates.
+     * @brief The last seen mouse position in the display's coordinates.
      *
      * @note This differs from the Windows behaviour of tracking the cursor outside the display; this is simply not
      * possible on Wayland.

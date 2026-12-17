@@ -287,6 +287,7 @@ bool LuaInstance::start()
         LuaInternal::registerSavestateAPIs(lua);
         LuaInternal::registerClipboardAPIs(lua);
         LuaInternal::registerPainterAPIs(lua);
+        LuaInternal::registerInputAPIs(lua);
         LuaWindow::registerType(lua);
         LuaPainter::registerType(lua);
         LuaPainterImage::registerType(lua);

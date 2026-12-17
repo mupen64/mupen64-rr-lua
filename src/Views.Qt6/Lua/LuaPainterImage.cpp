@@ -87,7 +87,7 @@ EmuDisplay *LuaPainterImage::display() const
 PaintImageId LuaPainterImage::id(const EmuDisplay *display) const
 {
     if (this->display() != display)
-        throw std::runtime_error("a PainterImage can only be used on the window that created it");
+        throw std::invalid_argument("a PainterImage can only be used on the window that created it");
     return m_id;
 }
 
@@ -102,7 +102,7 @@ void LuaPainterImage::paint(sol::this_state L, const sol::protected_function &ca
 {
     EmuDisplay *target = display();
     // same message as Windows
-    if (m_painting) throw std::runtime_error("a PainterImage cannot recursively paint itself");
+    if (m_painting) throw std::invalid_argument("a PainterImage cannot recursively paint itself");
 
     PaintCommandBuffer &buffer = target->beginImagePaint(m_id);
     m_painting = true;
@@ -139,9 +139,9 @@ LuaPainterImage LuaPainterImage::luaNewImage(sol::this_state L, double width, do
 
     // same message as Windows
     if (!std::isfinite(width) || !std::isfinite(height) || width <= 0 || height <= 0)
-        throw std::runtime_error("image dimensions must be positive 32-bit integers");
+        throw std::invalid_argument("image dimensions must be positive 32-bit integers");
     if (width > max_image_size || height > max_image_size)
-        throw std::runtime_error("image dimensions exceed the maximum image size");
+        throw std::invalid_argument("image dimensions exceed the maximum image size");
 
     EmuDisplay *display = activeDisplay(L);
     const QSize size(static_cast<int>(width), static_cast<int>(height));

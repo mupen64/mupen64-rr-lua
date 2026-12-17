@@ -70,4 +70,9 @@ void registerClipboardAPIs(sol::state_view &lua);
  */
 void registerPainterAPIs(sol::state_view &lua);
 
+/**
+ * Registers the `input` table.
+ */
+void registerInputAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal
