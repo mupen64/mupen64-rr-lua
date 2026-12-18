@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "LuaInstance.hpp"
+#include "EmuContext.hpp"
 #include "LuaInternal.hpp"
+#include "LuaPainter.hpp"
+#include "LuaPainterImage.hpp"
+#include "LuaWindow.hpp"
 #include "Resources.hpp"
+
+#include <Common.Views/LuaHints.hpp>
 
 #include <lua.hpp>
 
@@ -16,7 +22,6 @@
 #include <algorithm>
 #include <string>
 #include <utility>
-#include <vector>
 
 LuaInstance::LuaInstance(QObject *parent) : QObject(parent)
 {
@@ -76,11 +81,11 @@ void LuaInstance::clearLogs()
 
 void LuaInstance::appendLog(QStringView text)
 {
-    constexpr qsizetype MAX_LOG_LENGTH = 0x10000;
+    constexpr qsizetype maxLogLength = 0x10000;
     m_logs.append(text);
-    if (m_logs.size() > MAX_LOG_LENGTH)
+    if (m_logs.size() > maxLogLength)
     {
-        m_logs.remove(0, m_logs.size() - MAX_LOG_LENGTH / 2);
+        m_logs.remove(0, m_logs.size() - maxLogLength / 2);
     }
     logAdded(text);
     logsChanged();
@@ -89,8 +94,9 @@ void LuaInstance::appendLog(QStringView text)
 std::string LuaInstance::queryHint(std::string_view key) const
 {
     using namespace std::string_literals;
-    auto it = m_hints.find(key);
-    return (it != m_hints.end()) ? it->second : ""s;
+    if (auto it = m_hints.find(key); it != m_hints.end()) return it->second;
+    if (auto it = LUA_HINTS.find(key); it != LUA_HINTS.end()) return it->second.first;
+    return ""s;
 }
 
 void LuaInstance::setHint(std::string_view key, std::string_view value)
@@ -104,96 +110,120 @@ void LuaInstance::setHint(std::string_view key, std::string_view value)
     m_hints.emplace(key, value);
 }
 
-void LuaInstance::registerCallback(LuaCallbackKey key, const sol::main_reference &func)
+void LuaInstance::paintWindows(std::chrono::steady_clock::time_point now, bool force)
 {
-    if (!m_lua) return;
-    m_callbacks[key].emplace_back(state(), func, m_errorHandler);
+    if (!m_lua || !m_running || m_stopRequested) return;
+
+    // like Windows, atupdatescreen runs at the main window's paint rate, so the main window is needed even unused
+    if (mainWindow()->paint(now, force)) invokeHandlers(LuaEvent::UpdateScreen);
+
+    // by index, as a handler can create windows
+    for (size_t i = 0; i < m_windows.size(); ++i) m_windows[i]->paint(now, force);
 }
 
-bool LuaInstance::unregisterCallback(LuaCallbackKey key, const sol::main_reference &func)
+quint64 LuaInstance::inputCount() const
+{
+    const auto *ctx = EmuContext::instance();
+    return ctx ? ctx->inputPollCount() - m_inputCountBase : 0;
+}
+
+void LuaInstance::addHandler(LuaEvent key, const sol::main_reference &func)
+{
+    if (!m_lua) return;
+    m_handlers[key].add(state(), func, m_messageHandler);
+    handlerCountChanged(key, 1);
+}
+
+bool LuaInstance::removeHandler(LuaEvent key, const sol::main_reference &func)
 {
     if (!m_lua) return false;
-
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end()) return false;
-
-    // find the callback by identicality
-    auto &callbacks = it->second;
-    auto match = std::ranges::find_if(callbacks, [&](const auto &callback) { return callback == func; });
-    if (match == callbacks.end()) return false;
-
-    callbacks.erase(match);
+    if (!m_handlers[key].remove(func)) return false;
+    handlerCountChanged(key, -1);
     return true;
 }
 
-void LuaInstance::invokeCallback(LuaCallbackKey key, int nargs)
+void LuaInstance::invokeHandlers(LuaEvent key, int nargs)
 {
-    if (!m_lua || !m_running) return;
-    lua_State *L = state();
-
-    auto it = m_callbacks.find(key);
-    if (it == m_callbacks.end() || it->second.empty())
+    // after stop(), only atstop still runs
+    if (m_stopRequested && key != LuaEvent::Stop)
     {
-        // pop arguments off the stack
-        sol::stack::remove(L, -nargs, nargs);
+        lua_pop(state(), nargs);
         return;
     }
 
-    // refers to the arguments on the stack; each call pushes its own copy of them
-    const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
+    // as on Win32, an error stops the script and skips its remaining handlers for this event
+    m_handlers[key].invoke(state(), nargs, [this](const sol::error &err) {
+        logScriptError(err);
+        if (!m_stopping) requestStop();
+        return false;
+    });
+}
 
-    // iterate over a copy, because callbacks can register or unregister callbacks while they run
-    const auto callbacks = it->second;
-    for (const auto &callback : callbacks)
+void LuaInstance::requestStop()
+{
+    if (m_stopRequested) return;
+    m_stopRequested = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+            if (m_stopRequested) stop();
+        },
+        Qt::QueuedConnection);
+}
+
+uint64_t LuaInstance::addPendingCallback(const sol::main_reference &func)
+{
+    const auto id = m_nextPendingId++;
+    m_pendingCallbacks.emplace(id, sol::main_protected_function(state(), func, m_messageHandler));
+    return id;
+}
+
+void LuaInstance::invokePendingCallback(uint64_t id, int nargs)
+{
+    lua_State *L = state();
+    auto node = m_pendingCallbacks.extract(id);
+    if (!node.empty() && !m_stopRequested)
     {
-        sol::protected_function_result result = callback(args);
-        if (!result.valid())
-        {
-            sol::error err = result;
-            appendLog(QString("[Error callback] %1\n").arg(QString::fromUtf8(err.what())));
-        }
+        const sol::variadic_args args(L, lua_gettop(L) - nargs + 1);
+        sol::protected_function_result result = node.mapped()(args);
+        if (!result.valid()) logScriptError(result.get<sol::error>());
     }
-    // pop arguments off the stack
     sol::stack::remove(L, -nargs, nargs);
 }
 
-void LuaInstance::dispatchVI()
+void LuaInstance::logScriptError(const sol::error &err)
 {
-    invokeCallback(LuaCallbackKey::VI);
+    if (m_stopRequested) return;
+    appendLog(QString("[Error handler] %1\n").arg(QString::fromUtf8(err.what())));
 }
 
-void LuaInstance::dispatchUpdateScreen()
+void LuaInstance::setMainDisplay(EmuDisplay *display)
 {
-    invokeCallback(LuaCallbackKey::UpdateScreen);
+    m_mainDisplay = display;
 }
 
-void LuaInstance::dispatchInput(int controllerIndex)
+LuaWindow *LuaInstance::mainWindow()
 {
-    if (!m_lua || !m_running) return;
-    ++m_inputCount;
-    // the official API passes a 0-based controller index (see emu.atinput)
-    sol::stack::push(state(), controllerIndex);
-    invokeCallback(LuaCallbackKey::Input, 1);
+    if (!m_lua) return nullptr;
+    if (!m_mainWindow) m_mainWindow = std::make_unique<LuaWindow>(this, m_mainDisplay);
+    return m_mainWindow.get();
 }
 
-void LuaInstance::dispatchInterval()
+LuaWindow *LuaInstance::activeWindow()
 {
-    invokeCallback(LuaCallbackKey::Interval);
+    if (!m_lua) return nullptr;
+    return m_activeWindow ? m_activeWindow : mainWindow();
 }
 
-void LuaInstance::dispatchReset()
+LuaWindow *LuaInstance::findWindow(std::string_view id) const
 {
-    invokeCallback(LuaCallbackKey::Reset);
+    auto it = std::ranges::find(m_windows, id, [](const auto &window) { return std::string_view(window->id()); });
+    return it != m_windows.end() ? it->get() : nullptr;
 }
 
-void LuaInstance::dispatchSaveState()
+LuaWindow *LuaInstance::addWindow(std::unique_ptr<LuaWindow> window)
 {
-    invokeCallback(LuaCallbackKey::SaveState);
-}
-
-void LuaInstance::dispatchLoadState()
-{
-    invokeCallback(LuaCallbackKey::LoadState);
+    return m_windows.emplace_back(std::move(window)).get();
 }
 
 bool LuaInstance::start()
@@ -203,8 +233,10 @@ bool LuaInstance::start()
     // remove any previously set error (it isn't applicable)
     setLastError(QString());
 
-    // reset any local state
-    m_inputCount = 0;
+    // reset any local state; hints start from their defaults, as each Win32 run gets a fresh realm
+    m_hints.clear();
+    const auto *ctx = EmuContext::instance();
+    m_inputCountBase = ctx ? ctx->inputPollCount() : 0;
 
     if (m_path.isEmpty())
     {
@@ -226,7 +258,7 @@ bool LuaInstance::start()
 
     sol::state &lua = m_lua.emplace();
     lua.open_libraries();
-    m_errorHandler = sol::main_protected_function::get_default_handler(lua);
+    m_messageHandler = sol::main_protected_function::get_default_handler(lua);
 
     // store a pointer to the current instance on the registry
     lua.registry()[LuaInternal::INSTANCE_KEY] = sol::lightuserdata_value(this);
@@ -242,13 +274,23 @@ bool LuaInstance::start()
     // Mirrors LuaRealm::start() on Windows. Each step must succeed before the next one runs: in particular, the user
     // script must never run if a prelude failed, as that could compromise the sandbox.
     const bool ok = [&] {
-        // API definitions and stubs; the native functions registered below replace them.
+        // import API definitions, stubs, and shims; the native functions registered below replace them.
         if (!check(lua.safe_script(LuaResources::api(), sol::script_pass_on_error, "=api.lua"))) return false;
 
+        // register implemented APIs
         LuaInternal::registerGlobalAPIs(lua);
         LuaInternal::registerEmuAPIs(lua);
         LuaInternal::registerMemoryAPIs(lua);
         LuaInternal::registerJoypadAPIs(lua);
+        LuaInternal::registerDebuggerAPIs(lua);
+        LuaInternal::registerMovieAPIs(lua);
+        LuaInternal::registerSavestateAPIs(lua);
+        LuaInternal::registerClipboardAPIs(lua);
+        LuaInternal::registerPainterAPIs(lua);
+        LuaInternal::registerInputAPIs(lua);
+        LuaWindow::registerType(lua);
+        LuaPainter::registerType(lua);
+        LuaPainterImage::registerType(lua);
 
         // import inspect.lua
         if (!check(lua.safe_script(LuaResources::inspect(), sol::script_pass_on_error, "=inspect.lua"))) return false;
@@ -262,7 +304,7 @@ bool LuaInstance::start()
         }
         if (!check((*applyShims)())) return false;
         // we don't want to expose the shim function to the script
-        lua["__mupen_apply_shims"] = sol::lua_nil;
+        lua.set("__mupen_apply_shims", sol::lua_nil);
 
         // apply sandbox.lua if not trusted
         if (!m_trusted && !check(lua.safe_script(LuaResources::sandbox(), sol::script_pass_on_error, "=sandbox.lua")))
@@ -271,7 +313,8 @@ bool LuaInstance::start()
         return check(lua.safe_script_file(m_path.toStdString(), sol::script_pass_on_error));
     }();
 
-    if (!ok)
+    // a top-level stop() isn't an error: the script starts, then the queued stop ends it
+    if (!ok && !m_stopRequested)
     {
         // log the error
         appendLog(QString("[Error] %1\n").arg(error));
@@ -298,15 +341,38 @@ void LuaInstance::stop()
 
     if (m_lua)
     {
-        invokeCallback(LuaCallbackKey::Stop);
+        m_stopping = true;
+        invokeHandlers(LuaEvent::Stop);
 
-        // references must be released before their state closes
-        m_callbacks.clear();
-        m_errorHandler.reset();
+        // close script-owned windows, free window-owned handlers
+        for (const auto &window : m_windows)
+        {
+            window->close();
+            window->releaseLua();
+        }
+        if (m_mainWindow) m_mainWindow->releaseLua();
 
-        // free the Lua state; m_lua is emptied first so finalizers can't register callbacks on the closing state
+        // free handlers and callbacks
+        for (size_t i = 0; i < static_cast<size_t>(LuaEvent::NumKeys); ++i)
+        {
+            const auto key = static_cast<LuaEvent>(i);
+            if (const auto n = m_handlers[key].size(); n > 0) handlerCountChanged(key, -static_cast<int>(n));
+        }
+        m_handlers.clear();
+        m_pendingCallbacks.clear();
+        m_messageHandler.reset();
+
+        // free the Lua state; m_lua is emptied first so finalizers can't add handlers on the closing state
         auto closing = std::exchange(m_lua, std::nullopt);
+        closing.reset();
+
+        // free window objects
+        m_activeWindow = nullptr;
+        m_mainWindow.reset();
+        m_windows.clear();
+        m_stopping = false;
     }
+    m_stopRequested = false;
 
     if (m_running)
     {

@@ -20,12 +20,12 @@ Instantiator {
         // find index of said visual item
         let baseIndex = 0;
         if (baseItem !== null) {
-            let checkCallback = (baseItem instanceof Item)?
+            let isBaseItem = (baseItem instanceof Item)?
                 (index => parent.itemAt(index) === baseItem) :
                 (index => parent.actionAt(index) === baseItem);
 
             for (let i = 0; i < parent.count; i++) {
-                if (checkCallback(i)) {
+                if (isBaseItem(i)) {
                     baseIndex = i + 1;
                     break;
                 }

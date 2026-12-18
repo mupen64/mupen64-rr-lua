@@ -258,7 +258,8 @@ static void append_triangle(
     const auto &a = task.vertices[triangle.vertices[0]];
     const auto &b = task.vertices[triangle.vertices[1]];
     const auto &c = task.vertices[triangle.vertices[2]];
-    if (triangle.mode != DrawTriangleMode::ClampNearPlane || !(a.zClip < 0.0f || b.zClip < 0.0f || c.zClip < 0.0f))
+    if (triangle.mode != DrawTriangleMode::ClampNearPlane ||
+        !(a.outsideNearPlane || b.outsideNearPlane || c.outsideNearPlane))
     {
         const bool fullscreen = triangle.mode != DrawTriangleMode::Sprite && is_fullscreen(a, b, c, state.sp, task);
         append_triangle(list, a.vertex, b.vertex, c.vertex, fullscreen);
@@ -276,13 +277,13 @@ static void append_triangle(
     {
         const auto &from = *vertices[i];
         const auto &to = *vertices[(i + 1) % vertices.size()];
-        if ((from.zClip < 0.0f && to.zClip >= 0.0f) || (from.zClip >= 0.0f && to.zClip < 0.0f))
+        if (from.outsideNearPlane != to.outsideNearPlane)
         {
             const auto edge = interpolate(from.vertex, to.vertex);
             clipped_vertices[clipped_count++] = edge;
             append_near(edge);
         }
-        if (to.zClip >= 0.0f && (from.zClip < 0.0f || from.zClip >= 0.0f))
+        if (!to.outsideNearPlane)
             clipped_vertices[clipped_count++] = to.vertex;
         else
             append_near(to.vertex);

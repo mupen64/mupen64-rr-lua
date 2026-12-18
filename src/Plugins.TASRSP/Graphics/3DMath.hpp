@@ -8,77 +8,72 @@
 
 #include <cmath>
 #include <cstring>
+#include <emmintrin.h>
 
-static void mat_cpy(float m0[4][4], float m1[4][4])
+static void mat_cpy(float m0[4][4], const float m1[4][4])
 {
     std::memcpy(m0, m1, 16 * sizeof(float));
 }
 
-static void mat_mul(float m0[4][4], float m1[4][4])
+template <int Lane> static __m128 broadcast_lane(__m128 row)
 {
-    float result[4][4]{};
-
-    for (int row = 0; row < 4; ++row)
-    {
-        for (int col = 0; col < 4; ++col)
-        {
-            for (int k = 0; k < 4; ++k)
-            {
-                result[row][col] += m1[row][k] * m0[k][col];
-            }
-        }
-    }
-
-    for (int row = 0; row < 4; ++row)
-    {
-        for (int col = 0; col < 4; ++col)
-        {
-            m0[row][col] = result[row][col];
-        }
-    }
+    return _mm_shuffle_ps(row, row, _MM_SHUFFLE(Lane, Lane, Lane, Lane));
 }
 
-static void vert_transform(float vtx[4], float mtx[4][4])
+static void mat_mul(float m0[4][4], const float m1[4][4])
 {
-    float original_vtx[4];
+    const auto row0 = _mm_loadu_ps(m0[0]);
+    const auto row1 = _mm_loadu_ps(m0[1]);
+    const auto row2 = _mm_loadu_ps(m0[2]);
+    const auto row3 = _mm_loadu_ps(m0[3]);
 
-    std::memcpy(original_vtx, vtx, 4 * sizeof(float));
+    const __m128 lhs[] = {_mm_loadu_ps(m1[0]), _mm_loadu_ps(m1[1]), _mm_loadu_ps(m1[2]), _mm_loadu_ps(m1[3])};
 
-    vtx[0] = original_vtx[0] * mtx[0][0] + original_vtx[1] * mtx[1][0] + original_vtx[2] * mtx[2][0] + mtx[3][0];
-    vtx[1] = original_vtx[0] * mtx[0][1] + original_vtx[1] * mtx[1][1] + original_vtx[2] * mtx[2][1] + mtx[3][1];
-    vtx[2] = original_vtx[0] * mtx[0][2] + original_vtx[1] * mtx[1][2] + original_vtx[2] * mtx[2][2] + mtx[3][2];
-    vtx[3] = original_vtx[0] * mtx[0][3] + original_vtx[1] * mtx[1][3] + original_vtx[2] * mtx[2][3] + mtx[3][3];
-}
-
-static void vec_transform(float vec[3], float mtx[4][4])
-{
-    const float temp_x = vec[0];
-    const float temp_y = vec[1];
-    const float temp_z = vec[2];
-
-    vec[0] = temp_x * mtx[0][0] + temp_y * mtx[1][0] + temp_z * mtx[2][0];
-    vec[1] = temp_x * mtx[0][1] + temp_y * mtx[1][1] + temp_z * mtx[2][1];
-    vec[2] = temp_x * mtx[0][2] + temp_y * mtx[1][2] + temp_z * mtx[2][2];
-}
-
-static void vec_normalize(float v[3])
-{
-    const float v0 = v[0];
-    const float v1 = v[1];
-    const float v2 = v[2];
-
-    const float length_squared = v0 * v0 + v1 * v1 + v2 * v2;
-
-    if (length_squared != 0.0f)
+    for (int i = 0; i < 4; ++i)
     {
-        const float inverse_length = 1.0f / std::sqrt(length_squared);
-        v[0] = v0 * inverse_length;
-        v[1] = v1 * inverse_length;
-        v[2] = v2 * inverse_length;
+        const auto src = lhs[i];
+
+        auto row = _mm_add_ps(_mm_setzero_ps(), _mm_mul_ps(broadcast_lane<0>(src), row0));
+        row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<1>(src), row1));
+        row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<2>(src), row2));
+        row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<3>(src), row3));
+        _mm_storeu_ps(m0[i], row);
     }
 }
 
-static float dot_product(float v0[3], float v1[3])
+static inline void store_vec3(float *v, __m128 value)
 {
-    return v0[0] * v1[0] + v0[1] * v1[1] + v0[2] * v1[2];
+    _mm_storel_epi64(reinterpret_cast<__m128i *>(v), _mm_castps_si128(value));
+    _mm_store_ss(v + 2, broadcast_lane<2>(value));
+}
+
+static inline __m128 vec_transform(__m128 v, const float mtx[4][4])
+{
+    const auto x = _mm_mul_ps(broadcast_lane<0>(v), _mm_loadu_ps(mtx[0]));
+    const auto y = _mm_mul_ps(broadcast_lane<1>(v), _mm_loadu_ps(mtx[1]));
+    const auto z = _mm_mul_ps(broadcast_lane<2>(v), _mm_loadu_ps(mtx[2]));
+    return _mm_add_ps(_mm_add_ps(x, y), z);
+}
+
+static void vert_transform(float vtx[4], const float mtx[4][4])
+{
+    const auto position = _mm_set_ps(0.0f, vtx[2], vtx[1], vtx[0]);
+    _mm_storeu_ps(vtx, _mm_add_ps(vec_transform(position, mtx), _mm_loadu_ps(mtx[3])));
+}
+
+static inline __m128 dot_product(__m128 a, __m128 b)
+{
+    const auto products = _mm_mul_ps(a, b);
+    return _mm_add_ss(_mm_add_ss(products, broadcast_lane<1>(products)), broadcast_lane<2>(products));
+}
+
+static inline __m128 vec_normalize(__m128 v)
+{
+    const auto length_squared = dot_product(v, v);
+    if (_mm_cvtss_f32(length_squared) != 0.0f) [[likely]]
+    {
+        const auto inverse_length = _mm_div_ss(_mm_set_ss(1.0f), _mm_sqrt_ss(length_squared));
+        v = _mm_mul_ps(v, broadcast_lane<0>(inverse_length));
+    }
+    return v;
 }

@@ -27,7 +27,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <wil/resource.h>
 #include <Common.Win32/BetterStatusbar.hpp>
 #include <atomic>
 #include <array>
@@ -213,7 +212,10 @@ void refresh()
                                                                       : "statusbar.overwrite_in_place.disabled.tooltip",
             shortcut(AppActions::OVERWRITE_IN_PLACE, "statusbar.shortcut.switch_mode")));
     parts[2].on_click = [] { ActionManager::invoke(AppActions::OVERWRITE_IN_PLACE); };
-    parts[10].on_click = [] { g_config.statusbar_show_movie_vis ^= 1; };
+    parts[10].on_click = [] {
+        g_config.statusbar_show_movie_vis ^= 1;
+        AppConfig::save();
+    };
     parts[3].reserve_icon = true;
     parts[3].padding = 5;
     parts[3].icon = icons[g_config.core.is_movie_loop_enabled ? 9 : 8].get();

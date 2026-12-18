@@ -25,9 +25,11 @@
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 - Replaced individual accuracy options with Legacy and Modern modes.
 - Added a statusbar indicator for movie sync.
+- Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 
 ## 🐞 Bugfixes
 
+- Fixed certain settings not being saved when changed from outside the config dialog.
 - Fixed Lua-created windows turning black when unfocused under Wine.
 - Fixed the statusbar turning white after a Lua script resizes the main window under Wine.
 - Fixed Lua graphics staying above other applications when Mupen is sent to the background under Wine.
@@ -54,14 +56,16 @@
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed the option item editbox breaking when scrolling the settings list.
 - Fixed inconsistent capitalization of option item names.
+- Fixed a crash when hittesting zero-length strings with painter API under wine.
+- Fixed TASInput taking focus away from Mupen when appearing.
+- Fixed the crash handler not triggering in certain cases.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance
 
-- Greatly improved emulation, TAS Video plugin, and graphics presentation performance.
+- Greatly improved end-to-end performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
-- Improved game graphics presentation performance.
 - Improved performance of the dynamic recompiler core (better code generation).
 - Improved state save and load performance.
 - Slightly improved TASRSP performance.

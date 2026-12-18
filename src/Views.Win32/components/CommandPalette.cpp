@@ -392,9 +392,13 @@ static bool try_change_hotkey(int32_t i)
     {
         const auto &action = std::get<ListboxItem::ActionData>(item->data);
 
-        Hotkey hotkey = g_config.hotkeys.at(action.path);
-        HotkeyUtils::show_prompt(g_main_ctx.hwnd, std::format("Choose a hotkey for {}", action.text), hotkey);
-        HotkeyUtils::try_associate_hotkey(g_main_ctx.hwnd, action.path, hotkey);
+        const auto previous_hotkey = g_config.hotkeys.at(action.path);
+        auto hotkey = previous_hotkey;
+        if (HotkeyUtils::show_prompt(g_main_ctx.hwnd, std::format("Choose a hotkey for {}", action.text), hotkey))
+        {
+            HotkeyUtils::try_associate_hotkey(g_main_ctx.hwnd, action.path, hotkey);
+            if (g_config.hotkeys.at(action.path) != previous_hotkey) AppConfig::save();
+        }
         return true;
     }
 

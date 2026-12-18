@@ -225,20 +225,20 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
 
     // Lag frames, assuming 30 Hz input polling.
     // This is somewhat SM64-specific and generally isn't applicable to other games.
-    const auto lag_frames = std::max((int64_t)0, (int64_t)header.length_vis - (2 * (int64_t)header.length_samples));
+    const auto lagFrames = std::max((int64_t)0, (int64_t)header.length_vis - (2 * (int64_t)header.length_samples));
 
-    QString accuracy_mode = u"Unknown"_s;
+    QString accuracyMode = u"Unknown"_s;
     if (header.extended_version == 0)
-        accuracy_mode = u"Legacy"_s;
+        accuracyMode = u"Legacy"_s;
     else if (header.extended_version < 5)
-        accuracy_mode = u"Historical"_s;
+        accuracyMode = u"Historical"_s;
     else if (header.extended_version == 5)
-        accuracy_mode = header.extended_flags.modern ? u"Modern"_s : u"Legacy"_s;
+        accuracyMode = header.extended_flags.modern ? u"Modern"_s : u"Legacy"_s;
 
     append_block(
         metadata, {
                       // extended data
-                      {"Accuracy Mode", accuracy_mode},
+                      {"Accuracy Mode", accuracyMode},
                       {
                           "Authorship",
                           format_extended_data(header, 1,
@@ -255,7 +255,7 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
                       {"C< Presses", QString::number(count_button_presses(inputs, 9))},
                       {"C> Presses", QString::number(count_button_presses(inputs, 8))},
                       // misc input stats
-                      {"Lag Frames (approximation)", QString::number(lag_frames)},
+                      {"Lag Frames (approximation)", QString::number(lagFrames)},
                       {"Empty Frames", QString::number(count_empty_frames(inputs))},
                       {"Joystick Frames", QString::number(count_joystick_frames(inputs))},
                       {"Input Changes", QString::number(count_input_changes(inputs))},

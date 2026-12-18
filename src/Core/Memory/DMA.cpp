@@ -23,11 +23,60 @@
 #include <R4300/Rom.hpp>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <format>
 
 static uint32_t clamp_dma_length(const uint32_t offset, const uint32_t capacity, const uint32_t requested)
 {
     return offset < capacity ? std::min(requested, capacity - offset) : 0;
+}
+
+static void copy_rom_to_rdram(uint32_t dram_offset, uint32_t rom_offset, uint32_t length)
+{
+    uint32_t i = 0;
+    if ((dram_offset & 3) == (rom_offset & 3))
+    {
+        for (; i < length && ((dram_offset + i) & 3); ++i) rdramb[(dram_offset + i) ^ S8] = rom[(rom_offset + i) ^ S8];
+
+        const uint32_t bulk_length = (length - i) & ~3u;
+        if (bulk_length)
+        {
+            std::memcpy(rdramb + dram_offset + i, rom + rom_offset + i, bulk_length);
+            i += bulk_length;
+        }
+    }
+
+    for (; i < length; ++i) rdramb[(dram_offset + i) ^ S8] = rom[(rom_offset + i) ^ S8];
+}
+
+static void invalidate_dma_page(uint32_t page, uint32_t first_word, uint32_t last_word)
+{
+    if (invalid_code[page]) return;
+
+    const auto *instructions = blocks[page]->block;
+    for (uint32_t word = first_word; word <= last_word; ++word)
+    {
+        if (instructions[word].ops != NOTCOMPILED)
+        {
+            invalid_code[page] = 1;
+            return;
+        }
+    }
+}
+
+static void invalidate_rom_dma_code(uint32_t dram_offset, uint32_t length)
+{
+    const uint32_t end = dram_offset + length;
+    while (dram_offset < end)
+    {
+        const uint32_t page = dram_offset >> 12;
+        const uint32_t page_end = std::min(end, (page + 1) << 12);
+        const uint32_t first_word = (dram_offset & 0xFFF) / 4;
+        const uint32_t last_word = ((page_end - 1) & 0xFFF) / 4;
+        invalidate_dma_page((0x80000000 >> 12) + page, first_word, last_word);
+        invalidate_dma_page((0xA0000000 >> 12) + page, first_word, last_word);
+        dram_offset = page_end;
+    }
 }
 
 static bool validate_dma()
@@ -106,7 +155,6 @@ void dma_pi_read()
 void dma_pi_write()
 {
     uint32_t longueur;
-    int32_t i;
 
     if (pi_register.pi_cart_addr_reg < 0x10000000)
     {
@@ -146,7 +194,7 @@ void dma_pi_write()
     if (g_core->cfg->use_summercart && pi_register.pi_cart_addr_reg >= 0x1ffe0000 &&
         pi_register.pi_cart_addr_reg < 0x1fff0000)
     {
-        for (i = 0; i < longueur; i++)
+        for (int32_t i = 0; i < longueur; i++)
         {
             uint32_t dram = (pi_register.pi_dram_addr_reg + i);
             uint32_t cart = (pi_register.pi_cart_addr_reg + i) - 0x1ffe0000;
@@ -167,12 +215,12 @@ void dma_pi_write()
         return;
     }
 
-    i = (pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF;
-    longueur = (i + longueur) > rom_size ? (rom_size - i) : longueur;
+    const uint32_t rom_offset = (pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF;
+    longueur = (rom_offset + longueur) > rom_size ? (rom_size - rom_offset) : longueur;
     longueur =
         (pi_register.pi_dram_addr_reg + longueur) > 0x7FFFFF ? (0x7FFFFF - pi_register.pi_dram_addr_reg) : longueur;
 
-    if (i > rom_size || pi_register.pi_dram_addr_reg > 0x7FFFFF)
+    if (rom_offset > rom_size || pi_register.pi_dram_addr_reg > 0x7FFFFF)
     {
         pi_register.read_pi_status_reg |= 3;
         update_count();
@@ -180,36 +228,8 @@ void dma_pi_write()
         return;
     }
 
-    if (!interpcore)
-    {
-        for (i = 0; i < longueur; i++)
-        {
-            uint32_t rdram_address1 = pi_register.pi_dram_addr_reg + i + 0x80000000;
-            uint32_t rdram_address2 = pi_register.pi_dram_addr_reg + i + 0xa0000000;
-
-            ((unsigned char *)rdram)[(pi_register.pi_dram_addr_reg + i) ^ S8] =
-                rom[(((pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF) + i) ^ S8];
-
-            if (!invalid_code[rdram_address1 >> 12])
-                if (blocks[rdram_address1 >> 12]->block[(rdram_address1 & 0xFFF) / 4].ops != NOTCOMPILED)
-                    invalid_code[rdram_address1 >> 12] = 1;
-
-            if (!invalid_code[rdram_address2 >> 12])
-                if (blocks[rdram_address2 >> 12]->block[(rdram_address2 & 0xFFF) / 4].ops != NOTCOMPILED)
-                    invalid_code[rdram_address2 >> 12] = 1;
-        }
-    }
-    else
-    {
-        for (i = 0; i < longueur; i++)
-        {
-            ((unsigned char *)rdram)[(pi_register.pi_dram_addr_reg + i) ^ S8] =
-                rom[(((pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF) + i) ^ S8];
-        }
-    }
-
-    /*for (i=0; i<=((longueur+0x800)>>12); i++)
-      invalid_code[(((pi_register.pi_dram_addr_reg&0xFFFFFF)|0x80000000)>>12)+i] = 1;*/
+    copy_rom_to_rdram(pi_register.pi_dram_addr_reg, rom_offset, longueur);
+    if (!interpcore) invalidate_rom_dma_code(pi_register.pi_dram_addr_reg, longueur);
 
     if ((debug_count + core_Count) < 0x100000)
     {

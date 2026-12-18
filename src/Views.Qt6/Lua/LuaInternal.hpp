@@ -8,6 +8,11 @@
 // Private header shared by the Lua API modules (LuaGlobal, LuaEmu, LuaMemory).
 // Not part of the public interface of the Lua library.
 
+#include <lua.hpp>
+#include <sol/sol.hpp>
+
+#include <Common/StrUtils.hpp>
+
 #include "LuaInstance.hpp"
 
 namespace LuaInternal
@@ -39,5 +44,35 @@ void registerMemoryAPIs(sol::state_view &lua);
  * Registers the `joypad` table.
  */
 void registerJoypadAPIs(sol::state_view &state);
+
+/**
+ * Registers the `debugger` table.
+ */
+void registerDebuggerAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `movie` table.
+ */
+void registerMovieAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `savestate` table.
+ */
+void registerSavestateAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `clipboard` table.
+ */
+void registerClipboardAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `painter` table.
+ */
+void registerPainterAPIs(sol::state_view &lua);
+
+/**
+ * Registers the `input` table.
+ */
+void registerInputAPIs(sol::state_view &lua);
 
 } // namespace LuaInternal

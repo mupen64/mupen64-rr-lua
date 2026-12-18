@@ -172,10 +172,7 @@ void genjr()
     je_near_rj(0);
     temp = code_length;
 
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_register_jump_out();
 
     // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
     // computation below (an out-of-page target would build a bogus local_addr and jump into
@@ -269,10 +266,7 @@ void genjalr()
     je_near_rj(0);
     temp = code_length;
 
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
+    gen_register_jump_out();
 
     // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
     // computation below (an out-of-page target would build a bogus local_addr and jump into
@@ -418,9 +412,11 @@ void gendsllv()
         shld_reg32_reg32_cl(rd2, rd1);
         shl_reg32_cl(rd1);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd2, rd1); // 2
-        xor_reg32_reg32(rd1, rd1); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(rd2, rd1);
+        xor_reg32_reg32(rd1, rd1);
+        rj_patch(skip);
     }
     else
     {
@@ -436,9 +432,11 @@ void gendsllv()
         shld_reg32_reg32_cl(temp2, temp1);
         shl_reg32_cl(temp1);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp2, temp1); // 2
-        xor_reg32_reg32(temp1, temp1); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(temp2, temp1);
+        xor_reg32_reg32(temp1, temp1);
+        rj_patch(skip);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -466,9 +464,11 @@ void gendsrlv()
         shrd_reg32_reg32_cl(rd1, rd2);
         shr_reg32_cl(rd2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd1, rd2); // 2
-        xor_reg32_reg32(rd2, rd2); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(rd1, rd2);
+        xor_reg32_reg32(rd2, rd2);
+        rj_patch(skip);
     }
     else
     {
@@ -484,9 +484,11 @@ void gendsrlv()
         shrd_reg32_reg32_cl(temp1, temp2);
         shr_reg32_cl(temp2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp1, temp2); // 2
-        xor_reg32_reg32(temp2, temp2); // 2
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(temp1, temp2);
+        xor_reg32_reg32(temp2, temp2);
+        rj_patch(skip);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -514,9 +516,11 @@ void gendsrav()
         shrd_reg32_reg32_cl(rd1, rd2);
         sar_reg32_cl(rd2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(rd1, rd2); // 2
-        sar_reg32_imm8(rd2, 31);   // 3
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(rd1, rd2);
+        sar_reg32_imm8(rd2, 31);
+        rj_patch(skip);
     }
     else
     {
@@ -532,9 +536,11 @@ void gendsrav()
         shrd_reg32_reg32_cl(temp1, temp2);
         sar_reg32_cl(temp2);
         test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(temp1, temp2); // 2
-        sar_reg32_imm8(temp2, 31);     // 3
+        je_rj(0);
+        const int32_t skip = code_length - 1;
+        mov_reg32_reg32(temp1, temp2);
+        sar_reg32_imm8(temp2, 31);
+        rj_patch(skip);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -894,13 +900,11 @@ void genslt()
     int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jl_rj(13);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jl_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
+    jne_rj(0);
+    const int32_t high_differs = code_length - 1;
+    cmp_reg32_reg32(rs1, rt1);
+    rj_patch(high_differs);
+    set_reg32_cc(rd, X64Condition::Less);
 #endif
 }
 
@@ -916,13 +920,11 @@ void gensltu()
     int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jb_rj(13);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jb_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
+    jne_rj(0);
+    const int32_t high_differs = code_length - 1;
+    cmp_reg32_reg32(rs1, rt1);
+    rj_patch(high_differs);
+    set_reg32_cc(rd, X64Condition::Below);
 #endif
 }
 

@@ -5,16 +5,38 @@
  */
 #include "LuaInstanceManager.hpp"
 #include "EmuContext.hpp"
+
+#include <Common.Views/LuaHints.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <utility>
 #include <qabstractitemmodel.h>
-#include <qhash.h>
-#include <qhashfunctions.h>
-#include <qobject.h>
-#include <qstringview.h>
+#include <QGuiApplication>
+#include <QQuickWindow>
+#include <QScreen>
+#include <QHash>
+#include <QHashFunctions>
+#include <QObject>
+#include <QStringView>
 #include <qtmetamacros.h>
-#include <qvariant.h>
+#include <QVariant>
+
+namespace
+{
+template <LuaEvent Key, class... Args> struct Dispatch
+{
+    LuaInstanceManager *self;
+    void operator()(Args... args) const { self->dispatchEvent<Key>(args...); }
+};
+} // namespace
 
 LuaInstanceManager::LuaInstanceManager(QObject *parent) : QAbstractListModel(parent)
 {
+    m_paintClock.setTimerType(Qt::PreciseTimer);
+    connect(&m_paintClock, &QTimer::timeout, this, [this] { paintAll(false); });
+    followRefreshRate();
 }
 
 LuaInstanceManager::~LuaInstanceManager()
@@ -59,7 +81,7 @@ QVariant LuaInstanceManager::data(const QModelIndex &index, int role) const
 
 QHash<int, QByteArray> LuaInstanceManager::roleNames() const
 {
-    static const QHash<int, QByteArray> roles = {
+    static const QHash<int, QByteArray> s_roles = {
         {NameRole, "name"},
         {PathRole, "path"},
         {RunningRole, "running"},
@@ -68,7 +90,7 @@ QHash<int, QByteArray> LuaInstanceManager::roleNames() const
         {LastErrorRole, "lastError"},
         {InstanceRole, "instance"},
     };
-    return roles;
+    return s_roles;
 }
 
 void LuaInstanceManager::setContext(EmuContext *ctx)
@@ -77,25 +99,158 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
 
     if (m_context)
     {
+        // clear all old signal handlers
         disconnect(m_context, nullptr, this, nullptr);
+        m_eventConnections = {};
     }
 
     m_context = ctx;
 
     if (m_context)
     {
-        connect(m_context, &EmuContext::updateScreen, this, [this]() { dispatchUpdateScreen(); });
-
-        connect(m_context, &EmuContext::luaVI, this, [this]() { dispatchVI(); });
-        connect(
-            m_context, &EmuContext::luaInput, this, [this](int32_t index) { dispatchInput(static_cast<int>(index)); });
-        connect(m_context, &EmuContext::luaInterval, this, [this]() { dispatchInterval(); });
-        connect(m_context, &EmuContext::luaSaveState, this, [this]() { dispatchSaveState(); });
-        connect(m_context, &EmuContext::luaLoadState, this, [this]() { dispatchLoadState(); });
-        connect(m_context, &EmuContext::luaReset, this, [this]() { dispatchReset(); });
+        connect(m_context, &EmuContext::emuStopping, this, &LuaInstanceManager::storeAndStopAll);
+        connect(m_context, &EmuContext::emuLaunched, this, &LuaInstanceManager::restoreStored);
+        for (size_t i = 0; i < m_handlerCounts.size(); ++i)
+        {
+            if (m_handlerCounts[i] > 0) connectEvent(static_cast<LuaEvent>(i));
+        }
     }
 
-    emit contextChanged();
+    contextChanged();
+}
+
+void LuaInstanceManager::storeAndStopAll()
+{
+    m_storedInstances.clear();
+    for (auto *inst : m_instances)
+    {
+        if (!inst->isRunning()) continue;
+        // as on Win32, scripts opting out keep running
+        if (inst->queryHint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
+        m_storedInstances.append(inst);
+    }
+
+    for (const auto &inst : m_storedInstances) inst->stop();
+}
+
+void LuaInstanceManager::restoreStored()
+{
+    const auto stored = std::exchange(m_storedInstances, {});
+    for (const auto &inst : stored)
+    {
+        // skip removed instances, which may not be deleted yet, and ones the user started meanwhile
+        if (!inst || !m_instances.contains(inst.get()) || inst->isRunning()) continue;
+        inst->start();
+    }
+}
+
+void LuaInstanceManager::onHandlerCountChanged(LuaEvent key, int delta)
+{
+    const auto i = static_cast<size_t>(key);
+    const int old = m_handlerCounts[i];
+    m_handlerCounts[i] += delta;
+
+    if (old == 0 && m_handlerCounts[i] > 0)
+    {
+        connectEvent(key);
+    }
+    else if (old > 0 && m_handlerCounts[i] == 0)
+    {
+        disconnect(m_eventConnections[i]);
+        m_eventConnections[i] = {};
+    }
+}
+
+void LuaInstanceManager::connectEvent(LuaEvent key)
+{
+    auto &connection = m_eventConnections[static_cast<size_t>(key)];
+    if (!m_context || connection) return;
+
+    switch (key)
+    {
+    case LuaEvent::VI:
+        connection = connect(m_context, &EmuContext::newVI, this, Dispatch<LuaEvent::VI>{this});
+        break;
+    case LuaEvent::Input:
+        connection = connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaEvent::Input, int32_t>{this});
+        break;
+    case LuaEvent::Interval:
+        connection = connect(m_context, &EmuContext::interval, this, Dispatch<LuaEvent::Interval>{this});
+        break;
+    case LuaEvent::SaveState:
+        connection = connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaEvent::SaveState>{this});
+        break;
+    case LuaEvent::LoadState:
+        connection = connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaEvent::LoadState>{this});
+        break;
+    case LuaEvent::Reset:
+        connection = connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaEvent::Reset>{this});
+        break;
+    case LuaEvent::PlayMovie:
+        connection = connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaEvent::PlayMovie>{this});
+        break;
+    case LuaEvent::StopMovie:
+        connection = connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaEvent::StopMovie>{this});
+        break;
+    default:
+        // not fed by a blocking core callback
+        break;
+    }
+}
+
+void LuaInstanceManager::setMainDisplay(EmuDisplay *display)
+{
+    if (m_mainDisplay == display) return;
+    m_mainDisplay = display;
+    for (auto *inst : m_instances) inst->setMainDisplay(display);
+
+    disconnect(m_displayWindowConnection);
+    if (m_mainDisplay)
+        m_displayWindowConnection =
+            connect(m_mainDisplay, &QQuickItem::windowChanged, this, &LuaInstanceManager::followRefreshRate);
+    followRefreshRate();
+
+    mainDisplayChanged();
+}
+
+void LuaInstanceManager::paintNow()
+{
+    paintAll(true);
+}
+
+void LuaInstanceManager::paintAll(bool force)
+{
+    const auto now = std::chrono::steady_clock::now();
+    // a copy, as a handler's error stops its script, which other scripts must not notice mid-loop
+    const auto instances = m_instances;
+    for (auto *inst : instances) inst->paintWindows(now, force);
+}
+
+void LuaInstanceManager::updatePaintClock()
+{
+    const bool anyRunning = std::ranges::any_of(m_instances, &LuaInstance::isRunning);
+    if (anyRunning && !m_paintClock.isActive())
+        m_paintClock.start();
+    else if (!anyRunning)
+        m_paintClock.stop();
+}
+
+void LuaInstanceManager::followRefreshRate()
+{
+    disconnect(m_screenConnection);
+    disconnect(m_refreshRateConnection);
+
+    QQuickWindow *window = m_mainDisplay ? m_mainDisplay->window() : nullptr;
+    QScreen *screen = window ? window->screen() : QGuiApplication::primaryScreen();
+    if (window)
+        m_screenConnection = connect(window, &QWindow::screenChanged, this, &LuaInstanceManager::followRefreshRate);
+    if (screen)
+        m_refreshRateConnection =
+            connect(screen, &QScreen::refreshRateChanged, this, &LuaInstanceManager::followRefreshRate);
+
+    const qreal rate = screen && screen->refreshRate() > 0 ? screen->refreshRate() : 60.0;
+    // rounded up: a tick shorter than a frame would make a target of the refresh rate skip every other tick
+    m_paintClock.setInterval(static_cast<int>(std::ceil(1000.0 / rate)));
 }
 
 void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
@@ -105,7 +260,7 @@ void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
         if (r >= 0)
         {
             QModelIndex idx = index(r);
-            emit dataChanged(idx, idx);
+            dataChanged(idx, idx);
         }
     };
 
@@ -115,6 +270,8 @@ void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
     connect(inst, &LuaInstance::trustedChanged, this, notifyRowChanged);
     connect(inst, &LuaInstance::nameChanged, this, notifyRowChanged);
     connect(inst, &LuaInstance::pathChanged, this, notifyRowChanged);
+    connect(inst, &LuaInstance::handlerCountChanged, this, &LuaInstanceManager::onHandlerCountChanged);
+    connect(inst, &LuaInstance::runningChanged, this, &LuaInstanceManager::updatePaintClock);
 }
 
 LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart)
@@ -123,14 +280,15 @@ LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart
     beginInsertRows(QModelIndex(), newRow, newRow);
 
     auto *inst = new LuaInstance(path, this);
+    inst->setMainDisplay(m_mainDisplay);
     m_instances.append(inst);
     connectInstance(inst, newRow);
 
     endInsertRows();
 
-    emit countChanged();
-    emit instancesChanged();
-    emit instanceAdded(inst);
+    countChanged();
+    instancesChanged();
+    instanceAdded(inst);
 
     if (autoStart)
     {
@@ -152,9 +310,9 @@ void LuaInstanceManager::removeInstance(int index)
 
     endRemoveRows();
 
-    emit countChanged();
-    emit instancesChanged();
-    emit instanceRemoved(inst);
+    countChanged();
+    instancesChanged();
+    instanceRemoved(inst);
 
     inst->deleteLater();
 }
@@ -215,68 +373,12 @@ void LuaInstanceManager::clearAll()
     for (auto *inst : m_instances)
     {
         inst->stop();
-        emit instanceRemoved(inst);
+        instanceRemoved(inst);
         inst->deleteLater();
     }
     m_instances.clear();
     endResetModel();
 
-    emit countChanged();
-    emit instancesChanged();
-}
-
-void LuaInstanceManager::dispatchUpdateScreen()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchUpdateScreen();
-    }
-}
-
-void LuaInstanceManager::dispatchVI()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchVI();
-    }
-}
-
-void LuaInstanceManager::dispatchInput(int controllerIndex)
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchInput(controllerIndex);
-    }
-}
-
-void LuaInstanceManager::dispatchInterval()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchInterval();
-    }
-}
-
-void LuaInstanceManager::dispatchReset()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchReset();
-    }
-}
-
-void LuaInstanceManager::dispatchSaveState()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchSaveState();
-    }
-}
-
-void LuaInstanceManager::dispatchLoadState()
-{
-    for (auto *inst : m_instances)
-    {
-        if (inst->isRunning()) inst->dispatchLoadState();
-    }
+    countChanged();
+    instancesChanged();
 }

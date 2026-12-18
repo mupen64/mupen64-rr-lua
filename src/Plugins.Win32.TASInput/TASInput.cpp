@@ -1036,7 +1036,7 @@ static void show_activated_windows()
     size_t i = 0;
     for (const auto &st : status)
     {
-        ShowWindow(st.hwnd, new_config.controller_active[i] ? SW_SHOW : SW_HIDE);
+        ShowWindow(st.hwnd, new_config.controller_active[i] ? SW_SHOWNA : SW_HIDE);
         i++;
     }
 }
@@ -1212,11 +1212,11 @@ void Status::on_config_changed()
 {
     if (new_config.always_on_top)
     {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     else
     {
-        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     set_style(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW, !new_config.float_from_parent);
     set_style(hwnd, GWL_STYLE, DS_SYSMODAL, !new_config.float_from_parent);
@@ -1230,7 +1230,7 @@ void Status::on_config_changed()
         rect.right += 8;
         rect.bottom += 5;
     }
-    SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE);
+    SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOACTIVATE);
 
     const bool expanded = new_config.dialog_expanded[controller_index];
 
@@ -1251,8 +1251,9 @@ void Status::on_config_changed()
         RECT rc{};
         GetWindowRect(hwnd, &rc);
         SetWindowPos(hwnd, nullptr, 0, 0, rc.right - rc.left,
-            rc.bottom - rc.top + (combos_dlg_rect.bottom - combos_dlg_rect.top), SWP_NOMOVE);
-        SetWindowPos(combos_hwnd, nullptr, 0, initial_client_rect.bottom, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            rc.bottom - rc.top + (combos_dlg_rect.bottom - combos_dlg_rect.top), SWP_NOMOVE | SWP_NOACTIVATE);
+        SetWindowPos(
+            combos_hwnd, nullptr, 0, initial_client_rect.bottom, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
 
     SetDlgItemText(hwnd, IDC_EXPAND, expanded ? "Less" : "More");

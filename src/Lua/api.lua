@@ -755,7 +755,7 @@ function emu.get_hint(hint) end
 
 ---Sets a hint.
 ---@param hint MupenHint
----@param value string
+---@param value string|number
 function emu.set_hint(hint, value) end
 
 ---Gets the value of a user preference.
@@ -788,9 +788,7 @@ function emu.get_pref(pref) end
 ---@return integer|false
 function emu.get_pref(pref) end
 
----Displays the text `message` in the console. Similar to `print`, but only accepts strings or numbers.
----Also, `emu.console` does not insert a newline character.
----Because of this, `print` should be used instead.
+---Displays the text `message` in the console, followed by a newline. Similar to `print`, but only accepts strings or numbers.
 ---@deprecated Use `print` instead.
 ---@param message tostringusable The string to print to the console.
 ---@return nil
@@ -827,7 +825,7 @@ function emu.atupdatescreen(f, unregister) end
 ---@class WindowOptions
 ---@field id string Unique identifier for the window.
 ---@field size WindowSize The window size.
----@field anchor? WindowAnchor Anchor position relative to the main window. `_full` also matches the main window's outer height (left/right) or width (top/bottom).
+---@field anchor? WindowAnchor Anchor position relative to the main window. `_full` also matches the main window's outer height (left/right) or width (top/bottom). Has no effect on Wayland, where the compositor places new windows.
 ---@field minimizable? boolean Whether the window can be minimized. Defaults to true.
 ---@field maximizable? boolean Whether the window can be maximized. Defaults to false.
 ---@field closable? boolean Whether the user can close the window. Defaults to true.
@@ -1024,8 +1022,8 @@ function emu.set_speed_mode(mode) end
 ---@return nil
 function emu.speed(speed_limit) end
 
----Sets the speed mode of the emulator. Use [emu.setff](lua://emu.set_ff) instead.
----@deprecated Use emu.setff instead.
+---Sets the speed of the emulator to 100% for `"normal"`, or to the maximum speed otherwise. Use [emu.speed](lua://emu.speed) instead.
+---@deprecated Use emu.speed instead.
 ---@param mode "normal"|"maximum"
 ---@return nil
 function emu.speedmode(mode) end
@@ -1095,10 +1093,10 @@ function memory.inttodouble(n) end
 ---@return integer
 function memory.floattoint(n) end
 
----Reinterprets the bits of a 8 byte integer `n` as a double and returns it.
+---Reinterprets the bits of a double `n` as an 8 byte integer and returns it.
 ---@nodiscard
----@param n qword
----@return number
+---@param n number
+---@return qword
 function memory.doubletoint(n) end
 
 ---Takes in an 8 byte integer as a table of two 4 bytes integers and returns it as a lua number.

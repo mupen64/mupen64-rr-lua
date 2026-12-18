@@ -212,7 +212,8 @@ inline void memread(const uint8_t **src, void *dest, const unsigned int len)
 
 inline bool iequals(std::string_view lhs, std::string_view rhs)
 {
-    return std::ranges::equal(lhs, rhs, [](const char a, const char b) { return std::tolower(a) == std::tolower(b); });
+    return std::ranges::equal(
+        lhs, rhs, [](const unsigned char a, const unsigned char b) { return std::tolower(a) == std::tolower(b); });
 }
 
 inline std::string to_lower(std::string a)

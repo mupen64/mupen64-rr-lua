@@ -16,14 +16,24 @@
 #define CHANGED_TEXTURE 0x10
 #define CHANGED_FOGPOSITION 0x10
 
+enum VertexClip : u8
+{
+    CLIP_LEFT = 1 << 0,
+    CLIP_RIGHT = 1 << 1,
+    CLIP_BOTTOM = 1 << 2,
+    CLIP_TOP = 1 << 3,
+    CLIP_NEAR = 1 << 4,
+    CLIP_FAR = 1 << 5,
+    CLIP_BEHIND_EYE = 1 << 6,
+};
+
 struct SPVertex
 {
     f32 x, y, z, w;
-    f32 nx, ny, nz;
     f32 r, g, b, a;
     f32 s, t;
-    f32 xClip, yClip, zClip;
     s16 flag;
+    u8 clip;
     bool widescreenAdjusted2D;
     bool background;
 };
@@ -89,11 +99,11 @@ struct gSPInfo : SPDrawState
     u32 vertexColorBase;
     u32 vertexi;
 
-    struct
+    struct alignas(16)
     {
-        f32 r, g, b;
-        f32 x, y, z;
-    } lights[8];
+        f32 color[4];
+        f32 direction[4];
+    } lights[LIGHT_8 + 1];
 
     s32 numLights;
 

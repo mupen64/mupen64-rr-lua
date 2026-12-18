@@ -53,17 +53,17 @@ static inline void load_core_function(Plugin &plugin, const char *symbol, std::f
 
 static size_t get_config_path(char *data, size_t size)
 {
-    static const std::string config_path =
+    static const std::string s_configPath =
         QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation).toStdString();
 
     auto dir = QDir();
-    auto config_qstr = QString::fromStdString(config_path);
+    auto config_qstr = QString::fromStdString(s_configPath);
     if (!dir.exists(config_qstr)) dir.mkpath(config_qstr);
 
-    if (data == nullptr) return config_path.size() + 1;
-    if (size < config_path.size() + 1) return 0;
+    if (data == nullptr) return s_configPath.size() + 1;
+    if (size < s_configPath.size() + 1) return 0;
 
-    memcpy(data, config_path.c_str(), config_path.size() + 1);
+    memcpy(data, s_configPath.c_str(), s_configPath.size() + 1);
     return size + 1;
 }
 
@@ -161,15 +161,15 @@ void Plugin::bind_functions(CoreParams &params)
     switch (m_type)
     {
     case M64RRSpec::PluginType::Video: {
-        const auto fb_read = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
-        const auto fb_write = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
-        const auto fb_info =
+        const auto fbRead = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
+        const auto fbWrite = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
+        const auto fbInfo =
             reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(load_symbol("M64RRFBGetFrameBufferInfo"));
-        if (fb_read && fb_write && fb_info)
+        if (fbRead && fbWrite && fbInfo)
         {
-            params.video_fb_read = fb_read;
-            params.video_fb_write = fb_write;
-            params.video_fb_get_frame_buffer_info = fb_info;
+            params.video_fb_read = fbRead;
+            params.video_fb_write = fbWrite;
+            params.video_fb_get_frame_buffer_info = fbInfo;
         }
         break;
     }
@@ -255,33 +255,33 @@ void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
 
 void PluginSet::emu_started(CoreParams &params)
 {
-    const auto opened_event = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened};
+    const auto openedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened};
 
     m_video.bind_functions(params);
     m_audio.bind_functions(params);
     m_input.bind_functions(params);
     m_rsp.bind_functions(params);
 
-    m_video.send_event(opened_event);
-    m_audio.send_event(opened_event);
-    m_input.send_event(opened_event);
-    m_rsp.send_event(opened_event);
+    m_video.send_event(openedEvent);
+    m_audio.send_event(openedEvent);
+    m_input.send_event(openedEvent);
+    m_rsp.send_event(openedEvent);
 }
 
 void PluginSet::emu_stopped(CoreParams &params)
 {
-    const auto closed_event = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed};
-    const auto shutdown_event = M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown};
+    const auto closedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed};
+    const auto shutdownEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown};
 
-    m_video.send_event(closed_event);
-    m_audio.send_event(closed_event);
-    m_input.send_event(closed_event);
-    m_rsp.send_event(closed_event);
+    m_video.send_event(closedEvent);
+    m_audio.send_event(closedEvent);
+    m_input.send_event(closedEvent);
+    m_rsp.send_event(closedEvent);
 
-    m_video.send_event(shutdown_event);
-    m_audio.send_event(shutdown_event);
-    m_input.send_event(shutdown_event);
-    m_rsp.send_event(shutdown_event);
+    m_video.send_event(shutdownEvent);
+    m_audio.send_event(shutdownEvent);
+    m_input.send_event(shutdownEvent);
+    m_rsp.send_event(shutdownEvent);
 
     CoreUtil::clear_plugin_funcs(params);
 }

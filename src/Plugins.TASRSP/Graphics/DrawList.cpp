@@ -170,17 +170,21 @@ static void capture_state()
     }
 }
 
-static u32 capture_vertex(int slot)
+static u32 snapshot_vertex(int slot)
 {
-    auto &index = vertex_snapshots[slot];
-    if (index == NO_VERTEX_SNAPSHOT)
-    {
-        const auto &v = gSP.vertices[slot];
-        const auto next = u32(list.vertices.size());
-        list.vertices.push_back(
-            {{v.x, v.y, v.z, v.w, v.r, v.g, v.b, v.a, v.s, v.t, v.background, false}, v.zClip, v.widescreenAdjusted2D});
-        index = next;
-    }
+    const auto &v = gSP.vertices[slot];
+    const auto index = u32(list.vertices.size());
+    list.vertices.push_back({{v.x, v.y, v.z, v.w, v.r, v.g, v.b, v.a, v.s, v.t, v.background, false},
+        (v.clip & CLIP_NEAR) != 0, v.widescreenAdjusted2D});
+    vertex_snapshots[slot] = index;
+    return index;
+}
+
+static inline u32 capture_vertex(int slot)
+{
+    const auto index = vertex_snapshots[slot];
+    if (index == NO_VERTEX_SNAPSHOT) [[unlikely]]
+        return snapshot_vertex(slot);
     return index;
 }
 
@@ -193,7 +197,8 @@ void Draw_Control(DrawControl control)
 void Draw_Triangle(int a, int b, int c, DrawTriangleMode mode)
 {
     if (!recording) return;
-    capture_state();
+    if (state_changed || tmem_baseline_pending || !dirty_tmem.empty() || gDP.textureMode == TEXTUREMODE_BGIMAGE)
+        capture_state();
     list.commands.emplace_back(DrawInputTriangle{{capture_vertex(a), capture_vertex(b), capture_vertex(c)}, mode});
 }
 void Draw_Line(int a, int b, float width)

@@ -609,16 +609,19 @@ void vcr_create_n_frame_savestate(size_t frame)
     // If our seek savestate map is getting too large, we'll start purging the oldest ones (but not the first one!!!)
     if (vcr.seek_savestates.size() > g_core->cfg->seek_savestate_max_count)
     {
-        for (int32_t i = 1; i < vcr.hdr.length_samples; ++i)
+        const size_t movie_end = vcr.hdr.length_samples;
+        size_t oldest_sample = movie_end;
+        for (const auto &[sample, _] : vcr.seek_savestates)
         {
-            if (vcr.seek_savestates.contains(i))
-            {
-                g_core->log_info(std::format("[VCR] Map too large! Purging seek savestate at frame {}...", i));
-                vcr.seek_savestates.erase(i);
-                vcr.post_controller_poll_callbacks.emplace(
-                    [=] { g_core->callbacks.seek_savestate_changed((size_t)i); });
-                break;
-            }
+            if (sample != 0 && sample < oldest_sample) oldest_sample = sample;
+        }
+
+        if (oldest_sample < movie_end)
+        {
+            g_core->log_info(std::format("[VCR] Map too large! Purging seek savestate at frame {}...", oldest_sample));
+            vcr.seek_savestates.erase(oldest_sample);
+            vcr.post_controller_poll_callbacks.emplace(
+                [oldest_sample] { g_core->callbacks.seek_savestate_changed(oldest_sample); });
         }
     }
 

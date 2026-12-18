@@ -8,7 +8,6 @@
 
 dofile(assert(debug.getinfo(1).source:sub(2):gsub("\\", "/"):match("^(.-)manual/[^/]+$")) .. "test_prelude.lua")
 
-local ROOT <const> = debug.getinfo(1).source:sub(2):gsub("\\[^\\]+$", "")
 local WIDTH <const> = 800
 local HEIGHT <const> = 600
 local CONTENT_Y_OFFSET <const> = 50
@@ -37,8 +36,8 @@ end
 
 local BACKGROUND_COLOR <const> = color(0.025, 0.035, 0.055)
 local WHITE <const> = color(0.92, 0.95, 1.0)
-local NINESLICED <const> = assert(painter.load_image(ROOT .. '\\..\\ninesliced.png'))
-local IMAGE <const> = assert(painter.load_image(ROOT .. '\\..\\image.png'))
+local NINESLICED <const> = assert(painter.load_image(cpath .. 'ninesliced.png'))
+local IMAGE <const> = assert(painter.load_image(cpath .. 'image.png'))
 local NINESLICE_OPTIONS <const> = {
     source = rect(0, 0, 32, 32),
     center = rect(15, 15, 2, 2),

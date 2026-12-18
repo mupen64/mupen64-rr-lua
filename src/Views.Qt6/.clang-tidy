@@ -54,10 +54,17 @@ CheckOptions:
 
   # Local const variables
   - key: readability-identifier-naming.LocalConstantCase
-    value: lower_case
+    value: camelBack
 
   - key: readability-identifier-naming.LocalConstexprVariableCase
-    value: lower_case
+    value: camelBack
+
+  # Static const variables (including static locals)
+  - key: readability-identifier-naming.StaticConstantCase
+    value: camelBack
+
+  - key: readability-identifier-naming.StaticConstantPrefix
+    value: s_
 
   # Enum constants
   - key: readability-identifier-naming.EnumConstantCase

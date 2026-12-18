@@ -7,6 +7,7 @@
 #include "R4300/Recomp.hpp"
 #include <R4300/x86_64/Assemble.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -17,6 +18,7 @@
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <format>
+#include <vector>
 
 typedef struct _jump_table
 {
@@ -27,8 +29,22 @@ typedef struct _jump_table
 static jump_table *jumps_table = NULL;
 static int32_t jumps_number, max_jumps_number;
 
+struct SlowPath
+{
+    int32_t branch;
+    int32_t continuation;
+    int32_t start;
+    int32_t return_branch;
+};
+
+static std::vector<SlowPath> slow_paths;
+static std::vector<unsigned char> slow_path_code;
+static void emit_slow_paths();
+
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
+    slow_paths.clear();
+    slow_path_code.clear();
     if (block_jumps_table)
     {
         jumps_table = (jump_table *)block_jumps_table;
@@ -68,6 +84,7 @@ void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *bloc
     uint32_t i, real_code_length;
     uintptr_t addr_dest;
     build_wrappers(dest, start, end, block);
+    emit_slow_paths();
     real_code_length = code_length;
 
     for (i = 0; i < jumps_number; i++)
@@ -102,18 +119,14 @@ void debug()
 {
 }
 
-inline void grow_buffer()
+static void grow_buffer(size_t required)
 {
-    // Copy the FULL old allocation, not the transient `code_length`. During
-    // passe2's jump-patching loop, code_length is temporarily rewound to a jump
-    // site (a small mid-buffer offset) before each put32. If a grow fires while
-    // code_length is rewound, copying only `code_length` bytes would truncate
-    // all real code/stubs emitted past that offset, zeroing the buffer tail and
-    // leaving instructions whose local_addr points there jumping into zeros.
-    // The buffer holds up to `max_code_length` (old) valid bytes, so copy that.
-    size_t old_size = max_code_length;
-    max_code_length += JUMP_TABLE_SIZE;
-    unsigned char *new_buffer = (unsigned char *)realloc_exec(*inst_pointer, old_size, max_code_length);
+    constexpr auto capacity_limit = static_cast<size_t>(INT32_MAX);
+    const auto old_size = static_cast<size_t>(max_code_length);
+    const auto new_size = std::max(required, std::min(old_size + old_size / 2, capacity_limit));
+    auto *new_buffer = new_size <= capacity_limit
+                           ? static_cast<unsigned char *>(realloc_exec(*inst_pointer, old_size, new_size))
+                           : nullptr;
     if (!new_buffer)
     {
         g_core->log_error(std::format("[Dynarec] FATAL: code buffer growth failed (code_length={}, max_code_length={})",
@@ -121,13 +134,14 @@ inline void grow_buffer()
         abort();
     }
     *inst_pointer = new_buffer;
+    max_code_length = static_cast<int32_t>(new_size);
 }
 
 void put8(unsigned char octet)
 {
     if (code_length == max_code_length)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 1);
     }
     (*inst_pointer)[code_length] = octet;
     code_length++;
@@ -135,9 +149,9 @@ void put8(unsigned char octet)
 
 void put32(uint32_t dword)
 {
-    if ((code_length + 4) >= max_code_length)
+    if (max_code_length - code_length < 4)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 4);
     }
     std::memcpy(&(*inst_pointer)[code_length], &dword, sizeof(dword));
     code_length += 4;
@@ -145,9 +159,9 @@ void put32(uint32_t dword)
 
 void put64(uint64_t qword)
 {
-    if ((code_length + 8) >= max_code_length)
+    if (max_code_length - code_length < 8)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 8);
     }
     std::memcpy(&(*inst_pointer)[code_length], &qword, sizeof(qword));
     code_length += 8;
@@ -155,9 +169,9 @@ void put64(uint64_t qword)
 
 void put16(uint16_t word)
 {
-    if ((code_length + 2) >= max_code_length)
+    if (max_code_length - code_length < 2)
     {
-        grow_buffer();
+        grow_buffer(static_cast<size_t>(code_length) + 2);
     }
     std::memcpy(&(*inst_pointer)[code_length], &word, sizeof(word));
     code_length += 2;
@@ -275,35 +289,51 @@ void mov_memoffs8_al(unsigned char *memoffs8)
     put8(0x03);
 }
 
-void mov_m8_imm8(unsigned char *m8, unsigned char imm8)
+static void emit_reg32(uint16_t opcode, uint32_t reg, uint32_t rm)
 {
-    if (!try_r15_mem(m8, 0, false, 0xC6, false))
-    {
-        mov_r11_imm64((uintptr_t)m8);
-        put8(0x41);
-        put8(0xC6);
-        put8(0x03);
-    }
-    put8(imm8);
+    if ((reg | rm) & 8) put8(0x40 | ((reg & 8) >> 1) | ((rm & 8) >> 3));
+    if (opcode > UINT8_MAX) put8(opcode >> 8);
+    put8(static_cast<uint8_t>(opcode));
+    put8(0xC0 | ((reg & 7) << 3) | (rm & 7));
 }
 
-void set_m8_cc(uint8_t *m8, X64Condition condition)
+void mov_reg8_imm8(int32_t reg, uint8_t imm)
 {
-    const auto opcode = static_cast<uint8_t>(condition);
-    if (try_r15_mem(m8, 0, false, 0x0F00 | opcode, false)) return;
-    mov_r11_imm64((uintptr_t)m8);
-    put8(0x41);
+    // Use the low byte even for registers whose legacy encoding names a high byte.
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 3));
+    put8(0xB0 + (reg & 7));
+    put8(imm);
+}
+
+void test_reg8(int32_t reg)
+{
+    if (reg >= 4 && reg < 8) put8(0x40);
+    emit_reg32(0x84, reg, reg);
+}
+
+void set_reg8_cc(int32_t reg, X64Condition condition)
+{
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 3));
     put8(0x0F);
-    put8(opcode);
-    put8(0x03);
+    put8(static_cast<uint8_t>(condition));
+    put8(0xC0 | (reg & 7));
+}
+
+void set_reg32_cc(int32_t reg, X64Condition condition)
+{
+    set_reg8_cc(reg, condition);
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 1) | ((reg & 8) >> 3));
+    put8(0x0F);
+    put8(0xB6); // movzx reg32, reg8
+    put8(0xC0 | ((reg & 7) << 3) | (reg & 7));
 }
 
 void mov_m8_reg8(unsigned char *m8, int32_t reg8)
 {
     mov_r11_imm64((uintptr_t)(m8));
-    put8(0x41);
+    put8(0x41 | ((reg8 & 8) >> 1));
     put8(0x88);
-    put8((reg8 << 3) | 0x03);
+    put8(((reg8 & 7) << 3) | 0x03);
 }
 
 void mov_reg16_m16(int32_t reg16, uint16_t *m16)
@@ -319,30 +349,35 @@ void mov_m16_reg16(uint16_t *m16, int32_t reg16)
 {
     mov_r11_imm64((uintptr_t)(m16));
     put8(0x66);
-    put8(0x41);
+    put8(0x41 | ((reg16 & 8) >> 1));
     put8(0x89);
-    put8((reg16 << 3) | 0x03);
+    put8(((reg16 & 7) << 3) | 0x03);
 }
 
 void cmp_reg32_m32(int32_t reg32, void *_m32)
 {
     if (try_r15_mem(_m32, reg32, false, 0x3B, false)) return;
     mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x3B);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void cmp_reg32_reg32(int32_t reg1, int32_t reg2)
 {
+    emit_reg32(0x39, reg2, reg1);
+}
+
+void cmp_reg64_reg64(int32_t reg1, int32_t reg2)
+{
+    put8(0x48 | ((reg2 & 8) >> 1) | ((reg1 & 8) >> 3));
     put8(0x39);
-    put8((reg2 << 3) | reg1 | 0xC0);
+    put8(0xC0 | ((reg2 & 7) << 3) | (reg1 & 7));
 }
 
 void cmp_reg32_imm8(int32_t reg32, unsigned char imm8)
 {
-    put8(0x83);
-    put8(0xF8 + reg32);
+    emit_reg32(0x83, 7, reg32);
     put8(imm8);
 }
 
@@ -375,15 +410,13 @@ void cmp_preg32pimm32_imm8_r11(int32_t reg32, uintptr_t addr64, unsigned char im
 
 void cmp_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
-    put8(0x81);
-    put8(0xF8 + reg32);
+    emit_reg32(0x81, 7, reg32);
     put32(imm32);
 }
 
 void test_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
-    put8(0xF7);
-    put8(0xC0 + reg32);
+    emit_reg32(0xF7, 0, reg32);
     put32(imm32);
 }
 
@@ -415,30 +448,28 @@ void add_m32_reg32(void *_m32, int32_t reg32)
 {
     if (try_r15_mem(_m32, reg32, false, 0x01, false)) return;
     mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x01);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void sub_reg32_m32(int32_t reg32, void *_m32)
 {
     if (try_r15_mem(_m32, reg32, false, 0x2B, false)) return;
     mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x2B);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void sub_reg32_reg32(int32_t reg1, int32_t reg2)
 {
-    put8(0x29);
-    put8((reg2 << 3) | reg1 | 0xC0);
+    emit_reg32(0x29, reg2, reg1);
 }
 
 void sbb_reg32_reg32(int32_t reg1, int32_t reg2)
 {
-    put8(0x19);
-    put8((reg2 << 3) | reg1 | 0xC0);
+    emit_reg32(0x19, reg2, reg1);
 }
 
 void sub_reg32_imm32(int32_t reg32, uint32_t imm32)
@@ -473,16 +504,50 @@ void rj_patch(int32_t disp_pos)
     (*inst_pointer)[disp_pos] = (unsigned char)(int8_t)rel;
 }
 
+static void patch_rel32(int32_t disp_pos, int32_t target)
+{
+    const int32_t rel = target - (disp_pos + 4);
+    std::memcpy(*inst_pointer + disp_pos, &rel, sizeof(rel));
+}
+
 void rj_patch_near(int32_t disp_pos)
 {
-    // Patch a rel32 displacement (near jcc/jmp) emitted with a placeholder.
-    // `disp_pos` is the offset of the 4-byte displacement field.
-    int32_t rel = code_length - (disp_pos + 4);
-    unsigned char *p = &(*inst_pointer)[disp_pos];
-    p[0] = (unsigned char)(rel & 0xFF);
-    p[1] = (unsigned char)((rel >> 8) & 0xFF);
-    p[2] = (unsigned char)((rel >> 16) & 0xFF);
-    p[3] = (unsigned char)((rel >> 24) & 0xFF);
+    patch_rel32(disp_pos, code_length);
+}
+
+void defer_slow_path(int32_t branch, int32_t continuation)
+{
+    // Emit with the current register cache and guest PC, then set the bytes aside.
+    // All references in the body must be position independent when copied.
+    jmp_imm(0);
+    const auto start = static_cast<int32_t>(slow_path_code.size());
+    const auto return_branch = start + code_length - continuation - 4;
+    slow_paths.push_back({branch, continuation, start, return_branch});
+    slow_path_code.insert(slow_path_code.end(), *inst_pointer + continuation, *inst_pointer + code_length);
+    code_length = continuation;
+}
+
+static void emit_slow_paths()
+{
+    if (slow_paths.empty()) return;
+
+    // The main code ends in a block exit. Guard against falling into a helper
+    // that expects registers prepared by a particular memory instruction.
+    ud2();
+    const int32_t start = code_length;
+    const auto size = static_cast<int32_t>(slow_path_code.size());
+    if (max_code_length - code_length < size) grow_buffer(static_cast<size_t>(code_length) + size);
+    std::memcpy(*inst_pointer + start, slow_path_code.data(), size);
+    code_length += size;
+
+    for (const auto &path : slow_paths)
+    {
+        patch_rel32(path.branch, start + path.start);
+        patch_rel32(start + path.return_branch, path.continuation);
+    }
+
+    slow_paths.clear();
+    slow_path_code.clear();
 }
 
 void je_rj(unsigned char saut)
@@ -630,7 +695,8 @@ void jle_near_rj(uint32_t saut)
 
 void mov_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
-    put8(0xB8 + reg32);
+    if (reg32 >= 8) put8(0x41);
+    put8(0xB8 + (reg32 & 7));
     put32(imm32);
 }
 
@@ -669,6 +735,15 @@ void mov_reg64_preg64(int32_t dst, int32_t base)
     put8(0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1));
     put8(0x8B);
     put8(((dst & 7) << 3) | (base & 7));
+}
+
+void mov_reg64_preg64pimm32(int32_t dst, int32_t base, int32_t disp)
+{
+    put8(0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1));
+    put8(0x8B);
+    put8(0x80 | ((dst & 7) << 3) | (base & 7));
+    if ((base & 7) == ESP) put8(0x24);
+    put32(disp);
 }
 
 void jmp_imm(int32_t saut)
@@ -729,14 +804,12 @@ void or_reg32_m32(uint32_t reg32, void *_m32)
 
 void or_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x09);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x09, reg2, reg1);
 }
 
 void and_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x21);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x21, reg2, reg1);
 }
 
 void and_m32_imm32(void *_m32, uint32_t imm32)
@@ -761,8 +834,7 @@ void and_reg32_m32(uint32_t reg32, void *_m32)
 
 void xor_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x31);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x31, reg2, reg1);
 }
 
 void xor_reg32_m32(uint32_t reg32, void *_m32)
@@ -808,39 +880,46 @@ void push_imm32(uint32_t imm32)
 
 void add_reg32_imm8(uint32_t reg32, unsigned char imm8)
 {
-    put8(0x83);
-    put8(0xC0 + reg32);
+    emit_reg32(0x83, 0, reg32);
     put8(imm8);
 }
 
 void add_reg32_imm32(uint32_t reg32, uint32_t imm32)
 {
-    put8(0x81);
-    put8(0xC0 + reg32);
+    emit_reg32(0x81, 0, reg32);
     put32(imm32);
 }
 
 void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index)
 {
-    // The register cache supplies only legacy GPRs and excludes ESP.
-    // An EBP base with mod=00 would encode no base, so use a zero disp8.
-    const bool disp8 = base == EBP;
+    // An EBP or R13 base with mod=00 would encode no base.
+    const bool disp8 = (base & 7) == EBP;
+    if ((dst | base | index) & 8) put8(0x40 | ((dst & 8) >> 1) | ((index & 8) >> 2) | ((base & 8) >> 3));
     put8(0x8D);
-    put8((disp8 ? 0x40 : 0) | (dst << 3) | 4);
-    put8((index << 3) | base);
+    put8((disp8 ? 0x40 : 0) | ((dst & 7) << 3) | 4);
+    put8(((index & 7) << 3) | (base & 7));
     if (disp8) put8(0);
 }
 
 void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp)
 {
     const bool disp8 = disp >= INT8_MIN && disp <= INT8_MAX;
+    if ((dst | base) & 8) put8(0x40 | ((dst & 8) >> 1) | ((base & 8) >> 3));
     put8(0x8D);
-    put8((disp8 ? 0x40 : 0x80) | (dst << 3) | base);
-    if (base == ESP) put8(0x24);
+    put8((disp8 ? 0x40 : 0x80) | ((dst & 7) << 3) | (base & 7));
+    if ((base & 7) == ESP) put8(0x24);
     if (disp8)
         put8(static_cast<uint8_t>(disp));
     else
         put32(static_cast<uint32_t>(disp));
+}
+
+void lea_reg64_rip_relative(int32_t dst, int32_t disp)
+{
+    put8(0x48 | ((dst & 8) >> 1));
+    put8(0x8D);
+    put8(((dst & 7) << 3) | 5);
+    put32(static_cast<uint32_t>(disp));
 }
 
 void inc_m32(void *_m32)
@@ -869,16 +948,16 @@ void cmp_m32_imm8(void *_m32, unsigned char imm8)
     put8(imm8);
 }
 
-void cmp_m8_imm8(unsigned char *m8, unsigned char imm8)
+void cmp_m8_imm8(const void *mem, uint8_t imm)
 {
-    if (!try_r15_mem(m8, 7, false, 0x80, false))
+    if (!try_r15_mem(mem, 7, false, 0x80, false))
     {
-        mov_r11_imm64((uintptr_t)m8);
+        mov_r11_imm64((uintptr_t)mem);
         put8(0x41);
         put8(0x80);
         put8(0x3B);
     }
-    put8(imm8);
+    put8(imm);
 }
 
 void cmp_eax_imm32(uint32_t imm32)
@@ -983,9 +1062,9 @@ void mov_m32_reg32(void *_m32, uint32_t reg32)
 {
     if (try_r15_mem(_m32, reg32, false, 0x89, false)) return;
     mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x89);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 // 64-bit store: mov [mem], reg64 (full 64-bit register save)
@@ -994,9 +1073,9 @@ void mov_m64_reg64(void *_m64, uint32_t reg64)
     if (try_r15_mem(_m64, reg64, true, 0x89, false)) return;
     mov_r11_imm64((uintptr_t)(_m64));
     // REX.W=1 for 64-bit operand, REX.B=1 for r11 base
-    put8(0x49);                // REX.WB
-    put8(0x89);                // mov r/m64, r64
-    put8((reg64 << 3) | 0x03); // mod=00, reg=reg64, r/m=011 (r11)
+    put8(0x49 | ((reg64 & 8) >> 1)); // REX.WB
+    put8(0x89);                      // mov r/m64, r64
+    put8(((reg64 & 7) << 3) | 0x03); // mod=00, reg=reg64, r/m=011 (r11)
 }
 
 // 64-bit load: mov reg64, [mem] (full 64-bit register load)
@@ -1005,9 +1084,9 @@ void mov_reg64_m64(uint32_t reg64, void *_m64)
     if (try_r15_mem(_m64, reg64, true, 0x8B, false)) return;
     mov_r11_imm64((uintptr_t)(_m64));
     // REX.W=1 for 64-bit operand, REX.B=1 for r11 base
-    put8(0x49);                // REX.WB
-    put8(0x8B);                // mov r64, r/m64
-    put8((reg64 << 3) | 0x03); // mod=00, reg=reg64, r/m=011 (r11)
+    put8(0x49 | ((reg64 & 8) >> 1)); // REX.WB
+    put8(0x8B);                      // mov r64, r/m64
+    put8(((reg64 & 7) << 3) | 0x03); // mod=00, reg=reg64, r/m=011 (r11)
 }
 
 void ret()
@@ -1079,63 +1158,50 @@ void call_m32(void *_m32)
 
 void shr_reg32_imm8(uint32_t reg32, unsigned char imm8)
 {
-    put8(0xC1);
-    put8(0xE8 + reg32);
+    emit_reg32(0xC1, 5, reg32);
     put8(imm8);
 }
 
 void shr_reg32_cl(uint32_t reg32)
 {
-    put8(0xD3);
-    put8(0xE8 + reg32);
+    emit_reg32(0xD3, 5, reg32);
 }
 
 void sar_reg32_cl(uint32_t reg32)
 {
-    put8(0xD3);
-    put8(0xF8 + reg32);
+    emit_reg32(0xD3, 7, reg32);
 }
 
 void shl_reg32_cl(uint32_t reg32)
 {
-    put8(0xD3);
-    put8(0xE0 + reg32);
+    emit_reg32(0xD3, 4, reg32);
 }
 
 void shld_reg32_reg32_cl(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x0F);
-    put8(0xA5);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x0FA5, reg2, reg1);
 }
 
 void shld_reg32_reg32_imm8(uint32_t reg1, uint32_t reg2, unsigned char imm8)
 {
-    put8(0x0F);
-    put8(0xA4);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x0FA4, reg2, reg1);
     put8(imm8);
 }
 
 void shrd_reg32_reg32_cl(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x0F);
-    put8(0xAD);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x0FAD, reg2, reg1);
 }
 
 void sar_reg32_imm8(uint32_t reg32, unsigned char imm8)
 {
-    put8(0xC1);
-    put8(0xF8 + reg32);
+    emit_reg32(0xC1, 7, reg32);
     put8(imm8);
 }
 
 void shrd_reg32_reg32_imm8(uint32_t reg1, uint32_t reg2, unsigned char imm8)
 {
-    put8(0x0F);
-    put8(0xAC);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x0FAC, reg2, reg1);
     put8(imm8);
 }
 
@@ -1157,26 +1223,28 @@ void imul_m32(void *_m32)
 
 void imul_reg32(uint32_t reg32)
 {
-    put8(0xF7);
-    put8(0xE8 + reg32);
+    emit_reg32(0xF7, 5, reg32);
+}
+
+void imul_reg32_imm32(int32_t reg, uint32_t imm)
+{
+    emit_reg32(0x69, reg, reg);
+    put32(imm);
 }
 
 void mul_reg32(uint32_t reg32)
 {
-    put8(0xF7);
-    put8(0xE0 + reg32);
+    emit_reg32(0xF7, 4, reg32);
 }
 
 void idiv_reg32(uint32_t reg32)
 {
-    put8(0xF7);
-    put8(0xF8 + reg32);
+    emit_reg32(0xF7, 7, reg32);
 }
 
 void div_reg32(uint32_t reg32)
 {
-    put8(0xF7);
-    put8(0xF0 + reg32);
+    emit_reg32(0xF7, 6, reg32);
 }
 
 void idiv_m32(void *_m32)
@@ -1197,14 +1265,12 @@ void div_m32(void *_m32)
 
 void add_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x01);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x01, reg2, reg1);
 }
 
 void adc_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
-    put8(0x11);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    emit_reg32(0x11, reg2, reg1);
 }
 
 void add_reg32_m32(uint32_t reg32, void *_m32)
@@ -1227,8 +1293,7 @@ void adc_reg32_m32(uint32_t reg32, void *_m32)
 
 void adc_reg32_imm32(uint32_t reg32, uint32_t imm32)
 {
-    put8(0x81);
-    put8(0xD0 + reg32);
+    emit_reg32(0x81, 2, reg32);
     put32(imm32);
 }
 
@@ -1295,9 +1360,9 @@ void mov_reg32_preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
     put8(0x01);
     put8(0xC0 | ((reg2 & 7) << 3) | 3);
     // mov reg1, [r11]
-    put8(0x41);
+    put8(0x41 | ((reg1 & 8) >> 1));
     put8(0x8B);
-    put8((reg1 << 3) | 0x03);
+    put8(((reg1 & 7) << 3) | 0x03);
 }
 
 void mov_reg32_preg32x4preg32(int32_t reg1, int32_t reg2, int32_t reg3)
@@ -1387,11 +1452,11 @@ void mov_reg32_preg32x4pimm64(int32_t dst_reg, int32_t index_reg, uint64_t ptr)
     // mov dst_reg, [index_reg*8 + r10]
     // REX.WB=1 (64-bit operand + r10 base) => 0x49
     // opcode 0x8B, ModR/M: mod=00, reg=dst, r/m=100(SIB)
-    put8(0x49);
+    put8(0x49 | ((dst_reg & 8) >> 1) | ((index_reg & 8) >> 2));
     put8(0x8B);
-    put8((dst_reg << 3) | 4);
+    put8(((dst_reg & 7) << 3) | 4);
     // SIB: scale=3 (index*8), index=index_reg, base=R10 (reg2=2, REX.B=1 => R10)
-    put8((3 << 6) | (index_reg << 3) | 2);
+    put8((3 << 6) | ((index_reg & 7) << 3) | 2);
 }
 
 void mov_preg32preg32pimm32_reg8(int32_t reg1, int32_t reg2, uint32_t imm32, int32_t reg8)
@@ -1419,9 +1484,9 @@ void mov_preg32pimm32_reg8_r11(int32_t reg32, uintptr_t addr64, int32_t reg8)
     put8(0x01);
     put8(0xC0 | ((reg32 & 7) << 3) | 3);
     // mov [r11], reg8
-    put8(0x41);
+    put8(0x41 | ((reg8 & 8) >> 1));
     put8(0x88);
-    put8((reg8 << 3) | 0x03);
+    put8(((reg8 & 7) << 3) | 0x03);
 }
 
 void mov_preg32pimm32_imm8(int32_t reg32, uint32_t imm32, unsigned char imm8)
@@ -1465,9 +1530,9 @@ void mov_preg32pimm32_reg16_r11(int32_t reg32, uintptr_t addr64, int32_t reg16)
     put8(0xC0 | ((reg32 & 7) << 3) | 3);
     // mov word [r11], reg16
     put8(0x66);
-    put8(0x41);
+    put8(0x41 | ((reg16 & 8) >> 1));
     put8(0x89);
-    put8((reg16 << 3) | 0x03);
+    put8(((reg16 & 7) << 3) | 0x03);
 }
 
 void mov_preg32pimm32_reg32(int32_t reg1, uint32_t imm32, int32_t reg2)
@@ -1486,9 +1551,9 @@ void mov_preg32pimm32_reg32_r11(int32_t reg1, uintptr_t addr64, int32_t reg2)
     put8(0x01);
     put8(0xC0 | ((reg1 & 7) << 3) | 3);
     // mov [r11], reg2
-    put8(0x41);
+    put8(0x41 | ((reg2 & 8) >> 1));
     put8(0x89);
-    put8((reg2 << 3) | 0x03);
+    put8(((reg2 & 7) << 3) | 0x03);
 }
 
 void add_eax_imm32(uint32_t imm32)
@@ -1499,8 +1564,7 @@ void add_eax_imm32(uint32_t imm32)
 
 void shl_reg32_imm8(uint32_t reg32, unsigned char imm8)
 {
-    put8(0xC1);
-    put8(0xE0 + reg32);
+    emit_reg32(0xC1, 4, reg32);
     put8(imm8);
 }
 
@@ -1508,9 +1572,9 @@ void mov_reg32_m32(uint32_t reg32, void *_m32)
 {
     if (try_r15_mem(_m32, reg32, false, 0x8B, false)) return;
     mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x8B);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void mov_reg8_m8(int32_t reg8, unsigned char *m8)
@@ -1529,15 +1593,13 @@ void and_eax_imm32(uint32_t imm32)
 
 void and_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
-    put8(0x81);
-    put8(0xE0 + reg32);
+    emit_reg32(0x81, 4, reg32);
     put32(imm32);
 }
 
 void or_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
-    put8(0x81);
-    put8(0xC8 + reg32);
+    emit_reg32(0x81, 1, reg32);
     put32(imm32);
 }
 
@@ -1589,15 +1651,15 @@ void xor_al_imm8(unsigned char imm8)
 
 void xor_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
-    put8(0x81);
-    put8(0xF0 + reg32);
+    emit_reg32(0x81, 6, reg32);
     put32(imm32);
 }
 
 void xor_reg8_imm8(int32_t reg8, unsigned char imm8)
 {
+    if (reg8 >= 8) put8(0x41);
     put8(0x80);
-    put8(0xF0 + reg8);
+    put8(0xF0 + (reg8 & 7));
     put8(imm8);
 }
 
@@ -1609,8 +1671,9 @@ void nop()
 void mov_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
     if (reg1 == reg2) return;
+    if ((reg1 | reg2) & 8) put8(0x40 | ((reg2 & 8) >> 1) | ((reg1 & 8) >> 3));
     put8(0x89);
-    put8(0xC0 | (reg2 << 3) | reg1);
+    put8(0xC0 | ((reg2 & 7) << 3) | (reg1 & 7));
 }
 
 // Sign-extend a 32-bit register into a full 64-bit register: movsxd dst64, src32.
@@ -1627,17 +1690,16 @@ void movsxd_reg64_reg32(uint32_t dst, uint32_t src)
 
 void not_reg32(uint32_t reg32)
 {
-    put8(0xF7);
-    put8(0xD0 + reg32);
+    emit_reg32(0xF7, 2, reg32);
 }
 
 void movsx_reg32_m8(int32_t reg32, unsigned char *m8)
 {
     mov_r11_imm64((uintptr_t)(m8));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x0F);
     put8(0xBE);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void movsx_reg32_reg8(int32_t reg32, int32_t reg8)
@@ -1655,19 +1717,23 @@ void movsx_reg32_8preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
     put32(imm32);
 }
 
-void movsx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+static void mov_extend_indexed(int32_t reg1, int32_t reg2, uintptr_t addr64, uint8_t opcode)
 {
-    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0FBE)) return;
+    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0F00 | opcode)) return;
     mov_r11_imm64(addr64);
     // add r11, reg2 (64-bit)
     put8(0x49 | (((reg2 >> 3) & 1) << 2));
     put8(0x01);
     put8(0xC0 | ((reg2 & 7) << 3) | 3);
-    // movsx reg1, byte [r11]
-    put8(0x41);
+    put8(0x41 | ((reg1 & 8) >> 1));
     put8(0x0F);
-    put8(0xBE);
-    put8((reg1 << 3) | 0x03);
+    put8(opcode);
+    put8(((reg1 & 7) << 3) | 0x03);
+}
+
+void movsx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+{
+    mov_extend_indexed(reg1, reg2, addr64, 0xBE);
 }
 
 void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
@@ -1680,17 +1746,17 @@ void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32)
 
 void movsx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
 {
-    if (try_r15_mem_idx((const void *)addr64, reg1, reg2, 0, false, 0x0FBF)) return;
-    mov_r11_imm64(addr64);
-    // add r11, reg2 (64-bit)
-    put8(0x49 | (((reg2 >> 3) & 1) << 2));
-    put8(0x01);
-    put8(0xC0 | ((reg2 & 7) << 3) | 3);
-    // movsx reg1, word [r11]
-    put8(0x41);
-    put8(0x0F);
-    put8(0xBF);
-    put8((reg1 << 3) | 0x03);
+    mov_extend_indexed(reg1, reg2, addr64, 0xBF);
+}
+
+void movzx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+{
+    mov_extend_indexed(reg1, reg2, addr64, 0xB6);
+}
+
+void movzx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64)
+{
+    mov_extend_indexed(reg1, reg2, addr64, 0xB7);
 }
 
 void movsx_reg32_reg16(int32_t reg32, int32_t reg16)
@@ -1703,10 +1769,10 @@ void movsx_reg32_reg16(int32_t reg32, int32_t reg16)
 void movsx_reg32_m16(int32_t reg32, uint16_t *m16)
 {
     mov_r11_imm64((uintptr_t)(m16));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x0F);
     put8(0xBF);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void fldcw_m16(uint16_t *m16)
@@ -1741,6 +1807,14 @@ static inline unsigned char sse_modrm_reg(int32_t dst, int32_t src)
     return (unsigned char)(0xC0 | (dst << 3) | src);
 }
 
+static void sse_scalar_reg(uint8_t prefix, uint8_t opcode, int32_t dst, int32_t src)
+{
+    put8(prefix);
+    put8(0x0F);
+    put8(opcode);
+    put8(sse_modrm_reg(dst, src));
+}
+
 void movss_xmm_preg64(int32_t xmm, int32_t reg64) // movss xmm, [reg64]
 {
     put8(0xF3);
@@ -1755,12 +1829,20 @@ void movss_preg64_xmm(int32_t reg64, int32_t xmm) // movss [reg64], xmm
     put8(0x11);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void addss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x58, dst, src);
+}
 void addss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF3);
     put8(0x0F);
     put8(0x58);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void subss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x5C, dst, src);
 }
 void subss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1769,12 +1851,20 @@ void subss_xmm_preg64(int32_t xmm, int32_t reg64)
     put8(0x5C);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void mulss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x59, dst, src);
+}
 void mulss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF3);
     put8(0x0F);
     put8(0x59);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void divss_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x5E, dst, src);
 }
 void divss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1824,12 +1914,20 @@ void movsd_preg64_xmm(int32_t reg64, int32_t xmm) // movsd [reg64], xmm
     put8(0x11);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void addsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x58, dst, src);
+}
 void addsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF2);
     put8(0x0F);
     put8(0x58);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void subsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x5C, dst, src);
 }
 void subsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1838,12 +1936,20 @@ void subsd_xmm_preg64(int32_t xmm, int32_t reg64)
     put8(0x5C);
     put8(sse_modrm_mem(xmm, reg64));
 }
+void mulsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x59, dst, src);
+}
 void mulsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
     put8(0xF2);
     put8(0x0F);
     put8(0x59);
     put8(sse_modrm_mem(xmm, reg64));
+}
+void divsd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF2, 0x5E, dst, src);
 }
 void divsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
@@ -1880,19 +1986,13 @@ void ucomisd_xmm_xmm(int32_t a, int32_t b)
     put8(0x2E);
     put8(sse_modrm_reg(a, b));
 }
-void sqrtsd_xmm_xmm(int32_t dst, int32_t src) // sqrtsd dst, src (double sqrt, reg form)
+void sqrtsd_xmm_xmm(int32_t dst, int32_t src)
 {
-    put8(0xF2);
-    put8(0x0F);
-    put8(0x51);
-    put8(sse_modrm_reg(dst, src));
+    sse_scalar_reg(0xF2, 0x51, dst, src);
 }
-void cvtsd2ss_xmm_xmm(int32_t dst, int32_t src) // cvtsd2ss dst, src (double->float, reg form)
+void cvtsd2ss_xmm_xmm(int32_t dst, int32_t src)
 {
-    put8(0xF2);
-    put8(0x0F);
-    put8(0x5A);
-    put8(sse_modrm_reg(dst, src));
+    sse_scalar_reg(0xF2, 0x5A, dst, src);
 }
 // MXCSR save/load (the SSE analogue of x87 fnstcw/fldcw), used to swap the SSE rounding
 // mode for ROUND/CEIL/FLOOR the way the interpreter does with fesetround.
@@ -1911,6 +2011,10 @@ void ldmxcsr_m32(void *m32) // ldmxcsr [m32]
     put8(0x0F);
     put8(0xAE);
     put8(0x13);
+}
+void cvtss2sd_xmm_xmm(int32_t dst, int32_t src)
+{
+    sse_scalar_reg(0xF3, 0x5A, dst, src);
 }
 void cvtss2sd_xmm_preg64(int32_t xmm, int32_t reg64) // xmm(double) = (double)[reg64](float)
 {
@@ -1978,6 +2082,18 @@ void mov_preg64_reg64(int32_t base, int32_t src) // mov qword [base], r64 (store
     put8((unsigned char)(((src & 7) << 3) | (base & 7)));
 }
 // double -> int (source is a qword double in [base]). F2 prefix.
+void cvttsd2si_reg32_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF2, 0x2C, dst, xmm);
+}
+void cvttsd2si_reg64_xmm(int32_t dst, int32_t xmm)
+{
+    put8(0xF2);
+    put8(0x48);
+    put8(0x0F);
+    put8(0x2C);
+    put8(sse_modrm_reg(dst, xmm));
+}
 void cvttsd2si_reg32_preg64(int32_t dst, int32_t base) // cvttsd2si r32, qword [base]
 {
     put8(0xF2);
@@ -1986,6 +2102,18 @@ void cvttsd2si_reg32_preg64(int32_t dst, int32_t base) // cvttsd2si r32, qword [
     put8(0x0F);
     put8(0x2C);
     put8((unsigned char)(((dst & 7) << 3) | (base & 7)));
+}
+void cvtsd2si_reg32_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF2, 0x2D, dst, xmm);
+}
+void cvtsd2si_reg64_xmm(int32_t dst, int32_t xmm)
+{
+    put8(0xF2);
+    put8(0x48);
+    put8(0x0F);
+    put8(0x2D);
+    put8(sse_modrm_reg(dst, xmm));
 }
 void cvtsd2si_reg32_preg64(int32_t dst, int32_t base) // cvtsd2si r32, qword [base]
 {

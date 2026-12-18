@@ -3,8 +3,9 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "../LuaInstance.hpp"
-#include "../LuaInternal.hpp"
+#include "LuaInstance.hpp"
+#include "LuaInternal.hpp"
+#include "LuaUtils.hpp"
 #include "EmuContext.hpp"
 
 namespace LuaInternal
@@ -46,8 +47,8 @@ sol::table get(sol::this_state L, std::optional<int> portIn)
         btn("Cup", buttons.cu);
         btn("R", buttons.r);
         btn("L", buttons.l);
-        axis("x", buttons.x);
-        axis("y", buttons.y);
+        axis("X", buttons.x);
+        axis("Y", buttons.y);
     }
     // move the table to the registry to return to sol
     auto result = sol::table(L, -1);
@@ -55,26 +56,26 @@ sol::table get(sol::this_state L, std::optional<int> portIn)
 
     return result;
 }
-void set(sol::this_state L, const sol::table &value, std::optional<int> portIn)
+void set(sol::this_state L, int portIn, const sol::table &value)
 {
-    const int port = portIn.value_or(1) - 1;
+    const int port = portIn - 1;
     if (port < 0 || port >= 4) throw std::invalid_argument("port: 1-4");
 
     CoreButtons keys{};
 
     // use stack to manually handle reading fields; sol can't do this
-    // properly with bitfields.
+    // properly with bitfields. Missing fields read as false or 0, as on Win32.
     value.push();
     {
         const auto btn = [&](const char *key) {
             lua_getfield(L, -1, key);
-            bool value = sol::stack::get<bool>(L, -1);
+            const bool value = lua_toboolean(L, -1);
             lua_pop(L, 1);
             return value;
         };
         const auto axis = [&](const char *key) {
             lua_getfield(L, -1, key);
-            int value = sol::stack::get<int>(L, -1);
+            const auto value = static_cast<int>(lua_tointeger(L, -1));
             lua_pop(L, 1);
             return value;
         };
@@ -92,22 +93,29 @@ void set(sol::this_state L, const sol::table &value, std::optional<int> portIn)
         keys.cu = btn("Cup");
         keys.r = btn("R");
         keys.l = btn("L");
-        keys.x = axis("x");
-        keys.y = axis("y");
+        keys.x = axis("X");
+        keys.y = axis("Y");
     }
     lua_pop(L, 1);
     // clang-format on
 
     EmuContext::instance()->luaSetControllerInput(port, keys);
 }
+void setPort1(sol::this_state L, const sol::table &value)
+{
+    set(L, 1, value);
+}
 
 } // namespace
 
 void registerJoypadAPIs(sol::state_view &state)
 {
-    // clang-format on
-    state.create_named_table("joypad", "get", get, "set", set);
     // clang-format off
+    createNamedFunctionTable(state, "joypad", {
+        reg<"get", get>,
+        reg_overload<"set", set, setPort1>,
+    });
+    // clang-format on
 }
 
 } // namespace LuaInternal

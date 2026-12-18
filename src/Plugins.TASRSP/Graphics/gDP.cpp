@@ -15,7 +15,6 @@
 #include "DrawList.hpp"
 #include "CRC.hpp"
 #include "DepthBuffer.hpp"
-#include "VI.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -190,16 +189,6 @@ void gDPSetCombine(s32 muxs0, s32 muxs1)
 void gDPSetColorImage(u32 format, u32 size, u32 width, u32 address)
 {
     address = RSP_SegmentToPhysical(address);
-
-    if (gDP.colorImage.address != address)
-    {
-        gDP.colorImage.changed = FALSE;
-
-        if (width == VI.width)
-            gDP.colorImage.height = VI.height;
-        else
-            gDP.colorImage.height = 1;
-    }
 
     gDP.colorImage.format = format;
     gDP.colorImage.size = size;
@@ -537,8 +526,6 @@ void gDPFillRectangle(s32 ulx, s32 uly, s32 lrx, s32 lry)
     Draw_Rect(ulx, uly, lrx, lry, (gDP.otherMode.cycleType == G_CYC_FILL) ? &gDP.fillColor.r : &gDP.blendColor.r);
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
-    gDP.colorImage.changed = TRUE;
-    gDP.colorImage.height = std::max((s32)gDP.colorImage.height, lry);
 
     DebugMsg(L"gDPFillRectangle( %i, %i, %i, %i );\n", ulx, uly, lrx, lry);
 }
@@ -628,8 +615,6 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, f32 s, f3
     gSP.textureTile[1] = &gDP.tiles[gSP.texture.tile < 7 ? gSP.texture.tile + 1 : gSP.texture.tile];
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
-    gDP.colorImage.changed = TRUE;
-    gDP.colorImage.height = std::max(gDP.colorImage.height, (u32)gDP.scissor.lry);
 
     DebugMsg(L"gDPTextureRectangle( %f, %f, %f, %f, %i, %i, %f, %f, %f, %f );\n", ulx, uly, lrx, lry, tile, s, t, dsdx,
         dtdy);
