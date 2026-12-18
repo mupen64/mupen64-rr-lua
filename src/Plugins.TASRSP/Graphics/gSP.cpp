@@ -7,7 +7,9 @@
 #include "gSP.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <smmintrin.h>
 
 #include "Common.hpp"
 #include "N64.hpp"
@@ -143,28 +145,49 @@ static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const Ver
 
     const auto w_lane = broadcast_lane<3>(position);
     const f32 w = _mm_cvtss_f32(w_lane);
-    const f32 neg_w = -w;
-    const f32 x = _mm_cvtss_f32(position);
-    const f32 y = _mm_cvtss_f32(broadcast_lane<1>(position));
-
-    const u8 x_clip = x < neg_w ? CLIP_LEFT : x > w ? CLIP_RIGHT : 0;
-    const u8 y_clip = y < neg_w ? CLIP_BOTTOM : y > w ? CLIP_TOP : 0;
-    u8 z_clip = 0;
-    if (w <= 0.0f)
-        z_clip = CLIP_NEAR | CLIP_BEHIND_EYE;
-    else if constexpr (DepthEnabled)
+    if constexpr (DepthEnabled)
     {
-        const f32 z = _mm_cvtss_f32(broadcast_lane<2>(position));
-        z_clip = z < neg_w ? CLIP_NEAR : z > w ? CLIP_FAR : 0;
+        static constexpr auto clip_flags = [] {
+            std::array<u8, 64> flags{};
+            for (unsigned i = 0; i < flags.size(); ++i)
+            {
+                if (i & 1)
+                    flags[i] |= CLIP_LEFT;
+                else if (i & 8)
+                    flags[i] |= CLIP_RIGHT;
+                if (i & 2)
+                    flags[i] |= CLIP_BOTTOM;
+                else if (i & 16)
+                    flags[i] |= CLIP_TOP;
+                if (i & 4)
+                    flags[i] |= CLIP_NEAR;
+                else if (i & 32)
+                    flags[i] |= CLIP_FAR;
+            }
+            return flags;
+        }();
+
+        const auto neg_w_lane = _mm_xor_ps(w_lane, _mm_set1_ps(-0.0f));
+        const auto below = _mm_movemask_ps(_mm_cmplt_ps(position, neg_w_lane)) & 7;
+        // The w lane is compared with itself here and can never be greater.
+        const auto above = _mm_movemask_ps(_mm_cmpgt_ps(position, w_lane));
+        auto clip = clip_flags[below | (above << 3)];
+        if (w <= 0.0f) clip = (clip & (CLIP_LEFT | CLIP_RIGHT | CLIP_BOTTOM | CLIP_TOP)) | CLIP_NEAR | CLIP_BEHIND_EYE;
+        vertex.clip = clip;
     }
-
-    if constexpr (!DepthEnabled)
+    else
     {
+        const f32 neg_w = -w;
+        const f32 x = _mm_cvtss_f32(position);
+        const f32 y = _mm_cvtss_f32(broadcast_lane<1>(position));
+        const u8 x_clip = x < neg_w ? CLIP_LEFT : x > w ? CLIP_RIGHT : 0;
+        const u8 y_clip = y < neg_w ? CLIP_BOTTOM : y > w ? CLIP_TOP : 0;
+        vertex.clip = x_clip | y_clip | (w <= 0.0f ? CLIP_NEAR | CLIP_BEHIND_EYE : 0);
+
         const auto zw = _mm_unpacklo_ps(_mm_set_ss(neg_w), w_lane);
         position = _mm_movelh_ps(position, zw);
     }
     _mm_storeu_ps(&vertex.x, position);
-    vertex.clip = x_clip | y_clip | z_clip;
 }
 
 static void load_vertex_batch(u32 first, u32 count, const auto &load_vertex)
@@ -363,6 +386,30 @@ void gSPLookAt(u32 l)
 {
 }
 
+static __m128 decode_vertex(SPVertex &dst, const auto *vertex, const u8 *abgr, const VertexBatch &batch)
+{
+    dst.s = _FIXED2FLOAT(vertex->s, 5);
+    dst.t = _FIXED2FLOAT(vertex->t, 5);
+
+    if (!batch.lightingEnabled)
+    {
+        const auto color = _mm_cvtepu8_epi32(_mm_loadu_si32(abgr));
+        const auto rgba = _mm_shuffle_epi32(color, _MM_SHUFFLE(0, 1, 2, 3));
+        _mm_storeu_ps(&dst.r, _mm_mul_ps(_mm_cvtepi32_ps(rgba), _mm_set1_ps(0.0039215689f)));
+    }
+    else
+    {
+        dst.a = abgr[0] * 0.0039215689f;
+        if (batch.applyLighting)
+            light_vertex(dst, static_cast<s8>(abgr[3]), static_cast<s8>(abgr[2]), static_cast<s8>(abgr[1]));
+    }
+
+    // Both vertex formats start with y, x, flag/index, z. The transform consumes only xyz.
+    const auto packed = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(vertex));
+    const auto xyz = _mm_shufflelo_epi16(packed, _MM_SHUFFLE(2, 3, 0, 1));
+    return _mm_cvtepi32_ps(_mm_cvtepi16_epi32(xyz));
+}
+
 void gSPVertex(u32 v, u32 n, u32 v0)
 {
     u32 address = RSP_SegmentToPhysical(v);
@@ -382,19 +429,6 @@ void gSPVertex(u32 v, u32 n, u32 v0)
         load_vertex_batch(v0, n, [vertices](SPVertex &dst, u32 i, const VertexBatch &batch) {
             const auto *vertex = &vertices[i];
             dst.flag = vertex->flag;
-            dst.s = _FIXED2FLOAT(vertex->s, 5);
-            dst.t = _FIXED2FLOAT(vertex->t, 5);
-
-            dst.a = vertex->color.a * 0.0039215689f;
-
-            if (!batch.lightingEnabled)
-            {
-                dst.r = vertex->color.r * 0.0039215689f;
-                dst.g = vertex->color.g * 0.0039215689f;
-                dst.b = vertex->color.b * 0.0039215689f;
-            }
-            else if (batch.applyLighting)
-                light_vertex(dst, vertex->normal.x, vertex->normal.y, vertex->normal.z);
 
             DebugMsg(L"// x = %6i    y = %6i    z = %6i \n", vertex->x, vertex->y, vertex->z);
             DebugMsg(L"// s = %5.5f    t = %5.5f    flag = %i \n", vertex->s, vertex->t, vertex->flag);
@@ -410,7 +444,7 @@ void gSPVertex(u32 v, u32 n, u32 v0)
                     vertex->color.b, vertex->color.a);
             }
 
-            return _mm_set_ps(0.0f, vertex->z, vertex->y, vertex->x);
+            return decode_vertex(dst, vertex, reinterpret_cast<const u8 *>(&vertex->color), batch);
         });
     }
     else
@@ -438,23 +472,8 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
         load_vertex_batch(v0, n, [vertices](SPVertex &dst, u32 i, const VertexBatch &batch) {
             const auto *vertex = &vertices[i];
             dst.flag = 0;
-            dst.s = _FIXED2FLOAT(vertex->s, 5);
-            dst.t = _FIXED2FLOAT(vertex->t, 5);
-
             const u8 *color = &RDRAM[gSP.vertexColorBase + (vertex->ci & 0xff)];
-
-            dst.a = color[0] * 0.0039215689f;
-
-            if (!batch.lightingEnabled)
-            {
-                dst.r = color[3] * 0.0039215689f;
-                dst.g = color[2] * 0.0039215689f;
-                dst.b = color[1] * 0.0039215689f;
-            }
-            else if (batch.applyLighting)
-                light_vertex(dst, (s8)color[3], (s8)color[2], (s8)color[1]);
-
-            return _mm_set_ps(0.0f, vertex->z, vertex->y, vertex->x);
+            return decode_vertex(dst, vertex, color, batch);
         });
     }
     else

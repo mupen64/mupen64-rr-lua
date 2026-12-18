@@ -331,11 +331,35 @@ void gDPSetTileSize(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
         gDP.tiles[tile].flrs, gDP.tiles[tile].flrt);
 }
 
+static void copy_texture_rows(u8 *src, u64 *dst, u32 bytes, u32 line, u32 pitch, u32 height, bool interleave_qwords)
+{
+    if (!interleave_qwords && bytes == line * sizeof(*dst) && ((reinterpret_cast<uintptr_t>(src) | pitch) & 3) == 0)
+    {
+        while (height >= 2)
+        {
+            unswap_copy(src, reinterpret_cast<u8 *>(dst), bytes);
+            unswap_copy_interleaved(src + pitch, reinterpret_cast<u8 *>(dst + line), line);
+            src += size_t{pitch} * 2;
+            dst += line * 2;
+            height -= 2;
+        }
+        if (height) unswap_copy(src, reinterpret_cast<u8 *>(dst), bytes);
+        return;
+    }
+
+    const auto interleave = interleave_qwords ? QWordInterleave : DWordInterleave;
+    for (u32 row = 0; row < height; ++row)
+    {
+        unswap_copy(src, reinterpret_cast<u8 *>(dst), bytes);
+        if (row & 1) interleave(dst, line);
+        src += pitch;
+        dst += line;
+    }
+}
+
 void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 {
-    void (*Interleave)(void *mem, u32 numDWords);
-
-    u32 address, height, bpl, line, y;
+    u32 address, height, bpl, line;
     u64 *dest;
     u8 *src;
 
@@ -362,25 +386,10 @@ void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 
     // Line given for 32-bit is half what it seems it should since they split the
     // high and low words. I'm cheating by putting them together.
-    if (gDP.loadTile->size == G_IM_SIZ_32b)
-    {
-        line = gDP.loadTile->line << 1;
-        Interleave = QWordInterleave;
-    }
-    else
-    {
-        line = gDP.loadTile->line;
-        Interleave = DWordInterleave;
-    }
+    const bool interleave_qwords = gDP.loadTile->size == G_IM_SIZ_32b;
+    line = interleave_qwords ? gDP.loadTile->line << 1 : gDP.loadTile->line;
 
-    for (y = 0; y < height; y++)
-    {
-        unswap_copy(src, (uint8_t *)dest, bpl);
-        if (y & 1) Interleave(dest, line);
-
-        src += gDP.textureImage.bpl;
-        dest += line;
-    }
+    copy_texture_rows(src, dest, bpl, line, gDP.textureImage.bpl, height, interleave_qwords);
 
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_TILE;
@@ -408,25 +417,13 @@ void gDPLoadBlock(u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt)
 
     if (dxt > 0)
     {
-        void (*Interleave)(void *mem, u32 numDWords);
-
         u32 line = (2047 + dxt) / dxt;
         u32 bpl = line << 3;
         u32 height = bytes / bpl;
 
-        if (gDP.loadTile->size == G_IM_SIZ_32b)
-            Interleave = QWordInterleave;
-        else
-            Interleave = DWordInterleave;
-
-        for (u32 y = 0; y < height; y++)
-        {
-            unswap_copy((uint8_t *)src, (uint8_t *)dest, bpl);
-            if (y & 1) Interleave(dest, line);
-
-            src += line;
-            dest += line;
-        }
+        const bool interleave_qwords = gDP.loadTile->size == G_IM_SIZ_32b;
+        copy_texture_rows(reinterpret_cast<u8 *>(src), dest, bpl, line, bpl, height, interleave_qwords);
+        dest += line * height;
     }
     else
         unswap_copy((uint8_t *)src, (uint8_t *)dest, bytes);

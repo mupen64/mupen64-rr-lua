@@ -189,14 +189,33 @@ static inline u8 expand3to8(u32 v)
     return static_cast<u8>((v << 5) | (v << 2) | (v >> 1));
 }
 
-inline void DWordInterleave(void *mem, u32 numDWords)
+inline void DWordInterleave(void *mem, u32 num_qwords)
 {
-    auto base = reinterpret_cast<std::uint8_t *>(mem);
-    for (u32 i = 0; i < numDWords; ++i)
+    auto *base = static_cast<u8 *>(mem);
+    for (; num_qwords >= 2; num_qwords -= 2, base += 16)
     {
-        u32 *a = reinterpret_cast<u32 *>(base + i * 8);
-        u32 *b = reinterpret_cast<u32 *>(base + i * 8 + 4);
-        std::swap(*a, *b);
+        const auto words = _mm_loadu_si128(reinterpret_cast<const __m128i *>(base));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(base), _mm_shuffle_epi32(words, _MM_SHUFFLE(2, 3, 0, 1)));
+    }
+    if (num_qwords)
+    {
+        const auto words = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(base));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(base), _mm_shuffle_epi32(words, _MM_SHUFFLE(2, 3, 0, 1)));
+    }
+}
+
+inline void unswap_copy_interleaved(const u8 *src, u8 *dst, u32 num_qwords)
+{
+    const auto mask = _mm_setr_epi8(7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8);
+    for (; num_qwords >= 2; num_qwords -= 2, src += 16, dst += 16)
+    {
+        const auto words = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), _mm_shuffle_epi8(words, mask));
+    }
+    if (num_qwords)
+    {
+        const auto words = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst), _mm_shuffle_epi8(words, mask));
     }
 }
 

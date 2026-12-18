@@ -1,5 +1,7 @@
 # 1.6.0
 
+Mupen64 now requires SSE 4.1 hardware support to run.
+
 ## ✨ Features
 
 - Overhauled the statusbar.
