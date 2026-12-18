@@ -71,6 +71,8 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
         return std::unexpected("Lua realm already started");
     }
 
+    m_trusted = trusted;
+
     // Register before executing user code so API calls can find this realm.
     LuaRealmManager::instance().add_realm(env);
 
@@ -99,7 +101,7 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
     lua_pushnil(env->l());
     lua_setglobal(env->l(), "__mupen_apply_shims");
 
-    if (!trusted && luaL_dostring(env->l(), sandbox_lua_code().c_str()))
+    if (!m_trusted && luaL_dostring(env->l(), sandbox_lua_code().c_str()))
     {
         has_error = true;
         goto fail;
