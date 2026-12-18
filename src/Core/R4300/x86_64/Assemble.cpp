@@ -788,10 +788,11 @@ void or_m32_imm32(void *_m32, uint32_t imm32)
 
 void or_m32_reg32(void *_m32, uint32_t reg32)
 {
+    if (try_r15_mem(_m32, reg32, false, 0x09, false)) return;
     mov_r11_imm64((uintptr_t)(_m32));
-    put8(0x41);
+    put8(0x41 | ((reg32 & 8) >> 1));
     put8(0x09);
-    put8((reg32 << 3) | 0x03);
+    put8(((reg32 & 7) << 3) | 0x03);
 }
 
 void or_reg32_m32(uint32_t reg32, void *_m32)
