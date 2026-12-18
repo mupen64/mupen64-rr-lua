@@ -10,6 +10,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
+- Added more built-in 16:9 resolutions to TASVideo.
 - Overhauled the piano roll to accept inputs from TASInput.
 - Added tooltips to the TASVideo config dialog.
 - Increased game refresh rate to match the monitor's when using TAS Video.
