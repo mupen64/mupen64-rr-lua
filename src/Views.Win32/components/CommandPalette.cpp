@@ -46,6 +46,7 @@ struct ListboxItem
     {
         std::string text;
         std::string path{};
+        std::string search_path;
         std::string raw_display_name{};
         std::string hotkey{};
 
@@ -57,6 +58,7 @@ struct ListboxItem
     struct OptionData
     {
         OptionItem *item{};
+        std::string search_path;
     };
 
     struct ROMData
@@ -130,6 +132,10 @@ static CommandPaletteContext g_ctx{};
  */
 static std::string normalize(std::string str)
 {
+    if (str.contains(ActionManager::SEGMENT_SEPARATOR))
+    {
+        str = StrUtils::join_string(ActionManager::get_segments(str), " ");
+    }
     std::ranges::transform(str, str.begin(), toupper);
     str = StrUtils::ctrim_string(str);
     return str;
@@ -150,6 +156,7 @@ ListboxItem ListboxItem::make_action(const std::string &action, const std::strin
     ListboxItem item{};
     item.data = ActionData{.text = ActionManager::get_display_name(action),
         .path = action,
+        .search_path = normalize(action),
         .raw_display_name = ActionManager::get_display_name(action, true),
         .hotkey = hotkey_str,
         .enabled = ActionManager::get_enabled(action),
@@ -161,7 +168,7 @@ ListboxItem ListboxItem::make_action(const std::string &action, const std::strin
 ListboxItem ListboxItem::make_option(OptionItem *options_item, const OptionGroup &group)
 {
     ListboxItem item{};
-    item.data = OptionData{.item = options_item};
+    item.data = OptionData{.item = options_item, .search_path = normalize(group.name + " " + options_item->get_name())};
     return item;
 }
 
@@ -227,19 +234,15 @@ bool ListboxItem::matches_query(const std::string_view query) const
     {
         const auto &action = std::get<ActionData>(data);
         const auto normalized_text = normalize(action.text);
-        const auto normalized_path = normalize(action.path);
         const auto normalized_display_name = normalize(action.raw_display_name);
 
         return normalized_display_name.contains(query) || normalized_text.contains(query) ||
-               normalized_path.contains(query);
+               action.search_path.contains(query);
     }
 
     if (std::holds_alternative<OptionData>(data))
     {
-        const auto &item = std::get<OptionData>(data).item;
-        const auto display_name = item->get_name();
-        const auto normalized_display_name = normalize(display_name);
-        return normalized_display_name.contains(query);
+        return std::get<OptionData>(data).search_path.contains(query);
     }
 
     need(false, "Unknown listbox item type in matches_query");
