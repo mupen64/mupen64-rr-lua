@@ -59,6 +59,7 @@ struct ListboxItem
     {
         OptionItem *item{};
         std::string search_path;
+        std::vector<std::string> search_values;
     };
 
     struct ROMData
@@ -167,8 +168,17 @@ ListboxItem ListboxItem::make_action(const std::string &action, const std::strin
 
 ListboxItem ListboxItem::make_option(OptionItem *options_item, const OptionGroup &group)
 {
+    OptionData option{.item = options_item, .search_path = normalize(group.name + " " + options_item->get_name())};
+    if (options_item->type == OptionItem::Type::Enum)
+    {
+        for (const auto &value : options_item->possible_values)
+        {
+            option.search_values.emplace_back(normalize(value.first));
+        }
+    }
+
     ListboxItem item{};
-    item.data = OptionData{.item = options_item, .search_path = normalize(group.name + " " + options_item->get_name())};
+    item.data = std::move(option);
     return item;
 }
 
@@ -242,7 +252,9 @@ bool ListboxItem::matches_query(const std::string_view query) const
 
     if (std::holds_alternative<OptionData>(data))
     {
-        return std::get<OptionData>(data).search_path.contains(query);
+        const auto &option = std::get<OptionData>(data);
+        return option.search_path.contains(query) ||
+               std::ranges::any_of(option.search_values, [query](const auto &value) { return value.contains(query); });
     }
 
     need(false, "Unknown listbox item type in matches_query");
