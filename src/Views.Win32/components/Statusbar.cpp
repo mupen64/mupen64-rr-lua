@@ -48,6 +48,45 @@ std::string shortcut(const std::string &path, std::string_view label_key)
                                                               : it->second.to_string());
 }
 
+std::string format_sync_differences(const CoreVCRSyncParams &movie, const CoreCfg &chosen)
+{
+    const auto &i18n = I18n::get();
+    std::string differences;
+    const auto append = [&](const std::string &line) {
+        if (!differences.empty()) differences += '\n';
+        differences += line;
+    };
+    const auto bool_str = [&](const bool value) {
+        return i18n.get(value ? "statusbar.sync_diff.enabled" : "statusbar.sync_diff.disabled");
+    };
+    const auto append_bool = [&](const std::string_view name_key, const bool movie_value, const bool chosen_value) {
+        if (movie_value == chosen_value) return;
+        append(i18n.format(
+            "statusbar.sync_diff.entry", i18n.get(name_key), bool_str(movie_value), bool_str(chosen_value)));
+    };
+    const auto append_double = [&](const std::string_view name_key, const double movie_value,
+                                   const double chosen_value) {
+        if (movie_value == chosen_value) return;
+        append(i18n.format("statusbar.sync_diff.entry", i18n.get(name_key), movie_value, chosen_value));
+    };
+
+    append_bool("statusbar.sync_diff.wii_vc", movie.wii_vc_emulation, chosen.wii_vc_emulation != 0);
+    if (chosen.core_type == 1)
+    {
+        append_bool("statusbar.sync_diff.ceqs", movie.c_eq_s_nan_accurate, chosen.c_eq_s_nan_accurate != 0);
+    }
+    else if (!movie.c_eq_s_nan_accurate)
+    {
+        append(i18n.get("statusbar.sync_diff.ceqs_interpreter"));
+    }
+    append_bool(
+        "statusbar.sync_diff.rdp_completion", movie.accurate_rdp_completion, chosen.accurate_rdp_completion != 0);
+    append_double("statusbar.sync_diff.cpu_cf", movie.cpu_cf, chosen.cpu_cf);
+    append_double("statusbar.sync_diff.rcp_lag_factor", movie.rcp_lag_factor,
+        chosen.rcp_lag_emulation ? chosen.rcp_lag_factor : 0.0);
+    return differences;
+}
+
 void refresh_icons()
 {
     static COLORREF previous_background = CLR_INVALID, previous_foreground = CLR_INVALID;
@@ -270,14 +309,24 @@ void refresh()
     size_t part_count = active ? 12 : 10;
     if (core->vcr_has_sync_override())
     {
-        std::move_backward(parts.begin() + 1, parts.begin() + part_count, parts.begin() + part_count + 1);
-        const bool disabled = !g_config.core.vcr_adjust_settings_for_sync;
-        parts[1] = {.tooltip = IOUtils::to_wide_string(I18n::get().get(
-                        disabled ? "statusbar.sync_mismatch.tooltip" : "statusbar.sync_override.tooltip")),
-            .icon = disabled ? sync_mismatch_icon.get() : sync_warning_icon.get(),
-            .reserve_icon = true,
-            .padding = 5};
-        ++part_count;
+        if (const auto movie = core->vcr_get_sync_params())
+        {
+            const auto differences = format_sync_differences(*movie, g_config.core);
+            if (!differences.empty())
+            {
+                std::move_backward(parts.begin() + 1, parts.begin() + part_count, parts.begin() + part_count + 1);
+                const bool disabled = !g_config.core.vcr_adjust_settings_for_sync;
+                const bool unadjustable = g_config.core.core_type != 1 && !movie->c_eq_s_nan_accurate;
+                const auto tooltip_key = disabled       ? "statusbar.sync_mismatch.tooltip"
+                                         : unadjustable ? "statusbar.sync_unadjustable.tooltip"
+                                                        : "statusbar.sync_override.tooltip";
+                parts[1] = {.tooltip = IOUtils::to_wide_string(I18n::get().format(tooltip_key, differences)),
+                    .icon = (disabled || unadjustable) ? sync_mismatch_icon.get() : sync_warning_icon.get(),
+                    .reserve_icon = true,
+                    .padding = 5};
+                ++part_count;
+            }
+        }
     }
     BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), part_count),
         g_config.statusbar_scale_down, g_config.statusbar_scale_up);
@@ -339,15 +388,37 @@ void Statusbar::create()
     translations.add("statusbar.state.stopped.tooltip", "The emulator is stopped.", "en-us");
     translations.add("statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
     translations.add("statusbar.sync_override.tooltip",
-        "The emulator is operating with different settings to try to synchronize this movie.\n\n"
+        "The emulator is operating with different settings to try to synchronize this movie.\n\n{}\n\n"
         "It will return to your chosen settings when playback stops.\n\n"
+        "Continuing recording from playback will assume the movie synchronizes and reset its sync flags to your "
+        "chosen settings.\n\n"
         "You can configure this behavior in Settings > VCR > Adjust Settings for Sync.",
         "en-us");
     translations.add("statusbar.sync_mismatch.tooltip",
         "Automatic settings adjustments are disabled. The movie needs different settings to synchronize, "
-        "so playback may desynchronize.\n\n"
+        "so playback may desynchronize.\n\n{}\n\n"
+        "Continuing recording from playback will assume the movie synchronizes and reset its sync flags to your "
+        "chosen settings.\n\n"
         "To allow automatic adjustments, enable Settings > VCR > Adjust Settings for Sync.",
         "en-us");
+    translations.add("statusbar.sync_unadjustable.tooltip",
+        "The current CPU core cannot match all of this movie's synchronization settings, "
+        "so playback may desynchronize.\n\n{}\n\n"
+        "Continuing recording from playback will assume the movie synchronizes and reset its sync flags to your "
+        "chosen settings.\n\n"
+        "To allow full synchronization, switch to the Dynamic Recompiler core in Settings > Core > Type.",
+        "en-us");
+    translations.add("statusbar.sync_diff.entry", "{}: {} in movie, {} in your settings.", "en-us");
+    translations.add("statusbar.sync_diff.enabled", "enabled", "en-us");
+    translations.add("statusbar.sync_diff.disabled", "disabled", "en-us");
+    translations.add("statusbar.sync_diff.wii_vc", "WiiVC mode", "en-us");
+    translations.add("statusbar.sync_diff.ceqs", "C.EQ.S correctness", "en-us");
+    translations.add("statusbar.sync_diff.ceqs_interpreter",
+        "C.EQ.S correctness: disabled in movie, but always enabled in the Interpreter and Pure Interpreter cores.",
+        "en-us");
+    translations.add("statusbar.sync_diff.rdp_completion", "RDP completion accuracy", "en-us");
+    translations.add("statusbar.sync_diff.cpu_cf", "CPU counter factor", "en-us");
+    translations.add("statusbar.sync_diff.rcp_lag_factor", "RCP lag factor", "en-us");
     translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
     translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");
     translations.add("statusbar.shortcut.save_slot", "Save slot", "en-us");

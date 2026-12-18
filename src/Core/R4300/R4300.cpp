@@ -121,12 +121,6 @@ const CoreCfg &vr_get_sync_config()
     return vcr.sync_config && g_core->cfg->vcr_adjust_settings_for_sync ? *vcr.sync_config : *g_core->cfg;
 }
 
-bool vr_is_ceqs_effectively_accurate()
-{
-    if (g_core->cfg->core_type != 1) return true;
-    return vr_get_sync_config().c_eq_s_nan_accurate;
-}
-
 static std::filesystem::path get_save_path(const std::string_view extension)
 {
     auto filename = IOUtils::rom_name_to_path_component((const char *)ROM_HEADER.nom);

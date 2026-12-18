@@ -603,17 +603,30 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     g_cfg.rcp_lag_emulation = true;
     g_cfg.rcp_lag_factor = 3.0;
 
+    static std::vector<std::string> notification_ids;
+    notification_ids.clear();
+    g_core_params.show_notification = [](std::string_view id, const char *, const char *, CoreMessageTone) {
+        notification_ids.emplace_back(id);
+    };
     const auto previous_core_executing = core_executing;
     core_executing = true;
     const auto result = vcr_start_playback("test.m64");
     core_executing = previous_core_executing;
+    g_core_params.show_notification = [](const auto &...) {};
     REQUIRE(result == CoreResult::Res_Ok);
+    for (const auto &id : notification_ids) REQUIRE(id == "vcr_unexpected_extended_flags");
     REQUIRE(vcr.sync_config.has_value());
     REQUIRE(g_core_ctx->vcr_has_sync_override() == (version < 5 || !accurate));
+    const auto sync_params = g_core_ctx->vcr_get_sync_params();
+    REQUIRE(sync_params.has_value());
+    REQUIRE(sync_params->wii_vc_emulation == (version >= 1 && version <= 4));
+    REQUIRE(sync_params->c_eq_s_nan_accurate == (version >= 2 && accurate));
+    REQUIRE(sync_params->accurate_rdp_completion == (version == 5 ? accurate : version >= 3 && !accurate));
+    REQUIRE(sync_params->cpu_cf == (version == 5 ? 1.5 : version == 4 ? 2.5 : 1.0));
+    REQUIRE(sync_params->rcp_lag_factor == (version == 5 ? 3.0 : version == 4 ? 1.75 : 0.0));
     if (!adjust_settings_for_sync)
     {
         REQUIRE(&vr_get_sync_config() == &g_cfg);
-        REQUIRE(vcr_get_sync_warnings(*vcr_get_sync_data_from_header(header)).empty() == (version == 5 && accurate));
     }
     else
     {
@@ -623,7 +636,6 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
         REQUIRE(vr_get_sync_config().cpu_cf == (version == 5 ? 1.5 : version == 4 ? 2.5 : 1.0));
         REQUIRE(vr_get_sync_config().rcp_lag_emulation == (version >= 4));
         REQUIRE(vr_get_sync_config().rcp_lag_factor == (version == 5 ? 3.0 : version == 4 ? 1.75 : 0.0));
-        REQUIRE(vcr_get_sync_warnings(*vcr_get_sync_data_from_header(header)).empty());
     }
 
     REQUIRE(g_cfg.wii_vc_emulation == false);
@@ -666,19 +678,22 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     if (rerecord)
     {
         REQUIRE(vcr.sync_config.has_value());
-        const bool modern = !adjust_settings_for_sync ||
-                            (version == 5 ? accurate : (version >= 2 && accurate) || (version >= 3 && !accurate));
         REQUIRE(vcr.hdr.extended_version == 5);
-        REQUIRE(vcr.hdr.extended_flags.data == (modern ? 1 : 0));
-        REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == modern);
-        REQUIRE(vr_get_sync_config().accurate_rdp_completion == modern);
+        REQUIRE(vcr.hdr.extended_flags.data == 1);
+        REQUIRE(vr_get_sync_config().wii_vc_emulation == false);
+        REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == true);
+        REQUIRE(vr_get_sync_config().accurate_rdp_completion == true);
+        REQUIRE(vr_get_sync_config().cpu_cf == 1.5);
+        REQUIRE(vr_get_sync_config().rcp_lag_factor == 3.0);
         for (const auto byte : vcr.hdr.extended_data.reserved) REQUIRE(byte == 0);
-        if (!adjust_settings_for_sync) REQUIRE_FALSE(g_core_ctx->vcr_has_sync_override());
+        REQUIRE_FALSE(g_core_ctx->vcr_has_sync_override());
+        REQUIRE(g_core_ctx->vcr_get_sync_params() == vcr_extract_sync_params(g_cfg));
     }
     REQUIRE(vcr_stop_all() == CoreResult::Res_Ok);
     REQUIRE_FALSE(vcr.sync_config.has_value());
     REQUIRE_FALSE(vcr.owns_cheat_layer);
     REQUIRE_FALSE(g_core_ctx->vcr_has_sync_override());
+    REQUIRE_FALSE(g_core_ctx->vcr_get_sync_params().has_value());
     REQUIRE(&vr_get_sync_config() == &g_cfg);
     REQUIRE(vr_get_sync_config().c_eq_s_nan_accurate == true);
     REQUIRE(vr_get_sync_config().accurate_rdp_completion == true);
@@ -1623,7 +1638,6 @@ TEST_CASE_METHOD(VcrFixture, "decodes_the_mode_bit_without_historical_metadata",
     set_historical_timing(header, 2.0, 1.5);
     const auto sync = vcr_get_sync_data_from_header(header);
     REQUIRE(sync.has_value());
-    REQUIRE(sync->accuracy_mode_only);
     REQUIRE(sync->c_eq_s_accurate == modern);
     REQUIRE(sync->accurate_rdp_completion == modern);
     REQUIRE_FALSE(sync->wii_vc.has_value());
@@ -1641,133 +1655,92 @@ TEST_CASE_METHOD(VcrFixture, "returns_nullopt_for_invalid_extended_version", "vc
     REQUIRE(!sync_data.has_value());
 }
 
-TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_sync_data_matches_config", "vcr_get_sync_warnings")
+TEST_CASE_METHOD(VcrFixture, "returns_no_difference_when_settings_match", "vcr_has_sync_difference")
 {
-    g_cfg.wii_vc_emulation = true;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = true;
-    g_cfg.accurate_rdp_completion = true;
-    g_cfg.cpu_cf = 2.0;
-    g_cfg.rcp_lag_factor = 1.5;
-    g_cfg.rcp_lag_emulation = true;
+    CoreCfg chosen{};
+    chosen.wii_vc_emulation = true;
+    chosen.core_type = 1;
+    chosen.c_eq_s_nan_accurate = true;
+    chosen.accurate_rdp_completion = true;
+    chosen.cpu_cf = 2.0;
+    chosen.rcp_lag_factor = 1.5;
+    chosen.rcp_lag_emulation = true;
+    CoreCfg movie = chosen;
+    movie.vcr_adjust_settings_for_sync = !chosen.vcr_adjust_settings_for_sync;
 
-    SyncData sync_data{
-        .wii_vc = true,
-        .c_eq_s_accurate = true,
-        .accurate_rdp_completion = true,
-        .cpu_cf = 2.0,
-        .rcp_lag_factor = 1.5,
-    };
-
-    const auto warnings = vcr_get_sync_warnings(sync_data);
-
-    REQUIRE(warnings.empty());
+    const auto movie_params = vcr_extract_sync_params(movie);
+    REQUIRE(movie_params == vcr_extract_sync_params(chosen));
+    REQUIRE_FALSE(vcr_has_sync_difference(movie_params, chosen));
 }
 
-TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields", "vcr_get_sync_warnings")
+TEST_CASE_METHOD(VcrFixture, "returns_difference_when_bool_flags_mismatch", "vcr_has_sync_difference")
 {
-    g_cfg.wii_vc_emulation = false;
-    g_cfg.accurate_rdp_completion = false;
+    CoreCfg chosen{};
+    chosen.wii_vc_emulation = false;
+    chosen.core_type = 1;
+    chosen.c_eq_s_nan_accurate = true;
+    chosen.accurate_rdp_completion = false;
+    const auto base = vcr_extract_sync_params(chosen);
 
-    SyncData sync_data{
-        .wii_vc = false,
-        .c_eq_s_accurate = std::nullopt,
-        .accurate_rdp_completion = false,
-        .cpu_cf = std::nullopt,
-        .rcp_lag_factor = std::nullopt,
-    };
+    auto wii_vc = base;
+    wii_vc.wii_vc_emulation = true;
+    REQUIRE(vcr_has_sync_difference(wii_vc, chosen));
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
+    auto ceqs = base;
+    ceqs.c_eq_s_nan_accurate = false;
+    REQUIRE(vcr_has_sync_difference(ceqs, chosen));
 
-    REQUIRE(warnings.size() == 3);
-    REQUIRE(warnings[0] == "C.EQ.S correctness not specified in movie.");
-    REQUIRE(warnings[1] == "CPU counter factor not specified in movie.");
-    REQUIRE(warnings[2] == "RCP lag factor not specified in movie.");
+    auto rdp = base;
+    rdp.accurate_rdp_completion = true;
+    REQUIRE(vcr_has_sync_difference(rdp, chosen));
 }
 
-TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config", "vcr_get_sync_warnings")
+TEST_CASE_METHOD(VcrFixture, "reports_ceqs_differences_that_interpreters_cannot_adjust", "vcr_has_sync_difference")
 {
-    g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = GENERATE(0, 1, 2);
-    g_cfg.c_eq_s_nan_accurate = g_cfg.core_type == 1;
-    g_cfg.accurate_rdp_completion = false;
-    g_cfg.cpu_cf = 1.0;
-    g_cfg.rcp_lag_factor = 1.0;
-    g_cfg.rcp_lag_emulation = true;
+    CoreCfg chosen{};
+    chosen.core_type = GENERATE(0, 2);
+    chosen.c_eq_s_nan_accurate = GENERATE(false, true);
+    CoreCfg movie = chosen;
+    movie.c_eq_s_nan_accurate = GENERATE(false, true);
+    CAPTURE(chosen.core_type, chosen.c_eq_s_nan_accurate, movie.c_eq_s_nan_accurate);
 
-    SyncData sync_data{
-        .wii_vc = true,
-        .c_eq_s_accurate = false,
-        .accurate_rdp_completion = true,
-        .cpu_cf = 1.0,
-        .rcp_lag_factor = 1.0,
-    };
-
-    const auto warnings = vcr_get_sync_warnings(sync_data);
-
-    REQUIRE(warnings.size() == 3);
-    REQUIRE(warnings[0] == "WiiVC mode enabled in movie, but disabled in emulator.");
-    const std::string ceqs_warning = "C.EQ.S correctness disabled in movie, but enabled in emulator.";
-    if (g_cfg.core_type == 1)
-    {
-        REQUIRE(warnings[1] == ceqs_warning);
-    }
-    else
-    {
-        REQUIRE(
-            warnings[1] ==
-            ceqs_warning + " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.");
-    }
-    REQUIRE(warnings[2] == "RDP completion accuracy enabled in movie, but disabled in emulator.");
+    REQUIRE(vcr_has_sync_difference(vcr_extract_sync_params(movie), chosen) == !movie.c_eq_s_nan_accurate);
 }
 
-TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_config", "vcr_get_sync_warnings")
+TEST_CASE_METHOD(VcrFixture, "returns_difference_when_double_values_mismatch", "vcr_has_sync_difference")
 {
-    g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = false;
-    g_cfg.accurate_rdp_completion = false;
-    g_cfg.cpu_cf = 2.5;
-    g_cfg.rcp_lag_factor = 1.5;
-    g_cfg.rcp_lag_emulation = true;
+    CoreCfg chosen{};
+    chosen.core_type = 1;
+    chosen.cpu_cf = 2.5;
+    chosen.rcp_lag_factor = 1.5;
+    chosen.rcp_lag_emulation = true;
+    const auto base = vcr_extract_sync_params(chosen);
 
-    SyncData sync_data{
-        .wii_vc = false,
-        .c_eq_s_accurate = false,
-        .accurate_rdp_completion = false,
-        .cpu_cf = 1.5,
-        .rcp_lag_factor = 0.5,
-    };
+    auto cpu_cf = base;
+    cpu_cf.cpu_cf = 1.5;
+    REQUIRE(vcr_has_sync_difference(cpu_cf, chosen));
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
-
-    REQUIRE(warnings.size() == 2);
-    REQUIRE(warnings[0] == "CPU counter factor 1.5 in movie, but 2.5 in emulator.");
-    REQUIRE(warnings[1] == "RCP lag factor 0.5 in movie, but 1.5 in emulator.");
+    auto rcp_lag = base;
+    rcp_lag.rcp_lag_factor = 0.5;
+    REQUIRE(vcr_has_sync_difference(rcp_lag, chosen));
 }
 
-TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_rcp_lag_factor_mismatch_without_lag_emulation_enabled",
-    "vcr_get_sync_warnings")
+TEST_CASE_METHOD(VcrFixture, "ignores_rcp_lag_factor_when_lag_emulation_is_disabled", "vcr_has_sync_difference")
 {
-    g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = false;
-    g_cfg.accurate_rdp_completion = false;
-    g_cfg.cpu_cf = 1.0;
-    g_cfg.rcp_lag_factor = 2.0;
-    g_cfg.rcp_lag_emulation = 0;
+    CoreCfg chosen{};
+    chosen.core_type = 1;
+    chosen.rcp_lag_factor = 2.0;
+    chosen.rcp_lag_emulation = false;
+    CoreCfg movie = chosen;
+    movie.rcp_lag_factor = 0.0;
 
-    SyncData sync_data{
-        .wii_vc = false,
-        .c_eq_s_accurate = false,
-        .accurate_rdp_completion = false,
-        .cpu_cf = 1.0,
-        .rcp_lag_factor = 0.0,
-    };
+    REQUIRE(vcr_extract_sync_params(chosen).rcp_lag_factor == 0.0);
+    REQUIRE_FALSE(vcr_has_sync_difference(vcr_extract_sync_params(movie), chosen));
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
-
-    REQUIRE(warnings.size() == 0);
+    movie.rcp_lag_emulation = true;
+    movie.rcp_lag_factor = 0.5;
+    REQUIRE(vcr_extract_sync_params(movie).rcp_lag_factor == 0.5);
+    REQUIRE(vcr_has_sync_difference(vcr_extract_sync_params(movie), chosen));
 }
 
 namespace

@@ -835,6 +835,20 @@ struct CoreVCRGeneratedFileInfo
     std::filesystem::path cht_path;
 };
 
+/**
+ * \brief Represents the synchronization parameters for a movie.
+ */
+struct CoreVCRSyncParams
+{
+    bool wii_vc_emulation{};
+    bool c_eq_s_nan_accurate{};
+    bool accurate_rdp_completion{};
+    double cpu_cf = 1.0;
+    double rcp_lag_factor = 0.0;
+
+    bool operator==(const CoreVCRSyncParams &) const = default;
+};
+
 #pragma endregion
 
 // #pragma region Debugger
