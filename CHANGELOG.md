@@ -23,6 +23,7 @@
 - Overhauled the cheat dialog (with new import/export buttons).
 - Added a drag-and-drop overlay to inform about supported file types.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
+- Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 
 ## 🐞 Bugfixes
 
@@ -55,6 +56,7 @@
 - Fixed inconsistent capitalization of option item names.
 - Fixed a crash when hittesting zero-length strings with painter API under wine.
 - Fixed TASInput taking focus away from Mupen when appearing.
+- Fixed the crash handler not triggering in certain cases.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance
