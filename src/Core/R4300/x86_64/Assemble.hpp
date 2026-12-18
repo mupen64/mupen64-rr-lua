@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 #define EAX 0
@@ -76,6 +77,7 @@ extern uintptr_t g_dynarec_base;
 
 void debug();
 
+void reserve_code(size_t required);
 void put8(unsigned char octet);
 void put32(uint32_t dword);
 void put64(uint64_t qword);
@@ -120,7 +122,7 @@ void set_reg32_cc(int32_t reg, X64Condition condition);
 void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index);
 void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp);
 void lea_reg64_rip_relative(int32_t dst, int32_t disp);
-void mov_m64_imm64(void *_m64, uintptr_t imm64);
+int32_t mov_m64_imm64(void *_m64, uintptr_t imm64);
 void je_rj(unsigned char saut);
 void jmp(uint32_t mi_addr);
 void gen_register_jump_out();

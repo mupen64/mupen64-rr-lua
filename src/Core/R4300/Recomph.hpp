@@ -159,7 +159,11 @@ void gendmult();
 void gendsll();
 void genabs_s();
 void gensc();
+#if defined(_M_X64) || defined(__x86_64__)
+int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count);
+#else
 void gennotcompiled();
+#endif
 void genjal_idle();
 void genjal_out();
 void gendebug();

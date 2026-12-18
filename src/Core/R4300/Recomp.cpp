@@ -60,14 +60,6 @@ static void RFIN_BLOCK()
 #endif
 }
 
-static void RNOTCOMPILED()
-{
-    dst->ops = NOTCOMPILED;
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (dynacore) gennotcompiled();
-#endif
-}
-
 static void recompile_standard_i_type()
 {
     dst->f.i.rs = reg + ((src >> 21) & 0x1F);
@@ -2824,6 +2816,7 @@ void init_block(int32_t *source, precomp_block *block)
 {
     int32_t i, length, already_exist = 1;
     static int32_t init_length;
+    int32_t stub_size = 0;
     // g_core->log_info("init block recompiled {:#06x}\n", (int32_t)block->start);
 
     length = (block->end - block->start) / 4;
@@ -2853,6 +2846,9 @@ void init_block(int32_t *source, precomp_block *block)
         }
         init_assembler(NULL, 0);
         init_cache(block->block);
+#if defined(_M_X64) || defined(__x86_64__)
+        if (!already_exist) stub_size = gen_not_compiled_stubs(block->block, length);
+#endif
     }
 #endif
 
@@ -2863,8 +2859,11 @@ void init_block(int32_t *source, precomp_block *block)
             dst = block->block + i;
             dst->addr = block->start + i * 4;
             dst->reg_cache_infos.need_map = 0;
-            dst->local_addr = code_length;
-            RNOTCOMPILED();
+            dst->ops = NOTCOMPILED;
+            dst->local_addr = i * stub_size;
+#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_IX86) || defined(__i386__))
+            if (dynacore) gennotcompiled();
+#endif
         }
         init_length = code_length;
     }
