@@ -433,7 +433,7 @@ void EmuContext::doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback c
 }
 
 void EmuContext::doSavestateMemory(
-    std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
+    std::vector<uint8_t>&& buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
 {
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
