@@ -124,7 +124,7 @@ void DrawList_Begin(bool record);
 bool DrawList_IsRecording();
 void DrawList_End(u32 width, u32 height);
 void Draw_Control(DrawControl control);
-void Draw_Triangle(int a, int b, int c, DrawTriangleMode mode);
+void Draw_RecordTriangle(int a, int b, int c, DrawTriangleMode mode);
 void Draw_Line(int a, int b, float width);
 void Draw_Rect(int x0, int y0, int x1, int y1, const float *color);
 void Draw_TexturedRect(float x0, float y0, float x1, float y1, float s, float t, float lrs, float lrt, bool flip);

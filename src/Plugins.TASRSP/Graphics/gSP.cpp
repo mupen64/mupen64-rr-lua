@@ -128,34 +128,61 @@ static void light_vertex(SPVertex &vertex, f32 x, f32 y, f32 z)
     }
 }
 
-static inline void gSPProcessVertex(SPVertex &vertex, const VertexBatch &batch)
+template <bool DepthEnabled>
+static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const VertexBatch &batch)
 {
-    vert_transform(&vertex.x, gSP.matrix.combined);
+    position = vert_transform(position, gSP.matrix.combined);
 
     vertex.background = batch.background;
     vertex.widescreenAdjusted2D = batch.widescreenAdjusted2D;
     if (batch.billboard)
     {
-        vertex.x += gSP.vertices[0].x;
-        vertex.y += gSP.vertices[0].y;
-        vertex.z += gSP.vertices[0].z;
-        vertex.w += gSP.vertices[0].w;
+        const auto offset = &vertex == &gSP.vertices[0] ? position : _mm_loadu_ps(&gSP.vertices[0].x);
+        position = _mm_add_ps(position, offset);
     }
 
-    const f32 w = vertex.w;
+    const auto w_lane = broadcast_lane<3>(position);
+    const f32 w = _mm_cvtss_f32(w_lane);
     const f32 neg_w = -w;
-    if (!batch.depthEnabled) vertex.z = neg_w;
+    const f32 x = _mm_cvtss_f32(position);
+    const f32 y = _mm_cvtss_f32(broadcast_lane<1>(position));
 
-    const u8 x_clip = vertex.x < neg_w ? CLIP_LEFT : vertex.x > w ? CLIP_RIGHT : 0;
-    const u8 y_clip = vertex.y < neg_w ? CLIP_BOTTOM : vertex.y > w ? CLIP_TOP : 0;
+    const u8 x_clip = x < neg_w ? CLIP_LEFT : x > w ? CLIP_RIGHT : 0;
+    const u8 y_clip = y < neg_w ? CLIP_BOTTOM : y > w ? CLIP_TOP : 0;
     u8 z_clip = 0;
     if (w <= 0.0f)
         z_clip = CLIP_NEAR | CLIP_BEHIND_EYE;
-    else if (vertex.z < neg_w)
-        z_clip = CLIP_NEAR;
-    else if (vertex.z > w)
-        z_clip = CLIP_FAR;
+    else if constexpr (DepthEnabled)
+    {
+        const f32 z = _mm_cvtss_f32(broadcast_lane<2>(position));
+        z_clip = z < neg_w ? CLIP_NEAR : z > w ? CLIP_FAR : 0;
+    }
+
+    if constexpr (!DepthEnabled)
+    {
+        const auto zw = _mm_unpacklo_ps(_mm_set_ss(neg_w), w_lane);
+        position = _mm_movelh_ps(position, zw);
+    }
+    _mm_storeu_ps(&vertex.x, position);
     vertex.clip = x_clip | y_clip | z_clip;
+}
+
+static void load_vertex_batch(u32 first, u32 count, const auto &load_vertex)
+{
+    const auto batch = begin_vertex_batch(first, count);
+    const auto load = [&]<bool DepthEnabled>() {
+        for (u32 i = 0; i < count; ++i)
+        {
+            auto &dst = gSP.vertices[first + i];
+            const auto position = load_vertex(dst, i, batch);
+            gSPProcessVertex<DepthEnabled>(dst, position, batch);
+        }
+    };
+
+    if (batch.depthEnabled)
+        load.template operator()<true>();
+    else
+        load.template operator()<false>();
 }
 
 void gSPNoOp()
@@ -347,18 +374,13 @@ void gSPVertex(u32 v, u32 n, u32 v0)
         return;
     }
 
-    auto vertex = reinterpret_cast<const Vertex *>(&RDRAM[address]);
+    const auto *vertices = reinterpret_cast<const Vertex *>(&RDRAM[address]);
 
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        const auto batch = begin_vertex_batch(v0, n);
-        for (u32 i = v0; i < n + v0; i++)
-        {
-            auto &dst = gSP.vertices[i];
-            dst.x = vertex->x;
-            dst.y = vertex->y;
-            dst.z = vertex->z;
+        load_vertex_batch(v0, n, [vertices](SPVertex &dst, u32 i, const VertexBatch &batch) {
+            const auto *vertex = &vertices[i];
             dst.flag = vertex->flag;
             dst.s = _FIXED2FLOAT(vertex->s, 5);
             dst.t = _FIXED2FLOAT(vertex->t, 5);
@@ -388,10 +410,8 @@ void gSPVertex(u32 v, u32 n, u32 v0)
                     vertex->color.b, vertex->color.a);
             }
 
-            gSPProcessVertex(dst, batch);
-
-            vertex++;
-        }
+            return _mm_set_ps(0.0f, vertex->z, vertex->y, vertex->x);
+        });
     }
     else
         DebugMsg(L"// Attempting to load vertices past vertex buffer size\n");
@@ -410,18 +430,13 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
         return;
     }
 
-    auto vertex = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
+    const auto *vertices = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
 
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        const auto batch = begin_vertex_batch(v0, n);
-        for (u32 i = v0; i < n + v0; i++)
-        {
-            auto &dst = gSP.vertices[i];
-            dst.x = vertex->x;
-            dst.y = vertex->y;
-            dst.z = vertex->z;
+        load_vertex_batch(v0, n, [vertices](SPVertex &dst, u32 i, const VertexBatch &batch) {
+            const auto *vertex = &vertices[i];
             dst.flag = 0;
             dst.s = _FIXED2FLOAT(vertex->s, 5);
             dst.t = _FIXED2FLOAT(vertex->t, 5);
@@ -439,10 +454,8 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
             else if (batch.applyLighting)
                 light_vertex(dst, (s8)color[3], (s8)color[2], (s8)color[1]);
 
-            gSPProcessVertex(dst, batch);
-
-            vertex++;
-        }
+            return _mm_set_ps(0.0f, vertex->z, vertex->y, vertex->x);
+        });
     }
     else
         DebugMsg(L"// Attempting to load vertices past vertex buffer size\n");
@@ -464,30 +477,24 @@ void gSPDMAVertex(u32 v, u32 n, u32 v0)
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        const auto batch = begin_vertex_batch(v0, n);
-        for (u32 i = v0; i < n + v0; i++)
-        {
-            auto &dst = gSP.vertices[i];
-            dst.x = *(s16 *)&RDRAM[address ^ 2];
-            dst.y = *(s16 *)&RDRAM[(address + 2) ^ 2];
-            dst.z = *(s16 *)&RDRAM[(address + 4) ^ 2];
+        load_vertex_batch(v0, n, [address](SPVertex &dst, u32 i, const VertexBatch &batch) {
+            const u32 src = address + 10 * i;
 
-            dst.a = *(u8 *)&RDRAM[(address + 9) ^ 3] * 0.0039215689f;
+            dst.a = RDRAM[(src + 9) ^ 3] * 0.0039215689f;
 
             if (!batch.lightingEnabled)
             {
-                dst.r = *(u8 *)&RDRAM[(address + 6) ^ 3] * 0.0039215689f;
-                dst.g = *(u8 *)&RDRAM[(address + 7) ^ 3] * 0.0039215689f;
-                dst.b = *(u8 *)&RDRAM[(address + 8) ^ 3] * 0.0039215689f;
+                dst.r = RDRAM[(src + 6) ^ 3] * 0.0039215689f;
+                dst.g = RDRAM[(src + 7) ^ 3] * 0.0039215689f;
+                dst.b = RDRAM[(src + 8) ^ 3] * 0.0039215689f;
             }
             else if (batch.applyLighting)
-                light_vertex(dst, *(s8 *)&RDRAM[(address + 6) ^ 3], *(s8 *)&RDRAM[(address + 7) ^ 3],
-                    *(s8 *)&RDRAM[(address + 8) ^ 3]);
+                light_vertex(
+                    dst, *(s8 *)&RDRAM[(src + 6) ^ 3], *(s8 *)&RDRAM[(src + 7) ^ 3], *(s8 *)&RDRAM[(src + 8) ^ 3]);
 
-            gSPProcessVertex(dst, batch);
-
-            address += 10;
-        }
+            return _mm_set_ps(
+                0.0f, *(s16 *)&RDRAM[(src + 4) ^ 2], *(s16 *)&RDRAM[(src + 2) ^ 2], *(s16 *)&RDRAM[src ^ 2]);
+        });
     }
     else
         DebugMsg(L"// Attempting to load vertices past vertex buffer size\n");
@@ -607,21 +614,23 @@ void gSPSprite2DBase(u32 base)
 {
 }
 
-void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
+template <bool Recording> static void submit_triangle(s32 v0, s32 v1, s32 v2)
 {
-    const bool recording = DrawList_IsRecording();
     auto *const depth = depthBuffer.current;
-    if (!recording && (!depth || !depth->cleared)) return;
+    if constexpr (!Recording)
+    {
+        if (!depth || !depth->cleared) return;
+    }
 
     if (u32(v0) < 80 && u32(v1) < 80 && u32(v2) < 80)
     {
         const auto clip = gSP.vertices[v0].clip & gSP.vertices[v1].clip & gSP.vertices[v2].clip;
         if (clip & (CLIP_BOTTOM | CLIP_TOP | CLIP_FAR | CLIP_BEHIND_EYE)) return;
 
-        if (recording)
+        if constexpr (Recording)
         {
             const auto mode = GBI.current->NoN ? DrawTriangleMode::ClampNearPlane : DrawTriangleMode::Normal;
-            Draw_Triangle(v0, v1, v2, mode);
+            Draw_RecordTriangle(v0, v1, v2, mode);
         }
 
         if (clip & (CLIP_LEFT | CLIP_RIGHT)) return;
@@ -632,17 +641,33 @@ void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag)
     if (depth) depth->cleared = FALSE;
 }
 
+SPTriangleHandler gSPSelectTriangleHandler()
+{
+    return DrawList_IsRecording() ? submit_triangle<true> : submit_triangle<false>;
+}
+
+template <size_t Count> static void submit_triangles(const s32 (&triangles)[Count][3])
+{
+    const auto submit = [&]<bool Recording>() {
+        for (const auto &v : triangles) submit_triangle<Recording>(v[0], v[1], v[2]);
+    };
+
+    if (DrawList_IsRecording())
+        submit.template operator()<true>();
+    else
+        submit.template operator()<false>();
+}
+
 void gSP1Triangle(s32 v0, s32 v1, s32 v2, s32 flag)
 {
-    gSPTriangle(v0, v1, v2, flag);
+    submit_triangles({{v0, v1, v2}});
 
     DebugMsg(L"gSP1Triangle( %i, %i, %i, %i );\n", v0, v1, v2, flag);
 }
 
 void gSP2Triangles(s32 v00, s32 v01, s32 v02, s32 flag0, s32 v10, s32 v11, s32 v12, s32 flag1)
 {
-    gSPTriangle(v00, v01, v02, flag0);
-    gSPTriangle(v10, v11, v12, flag1);
+    submit_triangles({{v00, v01, v02}, {v10, v11, v12}});
 
     DebugMsg(L"gSP2Triangles( %i, %i, %i, %i,\n", v00, v01, v02, flag0);
     DebugMsg(L"               %i, %i, %i, %i );\n", v10, v11, v12, flag1);
@@ -651,10 +676,7 @@ void gSP2Triangles(s32 v00, s32 v01, s32 v02, s32 flag0, s32 v10, s32 v11, s32 v
 void gSP4Triangles(
     s32 v00, s32 v01, s32 v02, s32 v10, s32 v11, s32 v12, s32 v20, s32 v21, s32 v22, s32 v30, s32 v31, s32 v32)
 {
-    gSPTriangle(v00, v01, v02, 0);
-    gSPTriangle(v10, v11, v12, 0);
-    gSPTriangle(v20, v21, v22, 0);
-    gSPTriangle(v30, v31, v32, 0);
+    submit_triangles({{v00, v01, v02}, {v10, v11, v12}, {v20, v21, v22}, {v30, v31, v32}});
 
     DebugMsg(L"gSP4Triangles( %i, %i, %i,\n", v00, v01, v02);
     DebugMsg(L"               %i, %i, %i,\n", v10, v11, v12);
@@ -674,6 +696,7 @@ void gSPDMATriangles(u32 tris, u32 n)
     }
 
     auto triangles = (DKRTriangle *)&RDRAM[address];
+    const auto submit = gSPSelectTriangleHandler();
 
     for (u32 i = 0; i < n; i++)
     {
@@ -701,7 +724,7 @@ void gSPDMATriangles(u32 tris, u32 n)
         gSP.vertices[triangles->v2].s = _FIXED2FLOAT(triangles->s2, 5);
         gSP.vertices[triangles->v2].t = _FIXED2FLOAT(triangles->t2, 5);
 
-        gSPTriangle(triangles->v0, triangles->v1, triangles->v2, 0);
+        submit(triangles->v0, triangles->v1, triangles->v2);
 
         triangles++;
     }
@@ -711,8 +734,7 @@ void gSPDMATriangles(u32 tris, u32 n)
 
 void gSP1Quadrangle(s32 v0, s32 v1, s32 v2, s32 v3)
 {
-    gSPTriangle(v0, v1, v2, 0);
-    gSPTriangle(v0, v2, v3, 0);
+    submit_triangles({{v0, v1, v2}, {v0, v2, v3}});
 
     DebugMsg(L"gSP1Quadrangle( %i, %i, %i, %i );\n", v0, v1, v2, v3);
 }
@@ -1228,10 +1250,13 @@ void gSPObjSprite(u32 sp)
     gDPSetTileSize(0, 0, 0, (imageW - 1) << 2, (imageH - 1) << 2);
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
 
-    Draw_Control(DrawControl::SpriteProjection);
-    Draw_Triangle(0, 1, 2, DrawTriangleMode::Sprite);
-    Draw_Triangle(0, 2, 3, DrawTriangleMode::Sprite);
-    Draw_Control(DrawControl::IdentityProjection);
+    if (DrawList_IsRecording())
+    {
+        Draw_Control(DrawControl::SpriteProjection);
+        Draw_RecordTriangle(0, 1, 2, DrawTriangleMode::Sprite);
+        Draw_RecordTriangle(0, 2, 3, DrawTriangleMode::Sprite);
+        Draw_Control(DrawControl::IdentityProjection);
+    }
 
     if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
 }
