@@ -105,7 +105,7 @@ CoreSpeedMode vr_get_effective_speed_mode();
 void vr_set_speed_mode(CoreSpeedMode mode);
 bool vr_get_gs_button();
 void vr_set_gs_button(bool value);
-bool vr_is_ceqs_effectively_accurate();
+const CoreCfg &vr_get_sync_config();
 
 #define jump_to(a)                                                                                                     \
     {                                                                                                                  \

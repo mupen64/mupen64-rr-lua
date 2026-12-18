@@ -482,15 +482,16 @@ void gen_interrupt()
         {
             constexpr double max_vi_delay = (std::numeric_limits<uint32_t>::max)();
             const double cpu_delay_value =
-                (static_cast<double>(vi_register.vi_v_sync) + 1.0) * 1500.0 * g_core->cfg->cpu_cf;
+                (static_cast<double>(vi_register.vi_v_sync) + 1.0) * 1500.0 * vr_get_sync_config().cpu_cf;
             const uint32_t cpu_delay = std::isfinite(cpu_delay_value)
                                            ? static_cast<uint32_t>(std::clamp(cpu_delay_value, 0.0, max_vi_delay))
                                            : 0;
-            if (!g_core->cfg->rcp_lag_emulation) [[likely]]
+            if (!vr_get_sync_config().rcp_lag_emulation) [[likely]]
                 vi_register.vi_delay = cpu_delay;
             else
             {
-                const double rcp_delay_value = static_cast<double>(g_r4300.rcp_counter) * g_core->cfg->rcp_lag_factor;
+                const double rcp_delay_value =
+                    static_cast<double>(g_r4300.rcp_counter) * vr_get_sync_config().rcp_lag_factor;
                 const uint32_t rcp_delay = std::isfinite(rcp_delay_value)
                                                ? static_cast<uint32_t>(std::clamp(rcp_delay_value, 0.0, max_vi_delay))
                                                : 0;

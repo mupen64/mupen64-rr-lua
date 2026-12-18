@@ -259,6 +259,10 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Core Type</source>
         <translation>Core Type</translation>
     </message>
+    <message id="config.core.vcrAdjustSettingsForSync">
+        <source>Adjust Settings for Sync</source>
+        <translation>Adjust Settings for Sync</translation>
+    </message>
     <message id="config.core.stUndoLoad">
         <location filename="../Views/ConfigEmulationPage.qml" line="35"/>
         <source>Savestate Undo Load</source>

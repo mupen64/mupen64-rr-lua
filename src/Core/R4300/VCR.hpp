@@ -51,6 +51,11 @@ struct VCRState
     std::filesystem::path movie_path{};
     CoreVCRTask task = CoreVCRTask::Idle;
 
+    // Only sync-related fields of this snapshot are used by the core.
+    std::optional<CoreCfg> sync_config;
+    bool sync_config_changed = false;
+    bool owns_cheat_layer = false;
+
     bool reset_pending{};
 
     std::optional<size_t> seek_to_frame{};
@@ -134,6 +139,8 @@ CoreResult vcr_write_backup();
 CoreResult vcr_stop_all();
 std::filesystem::path vcr_get_path();
 CoreVCRTask vcr_get_task();
+bool vcr_has_sync_override();
+std::optional<CoreVCRSyncParams> vcr_get_sync_params();
 uint32_t vcr_get_length_samples();
 uint32_t vcr_get_length_vis();
 int32_t vcr_get_current_vi();
@@ -148,4 +155,5 @@ std::optional<size_t> vcr_try_resolve_seek_str(const std::string &str);
 CoreVCRGeneratedFileInfo vcr_get_generated_file_info(const std::filesystem::path &movie_path, uint16_t flags);
 
 std::optional<SyncData> vcr_get_sync_data_from_header(const CoreVCRMovieHeader &header);
-std::vector<std::string> vcr_get_sync_warnings(const SyncData &sync_data);
+CoreVCRSyncParams vcr_extract_sync_params(const CoreCfg &cfg);
+bool vcr_has_sync_difference(const CoreVCRSyncParams &movie, const CoreCfg &chosen);

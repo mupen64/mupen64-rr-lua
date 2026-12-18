@@ -7,6 +7,7 @@
 #include "VCR.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +29,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <vector>
+#include <utility>
 
 #ifdef _WIN32
 #include <cstring>
@@ -54,6 +56,10 @@ constexpr auto latest_movie_version = 3;
 
 VCRState vcr{};
 std::mutex vcr_mtx{};
+static std::atomic_bool sync_override_needed{};
+static std::mutex sync_params_mtx{};
+static std::optional<CoreVCRSyncParams> cached_sync_params{};
+static std::optional<CoreVCRSyncParams> last_movie_sync_params{};
 
 class vcr_anti_lock
 {
@@ -64,6 +70,59 @@ class vcr_anti_lock
 };
 
 bool vcr_is_task_recording(CoreVCRTask task);
+
+static void publish_sync_params(const std::optional<CoreVCRSyncParams> &params)
+{
+    if (last_movie_sync_params == params) return;
+    last_movie_sync_params = params;
+    std::scoped_lock lock(sync_params_mtx);
+    cached_sync_params = params;
+}
+
+static void refresh_sync_override_status()
+{
+    if (!vcr.sync_config)
+    {
+        sync_override_needed.store(false, std::memory_order_relaxed);
+        publish_sync_params(std::nullopt);
+        return;
+    }
+
+    const auto &chosen = *g_core->cfg;
+    auto &movie = *vcr.sync_config;
+    if (movie.vcr_adjust_settings_for_sync != chosen.vcr_adjust_settings_for_sync)
+    {
+        movie.vcr_adjust_settings_for_sync = chosen.vcr_adjust_settings_for_sync;
+        vcr.sync_config_changed = true;
+    }
+
+    const auto movie_params = vcr_extract_sync_params(movie);
+    publish_sync_params(movie_params);
+    sync_override_needed.store(vcr_has_sync_difference(movie_params, chosen), std::memory_order_relaxed);
+}
+
+static void set_sync_config(const CoreCfg &cfg)
+{
+    vcr.sync_config = cfg;
+    vcr.sync_config_changed = true;
+    refresh_sync_override_status();
+}
+
+static void upgrade_accuracy_format()
+{
+    const auto current_version = CoreVCRMovieHeader{}.extended_version;
+    if (vcr.hdr.extended_version > current_version) return;
+
+    const bool modern = g_core->cfg->c_eq_s_nan_accurate || g_core->cfg->accurate_rdp_completion;
+    auto cfg = *g_core->cfg;
+    cfg.c_eq_s_nan_accurate = modern;
+    cfg.accurate_rdp_completion = modern;
+    set_sync_config(cfg);
+    vcr.hdr.extended_version = current_version;
+    vcr.hdr.extended_flags.data = 0;
+    vcr.hdr.extended_flags.modern = modern;
+    std::fill(std::begin(vcr.hdr.extended_data.reserved), std::end(vcr.hdr.extended_data.reserved), 0);
+}
 
 bool write_movie_impl(const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, std::ofstream &out)
 {
@@ -473,6 +532,7 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         // here, we are going to take the input data from the savestate
         // and make it the input data for the current movie, then continue
         // writing new input data at the currentFrame pointer
+        upgrade_accuracy_format();
         vcr.task = CoreVCRTask::Recording;
 
         // update header with new ROM info
@@ -924,6 +984,10 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
 {
     std::unique_lock lock(vcr_mtx);
 
+    // Sync preferences can also change while a movie is running.
+    refresh_sync_override_status();
+    if (std::exchange(vcr.sync_config_changed, false)) vr_recompile(UINT32_MAX);
+
     // NOTE: When we call reset_rom from another thread, we only request a reset to happen in the future.
     // Until the reset, the emu thread keeps running and potentially generating many frames.
     // Those frames are invalid to us, because from the movie's perspective, it should be instantaneous.
@@ -976,6 +1040,7 @@ void vcr_on_controller_poll(int32_t index, CoreButtons *input)
             vcr.post_controller_poll_callbacks.pop();
         }
     }
+    if (std::exchange(vcr.sync_config_changed, false)) vr_recompile(UINT32_MAX);
 }
 
 // Generates a savestate path for a newly created movie.
@@ -1073,13 +1138,9 @@ CoreResult vcr_start_record(std::filesystem::path path, uint16_t flags, std::str
     vcr.hdr.version = latest_movie_version;
 
     vcr.hdr.extended_version = default_hdr.extended_version;
-    vcr.hdr.extended_flags.wii_vc = g_core->cfg->wii_vc_emulation;
-    vcr.hdr.extended_flags.c_eq_s_accurate = vr_is_ceqs_effectively_accurate();
-    vcr.hdr.extended_flags.accurate_rdp_completion = g_core->cfg->accurate_rdp_completion;
-
+    vcr.hdr.extended_flags.modern =
+        vr_get_sync_config().c_eq_s_nan_accurate || vr_get_sync_config().accurate_rdp_completion;
     vcr.hdr.extended_data = default_hdr.extended_data;
-    vcr.hdr.extended_data.cpu_cf = g_core->cfg->cpu_cf;
-    vcr.hdr.extended_data.rcp_lag_factor = g_core->cfg->rcp_lag_emulation ? g_core->cfg->rcp_lag_factor : 0.0;
 
     vcr.hdr.uid = (uint32_t)time(nullptr);
     vcr.hdr.length_vis = 0;
@@ -1171,6 +1232,7 @@ CoreResult vcr_continue_recording()
         write_backup_impl();
     }
 
+    upgrade_accuracy_format();
     vcr.task = CoreVCRTask::Recording;
     vcr.inputs.resize(vcr.current_sample);
     vcr.hdr.length_samples = vcr.inputs.size();
@@ -1322,25 +1384,11 @@ static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
         return;
     }
 
-    const auto warnings = vcr_get_sync_warnings(*sync_data);
-
     // Suspicious! Someone shoved data where it didn't belong...
     if (header.extended_version == 0 && header.extended_flags.data != 0)
     {
         g_core->show_notification(CoreNotificationId::vcr_unexpected_extended_flags,
             old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
-    }
-
-    if (!warnings.empty())
-    {
-        std::string warning = "The movie has different synchronization characteristics than expected:\n";
-        for (const auto &w : warnings)
-        {
-            warning += w + "\n";
-        }
-        warning += "Playback might desynchronize.";
-        g_core->show_notification(
-            CoreNotificationId::vcr_sync_settings_mismatch, warning.c_str(), "VCR", CoreMessageTone::Warn);
     }
 }
 
@@ -1407,7 +1455,7 @@ std::optional<SyncData> vcr_get_sync_data_from_header(const CoreVCRMovieHeader &
         };
     case 1:
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
             .c_eq_s_accurate = false,
             .accurate_rdp_completion = false,
             .cpu_cf = 1.0,
@@ -1415,77 +1463,60 @@ std::optional<SyncData> vcr_get_sync_data_from_header(const CoreVCRMovieHeader &
         };
     case 2:
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.c_eq_s_accurate),
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
+            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.data & 0x02),
             .accurate_rdp_completion = false,
             .cpu_cf = 1.0,
             .rcp_lag_factor = 0.0,
         };
     case 3:
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.c_eq_s_accurate),
-            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.accurate_rdp_completion),
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
+            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.data & 0x02),
+            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.data & 0x04),
             .cpu_cf = 1.0,
             .rcp_lag_factor = 0.0,
         };
-    case 4:
+    case 4: {
+        // Version 4 stored doubles at absolute header offsets 0x030 and 0x038.
+        double cpu_cf;
+        double rcp_lag_factor;
+        std::memcpy(&cpu_cf, header.extended_data.reserved, sizeof(cpu_cf));
+        std::memcpy(&rcp_lag_factor, header.extended_data.reserved + sizeof(cpu_cf), sizeof(rcp_lag_factor));
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.c_eq_s_accurate),
-            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.accurate_rdp_completion),
-            .cpu_cf = header.extended_data.cpu_cf,
-            .rcp_lag_factor = header.extended_data.rcp_lag_factor,
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
+            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.data & 0x02),
+            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.data & 0x04),
+            .cpu_cf = cpu_cf,
+            .rcp_lag_factor = rcp_lag_factor,
+        };
+    }
+    case 5:
+        return SyncData{
+            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.modern),
+            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.modern),
         };
     default:
         return std::nullopt;
     }
 }
 
-std::vector<std::string> vcr_get_sync_warnings(const SyncData &sync_data)
+CoreVCRSyncParams vcr_extract_sync_params(const CoreCfg &cfg)
 {
-    std::vector<std::string> warnings;
-
-    const auto append_warning_bool = [&](std::string_view name, std::optional<bool> value, bool expected) {
-        if (!value.has_value())
-        {
-            warnings.push_back(std::format("{} not specified in movie.", name));
-            return;
-        }
-
-        if (*value == expected) return;
-
-        const auto bool_to_string = [](bool b) { return b ? "enabled" : "disabled"; };
-        warnings.push_back(
-            std::format("{} {} in movie, but {} in emulator.", name, bool_to_string(*value), bool_to_string(expected)));
+    return {
+        .wii_vc_emulation = cfg.wii_vc_emulation != 0,
+        .c_eq_s_nan_accurate = cfg.c_eq_s_nan_accurate != 0,
+        .accurate_rdp_completion = cfg.accurate_rdp_completion != 0,
+        .cpu_cf = cfg.cpu_cf,
+        .rcp_lag_factor = cfg.rcp_lag_emulation ? cfg.rcp_lag_factor : 0.0,
     };
+}
 
-    const auto append_warning_double = [&](std::string_view name, std::optional<double> value, double expected) {
-        if (!value.has_value())
-        {
-            warnings.push_back(std::format("{} not specified in movie.", name));
-            return;
-        }
-
-        if (*value == expected) return;
-
-        warnings.push_back(std::format("{} {} in movie, but {} in emulator.", name, *value, expected));
-    };
-
-    append_warning_bool("WiiVC mode", sync_data.wii_vc, g_core->cfg->wii_vc_emulation);
-    const auto warnings_before_ceqs = warnings.size();
-    append_warning_bool("C.EQ.S correctness", sync_data.c_eq_s_accurate, vr_is_ceqs_effectively_accurate());
-    if (warnings.size() > warnings_before_ceqs && g_core->cfg->core_type != 1)
-    {
-        warnings.back() += " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.";
-    }
-    append_warning_bool(
-        "RDP completion accuracy", sync_data.accurate_rdp_completion, g_core->cfg->accurate_rdp_completion);
-    append_warning_double("CPU counter factor", sync_data.cpu_cf, g_core->cfg->cpu_cf);
-    append_warning_double(
-        "RCP lag factor", sync_data.rcp_lag_factor, g_core->cfg->rcp_lag_emulation ? g_core->cfg->rcp_lag_factor : 0.0);
-
-    return warnings;
+bool vcr_has_sync_difference(const CoreVCRSyncParams &movie, const CoreCfg &chosen)
+{
+    auto effective_chosen = vcr_extract_sync_params(chosen);
+    if (chosen.core_type != 1) effective_chosen.c_eq_s_nan_accurate = true;
+    return movie != effective_chosen;
 }
 
 CoreResult vcr_start_playback(std::filesystem::path path)
@@ -1533,10 +1564,18 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     }
 
     g_core->log_info(std::format("[VCR] Movie has extended version {}", header.extended_version));
-    show_extended_format_warnings(header);
 
     const auto rom_warnings_result = show_rom_warnings(header, path);
     if (rom_warnings_result.has_value()) return rom_warnings_result.value();
+
+    const auto st_path = (header.start_flags & MOVIE_START_FROM_SNAPSHOT) ? find_accompanying_file_for_movie(path)
+                                                                          : std::filesystem::path{};
+    if ((header.start_flags & MOVIE_START_FROM_SNAPSHOT) && st_path.empty()) return CoreResult::VCR_InvalidSavestate;
+
+    {
+        vcr_anti_lock bypass;
+        g_ctx.vcr_stop_all();
+    }
 
     const auto cht_path = find_accompanying_file_for_movie(path, {".cht"});
 
@@ -1546,6 +1585,7 @@ CoreResult vcr_start_playback(std::filesystem::path path)
         if (cht_read_from_file(cht_path, cheats))
         {
             cht_layer_push(cheats);
+            vcr.owns_cheat_layer = true;
         }
         else
         {
@@ -1557,12 +1597,24 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     {
         // Push a fake empty layer to ensure that the potentially active cheats are overriden by nothing
         cht_layer_push({});
+        vcr.owns_cheat_layer = true;
     }
 
+    if (const auto sync = vcr_get_sync_data_from_header(header))
     {
-        vcr_anti_lock bypass;
-        g_ctx.vcr_stop_all();
+        auto cfg = *g_core->cfg;
+        cfg.wii_vc_emulation = sync->wii_vc.value_or(cfg.wii_vc_emulation);
+        cfg.c_eq_s_nan_accurate = sync->c_eq_s_accurate.value_or(cfg.c_eq_s_nan_accurate);
+        cfg.accurate_rdp_completion = sync->accurate_rdp_completion.value_or(cfg.accurate_rdp_completion);
+        cfg.cpu_cf = sync->cpu_cf.value_or(cfg.cpu_cf);
+        if (sync->rcp_lag_factor)
+        {
+            cfg.rcp_lag_factor = *sync->rcp_lag_factor;
+            cfg.rcp_lag_emulation = cfg.rcp_lag_factor != 0.0;
+        }
+        set_sync_config(cfg);
     }
+    show_extended_format_warnings(header);
 
     vcr.current_sample = 0;
     vcr.current_vi = 0;
@@ -1573,14 +1625,6 @@ CoreResult vcr_start_playback(std::filesystem::path path)
     if (header.start_flags & MOVIE_START_FROM_SNAPSHOT)
     {
         g_core->log_info("[VCR] Loading state...");
-
-        // Load appropriate state for movie
-        auto st_path = find_accompanying_file_for_movie(vcr.movie_path);
-
-        if (st_path.empty())
-        {
-            return CoreResult::VCR_InvalidSavestate;
-        }
 
         vcr.task = CoreVCRTask::StartPlaybackFromSnapshot;
 
@@ -1992,6 +2036,15 @@ CoreResult vcr_stop_all()
         return CoreResult::Res_Ok;
     }
 
+    if (std::exchange(vcr.owns_cheat_layer, false)) cht_layer_pop();
+
+    if (vcr.sync_config)
+    {
+        vcr.sync_config.reset();
+        vcr.sync_config_changed = true;
+        refresh_sync_override_status();
+    }
+
     vcr_clear_seek_savestates(post_unlock_callbacks);
 
     if (is_recording || is_playback)
@@ -2040,7 +2093,6 @@ CoreResult vcr_stop_all()
     if (is_playback)
     {
         vcr.task = CoreVCRTask::Idle;
-        cht_layer_pop();
 
         {
             vcr_anti_lock bypass;
@@ -2064,6 +2116,17 @@ std::filesystem::path vcr_get_path()
 CoreVCRTask vcr_get_task()
 {
     return vcr.task;
+}
+
+bool vcr_has_sync_override()
+{
+    return sync_override_needed.load(std::memory_order_relaxed);
+}
+
+std::optional<CoreVCRSyncParams> vcr_get_sync_params()
+{
+    std::scoped_lock lock(sync_params_mtx);
+    return cached_sync_params;
 }
 
 uint32_t vcr_get_length_samples()
