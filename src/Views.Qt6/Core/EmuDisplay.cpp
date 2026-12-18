@@ -200,6 +200,14 @@ void EmuDisplay::emitKeyInput(const QKeyEvent &event)
     if (const auto args = InputConversion::keyEventArgs(event))
     {
         keyInput(*args);
+        if (args->keycode2)
+        {
+            // track key presses
+            if (event.type() == QEvent::KeyPress)
+                m_pressedKeys.insert(args->keycode2.value());
+            else
+                m_pressedKeys.erase(args->keycode2.value());
+        }
     }
     if (const auto args = InputConversion::textEventArgs(event))
     {
@@ -259,6 +267,11 @@ void EmuDisplay::wheelEvent(QWheelEvent *event)
 {
     setMousePosition(event->position());
     emitMouseInput(InputConversion::wheelEventArgs(*event));
+
+    // set the last wheel direction
+    int deltaY = event->angleDelta().y();
+    if (deltaY != 0) m_lastWheelDir = (deltaY > 0)? 1 : -1;
+
     event->accept();
 }
 

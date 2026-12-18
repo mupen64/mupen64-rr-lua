@@ -112,6 +112,7 @@ std::optional<SDL_Keycode> nativeModifierKey(const QKeyEvent &event)
     }
 #else
     // X11 and Wayland report XKB keycodes, which are evdev keycodes plus 8.
+    // TODO: pull in xkbcommon specifically to use its values
     switch (event.nativeScanCode())
     {
     case 50: // KEY_LEFTSHIFT
@@ -495,6 +496,7 @@ std::optional<LuaMouseEventArgs> ClickTracker::convert(const QMouseEvent &event)
     state.timestamp = timestamp;
     state.position = event.globalPosition();
 
+    // emulate Windows click counting
     if (state.count == 2)
     {
         // Win32 reports the second click as WM_xBUTTONDBLCLK, which does not set `pressed`

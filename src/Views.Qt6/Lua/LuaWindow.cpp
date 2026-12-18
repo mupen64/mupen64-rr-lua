@@ -155,8 +155,10 @@ QSize LuaWindow::size() const
 {
     if (m_host) return m_host->size();
     if (!m_display) return QSize();
-    // the window manager may not give the display the size it asked for
-    return m_display->isVisible() ? m_display->size().toSize() : m_display->areaSize();
+    // the requested size, as the display only takes it after a layout pass; Win32 resizes synchronously
+    const QSize area = m_display->areaSize();
+    if (!area.isEmpty() || !m_display->isVisible()) return area;
+    return m_display->size().toSize();
 }
 
 void LuaWindow::resize(QSize size)

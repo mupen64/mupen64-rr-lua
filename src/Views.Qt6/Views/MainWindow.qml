@@ -28,11 +28,32 @@ ApplicationWindow {
     minimumHeight: root.implicitHeight + topPadding + bottomPadding
 
     // lock the window size when the emulator is running
+    // minSize check is needed to ensure that everything is actually set
+    readonly property bool sizeLocked: core.launched && minimumWidth > 0 && minimumHeight > 0
+
     Binding {
-        // minSize check is needed to ensure that everything is actually set
-        when: core.launched && window.minimumWidth > 0 && window.minimumHeight > 0
+        when: window.sizeLocked
         window.maximumWidth: window.minimumWidth
         window.maximumHeight: window.minimumHeight
+    }
+
+    // the compositor can apply a stale size after the lock changes (e.g. KWin on a focus change), so restore it
+    function restoreLockedSize() {
+        if (!sizeLocked)
+            return;
+        if (width !== minimumWidth)
+            width = minimumWidth;
+        if (height !== minimumHeight)
+            height = minimumHeight;
+    }
+    Connections {
+        target: window
+        function onWidthChanged() {
+            Qt.callLater(window.restoreLockedSize);
+        }
+        function onHeightChanged() {
+            Qt.callLater(window.restoreLockedSize);
+        }
     }
 
     // INITIALIZATION
