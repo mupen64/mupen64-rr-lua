@@ -7,6 +7,7 @@
 #include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
 #include "Common/MiscHelpers.hpp"
+#include "Common/I18n.hpp"
 #include "Core/Types.hpp"
 #include "Main.hpp"
 #include "WinDarkMode.h"
@@ -29,6 +30,14 @@ struct seeker_state
 
 static seeker_state seeker{};
 
+static void resize_dialog(HWND hwnd, int height_delta)
+{
+    RECT window;
+    GetWindowRect(hwnd, &window);
+    SetWindowPos(hwnd, nullptr, 0, 0, window.right - window.left, window.bottom - window.top + height_delta,
+        SWP_NOMOVE | SWP_NOZORDER);
+}
+
 static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     switch (msg)
@@ -38,6 +47,8 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetDlgItemText(hwnd, IDC_SEEKER_STATUS, "Idle");
         SetDlgItemText(hwnd, IDC_SEEKER_START, "Start");
+        SetDlgItemText(hwnd, IDC_SEEKER_HELP, I18n::get().get("seeker.help").c_str());
+        SetDlgItemText(hwnd, IDC_SEEKER_HELP_TEXT, I18n::get().get("seeker.help.text").c_str());
         EnableWindow(GetDlgItem(hwnd, IDC_SEEKER_STOP), FALSE);
         SetDlgItemText(hwnd, IDC_SEEKER_FRAME, g_config.seeker_value.c_str());
 
@@ -50,7 +61,7 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             RECT shrink = {0, 0, 0, 13};
             MapDialogRect(hwnd, &shrink);
 
-            for (const int id : {IDC_SEEKER_STOP, IDC_SEEKER_START, IDCANCEL})
+            for (const int id : {IDC_SEEKER_HELP, IDC_SEEKER_STOP, IDC_SEEKER_START, IDCANCEL, IDC_SEEKER_HELP_TEXT})
             {
                 const HWND item = GetDlgItem(hwnd, id);
                 RECT rc;
@@ -59,10 +70,7 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 SetWindowPos(item, nullptr, rc.left, rc.top - shrink.bottom, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
             }
 
-            RECT window;
-            GetWindowRect(hwnd, &window);
-            SetWindowPos(hwnd, nullptr, 0, 0, window.right - window.left, window.bottom - window.top - shrink.bottom,
-                SWP_NOMOVE | SWP_NOZORDER);
+            resize_dialog(hwnd, -shrink.bottom);
         }
 
         SetFocus(GetDlgItem(hwnd, IDC_SEEKER_FRAME));
@@ -140,6 +148,17 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         case IDC_SEEKER_STOP:
             g_main_ctx.core_ctx->vcr_stop_seek();
             break;
+        case IDC_SEEKER_HELP: {
+            const HWND help_text = GetDlgItem(hwnd, IDC_SEEKER_HELP_TEXT);
+            const bool expand = !IsWindowVisible(help_text);
+            RECT help_height = {0, 0, 0, 62};
+            MapDialogRect(hwnd, &help_height);
+
+            ShowWindow(help_text, expand ? SW_SHOW : SW_HIDE);
+            resize_dialog(hwnd, expand ? help_height.bottom : -help_height.bottom);
+            SetDlgItemText(hwnd, IDC_SEEKER_HELP, I18n::get().get(expand ? "seeker.hide_help" : "seeker.help").c_str());
+            break;
+        }
         case IDCANCEL:
             DestroyWindow(hwnd);
             break;
@@ -155,6 +174,14 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
 void Seeker::init()
 {
+    auto &i18n = I18n::get();
+    i18n.add("seeker.help", "Help", "en-us");
+    i18n.add("seeker.hide_help", "Hide Help", "en-us");
+    i18n.add("seeker.help.text",
+        "Seek string format:\n\n490    Go to frame 490.\n+100  Go forward 100 frames.\n-100   Go back 100 frames.\n^80  "
+        "  Go to 80 frames before the end.",
+        "en-us");
+
     Messenger::subscribe<Messenger::Message::SeekCompleted>([] {
         if (!seeker.hwnd) return;
         SendMessage(seeker.hwnd, WM_SEEK_COMPLETED, 0, 0);
