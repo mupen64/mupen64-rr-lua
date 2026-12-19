@@ -46,7 +46,7 @@ static bool on_key(bool is_up, int32_t key, const std::string &window_context)
 
             // HACK: Fast Forward is a special case: we don't want it to be constantly toggled on and off because it
             // messes up flow
-            const bool release_on_repress = path != ActionManager::normalize_filter(AppActions::FAST_FORWARD);
+            const bool release_on_repress = path != AppActions::FAST_FORWARD;
 
             const auto params = ActionManager::get_params(path);
 

@@ -17,6 +17,7 @@
 #include <Alloc.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <utility>
 
@@ -41,14 +42,28 @@ static void gen_check_invalidate(int32_t address_reg = EAX)
     defer_slow_path(slow, continuation);
 }
 
-void gennotcompiled()
+int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count)
 {
-    free_all_registers();
-    simplify_access();
+    if (count == 0) return 0;
 
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
+    const auto start = code_length;
+    const auto pc_offset = mov_m64_imm64(&PC, reinterpret_cast<uintptr_t>(first)) - start;
     mov_reg64_imm64(EAX, (uintptr_t)NOTCOMPILED);
     call_reg64(EAX);
+
+    const auto size = code_length - start;
+    const auto end = start + static_cast<size_t>(count) * size;
+    reserve_code(end);
+    const auto *stub = *inst_pointer + start;
+    auto *out = *inst_pointer + code_length;
+    for (int32_t i = 1; i < count; ++i, out += size)
+    {
+        std::memcpy(out, stub, size);
+        const auto pc = reinterpret_cast<uintptr_t>(first + i);
+        std::memcpy(out + pc_offset, &pc, sizeof(pc));
+    }
+    code_length = static_cast<int32_t>(end);
+    return size;
 }
 
 void genlink_subblock()

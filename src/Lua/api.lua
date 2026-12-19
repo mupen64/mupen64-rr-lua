@@ -2279,16 +2279,15 @@ function hotkey.prompt(caption) end
 
 ---@alias ActionFilter string
 ---An action filter that can be used to match actions in the action registry.
----Can be in the format `[Category[] | *] > [Name | *]`.
+---Uses dot-separated IDs with lowercase kebab-case segments.
 ---The `*` wildcard can be used to match any child from that segment onwards.
----The wildcard must always be the last segment in the filter: wildcard-based wide lookups like `A > * > C` aren't supported.
+---The wildcard must be the last segment in the filter.
 ---Example queries:
 ---`*` - matches all actions.
----`Mupen64 > File > *` - matches "Mupen64 > File > Load ROM...", "Mupen64 > File > Recent ROMs > Load Recent Item #5", etc...
----`Mupen64 > File` - matches nothing, because `File` has no action associated with it.
+---`mupen64.file.*` - matches actions such as `mupen64.file.load-rom` and `mupen64.file.recent-roms.load-recent-item-5`.
 
 ---@alias ActionPath string
----A fully-qualified action path in the format `"Category[] > Name"`.
+---A fully qualified action ID such as `mupen64.file.load-rom`.
 ---An action path is a subset of the action filter that contains no wildcards and is used to uniquely identify an action.
 
 ---@alias ActionArgumentMap { [string]: string }
@@ -2303,7 +2302,9 @@ function hotkey.prompt(caption) end
 ---Represents an action parameter.
 
 ---@class ActionAddParams
----@field path ActionPath The action's path. If the path's final segment is prefixed with `#`, it won't be visible in the menu.
+---@field path ActionPath The action's ID.
+---@field has_separator boolean? Whether to display a separator after the action.
+---@field menu_hidden boolean? Whether to hide the action from menus.
 ---@field params ActionParam[]? The action parameters.
 ---@field on_press fun(params: ActionArgumentMap)? The callback to be invoked when the action is pressed. If this action has parameters, they will be supplied as an argument map.
 ---@field on_release fun()? The callback to be invoked when the action is released. Can be null.
@@ -2313,14 +2314,14 @@ function hotkey.prompt(caption) end
 
 ---Adds an action to the action registry.
 ---If an action with the same path already exists, the operation will fail.
----If adding the action causes another action to gain a child (e.g. there's an action `A > B`, and we're adding `A > B > C > D`), the operation will fail. To add the action, delete the original action (`A > B`) first.
+---If adding an action would give another action a child (for example, adding `a.b.c` under `a.b`), remove the parent action first.
 ---@param params ActionAddParams The action parameters.
 ---@return boolean # Whether the operation succeeded.
 function action.add(params) end
 
 ---Removes actions matching the specified filter.
 ---@param filter ActionFilter A filter.
----@return ActionPath[] # A collection containing the paths of the actions that were removed.
+---@return ActionPath[] # The IDs of the actions that were removed.
 function action.remove(filter) end
 
 ---Associates a hotkey with an action by its path, while replacing any existing hotkey association for that action.
@@ -2374,9 +2375,9 @@ function action.get_activatability(path) end
 ---@return ActionParam[] # The action's parameters.
 function action.get_params(path) end
 
----Gets all action paths that match the specified filter.
+---Gets all action IDs that match the specified filter.
 ---@param filter ActionFilter A filter.
----@return ActionPath[] # A collection of action paths that match the filter.
+---@return ActionPath[] # The IDs of the actions that match the filter.
 function action.get_actions_matching_filter(filter) end
 
 ---Manually invokes an action by its path. If the action has an up callback, is already pressed down, and `up` is false, only the up callback will be invoked.

@@ -55,10 +55,9 @@ static inline __m128 vec_transform(__m128 v, const float mtx[4][4])
     return _mm_add_ps(_mm_add_ps(x, y), z);
 }
 
-static void vert_transform(float vtx[4], const float mtx[4][4])
+static inline __m128 vert_transform(__m128 position, const float mtx[4][4])
 {
-    const auto position = _mm_set_ps(0.0f, vtx[2], vtx[1], vtx[0]);
-    _mm_storeu_ps(vtx, _mm_add_ps(vec_transform(position, mtx), _mm_loadu_ps(mtx[3])));
+    return _mm_add_ps(vec_transform(position, mtx), _mm_loadu_ps(mtx[3]));
 }
 
 static inline __m128 dot_product(__m128 a, __m128 b)

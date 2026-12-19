@@ -269,8 +269,7 @@ if(MSVC)
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i[346]86|x86_64|AMD64|amd64|x64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^GNU$|Clang$")
-    # Enable SSSE3 instructions where applicable
-    add_compile_options(-mssse3)
+    add_compile_options(-msse4.1)
 endif()
 
 # define _DEBUG for debug builds

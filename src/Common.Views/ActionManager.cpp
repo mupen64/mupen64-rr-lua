@@ -9,17 +9,17 @@
 #include <Common.Views/App.hpp>
 
 #include <Common/Assert.hpp>
-#include <Common/StrUtils.hpp>
 
 #include <Common.Views/Messages.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common/LRUCache.hpp>
+#include <Common/I18n.hpp>
 #include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -69,11 +69,10 @@ static std::vector<ActionPtr> get_action_ptrs_matching_filter(const action_filte
         return g_mgr.filter_result_cache.get(filter).value();
     }
 
-    const auto normalized_filter = ActionManager::normalize_filter(filter);
     std::vector<ActionPtr> result;
 
     // Special case: pure wildcard filter, matches everything.
-    if (normalized_filter == "*")
+    if (filter == "*")
     {
         result.reserve(g_mgr.actions.size());
         for (const auto &action : g_mgr.actions)
@@ -85,7 +84,7 @@ static std::vector<ActionPtr> get_action_ptrs_matching_filter(const action_filte
         return result;
     }
 
-    const auto filter_segments = ActionManager::get_segments(normalized_filter);
+    const auto filter_segments = ActionManager::get_segments(filter);
     if (filter_segments.empty())
     {
         g_mgr.filter_result_cache.add(filter, result);
@@ -161,27 +160,6 @@ static ActionPtr get_single_action_ptr_matching_path(const action_path &path)
 }
 
 /**
- * \brief Checks whether the given fully-qualified action path is valid.
- */
-static bool validate_action_path(const std::string &path)
-{
-    if (path.empty())
-    {
-
-        g_view_logger->error("Action path cannot be empty.");
-        return false;
-    }
-
-    if (path.find(L'>') == std::string::npos)
-    {
-        g_view_logger->error("Action path must contain at least one '>'.");
-        return false;
-    }
-
-    return true;
-}
-
-/**
  * \brief Creates of action paths from one of action pointers.
  */
 static std::vector<std::string> map_action_ptrs_to_paths(const std::vector<ActionPtr> &actions)
@@ -208,25 +186,28 @@ static std::vector<std::string> update_display_names(const std::vector<ActionPtr
         const auto &name = action->segments.back();
         std::string display_name = name;
 
-        const bool has_separator = name.ends_with(ActionManager::SEPARATOR_SUFFIX);
-        const bool has_menu_hidden_prefix = name.starts_with(ActionManager::MENU_HIDDEN_PREFIX);
-
-        if (has_separator)
-            display_name = StrUtils::ctrim_string(name.substr(0, name.size() - ActionManager::SEPARATOR_SUFFIX.size()));
-        if (has_menu_hidden_prefix)
-            display_name = StrUtils::ctrim_string(display_name.substr(ActionManager::MENU_HIDDEN_PREFIX.size()));
-
         const bool has_parameters = !action->add_params.params.empty();
         if (has_parameters) display_name = "> " + display_name;
 
         action->raw_name = display_name;
 
+        bool has_override = false;
         if (action->add_params.get_display_name)
         {
             const auto override_display_name = action->add_params.get_display_name();
             if (!override_display_name.empty())
             {
                 display_name = override_display_name;
+                has_override = true;
+            }
+        }
+
+        if (!has_override)
+        {
+            const auto translated_display_name = I18n::get().get(action->add_params.path);
+            if (translated_display_name != action->add_params.path)
+            {
+                display_name = translated_display_name;
             }
         }
 
@@ -271,25 +252,23 @@ static void notify_action_registry_changed()
 
 bool ActionManager::add(const ActionAddParams &params)
 {
-    const auto normalized_path = normalize_filter(params.path);
-
-    if (!validate_action_path(normalized_path))
+    const auto &path = params.path;
+    const auto segments = get_segments(path);
+    if (segments.size() < 2 || segments.back() == "*")
     {
-        g_view_logger->error("ActionManager::add: Malformed action path '{}'.", normalized_path);
+        g_view_logger->error("ActionManager::add: Malformed action path '{}'.", path);
         return false;
     }
 
     // > If an action with the same path already exists, the operation will fail.
-    if (get_single_action_ptr_matching_path(normalized_path) != nullptr)
+    if (get_single_action_ptr_matching_path(path) != nullptr)
     {
-        g_view_logger->error("ActionManager::add: Action with path '{}' already exists.", normalized_path);
+        g_view_logger->error("ActionManager::add: Action with path '{}' already exists.", path);
         return false;
     }
 
-    // > If adding the action causes another action to gain a child (e.g. there's an action `A > B`, and we're adding `A
-    // > B > C > D`), the operation will fail.
-    const auto segments = get_segments(normalized_path);
-
+    // > If adding the action causes another action to gain a child (e.g. there's an action `a.b`, and we're adding
+    // `a.b.c.d`), the operation will fail.
     // 1. Look for an action at each segment
     for (size_t i = 0; i < segments.size(); ++i)
     {
@@ -308,28 +287,27 @@ bool ActionManager::add(const ActionAddParams &params)
         if (get_single_action_ptr_matching_path(segment_slice) != nullptr)
         {
             g_view_logger->error(
-                "ActionManager::add: Adding '{}' would make '{}' gain a direct child, which is not allowed.",
-                normalized_path, segment_slice);
+                "ActionManager::add: Adding '{}' would make '{}' gain a direct child, which is not allowed.", path,
+                segment_slice);
             return false;
         }
     }
 
     Action action{};
     action.add_params = params;
-    action.add_params.path = normalized_path;
     action.segments = segments;
 
     g_mgr.actions.emplace_back(std::make_shared<Action>(std::move(action)));
     g_mgr.filter_result_cache.clear();
 
     // Legacy configs can contain one map without the other
-    if (!g_config.hotkeys.contains(normalized_path))
+    if (!g_config.hotkeys.contains(path))
     {
-        g_config.hotkeys[normalized_path] = Hotkey::make_unassigned();
+        g_config.hotkeys[path] = Hotkey::make_unassigned();
     }
-    if (!g_config.inital_hotkeys.contains(normalized_path))
+    if (!g_config.inital_hotkeys.contains(path))
     {
-        g_config.inital_hotkeys[normalized_path] = Hotkey::make_unassigned();
+        g_config.inital_hotkeys[path] = Hotkey::make_unassigned();
     }
 
     g_mgr.work_happened = true;
@@ -387,28 +365,26 @@ bool ActionManager::associate_hotkey(const action_path &path, const Hotkey &hotk
         return false;
     }
 
-    const auto normalized_path = action->add_params.path;
-
-    need(g_config.hotkeys.contains(normalized_path) && g_config.inital_hotkeys.contains(normalized_path),
+    need(g_config.hotkeys.contains(path) && g_config.inital_hotkeys.contains(path),
         "Action didn't have a hotkey entry.");
 
-    const bool has_assignment = g_config.hotkeys.at(normalized_path).is_assigned();
+    const bool has_assignment = g_config.hotkeys.at(path).is_assigned();
 
     if (overwrite_existing)
     {
         if (!has_assignment)
         {
-            g_config.inital_hotkeys[normalized_path] = hotkey;
+            g_config.inital_hotkeys[path] = hotkey;
         }
 
-        g_config.hotkeys[normalized_path] = hotkey;
+        g_config.hotkeys[path] = hotkey;
     }
     else
     {
         if (!has_assignment)
         {
-            g_config.hotkeys[normalized_path] = hotkey;
-            g_config.inital_hotkeys[normalized_path] = hotkey;
+            g_config.hotkeys[path] = hotkey;
+            g_config.inital_hotkeys[path] = hotkey;
         }
     }
 
@@ -427,14 +403,11 @@ std::string ActionManager::get_display_name(const action_filter &filter, bool ig
 
     if (actions.empty() || actions.size() > 1)
     {
-        // It's a filter, not a fully-qualified action path. We don't look up anything, but just do some formatting
-        // instead.
-        auto name = get_segments(filter).back();
-        if (name.ends_with(SEPARATOR_SUFFIX))
-        {
-            name = StrUtils::ctrim_string(name.substr(0, name.size() - SEPARATOR_SUFFIX.size()));
-        }
-        return name;
+        const auto segments = get_segments(filter);
+        if (segments.empty()) return {};
+
+        const auto friendly_name = I18n::get().get(filter);
+        return friendly_name == filter ? segments.back() : friendly_name;
     }
 
     const auto action = actions.front();
@@ -487,6 +460,32 @@ bool ActionManager::get_active(const action_path &path)
     }
 
     return action->active.value();
+}
+
+bool ActionManager::get_has_separator(const action_path &path)
+{
+    const auto action = get_single_action_ptr_matching_path(path);
+
+    if (!action)
+    {
+        g_view_logger->error("ActionManager::get_has_separator: '{}' didn't resolve to an action", path);
+        return false;
+    }
+
+    return action->add_params.has_separator;
+}
+
+bool ActionManager::get_menu_hidden(const action_path &path)
+{
+    const auto action = get_single_action_ptr_matching_path(path);
+
+    if (!action)
+    {
+        g_view_logger->error("ActionManager::get_menu_hidden: '{}' didn't resolve to an action", path);
+        return false;
+    }
+
+    return action->add_params.menu_hidden;
 }
 
 bool ActionManager::get_activatability(const action_path &path)
@@ -568,21 +567,28 @@ std::vector<action_filter> ActionManager::get_segments(const action_filter &filt
         return g_mgr.segment_cache.get(filter).value();
     }
 
-    auto parts = StrUtils::split_string(filter, SEGMENT_SEPARATOR) |
-                 std::views::transform([](std::string_view part) { return StrUtils::ctrim_string(part); }) |
-                 std::views::filter([](std::string_view part) { return !part.empty(); }) |
-                 std::views::transform([](std::string_view part) { return std::string(part); }) |
-                 std::ranges::to<std::vector<action_filter>>();
+    std::vector<action_filter> parts;
+    auto remaining = std::string_view(filter);
+    while (true)
+    {
+        const auto separator = remaining.find(SEGMENT_SEPARATOR);
+        const auto segment = remaining.substr(0, separator);
+        const bool last = separator == std::string_view::npos;
+        if (!(last && segment == "*") &&
+            (segment.empty() || segment.front() == '-' || segment.back() == '-' || segment.contains("--") ||
+                segment.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string_view::npos))
+        {
+            parts.clear();
+            break;
+        }
+
+        parts.emplace_back(segment);
+        if (last) break;
+        remaining.remove_prefix(separator + SEGMENT_SEPARATOR.size());
+    }
 
     g_mgr.segment_cache.add(filter, parts);
-
     return parts;
-}
-
-ActionManager::action_filter ActionManager::normalize_filter(const action_filter &filter)
-{
-    const auto parts = get_segments(filter);
-    return StrUtils::join_string(parts, SEGMENT_SEPARATOR);
 }
 
 /**

@@ -16,6 +16,7 @@
 #include "Main.hpp"
 #include "ThreadPool.hpp"
 #include <Common.Views/Config.hpp>
+#include <Common/I18n.hpp>
 #include <Common.Views/Messages.hpp>
 #include <algorithm>
 #include <atomic>
@@ -148,7 +149,7 @@ static void update_can_modify_inputs()
     if (piano_roll.readwrite != readwrite)
     {
         piano_roll.readwrite = readwrite;
-        ActionManager::notify_enabled_changed(PianoRoll::BASE);
+        ActionManager::notify_enabled_changed(PianoRoll::BASE + ".*");
     }
 }
 
@@ -1229,14 +1230,14 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
         ResizeAnchor::add_anchors(piano_roll.hwnd, {{piano_roll.lv_hwnd, ResizeAnchor::full_anchor}});
 
-        ActionMenu::add_managed_menu(hwnd, PianoRoll::BASE + "*", std::nullopt, PianoRoll::BASE);
+        ActionMenu::add_managed_menu(hwnd, PianoRoll::BASE + ".*", std::nullopt, PianoRoll::BASE);
         WinDarkMode::attach(hwnd);
         break;
     }
     case WM_DESTROY:
         active_session.store(0);
         piano_roll.readwrite = false;
-        ActionManager::notify_enabled_changed(PianoRoll::BASE);
+        ActionManager::notify_enabled_changed(PianoRoll::BASE + ".*");
 
         EnumChildWindows(
             hwnd,
@@ -1349,16 +1350,29 @@ static bool enabled_when_editable()
 
 void PianoRoll::init()
 {
+    I18n::get().add(BASE, "Piano Roll", "en-us");
+    I18n::get().add(BASE + ".edit", "Edit", "en-us");
+    I18n::get().add(COPY, "Copy", "en-us");
+    I18n::get().add(PASTE, "Paste", "en-us");
+    I18n::get().add(UNDO, "Undo", "en-us");
+    I18n::get().add(REDO, "Redo", "en-us");
+    I18n::get().add(INSERT_FRAME, "Insert Frame", "en-us");
+    I18n::get().add(CLEAR, "Clear", "en-us");
+    I18n::get().add(DELETE, "Delete", "en-us");
+
     ActionManager::add({.path = PianoRoll::COPY,
         .on_press = [](const auto &...) { copy_inputs(); },
         .get_enabled = enabled_when_editable});
     ActionManager::add({.path = PianoRoll::PASTE,
         .on_press = [](const auto &...) { paste_inputs(false); },
-        .get_enabled = enabled_when_editable});
+        .get_enabled = enabled_when_editable,
+        .has_separator = true});
     ActionManager::add(
         {.path = PianoRoll::UNDO, .on_press = [](const auto &...) { undo(); }, .get_enabled = enabled_when_editable});
-    ActionManager::add(
-        {.path = PianoRoll::REDO, .on_press = [](const auto &...) { redo(); }, .get_enabled = enabled_when_editable});
+    ActionManager::add({.path = PianoRoll::REDO,
+        .on_press = [](const auto &...) { redo(); },
+        .get_enabled = enabled_when_editable,
+        .has_separator = true});
     ActionManager::add({.path = PianoRoll::CLEAR,
         .on_press = [](const auto &...) { clear_inputs_in_selection(); },
         .get_enabled = enabled_when_editable});

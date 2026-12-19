@@ -1,5 +1,7 @@
 # 1.6.0
 
+Mupen64 now requires SSE 4.1 hardware support to run.
+
 ## ✨ Features
 
 - Overhauled the statusbar.
@@ -8,6 +10,7 @@
 - Added Lua script-owned window API.
 - Added scoped hotkeys (with Lua API).
 - Improved TASVideo widescreen support.
+- Added more built-in 16:9 resolutions to TASVideo.
 - Overhauled the piano roll to accept inputs from TASInput.
 - Added tooltips to the TASVideo config dialog.
 - Increased game refresh rate to match the monitor's when using TAS Video.
@@ -20,9 +23,12 @@
 - Improved A/V sync in captures.
 - Added dark mode to multiple-choice dialogs.
 - Improved the layout of the movie recording/playback dialog.
+- Added seek string format help to the Seeker dialog.
 - Overhauled the cheat dialog (with new import/export buttons).
 - Added a drag-and-drop overlay to inform about supported file types.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
+- Improved command palette search.
+- Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 
 ## 🐞 Bugfixes
 
@@ -55,6 +61,7 @@
 - Fixed inconsistent capitalization of option item names.
 - Fixed a crash when hittesting zero-length strings with painter API under wine.
 - Fixed TASInput taking focus away from Mupen when appearing.
+- Fixed the crash handler not triggering in certain cases.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 
 ## ⚡ Performance

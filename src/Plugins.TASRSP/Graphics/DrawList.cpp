@@ -194,9 +194,8 @@ void Draw_Control(DrawControl control)
     if (control == DrawControl::ClearDepth) capture_state();
     list.commands.emplace_back(control);
 }
-void Draw_Triangle(int a, int b, int c, DrawTriangleMode mode)
+void Draw_RecordTriangle(int a, int b, int c, DrawTriangleMode mode)
 {
-    if (!recording) return;
     if (state_changed || tmem_baseline_pending || !dirty_tmem.empty() || gDP.textureMode == TEXTUREMODE_BGIMAGE)
         capture_state();
     list.commands.emplace_back(DrawInputTriangle{{capture_vertex(a), capture_vertex(b), capture_vertex(c)}, mode});

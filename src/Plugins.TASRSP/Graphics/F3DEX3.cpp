@@ -73,6 +73,7 @@ void F3DEX3_TriSnake(u32 w0, u32 w1)
     u32 a = _SHIFTR(w0, 17, 7);
     u32 b = _SHIFTR(w0, 9, 7);
     u32 c = 0;
+    const auto submit = gSPSelectTriangleHandler();
 
     for (u32 n = 0; n < 1024; n++)
     {
@@ -96,7 +97,7 @@ void F3DEX3_TriSnake(u32 w0, u32 w1)
             b = a;
         a = _SHIFTR(byte, 1, 6);
 
-        gSPTriangle(a, b, c, 0);
+        submit(a, b, c);
 
         if (byte & 0x80) break;
     }

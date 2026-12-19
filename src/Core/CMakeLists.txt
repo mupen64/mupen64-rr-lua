@@ -149,7 +149,6 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
 
         "${dynarec_dir}/Assemble.cpp"
         "${dynarec_dir}/GBc.cpp"
-        "${dynarec_dir}/GCop0.cpp"
         "${dynarec_dir}/GCop1.cpp"
         "${dynarec_dir}/GCop1D.cpp"
         "${dynarec_dir}/GCop1Helpers.cpp"

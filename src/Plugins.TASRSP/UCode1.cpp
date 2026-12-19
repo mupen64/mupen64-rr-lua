@@ -10,7 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
-#include <tmmintrin.h>
+#include <smmintrin.h>
 
 using namespace BuiltinTAS::TASRSP;
 
@@ -182,11 +182,18 @@ static void ENVMIXER()
             _mm_set1_epi32(start), _mm_add_epi32(step_vector, _mm_set_epi32(2 * step, 3 * step, 0, step)));
         auto second = _mm_add_epi32(first, _mm_set1_epi32(4 * step));
         const auto targets = _mm_set1_epi32(target);
-        const auto clamp_first = step <= 0 ? _mm_cmpgt_epi32(targets, first) : _mm_cmpgt_epi32(first, targets);
-        const auto clamp_second = step <= 0 ? _mm_cmpgt_epi32(targets, second) : _mm_cmpgt_epi32(second, targets);
-        first = _mm_or_si128(_mm_and_si128(clamp_first, targets), _mm_andnot_si128(clamp_first, first));
-        second = _mm_or_si128(_mm_and_si128(clamp_second, targets), _mm_andnot_si128(clamp_second, second));
-        start = _mm_movemask_epi8(_mm_or_si128(clamp_first, clamp_second)) ? target : next_start;
+        if (step <= 0)
+        {
+            first = _mm_max_epi32(first, targets);
+            second = _mm_max_epi32(second, targets);
+            start = last < target ? target : next_start;
+        }
+        else
+        {
+            first = _mm_min_epi32(first, targets);
+            second = _mm_min_epi32(second, targets);
+            start = last > target ? target : next_start;
+        }
         return _mm_packs_epi32(_mm_srai_epi32(first, 16), _mm_srai_epi32(second, 16));
     };
 

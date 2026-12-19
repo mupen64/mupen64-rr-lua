@@ -12,9 +12,23 @@
 #include <lua/LuaRealmManager.hpp>
 #include <lua/modules/Hotkey.hpp>
 #include <Common/IOUtils.hpp>
+#include <string_view>
 
 namespace LuaCore::Action
 {
+static const char *check_action_id(lua_State *L, int index, bool allow_filter = false)
+{
+    size_t length;
+    const auto value = luaL_checklstring(L, index, &length);
+    const std::string_view filter(value, length);
+    if (allow_filter && filter.empty()) return value;
+    if ((allow_filter || !filter.contains('*')) && !ActionManager::get_segments(std::string(filter)).empty())
+        return value;
+
+    luaL_error(L, allow_filter ? "Expected a dot-separated action filter" : "Expected a dot-separated action ID");
+    std::unreachable();
+}
+
 static std::pair<ActionManager::ActionParam, ActionParamMeta> check_action_param(lua_State *L, int index)
 {
     if (lua_gettop(L) < 1 || !lua_istable(L, index))
@@ -178,7 +192,15 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     ActionManager::ActionAddParams params{};
 
     lua_getfield(L, 1, "path");
-    params.path = luaL_checkstring(L, -1);
+    params.path = check_action_id(L, -1);
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "has_separator");
+    params.has_separator = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "menu_hidden");
+    params.menu_hidden = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "params");
@@ -350,9 +372,8 @@ static int add(lua_State *L)
 
     if (result)
     {
-        const auto normalized_path = ActionManager::normalize_filter(params.path);
-        lua->registered_actions.emplace_back(normalized_path);
-        lua->param_meta_map[normalized_path] = meta;
+        lua->registered_actions.emplace_back(params.path);
+        lua->param_meta_map[params.path] = meta;
     }
 
     lua_pushboolean(L, result);
@@ -363,7 +384,7 @@ static int remove(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
 
-    const auto filter = luaL_checkstring(L, 1);
+    const auto filter = check_action_id(L, 1, true);
 
     const auto removed_actions = ActionManager::remove(filter);
 
@@ -383,7 +404,7 @@ static int remove(lua_State *L)
 
 static int associate_hotkey(lua_State *L)
 {
-    const auto path = luaL_checkstring(L, 1);
+    const auto path = check_action_id(L, 1);
     const auto hotkey = Hotkey::check_hotkey(L, 2);
     const auto overwrite_existing = (bool)luaL_opt(L, lua_toboolean, 3, false);
 
@@ -407,28 +428,28 @@ static int end_batch_work(lua_State *L)
 
 static int notify_display_name_changed(lua_State *L)
 {
-    const auto filter = luaL_checkstring(L, 1);
+    const auto filter = check_action_id(L, 1, true);
     ActionManager::notify_display_name_changed(filter);
     return 0;
 }
 
 static int notify_enabled_changed(lua_State *L)
 {
-    const auto filter = luaL_checkstring(L, 1);
+    const auto filter = check_action_id(L, 1, true);
     ActionManager::notify_enabled_changed(filter);
     return 0;
 }
 
 static int notify_active_changed(lua_State *L)
 {
-    const auto filter = luaL_checkstring(L, 1);
+    const auto filter = check_action_id(L, 1, true);
     ActionManager::notify_active_changed(filter);
     return 0;
 }
 
 static int get_display_name(lua_State *L)
 {
-    const auto filter = luaL_checkstring(L, 1);
+    const auto filter = check_action_id(L, 1, true);
     const auto ignore_override = (bool)luaL_opt(L, lua_toboolean, 2, false);
 
     const auto result = ActionManager::get_display_name(filter, ignore_override);
@@ -439,7 +460,7 @@ static int get_display_name(lua_State *L)
 
 static int get_enabled(lua_State *L)
 {
-    const auto path = luaL_checkstring(L, 1);
+    const auto path = check_action_id(L, 1);
 
     const auto result = ActionManager::get_enabled(path);
 
@@ -449,7 +470,7 @@ static int get_enabled(lua_State *L)
 
 static int get_active(lua_State *L)
 {
-    const auto path = luaL_checkstring(L, 1);
+    const auto path = check_action_id(L, 1);
 
     const auto result = ActionManager::get_active(path);
 
@@ -459,7 +480,7 @@ static int get_active(lua_State *L)
 
 static int get_activatability(lua_State *L)
 {
-    const auto path = luaL_checkstring(L, 1);
+    const auto path = check_action_id(L, 1);
 
     const auto result = ActionManager::get_activatability(path);
 
@@ -471,12 +492,11 @@ static int get_params(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
 
-    const auto path = luaL_checkstring(L, 1);
+    const auto path = check_action_id(L, 1);
 
     const auto params = ActionManager::get_params(path);
-    const auto normalized_path = ActionManager::normalize_filter(path);
 
-    const auto &meta_it = lua->param_meta_map[normalized_path];
+    const auto &meta_it = lua->param_meta_map[path];
 
     lua_newtable(L);
     size_t i = 1;
@@ -509,7 +529,7 @@ static int get_params(lua_State *L)
 
 static int get_actions_matching_filter(lua_State *L)
 {
-    const auto filter = luaL_checkstring(L, 1);
+    const auto filter = check_action_id(L, 1, true);
     const auto actions = ActionManager::get_actions_matching_filter(filter);
 
     lua_newtable(L);
@@ -525,7 +545,7 @@ static int get_actions_matching_filter(lua_State *L)
 
 static int invoke(lua_State *L)
 {
-    const auto path = luaL_checkstring(L, 1);
+    const auto path = check_action_id(L, 1);
     const auto up = (bool)luaL_opt(L, lua_toboolean, 2, false);
     const auto release_on_repress = (bool)luaL_opt(L, lua_toboolean, 3, true);
     const auto params = lua_isnoneornil(L, 4) ? ActionManager::action_argument_map{} : check_action_param_list(L, 4);
