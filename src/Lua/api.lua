@@ -23,7 +23,7 @@ clipboard = {}
 dialogs = {}
 
 Mupen = {
-    _VERSION = '1.5.0-9',
+    _VERSION = '1.6.0',
     _URL = 'https://github.com/mupen64/mupen64-rr-lua',
     _DESCRIPTION = 'Mupen64 Lua Scripting API',
     _LICENSE = 'GPL-2',
@@ -755,7 +755,7 @@ function emu.get_hint(hint) end
 
 ---Sets a hint.
 ---@param hint MupenHint
----@param value string
+---@param value string|number
 function emu.set_hint(hint, value) end
 
 ---Gets the value of a user preference.
@@ -788,9 +788,7 @@ function emu.get_pref(pref) end
 ---@return integer|false
 function emu.get_pref(pref) end
 
----Displays the text `message` in the console. Similar to `print`, but only accepts strings or numbers.
----Also, `emu.console` does not insert a newline character.
----Because of this, `print` should be used instead.
+---Displays the text `message` in the console, followed by a newline. Similar to `print`, but only accepts strings or numbers.
 ---@deprecated Use `print` instead.
 ---@param message tostringusable The string to print to the console.
 ---@return nil
@@ -827,7 +825,7 @@ function emu.atupdatescreen(f, unregister) end
 ---@class WindowOptions
 ---@field id string Unique identifier for the window.
 ---@field size WindowSize The window size.
----@field anchor? WindowAnchor Anchor position relative to the main window. `_full` also matches the main window's outer height (left/right) or width (top/bottom).
+---@field anchor? WindowAnchor Anchor position relative to the main window. `_full` also matches the main window's outer height (left/right) or width (top/bottom). Has no effect on Wayland, where the compositor places new windows.
 ---@field minimizable? boolean Whether the window can be minimized. Defaults to true.
 ---@field maximizable? boolean Whether the window can be maximized. Defaults to false.
 ---@field closable? boolean Whether the user can close the window. Defaults to true.
@@ -1024,8 +1022,8 @@ function emu.set_speed_mode(mode) end
 ---@return nil
 function emu.speed(speed_limit) end
 
----Sets the speed mode of the emulator. Use [emu.setff](lua://emu.set_ff) instead.
----@deprecated Use emu.setff instead.
+---Sets the speed of the emulator to 100% for `"normal"`, or to the maximum speed otherwise. Use [emu.speed](lua://emu.speed) instead.
+---@deprecated Use emu.speed instead.
 ---@param mode "normal"|"maximum"
 ---@return nil
 function emu.speedmode(mode) end
@@ -1095,10 +1093,10 @@ function memory.inttodouble(n) end
 ---@return integer
 function memory.floattoint(n) end
 
----Reinterprets the bits of a 8 byte integer `n` as a double and returns it.
+---Reinterprets the bits of a double `n` as an 8 byte integer and returns it.
 ---@nodiscard
----@param n qword
----@return number
+---@param n number
+---@return qword
 function memory.doubletoint(n) end
 
 ---Takes in an 8 byte integer as a table of two 4 bytes integers and returns it as a lua number.
@@ -2281,16 +2279,15 @@ function hotkey.prompt(caption) end
 
 ---@alias ActionFilter string
 ---An action filter that can be used to match actions in the action registry.
----Can be in the format `[Category[] | *] > [Name | *]`.
+---Uses dot-separated IDs with lowercase kebab-case segments. Legacy `Category > Name` filters are accepted.
 ---The `*` wildcard can be used to match any child from that segment onwards.
----The wildcard must always be the last segment in the filter: wildcard-based wide lookups like `A > * > C` aren't supported.
+---The wildcard must be the last segment in the filter.
 ---Example queries:
 ---`*` - matches all actions.
----`Mupen64 > File > *` - matches "Mupen64 > File > Load ROM...", "Mupen64 > File > Recent ROMs > Load Recent Item #5", etc...
----`Mupen64 > File` - matches nothing, because `File` has no action associated with it.
+---`mupen64.file.*` - matches actions such as `mupen64.file.load-rom` and `mupen64.file.recent-roms.load-recent-item-5`.
 
 ---@alias ActionPath string
----A fully-qualified action path in the format `"Category[] > Name"`.
+---A fully qualified action ID such as `mupen64.file.load-rom`. Legacy paths are accepted.
 ---An action path is a subset of the action filter that contains no wildcards and is used to uniquely identify an action.
 
 ---@alias ActionArgumentMap { [string]: string }
@@ -2305,7 +2302,9 @@ function hotkey.prompt(caption) end
 ---Represents an action parameter.
 
 ---@class ActionAddParams
----@field path ActionPath The action's path. If the path's final segment is prefixed with `#`, it won't be visible in the menu.
+---@field path ActionPath The action's ID or legacy path.
+---@field has_separator boolean? Whether to display a separator after the action. Legacy paths can use a `---` suffix.
+---@field menu_hidden boolean? Whether to hide the action from menus. Legacy paths can prefix the last segment with `#`.
 ---@field params ActionParam[]? The action parameters.
 ---@field on_press fun(params: ActionArgumentMap)? The callback to be invoked when the action is pressed. If this action has parameters, they will be supplied as an argument map.
 ---@field on_release fun()? The callback to be invoked when the action is released. Can be null.
@@ -2315,7 +2314,7 @@ function hotkey.prompt(caption) end
 
 ---Adds an action to the action registry.
 ---If an action with the same path already exists, the operation will fail.
----If adding the action causes another action to gain a child (e.g. there's an action `A > B`, and we're adding `A > B > C > D`), the operation will fail. To add the action, delete the original action (`A > B`) first.
+---If adding an action would give another action a child (for example, adding `a.b.c` under `a.b`), remove the parent action first.
 ---@param params ActionAddParams The action parameters.
 ---@return boolean # Whether the operation succeeded.
 function action.add(params) end

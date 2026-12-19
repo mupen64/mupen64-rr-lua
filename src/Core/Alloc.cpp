@@ -6,26 +6,27 @@
 
 #include <Alloc.hpp>
 
+#include <cassert>
+#include <cstring>
+#include <mutex>
+#include <vector>
+
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
 #if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
 
-#include <unistd.h>
 #include <sys/mman.h>
+#include <unordered_map>
 
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
 #define MAP_ANONYMOUS MAP_ANON
 #endif
 
-#endif
-
-// https://github.com/mupen64plus/mupen64plus-core/blob/e170c409fb006aa38fd02031b5eefab6886ec125/src/device/r4300/recomp.c#L995
-
-#if defined(__linux__)
 static std::mutex page_size_map_lock;
 static std::unordered_map<void *, size_t> page_alloc_sizes;
+
 #endif
 
 // Buffers that have been superseded by realloc_exec but cannot be freed yet because
@@ -43,7 +44,7 @@ void *malloc_exec(size_t size)
 {
 #ifdef _WIN32
     return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-#elif defined(__linux__)
+#elifdef __linux__
     void *block = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (block == MAP_FAILED) return NULL;
 
@@ -84,7 +85,7 @@ void free_exec(void *ptr)
 {
 #ifdef _WIN32
     VirtualFree(ptr, 0, MEM_RELEASE);
-#elif defined(__linux__)
+#elifdef __linux__
     size_t len = 0;
     {
         std::scoped_lock lock(page_size_map_lock);

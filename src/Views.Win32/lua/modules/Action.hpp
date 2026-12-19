@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <lua.hpp>
+
 #include <Common.Views/ActionManager.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/modules/Hotkey.hpp>
@@ -177,6 +179,14 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
 
     lua_getfield(L, 1, "path");
     params.path = luaL_checkstring(L, -1);
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "has_separator");
+    params.has_separator = lua_toboolean(L, -1);
+    lua_pop(L, 1);
+
+    lua_getfield(L, 1, "menu_hidden");
+    params.menu_hidden = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "params");

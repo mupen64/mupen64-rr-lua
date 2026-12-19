@@ -5,10 +5,33 @@
  */
 
 #include "Plugin.hpp"
+#include "Core/API.hpp"
+#include "Core/Plugin.hpp"
+#include "plugin/BuiltinTAS.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <print>
+#include <qobjectdefs.h>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#ifndef _WIN32
+#include <safeclib/safe_str_lib.h>
+#endif
 
 #include <QDir>
 #include <QStandardPaths>
+
 #include <decan.hpp>
+
+#include <Common/MiscHelpers.hpp>
 
 #include "Windowing.hpp"
 #include "EmuContext.hpp"
@@ -30,17 +53,17 @@ static inline void load_core_function(Plugin &plugin, const char *symbol, std::f
 
 static size_t get_config_path(char *data, size_t size)
 {
-    static const std::string config_path =
+    static const std::string s_configPath =
         QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation).toStdString();
 
     auto dir = QDir();
-    auto config_qstr = QString::fromStdString(config_path);
+    auto config_qstr = QString::fromStdString(s_configPath);
     if (!dir.exists(config_qstr)) dir.mkpath(config_qstr);
 
-    if (data == nullptr) return config_path.size() + 1;
-    if (size < config_path.size() + 1) return 0;
+    if (data == nullptr) return s_configPath.size() + 1;
+    if (size < s_configPath.size() + 1) return 0;
 
-    memcpy(data, config_path.c_str(), config_path.size() + 1);
+    memcpy(data, s_configPath.c_str(), s_configPath.size() + 1);
     return size + 1;
 }
 
@@ -115,14 +138,11 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
 
     m_init_data->rcp_counter = ctx->rcp_counter;
 
-    auto *video_process_dlist_ptr = (M64RRSpec::PtrProcessDList)load_symbol("M64RRProcessDList");
-    m_init_data->process_dlist = video_process_dlist_ptr;
-
     m_init_data->get_effective_speed_mode = []() { return EmuContext::rawContext()->vr_get_effective_speed_mode(); };
-    m_init_data->frame_skipped = []() { return EmuContext::rawContext()->vr_get_frame_skipped(); };
     m_init_data->config_path = get_config_path;
 
     m_init_data->request_size = nullptr;
+    m_init_data->apply_input = [](uint8_t, CoreButtons) {};
 
     if (post_init) post_init(m_init_data.get());
 
@@ -140,9 +160,19 @@ void Plugin::bind_functions(CoreParams &params)
 {
     switch (m_type)
     {
-    case M64RRSpec::PluginType::Video:
-        load_core_function<M64RRSpec::PtrProcessDList>(*this, "M64RRProcessDList", params.video_process_dlist);
+    case M64RRSpec::PluginType::Video: {
+        const auto fbRead = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
+        const auto fbWrite = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
+        const auto fbInfo =
+            reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(load_symbol("M64RRFBGetFrameBufferInfo"));
+        if (fbRead && fbWrite && fbInfo)
+        {
+            params.video_fb_read = fbRead;
+            params.video_fb_write = fbWrite;
+            params.video_fb_get_frame_buffer_info = fbInfo;
+        }
         break;
+    }
     case M64RRSpec::PluginType::Audio:
         load_core_function<M64RRSpec::PtrAIDacrateChanged>(
             *this, "M64RRAIDacrateChanged", params.audio_ai_dacrate_changed);
@@ -183,8 +213,7 @@ void *Plugin::load_symbol(const char *symbol) const
 }
 
 PluginSet::PluginSet(Plugin &&video, Plugin &&audio, Plugin &&input, Plugin &&rsp)
-    : m_video(std::move(video)), m_audio(std::move(audio)), m_input(std::move(input)), m_rsp(std::move(rsp)),
-      m_video_process_dlist((M64RRSpec::PtrProcessDList)m_video.load_symbol("M64RRProcessDList"))
+    : m_video(std::move(video)), m_audio(std::move(audio)), m_input(std::move(input)), m_rsp(std::move(rsp))
 {
 }
 
@@ -221,40 +250,38 @@ void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
     });
 
     // RSP init
-    m_rsp.initiate(ctx, params, [&](M64RRSpec::PluginInit *init) {
-        init->process_dlist = (M64RRSpec::PtrProcessDList)m_video.load_symbol("M64RRProcessDList");
-    });
+    m_rsp.initiate(ctx, params);
 }
 
 void PluginSet::emu_started(CoreParams &params)
 {
-    const auto opened_event = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened};
+    const auto openedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened};
 
     m_video.bind_functions(params);
     m_audio.bind_functions(params);
     m_input.bind_functions(params);
     m_rsp.bind_functions(params);
 
-    m_video.send_event(opened_event);
-    m_audio.send_event(opened_event);
-    m_input.send_event(opened_event);
-    m_rsp.send_event(opened_event);
+    m_video.send_event(openedEvent);
+    m_audio.send_event(openedEvent);
+    m_input.send_event(openedEvent);
+    m_rsp.send_event(openedEvent);
 }
 
 void PluginSet::emu_stopped(CoreParams &params)
 {
-    const auto closed_event = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed};
-    const auto shutdown_event = M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown};
+    const auto closedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed};
+    const auto shutdownEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown};
 
-    m_video.send_event(closed_event);
-    m_audio.send_event(closed_event);
-    m_input.send_event(closed_event);
-    m_rsp.send_event(closed_event);
+    m_video.send_event(closedEvent);
+    m_audio.send_event(closedEvent);
+    m_input.send_event(closedEvent);
+    m_rsp.send_event(closedEvent);
 
-    m_video.send_event(shutdown_event);
-    m_audio.send_event(shutdown_event);
-    m_input.send_event(shutdown_event);
-    m_rsp.send_event(shutdown_event);
+    m_video.send_event(shutdownEvent);
+    m_audio.send_event(shutdownEvent);
+    m_input.send_event(shutdownEvent);
+    m_rsp.send_event(shutdownEvent);
 
     CoreUtil::clear_plugin_funcs(params);
 }

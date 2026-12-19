@@ -47,6 +47,8 @@ const std::string SAVE_SLOT_X = APP + ".emulation.save-state.save-slot-{}";
 const std::string LOAD_SLOT_X = APP + ".emulation.load-state.load-slot-{}";
 const std::string SELECT_SLOT = APP + ".emulation.current-state-slot";
 const std::string SELECT_SLOT_X = SELECT_SLOT + ".slot-{}";
+const std::string SAVESTATE_ROW_DOWN = SELECT_SLOT + ".savestate-row-down";
+const std::string SAVESTATE_ROW_UP = SELECT_SLOT + ".savestate-row-up";
 const std::string UNDO_LOAD_STATE = APP + ".emulation.undo-load-state";
 
 const std::string VIDEO_SETTINGS = APP + ".options.plugin-settings.video-settings";
@@ -66,6 +68,7 @@ const std::string CREATE_MOVIE_BACKUP = APP + ".movie.create-movie-backup";
 const std::string RECENT_MOVIES = APP + ".movie.recent-movies";
 const std::string LOOP_MOVIE_PLAYBACK = APP + ".movie.loop-movie-playback";
 const std::string READONLY = APP + ".movie.read-only";
+const std::string OVERWRITE_IN_PLACE = APP + ".movie.overwrite-in-place";
 const std::string WAIT_AT_MOVIE_END = APP + ".movie.wait-at-movie-end";
 
 const std::string COMMAND_PALETTE = APP + ".utilities.command-palette";
@@ -110,4 +113,6 @@ void update_core_fast_forward();
  * \param path A path.
  */
 void load_rom_from_path(const std::filesystem::path &path);
+
+void set_movie_readonly(bool readonly);
 } // namespace AppActions

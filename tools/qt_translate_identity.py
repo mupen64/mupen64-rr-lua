@@ -64,14 +64,29 @@ def main():
     # iterate over the whole document
     for context in root.getElementsByTagName("context"):
         for message in context.getElementsByTagName("message"):
+            locations = message.getElementsByTagName("location")
             source_el = message.getElementsByTagName("source")[0]
             translation_el = message.getElementsByTagName("translation")[0]
+
+            source_text = source_el.childNodes[0]
+            assert isinstance(source_text, minidom.Text)
+
+            message_id = message.getAttribute("id")
+            if message_id == "":
+                print(f"warning: skipping non-ID translation (source: \"{source_text.wholeText}\")")
+                continue
+
+            if locations.length == 0:
+                print(f"warning: skipping {message_id} (obsolete)")
+                continue
+
+            if source_el.childNodes.length == 0:
+                print(f"warning: skipping {message_id} (missing source translation)")
+                continue
 
             while translation_el.firstChild is not None:
                 translation_el.removeChild(translation_el.firstChild)
 
-            source_text = source_el.childNodes[0]
-            assert isinstance(source_text, minidom.Text)
 
             source_text_2 = source_text.cloneNode(True)
             assert source_text_2 is not None

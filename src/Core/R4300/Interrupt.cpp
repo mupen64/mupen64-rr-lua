@@ -6,8 +6,18 @@
 
 // #include "../config.h"
 
+#include "Interrupt.hpp"
+#include "R4300/Recomp.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
 #include <Core.hpp>
 #include <R4300/Interrupt.hpp>
+#include <Memory/AudioStream.hpp>
 #include <Memory/Memory.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Macros.hpp>
@@ -15,6 +25,10 @@
 #include <R4300/VCR.hpp>
 #include <R4300/Timers.hpp>
 #include <Memory/Pif.hpp>
+#include <format>
+#include <iterator>
+#include <limits>
+#include <string>
 
 typedef struct _interrupt_queue
 {
@@ -364,6 +378,7 @@ void load_eventqueue_infos(char *buf)
 
 void init_interrupt()
 {
+    AudioStream::reset();
     SPECIAL_done = 1;
     next_vi = next_interrupt = 5000;
     vi_register.vi_delay = next_vi;
@@ -447,24 +462,10 @@ void gen_interrupt()
         return;
     case VI_INT: {
         lag_count++;
+        AudioStream::on_vi();
 
-        // The next graphics task starts a new frame. See the frame_counted comment in dma_sp_write's caller.
+        // Count the next graphics task as a new frame.
         g_r4300.frame_counted = false;
-
-        // NOTE: It's ok to not update screen when lagging, doesn't cause any obvious issues
-        const auto skip = g_r4300.frame_skipped;
-
-        // Special case: a frame advance operation ending forces an invalidation, because we want to guarantee that the
-        // graphics will be visible.
-        const bool last_frame_advance = g_r4300.frame_advance_outstanding == 1;
-        const bool needs_update = g_r4300.screen_invalidated_vi || last_frame_advance;
-        const bool update = !g_core->cfg->render_throttling || (needs_update && !skip);
-
-        if (update)
-        {
-            g_core->update_screen();
-            g_r4300.screen_invalidated_vi = false;
-        }
 
         // Detecting when a new frame is being presented requires checking if the VI origin changed.
         const bool vi_origin_changed = last_vi_origin != vi_register.vi_origin;

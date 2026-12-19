@@ -5,14 +5,37 @@
  */
 
 #include "Common.hpp"
+#include "Common/MiscHelpers.hpp"
+#include "Core/Plugin.hpp"
+#include "Core/Types.hpp"
+#include "Helpers.hpp"
+
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_gamepad.h>
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <mutex>
+
+#include <Common/IOUtils.hpp>
+#include <Common.Win32/JoystickControl.hpp>
+
 #include <Combo.hpp>
 #include <ConfigDialog.hpp>
 #include <GamepadManager.hpp>
-#include <Common.Win32/JoystickControl.hpp>
 #include <Main.hpp>
 #include <NewConfig.hpp>
-#include <TASInput.hpp>
 #include <WinDarkMode.h>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #define WM_EDIT_END (WM_USER + 3)
 #define WM_UPDATE_STATUS (WM_USER + 4)
@@ -160,6 +183,8 @@ struct Status
 
     void set_visuals_if_needed();
 
+    void apply_current_inputs();
+
     /**
      * \brief Processes the input with steps such as autofire or combo overrides
      * \param input The input to process
@@ -178,6 +203,9 @@ struct Status
     void on_timer();
 
     void get_input(CoreButtons *keys);
+
+  private:
+    CoreButtons last_applied_inputs;
 };
 
 static std::atomic<int64_t> frame_counter{};
@@ -387,6 +415,13 @@ void Status::set_visuals_if_needed()
     if (request.has_value()) set_visuals(request->input, request->needs_processing);
 }
 
+void Status::apply_current_inputs()
+{
+    if (current_input == last_applied_inputs) return;
+    last_applied_inputs = current_input;
+    g_plugin->apply_input(controller_index, current_input);
+}
+
 static int get_joystick_increment(const bool up)
 {
     int increment = up ? 1 : -1;
@@ -480,6 +515,7 @@ void Status::on_timer()
 #undef JOY
 #undef BTN
         set_visuals(current_input);
+        apply_current_inputs();
     }
 
     if (new_config.approach_mode)
@@ -500,6 +536,7 @@ void Status::on_timer()
         current_input.x = std::clamp(x, -128, 127);
         current_input.y = std::clamp(y, -128, 127);
         set_visuals(current_input);
+        apply_current_inputs();
     }
     last_controller_input = controller_input;
 }
@@ -715,7 +752,9 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (!wparam)
         {
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
         }
+
         break;
     }
     case JoystickControl::wm_joystick_drag_begin:
@@ -877,6 +916,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             if (ctx->current_input.x != last_input.x)
             {
                 ctx->set_visuals(ctx->current_input);
+                ctx->apply_current_inputs();
             }
         }
         break;
@@ -901,6 +941,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             if (ctx->current_input.y != last_input.y)
             {
                 ctx->set_visuals(ctx->current_input);
+                ctx->apply_current_inputs();
             }
         }
         break;
@@ -909,6 +950,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             ctx->autofire_input_a = {0};
             ctx->autofire_input_b = {0};
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
             break;
         }
         case IDC_RESET_JOYSTICK:
@@ -916,6 +958,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             ctx->current_input.x = 0;
             ctx->current_input.y = 0;
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
             break;
         case IDC_X_DOWN:
         case IDC_X_UP: {
@@ -929,6 +972,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 ctx->current_input.x = std::clamp(ctx->current_input.x + increment, -128, 127);
             }
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
         }
         break;
         case IDC_Y_DOWN:
@@ -943,6 +987,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 ctx->current_input.y = std::clamp(ctx->current_input.y + increment, -128, 127);
             }
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
         }
         break;
         case IDC_EXPAND:
@@ -950,55 +995,29 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             save_config();
             ctx->on_config_changed();
             break;
-#define TOGGLE(field)                                                                                                  \
-    {                                                                                                                  \
+#define TOGGLE(id, field)                                                                                              \
+    case id: {                                                                                                         \
         const bool was_autofiring = ctx->autofire_input_a.field || ctx->autofire_input_b.field;                        \
         ctx->current_input.field = was_autofiring || IsDlgButtonChecked(ctx->hwnd, LOWORD(wparam)) == BST_CHECKED;     \
         ctx->autofire_input_a.field = ctx->autofire_input_b.field = 0;                                                 \
         ctx->set_visuals(ctx->current_input);                                                                          \
+        ctx->apply_current_inputs();                                                                                   \
+        break;                                                                                                         \
     }
-        case IDC_CHECK_A:
-            TOGGLE(a)
-            break;
-        case IDC_CHECK_B:
-            TOGGLE(b)
-            break;
-        case IDC_CHECK_START:
-            TOGGLE(start)
-            break;
-        case IDC_CHECK_Z:
-            TOGGLE(z)
-            break;
-        case IDC_CHECK_L:
-            TOGGLE(l)
-            break;
-        case IDC_CHECK_R:
-            TOGGLE(r)
-            break;
-        case IDC_CHECK_CLEFT:
-            TOGGLE(cl)
-            break;
-        case IDC_CHECK_CUP:
-            TOGGLE(cu)
-            break;
-        case IDC_CHECK_CRIGHT:
-            TOGGLE(cr)
-            break;
-        case IDC_CHECK_CDOWN:
-            TOGGLE(cd)
-            break;
-        case IDC_CHECK_DLEFT:
-            TOGGLE(dl)
-            break;
-        case IDC_CHECK_DUP:
-            TOGGLE(du)
-            break;
-        case IDC_CHECK_DRIGHT:
-            TOGGLE(dr)
-            break;
-        case IDC_CHECK_DDOWN:
-            TOGGLE(dd)
-            break;
+            TOGGLE(IDC_CHECK_A, a)
+            TOGGLE(IDC_CHECK_B, b)
+            TOGGLE(IDC_CHECK_START, start)
+            TOGGLE(IDC_CHECK_Z, z)
+            TOGGLE(IDC_CHECK_L, l)
+            TOGGLE(IDC_CHECK_R, r)
+            TOGGLE(IDC_CHECK_CLEFT, cl)
+            TOGGLE(IDC_CHECK_CUP, cu)
+            TOGGLE(IDC_CHECK_CRIGHT, cr)
+            TOGGLE(IDC_CHECK_CDOWN, cd)
+            TOGGLE(IDC_CHECK_DLEFT, dl)
+            TOGGLE(IDC_CHECK_DUP, du)
+            TOGGLE(IDC_CHECK_DRIGHT, dr)
+            TOGGLE(IDC_CHECK_DDOWN, dd)
 #undef TOGGLE
         default:
             break;
@@ -1017,7 +1036,7 @@ static void show_activated_windows()
     size_t i = 0;
     for (const auto &st : status)
     {
-        ShowWindow(st.hwnd, new_config.controller_active[i] ? SW_SHOW : SW_HIDE);
+        ShowWindow(st.hwnd, new_config.controller_active[i] ? SW_SHOWNA : SW_HIDE);
         i++;
     }
 }
@@ -1126,37 +1145,55 @@ bool Status::show_context_menu(int x, int y)
 
     // HACK: disable topmost so menu doesnt appear under tasinput
     hmenu = CreatePopupMenu();
-#define ADD_ITEM(hmenu, x, y) AppendMenu(hmenu, new_config.x ? MF_CHECKED : 0, offsetof(InputConfig, x), y)
-    ADD_ITEM(hmenu, relative_mode, "Relative");
-    ADD_ITEM(hmenu, approach_mode, "Approach");
-    ADD_ITEM(hmenu, wrap_joystick, "Wrap joystick");
-    ADD_ITEM(hmenu, disallow_joystick_reset, "Disallow joystick reset");
-    ADD_ITEM(hmenu, input_when_emu_unfocused, "Input when emulator unfocused");
+    AppendMenu(hmenu, new_config.relative_mode ? MF_CHECKED : 0, 1, "Relative");
+    AppendMenu(hmenu, new_config.approach_mode ? MF_CHECKED : 0, 2, "Approach");
+    AppendMenu(hmenu, new_config.wrap_joystick ? MF_CHECKED : 0, 3, "Wrap joystick");
+    AppendMenu(hmenu, new_config.disallow_joystick_reset ? MF_CHECKED : 0, 4, "Disallow joystick reset");
+    AppendMenu(hmenu, new_config.input_when_emu_unfocused ? MF_CHECKED : 0, 5, "Input when emulator unfocused");
     AppendMenu(hmenu, MF_SEPARATOR, 0, NULL);
-    ADD_ITEM(hmenu, always_on_top, "Always on top");
-    ADD_ITEM(hmenu, float_from_parent, "Float from parent");
-    ADD_ITEM(hmenu, titlebar, "Titlebar");
-    ADD_ITEM(hmenu, client_drag, "Client drag");
+    AppendMenu(hmenu, new_config.always_on_top ? MF_CHECKED : 0, 6, "Always on top");
+    AppendMenu(hmenu, new_config.float_from_parent ? MF_CHECKED : 0, 7, "Float from parent");
+    AppendMenu(hmenu, new_config.titlebar ? MF_CHECKED : 0, 8, "Titlebar");
+    AppendMenu(hmenu, new_config.client_drag ? MF_CHECKED : 0, 9, "Client drag");
 
     int offset = TrackPopupMenuEx(hmenu, TPM_RETURNCMD | TPM_NONOTIFY, x, y, hwnd, 0);
 
-    if (offset != 0)
+    switch (offset)
     {
-        // offset is the offset into menu config struct of the field which was selected by user, we need to convert it
-        // from byte offset to int-width offset
-        auto arr = reinterpret_cast<int32_t *>(&new_config);
-        arr[offset / sizeof(int32_t)] ^= true;
+    case 1:
+        new_config.relative_mode = !new_config.relative_mode;
+        break;
+    case 2:
+        new_config.approach_mode = !new_config.approach_mode;
+        break;
+    case 3:
+        new_config.wrap_joystick = !new_config.wrap_joystick;
+        break;
+    case 4:
+        new_config.disallow_joystick_reset = !new_config.disallow_joystick_reset;
+        break;
+    case 5:
+        new_config.input_when_emu_unfocused = !new_config.input_when_emu_unfocused;
+        break;
+    case 6:
+        new_config.always_on_top = !new_config.always_on_top;
+        break;
+    case 7:
+        new_config.float_from_parent = !new_config.float_from_parent;
+        break;
+    case 8:
+        new_config.titlebar = !new_config.titlebar;
+        break;
+    case 9:
+        new_config.client_drag = !new_config.client_drag;
+        break;
+    default:
+        break;
     }
 
     // Apply mutually exclusive relative/approach toggle
-    if (new_config.relative_mode && !prev_config.relative_mode)
-    {
-        new_config.approach_mode = false;
-    }
-    if (new_config.approach_mode && !prev_config.approach_mode)
-    {
-        new_config.relative_mode = false;
-    }
+    if (new_config.relative_mode && !prev_config.relative_mode) new_config.approach_mode = false;
+    if (new_config.approach_mode && !prev_config.approach_mode) new_config.relative_mode = false;
 
     for (auto &status_dlg : status)
     {
@@ -1175,11 +1212,11 @@ void Status::on_config_changed()
 {
     if (new_config.always_on_top)
     {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     else
     {
-        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     set_style(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW, !new_config.float_from_parent);
     set_style(hwnd, GWL_STYLE, DS_SYSMODAL, !new_config.float_from_parent);
@@ -1193,7 +1230,7 @@ void Status::on_config_changed()
         rect.right += 8;
         rect.bottom += 5;
     }
-    SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE);
+    SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOACTIVATE);
 
     const bool expanded = new_config.dialog_expanded[controller_index];
 
@@ -1214,8 +1251,9 @@ void Status::on_config_changed()
         RECT rc{};
         GetWindowRect(hwnd, &rc);
         SetWindowPos(hwnd, nullptr, 0, 0, rc.right - rc.left,
-            rc.bottom - rc.top + (combos_dlg_rect.bottom - combos_dlg_rect.top), SWP_NOMOVE);
-        SetWindowPos(combos_hwnd, nullptr, 0, initial_client_rect.bottom, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            rc.bottom - rc.top + (combos_dlg_rect.bottom - combos_dlg_rect.top), SWP_NOMOVE | SWP_NOACTIVATE);
+        SetWindowPos(
+            combos_hwnd, nullptr, 0, initial_client_rect.bottom, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
 
     SetDlgItemText(hwnd, IDC_EXPAND, expanded ? "Less" : "More");

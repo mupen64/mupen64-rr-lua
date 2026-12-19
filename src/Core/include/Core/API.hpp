@@ -12,6 +12,8 @@
 
 #include <Core/Types.hpp>
 #include <optional>
+#include <span>
+#include <stack>
 
 #ifdef __cplusplus
 extern "C"
@@ -35,6 +37,7 @@ extern "C"
         std::function<void()> load_state = [](const auto &...) {};
         std::function<void()> reset = [](const auto &...) {};
         std::function<void()> seek_completed = [](const auto &...) {};
+        std::function<void()> frame_advance_completed = [] {};
         std::function<void(bool)> core_executing_changed = [](const auto &...) {};
         std::function<void(bool)> emu_paused_changed = [](const auto &...) {};
         std::function<void(bool)> emu_launched_changed = [](const auto &...) {};
@@ -54,6 +57,7 @@ extern "C"
         std::function<void(CoreSystemType)> dacrate_changed = [](const auto &...) {};
         std::function<void()> lag_limit_exceeded = [](const auto &...) {};
         std::function<void()> seek_status_changed = [](const auto &...) {};
+        std::function<void(std::span<const int16_t> pcm, uint32_t sample_rate)> new_audio_available;
     };
 
 #pragma region Dialog IDs
@@ -183,23 +187,14 @@ extern "C"
             [](const auto &...) {};
 
         /**
-         * \brief Shows text in the notification section of the statusbar.
-         */
-        std::function<void(const char *str)> show_statusbar = [](const auto &...) {};
-
-        /**
          * \brief Shows a notification.
+         * \param id The id for this kind of notification.
          * \param str The notification content.
          * \param title The notification title.
          * \param tone The notification's tone.
          */
-        std::function<void(const char *str, const char *title, CoreMessageTone tone)> show_notification =
-            [](const auto &...) {};
-
-        /**
-         * \brief Notifies the host that new video data is available and the screen should be updated.
-         */
-        std::function<void()> update_screen = [](const auto &...) {};
+        std::function<void(std::string_view id, const char *str, const char *title, CoreMessageTone tone)>
+            show_notification = [](const auto &...) {};
 
         /**
          * \brief Writes the MGE compositor's current emulation front buffer into the destination buffer.
@@ -246,7 +241,11 @@ extern "C"
         std::function<void(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer)> st_pre_callback =
             [](const CoreSTCallbackInfo &, const std::vector<uint8_t> &) {};
 
-        std::function<void()> video_process_dlist;
+        /*
+         * \brief Reports whether savestate operations are pending.
+         */
+        std::function<void(bool)> st_pending_changed = [](bool) {};
+
         std::function<void()> video_process_rdp_list;
         std::function<void()> video_show_cfb;
         std::function<void()> video_vi_status_changed;
@@ -322,9 +321,9 @@ extern "C"
         std::function<bool()> vr_get_launched;
 
         /**
-         * \brief Gets whether the core is currently frame-advancing.
+         * \brief Gets the number of frames left in the current frame advance, or 0 if the core isn't frame-advancing.
          */
-        std::function<bool()> vr_get_frame_advance;
+        std::function<size_t()> vr_get_frame_advance;
 
         /**
          * \brief Gets whether the core is currently paused.
@@ -404,12 +403,6 @@ extern "C"
         std::function<void(CoreSpeedMode mode)> vr_set_speed_mode;
 
         /**
-         * \brief Gets whether the current frame is visually skipped.
-         * \remarks The return value of this function is only guaranteed to be valid during a `rsp_do_rsp_cycles` call.
-         */
-        std::function<bool()> vr_get_frame_skipped;
-
-        /**
          * \brief Gets the GS button state.
          */
         std::function<bool()> vr_get_gs_button;
@@ -424,6 +417,17 @@ extern "C"
          * \return The maximum amount of VIs per second intended.
          */
         std::function<uint32_t(uint16_t country_code)> vr_get_vis_per_second;
+
+        /**
+         * \param country_code A rom's country code.
+         * \return The rom's system type. Unknown country codes are treated as PAL.
+         */
+        std::function<CoreSystemType(uint16_t country_code)> vr_system_type_for_country_code;
+
+        /**
+         * \return The current audio sample rate, or zero if the DAC rate is uninitialized.
+         */
+        std::function<uint32_t()> vr_get_audio_sample_rate;
 
         /**
          * \breif Gets the rom header.
@@ -442,15 +446,10 @@ extern "C"
         std::function<void()> vr_on_speed_modifier_changed;
 
         /**
-         * \brief Updates internal state after `cfg->render_throttling` changes.
+         * \brief Updates internal state after `cfg->allow_ultra_fast_forward` changes.
          * Must be called from a thread that's not coupled to the emulator thread (or the emulator thread itself).
          */
-        std::function<void()> vr_on_render_throttling_changed;
-
-        /**
-         * \brief Invalidates the visuals, allowing an updateScreen call to happen.
-         */
-        std::function<void()> vr_invalidate_visuals;
+        std::function<void()> vr_on_allow_ultra_fast_forward_changed;
 
         /**
          * \brief Invalidates the dynarec code cache for the block containing the specified address.
@@ -592,6 +591,14 @@ extern "C"
          * Gets a copy of the current input buffer.
          */
         std::function<std::vector<CoreButtons>()> vcr_get_inputs;
+
+        /**
+         * Gets the controller index associated with a sample in the current movie's input buffer.
+         * The sample index can be outside the range of the input buffer.
+         * This function assumes temporally consistent, sequential and ascending-order controller polling and therefore
+         * only works for certain games (e.g. SM64). Returns -1 if idle or no controllers are attached.
+         */
+        std::function<int32_t(size_t sample)> vcr_controller_index_for_sample;
 
         /**
          * Begins a warp modification operation. A "warp modification operation" is the changing of sample data which is
@@ -789,6 +796,33 @@ extern "C"
          * overrides.
          */
         std::function<void(std::vector<CoreCheat> &)> cht_get_list;
+
+        /**
+         * \brief Gets whether the effective cheat list contains an active cheat.
+         * \remarks This function is thread-safe.
+         */
+        std::function<bool()> cht_has_active;
+
+        /**
+         * \brief Gets whether the effective cheat list is managed by a core override.
+         * \remarks This function is thread-safe.
+         */
+        std::function<bool()> cht_has_override;
+
+        /**
+         * \brief Reads the cheats specified in a file.
+         * \param path The cheat collection file to read from.
+         * \param cheats The cheat vector to write the cheats into.
+         * \return Whether the operation succeeded.
+         */
+        std::function<bool(const std::filesystem::path &path, std::vector<CoreCheat> &cheats)> cht_read_from_file;
+
+        /**
+         * \brief Serializes cheats in the format read by cht_read_from_file.
+         * \param include_core_cheats Whether to serialize the effective core override instead of the host collection.
+         * \return The serialized cheats, or an empty string if the collection is empty.
+         */
+        std::function<std::string(bool include_core_cheats)> cht_serialize;
 
         /**
          * \brief Sets the cheat list.

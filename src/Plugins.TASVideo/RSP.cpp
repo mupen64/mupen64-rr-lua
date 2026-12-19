@@ -4,20 +4,30 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "RSP.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <future>
+#include <hqx.h>
+#include <mutex>
+#include <utility>
+
 #include "Common.hpp"
 #include "TASVideo.hpp"
 #include "OpenGL.hpp"
 #include "RSP.hpp"
-#include "RDP.hpp"
 #include "N64.hpp"
-#include "F3D.hpp"
-#include "3DMath.hpp"
+#include "Textures.hpp"
+#include "Types.hpp"
 #include "VI.hpp"
 #include "Combiner.hpp"
 #include "FrameBuffer.hpp"
 #include "DepthBuffer.hpp"
 #include "GBI.hpp"
-#include <hqx.h>
+#include "gDP.hpp"
+#include "gSP.hpp"
 
 RSPInfo RSP;
 
@@ -129,8 +139,8 @@ void RSP_ThreadProc()
             OGL_ReadPixels();
             break;
         case RSPMSG_BLACKOUT:
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            OGL_BlackoutColorBuffer();
+            glClear(GL_DEPTH_BUFFER_BIT);
             break;
         default:
             break;
@@ -142,6 +152,7 @@ void RSP_ThreadProc()
 void RSP_ProcessDList()
 {
     OGL.headless = g_plugin->frame_skipped();
+    OGL.frameHas3D = false;
 
     if (!OGL.headless)
     {
@@ -150,11 +161,7 @@ void RSP_ProcessDList()
 
         if (OGL.clear_override)
         {
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-            glDisable(GL_SCISSOR_TEST);
-            glClear(GL_COLOR_BUFFER_BIT);
-            if (scissor) glEnable(GL_SCISSOR_TEST);
+            OGL_BlackoutColorBuffer();
         }
     }
 

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "Common.hpp"
+#include <type_traits>
 
 #define PLUGIN_WITH_CALLBACKS
 #include <Core/Plugin.hpp>
@@ -16,7 +17,6 @@ MATCH_PLUGIN_FN(GetMetadata)
 MATCH_PLUGIN_FN(ProcessEvent)
 MATCH_PLUGIN_FN(ShowConfig)
 MATCH_PLUGIN_FN(GetWindows)
-MATCH_PLUGIN_FN(ProcessDList)
 MATCH_PLUGIN_FN(ProcessRDPList)
 MATCH_PLUGIN_FN(ReadVideo)
 MATCH_PLUGIN_FN(AIDacrateChanged)

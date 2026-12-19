@@ -4,11 +4,25 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
+#include <algorithm>
 #include <components/MovieDialog.hpp>
 #include <Common.Views/Config.hpp>
-#include <Common.Views/IDialogService.hpp>
 #include <components/FilePicker.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <functional>
+#include <iterator>
+#include <string>
+#include <utility>
+#include <vector>
 
 struct MovieDialogContext
 {
@@ -128,8 +142,7 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetDlgItemText(hwnd, IDC_INI_MOVIEFILE, g_ctx.user_result.path.string().c_str());
 
-        // workaround because initial selected button is "Start"
-        SetFocus(GetDlgItem(hwnd, IDC_INI_AUTHOR));
+        SetFocus(GetDlgItem(hwnd, IDC_MOVIE_BROWSE));
 
         WinDarkMode::attach(hwnd);
         return FALSE;
@@ -147,14 +160,11 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         switch (LOWORD(wparam))
         {
         case IDOK: {
-            g_config.last_movie_type = g_ctx.user_result.start_flag;
-
             char author[sizeof(CoreVCRMovieHeader::author)] = {0};
             GetDlgItemText(hwnd, IDC_INI_AUTHOR, author, std::size(author));
 
             g_ctx.user_result.author = author;
             if (g_ctx.user_result.author.empty()) g_ctx.user_result.author = "(unspecified)";
-            g_config.last_movie_author = g_ctx.user_result.author;
 
             char description[sizeof(CoreVCRMovieHeader::description)] = {0};
             GetDlgItemText(hwnd, IDC_INI_DESCRIPTION, description, std::size(description));
@@ -166,6 +176,14 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (!should_close)
             {
                 break;
+            }
+
+            const auto movie_type = static_cast<Config::MovieStart>(g_ctx.user_result.start_flag);
+            if (g_config.last_movie_type != movie_type || g_config.last_movie_author != g_ctx.user_result.author)
+            {
+                g_config.last_movie_type = movie_type;
+                g_config.last_movie_author = g_ctx.user_result.author;
+                AppConfig::save();
             }
 
             EndDialog(hwnd, IDOK);
@@ -369,7 +387,7 @@ MovieDialog::Result MovieDialog::show(bool readonly, const std::function<bool(co
     g_ctx.is_readonly = readonly;
     g_ctx.on_confirm = on_confirm;
     g_ctx.user_result.path = get_default_movie_path(readonly);
-    g_ctx.user_result.start_flag = g_config.last_movie_type;
+    g_ctx.user_result.start_flag = static_cast<decltype(g_ctx.user_result.start_flag)>(g_config.last_movie_type);
     g_ctx.user_result.author = g_config.last_movie_author;
     g_ctx.user_result.description = "";
     g_ctx.is_closing = false;

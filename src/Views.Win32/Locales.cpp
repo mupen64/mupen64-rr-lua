@@ -13,7 +13,7 @@ namespace Locales
 void register_app_actions()
 {
     const auto add_name = [](std::string_view id, std::string_view name) {
-        I18n::get().add(std::string(id), std::string(name), "en");
+        I18n::get().add(std::string(id), std::string(name), "en-us");
     };
 
     add_name(AppActions::APP, "Mupen64");
@@ -47,6 +47,8 @@ void register_app_actions()
     add_name(AppActions::LOAD_STATE_FILE, "Load from File...");
     add_name(AppActions::UNDO_LOAD_STATE, "Undo Load State");
     add_name(AppActions::SELECT_SLOT, "Current State Slot");
+    add_name(AppActions::SAVESTATE_ROW_DOWN, "Savestate Row Down");
+    add_name(AppActions::SAVESTATE_ROW_UP, "Savestate Row Up");
 
     add_name(AppActions::APP + ".options", "Options");
     add_name(AppActions::APP + ".options.plugin-settings", "Plugin Settings");
@@ -68,6 +70,7 @@ void register_app_actions()
     add_name(AppActions::RECENT_MOVIES, "Recent Movies");
     add_name(AppActions::LOOP_MOVIE_PLAYBACK, "Loop Movie Playback");
     add_name(AppActions::READONLY, "Read-Only");
+    add_name(AppActions::OVERWRITE_IN_PLACE, "Overwrite in-place");
     add_name(AppActions::WAIT_AT_MOVIE_END, "Wait at Movie End");
 
     add_name(AppActions::APP + ".utilities", "Utilities");
@@ -97,7 +100,5 @@ void register_app_actions()
     add_name(AppActions::RECENT_SCRIPTS, "Recent Scripts");
     add_name(AppActions::STOP_ALL, "Stop All");
     add_name(AppActions::CLOSE_ALL, "Close All");
-
-    I18n::get().set_locale("en");
 }
 } // namespace Locales

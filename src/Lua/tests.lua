@@ -6,14 +6,15 @@
 
 ---
 --- Describes the automated testing suite for the Mupen64 Lua API.
---- Assumes an x86 Windows environment with no Lua trust.
+--- Assumes no Lua trust. Native test library loading requires a build in the "build" directory.
 ---
 
-dofile(debug.getinfo(1).source:sub(2):gsub("[^\\]+$", "") .. 'test_prelude.lua')
+dofile(assert(debug.getinfo(1).source:sub(2):gsub("\\", "/"):match("^(.-)[^/]*$")) .. "test_prelude.lua")
 
-local testlib_path = path_root .. "build\\test\\out\\"
-local testlib_dll_path = testlib_path .. "luatestlib.dll"
-package.cpath = testlib_path .. "?.dll;" .. package.cpath
+local is_windows = package.config:sub(1, 1) == "\\"
+local testlib_path = path_root .. "build/test/out/"
+local testlib_dll_path = testlib_path .. (is_windows and "luatestlib.dll" or "libluatestlib.so")
+package.cpath = testlib_path .. (is_windows and "?.dll;" or "lib?.so;") .. package.cpath
 
 retest.attach_coverage(
     {
@@ -742,6 +743,24 @@ retest.describe('mupen64', function()
         local VALID_IMAGE = cpath .. "image.png"
         local NONEXISTENT_IMAGE = cpath .. "nonexistent.png"
 
+        retest.it('returns_a_caret_position_for_empty_text', function()
+            local style = { size = 14 }
+            local position = painter.hittest_text_index("", 1, style)
+            retest.expect(position.x).to.equal(0)
+            retest.expect(position.y).to.equal(0)
+            retest.expect(position.line).to.equal(1)
+
+            local centered = painter.hittest_text_index("", 1, style, { w = 100, h = 40, align_x = "center", fit = true })
+            retest.expect(centered.x).to.equal(50)
+        end)
+
+        retest.it('hit_tests_empty_text_at_the_first_insertion_index', function()
+            local hit = painter.hittest_text_position("", -1, 0, { size = 14 }, { w = 100, h = 40 })
+            retest.expect(hit.index).to.equal(1)
+            retest.expect(hit.line).to.equal(1)
+            retest.expect(hit.inside).to.equal(false)
+        end)
+
         retest.it('rejects_invalid_nine_slice_options', function()
             local source = painter.new_image(32, 32)
             local target = painter.new_image(32, 32)
@@ -799,13 +818,13 @@ retest.describe('mupen64', function()
     retest.describe('trust', function()
         local function print_test_wrapper(func)
             __prev_print = print
-            local printed_str
-            print = function(str) printed_str = str end
+            local printed_str = ""
+            print = function(str) printed_str = printed_str .. tostring(str) .. "\n" end
 
             func()
 
             print = __prev_print
-            retest.expect(printed_str:find("dangerous") ~= nil).to.equal(true)
+            retest.expect(printed_str:find("malicious") ~= nil).to.equal(true)
         end
         local function print_suppression_wrapper_begin()
             __prev_print = print

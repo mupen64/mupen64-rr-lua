@@ -4,19 +4,23 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Core/API.hpp"
+#include "Core/Types.hpp"
+#include "R4300/Recomp.hpp"
 #include <Core.hpp>
+
 #include <Memory/Memory.hpp>
 #include <Memory/Pif.hpp>
 #include <Memory/Savestates.hpp>
 #include <Memory/ParityChecker.hpp>
 #include <R4300/Debug.hpp>
-#include <R4300/Disasm.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Timers.hpp>
 #include <R4300/Tracelog.hpp>
 #include <R4300/VCR.hpp>
 #include <Cheats.hpp>
+#include <string_view>
 
 CoreParams *g_core{};
 CoreCtx g_ctx{};
@@ -98,15 +102,15 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vr_get_speed_mode = vr_get_speed_mode;
     g_ctx.vr_get_effective_speed_mode = vr_get_effective_speed_mode;
     g_ctx.vr_set_speed_mode = vr_set_speed_mode;
-    g_ctx.vr_get_frame_skipped = vr_get_frame_skipped;
     g_ctx.vr_get_gs_button = vr_get_gs_button;
     g_ctx.vr_set_gs_button = vr_set_gs_button;
     g_ctx.vr_get_vis_per_second = rom_get_vis_per_second;
+    g_ctx.vr_system_type_for_country_code = rom_system_type_for_country_code;
+    g_ctx.vr_get_audio_sample_rate = rom_get_audio_sample_rate;
     g_ctx.vr_get_rom_header = rom_get_rom_header;
     g_ctx.vr_country_code_to_country_name = rom_country_code_to_country_name;
     g_ctx.vr_on_speed_modifier_changed = timer_on_speed_modifier_changed;
-    g_ctx.vr_on_render_throttling_changed = vr_update_effective_speed_mode;
-    g_ctx.vr_invalidate_visuals = vr_invalidate_visuals;
+    g_ctx.vr_on_allow_ultra_fast_forward_changed = vr_update_effective_speed_mode;
     g_ctx.vr_recompile = vr_recompile;
     g_ctx.vr_get_timings = timer_get_timings;
     g_ctx.vcr_parse_header = vcr_parse_header;
@@ -127,6 +131,7 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vcr_get_length_vis = vcr_get_length_vis;
     g_ctx.vcr_get_current_vi = vcr_get_current_vi;
     g_ctx.vcr_get_inputs = vcr_get_inputs;
+    g_ctx.vcr_controller_index_for_sample = vcr_controller_index_for_sample;
     g_ctx.vcr_begin_warp_modify = vcr_begin_warp_modify;
     g_ctx.vcr_get_warp_modify_status = vcr_get_warp_modify_status;
     g_ctx.vcr_get_warp_modify_first_difference_frame = vcr_get_warp_modify_first_difference_frame;
@@ -149,6 +154,10 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
     g_ctx.cht_compile = cht_compile;
     g_ctx.cht_get_override_stack = cht_get_override_stack;
     g_ctx.cht_get_list = cht_get_list;
+    g_ctx.cht_has_active = cht_has_active;
+    g_ctx.cht_has_override = cht_has_override;
+    g_ctx.cht_read_from_file = cht_read_from_file;
+    g_ctx.cht_serialize = cht_serialize;
     g_ctx.cht_set_list = cht_set_list;
 
     *ctx = &g_ctx;

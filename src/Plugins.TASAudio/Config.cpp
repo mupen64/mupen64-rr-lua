@@ -5,11 +5,13 @@
  */
 
 #include "Config.hpp"
+#include <cstdint>
 #include <iomanip>
-#include <nlohmann/json.hpp>
+#include <istream>
 #include <nlohmann/json_fwd.hpp>
 #include <ostream>
 #include <stdexcept>
+#include <nlohmann/json.hpp>
 
 namespace SDLAudio
 {

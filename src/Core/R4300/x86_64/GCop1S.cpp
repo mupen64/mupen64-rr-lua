@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "R4300/Recomp.hpp"
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Recomph.hpp>
@@ -11,9 +12,10 @@
 #include <R4300/x86_64/Gcop1Helpers.hpp>
 #include <R4300/Cop1Helpers.hpp>
 #include <R4300/Ops.hpp>
+#include <cstdint>
 
-// FP JIT port (bit-exact with the interpreter): all COP1 .S ops are SSE-native — ADD/SUB/MUL/DIV,
-// ABS/NEG/MOV (integer bit ops), all C.cond.S compares, CVT_D_S, SQRT, and the float->int
+// SSE emitters for COP1 .S — ADD/SUB/MUL/DIV,
+// ABS/NEG/MOV (bit ops), all C.cond.S compares, CVT_D_S, SQRT, and the float->int
 // conversions (cvt*2si / cvtsi2* / sqrtsd, MXCSR swap for round/ceil/floor). INTERPRET_* left
 // commented out below.
 // #define INTERPRET_SQRT_S
@@ -30,7 +32,7 @@
 // Signaling C.cond.S compares raise fail_float_input on NaN, gated on float_exception_emulation.
 
 // --- SSE single-precision compares (C.cond.S), non-signaling family ---
-// ucomiss sets: unordered => PF=1(ZF=ZF=CF=1); ordered less => CF=1; equal => ZF=1.
+// ucomiss sets: unordered => PF=1 (ZF=CF=1); ordered less => CF=1; equal => ZF=1.
 static void gen_fcr31_set_c()
 {
     or_m32_imm32((void *)&FCR31, 0x800000);
@@ -114,24 +116,29 @@ static void gen_ccond_sig_clear_s()
     gen_fcr31_clear_c();
 }
 
+static void gen_binary_s(void (*op_xmm)(int32_t, int32_t), void (*op_mem)(int32_t, int32_t))
+{
+    gencheck_cop1_unusable();
+    genload_checked_s(&reg_cop1_simple[dst->f.cf.fs], 0);
+    if (g_core->cfg->float_exception_emulation)
+    {
+        genload_checked_s(&reg_cop1_simple[dst->f.cf.ft], 1);
+        op_xmm(0, 1);
+    }
+    else
+    {
+        mov_reg64_m64(EAX, &reg_cop1_simple[dst->f.cf.ft]);
+        op_mem(0, EAX);
+    }
+    genstore_checked_s(&reg_cop1_simple[dst->f.cf.fd], 0);
+}
+
 void genadd_s()
 {
 #ifdef INTERPRET_ADD_S
     gencallinterp((uintptr_t)ADD_S, 0);
 #else
-    // SSE port: bit-exact with the interpreter (same SSE add + same MXCSR rounding,
-    // maintained by the interpreted CTC1 -> fesetround). Denormal/NaN handled by the
-    // SSE gencheck_input_s/gencheck_output_s (mirror CHECK_INPUT/CHECK_OUTPUT).
-    gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    movss_xmm_preg64(0, EAX); // xmm0 = fs
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    addss_xmm_preg64(0, EAX); // xmm0 += ft
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    movss_preg64_xmm(EAX, 0); // fd = xmm0
-    gencheck_output_s((void *)(&reg_cop1_simple[dst->f.cf.fd]));
+    gen_binary_s(addss_xmm_xmm, addss_xmm_preg64);
 #endif
 }
 
@@ -140,16 +147,7 @@ void gensub_s()
 #ifdef INTERPRET_SUB_S
     gencallinterp((uintptr_t)SUB_S, 0);
 #else
-    gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    movss_xmm_preg64(0, EAX);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    subss_xmm_preg64(0, EAX);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    movss_preg64_xmm(EAX, 0);
-    gencheck_output_s((void *)(&reg_cop1_simple[dst->f.cf.fd]));
+    gen_binary_s(subss_xmm_xmm, subss_xmm_preg64);
 #endif
 }
 
@@ -158,16 +156,7 @@ void genmul_s()
 #ifdef INTERPRET_MUL_S
     gencallinterp((uintptr_t)MUL_S, 0);
 #else
-    gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    movss_xmm_preg64(0, EAX);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    mulss_xmm_preg64(0, EAX);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    movss_preg64_xmm(EAX, 0);
-    gencheck_output_s((void *)(&reg_cop1_simple[dst->f.cf.fd]));
+    gen_binary_s(mulss_xmm_xmm, mulss_xmm_preg64);
 #endif
 }
 
@@ -176,16 +165,7 @@ void gendiv_s()
 #ifdef INTERPRET_DIV_S
     gencallinterp((uintptr_t)DIV_S, 0);
 #else
-    gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    movss_xmm_preg64(0, EAX); // xmm0 = fs
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.ft]));
-    divss_xmm_preg64(0, EAX); // xmm0 /= ft
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    movss_preg64_xmm(EAX, 0); // fd = xmm0
-    gencheck_output_s((void *)(&reg_cop1_simple[dst->f.cf.fd]));
+    gen_binary_s(divss_xmm_xmm, divss_xmm_preg64);
 #endif
 }
 
@@ -196,14 +176,19 @@ void gensqrt_s()
 #else
     // sqrt in DOUBLE then narrow: interpreter does (float)sqrt((double)fs), not sqrtf.
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    cvtss2sd_xmm_preg64(0, EAX); // xmm0 = (double)fs
-    sqrtsd_xmm_xmm(0, 0);        // xmm0 = sqrt(xmm0)
-    cvtsd2ss_xmm_xmm(0, 0);      // xmm0 = (float)xmm0
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    movss_preg64_xmm(EAX, 0); // fd = xmm0
-    gencheck_output_s((void *)(&reg_cop1_simple[dst->f.cf.fd]));
+    if (g_core->cfg->float_exception_emulation)
+    {
+        genload_checked_s(&reg_cop1_simple[dst->f.cf.fs], 0);
+        cvtss2sd_xmm_xmm(0, 0);
+    }
+    else
+    {
+        mov_reg64_m64(EAX, &reg_cop1_simple[dst->f.cf.fs]);
+        cvtss2sd_xmm_preg64(0, EAX);
+    }
+    sqrtsd_xmm_xmm(0, 0);   // xmm0 = sqrt(xmm0)
+    cvtsd2ss_xmm_xmm(0, 0); // xmm0 = (float)xmm0
+    genstore_checked_s(&reg_cop1_simple[dst->f.cf.fd], 0);
 #endif
 }
 
@@ -212,14 +197,8 @@ void genabs_s()
 #ifdef INTERPRET_ABS_S
     gencallinterp((uintptr_t)ABS_S, 0);
 #else
-    // fabs = clear the sign bit (bit-exact; ABS cannot fail, no output check).
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    mov_reg32_preg32(EBX, EAX);
-    and_reg32_imm32(EBX, 0x7FFFFFFF);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    mov_preg32_reg32(EAX, EBX);
+    gen_sign_s(&reg_cop1_simple[dst->f.cf.fs], &reg_cop1_simple[dst->f.cf.fd], false);
 #endif
 }
 
@@ -243,14 +222,8 @@ void genneg_s()
 #ifdef INTERPRET_NEG_S
     gencallinterp((uintptr_t)NEG_S, 0);
 #else
-    // Negate = flip the sign bit (bit-exact; NEG cannot fail, no output check).
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    mov_reg32_preg32(EBX, EAX);
-    xor_reg32_imm32(EBX, 0x80000000);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
-    mov_preg32_reg32(EAX, EBX);
+    gen_sign_s(&reg_cop1_simple[dst->f.cf.fs], &reg_cop1_simple[dst->f.cf.fd], true);
 #endif
 }
 
@@ -261,7 +234,6 @@ void genround_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(ROUND_L_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     gen_mxcsr_set_round(0x0000); // nearest
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX);
@@ -278,7 +250,6 @@ void gentrunc_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(TRUNC_L_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvttss2si_reg64_preg64(EBX, EAX); // rbx = (int64)trunc(fs)
     mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.fd]));
@@ -293,7 +264,6 @@ void genceil_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CEIL_L_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     gen_mxcsr_set_round(0x4000); // up (+inf)
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX);
@@ -310,7 +280,6 @@ void genfloor_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(FLOOR_L_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     gen_mxcsr_set_round(0x2000); // down (-inf)
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX);
@@ -327,7 +296,6 @@ void genround_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(ROUND_W_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     gen_mxcsr_set_round(0x0000); // nearest
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX);
@@ -344,7 +312,6 @@ void gentrunc_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(TRUNC_W_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvttss2si_reg32_preg64(EBX, EAX); // ebx = (int32)trunc(fs)
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
@@ -359,7 +326,6 @@ void genceil_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CEIL_W_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     gen_mxcsr_set_round(0x4000); // up (+inf)
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX);
@@ -376,7 +342,6 @@ void genfloor_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(FLOOR_W_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     gen_mxcsr_set_round(0x2000); // down (-inf)
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX);
@@ -393,9 +358,16 @@ void gencvt_d_s()
 #else
     // float -> double widening (cvtss2sd). No output check (widening is exact).
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
-    cvtss2sd_xmm_preg64(0, EAX);
+    if (g_core->cfg->float_exception_emulation)
+    {
+        genload_checked_s(&reg_cop1_simple[dst->f.cf.fs], 0);
+        cvtss2sd_xmm_xmm(0, 0);
+    }
+    else
+    {
+        mov_reg64_m64(EAX, &reg_cop1_simple[dst->f.cf.fs]);
+        cvtss2sd_xmm_preg64(0, EAX);
+    }
     mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.fd]));
     movsd_preg64_xmm(EAX, 0);
 #endif
@@ -408,7 +380,6 @@ void gencvt_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CVT_W_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX); // ebx = (int32)round(fs) per MXCSR
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fd]));
@@ -423,7 +394,6 @@ void gencvt_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CVT_L_S);
     gencheck_cop1_unusable();
-    gencheck_input_s((void *)(&reg_cop1_simple[dst->f.cf.fs]));
     mov_reg64_m64(EAX, (void *)(&reg_cop1_simple[dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX); // rbx = (int64)round(fs) per MXCSR
     mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.fd]));

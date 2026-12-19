@@ -1,0 +1,92 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "LuaInstance.hpp"
+#include "LuaInternal.hpp"
+#include "LuaUtils.hpp"
+#include "EmuContext.hpp"
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <QPointer>
+
+#include <Common.Views/SavestateSlots.hpp>
+
+#include <lua.hpp>
+#include <sol/sol.hpp>
+
+namespace LuaInternal
+{
+
+namespace
+{
+
+CoreSTJob toJob(std::string_view job)
+{
+    if (job == "save") return CoreSTJob::Save;
+    if (job == "load") return CoreSTJob::Load;
+    throw std::invalid_argument(R"(job must be "save" or "load")");
+}
+
+/** Wraps a Lua callback so it receives the job's result and buffer, unless the script has stopped since. */
+EmuContext::SavestateCallback toSavestateCallback(sol::this_state L, const sol::main_protected_function &callback)
+{
+    auto *inst = getInstance(L);
+    const auto id = inst->addPendingCallback(callback);
+    return [inst = QPointer<LuaInstance>(inst), id](CoreResult result, const std::vector<uint8_t> &buffer) {
+        if (!inst) return;
+        lua_State *state = inst->state();
+        if (!state) return;
+
+        lua_pushinteger(state, static_cast<lua_Integer>(result));
+        lua_pushlstring(state, reinterpret_cast<const char *>(buffer.data()), buffer.size());
+        inst->invokePendingCallback(id, 2);
+    };
+}
+
+void doFile(sol::this_state L, const std::string &path, std::string_view job,
+    const sol::main_protected_function &callback, sol::optional<bool> ignoreWarnings)
+{
+    EmuContext::instance()->doSavestateFile(
+        std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t *>(path.data()), path.size())),
+        toJob(job), toSavestateCallback(L, callback), ignoreWarnings.value_or(false));
+}
+
+void doSlot(sol::this_state L, lua_Integer slot, std::string_view job, const sol::main_protected_function &callback,
+    sol::optional<bool> ignoreWarnings)
+{
+    // slots are numbered from 1 in Lua
+    if (slot < 1 || slot > SavestateSlots::slot_count)
+        throw std::invalid_argument(std::format("slot must be between 1 and {}", SavestateSlots::slot_count));
+    EmuContext::instance()->doSavestateSlot(
+        static_cast<size_t>(slot - 1), toJob(job), toSavestateCallback(L, callback), ignoreWarnings.value_or(false));
+}
+
+void doMemory(sol::this_state L, std::string_view buffer, std::string_view job,
+    const sol::main_protected_function &callback, sol::optional<bool> ignoreWarnings)
+{
+    EmuContext::instance()->doSavestateMemory(std::vector<uint8_t>(buffer.begin(), buffer.end()), toJob(job),
+        toSavestateCallback(L, callback), ignoreWarnings.value_or(false));
+}
+
+} // namespace
+
+void registerSavestateAPIs(sol::state_view &lua)
+{
+    // clang-format off
+    createNamedFunctionTable(lua, "savestate", {
+        reg<"do_file", doFile>,
+        reg<"do_slot", doSlot>,
+        reg<"do_memory", doMemory>,
+    });
+    // clang-format on
+}
+
+} // namespace LuaInternal

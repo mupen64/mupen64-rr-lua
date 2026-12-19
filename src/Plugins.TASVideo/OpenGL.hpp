@@ -7,7 +7,8 @@
 #pragma once
 
 #include "Config.hpp"
-#include "gSP.hpp"
+#include "Textures.hpp"
+#include "DrawList.hpp"
 
 struct GLVertex
 {
@@ -16,7 +17,7 @@ struct GLVertex
     struct
     {
         float r, g, b, a;
-    } color, secondaryColor;
+    } color;
 
     float s0, t0, s1, t1;
     float fog;
@@ -36,6 +37,10 @@ struct GLInfo
     float adjustScale;
     float adjustOffset;
     float widescreenScale = 1.0f;
+
+    // Stretch 2D background geometry (e.g. skyboxes) to avoid gaps. Only relevant in widescreen mode.
+    bool stretchBackgrounds{};
+    bool stretchFullscreenRects{};
 
     int maxTextureUnits; // TNT = 2, GeForce = 2-4, Rage 128 = 2, Radeon = 3-6
 
@@ -62,8 +67,6 @@ struct GLInfo
     // Clears the game with black color every frame regardless of what N64 asks
     int32_t clear_override = TRUE;
 
-    bool headless{};
-
     bool isGLES{};
 };
 
@@ -74,14 +77,12 @@ struct GLcolor
     float r{}, g{}, b{}, a{};
 };
 
-extern void *gCapturedPixels;
-
-void OGL_ReadPixels();
+void OGL_ReadPixels(void *buffer);
 bool OGL_Start();
 void OGL_Stop();
-void OGL_AddTriangle(SPVertex *vertices, int v0, int v1, int v2);
+void OGL_AddTriangle(const DrawVertex *vertices);
 void OGL_DrawTriangles();
-void OGL_DrawLine(SPVertex *vertices, int v0, int v1, float width);
+void OGL_DrawLine(const DrawVertex *vertices, float width);
 void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color);
 void OGL_DrawTexturedRect(
     float ulx, float uly, float lrx, float lry, float uls, float ult, float lrs, float lrt, bool flip);
@@ -89,6 +90,11 @@ void OGL_UpdateScale();
 void OGL_SetIdentityProjection();
 void OGL_SetOrthoProjection(float left, float right, float bottom, float top, float znear, float zfar);
 void OGL_ClearDepthBuffer();
-void OGL_ClearColorBuffer(float *color);
+
+/**
+ * @brief Clears the entire color buffer to black, ignoring the scissor test.
+ */
+void OGL_BlackoutColorBuffer();
+void OGL_ClearFramebuffer(GLbitfield mask);
 void OGL_ResizeWindow();
 bool OGL_DestroyContext();

@@ -4,9 +4,8 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
 
-dofile(debug.getinfo(1).source:sub(2):gsub("\\[^\\]+\\[^\\]+$", "") .. '\\test_prelude.lua')
+dofile(assert(debug.getinfo(1).source:sub(2):gsub("\\", "/"):match("^(.-)manual/[^/]+$")) .. "test_prelude.lua")
 
-local root = debug.getinfo(1).source:sub(2):gsub("\\[^\\]+$", "")
 local function color(r, g, b, a)
     return { r = r, g = g, b = b, a = a }
 end
@@ -105,9 +104,9 @@ nested_rt:paint(function(q)
     q:image(rt, rect(16, 28, 24, 24), { tint = color(0.60, 0.80, 0.70) })
 end)
 
-local source_path = root .. '\\..\\peppers.png'
+local source_path = cpath .. 'peppers.png'
 local loaded = painter.load_image(source_path)
-local ninesliced = painter.load_image(root .. '\\..\\ninesliced.png')
+local ninesliced = painter.load_image(cpath .. 'ninesliced.png')
 local decoded
 local file = io.open(source_path, "rb")
 if file then
@@ -303,7 +302,7 @@ custom_row("text hit-test", "painter.hittest_text_position(text, x, y, style, op
             local progress = 0.5 + 0.5 * math.sin(time * 0.9)
             local index_number = 1 + math.floor(progress * (#arabic_hit_indices - 1))
             local index = arabic_hit_indices[index_number]
-            local position = painter.hitest_text_index(arabic_hit_text, index, arabic_hit_style,
+            local position = painter.hittest_text_index(arabic_hit_text, index, arabic_hit_style,
                 { w = bounds.w, h = bounds.h, wrap = "none", align_x = "right" })
             local caret_x = bounds.x + position.x
             local caret_y = bounds.y + position.y
@@ -1056,7 +1055,7 @@ emu.main_window():atmouse(function(ev)
         return
     end
     ev.y_wheel = -ev.y_wheel
-    local max_scroll = math.max(0, CONTENT_H - wgui.info().height + BOTTOM_MARGIN)
+    local max_scroll = math.max(0, CONTENT_H - emu.main_window():size().y + BOTTOM_MARGIN)
     if max_scroll <= 0 then
         return
     end
@@ -1064,10 +1063,16 @@ emu.main_window():atmouse(function(ev)
     scroll_y = math.max(0, math.min(max_scroll, scroll_y + step))
 end)
 
+local base_size = emu.main_window():size()
+emu.main_window():resize(1000, 750)
+emu.atstop(function ()
+	emu.main_window():resize(base_size.x, base_size.y)
+end)
+
 emu.main_window():atpaint(function()
     local p = painter.current()
-    local info = wgui.info()
-    local view_w, view_h = info.width, info.height
+    local info = emu.main_window():size()
+    local view_w, view_h = info.x, info.y
     local max_scroll = math.max(0, CONTENT_H - view_h + BOTTOM_MARGIN)
     if scroll_y > max_scroll then
         scroll_y = max_scroll

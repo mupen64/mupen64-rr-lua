@@ -4,15 +4,27 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/Hotkey.hpp"
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/App.hpp>
+
+#include <Common/Assert.hpp>
+#include <Common/StrUtils.hpp>
 
 #include <Common.Views/Messages.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common/LRUCache.hpp>
 #include <Common/I18n.hpp>
-
+#include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <utility>
+#include <vector>
 
 using ActionParam = ActionManager::ActionParam;
 using ActionAddParams = ActionManager::ActionAddParams;
@@ -337,7 +349,8 @@ bool ActionManager::add(const ActionAddParams &params)
             const auto normalized_prefix = normalize_filter(legacy_prefix);
             const bool is_action_segment = i + 1 == legacy_segments.size();
             I18n::get().add(normalized_prefix,
-                get_friendly_name_for_legacy_segment(legacy_segments[i], is_action_segment && !params.params.empty()), "en");
+                get_friendly_name_for_legacy_segment(legacy_segments[i], is_action_segment && !params.params.empty()),
+                "en-us");
         }
     }
 
@@ -518,7 +531,7 @@ bool ActionManager::get_active(const action_path &path)
 
 bool ActionManager::get_has_separator(const action_path &path)
 {
-    Action *action = get_single_action_ptr_matching_path(path);
+    const auto action = get_single_action_ptr_matching_path(path);
 
     if (!action)
     {
@@ -531,7 +544,7 @@ bool ActionManager::get_has_separator(const action_path &path)
 
 bool ActionManager::get_menu_hidden(const action_path &path)
 {
-    Action *action = get_single_action_ptr_matching_path(path);
+    const auto action = get_single_action_ptr_matching_path(path);
 
     if (!action)
     {
@@ -746,25 +759,69 @@ std::vector<action_filter> ActionManager::get_segments(const action_filter &filt
 static action_filter normalize_filter_with_flags(const action_filter &filter, bool &has_separator, bool &menu_hidden)
 {
     auto parts = ActionManager::get_segments(filter);
+    bool has_legacy_hidden_prefix = false;
     for (size_t i = 0; i < parts.size(); ++i)
     {
         auto &part = parts[i];
-        part = normalize_action_segment(part);
 
         if (part.starts_with(ActionManager::MENU_HIDDEN_PREFIX))
         {
-            menu_hidden = true;
+            has_legacy_hidden_prefix = i == parts.size() - 1;
             part.erase(0, ActionManager::MENU_HIDDEN_PREFIX.size());
         }
 
-        if (i == parts.size() - 1 && part.ends_with(ActionManager::SEPARATOR_SUFFIX))
+        if (part.ends_with(ActionManager::SEPARATOR_SUFFIX))
         {
-            has_separator = true;
+            has_separator |= i == parts.size() - 1;
             part.resize(part.size() - ActionManager::SEPARATOR_SUFFIX.size());
         }
+
+        part = normalize_action_segment(part);
     }
+    menu_hidden |= has_legacy_hidden_prefix;
 
     std::erase_if(parts, [](const action_filter &part) { return part.empty(); });
+    if (!parts.empty() && parts.front() == "sm64-lua-redux")
+    {
+        parts.front() = "sm64luaredux";
+    }
+
+    if (parts.size() > 2 && parts.front() == "mupen64")
+    {
+        // Most built-in IDs follow directly from the old labels. These actions have IDs that differ from their labels.
+        const auto parent =
+            StrUtils::join_string(std::vector(parts.begin(), parts.end() - 1), ActionManager::SEGMENT_SEPARATOR);
+        const auto label = restore_display_periods(parts.back());
+        static constexpr struct
+        {
+            std::string_view parent;
+            std::string_view label;
+            std::string_view id;
+        } aliases[] = {
+            {"mupen64.file", "load-rom...", "load-rom"},
+            {"mupen64.emulation", "multi-frame-advance...", "multi-frame-advance-direct"},
+            {"mupen64.emulation", "multi-frame-advance+1", "multi-frame-advance-increment"},
+            {"mupen64.emulation", "multi-frame-advance-1", "multi-frame-advance-decrement"},
+            {"mupen64.emulation.save-state", "save-as-file...", "save-as-file"},
+            {"mupen64.emulation.load-state", "load-from-file...", "load-from-file"},
+            {"mupen64.movie", "start-movie-recording...", "start-movie-recording-direct"},
+            {"mupen64.movie", "start-movie-playback...", "start-movie-playback-direct"},
+            {"mupen64.utilities", "seek...", "seek"},
+            {"mupen64.utilities", "start-trace-logger...", "start-trace-logger"},
+            {"mupen64.utilities.video-capture", "start-capture...", "start-capture"},
+            {"mupen64.utilities.video-capture", "start-capture-from-preset...", "start-capture-from-preset"},
+            {"mupen64.lua-script", "load-script...", "load-script-direct"},
+        };
+        const auto alias = std::ranges::find_if(
+            aliases, [&](const auto &entry) { return entry.parent == parent && entry.label == label; });
+        if (alias != std::end(aliases))
+        {
+            parts.back() = alias->id;
+            if (has_legacy_hidden_prefix &&
+                (label == "load-rom..." || label == "seek..." || label == "start-capture..."))
+                parts.back() += "-direct";
+        }
+    }
     return StrUtils::join_string(parts, ActionManager::SEGMENT_SEPARATOR);
 }
 

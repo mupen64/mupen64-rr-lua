@@ -5,9 +5,14 @@
  */
 
 #include "Memory.hpp"
+
+#include "AudioStream.hpp"
+#include "Core/Types.hpp"
 #include "DMA.hpp"
 #include "FlashRAM.hpp"
+#include "Memory/TLB.hpp"
 #include "Pif.hpp"
+#include "R4300/Rom.hpp"
 #include "Summercart.hpp"
 #include <Core.hpp>
 #include <R4300/Interrupt.hpp>
@@ -16,7 +21,9 @@
 #include <R4300/R4300.hpp>
 #include <R4300/Recomph.hpp>
 #include <R4300/Timers.hpp>
-#include <R4300/VCR.hpp>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
 
 static int32_t frame;
 
@@ -1132,22 +1139,14 @@ void update_SP()
                 }
             }
 
-            // processDList();
             rsp_register.rsp_pc &= 0xFFF;
 
-            // NOTE: we increment this here, and not in vcr_updatescreen, since invocation of vcr_updatescreen depends
-            // on vi interrupts, which dont get generated if we skip rsp if that happens, then we never increment
-            // screen_updates and thus are stuck in incorrect state
-            // A game may submit several graphics tasks per frame, but only the first one starts a new frame.
-            // Counting every task would inflate the frame counter and the FPS reading, and would leave
-            // frame_skipped set from the last task, which suppresses both the rendering of the remaining tasks
-            // and the screen update at VI_INT.
             if (!g_r4300.frame_counted)
             {
                 g_r4300.frame_counted = true;
                 g_total_frames++;
                 g_core->cfg->total_frames++;
-                g_r4300.frame_skipped = timer_new_frame();
+                timer_new_frame();
             }
 
             g_core->rsp_do_rsp_cycles(100);
@@ -1185,8 +1184,8 @@ void update_SP()
                         int32_t end =
                             start + frameBufferInfos[i].width * frameBufferInfos[i].height * frameBufferInfos[i].size -
                             1;
-                        int32_t start1 = start;
-                        int32_t end1 = end;
+                        const int32_t first_page = start >> 12;
+                        const int32_t last_page = end >> 12;
                         start >>= 16;
                         end >>= 16;
                         for (j = start; j <= end; j++)
@@ -1208,15 +1207,7 @@ void update_SP()
                             writememd[0x8000 + j] = write_rdramFBd;
                             writememd[0xa000 + j] = write_rdramFBd;
                         }
-                        start <<= 4;
-                        end <<= 4;
-                        for (j = start; j <= end; j++)
-                        {
-                            if (j >= start1 && j <= end1)
-                                framebufferRead[j] = 1;
-                            else
-                                framebufferRead[j] = 0;
-                        }
+                        for (j = first_page; j <= last_page; j++) framebufferRead[j] = 1;
                         if (firstFrameBufferSetting)
                         {
                             firstFrameBufferSetting = 0;
@@ -1254,9 +1245,6 @@ void update_SP()
             add_interrupt_event(SP_INT, 0 /*100*/);
         }
         // g_core->log_info("unknown task type");
-        /*if (hle) execute_dlist();
-        //if (hle) processDList();
-        else sp_register.halt = 0;*/
     }
 }
 
@@ -1403,6 +1391,22 @@ void read_rdramd()
 {
     *rdword = ((uint64_t)(*(uint32_t *)(rdramb + (address & 0xFFFFFF))) << 32) |
               ((*(uint32_t *)(rdramb + (address & 0xFFFFFF) + 4)));
+}
+
+void sync_rdram_framebuffers()
+{
+    if (!g_core->video_fb_read || !g_core->video_fb_write || !g_core->video_fb_get_frame_buffer_info) return;
+
+    CoreFBInfo buffers[6]{};
+    g_core->video_fb_get_frame_buffer_info(buffers);
+    for (const auto &buffer : buffers)
+    {
+        const auto start = buffer.addr & addr_mask;
+        const auto end = start + static_cast<uint64_t>(buffer.width) * buffer.height * buffer.size;
+        if (!buffer.addr || end <= start || end > core_rdram_size) continue;
+
+        for (auto addr = start; addr < end; addr = (addr & ~0xFFFU) + 0x1000) g_core->video_fb_read(addr | 0x80000000);
+    }
 }
 
 void read_rdramFB()
@@ -2498,6 +2502,23 @@ void read_aid()
     *rdword = ((uint64_t)(*readai[*address_low]) << 32) | *readai[*address_low + 4];
 }
 
+static void ai_len_written()
+{
+    AudioStream::queue_dma();
+    g_core->audio_ai_len_changed();
+    g_core->callbacks.ai_len_changed();
+}
+
+static void set_ai_dacrate(uint32_t rate)
+{
+    if (ai_register.ai_dacrate == rate) return;
+
+    AudioStream::before_rate_change();
+    ai_register.ai_dacrate = rate;
+    g_core->audio_ai_dacrate_changed(g_sys_type);
+    g_core->callbacks.dacrate_changed(g_sys_type);
+}
+
 void write_ai()
 {
     uint32_t delay = 0;
@@ -2505,8 +2526,7 @@ void write_ai()
     {
     case 0x4:
         ai_register.ai_len = word;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2553,12 +2573,7 @@ void write_ai()
         return;
         break;
     case 0x10:
-        if (ai_register.ai_dacrate != word)
-        {
-            ai_register.ai_dacrate = word;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(word);
         return;
         break;
     }
@@ -2578,8 +2593,7 @@ void write_aib()
         temp = ai_register.ai_len;
         *((unsigned char *)&temp + ((*address_low & 3) ^ S8)) = g_byte;
         ai_register.ai_len = temp;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2632,12 +2646,7 @@ void write_aib()
     case 0x13:
         temp = ai_register.ai_dacrate;
         *((unsigned char *)&temp + ((*address_low & 3) ^ S8)) = g_byte;
-        if (ai_register.ai_dacrate != temp)
-        {
-            ai_register.ai_dacrate = temp;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(temp);
         return;
         break;
     }
@@ -2655,8 +2664,7 @@ void write_aih()
         temp = ai_register.ai_len;
         *((uint16_t *)((unsigned char *)&temp + ((*address_low & 3) ^ S16))) = hword;
         ai_register.ai_len = temp;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2705,12 +2713,7 @@ void write_aih()
     case 0x12:
         temp = ai_register.ai_dacrate;
         *((uint16_t *)((unsigned char *)&temp + ((*address_low & 3) ^ S16))) = hword;
-        if (ai_register.ai_dacrate != temp)
-        {
-            ai_register.ai_dacrate = temp;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(temp);
         return;
         break;
     }
@@ -2725,8 +2728,7 @@ void write_aid()
     case 0x0:
         ai_register.ai_dram_addr = dword >> 32;
         ai_register.ai_len = dword & 0xFFFFFFFF;
-        g_core->audio_ai_len_changed();
-        g_core->callbacks.ai_len_changed();
+        ai_len_written();
         switch (ROM_HEADER.Country_code & 0xFF)
         {
         case 0x44:
@@ -2772,12 +2774,7 @@ void write_aid()
         return;
         break;
     case 0x10:
-        if (ai_register.ai_dacrate != dword >> 32)
-        {
-            ai_register.ai_dacrate = dword >> 32;
-            g_core->audio_ai_dacrate_changed(g_sys_type);
-            g_core->callbacks.dacrate_changed(g_sys_type);
-        }
+        set_ai_dacrate(dword >> 32);
         ai_register.ai_bitrate = dword & 0xFFFFFFFF;
         return;
         break;

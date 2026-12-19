@@ -1,0 +1,126 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#pragma once
+
+#include <array>
+
+#include <QAbstractListModel>
+#include <QList>
+#include <QPointer>
+#include <QTimer>
+#include <qqmlintegration.h>
+
+#include <Core/Types.hpp>
+#include "LuaInstance.hpp"
+#include "EmuContext.hpp"
+#include "EmuDisplay.hpp"
+
+class LuaInstanceManager : public QAbstractListModel
+{
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(EmuContext *context READ context WRITE setContext NOTIFY contextChanged)
+    Q_PROPERTY(EmuDisplay *mainDisplay READ mainDisplay WRITE setMainDisplay NOTIFY mainDisplayChanged)
+    Q_PROPERTY(QList<LuaInstance *> instances READ instances NOTIFY instancesChanged)
+
+  public:
+    enum Roles
+    {
+        NameRole = Qt::DisplayRole,
+        PathRole = Qt::UserRole + 1,
+        RunningRole,
+        TrustedRole,
+        LogsRole,
+        LastErrorRole,
+        InstanceRole
+    };
+    Q_ENUM(Roles)
+
+    explicit LuaInstanceManager(QObject *parent = nullptr);
+    ~LuaInstanceManager() override;
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    int count() const { return static_cast<int>(m_instances.size()); }
+    QList<LuaInstance *> instances() const { return m_instances; }
+
+    EmuContext *context() const { return m_context; }
+    void setContext(EmuContext *ctx);
+
+    /** The display that scripts get from `emu.main_window()`. */
+    EmuDisplay *mainDisplay() const { return m_mainDisplay; }
+    void setMainDisplay(EmuDisplay *display);
+
+    Q_INVOKABLE LuaInstance *addInstance(const QString &path, bool autoStart = false);
+    Q_INVOKABLE void removeInstance(int index);
+    Q_INVOKABLE void removeInstance(LuaInstance *instance);
+    Q_INVOKABLE LuaInstance *get(int index) const;
+    Q_INVOKABLE LuaInstance *getByPath(const QString &path) const;
+
+    Q_INVOKABLE void startAll();
+    Q_INVOKABLE void stopAll();
+    Q_INVOKABLE void restartAll();
+    Q_INVOKABLE void clearAll();
+
+    template <LuaEvent Key, class... Args> void dispatchEvent(Args &&...args);
+
+    /** Runs `atpaint` for every script's windows now, ignoring their target frame rates; e.g. before a capture. */
+    void paintNow();
+
+  signals:
+    void countChanged();
+    void contextChanged();
+    void mainDisplayChanged();
+    void instancesChanged();
+    void instanceAdded(LuaInstance *instance);
+    void instanceRemoved(LuaInstance *instance);
+
+  private:
+    void connectInstance(LuaInstance *inst, int row);
+    void onHandlerCountChanged(LuaEvent key, int delta);
+    /** Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
+    void connectEvent(LuaEvent key);
+    /** Stops running scripts when emulation stops, remembering those to restart (hint restart_with_emu). */
+    void storeAndStopAll();
+    /** Restarts the scripts stopped by storeAndStopAll(). */
+    void restoreStored();
+
+    /** Runs `atpaint` for the windows that are due, or all of them if `force` is set. */
+    void paintAll(bool force);
+    /** Runs the paint clock while any script is running. */
+    void updatePaintClock();
+    /** Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
+    void followRefreshRate();
+
+    QList<LuaInstance *> m_instances;
+    QPointer<EmuContext> m_context{nullptr};
+    QPointer<EmuDisplay> m_mainDisplay{nullptr};
+
+    // handlers registered for each event across all instances
+    std::array<int, static_cast<size_t>(LuaEvent::NumKeys)> m_handlerCounts{};
+    std::array<QMetaObject::Connection, static_cast<size_t>(LuaEvent::NumKeys)> m_eventConnections;
+
+    // scripts stopped with emulation, restarted when it launches again
+    QList<QPointer<LuaInstance>> m_storedInstances;
+
+    // Drives `atpaint` independently of emulation, like the draw clock on Windows.
+    QTimer m_paintClock;
+    QMetaObject::Connection m_displayWindowConnection;
+    QMetaObject::Connection m_screenConnection;
+    QMetaObject::Connection m_refreshRateConnection;
+};
+
+template <LuaEvent Key, class... Args> void LuaInstanceManager::dispatchEvent(Args &&...args)
+{
+    for (auto *inst : m_instances)
+    {
+        if (inst->isRunning()) inst->dispatchEvent<Key>(std::forward<Args>(args)...);
+    }
+}

@@ -26,6 +26,7 @@ add_library(Mupen64RR_Core STATIC
     "Core.hpp"
     "Alloc.hpp"
     "Cheats.hpp"
+    "Memory/AudioStream.hpp"
     "Memory/PifLut.hpp"
     "Memory/DMA.hpp"
     "Memory/FlashRAM.hpp"
@@ -53,6 +54,7 @@ add_library(Mupen64RR_Core STATIC
     "Core.cpp"
     "Alloc.cpp"
     "Cheats.cpp"
+    "Memory/AudioStream.cpp"
     "Memory/PifLut.cpp"
     "Memory/DMA.cpp"
     "Memory/FlashRAM.cpp"
@@ -147,7 +149,6 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
 
         "${dynarec_dir}/Assemble.cpp"
         "${dynarec_dir}/GBc.cpp"
-        "${dynarec_dir}/GCop0.cpp"
         "${dynarec_dir}/GCop1.cpp"
         "${dynarec_dir}/GCop1D.cpp"
         "${dynarec_dir}/GCop1Helpers.cpp"

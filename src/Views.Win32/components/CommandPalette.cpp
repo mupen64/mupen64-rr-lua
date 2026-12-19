@@ -4,81 +4,33 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/ActionManager.hpp"
+#include "Common.Views/CommandPaletteItem.hpp"
+#include "Common.Views/Config.hpp"
+#include "Common.Views/OptionItem.hpp"
+#include "Common.Win32/ResizeAnchor.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Common/MiscHelpers.hpp"
+#include "Common/StrUtils.hpp"
+#include "Main.hpp"
 #include "RomBrowser.hpp"
+#include "WinDarkMode.h"
+#include <algorithm>
 #include <components/CommandPalette.hpp>
 #include <components/ConfigDialog.hpp>
 #include <action/AppActions.hpp>
 #include <components/ParameterPalette.hpp>
 #include <Common.Views/Messages.hpp>
 #include <HotkeyUtils.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <optional>
+#include <string>
+#include <variant>
+#include <vector>
 #include "CommandPalette.hpp"
-
-struct ListboxItem
-{
-    struct GroupData
-    {
-        std::string text;
-    };
-
-    struct ActionData
-    {
-        std::string text;
-        std::string path{};
-        std::string raw_display_name{};
-        std::string hotkey{};
-
-        bool enabled{};
-        bool active{};
-        bool activatable{};
-    };
-
-    struct OptionData
-    {
-        OptionItem *item{};
-    };
-
-    struct ROMData
-    {
-        RomBrowser::SimpleROMInfo rom{};
-    };
-
-    std::variant<GroupData, ActionData, OptionData, ROMData> data{};
-
-    static ListboxItem make_group(const std::string &group_name);
-    static ListboxItem make_action(const std::string &action, const std::string &group);
-    static ListboxItem make_option(OptionItem *item, const OptionGroup &group);
-    static ListboxItem make_option_group(const OptionGroup &options_group);
-    static ListboxItem make_rom(const RomBrowser::SimpleROMInfo &rom);
-
-    /**
-     * \return Whether the item is selectable.
-     */
-    [[nodiscard]] bool selectable() const;
-
-    /**
-     * \return Whether the item is enabled.
-     */
-    [[nodiscard]] bool enabled() const;
-
-    /**
-     * \return Whether the item matches the specified search query.
-     */
-    [[nodiscard]] bool matches_query(const std::string_view query) const;
-
-    /**
-     * \return The primary text to display for this item, if any.
-     */
-    [[nodiscard]] std::optional<std::string> get_primary_text() const;
-
-    /**
-     * \return The secondary text to display for this item, if any.
-     */
-    [[nodiscard]] std::optional<std::string> get_secondary_text() const;
-
-  private:
-    ListboxItem() = default;
-};
 
 struct CommandPaletteContext
 {
@@ -93,9 +45,9 @@ struct CommandPaletteContext
     bool dont_close_on_focus_loss{};
 
     // All items, built once when the command palette is shown.
-    std::vector<ListboxItem> all_items{};
+    std::vector<CommandPaletteItem> all_items{};
     // Currently displayed items, filtered by search query.
-    std::vector<ListboxItem> items{};
+    std::vector<CommandPaletteItem> items{};
 
     std::string search_query{};
     std::vector<std::string> actions{};
@@ -103,188 +55,6 @@ struct CommandPaletteContext
 };
 
 static CommandPaletteContext g_ctx{};
-
-/**
- * \brief Normalizes a string for comparison.
- */
-static std::string normalize(std::string str)
-{
-    std::ranges::transform(str, str.begin(), toupper);
-    str = StrUtils::ctrim_string(str);
-    return str;
-}
-
-ListboxItem ListboxItem::make_group(const std::string &group_name)
-{
-    ListboxItem item{};
-    item.data = GroupData{group_name};
-    return item;
-}
-
-ListboxItem ListboxItem::make_action(const std::string &action, const std::string &group)
-{
-    const auto hotkey = g_config.hotkeys.at(action);
-    const auto hotkey_str = hotkey.is_empty() ? "" : hotkey.to_string();
-
-    ListboxItem item{};
-    item.data = ActionData{.text = ActionManager::get_display_name(action),
-        .path = action,
-        .raw_display_name = ActionManager::get_display_name(action, true),
-        .hotkey = hotkey_str,
-        .enabled = ActionManager::get_enabled(action),
-        .active = ActionManager::get_active(action),
-        .activatable = ActionManager::get_activatability(action)};
-    return item;
-}
-
-ListboxItem ListboxItem::make_option(OptionItem *options_item, const OptionGroup &group)
-{
-    ListboxItem item{};
-    item.data = OptionData{.item = options_item};
-    return item;
-}
-
-ListboxItem ListboxItem::make_option_group(const OptionGroup &options_group)
-{
-    ListboxItem item{};
-    item.data = GroupData{.text = options_group.name};
-    return item;
-}
-
-ListboxItem ListboxItem::make_rom(const RomBrowser::SimpleROMInfo &rom)
-{
-    ListboxItem item{};
-    item.data = ROMData{.rom = rom};
-    return item;
-}
-
-bool ListboxItem::selectable() const
-{
-    if (!this->enabled()) return false;
-
-    if (std::holds_alternative<GroupData>(data))
-    {
-        return false;
-    }
-
-    if (std::holds_alternative<ActionData>(data))
-    {
-        return std::get<ActionData>(data).enabled;
-    }
-
-    if (std::holds_alternative<OptionData>(data))
-    {
-        return !std::get<OptionData>(data).item->get_readonly_reason().has_value();
-    }
-
-    return true;
-}
-
-bool ListboxItem::matches_query(const std::string_view query) const
-{
-    if (query.empty())
-    {
-        return true;
-    }
-
-    if (std::holds_alternative<GroupData>(data))
-    {
-        const auto &text = std::get<GroupData>(data).text;
-        const auto normalized_text = normalize(text);
-        return normalized_text.contains(query);
-    }
-
-    if (std::holds_alternative<ROMData>(data))
-    {
-        const auto &rom = std::get<ROMData>(data).rom;
-        const auto filename = std::filesystem::path(rom.path).filename().string();
-        const auto normalized_filename = normalize(filename);
-        return normalized_filename.contains(query);
-    }
-
-    if (std::holds_alternative<ActionData>(data))
-    {
-        const auto &action = std::get<ActionData>(data);
-        const auto normalized_text = normalize(action.text);
-        const auto normalized_path = normalize(action.path);
-        const auto normalized_display_name = normalize(action.raw_display_name);
-
-        return normalized_display_name.contains(query) || normalized_text.contains(query) ||
-               normalized_path.contains(query);
-    }
-
-    if (std::holds_alternative<OptionData>(data))
-    {
-        const auto &item = std::get<OptionData>(data).item;
-        const auto display_name = item->get_name();
-        const auto normalized_display_name = normalize(display_name);
-        return normalized_display_name.contains(query);
-    }
-
-    need(false, "Unknown listbox item type in matches_query");
-
-    return false;
-}
-
-std::optional<std::string> ListboxItem::get_primary_text() const
-{
-    if (std::holds_alternative<GroupData>(data))
-    {
-        return std::get<GroupData>(data).text;
-    }
-
-    if (std::holds_alternative<ROMData>(data))
-    {
-        const auto &rom = std::get<ROMData>(data).rom;
-        return std::filesystem::path(rom.path).filename().string();
-    }
-
-    if (std::holds_alternative<ActionData>(data))
-    {
-        const auto &action = std::get<ActionData>(data);
-        return action.text;
-    }
-
-    if (std::holds_alternative<OptionData>(data))
-    {
-        const auto &item = std::get<OptionData>(data).item;
-        return item->get_name();
-    }
-
-    return std::nullopt;
-}
-
-std::optional<std::string> ListboxItem::get_secondary_text() const
-{
-    if (std::holds_alternative<ActionData>(data))
-    {
-        const auto &action = std::get<ActionData>(data);
-        return action.hotkey;
-    }
-
-    if (std::holds_alternative<OptionData>(data))
-    {
-        const auto &item = std::get<OptionData>(data).item;
-        return item->get_value_name();
-    }
-
-    return std::nullopt;
-}
-
-bool ListboxItem::enabled() const
-{
-    if (std::holds_alternative<ActionData>(data))
-    {
-        return std::get<ActionData>(data).enabled;
-    }
-
-    if (std::holds_alternative<OptionData>(data))
-    {
-        return !std::get<OptionData>(data).item->get_readonly_reason().has_value();
-    }
-
-    return true;
-}
 
 /**
  * \brief Tries to invoke the item at the specified index. Closes the command palette if successful.
@@ -296,11 +66,11 @@ static bool try_invoke(int32_t i)
         return false;
     }
 
-    const auto item = reinterpret_cast<ListboxItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, i));
+    const auto item = reinterpret_cast<CommandPaletteItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, i));
 
-    if (std::holds_alternative<ListboxItem::ActionData>(item->data))
+    if (std::holds_alternative<CommandPaletteItem::ActionData>(item->data))
     {
-        const auto &action = std::get<ListboxItem::ActionData>(item->data);
+        const auto &action = std::get<CommandPaletteItem::ActionData>(item->data);
         const auto params = ActionManager::get_params(action.path);
 
         // If the action has parameters, we enter the parameter supplying flow.
@@ -316,9 +86,9 @@ static bool try_invoke(int32_t i)
         return true;
     }
 
-    if (std::holds_alternative<ListboxItem::OptionData>(item->data))
+    if (std::holds_alternative<CommandPaletteItem::OptionData>(item->data))
     {
-        const auto &option = std::get<ListboxItem::OptionData>(item->data);
+        const auto &option = std::get<CommandPaletteItem::OptionData>(item->data);
 
         // HACK: We want to keep the command palette open (in case the user cancels and wants to keep looking through
         // the command palette) while editing the option, but we also want to prevent it from closing
@@ -338,11 +108,11 @@ static bool try_invoke(int32_t i)
         return false;
     }
 
-    if (std::holds_alternative<ListboxItem::ROMData>(item->data))
+    if (std::holds_alternative<CommandPaletteItem::ROMData>(item->data))
     {
-        const auto &rom = std::get<ListboxItem::ROMData>(item->data);
+        const auto &rom = std::get<CommandPaletteItem::ROMData>(item->data);
         SendMessage(g_ctx.hwnd, WM_CLOSE, 0, 0);
-        AppActions::load_rom_from_path(rom.rom.path);
+        AppActions::load_rom_from_path(rom.path);
         return true;
     }
 
@@ -359,20 +129,24 @@ static bool try_change_hotkey(int32_t i)
         return false;
     }
 
-    const auto item = reinterpret_cast<ListboxItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, i));
+    const auto item = reinterpret_cast<CommandPaletteItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, i));
 
     if (!item->selectable())
     {
         return false;
     }
 
-    if (std::holds_alternative<ListboxItem::ActionData>(item->data))
+    if (std::holds_alternative<CommandPaletteItem::ActionData>(item->data))
     {
-        const auto &action = std::get<ListboxItem::ActionData>(item->data);
+        const auto &action = std::get<CommandPaletteItem::ActionData>(item->data);
 
-        Hotkey hotkey = g_config.hotkeys.at(action.path);
-        HotkeyUtils::show_prompt(g_main_ctx.hwnd, std::format("Choose a hotkey for {}", action.text), hotkey);
-        HotkeyUtils::try_associate_hotkey(g_main_ctx.hwnd, action.path, hotkey);
+        const auto previous_hotkey = g_config.hotkeys.at(action.path);
+        auto hotkey = previous_hotkey;
+        if (HotkeyUtils::show_prompt(g_main_ctx.hwnd, std::format("Choose a hotkey for {}", action.text), hotkey))
+        {
+            HotkeyUtils::try_associate_hotkey(g_main_ctx.hwnd, action.path, hotkey);
+            if (g_config.hotkeys.at(action.path) != previous_hotkey) AppConfig::save();
+        }
         return true;
     }
 
@@ -399,7 +173,7 @@ static int32_t find_index_of_first_selectable_item()
 /**
  * \brief Adds actions to the listbox item collection.
  */
-static void add_actions(const std::string_view query)
+static void add_actions()
 {
     // 1. Collect groups
     std::vector<std::string> unique_group_names;
@@ -437,11 +211,14 @@ static void add_actions(const std::string_view query)
         auto actions = ActionManager::get_actions_matching_filter(std::format("{}.*", group));
 
         auto segments = ActionManager::get_segments(group);
+        std::string prefix;
         for (auto &segment : segments)
         {
-            segment = ActionManager::get_display_name(segment, true);
+            if (!prefix.empty()) prefix += ActionManager::SEGMENT_SEPARATOR;
+            prefix += segment;
+            segment = ActionManager::get_display_name(prefix, true);
         }
-        const auto name = StrUtils::join_string(segments, std::format(" {} ", ActionManager::SEGMENT_SEPARATOR));
+        const auto name = StrUtils::join_string(segments, " > ");
 
         std::erase_if(actions, [&](const auto &action) {
             const auto action_segments = ActionManager::get_segments(action);
@@ -455,11 +232,11 @@ static void add_actions(const std::string_view query)
             continue;
         }
 
-        g_ctx.all_items.emplace_back(ListboxItem::make_group(name));
+        g_ctx.all_items.emplace_back(CommandPaletteItem::make_group(name));
 
         for (const auto &action : actions)
         {
-            g_ctx.all_items.emplace_back(ListboxItem::make_action(action, group));
+            g_ctx.all_items.emplace_back(CommandPaletteItem::make_action(action, g_config.hotkeys.at(action)));
         }
     }
 }
@@ -480,11 +257,11 @@ static void add_options()
             continue;
         }
 
-        g_ctx.all_items.emplace_back(ListboxItem::make_option_group(group));
+        g_ctx.all_items.emplace_back(CommandPaletteItem::make_group(group.name));
 
         for (auto &item : group.items)
         {
-            g_ctx.all_items.emplace_back(ListboxItem::make_option(&item, group));
+            g_ctx.all_items.emplace_back(CommandPaletteItem::make_option(item, group.name));
         }
     }
 }
@@ -494,11 +271,11 @@ static void add_options()
  */
 static void add_roms()
 {
-    g_ctx.all_items.emplace_back(ListboxItem::make_group("ROMs"));
+    g_ctx.all_items.emplace_back(CommandPaletteItem::make_group("ROMs"));
 
     for (const auto &rom : RomBrowser::get_discovered_roms())
     {
-        g_ctx.all_items.emplace_back(ListboxItem::make_rom(rom));
+        g_ctx.all_items.emplace_back(CommandPaletteItem::make_rom(rom.path));
     }
 }
 
@@ -508,9 +285,7 @@ static void add_roms()
 static void collect_items()
 {
     g_ctx.all_items = {};
-    const auto normalized_query = normalize(g_ctx.search_query);
-
-    add_actions(normalized_query);
+    add_actions();
     add_options();
     add_roms();
 }
@@ -522,18 +297,18 @@ static void refresh_listbox()
 {
     g_ctx.items = {};
 
-    const auto normalized_query = normalize(g_ctx.search_query);
+    const auto normalized_query = CommandPaletteItem::normalize_search_text(g_ctx.search_query);
     for (size_t i = 0; i < g_ctx.all_items.size(); i++)
     {
         const auto &item = g_ctx.all_items[i];
 
-        if (!std::holds_alternative<ListboxItem::GroupData>(item.data)) continue;
+        if (!std::holds_alternative<CommandPaletteItem::GroupData>(item.data)) continue;
 
-        std::vector<ListboxItem> matching_children;
+        std::vector<CommandPaletteItem> matching_children;
         for (size_t j = i + 1; j < g_ctx.all_items.size(); j++)
         {
             const auto &child_item = g_ctx.all_items[j];
-            if (std::holds_alternative<ListboxItem::GroupData>(child_item.data)) break;
+            if (std::holds_alternative<CommandPaletteItem::GroupData>(child_item.data)) break;
             if (child_item.matches_query(normalized_query)) matching_children.emplace_back(child_item);
         }
 
@@ -583,7 +358,7 @@ static void adjust_listbox_selection(const int32_t by)
             break;
         }
 
-        const auto item = reinterpret_cast<ListboxItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, new_index));
+        const auto item = reinterpret_cast<CommandPaletteItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, new_index));
 
         if (item->selectable())
         {
@@ -770,7 +545,8 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
         {
         case ODA_SELECT:
         case ODA_DRAWENTIRE: {
-            const auto item = reinterpret_cast<ListboxItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, pdis->itemID));
+            const auto item =
+                reinterpret_cast<CommandPaletteItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, pdis->itemID));
 
             const auto enabled = item->enabled();
 
@@ -797,20 +573,28 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
             FillRect(pdis->hDC, &pdis->rcItem, bg_brush);
 
             // 2. Draw the checkbox if applicable
-            const auto has_checkbox = std::holds_alternative<ListboxItem::ActionData>(item->data) &&
-                                      std::get<ListboxItem::ActionData>(item->data).activatable;
-            int checkbox_width = 0;
-            if (has_checkbox)
+            std::optional<bool> checked;
+            if (const auto *action = std::get_if<CommandPaletteItem::ActionData>(&item->data);
+                action && action->activatable)
             {
-                const auto &action = std::get<ListboxItem::ActionData>(item->data);
+                checked = action->active;
+            }
+            else if (const auto *option = std::get_if<CommandPaletteItem::OptionData>(&item->data);
+                option && option->item->type == OptionItem::Type::Bool)
+            {
+                checked = std::get<bool>(option->item->current_value.get());
+            }
+            int checkbox_width = 0;
+            if (checked.has_value())
+            {
                 int32_t state_id;
                 if (enabled)
                 {
-                    state_id = action.active ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL;
+                    state_id = *checked ? CBS_CHECKEDNORMAL : CBS_UNCHECKEDNORMAL;
                 }
                 else
                 {
-                    state_id = action.active ? CBS_CHECKEDDISABLED : CBS_UNCHECKEDDISABLED;
+                    state_id = *checked ? CBS_CHECKEDDISABLED : CBS_UNCHECKEDDISABLED;
                 }
 
                 SIZE checkbox_size{};
@@ -834,7 +618,7 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
             {
                 base_rc.left += checkbox_width + 4;
             }
-            if (std::holds_alternative<ListboxItem::GroupData>(item->data))
+            if (std::holds_alternative<CommandPaletteItem::GroupData>(item->data))
             {
                 base_rc.left = 4;
             }
@@ -860,9 +644,9 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
                     DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
             }
 
-            if (std::holds_alternative<ListboxItem::GroupData>(item->data))
+            if (std::holds_alternative<CommandPaletteItem::GroupData>(item->data))
             {
-                const auto group = std::get<ListboxItem::GroupData>(item->data);
+                const auto group = std::get<CommandPaletteItem::GroupData>(item->data);
                 HPEN pen = CreatePen(PS_SOLID, 1, GetSysColor(COLOR_3DSHADOW));
                 HGDIOBJ prev_obj = SelectObject(pdis->hDC, pen);
 

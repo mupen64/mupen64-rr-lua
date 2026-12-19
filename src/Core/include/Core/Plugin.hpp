@@ -115,8 +115,6 @@ extern "C"
         CoreDPCReg *dpc_register;
         CoreDPSReg *dps_register;
 
-        void(CALL *process_dlist)(void);
-
         /**
          * \brief Logs the specified message at the trace level.
          */
@@ -144,11 +142,6 @@ extern "C"
         CoreSpeedMode (*get_effective_speed_mode)();
 
         /**
-         * \brief See `CoreCtx::vr_get_frame_skipped`.
-         */
-        bool (*frame_skipped)();
-
-        /**
          * @brief Gets the path to the configuration directory, as a UTF-8 string.
          *
          * Writes the path to the configuration directory to `data`, provided that there is
@@ -171,6 +164,13 @@ extern "C"
          * \param height The desired height of the window.
          */
         void (*request_size)(uint32_t width, uint32_t height);
+
+        /**
+         * \brief Notifies the host that input was applied for a controller.
+         * \param controller_index The index of the controller that received the input.
+         * \param buttons The input that was applied to the controller.
+         */
+        void (*apply_input)(uint8_t controller_index, CoreButtons buttons);
 
         PluginInit() = default;
         PluginInit(const PluginInit &) = delete;
@@ -244,9 +244,14 @@ extern "C"
     typedef void(CALL *PtrShowConfig)(WindowHandle parent_window);
     typedef void(CALL *PtrGetWindows)(WindowHandle *windows, size_t *count);
 
-    typedef void(CALL *PtrProcessDList)();
     typedef void(CALL *PtrProcessRDPList)();
     typedef void(CALL *PtrReadVideo)(void *buffer, int32_t *width, int32_t *height);
+    typedef uint64_t(CALL *PtrGetVideoSequence)();
+    typedef void(CALL *PtrVerticalInterrupt)();
+
+    typedef void(CALL *PtrFBRead)(uint32_t addr);
+    typedef void(CALL *PtrFBWrite)(uint32_t addr, uint32_t size);
+    typedef void(CALL *PtrFBGetFrameBufferInfo)(CoreFBInfo info[6]);
 
     typedef void(CALL *PtrAIDacrateChanged)(CoreSystemType system_type);
     typedef void(CALL *PtrAILenChanged)();
@@ -300,12 +305,6 @@ EXPORT void CALL M64RRGetWindows(::M64RRSpec::WindowHandle *windows, size_t *cou
 // ---
 
 /**
- * \brief Processes high-level display lists.
- * \note This should only be implemented for HLE graphics plugins.
- */
-EXPORT void CALL M64RRProcessDList(void);
-
-/**
  * \brief Processes low-level display lists.
  * \note This should only be implemented for LLE graphics plugins.
  */
@@ -313,11 +312,43 @@ EXPORT void CALL M64RRProcessRDPList(void);
 
 /**
  * \brief Reads video data.
- * \param buffer The buffer to store the video data. Can be `nullptr`.
+ * \param buffer The destination for the latest frame. Pass `nullptr` to query dimensions without requesting pixels.
  * \param width The width of the video. Can be `nullptr`.
  * \param height The height of the video. Can be `nullptr`.
  */
 EXPORT void CALL M64RRReadVideo(void *buffer, int32_t *width, int32_t *height);
+
+/**
+ * \brief Gets a number that changes whenever the frame `M64RRReadVideo` would return changes.
+ * \note Lets the frontend skip reading back unchanged frames and tell frames produced after a point in time (e.g. a
+ * savestate load) apart from older ones.
+ * \threadsafe This function is thread-safe.
+ */
+EXPORT uint64_t CALL M64RRGetVideoSequence(void);
+
+/**
+ * \brief Called on VI.
+ */
+EXPORT void CALL M64RRVerticalInterrupt(void);
+
+/**
+ * \brief Notifies the plugin of a framebuffer read.
+ * \param addr The address being read.
+ */
+EXPORT void CALL M64RRFBRead(uint32_t addr);
+
+/**
+ * \brief Notifies the plugin of a framebuffer write.
+ * \param addr The address being written.
+ * \param size The size of the write in bytes.
+ */
+EXPORT void CALL M64RRFBWrite(uint32_t addr, uint32_t size);
+
+/**
+ * \brief Retrieves information about up to six framebuffers.
+ * \param info The array to receive framebuffer information.
+ */
+EXPORT void CALL M64RRFBGetFrameBufferInfo(::CoreFBInfo info[6]);
 
 /**
  * \brief Called when the audio DAC rate changes.

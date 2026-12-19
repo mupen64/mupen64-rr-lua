@@ -6,13 +6,40 @@
 
 // ReSharper disable CppCStyleCast
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common/VersionNameHelpers.hpp"
+#include "Main.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <memory>
+#include <plugin/ZEPlugin.hpp>
+
+#include <Common/Assert.hpp>
+
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
-#include <components/MGECompositor.hpp>
+#include <components/Statusbar.hpp>
+#include <plugin/Plugin.hpp>
+
+#include <Common/Assert.hpp>
+#include <string.h>
+
+#include <Core/Types.hpp>
+#include <Core/Plugin.hpp>
+#include <Common.Views/Config.hpp>
+#include <Common.Views/IDialogService.hpp>
+
+#include <Views.Win32/ZESpec.h>
 #include <components/Statusbar.hpp>
 #include <plugin/Plugin.hpp>
 #include <plugin/ZEPlugin.hpp>
+#include <string>
+#include <string_view>
+#include <utility>
 
 ZESpec::VideoPluginInfo dummy_video_info{};
 ZESpec::AudioPluginInfo dummy_audio_info{};
@@ -226,6 +253,9 @@ void ZEPlugin::initiate(ZESpecFuncs &funcs)
             "ReadScreen");
         FUNC(funcs.video_get_video_size, ZESpec::GETVIDEOSIZE, nullptr, "mge_get_video_size");
         FUNC(funcs.video_read_video, ZESpec::READVIDEO, nullptr, "mge_read_video2");
+        funcs.video_get_video_sequence = nullptr;
+        funcs.video_vertical_interrupt = nullptr;
+        funcs.video_reads_on_demand = false;
         FUNC(funcs.video_fb_read, ZESpec::FBREAD, dummy_fb_read, "FBRead");
         FUNC(funcs.video_fb_write, ZESpec::FBWRITE, dummy_fb_write, "FBWrite");
         FUNC(funcs.video_fb_get_frame_buffer_info, ZESpec::FBGETFRAMEBUFFERINFO, dummy_fb_get_framebuffer_info,

@@ -4,9 +4,24 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
-
+#include "Common.Views/App.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include "lua/LuaTypes.hpp"
+#include "lua/LuaWindow.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <expected>
+#include <format>
+#include <functional>
+#include <lua.hpp>
 #include <lua/LuaRealmManager.hpp>
+
+#include <memory>
+#include <queue>
+
+#include <Common/Assert.hpp>
+#include <string>
 
 #define RET_IF_NOT_REGISTERED(key)                                                                                     \
     do                                                                                                                 \
@@ -163,8 +178,8 @@ static void unregister_function(lua_State *L, LuaRealmManager::callback_key key)
         lua_pop(L, 1);
         lua_newtable(L);
     }
-    int n = luaL_len(L, -1);
-    for (LUA_INTEGER i = 0; i < n; i++)
+    lua_Integer n = luaL_len(L, -1);
+    for (lua_Integer i = 0; i < n; i++)
     {
         lua_pushinteger(L, 1 + i);
         lua_gettable(L, -2);
@@ -405,13 +420,7 @@ std::string LuaRealm::query_hint(const std::string &name)
 
 std::expected<void, std::string> LuaRealm::try_set_hint(const std::string &name, const std::string &value)
 {
-    if (!LUA_HINTS.contains(name)) return std::unexpected(std::format("Unknown hint '{}'", name));
-
-    const auto &hint = LUA_HINTS.at(name);
-    const auto valid = std::find(hint.second.begin(), hint.second.end(), value) != hint.second.end();
-    if (!valid)
-        return std::unexpected(
-            std::format("Invalid value '{}' for hint '{}'. Allowed values: {}", value, name, hint.second));
+    if (auto result = lua_check_hint(name, value); !result) return result;
 
     m_hints[name] = value;
     return {};

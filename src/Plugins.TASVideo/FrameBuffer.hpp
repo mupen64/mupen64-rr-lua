@@ -7,7 +7,7 @@
 #pragma once
 
 #include "Types.hpp"
-#include "Textures.h"
+#include "Textures.hpp"
 
 struct FrameBuffer
 {
@@ -30,7 +30,6 @@ extern FrameBufferInfo frameBuffer;
 
 void FrameBuffer_Init();
 void FrameBuffer_Destroy();
-void FrameBuffer_SaveBuffer(u32 address, u16 size, u16 width, u16 height);
 void FrameBuffer_RenderBuffer(u32 address);
 void FrameBuffer_RestoreBuffer(u32 address, u16 size, u16 width);
 void FrameBuffer_RemoveBuffer(u32 address);

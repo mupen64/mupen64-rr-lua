@@ -4,12 +4,45 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Views/Hotkey.hpp"
+#include "Common.Win32/JoystickControl.hpp"
 #include "Common.hpp"
+#include "Common/Assert.hpp"
+#include "Common/IOUtils.hpp"
+#include "Common/MiscHelpers.hpp"
+#include "Common/VersionNameHelpers.hpp"
+#include "Core/API.hpp"
+#include "Core/Types.hpp"
+#include "Loggers.hpp"
+#include "WinDarkMode.h"
+#include "lua/LuaTypes.hpp"
+#include <Main.hpp>
 
-#include <Common.Views/ActionManager.hpp>
+#include <Common/I18n.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
+#include <Common.Views/SavestateSlots.hpp>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_hints.h>
+#include <SDL3/SDL_init.h>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <charconv>
+#include <clocale>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cwctype>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <optional>
 #include <plugin/Plugin.hpp>
 #include <ThreadPool.hpp>
 #include <CaptureManager.hpp>
@@ -17,10 +50,11 @@
 #include <action/ActionMenu.hpp>
 #include <action/AppActions.hpp>
 #include <components/CLI.hpp>
+#include <components/Cheats.hpp>
 #include <components/CommandPalette.hpp>
 #include <components/ParameterPalette.hpp>
 #include <components/Toasts.hpp>
-#include <components/ConfigDialog.hpp>
+#include <Common.Win32/DropTarget.hpp>
 #include <components/CrashManager.hpp>
 #include <components/Dispatcher.hpp>
 #include <components/HotkeyTracker.hpp>
@@ -35,7 +69,10 @@
 #include <lua/LuaRendererManager.hpp>
 #include <lua/LuaDialog.hpp>
 #include <HotkeyUtils.hpp>
-#include <spdlog/sinks/basic_file_sink.h>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 // Throwaway actions which can be spammed get keys as to not clog up the async executor queue
 #define ASYNC_KEY_CLOSE_ROM (1)
@@ -45,14 +82,15 @@
 
 MainContext g_main_ctx{};
 
-bool g_frame_changed = true;
 static bool g_sdl_initialized = false;
 
 constexpr UINT_PTR sdl_timer_id = 1;
-MMRESULT g_ui_timer;
+constexpr UINT render_stopped_message = WM_USER + 27;
+constexpr UINT default_refresh_rate = 60;
+std::jthread g_render_thread;
+static std::atomic_bool g_refresh_rate_invalidated{true};
 bool g_paused_before_focus;
 bool g_vis_since_input_poll_warning_dismissed;
-bool g_emu_starting;
 DWORD g_ui_thread_id{};
 static std::unordered_map<HWND, std::array<bool, 3>> awaiting_triple_click;
 ULONG_PTR gdi_plus_token;
@@ -117,89 +155,10 @@ std::string get_mupen_name(bool simple)
 
     if (simple)
     {
-        return BASE_NAME CURRENT_VERSION VERSION_SUFFIX;
+        return BASE_NAME MUPEN64RR_DISPLAY_VERSION;
     }
 
-    return BASE_NAME CURRENT_VERSION VERSION_SUFFIX ARCH_INFO BUILD_TARGET_INFO;
-}
-
-const char *get_input_text()
-{
-    static char text[1024]{};
-    memset(text, 0, sizeof(text));
-
-    CoreButtons b = g_main_ctx.last_controller_data[0];
-    sprintf(text, "(%d, %d) ", b.x, b.y);
-    if (b.start) strcat(text, "S");
-    if (b.z) strcat(text, "Z");
-    if (b.a) strcat(text, "A");
-    if (b.b) strcat(text, "B");
-    if (b.l) strcat(text, "L");
-    if (b.r) strcat(text, "R");
-    if (b.cu || b.cd || b.cl || b.cr)
-    {
-        strcat(text, " C");
-        if (b.cu) strcat(text, "^");
-        if (b.cd) strcat(text, "v");
-        if (b.cl) strcat(text, "<");
-        if (b.cr) strcat(text, ">");
-    }
-    if (b.du || b.dd || b.dl || b.dr)
-    {
-        strcat(text, "D");
-        if (b.du) strcat(text, "^");
-        if (b.dd) strcat(text, "v");
-        if (b.dl) strcat(text, "<");
-        if (b.dr) strcat(text, ">");
-    }
-    return text;
-}
-
-const char *get_status_text()
-{
-    static char text[1024]{};
-    memset(text, 0, sizeof(text));
-
-    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
-
-    const auto index_adjustment = g_config.vcr_0_index ? 1 : 0;
-    const auto current_sample = info.current_sample;
-    const auto current_vi = g_main_ctx.core_ctx->vcr_get_current_vi();
-    const auto is_before_start = static_cast<int64_t>(current_sample) - static_cast<int64_t>(index_adjustment) < 0;
-
-    if (g_main_ctx.core_ctx->vcr_get_warp_modify_status())
-    {
-        sprintf(text, "Warping (%.2f%%)",
-            (double)current_sample / (double)g_main_ctx.core_ctx->vcr_get_length_samples() * 100.0);
-        return text;
-    }
-
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording)
-    {
-        if (is_before_start)
-        {
-            memset(text, 0, sizeof(text));
-        }
-        else
-        {
-            sprintf(text, "%d (%d) ", current_vi, current_sample - index_adjustment);
-        }
-    }
-
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Playback)
-    {
-        if (is_before_start)
-        {
-            memset(text, 0, sizeof(text));
-        }
-        else
-        {
-            sprintf(text, "%d / %d (%d / %d) ", current_vi, g_main_ctx.core_ctx->vcr_get_length_vis(),
-                current_sample - index_adjustment, g_main_ctx.core_ctx->vcr_get_length_samples());
-        }
-    }
-
-    return text;
+    return BASE_NAME MUPEN64RR_DISPLAY_VERSION ARCH_INFO BUILD_TARGET_INFO;
 }
 
 std::filesystem::path get_summercart_path()
@@ -209,10 +168,7 @@ std::filesystem::path get_summercart_path()
 
 std::filesystem::path get_st_with_slot_path(const size_t slot)
 {
-    const auto hdr = g_main_ctx.core_ctx->vr_get_rom_header();
-    const auto fname = std::format("{} {}.st{}", IOUtils::rom_name_to_string((const char *)hdr->nom),
-        g_main_ctx.core_ctx->vr_country_code_to_country_name(hdr->Country_code), slot);
-    return AppConfig::save_directory() / fname;
+    return AppConfig::save_directory() / SavestateSlots::filename_for_slot(*g_main_ctx.core_ctx, slot);
 }
 
 void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
@@ -224,25 +180,22 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
     if (info.medium == CoreSTMedium::Path)
     {
-        const auto &fname = info.params.path.filename().string();
-        const bool is_slot = fname.find(".st") != std::string::npos && std::isdigit(fname.back());
-
-        if (is_slot)
+        if (const auto slot =
+                SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
-            const size_t slot = std::stoul(fname.substr(fname.size() - 1));
-
             switch (info.result)
             {
             case CoreResult::Res_Ok:
-                Statusbar::post(std::format("{} slot {}", info.job == CoreSTJob::Save ? "Saved" : "Loaded", slot + 1));
-                break;
             case CoreResult::Res_Cancelled:
-                Statusbar::post(std::format("Cancelled {}", info.job == CoreSTJob::Save ? "save" : "load"));
                 break;
-            default:
-                Statusbar::post(
-                    std::format("Failed to {} slot {}", info.job == CoreSTJob::Save ? "save" : "load", slot + 1));
+            default: {
+                const bool saving = info.job == CoreSTJob::Save;
+                DialogService::show_notification(saving ? ViewNotificationId::savestate_slot_save_failed
+                                                        : ViewNotificationId::savestate_slot_load_failed,
+                    std::format("Failed to {} slot {}", saving ? "save" : "load", *slot + 1), std::nullopt,
+                    CoreMessageTone::Error);
                 break;
+            }
             }
             return;
         }
@@ -250,11 +203,7 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
         switch (info.result)
         {
         case CoreResult::Res_Ok:
-            Statusbar::post(std::format(
-                "{} {}", info.job == CoreSTJob::Save ? "Saved" : "Loaded", info.params.path.filename().string()));
-            break;
         case CoreResult::Res_Cancelled:
-            Statusbar::post(std::format("Cancelled {}", info.job == CoreSTJob::Save ? "save" : "load"));
             break;
         default: {
             const auto message =
@@ -268,21 +217,9 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
     }
 }
 
-void ai_len_changed()
-{
-    if (!CaptureManager::is_capturing())
-    {
-        return;
-    }
-
-    CaptureManager::ai_len_changed();
-}
-
 static std::string get_titlebar_text()
 {
     auto text = get_mupen_name();
-
-    if (g_emu_starting) text += " - Starting...";
 
     if (g_main_ctx.core_ctx->vr_get_launched())
         text += std::format(" - {}", IOUtils::rom_name_to_string(g_main_ctx.core_ctx->vr_get_rom_header()->nom));
@@ -312,8 +249,8 @@ static void update_titlebar()
 void on_script_started(std::filesystem::path value)
 {
     g_main_ctx.dispatcher->invoke([=] {
-        RecentMenu::add(AppActions::RECENT_SCRIPTS, g_config.recent_lua_script_paths, value.string(),
-            g_config.is_recent_scripts_frozen);
+        RecentMenu::add(
+            AppActions::RECENT_SCRIPTS, g_config.recent_lua_script_paths, value, g_config.is_recent_scripts_frozen);
     });
 }
 
@@ -321,21 +258,13 @@ void on_task_changed(CoreVCRTask value)
 {
     g_main_ctx.dispatcher->invoke([=] {
         static auto previous_value = value;
-        if (!vcr_is_task_recording(value) && vcr_is_task_recording(previous_value))
-        {
-            Statusbar::post("Recording stopped");
-        }
-        if (!task_is_playback(value) && task_is_playback(previous_value))
-        {
-            Statusbar::post("Playback stopped");
-        }
 
         if ((vcr_is_task_recording(value) && !vcr_is_task_recording(previous_value)) ||
             task_is_playback(value) && !task_is_playback(previous_value) &&
                 !g_main_ctx.core_ctx->vcr_get_path().empty())
         {
-            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths,
-                g_main_ctx.core_ctx->vcr_get_path().string(), g_config.is_recent_movie_paths_frozen);
+            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths, g_main_ctx.core_ctx->vcr_get_path(),
+                g_config.is_recent_movie_paths_frozen);
         }
 
         update_titlebar();
@@ -378,8 +307,8 @@ void on_emu_launched_changed(bool value)
             const auto rom_path = g_main_ctx.core_ctx->vr_get_rom_path();
             if (!rom_path.empty())
             {
-                RecentMenu::add(AppActions::RECENT_ROMS, g_config.recent_rom_paths, rom_path.string(),
-                    g_config.is_recent_rom_paths_frozen);
+                RecentMenu::add(
+                    AppActions::RECENT_ROMS, g_config.recent_rom_paths, rom_path, g_config.is_recent_rom_paths_frozen);
             }
 
             LuaDialog::restore();
@@ -422,20 +351,6 @@ void on_capturing_changed(bool value)
     });
 }
 
-void on_speed_modifier_changed(int32_t value)
-{
-    const auto vis_per_second =
-        g_main_ctx.core_ctx->vr_get_vis_per_second(g_main_ctx.core_ctx->vr_get_rom_header()->Country_code);
-    const auto effective_vis_per_second = (double)vis_per_second * ((double)value / 100.0);
-
-    Statusbar::post(std::format("Speed limit: {}% ({:.0f} VI/s)", value, effective_vis_per_second));
-}
-
-void on_emu_paused_changed(bool)
-{
-    g_frame_changed = true;
-}
-
 void on_vis_since_input_poll_exceeded()
 {
     if (g_vis_since_input_poll_warning_dismissed)
@@ -456,19 +371,14 @@ void on_vis_since_input_poll_exceeded()
     g_vis_since_input_poll_warning_dismissed = true;
 }
 
-void on_movie_loop_changed(bool value)
-{
-    Statusbar::post(value ? "Movies restart after ending" : "Movies stop after ending");
-}
-
 void on_config_loaded()
 {
     RomBrowser::build();
 
     WinDarkMode::Theme theme = WinDarkMode::Theme::System;
-    if (g_config.theme == 0)
+    if (g_config.theme == Config::Theme::Light)
         theme = WinDarkMode::Theme::Light;
-    else if (g_config.theme == 1)
+    else if (g_config.theme == Config::Theme::Dark)
         theme = WinDarkMode::Theme::Dark;
 
     if (g_main_ctx.wine)
@@ -480,12 +390,6 @@ void on_config_loaded()
     WinDarkMode::set(theme);
 }
 
-void on_config_needs_patching(Config &cfg)
-{
-    // HACK: Wine doesn't implement DComp well enough yet, so force GDI
-    if (g_main_ctx.wine) cfg.presenter_type = (int32_t)Config::PresenterType::GDI;
-}
-
 void on_seek_completed()
 {
     LuaRealmManager::instance().call_seek_completed();
@@ -494,14 +398,6 @@ void on_seek_completed()
 void on_warp_modify_status_changed(bool value)
 {
     LuaRealmManager::instance().call_warp_modify_status_changed(value);
-}
-
-void on_emu_starting_changed(bool value)
-{
-    g_main_ctx.dispatcher->invoke([=] {
-        g_emu_starting = value;
-        update_titlebar();
-    });
 }
 
 WindowInfo get_window_info()
@@ -672,49 +568,69 @@ void handle_lua_window_events(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPa
     }
 }
 
+namespace
+{
+enum class DroppedFileType
+{
+    Unsupported,
+    Rom,
+    Movie,
+    Savestate,
+    Lua,
+    Cheats,
+};
+
+DroppedFileType dropped_file_type(const std::filesystem::path &path)
+{
+    const auto extension = MiscHelpers::to_lower(IOUtils::to_utf8_string(path.extension().wstring()));
+    if (extension == ".n64" || extension == ".z64" || extension == ".v64" || extension == ".rom")
+        return DroppedFileType::Rom;
+    if (extension == ".m64") return DroppedFileType::Movie;
+    if (extension == ".st" || extension == ".savestate" || SavestateSlots::slot_from_extension(extension))
+        return DroppedFileType::Savestate;
+    if (extension == ".lua") return DroppedFileType::Lua;
+    if (extension == ".cht") return DroppedFileType::Cheats;
+    return DroppedFileType::Unsupported;
+}
+
+void load_dropped_file(const std::filesystem::path &path)
+{
+    switch (dropped_file_type(path))
+    {
+    case DroppedFileType::Rom:
+        AppActions::load_rom_from_path(path);
+        break;
+    case DroppedFileType::Movie:
+        AppActions::set_movie_readonly(true);
+        ThreadPool::submit_task([path] {
+            auto result = g_main_ctx.core_ctx->vcr_start_playback(path);
+            CoreUtils::show_error_dialog_for_result(result);
+        });
+        break;
+    case DroppedFileType::Savestate:
+        if (!g_main_ctx.core_ctx->vr_get_launched()) break;
+        g_main_ctx.core_ctx->vr_wait_increment();
+        ThreadPool::submit_task([path] {
+            g_main_ctx.core_ctx->vr_wait_decrement();
+            g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+        });
+        break;
+    case DroppedFileType::Lua:
+        LuaDialog::start_and_add_if_needed(path);
+        break;
+    case DroppedFileType::Cheats:
+        Cheats::import_file(path);
+        break;
+    case DroppedFileType::Unsupported:
+        break;
+    }
+}
+} // namespace
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 {
     switch (Message)
     {
-    case WM_DROPFILES: {
-        auto drop = (HDROP)wParam;
-        char fname[MAX_PATH] = {0};
-        DragQueryFile(drop, 0, fname, std::size(fname));
-        DragFinish(drop);
-
-        std::filesystem::path path = fname;
-        std::string extension = MiscHelpers::to_lower(path.extension().string());
-
-        if (extension == ".n64" || extension == ".z64" || extension == ".v64" || extension == ".rom")
-        {
-            AppActions::load_rom_from_path(path);
-        }
-        else if (extension == ".m64")
-        {
-            g_config.core.vcr_readonly = true;
-            Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
-            ThreadPool::submit_task([fname] {
-                auto result = g_main_ctx.core_ctx->vcr_start_playback(fname);
-                CoreUtils::show_error_dialog_for_result(result);
-            });
-        }
-        else if (extension == ".st" || extension == ".savestate" || extension == ".st0" || extension == ".st1" ||
-                 extension == ".st2" || extension == ".st3" || extension == ".st4" || extension == ".st5" ||
-                 extension == ".st6" || extension == ".st7" || extension == ".st8" || extension == ".st9")
-        {
-            if (!g_main_ctx.core_ctx->vr_get_launched()) break;
-            g_main_ctx.core_ctx->vr_wait_increment();
-            ThreadPool::submit_task([=] {
-                g_main_ctx.core_ctx->vr_wait_decrement();
-                g_main_ctx.core_ctx->st_do_file(fname, CoreSTJob::Load, nullptr, false);
-            });
-        }
-        else if (extension == ".lua")
-        {
-            LuaDialog::start_and_add_if_needed(path);
-        }
-        break;
-    }
     case WM_KEYDOWN:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_down(wParam, lParam);
@@ -758,11 +674,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_NOTIFY: {
         if (wParam == IDC_ROMLIST)
         {
-            RomBrowser::notify(lParam);
+            return RomBrowser::notify(lParam);
         }
         return 0;
     }
     case WM_MOVE: {
+        g_refresh_rate_invalidated = true;
         PluginUtil::move_screen(wParam, lParam);
 
         if (IsIconic(g_main_ctx.hwnd))
@@ -778,12 +695,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 
         Messenger::broadcast<Messenger::Message::MainWindowMoved>();
         Toasts::relayout();
+        DropTarget::relayout(hwnd);
 
         break;
     }
     case WM_SIZE: {
+        g_refresh_rate_invalidated = true;
         SendMessage(Statusbar::hwnd(), WM_SIZE, 0, 0);
         Toasts::relayout();
+        DropTarget::relayout(hwnd);
         RECT rect{};
         GetClientRect(g_main_ctx.hwnd, &rect);
         Messenger::broadcast<Messenger::Message::SizeChanged>(
@@ -808,6 +728,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 
         break;
     }
+    case WM_DISPLAYCHANGE:
+        g_refresh_rate_invalidated = true;
+        return DefWindowProc(hwnd, Message, wParam, lParam);
     case WM_FOCUS_MAIN_WINDOW:
         SetFocus(g_main_ctx.hwnd);
         break;
@@ -836,6 +759,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
         return 0;
     case WM_DESTROY:
+        g_config.silenced_notifications.clear();
         KillTimer(hwnd, sdl_timer_id);
         PostQuitMessage(0);
         return 0;
@@ -845,9 +769,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
             if (realm->main_window && !realm->main_window->close()) realm->stop();
         // This needs the UI thread to still be responsive.
         LuaRendererManager::instance().stop();
-        DestroyWindow(hwnd);
-        break;
+        // Keep pumping messages while DXGI finishes using the compositor window.
+        g_render_thread.request_stop();
+        return 0;
     }
+    case render_stopped_message:
+        DestroyWindow(hwnd);
+        return 0;
     case WM_CLOSE:
         if (!confirm_user_exit()) return 0;
 
@@ -922,49 +850,47 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     return 0;
 }
 
-static void CALLBACK invalidate_callback(UINT, UINT, DWORD_PTR, DWORD_PTR, DWORD_PTR)
+UINT Main::screen_refresh_rate()
 {
-    g_main_ctx.core_ctx->vr_invalidate_visuals();
+    static std::mutex mutex;
+    static UINT refresh_rate = default_refresh_rate;
+    const std::lock_guard lock(mutex);
+    if (!g_refresh_rate_invalidated.exchange(false)) return refresh_rate;
 
-    static std::chrono::high_resolution_clock::time_point last_statusbar_update =
-        std::chrono::high_resolution_clock::now();
-    std::chrono::high_resolution_clock::time_point time = std::chrono::high_resolution_clock::now();
+    const HMONITOR monitor = MonitorFromWindow(g_main_ctx.hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEX monitor_info{};
+    monitor_info.cbSize = sizeof(monitor_info);
+    DEVMODE display_mode{};
+    display_mode.dmSize = sizeof(display_mode);
 
-    if (g_frame_changed)
+    refresh_rate = default_refresh_rate;
+    if (monitor && GetMonitorInfo(monitor, &monitor_info) &&
+        EnumDisplaySettings(monitor_info.szDevice, ENUM_CURRENT_SETTINGS, &display_mode) &&
+        display_mode.dmDisplayFrequency > 1)
+        refresh_rate = display_mode.dmDisplayFrequency;
+
+    return refresh_rate;
+}
+
+static void render_thread_proc(const std::stop_token &stop)
+{
+    using clock = std::chrono::steady_clock;
+
+    auto next = clock::now();
+    while (!stop.stop_requested())
     {
-        Statusbar::post(get_input_text(), Statusbar::Section::Input);
+        PluginUtil::refresh_screen();
+        MGECompositor::present();
 
-        if (CaptureManager::is_capturing())
-        {
-            if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Idle)
-            {
-                Statusbar::post(std::format("{}", CaptureManager::get_video_frame()), Statusbar::Section::VCR);
-            }
-            else
-            {
-                Statusbar::post(std::format("{}({})", get_status_text(), CaptureManager::get_video_frame()),
-                    Statusbar::Section::VCR);
-            }
-        }
-        else
-        {
-            Statusbar::post(get_status_text(), Statusbar::Section::VCR);
-        }
-
-        g_frame_changed = false;
+        const auto refresh_rate =
+            PluginUtil::video_reads_on_demand() ? Main::screen_refresh_rate() : default_refresh_rate;
+        next += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / refresh_rate));
+        next = std::max(next, clock::now());
+        std::this_thread::sleep_until(next);
     }
 
-    // We throttle FPS and VI/s visual updates to 1 per second, so no unstable values are displayed
-    if (time - last_statusbar_update > std::chrono::seconds(1))
-    {
-        float fps, vis;
-        g_main_ctx.core_ctx->vr_get_timings(fps, vis);
-
-        Statusbar::post(std::format("FPS: {:.1f}", fps), Statusbar::Section::FPS);
-        Statusbar::post(std::format("VI/s: {:.1f}", vis), Statusbar::Section::VIs);
-
-        last_statusbar_update = time;
-    }
+    MGECompositor::release_render_resources();
+    PostMessage(g_main_ctx.hwnd, render_stopped_message, 0, 0);
 }
 
 static CoreResult init_core()
@@ -973,6 +899,7 @@ static CoreResult init_core()
     // g_main_ctx.core.io_service = &g_main_ctx.io_service;
     g_main_ctx.core.callbacks = {};
     g_main_ctx.core.callbacks.vi = [](const auto &...) {
+        PluginUtil::update_screen();
         LuaRealmManager::instance().call_interval();
         LuaRealmManager::instance().call_vi();
         if (CaptureManager::is_capturing()) CaptureManager::vi();
@@ -982,9 +909,8 @@ static CoreResult init_core()
         LuaRealmManager::instance().call_input(input, index);
         if (CaptureManager::is_capturing()) CaptureManager::input();
     };
-    g_main_ctx.core.callbacks.frame = [] { g_frame_changed = true; };
     g_main_ctx.core.callbacks.interval = [] { LuaRealmManager::instance().call_interval(); };
-    g_main_ctx.core.callbacks.ai_len_changed = ai_len_changed;
+    g_main_ctx.core.callbacks.new_audio_available = CaptureManager::new_audio_available;
     g_main_ctx.core.callbacks.play_movie = [] { LuaRealmManager::instance().call_play_movie(); };
     g_main_ctx.core.callbacks.stop_movie = [] {
         LuaRealmManager::instance().call_stop_movie();
@@ -994,11 +920,17 @@ static CoreResult init_core()
         if (g_config.stop_capture_at_movie_end && CaptureManager::is_capturing()) CaptureManager::stop_capture();
     };
     g_main_ctx.core.callbacks.save_state = [] { LuaRealmManager::instance().call_save_state(); };
-    g_main_ctx.core.callbacks.load_state = [] { LuaRealmManager::instance().call_load_state(); };
+    g_main_ctx.core.callbacks.load_state = [] {
+        CaptureManager::discard_pending_audio();
+        LuaRealmManager::instance().call_load_state();
+    };
     g_main_ctx.core.callbacks.reset = [] { LuaRealmManager::instance().call_reset(); };
     g_main_ctx.core.callbacks.seek_completed = [] {
         Messenger::broadcast<Messenger::Message::SeekCompleted>();
         LuaRealmManager::instance().call_seek_completed();
+    };
+    g_main_ctx.core.callbacks.frame_advance_completed = [] {
+        if (PluginUtil::video_reads_on_demand()) PluginUtil::update_screen();
     };
     g_main_ctx.core.callbacks.core_executing_changed = [](bool value) {
         Messenger::broadcast<Messenger::Message::CoreExecutingChanged>(value);
@@ -1071,11 +1003,10 @@ static CoreResult init_core()
     g_main_ctx.core.show_dialog = [](const char *str, const char *title, CoreMessageTone type) {
         DialogService::show_dialog(str, title ? std::make_optional(title) : std::nullopt, type);
     };
-    g_main_ctx.core.show_statusbar = [](const char *str) { DialogService::show_statusbar(str); };
-    g_main_ctx.core.show_notification = [](const char *str, const char *title, CoreMessageTone tone) {
-        DialogService::show_notification(str, title ? std::make_optional(title) : std::nullopt, tone);
+    g_main_ctx.core.show_notification = [](std::string_view id, const char *str, const char *title,
+                                            CoreMessageTone tone) {
+        DialogService::show_notification(id, str, title ? std::make_optional(title) : std::nullopt, tone);
     };
-    g_main_ctx.core.update_screen = PluginUtil::update_screen;
     g_main_ctx.core.copy_video = MGECompositor::copy_video;
     g_main_ctx.core.find_available_rom = RomBrowser::find_available_rom;
     g_main_ctx.core.mge_available = PluginUtil::mge_available;
@@ -1159,6 +1090,49 @@ static bool is_running_under_wine()
     return GetProcAddress(ntdll, "wine_get_version") != nullptr;
 }
 
+static void prompt_for_movie_association()
+{
+    if (g_config.silent_mode || g_main_ctx.wine) return;
+    if (g_config.dont_ask_again_dialog_choices.contains(DialogService::movie_association_id)) return;
+
+    std::wstring exe_path(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, exe_path.data(), static_cast<DWORD>(exe_path.size()));
+    if (size == 0 || size == exe_path.size()) return;
+    exe_path.resize(size);
+
+    constexpr FileAssociationRegistration movie_association = {
+        .extension = L".m64",
+        .prog_id = L"Mupen64RR.Movie",
+        .file_type_name = L"Mupen64 Movie",
+        .app_name = L"Mupen64",
+        .app_description = L"Advanced N64 TASing emulator",
+        .capabilities_key = L"Software\\Mupen64RR\\Capabilities",
+    };
+
+    if (is_default_file_handler(movie_association.extension, exe_path)) return;
+    if (!DialogService::show_ask_dialog(DialogService::movie_association_id,
+            "Make Mupen64 the default app for .m64 movie files?\n\n"
+            "Choose Mupen64 for .m64 in Windows Default Apps.",
+            "Mupen64 Movie Files"))
+    {
+        return;
+    }
+
+    if (!register_file_association(movie_association, exe_path, *g_view_logger))
+    {
+        DialogService::show_dialog(
+            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", CoreMessageTone::Error);
+        return;
+    }
+
+    if (!open_default_apps_settings(g_main_ctx.hwnd, movie_association.app_name))
+    {
+        DialogService::show_dialog(
+            "Could not open Windows Default Apps. Open it from Windows Settings and choose Mupen64 for .m64.",
+            "Mupen64 Movie Files", CoreMessageTone::Error);
+    }
+}
+
 std::unordered_map<std::string, size_t> get_silent_mode_dialog_choices()
 {
     return {
@@ -1226,6 +1200,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     set_error_mode();
     setlocale(LC_CTYPE, ".UTF-8");
     setlocale(LC_NUMERIC, "C"); // Lua scripts expect `.` decimal separator
+    I18n::get().set_locale("en-us");
 
     g_main_ctx.wine = is_running_under_wine();
 
@@ -1264,6 +1239,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
 
     const auto hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     need(SUCCEEDED(hr), "Failed to initialize COM.");
+    need(SUCCEEDED(OleInitialize(nullptr)), "Failed to initialize OLE drag and drop.");
 
     WinDarkMode::init();
 
@@ -1289,32 +1265,43 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     g_view_logger->info("[View] Restoring window @ ({}|{}) {}x{}...", g_config.window_x, g_config.window_y,
         g_config.window_width, g_config.window_height);
 
-    CreateWindowEx(WS_EX_ACCEPTFILES, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x,
-        g_config.window_y, g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
+    CreateWindowEx(0, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x, g_config.window_y,
+        g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
+    need(DropTarget::attach(g_main_ctx.hwnd,
+             {.title = L"Drop one file at a time to open it.",
+                 .caption = L"ROMs (.n64, .z64, .v64, .rom)\n"
+                            L"Movies (.m64, read-only playback)\n"
+                            L"Savestates (.st, .savestate, .st0-.st99), requires running emulator.\n"
+                            L"Lua scripts (.lua)\n"
+                            L"Cheats (.cht)\n\n",
+                 .filter = L"*.n64;*.z64;*.v64;*.rom;*.m64;*.st;*.savestate;*.st?;*.st??;*.lua;*.cht",
+                 .on_drop = load_dropped_file,
+                 .can_drop =
+                     [](const std::filesystem::path &path) {
+                         const auto type = dropped_file_type(path);
+                         return type != DroppedFileType::Unsupported &&
+                                (type != DroppedFileType::Savestate || g_main_ctx.core_ctx->vr_get_launched());
+                     }}),
+        "Failed to initialize the file drop target.");
     ShowWindow(g_main_ctx.hwnd, nShowCmd);
 
     Messenger::subscribe<Messenger::Message::EmuLaunchedChanged>(on_emu_launched_changed);
     Messenger::subscribe<Messenger::Message::EmuStopping>(on_emu_stopping);
-    Messenger::subscribe<Messenger::Message::EmuPausedChanged>(on_emu_paused_changed);
     Messenger::subscribe<Messenger::Message::CapturingChanged>(on_capturing_changed);
-    Messenger::subscribe<Messenger::Message::MovieLoopChanged>(on_movie_loop_changed);
     Messenger::subscribe<Messenger::Message::TaskChanged>(on_task_changed);
     Messenger::subscribe<Messenger::Message::ScriptStarted>(on_script_started);
-    Messenger::subscribe<Messenger::Message::SpeedModifierChanged>(on_speed_modifier_changed);
     Messenger::subscribe<Messenger::Message::LagLimitExceeded>(on_vis_since_input_poll_exceeded);
     Messenger::subscribe<Messenger::Message::ConfigLoaded>(on_config_loaded);
-    Messenger::subscribe<Messenger::Message::ConfigNeedsPatching>(on_config_needs_patching);
     Messenger::subscribe<Messenger::Message::SeekCompleted>(on_seek_completed);
     Messenger::subscribe<Messenger::Message::WarpModifyStatusChanged>(on_warp_modify_status_changed);
     Messenger::subscribe<Messenger::Message::FastForwardNeedsUpdate>([] { AppActions::update_core_fast_forward(); });
     Messenger::subscribe<Messenger::Message::SeekStatusChanged>([] { AppActions::update_core_fast_forward(); });
-    Messenger::subscribe<Messenger::Message::EmuStartingChanged>(on_emu_starting_changed);
 
     Statusbar::create();
     RomBrowser::create();
     AppActions::update_core_fast_forward();
 
-    Messenger::broadcast<Messenger::Message::StatusbarVisibilityChanged>((bool)g_config.is_statusbar_enabled);
+    Statusbar::set_visible(g_config.is_statusbar_enabled);
     Messenger::broadcast<Messenger::Message::MovieLoopChanged>((bool)g_config.core.is_movie_loop_enabled);
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
     Messenger::broadcast<Messenger::Message::EmuLaunchedChanged>(false);
@@ -1323,15 +1310,12 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     Messenger::broadcast<Messenger::Message::AppReady>();
     Messenger::broadcast<Messenger::Message::ConfigLoaded>();
 
-    g_ui_timer = timeSetEvent(16, 1, invalidate_callback, 0, TIME_PERIODIC | TIME_KILL_SYNCHRONOUS);
-    if (!g_ui_timer)
-    {
-        DialogService::show_dialog("timeSetEvent call failed. Verify that your system supports multimedia timers.",
-            "Error", CoreMessageTone::Error);
-        return -1;
-    }
+    timeBeginPeriod(1);
+    g_render_thread = std::jthread(render_thread_proc);
 
     WinDarkMode::attach(g_main_ctx.hwnd);
+
+    prompt_for_movie_association();
 
     MSG msg{};
 
@@ -1347,8 +1331,11 @@ quit:
     g_main_ctx.exiting = true;
     LuaDialog::close_all();
 
-    timeKillEvent(g_ui_timer);
+    g_render_thread.request_stop();
+    g_render_thread.join();
+    timeEndPeriod(1);
     Gdiplus::GdiplusShutdown(gdi_plus_token);
+    OleUninitialize();
     CoUninitialize();
     if (g_sdl_initialized) SDL_Quit();
 

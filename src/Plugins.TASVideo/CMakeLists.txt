@@ -5,64 +5,23 @@ SPDX-License-Identifier: GPL-2.0-or-later
 ]===]
 
 add_library(Mupen64RR_Plugins_TASVideo STATIC
-    "VI.hpp"
-    "Types.hpp"
+    "Renderer.hpp"
+    "Renderer.cpp"
+    "Textures.hpp"
     "Common.hpp"
-    "S2DEX2.hpp"
-    "S2DEX.hpp"
-    "RSP.hpp"
-    "RDP.hpp"
     "OpenGL.hpp"
-    "N64.hpp"
-    "L3DEX2.hpp"
-    "L3DEX.hpp"
-    "L3D.hpp"
-    "gSP.hpp"
     "glsl_combiner.hpp"
     "TASVideo.hpp"
-    "gDP.hpp"
-    "GBI.hpp"
     "FrameBuffer.hpp"
-    "F3DWRUS.hpp"
-    "F3DPD.hpp"
-    "F3DEX3.hpp"
-    "F3DEX2.hpp"
-    "F3DEX.hpp"
-    "F3DDKR.hpp"
-    "F3D.hpp"
-    "DepthBuffer.hpp"
-    "CRC.hpp"
-    "convert.hpp"
     "Config.hpp"
     "Combiner.hpp"
-    "3DMath.hpp"
     "2xSAI.hpp"
 
-    "VI.cpp"
     "Textures.cpp"
-    "S2DEX2.cpp"
-    "S2DEX.cpp"
-    "RSP.cpp"
-    "RDP.cpp"
     "OpenGL.cpp"
-    "L3DEX2.cpp"
-    "L3DEX.cpp"
-    "L3D.cpp"
-    "gSP.cpp"
     "glsl_combiner.cpp"
     "TASVideo.cpp"
-    "gDP.cpp"
-    "GBI.cpp"
     "FrameBuffer.cpp"
-    "F3DWRUS.cpp"
-    "F3DPD.cpp"
-    "F3DEX3.cpp"
-    "F3DEX2.cpp"
-    "F3DEX.cpp"
-    "F3DDKR.cpp"
-    "F3D.cpp"
-    "DepthBuffer.cpp"
-    "CRC.cpp"
     "Config.cpp"
     "Combiner.cpp"
     "2xSAI.cpp"
@@ -72,11 +31,9 @@ mupen64rr_reuse_common_pch(Mupen64RR_Plugins_TASVideo)
 
 if (MUPEN64RR_BUILD_WIN32)
     target_sources(Mupen64RR_Plugins_TASVideo PRIVATE
-        "MicrocodeDialog_Win32.hpp"
         "ConfigDialog_Win32.hpp"
         "Resource.h"
 
-        "MicrocodeDialog_Win32.cpp"
         "ConfigDialog_Win32.cpp"
         "TASVideo_Win32.cpp"
         "Resource.rc"
@@ -86,13 +43,17 @@ else()
     target_link_libraries(Mupen64RR_Plugins_TASVideo PRIVATE Mupen64RR_Plugins_Common)
 endif()
 
+if (MUPEN64RR_BUILD_QT6)
+    qt6_disable_unicode_defines(Mupen64RR_Plugins_TASVideo)
+endif()
+
 target_compile_features(Mupen64RR_Plugins_TASVideo PRIVATE cxx_std_26)
 set_target_properties(Mupen64RR_Plugins_TASVideo PROPERTIES
     OUTPUT_NAME "TASVideo"
     LIBRARY_OUTPUT_DIRECTORY "${MUPEN64RR_PLUGIN_OUT_DIR}"
     PDB_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
 )
-target_include_directories(Mupen64RR_Plugins_TASVideo PRIVATE ".")
+target_include_directories(Mupen64RR_Plugins_TASVideo PRIVATE "." "../Plugins.TASRSP/Graphics")
 
 if (MUPEN64RR_BUILD_WIN32)
     target_link_libraries(Mupen64RR_Plugins_TASVideo PRIVATE
@@ -100,10 +61,12 @@ if (MUPEN64RR_BUILD_WIN32)
         uxtheme
         msimg32
         opengl32
+        spdlog::spdlog
     )
 endif()
 
 target_link_libraries(Mupen64RR_Plugins_TASVideo PRIVATE
+    Mupen64RR_Plugins_TASRSP
     vendor::glad
     vendor::hqx
     vendor::xbrz

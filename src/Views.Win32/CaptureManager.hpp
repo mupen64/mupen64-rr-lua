@@ -6,6 +6,12 @@
 
 #pragma once
 
+#include <filesystem>
+#include <functional>
+#include <span>
+
+#include <Common.Views/Config.hpp>
+
 /**
  * Provides capturing functionality to the view.
  * \warning This namespace is not thread-safe unless otherwise specified.
@@ -55,9 +61,14 @@ void vi();
 void input();
 
 /**
- * \brief Notifies the capture manager of the audio changing
+ * \brief Adds PCM for the current VI.
  */
-void ai_len_changed();
+void new_audio_available(std::span<const int16_t> pcm, uint32_t sample_rate);
+
+/**
+ * \brief Discards audio from the unfinished VI after a savestate load.
+ */
+void discard_pending_audio();
 
 /**
  * Gets the current video frame index.

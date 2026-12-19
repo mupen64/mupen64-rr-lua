@@ -4,11 +4,23 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <Core.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/Interrupt.hpp>
+#include <cstdint>
+#include <format>
+
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/Recomph.hpp>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/RegCache.hpp>
+#else
+#include <R4300/x86/Assemble.hpp>
+#include <R4300/x86/RegCache.hpp>
+#endif
+#endif
 
 void MFC0()
 {
@@ -22,6 +34,51 @@ void MFC0()
         sign_extended(core_rrt);
     }
     PC++;
+}
+
+static uint32_t rebase_count()
+{
+    debug_count += core_Count;
+    translate_event_queue(rrt32);
+    const uint32_t count = rrt32;
+    debug_count -= count;
+    return count;
+}
+
+static void schedule_compare()
+{
+    update_count();
+    remove_event(COMPARE_INT);
+    add_interrupt_event_count(COMPARE_INT, rrt32);
+}
+
+static constexpr uint32_t status_fr = 0x04000000;
+
+static void update_fpr_mapping()
+{
+    if (rrt32 & status_fr)
+    {
+        for (int32_t i = 0; i < 32; ++i)
+        {
+            reg_cop1_double[i] = reinterpret_cast<double *>(&reg_cop1_fgr_64[i]);
+            reg_cop1_simple[i] = reinterpret_cast<float *>(&reg_cop1_fgr_64[i]);
+        }
+    }
+    else
+    {
+        for (int32_t i = 0; i < 32; ++i)
+        {
+            if (!(i & 1)) reg_cop1_double[i] = reinterpret_cast<double *>(&reg_cop1_fgr_64[i >> 1]);
+            reg_cop1_simple[i] = reinterpret_cast<float *>(&reg_cop1_fgr_64[i >> 1]) + (i & 1);
+        }
+    }
+}
+
+static void check_status_interrupts()
+{
+    check_interrupt();
+    update_count();
+    if (next_interrupt <= core_Count) gen_interrupt();
 }
 
 void MTC0()
@@ -58,48 +115,21 @@ void MTC0()
     case 9: // Count
         update_count();
         if (next_interrupt <= core_Count) gen_interrupt();
-        debug_count += core_Count;
-        translate_event_queue(core_rrt & 0xFFFFFFFF);
-        core_Count = core_rrt & 0xFFFFFFFF;
-        debug_count -= core_Count;
+        core_Count = rebase_count();
         break;
     case 10: // EntryHi
         core_EntryHi = core_rrt & 0xFFFFE0FF;
         break;
     case 11: // Compare
-        update_count();
-        remove_event(COMPARE_INT);
-        add_interrupt_event_count(COMPARE_INT, (uint32_t)core_rrt);
+        schedule_compare();
         core_Compare = core_rrt;
         core_Cause = core_Cause & 0xFFFF7FFF; // Timer interrupt is clear
         break;
     case 12: // Status
-        if ((core_rrt & 0x04000000) != (core_Status & 0x04000000))
-        {
-            if (core_rrt & 0x04000000)
-            {
-                int32_t i;
-                for (i = 0; i < 32; i++)
-                {
-                    reg_cop1_double[i] = (double *)&reg_cop1_fgr_64[i];
-                    reg_cop1_simple[i] = (float *)&reg_cop1_fgr_64[i];
-                }
-            }
-            else
-            {
-                int32_t i;
-                for (i = 0; i < 32; i++)
-                {
-                    if (!(i & 1)) reg_cop1_double[i] = (double *)&reg_cop1_fgr_64[i >> 1];
-                    reg_cop1_simple[i] = (float *)&reg_cop1_fgr_64[i >> 1] + (i & 1);
-                }
-            }
-        }
+        if ((rrt32 ^ core_Status) & status_fr) update_fpr_mapping();
         core_Status = core_rrt;
         PC++;
-        check_interrupt();
-        update_count();
-        if (next_interrupt <= core_Count) gen_interrupt();
+        check_status_interrupts();
         PC--;
         break;
     case 13: // Cause
@@ -140,3 +170,185 @@ void MTC0()
     }
     PC++;
 }
+
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+
+#if defined(_M_X64) || defined(__x86_64__)
+using CacheAddress = uintptr_t;
+#else
+using CacheAddress = uint32_t *;
+#endif
+
+static uint32_t prepare_count_write()
+{
+    update_count();
+    const bool interrupt_due = next_interrupt <= core_Count;
+    if (interrupt_due) gen_interrupt();
+    const uint32_t count = rebase_count();
+    if (interrupt_due) core_Count = count;
+    ++PC;
+    return count;
+}
+
+static void gen_cop0_set_pc(precomp_instr *instr)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    mov_m64_imm64(&PC, reinterpret_cast<uintptr_t>(instr));
+#else
+    mov_m32_imm32(&PC, reinterpret_cast<uintptr_t>(instr));
+#endif
+}
+
+static void gen_cop0_call(void (*helper)())
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(helper));
+    call_reg64(EAX);
+#else
+    mov_reg32_imm32(EAX, reinterpret_cast<uintptr_t>(helper));
+    call_reg32(EAX);
+#endif
+}
+
+static void gen_cop0_patch_skip(int32_t displacement)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    rj_patch(displacement);
+#else
+    (*inst_pointer)[displacement] = code_length - displacement - 1;
+#endif
+}
+
+void genmfc0()
+{
+    if (dst->f.r.nrd == 1) // Random is unsupported.
+    {
+        gencallinterp(reinterpret_cast<uintptr_t>(MFC0), 0);
+        return;
+    }
+    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(dst->f.r.rt));
+    mov_reg32_m32(rt, &reg_cop0[dst->f.r.nrd]);
+}
+
+static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
+{
+    const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(dst->f.r.rt));
+    const int32_t value = allocate_register(0);
+    mov_reg32_reg32(value, rt);
+    and_reg32_imm32(value, mask);
+    if (preserve)
+    {
+        and_m32_imm32(target, preserve);
+        or_m32_reg32(target, value);
+    }
+    else
+    {
+        mov_m32_reg32(target, value);
+    }
+    free_register(value);
+}
+
+void genmtc0()
+{
+    auto *const rt = reinterpret_cast<uint32_t *>(dst->f.r.rt);
+    auto *const target = &reg_cop0[dst->f.r.nrd];
+    switch (dst->f.r.nrd)
+    {
+    case 0: { // Index
+        free_all_registers();
+        simplify_access();
+        mov_eax_memoffs32(rt);
+        and_eax_imm32(0x8000003F);
+        mov_memoffs32_eax(target);
+        test_m32_imm32(target, 0x20);
+        je_rj(0);
+        const int32_t valid = code_length - 1;
+        gen_cop0_set_pc(dst);
+        gen_cop0_call(MTC0);
+        gen_cop0_patch_skip(valid);
+        break;
+    }
+    case 1:  // Random
+    case 8:  // BadVAddr
+    case 15: // PRevID
+    case 27: // CacheErr
+        break;
+    case 2: // EntryLo0
+    case 3: // EntryLo1
+        gen_masked_cop0_write(target, 0x3FFFFFFF);
+        break;
+    case 4: // Context
+        gen_masked_cop0_write(target, 0xFF800000, 0x007FFFF0);
+        break;
+    case 5: // PageMask
+        gen_masked_cop0_write(target, 0x01FFE000);
+        break;
+    case 6:    // Wired
+    case 14:   // EPC
+    case 16:   // Config
+    case 18:   // WatchLo
+    case 19: { // WatchHi
+        const int32_t source = allocate_register(reinterpret_cast<CacheAddress>(rt));
+        mov_m32_reg32(target, source);
+        if (dst->f.r.nrd == 6) mov_m32_imm32(&core_Random, 31);
+        break;
+    }
+    case 9: // Count
+        gencallinterp(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
+        mov_memoffs32_eax(target);
+        break;
+    case 10: // EntryHi
+        gen_masked_cop0_write(target, 0xFFFFE0FF);
+        break;
+    case 11: // Compare
+        gencallinterp(reinterpret_cast<uintptr_t>(schedule_compare), 0);
+        mov_eax_memoffs32(rt);
+        mov_memoffs32_eax(target);
+        and_m32_imm32(&core_Cause, 0xFFFF7FFF);
+        break;
+    case 12: { // Status
+        free_all_registers();
+        simplify_access();
+        mov_eax_memoffs32(rt);
+        xor_reg32_m32(EAX, target);
+        and_eax_imm32(status_fr);
+        je_rj(0);
+        const int32_t unchanged = code_length - 1;
+        gen_cop0_set_pc(dst);
+        gen_cop0_call(update_fpr_mapping);
+        gen_cop0_patch_skip(unchanged);
+        mov_eax_memoffs32(rt);
+        mov_memoffs32_eax(target);
+        gen_cop0_set_pc(dst + 1);
+        gen_cop0_call(check_status_interrupts);
+        break;
+    }
+    case 13: { // Cause checks the full GPR value.
+        free_all_registers();
+        simplify_access();
+        mov_eax_memoffs32(rt);
+        or_reg32_m32(EAX, rt + 1);
+        jne_rj(0);
+        const int32_t invalid = code_length - 1;
+        mov_m32_imm32(target, 0);
+        jmp_imm_short(0);
+        const int32_t done = code_length - 1;
+        gen_cop0_patch_skip(invalid);
+        gen_cop0_set_pc(dst);
+        gen_cop0_call(MTC0);
+        gen_cop0_patch_skip(done);
+        break;
+    }
+    case 28: // TagLo
+        gen_masked_cop0_write(target, 0x0FFFFFC0);
+        break;
+    case 29: // TagHi
+        mov_m32_imm32(target, 0);
+        break;
+    default:
+        gencallinterp(reinterpret_cast<uintptr_t>(MTC0), 0);
+        break;
+    }
+}
+
+#endif

@@ -4,13 +4,21 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include <R4300/Recomp.hpp>
+#include <cstddef>
+#include <cstdint>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <csetjmp>
+#endif
+
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
 #include <R4300/Recomph.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <Alloc.hpp>
-#include <utility>
 
 // NOTE: dynarec isn't compatible with the game debugger
 
@@ -180,20 +188,25 @@ volatile bool g_dyna_stopped;
 #endif
 }
 
-// Entry trampoline: save the caller's r15 (callee-saved, keeps the ABI contract), set r15 = dynarec
-// base (g_dynarec_base in Assemble.cpp), call the recompiled entry, restore r15. dyna_start is the
-// only cold C->JIT entry; the rest come from already-running code. RSP stays aligned (push ->
-// %16==0, call -> entry at %16==8). Normal exit is via dyna_stop, so pop/ret only run on a return.
 static void (*dynarec_enter)(void (*code)()) = nullptr;
 
 static void build_dynarec_enter()
 {
-    unsigned char *p = (unsigned char *)malloc_exec(32);
+    unsigned char *p = (unsigned char *)malloc_exec(64);
     dynarec_enter = (void (*)(void (*)()))p;
 
-    // push r15   (41 57)  — save the caller's r15 (callee-saved)
-    *p++ = 0x41;
-    *p++ = 0x57;
+    constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
+    for (const int32_t host : saved)
+    {
+        if (host >= 8) *p++ = 0x41;
+        *p++ = 0x50 + (host & 7);
+    }
+
+    // sub rsp, 8
+    *p++ = 0x48;
+    *p++ = 0x83;
+    *p++ = 0xEC;
+    *p++ = 0x08;
 
     // mov r15, imm64(g_dynarec_base)   (49 BF <8 bytes>)
     *p++ = 0x49;
@@ -210,9 +223,17 @@ static void build_dynarec_enter()
     *p++ = 0xD7; // call rdi (System V first arg)
 #endif
 
-    // pop r15   (41 5F)  — restore the caller's r15
-    *p++ = 0x41;
-    *p++ = 0x5F;
+    // add rsp, 8
+    *p++ = 0x48;
+    *p++ = 0x83;
+    *p++ = 0xC4;
+    *p++ = 0x08;
+    for (size_t i = sizeof(saved) / sizeof(saved[0]); i > 0; --i)
+    {
+        const int32_t host = saved[i - 1];
+        if (host >= 8) *p++ = 0x41;
+        *p++ = 0x58 + (host & 7);
+    }
 
     // ret   (C3)
     *p++ = 0xC3;

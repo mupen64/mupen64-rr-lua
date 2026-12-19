@@ -127,7 +127,8 @@ inline HWND create_impl(const SettingsListviewContext &ctx)
     *ctx2 = ctx;
 
     HWND lvhwnd = CreateWindowEx(WS_EX_CLIENTEDGE, WC_LISTVIEW, NULL,
-        WS_TABSTOP | WS_VISIBLE | WS_CHILD | LVS_SINGLESEL | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_ALIGNTOP,
+        WS_TABSTOP | WS_VISIBLE | WS_CHILD | WS_CLIPCHILDREN | LVS_SINGLESEL | LVS_REPORT | LVS_SHOWSELALWAYS |
+            LVS_ALIGNTOP,
         ctx.rect.left, ctx.rect.top, ctx.rect.right - ctx.rect.left, ctx.rect.bottom - ctx.rect.top, ctx.dlg_hwnd,
         (HMENU)IDC_SETTINGS_LV, ctx.hinstance, NULL);
 
@@ -136,7 +137,7 @@ inline HWND create_impl(const SettingsListviewContext &ctx)
     SetWindowSubclass(lvhwnd, list_view_proc, 0, (DWORD_PTR)ctx2);
 
     HIMAGELIST image_list = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 2, 0);
-    ImageList_AddMaskedFromBitmap(image_list, ctx.hinstance, IDB_DENY);
+    ImageList_AddMaskedFromBitmap(image_list, ctx.hinstance, IDB_CHANGED_DARK);
     ImageList_AddMaskedFromBitmap(image_list, ctx.hinstance, IDB_CHANGED);
     ListView_SetImageList(lvhwnd, image_list, LVSIL_SMALL);
 

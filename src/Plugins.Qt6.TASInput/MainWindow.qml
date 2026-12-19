@@ -44,20 +44,48 @@ ApplicationWindow {
         ButtonsSection {
             id: buttons
         }
+        CheckBox {
+            // the option lives in the port settings: it survives restarts, and stays reachable
+            // when no pad happens to be connected at startup
+            checked: settings.gamepadEnabled
+            onToggled: settings.gamepadEnabled = checked
+            text: gamepad.connected
+                //% "Gamepad: %1"
+                ? qsTrId("tasinput.gamepadConnected").arg(gamepad.deviceName)
+                //% "No gamepad connected"
+                : qsTrId("tasinput.gamepadNone")
+        }
+    }
+
+    GamepadManager {
+        id: gamepad
+        enabled: settings.gamepadEnabled
+
+        readonly property var buttonStates: ["stateA", "stateB", "stateZ", "stateS", "stateL", "stateR", "stateDU", "stateDD", "stateDL", "stateDR", "stateCU", "stateCD", "stateCL", "stateCR"]
+
+        onButtonEdge: function (button, pressed) {
+            buttons[buttonStates[button]] = pressed;
+        }
+        onStickMoved: function (x, y) {
+            joystick.posX = x;
+            joystick.posY = y;
+        }
     }
 
     Settings {
         id: settings
         location: root.configUrl
         category: `port${root.port}`
+        property bool gamepadEnabled: true
     }
 
     Connections {
         enabled: root.backend != null
         target: root.backend
         function onRequestInput(port: int) {
-            if (port != root.port)
-                return;
+            if (port != root.port) return;
+
+            gamepad.poll();
 
             // buttons need to be updated
             buttons.doPollUpdate();
@@ -82,6 +110,25 @@ ApplicationWindow {
                 btnB: buttons.stateB,
                 btnA: buttons.stateA
             });
+        }
+        function onReplaceInput(port: int, state: var) {
+            if (port != root.port) return;
+            joystick.posX = state.x;
+            joystick.posY = state.y;
+            buttons.stateL = state.btnL;
+            buttons.stateZ = state.btnZ;
+            buttons.stateR = state.btnR;
+            buttons.stateDU = state.btnDU;
+            buttons.stateDL = state.btnDL;
+            buttons.stateDR = state.btnDR;
+            buttons.stateDD = state.btnDD;
+            buttons.stateS = state.btnS;
+            buttons.stateCU = state.btnCU;
+            buttons.stateCL = state.btnCL;
+            buttons.stateCR = state.btnCR;
+            buttons.stateCD = state.btnCD;
+            buttons.stateB = state.btnB;
+            buttons.stateA = state.btnA;
         }
     }
 }

@@ -4,12 +4,33 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "R4300.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <mutex>
+#include <stop_token>
+#include <string_view>
+#include <thread>
+
+#include <Common/IOUtils.hpp>
+#include <Common/MiscHelpers.hpp>
+#include <Common/StrUtils.hpp>
+
+#include "Core/Types.hpp"
+#include "Memory/TLB.hpp"
 #include "Rom.hpp"
 #include <Core.hpp>
 
-#include <condition_variable>
 #include <Memory/Memory.hpp>
-#include <Memory/Pif.hpp>
 #include <Memory/Savestates.hpp>
 #include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
@@ -17,7 +38,6 @@
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Recomp.hpp>
-#include <R4300/Timers.hpp>
 #include <R4300/VCR.hpp>
 #include <Alloc.hpp>
 
@@ -95,17 +115,6 @@ FILE *g_mpak_file;
 #define check_memory()                                                                                                 \
     if (!invalid_code[address >> 12])                                                                                  \
         if (blocks[address >> 12]->block[(address & 0xFFF) / 4].ops != NOTCOMPILED) invalid_code[address >> 12] = 1;
-
-void vr_invalidate_visuals()
-{
-    g_r4300.screen_invalidated_vi = true;
-    g_r4300.screen_invalidated_frame = true;
-}
-
-bool vr_get_frame_skipped()
-{
-    return g_r4300.frame_skipped;
-}
 
 bool vr_is_ceqs_effectively_accurate()
 {
@@ -203,7 +212,7 @@ bool vr_get_paused()
     return emu_paused;
 }
 
-bool vr_get_frame_advance()
+size_t vr_get_frame_advance()
 {
     return g_r4300.frame_advance_outstanding;
 }
@@ -218,7 +227,8 @@ void critical_stop(std::string_view message)
 
 void vr_update_effective_speed_mode()
 {
-    const auto max_ff = g_core->cfg->render_throttling ? CoreSpeedMode::UltraFastForward : CoreSpeedMode::FastForward;
+    const auto max_ff =
+        g_core->cfg->allow_ultra_fast_forward ? CoreSpeedMode::UltraFastForward : CoreSpeedMode::FastForward;
 
     if (g_r4300.frame_advance_outstanding > 1)
     {
@@ -238,7 +248,7 @@ void vr_update_effective_speed_mode()
     if (g_r4300.desired_speed_mode != CoreSpeedMode::Normal)
     {
         auto desired = g_r4300.desired_speed_mode.load();
-        if (desired == CoreSpeedMode::UltraFastForward && !g_core->cfg->render_throttling)
+        if (desired == CoreSpeedMode::UltraFastForward && !g_core->cfg->allow_ultra_fast_forward)
             desired = CoreSpeedMode::FastForward;
 
         g_r4300.effective_speed_mode.store(desired);
@@ -1642,22 +1652,20 @@ int32_t check_cop1_unusable()
     return 0;
 }
 
+uint32_t peek_count()
+{
+    const auto addr = interpcore ? interp_addr : PC->addr;
+    return core_Count + (addr - last_addr) / 2;
+}
+
 void update_count()
 {
-    if (interpcore)
+    if (!interpcore && PC->addr < last_addr)
     {
-        core_Count = core_Count + (interp_addr - last_addr) / 2;
-        last_addr = interp_addr;
+        g_core->log_info("PC->addr < last_addr");
     }
-    else
-    {
-        if (PC->addr < last_addr)
-        {
-            g_core->log_info("PC->addr < last_addr");
-        }
-        core_Count = core_Count + (PC->addr - last_addr) / 2;
-        last_addr = PC->addr;
-    }
+    core_Count = peek_count();
+    last_addr = interpcore ? interp_addr : PC->addr;
 }
 
 void init_blocks()

@@ -6,8 +6,11 @@
 
 #pragma once
 
-#include <lua/presenters/Presenter.hpp>
 #include <memory>
+#include <stack>
+#include <unordered_map>
+
+#include <lua/presenters/Presenter.hpp>
 
 namespace LuaCore::Painter::Detail
 {

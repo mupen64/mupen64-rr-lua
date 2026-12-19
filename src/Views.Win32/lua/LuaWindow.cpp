@@ -4,10 +4,23 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common.Views/LuaHelpers.hpp"
+#include "Main.hpp"
+#include <WinDarkMode.h>
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <lua.hpp>
 #include <lua/LuaWindow.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <components/HotkeyTracker.hpp>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace
 {
@@ -392,6 +405,7 @@ int create(lua_State *L)
         window.reset();
         return luaL_error(L, "failed to create Lua window");
     }
+    WinDarkMode::attach(window->hwnd, {.is_dialog = false});
     HotkeyTracker::attach(window->hwnd, "window.lua." + window->id);
     if (!closable) EnableMenuItem(GetSystemMenu(window->hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
     auto *result = window.get();

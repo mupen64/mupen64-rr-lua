@@ -12,9 +12,10 @@ import QtQuick.Layouts
 
 import Mupen64.Actions
 import Mupen64.Core
+import Mupen64.Lua
 
 ApplicationWindow {
-    id: mainWindow
+    id: window
     visible: true
     //% "mupen64-rr"
     title: qsTrId("appName")
@@ -23,15 +24,36 @@ ApplicationWindow {
     // =====================================
 
     // ensure window fits content
-    minimumWidth: mainStack.implicitWidth + leftPadding + rightPadding
-    minimumHeight: mainStack.implicitHeight + topPadding + bottomPadding
+    minimumWidth: root.implicitWidth + leftPadding + rightPadding
+    minimumHeight: root.implicitHeight + topPadding + bottomPadding
 
     // lock the window size when the emulator is running
+    // minSize check is needed to ensure that everything is actually set
+    readonly property bool sizeLocked: core.launched && minimumWidth > 0 && minimumHeight > 0
+
     Binding {
-        // minSize check is needed to ensure that everything is actually set
-        when: core.launched && mainWindow.minimumWidth > 0 && mainWindow.minimumHeight > 0
-        mainWindow.maximumWidth: mainWindow.minimumWidth
-        mainWindow.maximumHeight: mainWindow.minimumHeight
+        when: window.sizeLocked
+        window.maximumWidth: window.minimumWidth
+        window.maximumHeight: window.minimumHeight
+    }
+
+    // the compositor can apply a stale size after the lock changes (e.g. KWin on a focus change), so restore it
+    function restoreLockedSize() {
+        if (!sizeLocked)
+            return;
+        if (width !== minimumWidth)
+            width = minimumWidth;
+        if (height !== minimumHeight)
+            height = minimumHeight;
+    }
+    Connections {
+        target: window
+        function onWidthChanged() {
+            Qt.callLater(window.restoreLockedSize);
+        }
+        function onHeightChanged() {
+            Qt.callLater(window.restoreLockedSize);
+        }
     }
 
     // INITIALIZATION
@@ -60,31 +82,24 @@ ApplicationWindow {
     // =====================================
 
     StackLayout {
-        id: mainStack
+        id: root
         anchors.fill: parent
 
         currentIndex: (core.launched) ? 1 : 0
 
         RomBrowser {
             context: core
-            romManager: romManager
+            romManager: romList
 
             Layout.fillHeight: true
             Layout.fillWidth: true
         }
-        Item {
-            // All children in the game view will be fixed in size.
-            // Use their bounding box as the minimum size.
-            implicitWidth: childrenRect.width
-            implicitHeight: childrenRect.height
+        EmuDisplay {
+            id: coreDisplay
+            context: core
 
-            EmuDisplay {
-                id: coreDisplay
-                context: core
-                anchors.top: parent.top
-                anchors.left: parent.left
-            }
-            // TODO: Lua canvas management
+            Layout.fillHeight: true
+            Layout.fillWidth: true
         }
     }
 
@@ -95,17 +110,21 @@ ApplicationWindow {
         id: core
 
         // ROM manager
-        romManager: romManager
+        romManager: romList
 
         // Graphics integration
-        onGfxRequestSize: (width, height) => coreDisplay.reserveSize(width, height)
-        onUpdateScreen: coreDisplay.readPixels()
+        onGfxRequestSize: (width, height) => coreDisplay.resizeArea(width, height)
 
         // Dialog service
-        Component.onDestruction: dialogService.discardDialogs()
-        onOpenInfoDialog: dialogService.queueInfoDialog
-        onOpenAskDialog: dialogService.queueAskDialog
-        onOpenMultiDialog: dialogService.queueMultiDialog
+        onOpenInfoDialog: function (id: int, title: string, content: string, type: int) {
+            dialogService.queueInfoDialog(id, title, content, type);
+        }
+        onOpenAskDialog: function (id: int, title: string, content: string, type: int) {
+            dialogService.queueAskDialog(id, title, content, type);
+        }
+        onOpenMultiDialog: function (id: int, title: string, content: string, choices: list<string>, type: int) {
+            dialogService.queueMultiDialog(id, title, content, choices, type);
+        }
 
         // Config options
         options.coreType: settingsCore.coreType
@@ -131,17 +150,17 @@ ApplicationWindow {
         paths.saveDir: settingsPaths.saveDir
         paths.screenshotDir: settingsPaths.screenshotDir
         paths.backupDir: settingsPaths.backupDir
+
+        Component.onDestruction: {
+            dialogService.discardDialogs();
+        }
     }
 
     RomManager {
-        id: romManager
-
+        id: romList
 
         function reloadWithSettings() {
-            reloadRomList(
-                String(settingsPaths.romDir),
-                false
-            );
+            reloadRomList(String(settingsPaths.romDir), false);
         }
 
         Component.onCompleted: {
@@ -149,36 +168,39 @@ ApplicationWindow {
         }
     }
 
-    // invalidateVisuals() must be called on each UI frame to
-    // request a new frame from the core
-    FrameAnimation {
-        running: core.launched
-        onTriggered: core.invalidateVisuals()
+    LuaInstanceManager {
+        id: luaManager
+        context: core
+        mainDisplay: coreDisplay
     }
 
     // Settings objects
     // =====================================
 
-    SettingsCore { id: settingsCore }
-    SettingsPaths { id: settingsPaths }
+    SettingsCore {
+        id: settingsCore
+    }
+    SettingsPaths {
+        id: settingsPaths
+    }
     SettingsActions {
         id: settingsActions
 
         // core objects
         core: core
         dialogService: dialogService
+        settingsCore: settingsCore
         winConfig: winConfig
+        winLua: diaLuaManager
         menuOpen: menuBar.opened
     }
 
     // Auxiliary dialogs
     // =====================================
 
-    DialogService { id: dialogService }
-
-    Connections {
-        target: dialogService
-        function onDialogFinished(id, result) {
+    DialogService {
+        id: dialogService
+        onDialogFinished: function (id, result) {
             core.finishDialog(id, result);
         }
     }
@@ -188,5 +210,10 @@ ApplicationWindow {
         settingsActions: settingsActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
+    }
+
+    LuaScriptWindow {
+        id: diaLuaManager
+        instanceManager: luaManager
     }
 }

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <Core/API.hpp>
 #include <components/Dispatcher.hpp>
 
 #define WM_FOCUS_MAIN_WINDOW (WM_USER + 17)
@@ -24,6 +25,18 @@
 #define VIEW_DLG_PLUGIN_LOAD_ERROR "VIEW_DLG_PLUGIN_LOAD_ERROR"
 #define VIEW_DLG_RAMSTART "VIEW_DLG_RAMSTART"
 #define VIEW_DLG_ABOUT "VIEW_DLG_ABOUT"
+
+namespace ViewNotificationId
+{
+inline constexpr auto savestate_slot_save_failed = "savestate_slot_save_failed";
+inline constexpr auto savestate_slot_load_failed = "savestate_slot_load_failed";
+inline constexpr auto undo_load_unavailable = "undo_load_unavailable";
+inline constexpr auto undo_load_failed = "undo_load_failed";
+inline constexpr auto update_check_failed = "update_check_failed";
+inline constexpr auto update_already_current = "update_already_current";
+inline constexpr auto lua_notification = "lua_notification";
+inline constexpr auto lua_statusbar_message = "lua_statusbar_message";
+} // namespace ViewNotificationId
 
 struct MainContext
 {
@@ -119,6 +132,8 @@ namespace Main
  * \brief Initializes SDL on the GUI thread if necessary.
  */
 void init_sdl();
+
+UINT screen_refresh_rate();
 
 void request_size(uint32_t width, uint32_t height);
 } // namespace Main
