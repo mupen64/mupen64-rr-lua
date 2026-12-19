@@ -10,8 +10,14 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
     SOURCES
         "ActionHelpers.hpp"
         "ActionScope.hpp"
+        "EmuAction.hpp"
+        "EmuMenu.hpp"
+        "EmuShortcut.hpp"
         "ActionHelpers.cpp"
         "ActionScope.cpp"
+        "EmuAction.cpp"
+        "EmuMenu.cpp"
+        "EmuShortcut.cpp"
     QML_FILES
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
