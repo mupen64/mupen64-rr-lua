@@ -9,7 +9,9 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
     URI "Mupen64.Actions"
     SOURCES
         "ActionHelpers.hpp"
+        "ActionScope.hpp"
         "ActionHelpers.cpp"
+        "ActionScope.cpp"
     QML_FILES
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)

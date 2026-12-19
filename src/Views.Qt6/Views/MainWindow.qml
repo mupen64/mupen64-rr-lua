@@ -10,7 +10,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// import Mupen64.Actions
+import Mupen64.Actions
 import Mupen64.Core
 import Mupen64.Lua
 
@@ -19,6 +19,8 @@ ApplicationWindow {
     visible: true
     //% "mupen64-rr"
     title: qsTrId("appName")
+
+    ActionScope.scope: "window.builtin.main"
 
     // WINDOW SIZE
     // =====================================
