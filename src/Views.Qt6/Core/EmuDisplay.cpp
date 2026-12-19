@@ -270,7 +270,7 @@ void EmuDisplay::wheelEvent(QWheelEvent *event)
 
     // set the last wheel direction
     int deltaY = event->angleDelta().y();
-    if (deltaY != 0) m_lastWheelDir = (deltaY > 0)? 1 : -1;
+    if (deltaY != 0) m_lastWheelDir = (deltaY > 0) ? 1 : -1;
 
     event->accept();
 }
