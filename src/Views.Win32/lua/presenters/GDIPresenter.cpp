@@ -5,6 +5,7 @@
  */
 
 #include <lua/presenters/GDIPresenter.hpp>
+#include <lua/LuaThread.hpp>
 
 GDIPresenter::~GDIPresenter()
 {
@@ -82,7 +83,10 @@ void GDIPresenter::present()
     bf.BlendOp = AC_SRC_OVER;
     bf.SourceConstantAlpha = 255;
     bf.AlphaFormat = 0;
-    UpdateLayeredWindow(m_hwnd, nullptr, nullptr, &size, m_gdi_back_dc, &src_pt, m_mask_color, &bf, ULW_COLORKEY);
+    GdiFlush();
+    LuaThread::on_ui([&] {
+        UpdateLayeredWindow(m_hwnd, nullptr, nullptr, &size, m_gdi_back_dc, &src_pt, m_mask_color, &bf, ULW_COLORKEY);
+    });
 }
 
 void GDIPresenter::blit(HDC hdc, RECT rect)

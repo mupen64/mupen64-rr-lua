@@ -8,6 +8,7 @@
 #include "Core/Types.hpp"
 #include "Main.hpp"
 #include "lua/LuaTypes.hpp"
+#include "lua/LuaThread.hpp"
 #include "lua/LuaWindow.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -18,17 +19,18 @@
 #include <lua/LuaRealmManager.hpp>
 
 #include <memory>
-#include <queue>
 
 #include <Common/Assert.hpp>
 #include <string>
 
-#define RET_IF_NOT_REGISTERED(key)                                                                                     \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (LuaRealmManager::instance().realms().empty()) return;                                                      \
-        if (LuaRealmManager::instance().m_callback_count_map.at(key).load() == 0) return;                              \
-    } while (false)
+// UI events can arrive while a script is making a synchronous call into Win32.
+static void dispatch_core_callback(const std::function<void()> &func)
+{
+    if (is_on_gui_thread())
+        LuaThread::post(func);
+    else
+        LuaThread::invoke(func);
+}
 
 static int invoke_key_callback(lua_State *l, const LuaKeyEventArgs &args)
 {
@@ -201,17 +203,11 @@ static void unregister_function(lua_State *L, LuaRealmManager::callback_key key)
     lua_error(L);
 }
 
-LuaRealmManager::LuaRealmManager()
-{
-    for (uint8_t i = LuaRealmManager::callback_key::REG_LUACLASS; i < LuaRealmManager::callback_key::_COUNT; ++i)
-        m_callback_count_map.emplace(i, 0);
-}
-
 void LuaRealmManager::call_window_message(void *wnd, unsigned int msg, std::uintptr_t w, std::intptr_t l)
 {
-    RET_IF_NOT_REGISTERED(REG_WINDOWMESSAGE);
+    if (m_callback_counts[REG_WINDOWMESSAGE] == 0) return;
 
-    g_main_ctx.dispatcher->invoke([=] {
+    LuaThread::post([=] {
         LuaRealmManager::instance().call_by_key(REG_WINDOWMESSAGE, [=](lua_State *state) {
             lua_pushinteger(state, (lua_Integer)wnd);
             lua_pushinteger(state, msg);
@@ -224,78 +220,80 @@ void LuaRealmManager::call_window_message(void *wnd, unsigned int msg, std::uint
 
 void LuaRealmManager::call_vi()
 {
-    RET_IF_NOT_REGISTERED(REG_ATVI);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATVI); });
+    if (m_callback_counts[REG_ATVI] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATVI); });
 }
 
 void LuaRealmManager::call_input(CoreButtons *input, int index)
 {
-    RET_IF_NOT_REGISTERED(REG_ATINPUT);
+    g_main_ctx.last_controller_data[index].store(*input);
+    if (m_callback_counts[REG_ATINPUT] == 0) return;
 
-    g_main_ctx.dispatcher->invoke([=] {
-        LuaRealmManager::instance().call_by_key(REG_ATINPUT, [index](lua_State *l) {
+    LuaThread::invoke([&] {
+        if (m_callback_counts[REG_ATINPUT] == 0) return;
+        call_by_key(REG_ATINPUT, [index](lua_State *l) {
             lua_pushinteger(l, index);
             return lua_pcall(l, 1, 0, 0);
         });
-        LuaRealmManager::instance().input_count++;
-    });
+        ++input_count;
 
-    if (LuaRealmManager::instance().overwrite_controller_data[index])
-    {
-        *input = LuaRealmManager::instance().new_controller_data[index];
-        g_main_ctx.last_controller_data[index] = *input;
-        LuaRealmManager::instance().overwrite_controller_data[index] = false;
-    }
+        if (overwrite_controller_data[index])
+        {
+            *input = new_controller_data[index];
+            g_main_ctx.last_controller_data[index].store(*input);
+            overwrite_controller_data[index] = false;
+        }
+    });
 }
 
 void LuaRealmManager::call_interval()
 {
-    RET_IF_NOT_REGISTERED(REG_ATINTERVAL);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATINTERVAL); });
+    if (m_callback_counts[REG_ATINTERVAL] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATINTERVAL); });
 }
 
 void LuaRealmManager::call_play_movie()
 {
-    RET_IF_NOT_REGISTERED(REG_ATPLAYMOVIE);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATPLAYMOVIE); });
+    if (m_callback_counts[REG_ATPLAYMOVIE] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATPLAYMOVIE); });
 }
 
 void LuaRealmManager::call_stop_movie()
 {
-    RET_IF_NOT_REGISTERED(REG_ATSTOPMOVIE);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATSTOPMOVIE); });
+    if (m_callback_counts[REG_ATSTOPMOVIE] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATSTOPMOVIE); });
 }
 
 void LuaRealmManager::call_load_state()
 {
-    RET_IF_NOT_REGISTERED(REG_ATLOADSTATE);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATLOADSTATE); });
+    if (m_callback_counts[REG_ATLOADSTATE] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATLOADSTATE); });
 }
 
 void LuaRealmManager::call_save_state()
 {
-    RET_IF_NOT_REGISTERED(REG_ATSAVESTATE);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATSAVESTATE); });
+    if (m_callback_counts[REG_ATSAVESTATE] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATSAVESTATE); });
 }
 
 void LuaRealmManager::call_reset()
 {
-    RET_IF_NOT_REGISTERED(REG_ATRESET);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATRESET); });
+    if (m_callback_counts[REG_ATRESET] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATRESET); });
 }
 
 void LuaRealmManager::call_seek_completed()
 {
-    RET_IF_NOT_REGISTERED(REG_ATSEEKCOMPLETED);
-    g_main_ctx.dispatcher->invoke([] { LuaRealmManager::instance().call_by_key(REG_ATSEEKCOMPLETED); });
+    if (m_callback_counts[REG_ATSEEKCOMPLETED] == 0) return;
+    dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATSEEKCOMPLETED); });
 }
 
 void LuaRealmManager::call_warp_modify_status_changed(const int32_t status)
 {
-    RET_IF_NOT_REGISTERED(REG_ATWARPMODIFYSTATUSCHANGED);
-    g_main_ctx.dispatcher->invoke([] {
-        LuaRealmManager::instance().call_by_key(REG_ATWARPMODIFYSTATUSCHANGED, [](lua_State *l) {
-            lua_pushinteger(l, g_main_ctx.core_ctx->vcr_get_warp_modify_status());
+    if (m_callback_counts[REG_ATWARPMODIFYSTATUSCHANGED] == 0) return;
+    dispatch_core_callback([status] {
+        LuaRealmManager::instance().call_by_key(REG_ATWARPMODIFYSTATUSCHANGED, [status](lua_State *l) {
+            lua_pushinteger(l, status);
             return lua_pcall(l, 1, 0, 0);
         });
     });
@@ -319,14 +317,16 @@ static void call_window_event(HWND hwnd, uint8_t key, const std::function<int(lu
 
 void LuaRealmManager::call_atkey(const LuaKeyEventArgs &args, HWND hwnd)
 {
-    g_main_ctx.dispatcher->invoke([args, hwnd] {
+    if (!has_realms()) return;
+    LuaThread::post([args, hwnd] {
         call_window_event(hwnd, REG_ATKEY, [&args](lua_State *l) { return invoke_key_callback(l, args); });
     });
 }
 
 void LuaRealmManager::call_atmouse(const LuaMouseEventArgs &args, HWND hwnd)
 {
-    g_main_ctx.dispatcher->invoke([args, hwnd] {
+    if (!has_realms()) return;
+    LuaThread::post([args, hwnd] {
         call_window_event(hwnd, REG_ATMOUSE, [&args](lua_State *l) { return invoke_mouse_callback(l, args); });
     });
 }
@@ -334,10 +334,11 @@ void LuaRealmManager::call_atmouse(const LuaMouseEventArgs &args, HWND hwnd)
 bool invoke_callbacks_with_key_impl(
     const LuaRealm *lua, const std::function<int(lua_State *)> &function, LuaRealmManager::callback_key key)
 {
-    need(is_on_gui_thread(), "not on GUI thread");
+    need(LuaThread::is_current(), "not on Lua thread");
 
     lua_State *L = lua->l();
 
+    const auto top = lua_gettop(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, key);
     if (lua_isnil(L, -1))
     {
@@ -357,6 +358,7 @@ bool invoke_callbacks_with_key_impl(
             const std::string message = str ? str : "Lua callback failed with a non-string error object";
             lua->print(lua, message + "\r\n");
             g_view_logger->info("Lua error: {}", message);
+            lua_settop(L, top);
             return false;
         }
     }
@@ -372,24 +374,10 @@ bool LuaRealmManager::call_by_key(
 
 void LuaRealmManager::call_by_key(callback_key key, const std::function<int(lua_State *)> &function)
 {
-    // OPTIMIZATION: Store destruction-queued scripts in queue and destroy them after iteration to avoid having to clone
-    // the queue OPTIMIZATION: Make the destruction queue static to avoid allocating it every entry
-    static std::queue<std::shared_ptr<LuaRealm>> destruction_queue;
-
-    need(destruction_queue.empty(), "destruction_queue must be empty");
-
-    for (const auto &lua : LuaRealmManager::instance().realms())
+    const auto realms = this->realms();
+    for (const auto &realm : realms)
     {
-        if (!invoke_callbacks_with_key_impl(lua.get(), function, key))
-        {
-            destruction_queue.push(lua);
-        }
-    }
-
-    while (!destruction_queue.empty())
-    {
-        destruction_queue.front()->stop();
-        destruction_queue.pop();
+        if (!realm->is_stopping && !invoke_callbacks_with_key_impl(realm.get(), function, key)) realm->stop();
     }
 }
 
@@ -402,13 +390,13 @@ void LuaRealm::register_or_unregister_function(const uint8_t callback_key)
     {
         lua_pop(state, 1);
         unregister_function(state, key);
-        LuaRealmManager::instance().m_callback_count_map[key]--;
+        LuaRealmManager::instance().m_callback_counts[key]--;
     }
     else
     {
         if (lua_gettop(state) == 2) lua_pop(state, 1);
         register_function(state, key);
-        LuaRealmManager::instance().m_callback_count_map[key]++;
+        LuaRealmManager::instance().m_callback_counts[key]++;
     }
 }
 

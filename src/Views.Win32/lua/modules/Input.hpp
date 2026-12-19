@@ -10,10 +10,13 @@
 #include <Common.Views/LuaHelpers.hpp>
 
 #include <SDL3/SDL_keyboard.h>
+#include <array>
 
 #include <components/TextEditDialog.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include "Main.hpp"
+
+#include <lua/LuaThread.hpp>
 
 namespace LuaCore::Input
 {
@@ -246,14 +249,20 @@ const char *KeyName[256] = {
 static int get_keys(lua_State *L)
 {
     lua_newtable(L);
+    const auto toggles = LuaThread::on_ui(
+        [] { return std::array{GetKeyState(VK_CAPITAL), GetKeyState(VK_NUMLOCK), GetKeyState(VK_SCROLL)}; });
     for (int i = 1; i < 255; i++)
     {
         const char *name = KeyName[i];
         if (name)
         {
             int active;
-            if (i == VK_CAPITAL || i == VK_NUMLOCK || i == VK_SCROLL)
-                active = GetKeyState(i) & 0x01;
+            if (i == VK_CAPITAL)
+                active = toggles[0] & 0x01;
+            else if (i == VK_NUMLOCK)
+                active = toggles[1] & 0x01;
+            else if (i == VK_SCROLL)
+                active = toggles[2] & 0x01;
             else
                 active = GetAsyncKeyState(i) & 0x8000;
             if (active)
@@ -271,7 +280,8 @@ static int get_keys(lua_State *L)
     lua_setfield(L, -2, "xmouse");
     lua_pushinteger(L, mouse.y);
     lua_setfield(L, -2, "ymouse");
-    lua_pushinteger(L, g_main_ctx.last_wheel_delta > 0 ? 1 : (g_main_ctx.last_wheel_delta < 0 ? -1 : 0));
+    const auto wheel = g_main_ctx.last_wheel_delta.load();
+    lua_pushinteger(L, wheel > 0 ? 1 : (wheel < 0 ? -1 : 0));
     lua_setfield(L, -2, "ywmouse");
     return 1;
 }
@@ -314,30 +324,33 @@ static int LuaGetKeyNameText(lua_State *L)
 {
     const auto vk = luaL_checkinteger(L, 1);
 
-    UINT scan_code = MapVirtualKeyEx(vk, MAPVK_VK_TO_VSC, GetKeyboardLayout(0));
-
-    switch (vk)
-    {
-    case VK_LEFT:
-    case VK_UP:
-    case VK_RIGHT:
-    case VK_DOWN:
-    case VK_PRIOR:
-    case VK_NEXT:
-    case VK_END:
-    case VK_HOME:
-    case VK_INSERT:
-    case VK_DELETE:
-    case VK_DIVIDE:
-    case VK_NUMLOCK:
-        scan_code |= 0x100;
-        break;
-    default:
-        break;
-    }
-
     TCHAR name[64]{};
-    if (!GetKeyNameText(scan_code << 16, name, sizeof(name) / sizeof(TCHAR)))
+    const auto length = LuaThread::on_ui([&] {
+        UINT scan_code = MapVirtualKeyEx(vk, MAPVK_VK_TO_VSC, GetKeyboardLayout(0));
+
+        switch (vk)
+        {
+        case VK_LEFT:
+        case VK_UP:
+        case VK_RIGHT:
+        case VK_DOWN:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_END:
+        case VK_HOME:
+        case VK_INSERT:
+        case VK_DELETE:
+        case VK_DIVIDE:
+        case VK_NUMLOCK:
+            scan_code |= 0x100;
+            break;
+        default:
+            break;
+        }
+
+        return GetKeyNameText(scan_code << 16, name, static_cast<int>(std::size(name)));
+    });
+    if (!length)
     {
         lua_pushnil(L);
         return 1;
@@ -352,7 +365,8 @@ static int prompt(lua_State *L)
     const auto caption = luaL_optstlstring(L, 1, "input:");
     const auto text = luaL_optstlstring(L, 2, "");
 
-    const auto result = TextEditDialog::show({.parent_hwnd = g_main_ctx.hwnd, .text = text, .caption = caption});
+    const auto result = LuaThread::on_ui(
+        [&] { return TextEditDialog::show({.parent_hwnd = g_main_ctx.hwnd, .text = text, .caption = caption}); });
 
     if (result.has_value())
     {
