@@ -9,17 +9,8 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
     URI "Mupen64.Actions"
     SOURCES
         "ActionHelpers.hpp"
-        "HeldShortcutMap.hpp"
         "ActionHelpers.cpp"
-        "HeldShortcutMap.cpp"
     QML_FILES
-        "ActionManager.qml"
-        "ActionMenuBar.qml"
-        "ActionRepeater.qml"
-        "EmuAction.qml"
-        "EmuHeldAction.qml"
-        "EmuMenu.qml"
-        "HeldShortcut.qml"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PUBLIC

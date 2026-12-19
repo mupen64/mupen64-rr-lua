@@ -10,7 +10,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-import Mupen64.Actions
+// import Mupen64.Actions
 import Mupen64.Core
 import Mupen64.Lua
 
@@ -67,16 +67,16 @@ ApplicationWindow {
         settingsPaths.sync();
 
         // rebuild menu bar
-        menuBar.rebuildMenu();
+        // menuBar.rebuildMenu();
     }
 
     // MENU BAR
     // =====================================
 
-    header: ActionMenuBar {
-        id: menuBar
-        actions: settingsActions
-    }
+    // header: ActionMenuBar {
+    //     id: menuBar
+    //     actions: settingsActions
+    // }
 
     // CONTENT VIEW
     // =====================================
@@ -183,17 +183,17 @@ ApplicationWindow {
     SettingsPaths {
         id: settingsPaths
     }
-    SettingsActions {
-        id: settingsActions
-
-        // core objects
-        core: core
-        dialogService: dialogService
-        settingsCore: settingsCore
-        winConfig: winConfig
-        winLua: diaLuaManager
-        menuOpen: menuBar.opened
-    }
+//     SettingsActions {
+//         id: settingsActions
+//
+//         // core objects
+//         core: core
+//         dialogService: dialogService
+//         settingsCore: settingsCore
+//         winConfig: winConfig
+//         winLua: diaLuaManager
+//         menuOpen: menuBar.opened
+//     }
 
     // Auxiliary dialogs
     // =====================================
@@ -207,7 +207,7 @@ ApplicationWindow {
 
     ConfigWindow {
         id: winConfig
-        settingsActions: settingsActions
+        // settingsActions: settingsActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
     }

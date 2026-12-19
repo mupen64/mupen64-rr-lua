@@ -12,7 +12,7 @@ ApplicationWindow {
     id: dialog
     modality: Qt.WindowModal
 
-    required property SettingsActions settingsActions
+    // required property SettingsActions settingsActions
     required property SettingsCore settingsCore
     required property SettingsPaths settingsPaths
 
@@ -49,9 +49,9 @@ ApplicationWindow {
         ConfigFoldersPage {
             settingsPaths: dialog.settingsPaths
         }
-        ConfigHotkeysPage {
-            settingsActions: dialog.settingsActions
-        }
+        // ConfigHotkeysPage {
+        //     settingsActions: dialog.settingsActions
+        // }
     }
 
     onVisibleChanged: {

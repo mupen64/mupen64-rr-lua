@@ -10,7 +10,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Views
     QML_FILES
         "ConfigEmulationPage.qml"
         "ConfigFoldersPage.qml"
-        "ConfigHotkeysPage.qml"
+        # "ConfigHotkeysPage.qml"
         "ConfigWindow.qml"
         "DialogService.qml"
         "LuaScriptWindow.qml"
@@ -18,12 +18,17 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Views
         "MovieDialog.qml"
         "RomBrowser.qml"
         "RomBrowserCell.qml"
-        "SettingsActions.qml"
+        # "SettingsActions.qml"
         "SettingsCore.qml"
         "SettingsPaths.qml"
         "SimpleTableCell.qml"
     IMPORTS
+        # TARGET Mupen64RR_Views_Qt6_Actions
+        TARGET Mupen64RR_Views_Qt6_Components
+        TARGET Mupen64RR_Views_Qt6_Config
+        TARGET Mupen64RR_Views_Qt6_Core
         TARGET Mupen64RR_Views_Qt6_Lua
+        TARGET Mupen64RR_Views_Qt6_Utils
 )
 target_link_libraries(Mupen64RR_Views_Qt6_Views PUBLIC
     Qt6::Quick Qt6::QuickControls2
