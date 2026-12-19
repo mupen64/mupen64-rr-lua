@@ -8,7 +8,6 @@
 #include "ini.h"
 #include <Common.Views/ConfigLegacy.hpp>
 #include <Common.Views/App.hpp>
-#include <Common.Views/ActionManager.hpp>
 #include <Common.Views/Hotkey.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -144,7 +143,7 @@ static void ini_handle_config_value(
             continue;
         }
 
-        const auto action_path = ActionManager::normalize_filter(pair.first.substr(prefix.size()));
+        const auto action_path = pair.first.substr(prefix.size());
 
         const auto assigned = pair.second.get("assigned");
         Hotkey hotkey = assigned == "0" ? Hotkey::make_unassigned() : Hotkey::make_empty();

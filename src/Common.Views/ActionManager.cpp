@@ -9,20 +9,17 @@
 #include <Common.Views/App.hpp>
 
 #include <Common/Assert.hpp>
-#include <Common/StrUtils.hpp>
 
 #include <Common.Views/Messages.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common/LRUCache.hpp>
 #include <Common/I18n.hpp>
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
-#include <iterator>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -31,9 +28,6 @@ using ActionAddParams = ActionManager::ActionAddParams;
 using action_path = ActionManager::action_path;
 using action_filter = ActionManager::action_filter;
 using action_argument_map = ActionManager::action_argument_map;
-
-static constexpr char action_path_separator_placeholder = '\x1f';
-static constexpr std::string_view literal_period_placeholder = "\xee\x80\x80";
 
 struct Action
 {
@@ -65,11 +59,6 @@ struct ActionManagerContext
 
 static ActionManagerContext g_mgr{};
 
-static action_filter normalize_action_segment(std::string_view segment);
-static action_filter restore_display_periods(action_filter text);
-static std::string get_friendly_name_for_legacy_segment(std::string_view legacy_segment, bool has_parameters);
-static action_filter normalize_filter_with_flags(const action_filter &filter, bool &has_separator, bool &menu_hidden);
-
 /**
  * \brief Finds all actions using the given filter.
  */
@@ -80,11 +69,10 @@ static std::vector<ActionPtr> get_action_ptrs_matching_filter(const action_filte
         return g_mgr.filter_result_cache.get(filter).value();
     }
 
-    const auto normalized_filter = ActionManager::normalize_filter(filter);
     std::vector<ActionPtr> result;
 
     // Special case: pure wildcard filter, matches everything.
-    if (normalized_filter == "*")
+    if (filter == "*")
     {
         result.reserve(g_mgr.actions.size());
         for (const auto &action : g_mgr.actions)
@@ -96,7 +84,7 @@ static std::vector<ActionPtr> get_action_ptrs_matching_filter(const action_filte
         return result;
     }
 
-    const auto filter_segments = ActionManager::get_segments(normalized_filter);
+    const auto filter_segments = ActionManager::get_segments(filter);
     if (filter_segments.empty())
     {
         g_mgr.filter_result_cache.add(filter, result);
@@ -172,27 +160,6 @@ static ActionPtr get_single_action_ptr_matching_path(const action_path &path)
 }
 
 /**
- * \brief Checks whether the given fully-qualified action path is valid.
- */
-static bool validate_action_path(const std::string &path)
-{
-    if (path.empty())
-    {
-
-        g_view_logger->error("Action path cannot be empty.");
-        return false;
-    }
-
-    if (path.find(ActionManager::SEGMENT_SEPARATOR) == std::string::npos)
-    {
-        g_view_logger->error("Action path must contain at least one '{}'.", ActionManager::SEGMENT_SEPARATOR);
-        return false;
-    }
-
-    return true;
-}
-
-/**
  * \brief Creates of action paths from one of action pointers.
  */
 static std::vector<std::string> map_action_ptrs_to_paths(const std::vector<ActionPtr> &actions)
@@ -217,7 +184,7 @@ static std::vector<std::string> update_display_names(const std::vector<ActionPtr
     {
         if (!action->registered) continue;
         const auto &name = action->segments.back();
-        std::string display_name = restore_display_periods(name);
+        std::string display_name = name;
 
         const bool has_parameters = !action->add_params.params.empty();
         if (has_parameters) display_name = "> " + display_name;
@@ -285,33 +252,23 @@ static void notify_action_registry_changed()
 
 bool ActionManager::add(const ActionAddParams &params)
 {
-    if (params.path.contains(literal_period_placeholder))
+    const auto &path = params.path;
+    const auto segments = get_segments(path);
+    if (segments.size() < 2 || segments.back() == "*")
     {
-        g_view_logger->error("ActionManager::add: Action paths cannot contain the reserved period placeholder.");
-        return false;
-    }
-
-    bool has_separator = params.has_separator;
-    bool menu_hidden = params.menu_hidden;
-    const auto normalized_path = normalize_filter_with_flags(params.path, has_separator, menu_hidden);
-
-    if (!validate_action_path(normalized_path))
-    {
-        g_view_logger->error("ActionManager::add: Malformed action path '{}'.", normalized_path);
+        g_view_logger->error("ActionManager::add: Malformed action path '{}'.", path);
         return false;
     }
 
     // > If an action with the same path already exists, the operation will fail.
-    if (get_single_action_ptr_matching_path(normalized_path) != nullptr)
+    if (get_single_action_ptr_matching_path(path) != nullptr)
     {
-        g_view_logger->error("ActionManager::add: Action with path '{}' already exists.", normalized_path);
+        g_view_logger->error("ActionManager::add: Action with path '{}' already exists.", path);
         return false;
     }
 
     // > If adding the action causes another action to gain a child (e.g. there's an action `a.b`, and we're adding
     // `a.b.c.d`), the operation will fail.
-    const auto segments = get_segments(normalized_path);
-
     // 1. Look for an action at each segment
     for (size_t i = 0; i < segments.size(); ++i)
     {
@@ -330,48 +287,27 @@ bool ActionManager::add(const ActionAddParams &params)
         if (get_single_action_ptr_matching_path(segment_slice) != nullptr)
         {
             g_view_logger->error(
-                "ActionManager::add: Adding '{}' would make '{}' gain a direct child, which is not allowed.",
-                normalized_path, segment_slice);
+                "ActionManager::add: Adding '{}' would make '{}' gain a direct child, which is not allowed.", path,
+                segment_slice);
             return false;
-        }
-    }
-
-    const bool uses_legacy_format = params.path.contains('>');
-    if (uses_legacy_format)
-    {
-        const auto legacy_segments = get_segments(params.path);
-        std::string legacy_prefix;
-        for (size_t i = 0; i < legacy_segments.size(); ++i)
-        {
-            if (!legacy_prefix.empty()) legacy_prefix += " > ";
-            legacy_prefix += legacy_segments[i];
-
-            const auto normalized_prefix = normalize_filter(legacy_prefix);
-            const bool is_action_segment = i + 1 == legacy_segments.size();
-            I18n::get().add(normalized_prefix,
-                get_friendly_name_for_legacy_segment(legacy_segments[i], is_action_segment && !params.params.empty()),
-                "en-us");
         }
     }
 
     Action action{};
     action.add_params = params;
-    action.add_params.path = normalized_path;
-    action.add_params.has_separator = has_separator;
-    action.add_params.menu_hidden = menu_hidden;
     action.segments = segments;
 
     g_mgr.actions.emplace_back(std::make_shared<Action>(std::move(action)));
     g_mgr.filter_result_cache.clear();
 
     // Legacy configs can contain one map without the other
-    if (!g_config.hotkeys.contains(normalized_path))
+    if (!g_config.hotkeys.contains(path))
     {
-        g_config.hotkeys[normalized_path] = Hotkey::make_unassigned();
+        g_config.hotkeys[path] = Hotkey::make_unassigned();
     }
-    if (!g_config.inital_hotkeys.contains(normalized_path))
+    if (!g_config.inital_hotkeys.contains(path))
     {
-        g_config.inital_hotkeys[normalized_path] = Hotkey::make_unassigned();
+        g_config.inital_hotkeys[path] = Hotkey::make_unassigned();
     }
 
     g_mgr.work_happened = true;
@@ -429,28 +365,26 @@ bool ActionManager::associate_hotkey(const action_path &path, const Hotkey &hotk
         return false;
     }
 
-    const auto normalized_path = action->add_params.path;
-
-    need(g_config.hotkeys.contains(normalized_path) && g_config.inital_hotkeys.contains(normalized_path),
+    need(g_config.hotkeys.contains(path) && g_config.inital_hotkeys.contains(path),
         "Action didn't have a hotkey entry.");
 
-    const bool has_assignment = g_config.hotkeys.at(normalized_path).is_assigned();
+    const bool has_assignment = g_config.hotkeys.at(path).is_assigned();
 
     if (overwrite_existing)
     {
         if (!has_assignment)
         {
-            g_config.inital_hotkeys[normalized_path] = hotkey;
+            g_config.inital_hotkeys[path] = hotkey;
         }
 
-        g_config.hotkeys[normalized_path] = hotkey;
+        g_config.hotkeys[path] = hotkey;
     }
     else
     {
         if (!has_assignment)
         {
-            g_config.hotkeys[normalized_path] = hotkey;
-            g_config.inital_hotkeys[normalized_path] = hotkey;
+            g_config.hotkeys[path] = hotkey;
+            g_config.inital_hotkeys[path] = hotkey;
         }
     }
 
@@ -469,12 +403,11 @@ std::string ActionManager::get_display_name(const action_filter &filter, bool ig
 
     if (actions.empty() || actions.size() > 1)
     {
-        const auto normalized_filter = normalize_filter(filter);
-        const auto segments = get_segments(normalized_filter);
+        const auto segments = get_segments(filter);
         if (segments.empty()) return {};
 
-        const auto friendly_name = I18n::get().get(normalized_filter);
-        return friendly_name == normalized_filter ? restore_display_periods(segments.back()) : friendly_name;
+        const auto friendly_name = I18n::get().get(filter);
+        return friendly_name == filter ? segments.back() : friendly_name;
     }
 
     const auto action = actions.front();
@@ -627,84 +560,6 @@ std::vector<action_path> ActionManager::get_actions_matching_filter(const action
     return result;
 }
 
-static action_filter restore_display_periods(action_filter text)
-{
-    size_t position = 0;
-    while ((position = text.find(literal_period_placeholder, position)) != std::string::npos)
-    {
-        text.replace(position, literal_period_placeholder.size(), ".");
-        ++position;
-    }
-    return text;
-}
-
-/**
- * \brief Converts a legacy action segment into a human-readable display name.
- * \param legacy_segment The legacy action segment.
- * \param has_parameters Whether the action accepts parameters.
- * \return The human-readable display name.
- */
-static std::string get_friendly_name_for_legacy_segment(
-    const std::string_view legacy_segment, const bool has_parameters)
-{
-    auto display_name = std::string(legacy_segment);
-    if (display_name.ends_with(ActionManager::SEPARATOR_SUFFIX))
-    {
-        display_name = StrUtils::ctrim_string(
-            display_name.substr(0, display_name.size() - ActionManager::SEPARATOR_SUFFIX.size()));
-    }
-    if (display_name.starts_with(ActionManager::MENU_HIDDEN_PREFIX))
-    {
-        display_name = StrUtils::ctrim_string(display_name.substr(ActionManager::MENU_HIDDEN_PREFIX.size()));
-    }
-    display_name = restore_display_periods(std::move(display_name));
-    if (has_parameters) display_name = "> " + display_name;
-    return display_name;
-}
-
-static action_filter normalize_action_segment(const std::string_view segment)
-{
-    action_filter normalized;
-    normalized.reserve(segment.size());
-
-    bool pending_separator = false;
-    for (size_t i = 0; i < segment.size(); ++i)
-    {
-        if (segment.substr(i).starts_with(literal_period_placeholder))
-        {
-            normalized.append(literal_period_placeholder);
-            i += literal_period_placeholder.size() - 1;
-            continue;
-        }
-
-        const auto character = static_cast<unsigned char>(segment[i]);
-        if (std::isspace(character) || character == '_')
-        {
-            pending_separator = !normalized.empty();
-            continue;
-        }
-
-        if (pending_separator && std::isalnum(character) && normalized.back() != '-')
-        {
-            normalized += '-';
-        }
-        pending_separator = false;
-
-        if (std::isupper(character) && i > 0)
-        {
-            const auto previous_character = static_cast<unsigned char>(segment[i - 1]);
-            if (std::islower(previous_character) && normalized.back() != '-')
-            {
-                normalized += '-';
-            }
-        }
-
-        normalized += static_cast<char>(std::tolower(character));
-    }
-
-    return normalized;
-}
-
 std::vector<action_filter> ActionManager::get_segments(const action_filter &filter)
 {
     if (g_mgr.segment_cache.contains(filter))
@@ -712,124 +567,28 @@ std::vector<action_filter> ActionManager::get_segments(const action_filter &filt
         return g_mgr.segment_cache.get(filter).value();
     }
 
-    if (filter.find(action_path_separator_placeholder) != std::string::npos)
+    std::vector<action_filter> parts;
+    auto remaining = std::string_view(filter);
+    while (true)
     {
-        return {};
-    }
-
-    const bool uses_legacy_separator = filter.find('>') != std::string::npos;
-    std::string split_input;
-    split_input.reserve(filter.size());
-    if (uses_legacy_separator)
-    {
-        for (const char character : filter)
+        const auto separator = remaining.find(SEGMENT_SEPARATOR);
+        const auto segment = remaining.substr(0, separator);
+        const bool last = separator == std::string_view::npos;
+        if (!(last && segment == "*") &&
+            (segment.empty() || segment.front() == '-' || segment.back() == '-' || segment.contains("--") ||
+                segment.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string_view::npos))
         {
-            if (character == '>')
-            {
-                split_input += action_path_separator_placeholder;
-            }
-            else if (character == '.')
-            {
-                split_input.append(literal_period_placeholder);
-            }
-            else
-            {
-                split_input += character;
-            }
+            parts.clear();
+            break;
         }
-    }
-    else
-    {
-        split_input = filter;
-    }
 
-    const std::string separator =
-        uses_legacy_separator ? std::string(1, action_path_separator_placeholder) : SEGMENT_SEPARATOR;
-    auto parts = StrUtils::split_string(split_input, separator) |
-                 std::views::transform([](std::string_view part) { return StrUtils::ctrim_string(part); }) |
-                 std::views::filter([](std::string_view part) { return !part.empty(); }) |
-                 std::views::transform([](std::string_view part) { return std::string(part); }) |
-                 std::ranges::to<std::vector<action_filter>>();
+        parts.emplace_back(segment);
+        if (last) break;
+        remaining.remove_prefix(separator + SEGMENT_SEPARATOR.size());
+    }
 
     g_mgr.segment_cache.add(filter, parts);
-
     return parts;
-}
-
-static action_filter normalize_filter_with_flags(const action_filter &filter, bool &has_separator, bool &menu_hidden)
-{
-    auto parts = ActionManager::get_segments(filter);
-    bool has_legacy_hidden_prefix = false;
-    for (size_t i = 0; i < parts.size(); ++i)
-    {
-        auto &part = parts[i];
-
-        if (part.starts_with(ActionManager::MENU_HIDDEN_PREFIX))
-        {
-            has_legacy_hidden_prefix = i == parts.size() - 1;
-            part.erase(0, ActionManager::MENU_HIDDEN_PREFIX.size());
-        }
-
-        if (part.ends_with(ActionManager::SEPARATOR_SUFFIX))
-        {
-            has_separator |= i == parts.size() - 1;
-            part.resize(part.size() - ActionManager::SEPARATOR_SUFFIX.size());
-        }
-
-        part = normalize_action_segment(part);
-    }
-    menu_hidden |= has_legacy_hidden_prefix;
-
-    std::erase_if(parts, [](const action_filter &part) { return part.empty(); });
-    if (!parts.empty() && parts.front() == "sm64-lua-redux")
-    {
-        parts.front() = "sm64luaredux";
-    }
-
-    if (parts.size() > 2 && parts.front() == "mupen64")
-    {
-        // Most built-in IDs follow directly from the old labels. These actions have IDs that differ from their labels.
-        const auto parent =
-            StrUtils::join_string(std::vector(parts.begin(), parts.end() - 1), ActionManager::SEGMENT_SEPARATOR);
-        const auto label = restore_display_periods(parts.back());
-        static constexpr struct
-        {
-            std::string_view parent;
-            std::string_view label;
-            std::string_view id;
-        } aliases[] = {
-            {"mupen64.file", "load-rom...", "load-rom"},
-            {"mupen64.emulation", "multi-frame-advance...", "multi-frame-advance-direct"},
-            {"mupen64.emulation", "multi-frame-advance+1", "multi-frame-advance-increment"},
-            {"mupen64.emulation", "multi-frame-advance-1", "multi-frame-advance-decrement"},
-            {"mupen64.emulation.save-state", "save-as-file...", "save-as-file"},
-            {"mupen64.emulation.load-state", "load-from-file...", "load-from-file"},
-            {"mupen64.movie", "start-movie-recording...", "start-movie-recording-direct"},
-            {"mupen64.movie", "start-movie-playback...", "start-movie-playback-direct"},
-            {"mupen64.utilities", "seek...", "seek"},
-            {"mupen64.utilities", "start-trace-logger...", "start-trace-logger"},
-            {"mupen64.utilities.video-capture", "start-capture...", "start-capture"},
-            {"mupen64.utilities.video-capture", "start-capture-from-preset...", "start-capture-from-preset"},
-            {"mupen64.lua-script", "load-script...", "load-script-direct"},
-        };
-        const auto alias = std::ranges::find_if(
-            aliases, [&](const auto &entry) { return entry.parent == parent && entry.label == label; });
-        if (alias != std::end(aliases))
-        {
-            parts.back() = alias->id;
-            if (has_legacy_hidden_prefix &&
-                (label == "load-rom..." || label == "seek..." || label == "start-capture..."))
-                parts.back() += "-direct";
-        }
-    }
-    return StrUtils::join_string(parts, ActionManager::SEGMENT_SEPARATOR);
-}
-
-ActionManager::action_filter ActionManager::normalize_filter(const action_filter &filter)
-{
-    bool has_separator = false;
-    bool menu_hidden = false;
-    return normalize_filter_with_flags(filter, has_separator, menu_hidden);
 }
 
 /**

@@ -2279,7 +2279,7 @@ function hotkey.prompt(caption) end
 
 ---@alias ActionFilter string
 ---An action filter that can be used to match actions in the action registry.
----Uses dot-separated IDs with lowercase kebab-case segments. Legacy `Category > Name` filters are accepted.
+---Uses dot-separated IDs with lowercase kebab-case segments.
 ---The `*` wildcard can be used to match any child from that segment onwards.
 ---The wildcard must be the last segment in the filter.
 ---Example queries:
@@ -2287,7 +2287,7 @@ function hotkey.prompt(caption) end
 ---`mupen64.file.*` - matches actions such as `mupen64.file.load-rom` and `mupen64.file.recent-roms.load-recent-item-5`.
 
 ---@alias ActionPath string
----A fully qualified action ID such as `mupen64.file.load-rom`. Legacy paths are accepted.
+---A fully qualified action ID such as `mupen64.file.load-rom`.
 ---An action path is a subset of the action filter that contains no wildcards and is used to uniquely identify an action.
 
 ---@alias ActionArgumentMap { [string]: string }
@@ -2302,9 +2302,9 @@ function hotkey.prompt(caption) end
 ---Represents an action parameter.
 
 ---@class ActionAddParams
----@field path ActionPath The action's ID or legacy path.
----@field has_separator boolean? Whether to display a separator after the action. Legacy paths can use a `---` suffix.
----@field menu_hidden boolean? Whether to hide the action from menus. Legacy paths can prefix the last segment with `#`.
+---@field path ActionPath The action's ID.
+---@field has_separator boolean? Whether to display a separator after the action.
+---@field menu_hidden boolean? Whether to hide the action from menus.
 ---@field params ActionParam[]? The action parameters.
 ---@field on_press fun(params: ActionArgumentMap)? The callback to be invoked when the action is pressed. If this action has parameters, they will be supplied as an argument map.
 ---@field on_release fun()? The callback to be invoked when the action is released. Can be null.
@@ -2321,7 +2321,7 @@ function action.add(params) end
 
 ---Removes actions matching the specified filter.
 ---@param filter ActionFilter A filter.
----@return ActionPath[] # A collection containing the paths of the actions that were removed.
+---@return ActionPath[] # The IDs of the actions that were removed.
 function action.remove(filter) end
 
 ---Associates a hotkey with an action by its path, while replacing any existing hotkey association for that action.
@@ -2375,9 +2375,9 @@ function action.get_activatability(path) end
 ---@return ActionParam[] # The action's parameters.
 function action.get_params(path) end
 
----Gets all action paths that match the specified filter.
+---Gets all action IDs that match the specified filter.
 ---@param filter ActionFilter A filter.
----@return ActionPath[] # A collection of action paths that match the filter.
+---@return ActionPath[] # The IDs of the actions that match the filter.
 function action.get_actions_matching_filter(filter) end
 
 ---Manually invokes an action by its path. If the action has an up callback, is already pressed down, and `up` is false, only the up callback will be invoked.

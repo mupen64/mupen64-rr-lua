@@ -977,10 +977,9 @@ static void associate_app_hotkey(const std::string &path, Hotkey hotkey)
 {
     hotkey.context = "window.builtin.main|window.lua.*";
 
-    const auto normalized_path = ActionManager::normalize_filter(path);
     for (auto *hotkeys : {&g_config.hotkeys, &g_config.inital_hotkeys})
     {
-        auto &existing = hotkeys->at(normalized_path);
+        auto &existing = hotkeys->at(path);
         if (existing.context == "window.builtin.main") existing.context = hotkey.context;
     }
 

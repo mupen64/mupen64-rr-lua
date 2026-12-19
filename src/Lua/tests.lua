@@ -960,7 +960,7 @@ retest.describe('mupen64', function()
     retest.describe('actions', function()
         retest.describe('add', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
 
             retest.it('errors_when_params_are_nil', function()
@@ -983,20 +983,25 @@ retest.describe('mupen64', function()
             end)
             retest.it('returns_false_when_path_malformed', function()
                 local result = action.add({
-                    path = "Test",
+                    path = "test",
                 })
                 retest.expect(result).to.equal(false)
             end)
             retest.it('returns_true_when_params_valid', function()
                 local result = action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
                 retest.expect(result).to.equal(true)
+            end)
+            retest.it('rejects_legacy_paths_and_inline_presentation_flags', function()
+                for _, path in ipairs({ "Test > Something", "test.#something", "test.something---" }) do
+                    retest.expect(function() action.add({ path = path }) end).to.fail()
+                end
             end)
             retest.it('errors_when_params_malformed', function()
                 local func = function()
                     action.add({
-                        path = "Test > Something",
+                        path = "test.something",
                         params = "not_a_table",
                     })
                 end
@@ -1004,38 +1009,38 @@ retest.describe('mupen64', function()
             end)
             retest.it('fails_if_action_already_exists', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
 
                 local result = action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
 
                 retest.expect(result).to.equal(false)
             end)
             retest.it('fails_if_causes_action_to_have_child', function()
                 local result = action.add({
-                    path = "Test > A",
+                    path = "test.a",
                 })
 
                 retest.expect(result).to.equal(true)
 
                 result = action.add({
-                    path = "Test > A > B",
+                    path = "test.a.b",
                 })
 
                 retest.expect(result).to.equal(false)
 
-                action.remove("Test > *")
+                action.remove("test.*")
 
                 local result = action.add({
-                    path = "Test > A > B",
+                    path = "test.a.b",
                 })
 
                 retest.expect(result).to.equal(true)
 
                 result = action.add({
-                    path = "Test > A > B > C > D",
+                    path = "test.a.b.c.d",
                 })
 
                 retest.expect(result).to.equal(false)
@@ -1043,7 +1048,7 @@ retest.describe('mupen64', function()
         end)
         retest.describe('remove', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
 
             retest.it('errors_when_filter_is_nil', function()
@@ -1054,10 +1059,10 @@ retest.describe('mupen64', function()
             end)
             retest.it('returns_matched_actions_correctly', function()
                 local actions = {
-                    "Test>1",
-                    "Test>2>A",
-                    "Test>3",
-                    "Test>4>B>C",
+                    "test.1",
+                    "test.2.a",
+                    "test.3",
+                    "test.4.b.c",
                 }
 
                 for _, value in pairs(actions) do
@@ -1066,16 +1071,16 @@ retest.describe('mupen64', function()
                     })
                 end
 
-                local result = action.remove("Test > *")
+                local result = action.remove("test.*")
 
                 retest.expect(result).to.equal(actions)
             end)
             retest.it('doesnt_crash_when_action_is_removed_twice', function()
                 for i = 1, 2, 1 do
                     action.add({
-                        path = "Test>Something",
+                        path = "test.something",
                     })
-                    retest.expect(action.remove("Test>Something")).to.equal({ "Test>Something" })
+                    retest.expect(action.remove("test.something")).to.equal({ "test.something" })
                 end
                 -- Can't test for crashes in Lua, so this is just a smoke test.
                 retest.expect(true).to.be.truthy()
@@ -1084,7 +1089,7 @@ retest.describe('mupen64', function()
 
         retest.describe('associate_hotkey', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
 
             retest.it('errors_when_path_is_nil', function()
@@ -1102,59 +1107,55 @@ retest.describe('mupen64', function()
             retest.it('errors_when_hotkey_is_nil', function()
                 local func = function()
                     action.add({
-                        path = "Test > Something",
+                        path = "test.something",
                     })
-                    action.associate_hotkey("Test > Something", nil)
+                    action.associate_hotkey("test.something", nil)
                 end
                 retest.expect(func).to.fail()
             end)
             retest.it('errors_when_hotkey_is_not_table', function()
                 local func = function()
                     action.add({
-                        path = "Test > Something",
+                        path = "test.something",
                     })
-                    action.associate_hotkey("Test > Something", 5)
+                    action.associate_hotkey("test.something", 5)
                 end
                 retest.expect(func).to.fail()
             end)
             retest.it('errors_when_overwrite_existing_is_not_boolean', function()
                 local func = function()
                     action.add({
-                        path = "Test > Something",
+                        path = "test.something",
                     })
-                    action.associate_hotkey("Test > Something", 5, 5)
+                    action.associate_hotkey("test.something", 5, 5)
                 end
                 retest.expect(func).to.fail()
             end)
             retest.it('returns_false_when_action_doesnt_exist', function()
-                local result = action.associate_hotkey("Test > Something", {
+                local result = action.associate_hotkey("test.something", {
                     trigger = { type = "none" },
                 })
                 retest.expect(result).to.equal(false)
             end)
-            retest.it('returns_false_when_path_isnt_fully_qualified', function()
-                action.add({
-                    path = "Test > Something",
-                })
-                local result = action.associate_hotkey("Test > *", {
-                    trigger = { type = "none" },
-                })
-                retest.expect(result).to.equal(false)
+            retest.it('rejects_wildcards_in_action_ids', function()
+                retest.expect(function()
+                    action.associate_hotkey("test.*", { trigger = { type = "none" } })
+                end).to.fail()
             end)
             retest.it('errors_when_trigger_is_missing', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
                 local func = function()
-                    action.associate_hotkey("Test > Something", {})
+                    action.associate_hotkey("test.something", {})
                 end
                 retest.expect(func).to.fail()
             end)
             retest.it('works_with_legacy_key', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
-                local result = action.associate_hotkey("Test > Something", {
+                local result = action.associate_hotkey("test.something", {
                     key = Mupen.VKeycodes.VK_F1,
                     alt = true,
                 }, true)
@@ -1162,10 +1163,10 @@ retest.describe('mupen64', function()
             end)
             retest.it('errors_when_key_and_trigger_are_both_present', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
                 local func = function()
-                    action.associate_hotkey("Test > Something", {
+                    action.associate_hotkey("test.something", {
                         key = Mupen.VKeycodes.VK_F1,
                         trigger = {
                             type = "keycode",
@@ -1177,9 +1178,9 @@ retest.describe('mupen64', function()
             end)
             retest.it('works_with_keycode_trigger', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
-                local result = action.associate_hotkey("Test > Something", {
+                local result = action.associate_hotkey("test.something", {
                     trigger = {
                         type = "keycode",
                         value = Mupen.keycode.SDLK_F1,
@@ -1190,9 +1191,9 @@ retest.describe('mupen64', function()
             end)
             retest.it('works_with_mousebutton_trigger', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
-                local result = action.associate_hotkey("Test > Something", {
+                local result = action.associate_hotkey("test.something", {
                     trigger = {
                         type = "mousebutton",
                         value = Mupen.mousebutton.SDL_BUTTON_X1MASK,
@@ -1202,9 +1203,9 @@ retest.describe('mupen64', function()
             end)
             retest.it('works_with_no_trigger', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
-                local result = action.associate_hotkey("Test > Something", {
+                local result = action.associate_hotkey("test.something", {
                     trigger = { type = "none" },
                 }, true)
                 retest.expect(result).to.be.truthy()
@@ -1219,8 +1220,8 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('callback_notifications', function()
-            local ACTIONS_FILTER = "Test > Callback Stack > *"
-            local ACTION_PATH_PREFIX = "Test > Callback Stack > Item "
+            local ACTIONS_FILTER = "test.callback-stack.*"
+            local ACTION_PATH_PREFIX = "test.callback-stack.item-"
 
             retest.after(function()
                 action.remove(ACTIONS_FILTER)
@@ -1249,7 +1250,7 @@ retest.describe('mupen64', function()
 
         retest.describe('notify_enabled_changed', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1268,7 +1269,7 @@ retest.describe('mupen64', function()
 
         retest.describe('notify_active_changed', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1286,7 +1287,7 @@ retest.describe('mupen64', function()
 
         retest.describe('notify_display_name_changed', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1304,7 +1305,7 @@ retest.describe('mupen64', function()
 
         retest.describe('get_display_name', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1319,70 +1320,58 @@ retest.describe('mupen64', function()
                 retest.expect(func).to.fail()
             end)
             retest.it('returns_correct_name_when_no_action_matched', function()
-                local name = action.get_display_name("Test >    Something")
-                retest.expect(name).to.equal("Something")
-            end)
-            retest.it('returns_correct_name_when_no_action_matched_with_separator', function()
-                local name = action.get_display_name("Test >    Something ---")
-                retest.expect(name).to.equal("Something")
+                local name = action.get_display_name("test.something")
+                retest.expect(name).to.equal("something")
             end)
             retest.it('returns_correct_name_when_action_matched', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
-                local name = action.get_display_name("Test >    Something")
-                retest.expect(name).to.equal("Something")
+                local name = action.get_display_name("test.something")
+                retest.expect(name).to.equal("something")
             end)
-            retest.it('returns_correct_name_when_action_matched_with_separator', function()
-                action.add({
-                    path = "Test > Something---",
-                })
-                local name = action.get_display_name("Test >    Something ---")
-                retest.expect(name).to.equal("Something")
+            retest.it('derives_name_from_id_when_presentation_flags_are_set', function()
+                retest.expect(action.add({
+                    path = "test.something",
+                    has_separator = true,
+                    menu_hidden = true,
+                })).to.equal(true)
+                local name = action.get_display_name("test.something")
+                retest.expect(name).to.equal("something")
             end)
             retest.it('uses_display_name', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     get_display_name = function()
                         return "Hi!"
                     end
                 })
-                local name = action.get_display_name("Test >    Something")
+                local name = action.get_display_name("test.something")
                 retest.expect(name).to.equal("Hi!")
             end)
             retest.it('falls_back_to_the_path_name_for_non_string_display_name', function()
                 action.add({
-                    path = "Test > Bad Display Name",
+                    path = "test.bad-display-name",
                     get_display_name = function() return {} end,
                 })
-                local name = action.get_display_name("Test > Bad Display Name")
-                retest.expect(name).to.equal("Bad Display Name")
+                local name = action.get_display_name("test.bad-display-name")
+                retest.expect(name).to.equal("bad-display-name")
             end)
             retest.it('doesnt_use_display_name_when_ignore_override_true', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     get_display_name = function()
                         return "Hi!"
                     end
                 })
-                local name = action.get_display_name("Test >    Something", true)
-                retest.expect(name).to.equal("Something")
-            end)
-            retest.it('doesnt_use_display_name_when_ignore_override_true_with_separator', function()
-                action.add({
-                    path = "Test > Something ---",
-                    get_display_name = function()
-                        return "Hi!"
-                    end
-                })
-                local name = action.get_display_name("Test >    Something---", true)
-                retest.expect(name).to.equal("Something")
+                local name = action.get_display_name("test.something", true)
+                retest.expect(name).to.equal("something")
             end)
         end)
 
         retest.describe('get_enabled', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1397,30 +1386,30 @@ retest.describe('mupen64', function()
                 retest.expect(func).to.fail()
             end)
             retest.it('returns_false_when_action_doesnt_exist', function()
-                local result = action.get_enabled("Test > Something")
+                local result = action.get_enabled("test.something")
                 retest.expect(result).to.equal(false)
             end)
             retest.it('returns_enabled_state', function()
                 action.add({
-                    path = "Test > A",
+                    path = "test.a",
                     get_enabled = function()
                         return true
                     end
                 })
                 action.add({
-                    path = "Test > B",
+                    path = "test.b",
                     get_enabled = function()
                         return false
                     end
                 })
-                retest.expect(action.get_enabled("Test > A")).to.equal(true)
-                retest.expect(action.get_enabled("Test > B")).to.equal(false)
+                retest.expect(action.get_enabled("test.a")).to.equal(true)
+                retest.expect(action.get_enabled("test.b")).to.equal(false)
             end)
         end)
 
         retest.describe('get_active', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1435,30 +1424,30 @@ retest.describe('mupen64', function()
                 retest.expect(func).to.fail()
             end)
             retest.it('returns_false_when_action_doesnt_exist', function()
-                local result = action.get_active("Test > Something")
+                local result = action.get_active("test.something")
                 retest.expect(result).to.equal(false)
             end)
             retest.it('returns_active_state', function()
                 action.add({
-                    path = "Test > A",
+                    path = "test.a",
                     get_active = function()
                         return true
                     end
                 })
                 action.add({
-                    path = "Test > B",
+                    path = "test.b",
                     get_active = function()
                         return false
                     end
                 })
-                retest.expect(action.get_active("Test > A")).to.equal(true)
-                retest.expect(action.get_active("Test > B")).to.equal(false)
+                retest.expect(action.get_active("test.a")).to.equal(true)
+                retest.expect(action.get_active("test.b")).to.equal(false)
             end)
         end)
 
         retest.describe('get_activatability', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1473,31 +1462,31 @@ retest.describe('mupen64', function()
                 retest.expect(func).to.fail()
             end)
             retest.it('returns_false_when_action_doesnt_exist', function()
-                local result = action.get_activatability("Test > Something")
+                local result = action.get_activatability("test.something")
                 retest.expect(result).to.equal(false)
             end)
             retest.it('returns_true_when_get_active_callback_present', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     get_active = function()
                         return true
                     end
                 })
-                local result = action.get_activatability("Test > Something")
+                local result = action.get_activatability("test.something")
                 retest.expect(result).to.equal(true)
             end)
             retest.it('returns_false_when_get_active_callback_absent', function()
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                 })
-                local result = action.get_activatability("Test > Something")
+                local result = action.get_activatability("test.something")
                 retest.expect(result).to.equal(false)
             end)
         end)
 
         retest.describe('get_params', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1512,7 +1501,7 @@ retest.describe('mupen64', function()
                 retest.expect(func).to.fail()
             end)
             retest.it('returns_empty_list_when_action_doesnt_exist', function()
-                local result = action.get_params("Test > Something")
+                local result = action.get_params("test.something")
                 retest.expect(result).to.equal({})
             end)
             retest.it('returns_params', function()
@@ -1524,32 +1513,17 @@ retest.describe('mupen64', function()
                     }
                 }
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     params = params
                 })
-                local result = action.get_params("Test > Something")
-                retest.expect(result).to.equal(params)
-            end)
-            retest.it('returns_params_across_normalization_boundary', function()
-                local params = {
-                    {
-                        key = "param1",
-                        name = "Parameter 1",
-                        validator = function() end
-                    }
-                }
-                action.add({
-                    path = "Test >  Something  ",
-                    params = params
-                })
-                local result = action.get_params("Test>Something")
+                local result = action.get_params("test.something")
                 retest.expect(result).to.equal(params)
             end)
         end)
 
         retest.describe('get_actions_matching_filter', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1563,23 +1537,20 @@ retest.describe('mupen64', function()
                 end
                 retest.expect(func).to.fail()
             end)
-            retest.it('matches_even_with_whitespace_and_extra_separators', function()
-                action.add({
-                    path = "Test>X",
-                })
-
-                local result = action.get_actions_matching_filter(" Test  >  X ")
-                retest.expect(result).to.equal({ "Test>X" })
+            retest.it('rejects_legacy_and_malformed_filters', function()
+                for _, filter in ipairs({ "Test > *", " test.* ", "test..*", "test.*.x" }) do
+                    retest.expect(function() action.get_actions_matching_filter(filter) end).to.fail()
+                end
             end)
             retest.it('wildcard_requires_additional_segments', function()
                 action.add({
-                    path = "Test>X",
+                    path = "test.x",
                 })
 
-                local result = action.get_actions_matching_filter("Test > *")
-                retest.expect(result).to.equal({ "Test>X" })
+                local result = action.get_actions_matching_filter("test.*")
+                retest.expect(result).to.equal({ "test.x" })
 
-                result = action.get_actions_matching_filter("Test > X > *")
+                result = action.get_actions_matching_filter("test.x.*")
                 retest.expect(result).to.equal({})
             end)
             retest.it('returns_empty_for_empty_filter', function()
@@ -1588,10 +1559,10 @@ retest.describe('mupen64', function()
             end)
             retest.it('does_not_match_partial_paths_without_wildcard', function()
                 action.add({
-                    path = "Test>X",
+                    path = "test.x",
                 })
 
-                local result = action.get_actions_matching_filter("Test")
+                local result = action.get_actions_matching_filter("test")
                 retest.expect(result).to.equal({})
             end)
             retest.it('returns_correct_actions_wildcard_special_case', function()
@@ -1601,8 +1572,8 @@ retest.describe('mupen64', function()
             end)
             retest.it('returns_correct_actions', function()
                 local actions = {
-                    "Test>Something--->A",
-                    "Test>B"
+                    "test.something.a",
+                    "test.b"
                 }
 
                 for _, path in pairs(actions) do
@@ -1613,25 +1584,25 @@ retest.describe('mupen64', function()
 
                 local result
 
-                result = action.get_actions_matching_filter("Test")
+                result = action.get_actions_matching_filter("test")
                 retest.expect(result).to.equal({})
 
-                result = action.get_actions_matching_filter("Test >    *")
+                result = action.get_actions_matching_filter("test.*")
                 retest.expect(result).to.equal(actions)
 
-                result = action.get_actions_matching_filter("Test  > Something---")
+                result = action.get_actions_matching_filter("test.something")
                 retest.expect(result).to.equal({})
 
-                result = action.get_actions_matching_filter("Test>Something---> *")
+                result = action.get_actions_matching_filter("test.something.*")
                 retest.expect(result).to.equal({
-                    "Test>Something--->A"
+                    "test.something.a"
                 })
             end)
         end)
 
         retest.describe('invoke', function()
             retest.after(function()
-                action.remove("Test > *")
+                action.remove("test.*")
             end)
 
             retest.it('errors_when_path_is_nil', function()
@@ -1649,25 +1620,25 @@ retest.describe('mupen64', function()
             retest.it('calls_on_press', function()
                 local called = false
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     on_press = function()
                         called = true
                     end
                 })
 
-                action.invoke("Test > Something")
+                action.invoke("test.something")
                 retest.expect(called).to.be.truthy()
             end)
             retest.it('calls_on_release', function()
                 local called = false
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     on_release = function()
                         called = true
                     end
                 })
 
-                action.invoke("Test > Something", true)
+                action.invoke("test.something", true)
                 retest.expect(called).to.be.truthy()
             end)
 
@@ -1676,7 +1647,7 @@ retest.describe('mupen64', function()
                 local up = 0
 
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     on_press = function()
                         down = down + 1
                     end,
@@ -1685,11 +1656,11 @@ retest.describe('mupen64', function()
                     end,
                 })
 
-                action.invoke("Test > Something")
+                action.invoke("test.something")
                 retest.expect(down).to.equal(1)
                 retest.expect(up).to.equal(0)
 
-                action.invoke("Test > Something")
+                action.invoke("test.something")
                 retest.expect(down).to.equal(1)
                 retest.expect(up).to.equal(1)
             end)
@@ -1698,7 +1669,7 @@ retest.describe('mupen64', function()
                 local up = 0
 
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     on_press = function()
                         down = down + 1
                     end,
@@ -1707,18 +1678,18 @@ retest.describe('mupen64', function()
                     end,
                 })
 
-                action.invoke("Test > Something")
+                action.invoke("test.something")
                 retest.expect(down).to.equal(1)
                 retest.expect(up).to.equal(0)
 
-                action.invoke("Test > Something", false, false)
+                action.invoke("test.something", false, false)
                 retest.expect(down).to.equal(2)
                 retest.expect(up).to.equal(0)
             end)
             retest.it('doesnt_call_onpress_when_parameter_count_mismatched', function()
                 local called = false
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     params = {
                         {
                             key = "param1",
@@ -1731,14 +1702,14 @@ retest.describe('mupen64', function()
                     end
                 })
 
-                action.invoke("Test > Something", nil, nil, {})
+                action.invoke("test.something", nil, nil, {})
 
                 retest.expect(called).to.equal(false)
             end)
             retest.it('doesnt_call_onpress_when_validation_fails', function()
                 local called = false
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     params = {
                         {
                             key = "param1",
@@ -1751,14 +1722,14 @@ retest.describe('mupen64', function()
                     end
                 })
 
-                action.invoke("Test > Something", nil, nil, { param1 = "aaa" })
+                action.invoke("test.something", nil, nil, { param1 = "aaa" })
 
                 retest.expect(called).to.equal(false)
             end)
             retest.it('calls_onpress_with_correct_params', function()
                 local received_params
                 action.add({
-                    path = "Test > Something",
+                    path = "test.something",
                     params = {
                         {
                             key = "param1",
@@ -1776,7 +1747,7 @@ retest.describe('mupen64', function()
                     end
                 })
 
-                action.invoke("Test > Something", nil, nil, { param1 = "aaa", param2 = "" })
+                action.invoke("test.something", nil, nil, { param1 = "aaa", param2 = "" })
 
                 retest.expect(received_params).to.equal({ param1 = "aaa", param2 = "" })
             end)

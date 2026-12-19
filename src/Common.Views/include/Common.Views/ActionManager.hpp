@@ -23,16 +23,6 @@ namespace ActionManager
 const std::string SEGMENT_SEPARATOR = ".";
 
 /**
- * \brief The action-path suffix accepted as the separator flag.
- */
-const std::string SEPARATOR_SUFFIX = "---";
-
-/**
- * \brief The action-path prefix accepted as the menu-hidden flag.
- */
-const std::string MENU_HIDDEN_PREFIX = "#";
-
-/**
  * \brief An action filter that can be used to match actions in the action registry.
  * Filters use dot-separated, lowercase kebab-case segments, e.g. `category.name`.
  * The `*` wildcard can be used to match any child from that segment onwards.
@@ -277,18 +267,10 @@ std::vector<action_path> get_actions_matching_filter(const action_filter &filter
 /**
  * \brief Gets the segments of a filter.
  * \param filter A filter.
- * \return A collection of the filter's segments.
+ * \return A collection of the filter's segments, or an empty collection for an invalid filter.
  * \threadsafety This function is not thread-safe.
  */
 std::vector<action_filter> get_segments(const action_filter &filter);
-
-/**
- * \brief Normalizes a filter to dot-separated, lowercase kebab-case segments.
- * \param filter A filter.
- * \return The normalized filter.
- * \threadsafety This function is not thread-safe.
- */
-action_filter normalize_filter(const action_filter &filter);
 
 /**
  * \brief Manually invokes an action by its path. If the action has an up callback, is already pressed down, and `up` is
