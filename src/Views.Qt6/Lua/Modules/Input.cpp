@@ -140,8 +140,7 @@ void pushKeyEntries(sol::stack_table &table, LuaInstance *inst)
     for (SDL_Keycode code : std::ranges::subrange{display->keysBegin(), display->keysEnd()})
     {
         auto match = key_table.find(code);
-        if (match != key_table.end())
-            table.set(match->second, true);
+        if (match != key_table.end()) table.set(match->second, true);
     }
 }
 
@@ -154,7 +153,7 @@ sol::stack_table get(sol::this_state L)
 
     if (!inst) return result;
 
-    auto* display = inst->mainDisplay();
+    auto *display = inst->mainDisplay();
     if (!display) return result;
 
     // mouse buttons
@@ -186,7 +185,7 @@ sol::stack_table get(sol::this_state L)
 sol::stack_table diff(sol::this_state L, std::variant<sol::lua_nil_t, sol::stack_table> t1, sol::stack_table t2)
 {
     sol::stack_table result{L, sol::new_table{}};
-    if (auto* lhs = std::get_if<sol::stack_table>(&t1))
+    if (auto *lhs = std::get_if<sol::stack_table>(&t1))
     {
         for (auto [key, value] : *lhs)
         {

@@ -178,7 +178,8 @@ void Seeker::init()
     i18n.add("seeker.help", "Help", "en-us");
     i18n.add("seeker.hide_help", "Hide Help", "en-us");
     i18n.add("seeker.help.text",
-        "Seek string format:\n\n490    Go to frame 490.\n+100  Go forward 100 frames.\n-100   Go back 100 frames.\n^80  "
+        "Seek string format:\n\n490    Go to frame 490.\n+100  Go forward 100 frames.\n-100   Go back 100 frames.\n^80 "
+        " "
         "  Go to 80 frames before the end.",
         "en-us");
 
