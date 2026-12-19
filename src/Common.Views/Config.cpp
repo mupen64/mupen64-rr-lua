@@ -502,7 +502,7 @@ static void migrate_hotkey_ids(Config &cfg)
 
             auto old = hotkeys->extract(it++);
             old.key() = std::move(id);
-            \            hotkeys->insert(std::move(old));
+            hotkeys->insert(std::move(old));
         }
     }
 }
