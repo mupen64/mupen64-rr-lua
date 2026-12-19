@@ -208,14 +208,17 @@ static void add_actions()
     // 2. For each group, add matching actions
     for (const auto &group : unique_group_names)
     {
-        auto actions = ActionManager::get_actions_matching_filter(std::format("{} > *", group));
+        auto actions = ActionManager::get_actions_matching_filter(std::format("{}.*", group));
 
         auto segments = ActionManager::get_segments(group);
+        std::string prefix;
         for (auto &segment : segments)
         {
-            segment = ActionManager::get_display_name(segment, true);
+            if (!prefix.empty()) prefix += ActionManager::SEGMENT_SEPARATOR;
+            prefix += segment;
+            segment = ActionManager::get_display_name(prefix, true);
         }
-        const auto name = StrUtils::join_string(segments, std::format(" {} ", ActionManager::SEGMENT_SEPARATOR));
+        const auto name = StrUtils::join_string(segments, " > ");
 
         std::erase_if(actions, [&](const auto &action) {
             const auto action_segments = ActionManager::get_segments(action);

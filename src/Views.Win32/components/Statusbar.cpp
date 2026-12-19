@@ -41,7 +41,7 @@ bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
 {
-    const auto it = g_config.hotkeys.find(ActionManager::normalize_filter(path));
+    const auto it = g_config.hotkeys.find(path);
     return std::format("{}: {}", I18n::get().get(label_key),
         it == g_config.hotkeys.end() || it->second.is_empty() ? I18n::get().get("statusbar.shortcut.unassigned")
                                                               : it->second.to_string());

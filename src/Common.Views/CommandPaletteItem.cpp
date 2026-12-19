@@ -20,9 +20,15 @@
  */
 std::string CommandPaletteItem::normalize_search_text(std::string text)
 {
-    if (text.contains(ActionManager::SEGMENT_SEPARATOR))
+    if (text.contains('.'))
     {
-        text = StrUtils::join_string(ActionManager::get_segments(text), " ");
+        std::vector<std::string> parts;
+        for (auto part : StrUtils::split_string(text, "."))
+        {
+            part = StrUtils::ctrim_string(part);
+            if (!part.empty()) parts.emplace_back(part);
+        }
+        text = StrUtils::join_string(parts, " ");
     }
     std::ranges::transform(text, text.begin(), [](unsigned char ch) { return std::toupper(ch); });
     text = StrUtils::ctrim_string(text);

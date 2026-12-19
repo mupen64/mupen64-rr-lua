@@ -33,6 +33,6 @@ void RecentMenu::add(const ActionManager::action_filter &menu_path, std::vector<
     vec.insert(vec.begin(), val);
     AppConfig::save();
 
-    ActionManager::notify_display_name_changed(std::format("{} > *", menu_path));
+    ActionManager::notify_display_name_changed(std::format("{}.*", menu_path));
     RomBrowser::build();
 }
