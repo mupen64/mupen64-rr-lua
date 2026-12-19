@@ -15,6 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
+#include <Common/Assert.hpp>
 #include <lua/LuaRenderer.hpp>
 #include <lua/LuaRendererManager.hpp>
 #include <lua/modules/Painter.hpp>
@@ -37,8 +39,11 @@ LRESULT CALLBACK LuaRendererManager::main_window_subclass_proc(
     {
     case WM_MOVE:
     case WM_SIZE:
-        for (const auto &realm : LuaRealmManager::instance().realms())
-            for (const auto &window : realm->windows) window->reposition();
+        if (LuaRealmManager::instance().has_realms())
+            LuaThread::post([] {
+                for (const auto &realm : LuaRealmManager::instance().realms())
+                    for (const auto &window : realm->windows) window->reposition();
+            });
         break;
     case WM_NCDESTROY:
         RemoveWindowSubclass(hwnd, main_window_subclass_proc, id);
@@ -49,6 +54,7 @@ LRESULT CALLBACK LuaRendererManager::main_window_subclass_proc(
 
 void LuaRendererManager::draw(bool force)
 {
+    need(LuaThread::is_current(), "not on Lua thread");
     const auto now = std::chrono::steady_clock::now();
 
     std::vector<std::shared_ptr<LuaRealm>> to_destroy;
@@ -106,14 +112,22 @@ void LuaRendererManager::draw_clock_proc(std::stop_token stop_token)
 {
     while (!stop_token.stop_requested())
     {
-        g_main_ctx.dispatcher->invoke([]() { instance().draw(false); });
+        if (LuaRealmManager::instance().has_realms() && !instance().m_draw_pending.exchange(true))
+        {
+            LuaThread::post([] {
+                instance().draw(false);
+                instance().m_draw_pending = false;
+            });
+        }
         std::this_thread::sleep_for(std::chrono::duration<double>(1.0 / Main::screen_refresh_rate()));
     }
 }
 
 void LuaRendererManager::stop_draw_clock()
 {
+    if (!m_draw_thread.joinable()) return;
     m_draw_thread.request_stop();
+    m_draw_thread.join();
 }
 
 void LuaRendererManager::start_draw_clock()
@@ -123,10 +137,15 @@ void LuaRendererManager::start_draw_clock()
 
 void LuaRendererManager::resize_main_window()
 {
-    const auto info = get_window_info();
-    const auto width = static_cast<uint32_t>(std::max(1L, info.width));
-    const auto height = static_cast<uint32_t>(std::max(1L, info.height));
-    for (const auto &lua : LuaRealmManager::instance().realms()) lua->renderer.resize(width, height);
+    if (!LuaRealmManager::instance().has_realms()) return;
+    g_main_ctx.dispatcher->invoke([] {
+        const auto info = get_window_info();
+        LuaThread::post([info] {
+            const auto width = static_cast<uint32_t>(std::max(1L, info.width));
+            const auto height = static_cast<uint32_t>(std::max(1L, info.height));
+            for (const auto &lua : LuaRealmManager::instance().realms()) lua->renderer.resize(width, height);
+        });
+    });
 }
 
 void LuaRenderer::resize(uint32_t width, uint32_t height)
@@ -156,9 +175,11 @@ void LuaRenderer::resize(uint32_t width, uint32_t height)
 
     const UINT flags = SWP_NOACTIVATE | SWP_NOMOVE |
                        (LuaRendererManager::instance().detached_overlays() ? SWP_NOZORDER | SWP_NOOWNERZORDER : 0);
-    SetWindowPos(m_gdi_overlay_hwnd, HWND_TOP, 0, 0, width, height, flags);
-    SetWindowPos(m_d2d_overlay_hwnd, HWND_TOP, 0, 0, width, height, flags);
-    move_and_order_overlays();
+    LuaThread::on_ui([&] {
+        SetWindowPos(m_gdi_overlay_hwnd, HWND_TOP, 0, 0, width, height, flags);
+        SetWindowPos(m_d2d_overlay_hwnd, HWND_TOP, 0, 0, width, height, flags);
+        move_and_order_overlays();
+    });
 }
 
 LRESULT CALLBACK LuaRendererManager::overlay_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -168,12 +189,16 @@ LRESULT CALLBACK LuaRendererManager::overlay_wndproc(HWND hwnd, UINT msg, WPARAM
 
 void LuaRendererManager::move_and_order_overlays()
 {
-    for (const auto &realm : LuaRealmManager::instance().realms())
-    {
-        realm->renderer.move_and_order_overlays();
-        for (const auto &window : realm->windows)
-            if (!window->closed) window->renderer->move_and_order_overlays();
-    }
+    if (!m_detached_overlays || !LuaRealmManager::instance().has_realms()) return;
+
+    LuaThread::post([] {
+        for (const auto &realm : LuaRealmManager::instance().realms())
+        {
+            LuaThread::on_ui([&] { realm->renderer.move_and_order_overlays(); });
+            for (const auto &window : realm->windows)
+                if (!window->closed) LuaThread::on_ui([&] { window->renderer->move_and_order_overlays(); });
+        }
+    });
 }
 
 void LuaRenderer::move_and_order_overlays()
@@ -253,8 +278,11 @@ void LuaRenderer::present_gdi_content()
     bf.BlendOp = AC_SRC_OVER;
     bf.SourceConstantAlpha = 255;
     bf.AlphaFormat = 0;
-    UpdateLayeredWindow(m_gdi_overlay_hwnd, nullptr, nullptr, &size, gdi_back_dc, &src_pt,
-        LuaRenderer::lua_gdi_color_mask(), &bf, ULW_COLORKEY);
+    GdiFlush();
+    LuaThread::on_ui([&] {
+        UpdateLayeredWindow(m_gdi_overlay_hwnd, nullptr, nullptr, &size, gdi_back_dc, &src_pt,
+            LuaRenderer::lua_gdi_color_mask(), &bf, ULW_COLORKEY);
+    });
 }
 
 void LuaRenderer::create_loadscreen()
@@ -346,7 +374,7 @@ void LuaRenderer::initialize(HWND parent)
         GetClientRect(parent, &window_rect);
     else
     {
-        const auto info = get_window_info();
+        const auto info = LuaThread::on_ui(get_window_info);
         window_rect.right = info.width;
         window_rect.bottom = info.height;
     }
@@ -369,33 +397,35 @@ void LuaRenderer::initialize(HWND parent)
     // If we don't fill up the DC with the key first, it never becomes "transparent"
     FillRect(gdi_back_dc, &window_rect, LuaRendererManager::instance().alpha_mask_brush());
 
-    const auto ex_style = detached ? WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-                                   : WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    LuaThread::on_ui([&] {
+        const auto ex_style = detached ? WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+                                       : WS_EX_LAYERED | WS_EX_TRANSPARENT;
 
-    const auto style = detached ? WS_POPUP | WS_SYSMENU : WS_CHILD | WS_VISIBLE;
-    POINT position{};
-    if (detached) ClientToScreen(m_parent, &position);
+        const auto style = detached ? WS_POPUP | WS_SYSMENU : WS_CHILD | WS_VISIBLE;
+        POINT position{};
+        if (detached) ClientToScreen(m_parent, &position);
 
-    m_gdi_overlay_hwnd = CreateWindowEx(ex_style, LuaRendererManager::overlay_class(), "", style, position.x,
-        position.y, dc_size.width, dc_size.height, m_parent, nullptr, g_main_ctx.hinst, nullptr);
+        m_gdi_overlay_hwnd = CreateWindowEx(ex_style, LuaRendererManager::overlay_class(), "", style, position.x,
+            position.y, dc_size.width, dc_size.height, m_parent, nullptr, g_main_ctx.hinst, nullptr);
 
-    m_d2d_overlay_hwnd = CreateWindowEx(ex_style, LuaRendererManager::overlay_class(), "", style, position.x,
-        position.y, dc_size.width, dc_size.height, m_parent, nullptr, g_main_ctx.hinst, nullptr);
+        m_d2d_overlay_hwnd = CreateWindowEx(ex_style, LuaRendererManager::overlay_class(), "", style, position.x,
+            position.y, dc_size.width, dc_size.height, m_parent, nullptr, g_main_ctx.hinst, nullptr);
 
-    if (detached)
-    {
-        SetWindowSubclass(
-            m_parent, parent_window_subclass_proc, reinterpret_cast<UINT_PTR>(this), reinterpret_cast<DWORD_PTR>(this));
-        move_and_order_overlays();
-        set_overlay_visibility(IsWindowVisible(m_parent));
-    }
+        if (detached)
+        {
+            SetWindowSubclass(m_parent, parent_window_subclass_proc, reinterpret_cast<UINT_PTR>(this),
+                reinterpret_cast<DWORD_PTR>(this));
+            move_and_order_overlays();
+            set_overlay_visibility(IsWindowVisible(m_parent));
+        }
 
-    // Put these over the MGE compositor.
-    if (!detached)
-    {
-        SetWindowPos(m_gdi_overlay_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
-        SetWindowPos(m_d2d_overlay_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
-    }
+        // Put these over the MGE compositor.
+        if (!detached)
+        {
+            SetWindowPos(m_gdi_overlay_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+            SetWindowPos(m_d2d_overlay_hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
+        }
+    });
 
     present_gdi_content();
 
@@ -412,7 +442,13 @@ void LuaRenderer::shutdown()
 {
     g_view_logger->info("Destroying Lua renderer...");
 
-    RemoveWindowSubclass(m_parent, parent_window_subclass_proc, reinterpret_cast<UINT_PTR>(this));
+    LuaThread::on_ui([&] {
+        RemoveWindowSubclass(m_parent, parent_window_subclass_proc, reinterpret_cast<UINT_PTR>(this));
+        if (IsWindow(m_d2d_overlay_hwnd)) DestroyWindow(m_d2d_overlay_hwnd);
+        if (IsWindow(m_gdi_overlay_hwnd)) DestroyWindow(m_gdi_overlay_hwnd);
+        m_d2d_overlay_hwnd = nullptr;
+        m_gdi_overlay_hwnd = nullptr;
+    });
 
     SelectObject(gdi_back_dc, nullptr);
     DeleteObject(brush);
@@ -430,16 +466,10 @@ void LuaRenderer::shutdown()
     image_pool.clear();
     d2d_render_target_stack = {};
 
-    if (IsWindow(m_d2d_overlay_hwnd))
-    {
-        DestroyWindow(m_d2d_overlay_hwnd);
-    }
-
     presenter.reset();
 
     if (gdi_back_dc)
     {
-        DestroyWindow(m_gdi_overlay_hwnd);
         SelectObject(gdi_back_dc, nullptr);
         DeleteDC(gdi_back_dc);
         DeleteObject(gdi_bmp);
@@ -465,7 +495,10 @@ void LuaRenderer::ensure_d2d_renderer_created()
 
     if (!presenter->init(m_d2d_overlay_hwnd))
     {
-        DialogService::show_dialog("Failed to initialize the Lua graphics presenter.", "Lua", CoreMessageTone::Error);
+        LuaThread::on_ui([] {
+            DialogService::show_dialog(
+                "Failed to initialize the Lua graphics presenter.", "Lua", CoreMessageTone::Error);
+        });
         return;
     }
 
@@ -496,6 +529,7 @@ void LuaRenderer::set_target_fps(std::optional<float> fps)
 
 void LuaRendererManager::blit_all(HDC hdc)
 {
+    need(LuaThread::is_current(), "not on Lua thread");
     for (const auto &lua : LuaRealmManager::instance().realms())
     {
         if (!lua->renderer.presenter) continue;

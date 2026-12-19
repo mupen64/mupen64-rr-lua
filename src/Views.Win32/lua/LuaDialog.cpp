@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include <lua/LuaThread.hpp>
 #include "Common.Views/Config.hpp"
 #include "Common.Win32/ResizeAnchor.hpp"
 #include "Common.Win32/WinUtils.hpp"
@@ -29,12 +30,16 @@
 
 #define MUPM_REBUILD_INSTANCE_LIST (WM_USER + 25)
 
-struct InstanceContext
+struct InstanceContext : std::enable_shared_from_this<InstanceContext>
 {
     HWND hwnd{};
     std::filesystem::path typed_path{};
     std::string logs{};
-    std::shared_ptr<LuaRealm> env{};
+    std::filesystem::path running_path{};
+    size_t start_id{};
+    bool running{};
+    /// @thread_owner{lua_thread}
+    std::weak_ptr<LuaRealm> env{};
 
     [[nodiscard]] bool trusted() const { return g_config.trusted_lua_paths.contains(typed_path.string()); }
 };
@@ -51,18 +56,6 @@ struct DialogState
 
 static DialogState g_dlg{};
 static std::vector<std::shared_ptr<InstanceContext>> g_lua_instance_wnd_ctxs{};
-
-static InstanceContext *get_instance_context(const LuaRealm *env)
-{
-    for (const auto &ctx : g_lua_instance_wnd_ctxs)
-    {
-        if (ctx->env.get() == env)
-        {
-            return ctx.get();
-        }
-    }
-    return nullptr;
-}
 
 /**
  * \brief Updates the config's lua_paths field to match the local Lua instances.
@@ -133,63 +126,68 @@ static void print(InstanceContext &ctx, const std::string &text)
     }
 }
 
-/**
- * \brief Stops the Lua realm associated with the given context if it exists.
- */
-static void stop(InstanceContext &ctx)
+static void update_running_state(const InstanceContext &ctx)
 {
-    if (!ctx.env)
-    {
-        return;
-    }
-
-    ctx.env->stop();
-    ctx.env.reset();
-}
-
-/**
- * \brief Starts a Lua realm for the given context using the specified script path.
- */
-static void start(InstanceContext &ctx, const std::filesystem::path &path)
-{
-    stop(ctx);
-
-    ctx.env = LuaRealm::create(
-        path,
-        [](const LuaRealm *env) {
-            const auto ctx = get_instance_context(env);
-
-            if (ctx)
-            {
-                ctx->env.reset();
-                PostMessage(ctx->hwnd, MUPM_RUNNING_STATE_CHANGED, 0, 0);
-            }
-
-            PostMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
-        },
-        [](const LuaRealm *env, const std::string &text) {
-            const auto ctx = get_instance_context(env);
-            if (!ctx)
-            {
-                return;
-            }
-
-            print(*ctx, text);
-        });
-    LuaRealmManager::instance().add(ctx.env);
-
-    const auto start_result = ctx.env->start(ctx.trusted());
-
-    if (!start_result.has_value())
-    {
-        ctx.env.reset();
-        print(ctx, start_result.error());
-        return;
-    }
-
-    Messenger::broadcast<Messenger::Message::ScriptStarted>(path);
     PostMessage(ctx.hwnd, MUPM_RUNNING_STATE_CHANGED, 0, 0);
     PostMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
+}
+
+static void stop_realm(InstanceContext &ctx)
+{
+    if (const auto realm = ctx.env.lock()) realm->stop();
+}
+
+static void stop(InstanceContext &ctx)
+{
+    ++ctx.start_id;
+    ctx.running = false;
+    ctx.running_path.clear();
+    update_running_state(ctx);
+    LuaThread::post([ctx = ctx.shared_from_this()] { stop_realm(*ctx); });
+}
+
+static void start(InstanceContext &ctx, const std::filesystem::path &path)
+{
+    if (g_main_ctx.exiting) return;
+
+    const auto id = ++ctx.start_id;
+    ctx.running = true;
+    ctx.running_path = path;
+    update_running_state(ctx);
+
+    LuaThread::post([ctx = ctx.shared_from_this(), id, path, trusted = ctx.trusted()] {
+        stop_realm(*ctx);
+        const auto weak = ctx->weak_from_this();
+        const auto realm = LuaRealm::create(
+            path,
+            [weak, id](const LuaRealm *) {
+                if (const auto ctx = weak.lock()) ctx->env.reset();
+                g_main_ctx.dispatcher->post([weak, id] {
+                    if (const auto ctx = weak.lock(); ctx && ctx->start_id == id)
+                    {
+                        ctx->running = false;
+                        ctx->running_path.clear();
+                        update_running_state(*ctx);
+                    }
+                });
+            },
+            [weak](const LuaRealm *, const std::string &text) {
+                LuaThread::on_ui([&] {
+                    if (const auto ctx = weak.lock()) print(*ctx, text);
+                });
+            });
+        ctx->env = realm;
+        LuaRealmManager::instance().add(realm);
+
+        const auto result = realm->start(trusted);
+        if (!result)
+        {
+            realm->print(realm.get(), result.error());
+            return;
+        }
+
+        g_main_ctx.dispatcher->post([path] { Messenger::broadcast<Messenger::Message::ScriptStarted>(path); });
+    });
 }
 
 /**
@@ -349,7 +347,7 @@ static INT_PTR CALLBACK lua_instance_dialog_proc(HWND hwnd, UINT msg, WPARAM wpa
         ctx->hwnd = nullptr;
         break;
     case MUPM_RUNNING_STATE_CHANGED: {
-        const bool running = ctx->env != nullptr;
+        const bool running = ctx->running;
         const auto start_hwnd = GetDlgItem(hwnd, IDC_START);
         const auto stop_hwnd = GetDlgItem(hwnd, IDC_STOP);
 
@@ -535,8 +533,8 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
         const auto &selected_ctx = g_lua_instance_wnd_ctxs[selected_index];
 
         HMENU h_menu = CreatePopupMenu();
-        const int disable_if_stopped = selected_ctx->env ? MF_ENABLED : MF_DISABLED;
-        AppendMenu(h_menu, MF_STRING, 1, selected_ctx->env ? "Restart" : "Start");
+        const int disable_if_stopped = selected_ctx->running ? MF_ENABLED : MF_DISABLED;
+        AppendMenu(h_menu, MF_STRING, 1, selected_ctx->running ? "Restart" : "Start");
         AppendMenu(h_menu, disable_if_stopped | MF_STRING, 2, "Stop");
         AppendMenu(h_menu, MF_STRING, 3, "Remove");
         AppendMenu(h_menu, MF_SEPARATOR, 4, "");
@@ -602,8 +600,8 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
                 if (plvdi->item.iSubItem != 0) return;
 
                 std::string display_name;
-                if (ctx->env) display_name += "* ";
-                const auto &effective_path = ctx->env ? ctx->env->path() : ctx->typed_path;
+                if (ctx->running) display_name += "* ";
+                const auto &effective_path = ctx->running ? ctx->running_path : ctx->typed_path;
                 display_name += effective_path.filename().string();
                 if (ctx->trusted()) display_name += " (trusted)";
 
@@ -694,7 +692,7 @@ void LuaDialog::show()
 void LuaDialog::start_and_add_if_needed(const std::filesystem::path &path)
 {
     const auto existing_ctx = std::ranges::find_if(
-        g_lua_instance_wnd_ctxs, [&](const auto &ctx) { return ctx->typed_path == path && ctx->env == nullptr; });
+        g_lua_instance_wnd_ctxs, [&](const auto &ctx) { return ctx->typed_path == path && !ctx->running; });
 
     if (existing_ctx == g_lua_instance_wnd_ctxs.end())
     {
@@ -730,44 +728,34 @@ void LuaDialog::close_all()
 
 void LuaDialog::store_and_stop_all()
 {
-    g_dlg.stored_contexts.clear();
-    for (const auto &ctx : g_lua_instance_wnd_ctxs)
-    {
-        if (!ctx->env) continue;
-        if (ctx->env->query_hint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
-
-        g_dlg.stored_contexts.emplace_back(ctx);
-    }
-
-    for (const auto &ctx : g_dlg.stored_contexts)
-    {
-        stop(*ctx.get());
-    }
+    std::vector<std::shared_ptr<InstanceContext>> contexts;
+    g_main_ctx.dispatcher->invoke([&] { contexts = g_lua_instance_wnd_ctxs; });
+    const auto store = [contexts = std::move(contexts)] {
+        std::vector<std::shared_ptr<InstanceContext>> stored;
+        for (const auto &ctx : contexts)
+        {
+            const auto realm = ctx->env.lock();
+            if (realm && realm->query_hint(LUA_HINT_RESTART_WITH_EMU) != "0")
+            {
+                stored.push_back(ctx);
+                realm->stop();
+            }
+        }
+        LuaThread::on_ui([&] { g_dlg.stored_contexts = std::move(stored); });
+    };
+    if (is_on_gui_thread())
+        LuaThread::post(store);
+    else
+        LuaThread::invoke(store);
 }
 
 void LuaDialog::restore()
 {
     for (const auto &ctx : g_dlg.stored_contexts)
     {
-        start(*ctx, ctx->typed_path);
+        if (instance_context_alive(ctx.get())) start(*ctx, ctx->typed_path);
     }
     g_dlg.stored_contexts.clear();
-}
-
-void LuaDialog::print(const LuaRealm &ctx, const std::string &text)
-{
-    // Find the context for the given Lua realm
-    for (const auto &wnd_ctx : g_lua_instance_wnd_ctxs)
-    {
-        if (!wnd_ctx->env || wnd_ctx->env.get() != &ctx)
-        {
-            continue;
-        }
-
-        ::print(*wnd_ctx, text);
-
-        return;
-    }
 }
 
 HWND LuaDialog::hwnd()

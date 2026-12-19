@@ -19,6 +19,7 @@
 
 #include <Common.Views/ActionManager.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 #include <memory>
 #include <string>
 #include <utility>
@@ -44,7 +45,7 @@ static const std::string &sandbox_lua_code()
 LuaRealm::LuaRealm(const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print)
     : m_l(luaL_newstate()), m_path(path), stopping(std::move(stopping)), print(std::move(print))
 {
-    need(is_on_gui_thread(), "LuaRealm constructor must be called on the GUI thread");
+    need(LuaThread::is_current(), "LuaRealm constructor must be called on the Lua thread");
 }
 
 std::shared_ptr<LuaRealm> LuaRealm::create(const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print)
@@ -54,6 +55,7 @@ std::shared_ptr<LuaRealm> LuaRealm::create(const std::filesystem::path &path, Lu
 
 LuaRealm::~LuaRealm()
 {
+    need(LuaThread::is_current(), "LuaRealm destructor must be called on the Lua thread");
     if (m_l)
     {
         lua_freecallbacks(m_l);
@@ -142,12 +144,15 @@ void LuaRealm::stop()
     env->renderer.pre_shutdown();
     for (const auto &window : env->windows) window->renderer->pre_shutdown();
 
-    ActionManager::begin_batch_work();
-    for (const auto &action : env->registered_actions)
-    {
-        ActionManager::remove(action);
-    }
-    ActionManager::end_batch_work();
+    const auto actions = env->registered_actions;
+    LuaThread::on_ui([&] {
+        ActionManager::begin_batch_work();
+        for (const auto &action : actions)
+        {
+            ActionManager::remove(action);
+        }
+        ActionManager::end_batch_work();
+    });
 
     for (const auto &pair : env->active_breakpoints)
     {
@@ -160,7 +165,7 @@ void LuaRealm::stop()
         lua_freecallback(env->l(), callback);
     }
 
-    for (auto &[key, count] : LuaRealmManager::instance().m_callback_count_map)
+    for (int key = LuaRealmManager::REG_LUACLASS; key < LuaRealmManager::_COUNT; ++key)
     {
         lua_rawgeti(env->l(), LUA_REGISTRYINDEX, key);
         if (lua_isnil(env->l(), -1))
@@ -172,12 +177,12 @@ void LuaRealm::stop()
         const int n = luaL_len(env->l(), -1);
         g_view_logger->trace(L"Unsubscribing {} functions of key {}...", n, static_cast<int>(key));
 
-        LuaRealmManager::instance().m_callback_count_map[key] -= n;
+        LuaRealmManager::instance().m_callback_counts[key] -= n;
 
         lua_newtable(env->l());
         lua_rawseti(env->l(), LUA_REGISTRYINDEX, key);
 
-        lua_pop(env->l(), 0);
+        lua_pop(env->l(), 1);
     }
 
     LuaRealmManager::instance().remove_realm(env.get());
@@ -185,7 +190,7 @@ void LuaRealm::stop()
     {
         window->close();
         window->renderer->shutdown();
-        DestroyWindow(window->hwnd);
+        LuaThread::on_ui([&] { DestroyWindow(window->hwnd); });
     }
     env->renderer.shutdown();
 

@@ -16,6 +16,7 @@
 #include "Main.hpp"
 #include <plugin/Plugin.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 
 namespace LuaCore::Emu
 {
@@ -49,7 +50,8 @@ static int get_pref(lua_State *L)
 
     if (!strcmp(pref, "theme"))
     {
-        lua_pushstring(L, WinDarkMode::effective_theme() == WinDarkMode::EffectiveTheme::Dark ? "dark" : "light");
+        const auto theme = LuaThread::on_ui(WinDarkMode::effective_theme);
+        lua_pushstring(L, theme == WinDarkMode::EffectiveTheme::Dark ? "dark" : "light");
     }
     else if (!strcmp(pref, "accent_color"))
     {
@@ -198,14 +200,15 @@ static int subscribe_atwarpmodifystatuschanged(lua_State *L)
 static int Screenshot(lua_State *L)
 {
     const auto path = luaL_checkstring(L, 1);
-    PluginUtil::screenshot(path);
+    LuaThread::on_ui([&] { PluginUtil::screenshot(path); });
     return 0;
 }
 
 static int IsMainWindowInForeground(lua_State *L)
 {
-    auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua_pushboolean(L, GetForegroundWindow() == g_main_ctx.hwnd || GetActiveWindow() == g_main_ctx.hwnd);
+    const auto foreground = LuaThread::on_ui(
+        [] { return GetForegroundWindow() == g_main_ctx.hwnd || GetActiveWindow() == g_main_ctx.hwnd; });
+    lua_pushboolean(L, foreground);
     return 1;
 }
 
@@ -239,14 +242,18 @@ static int GetEmuPause(lua_State *L)
 
 static int GetSpeed(lua_State *L)
 {
-    lua_pushinteger(L, g_config.core.fps_modifier);
+    const auto speed = LuaThread::on_ui([] { return g_config.core.fps_modifier; });
+    lua_pushinteger(L, speed);
     return 1;
 }
 
 static int SetSpeed(lua_State *L)
 {
-    g_config.core.fps_modifier = luaL_checkinteger(L, 1);
-    g_main_ctx.core_ctx->vr_on_speed_modifier_changed();
+    const auto speed = luaL_checkinteger(L, 1);
+    LuaThread::on_ui([&] {
+        g_config.core.fps_modifier = speed;
+        g_main_ctx.core_ctx->vr_on_speed_modifier_changed();
+    });
     return 0;
 }
 
@@ -266,14 +273,8 @@ static int set_speed_mode(lua_State *L)
 
 static int SetSpeedMode(lua_State *L)
 {
-    if (!strcmp(luaL_checkstring(L, 1), "normal"))
-    {
-        g_config.core.fps_modifier = 100;
-    }
-    else
-    {
-        g_config.core.fps_modifier = 10000;
-    }
+    const bool normal = !strcmp(luaL_checkstring(L, 1), "normal");
+    LuaThread::on_ui([&] { g_config.core.fps_modifier = normal ? 100 : 10000; });
     return 0;
 }
 
@@ -342,8 +343,11 @@ static int ConsoleWriteLua(lua_State *L)
 
 static int StatusbarWrite(lua_State *L)
 {
-    DialogService::show_notification(
-        ViewNotificationId::lua_statusbar_message, luaL_checkstring(L, 1), std::nullopt, CoreMessageTone::Info);
+    const auto text = luaL_checkstlstring(L, 1);
+    LuaThread::on_ui([&] {
+        DialogService::show_notification(
+            ViewNotificationId::lua_statusbar_message, text, std::nullopt, CoreMessageTone::Info);
+    });
     return 0;
 }
 } // namespace LuaCore::Emu

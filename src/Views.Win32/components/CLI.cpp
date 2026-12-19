@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <lua/LuaDialog.hpp>
+#include <lua/LuaThread.hpp>
 #include <sstream>
 #include <string>
 
@@ -122,6 +123,7 @@ static void start_lua()
             LuaDialog::start_and_add_if_needed(script);
         }
     });
+    if (!is_on_gui_thread()) LuaThread::invoke([] {});
 }
 
 static void start_capture()

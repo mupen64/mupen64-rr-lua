@@ -50,13 +50,6 @@ void store_and_stop_all();
 void restore();
 
 /**
- * \brief Prints text to the console associated with a Lua realm.
- * \param ctx The Lua realm to print to.
- * \param text The text to print.
- */
-void print(const LuaRealm &ctx, const std::string &text);
-
-/**
  * \brief Gets the handle of the Lua manager dialog window, or nullptr if the dialog is not open.
  */
 HWND hwnd();

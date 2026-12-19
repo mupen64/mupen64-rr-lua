@@ -65,6 +65,7 @@
 #include <components/Seeker.hpp>
 #include <components/Statusbar.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 
 #include <lua/LuaRendererManager.hpp>
 #include <lua/LuaDialog.hpp>
@@ -274,7 +275,7 @@ void on_task_changed(CoreVCRTask value)
 
 void on_emu_stopping()
 {
-    g_main_ctx.dispatcher->invoke([] { LuaDialog::store_and_stop_all(); });
+    LuaDialog::store_and_stop_all();
 }
 
 void on_emu_launched_changed(bool value)
@@ -325,6 +326,7 @@ void on_emu_launched_changed(bool value)
 
         previous_value = value;
     });
+    if (value && !is_on_gui_thread()) LuaThread::invoke([] {});
 }
 
 void on_capturing_changed(bool value)
@@ -754,6 +756,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 
         MGECompositor::create(hwnd);
         PianoRoll::init();
+        LuaThread::start();
         LuaDialog::init();
         LuaRendererManager::instance().init();
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
@@ -764,21 +767,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         PostQuitMessage(0);
         return 0;
     case WM_PREDESTROY: {
-        const auto realms = LuaRealmManager::instance().realms();
-        for (const auto &realm : realms)
-            if (realm->main_window && !realm->main_window->close()) realm->stop();
-        // This needs the UI thread to still be responsive.
-        LuaRendererManager::instance().stop();
-        // Keep pumping messages while DXGI finishes using the compositor window.
-        g_render_thread.request_stop();
+        LuaRendererManager::instance().stop_draw_clock();
+        LuaThread::stop_async(
+            [] {
+                const auto realms = LuaRealmManager::instance().realms();
+                for (const auto &realm : realms)
+                {
+                    if (realm->main_window && !realm->main_window->close()) realm->stop();
+                }
+                for (const auto &realm : realms) realm->stop();
+            },
+            [] {
+                LuaRendererManager::instance().stop();
+                g_render_thread.request_stop();
+            });
         return 0;
     }
     case render_stopped_message:
         DestroyWindow(hwnd);
         return 0;
     case WM_CLOSE:
-        if (!confirm_user_exit()) return 0;
+        if (g_main_ctx.exiting || !confirm_user_exit()) return 0;
 
+        g_main_ctx.exiting = true;
         AppConfig::save();
 
         ThreadPool::submit_task([=] {
@@ -905,7 +916,6 @@ static CoreResult init_core()
         if (CaptureManager::is_capturing()) CaptureManager::vi();
     };
     g_main_ctx.core.callbacks.input = [](CoreButtons *input, int index) {
-        g_main_ctx.last_controller_data[index] = *input;
         LuaRealmManager::instance().call_input(input, index);
         if (CaptureManager::is_capturing()) CaptureManager::input();
     };

@@ -7,17 +7,19 @@
 #pragma once
 
 #include <Core/Types.hpp>
+#include <array>
+#include <atomic>
 #include <lua/LuaRealm.hpp>
 
 class LuaRealmManager
 {
   private:
-    LuaRealmManager();
+    LuaRealmManager() = default;
 
     std::vector<std::shared_ptr<LuaRealm>> m_realms;
     std::unordered_map<lua_State *, LuaRealm *> m_realm_by_state;
 
-    std::unordered_map<uint8_t, std::atomic<size_t>> m_callback_count_map;
+    std::atomic<bool> m_has_realms{};
 
     void rebuild_realm_map();
     void add_realm(std::shared_ptr<LuaRealm> env);
@@ -53,6 +55,10 @@ class LuaRealmManager
         _COUNT,
     };
 
+  private:
+    std::array<std::atomic<size_t>, _COUNT> m_callback_counts{};
+
+  public:
     LuaRealmManager(const LuaRealmManager &) = delete;
     LuaRealmManager &operator=(const LuaRealmManager &) = delete;
     LuaRealmManager(LuaRealmManager &&) = delete;
@@ -60,11 +66,13 @@ class LuaRealmManager
 
     static LuaRealmManager &instance();
 
+    bool has_realms() const { return m_has_realms.load(); }
+
     // The modified control data to be pushed the next frame.
-    CoreButtons new_controller_data[4];
+    CoreButtons new_controller_data[4]{};
 
     // Whether the modified controller data should be pushed next frame.
-    bool overwrite_controller_data[4];
+    bool overwrite_controller_data[4]{};
 
     // Amount of call_input calls.
     size_t input_count = 0;

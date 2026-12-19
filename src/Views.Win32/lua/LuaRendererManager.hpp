@@ -8,6 +8,7 @@
 
 #include <lua/LuaRenderer.hpp>
 
+#include <atomic>
 #include <thread>
 #include <vector>
 
@@ -26,6 +27,7 @@ class LuaRendererManager
 
     void init();
     void stop();
+    void stop_draw_clock();
     void draw(bool force = false);
     void blit_all(HDC hdc);
     void move_and_order_overlays();
@@ -42,6 +44,7 @@ class LuaRendererManager
     bool m_detached_overlays{};
     HBRUSH m_alpha_mask_brush{};
     std::jthread m_draw_thread;
+    std::atomic<bool> m_draw_pending{};
 
     static LRESULT CALLBACK main_window_subclass_proc(
         HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data);
@@ -49,6 +52,5 @@ class LuaRendererManager
     static void draw_clock_proc(std::stop_token stop_token);
 
     void start_draw_clock();
-    void stop_draw_clock();
     void resize_main_window();
 };
