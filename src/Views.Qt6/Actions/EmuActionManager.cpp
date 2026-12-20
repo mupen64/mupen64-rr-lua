@@ -14,6 +14,7 @@
 
 #include <QDebug>
 #include <QJSEngine>
+#include <QQmlEngine>
 #include <QSet>
 
 namespace
@@ -101,11 +102,6 @@ EmuShortcutTracker *EmuActionManager::tracker() const
     return m_tracker;
 }
 
-int EmuActionManager::revision() const
-{
-    return m_revision;
-}
-
 void EmuActionManager::classBegin()
 {
 }
@@ -153,8 +149,6 @@ bool EmuActionManager::add(EmuActionElement *element)
         registerItem(item);
         itemAdded(item);
     }
-    ++m_revision;
-    registryChanged();
     return true;
 }
 
@@ -203,11 +197,18 @@ QStringList EmuActionManager::remove(const QString &filter)
     for (auto &children : m_children) children.removeIf([&](EmuMenu *item) { return seen.contains(item); });
 
     // Keys were already collected in post-order, so signals are naturally invoked in the right order.
+    // Models update while the removed items are still alive, children first.
+    for (EmuMenu *item : std::as_const(removed)) notifyModelsRemoved(item);
+    // Release latches on removed actions, so whatever they hold down doesn't stay on.
+    for (EmuMenu *item : std::as_const(removed))
+    {
+        auto *action = qobject_cast<EmuAction *>(item);
+        if (action && m_latched.remove(action)) action->release();
+    }
+
     if (m_ready)
     {
         for (EmuMenu *item : std::as_const(removed)) itemRemoved(item);
-        ++m_revision;
-        registryChanged();
     }
     return keys;
 }
@@ -262,7 +263,14 @@ QStringList EmuActionManager::match(const QString &filter) const
 
 bool EmuActionManager::trigger(EmuAction *action)
 {
-    if (!action || !action->isEnabled()) return false;
+    if (!action) return false;
+    // Releasing is allowed even if the action was disabled since, so it can't get stuck.
+    if (m_latched.remove(action))
+    {
+        action->release();
+        return true;
+    }
+    if (!action->isEnabled()) return false;
     QQmlListProperty<EmuActionParam> params = action->params();
     if (params.count(&params) > 0)
     {
@@ -270,7 +278,11 @@ bool EmuActionManager::trigger(EmuAction *action)
         return true;
     }
     if (!action->press()) return false;
-    action->release();
+    // As on Windows, where menus press and a repeated press releases: Hold actions stay down until triggered again.
+    if (action->getType() == EmuAction::Hold)
+        m_latched.insert(action);
+    else
+        action->release();
     return true;
 }
 
@@ -379,10 +391,82 @@ void EmuActionManager::registerItem(EmuMenu *item)
     const QStringView parentKey = parentKeyOf(item->key());
     const EmuMenu *parent = parentKey.isEmpty() ? nullptr : m_itemsByKey.value(parentKey.toString());
     m_children[parent].append(item);
+    notifyModelsAdded(item);
 }
 
 void EmuActionManager::collectSubtree(EmuMenu *item, QList<EmuMenu *> &out) const
 {
     for (EmuMenu *child : m_children.value(item)) collectSubtree(child, out);
     out.append(item);
+}
+
+EmuMenuModel *EmuActionManager::menuModel(const QString &key)
+{
+    const EmuMenu *menu = nullptr;
+    if (!key.isEmpty())
+    {
+        menu = find(key);
+        if (!menu || qobject_cast<const EmuAction *>(menu))
+        {
+            qWarning() << "EmuActionManager: no menu" << key << "to model";
+            return nullptr;
+        }
+    }
+    if (EmuMenuModel *model = m_models.value(menu, nullptr)) return model;
+
+    auto *model = new EmuMenuModel(false, this);
+    QQmlEngine::setObjectOwnership(model, QQmlEngine::CppOwnership);
+    for (EmuMenu *child : m_children.value(menu)) model->insertChild(model->childCount(), child);
+    m_models.insert(menu, model);
+    return model;
+}
+
+EmuMenuModel *EmuActionManager::menuBarModel(const QString &rootKey)
+{
+    const EmuMenu *root = find(rootKey);
+    if (!root || qobject_cast<const EmuAction *>(root))
+    {
+        qWarning() << "EmuActionManager: no menu" << rootKey << "to model as a menu bar";
+        return nullptr;
+    }
+    if (EmuMenuModel *model = m_barModels.value(root, nullptr)) return model;
+
+    auto *model = new EmuMenuModel(true, this);
+    QQmlEngine::setObjectOwnership(model, QQmlEngine::CppOwnership);
+    for (EmuMenu *child : m_children.value(root)) model->insertChild(model->childCount(), child);
+    if (root == m_appMenu)
+    {
+        for (EmuMenu *topLevel : m_children.value(nullptr))
+        {
+            if (topLevel != m_appMenu) model->insertChild(model->childCount(), topLevel);
+        }
+    }
+    m_barModels.insert(root, model);
+    return model;
+}
+
+void EmuActionManager::notifyModelsAdded(EmuMenu *item)
+{
+    const EmuMenu *parent = parentMenu(item);
+    if (EmuMenuModel *model = m_models.value(parent, nullptr)) model->insertChild(model->childCount(), item);
+    if (EmuMenuModel *bar = m_barModels.value(parent, nullptr))
+    {
+        // The app bar lists the app menu's children before the other top-level menus.
+        const qsizetype index = parent == m_appMenu ? m_children.value(parent).size() - 1 : bar->childCount();
+        bar->insertChild(index, item);
+    }
+    if (!parent && item != m_appMenu)
+    {
+        if (EmuMenuModel *appBar = m_barModels.value(m_appMenu, nullptr))
+            appBar->insertChild(appBar->childCount(), item);
+    }
+}
+
+void EmuActionManager::notifyModelsRemoved(EmuMenu *item)
+{
+    for (EmuMenuModel *model : std::as_const(m_models)) model->removeChild(item);
+    for (EmuMenuModel *model : std::as_const(m_barModels)) model->removeChild(item);
+    // Views of the item's own contents are torn down along with its row, so the models can go after this event.
+    if (EmuMenuModel *model = m_models.take(item)) model->deleteLater();
+    if (EmuMenuModel *model = m_barModels.take(item)) model->deleteLater();
 }

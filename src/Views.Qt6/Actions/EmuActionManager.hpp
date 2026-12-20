@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QQmlListProperty>
 #include <QQmlParserStatus>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QStringView>
@@ -18,6 +19,7 @@
 
 #include "EmuAction.hpp"
 #include "EmuMenu.hpp"
+#include "EmuMenuModel.hpp"
 
 class EmuShortcutTracker;
 
@@ -36,11 +38,6 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     Q_PROPERTY(QQmlListProperty<EmuActionElement> elements READ elements CONSTANT)
     /** @brief Whether the declared elements have been registered. */
     Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
-    /**
-     * @brief Changes whenever items are added or removed after startup. Its value is meaningless: read it in bindings
-     * that call children() or match(), so they re-evaluate when the registry changes.
-     */
-    Q_PROPERTY(int revision READ revision NOTIFY registryChanged)
 
   public:
     /**
@@ -60,8 +57,6 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
 
     /** @brief The shortcut tracker; null until the component completes. */
     EmuShortcutTracker *tracker() const;
-
-    int revision() const;
 
     void classBegin() override;
     void componentComplete() override;
@@ -87,18 +82,28 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     /** @brief Presses or releases an action by key. */
     Q_INVOKABLE bool invoke(const QString &key, bool up = false, const QVariantMap &args = {});
     /**
-     * @brief Activates an action once, as a menu or the command palette would: requests its parameters if it has any,
-     * otherwise presses and releases it.
+     * @brief Activates an action as a menu or the command palette would: requests its parameters if it has any, latches
+     * a Hold action (pressing it, or releasing it if it was latched), otherwise presses and releases it.
      * @return False if the action is disabled or refuses the press.
      */
     Q_INVOKABLE bool trigger(EmuAction *action);
+
+    /**
+     * @brief The displayed contents of a menu, updated incrementally; an empty key gives the top level.
+     * @return Null if the key isn't a registered menu. The model is owned by the manager and lives as long as the menu.
+     */
+    Q_INVOKABLE EmuMenuModel *menuModel(const QString &key);
+    /**
+     * @brief The menus for a menu bar showing the children of `rootKey`; for the app menu, other top-level menus
+     * follow them.
+     * @return Null if the key isn't a registered menu. The model is owned by the manager and lives as long as the menu.
+     */
+    Q_INVOKABLE EmuMenuModel *menuBarModel(const QString &rootKey = AppKey.toString());
 
   signals:
     void readyChanged();
     void itemAdded(EmuMenu *item);
     void itemRemoved(EmuMenu *item);
-    /** @brief Items were added or removed after startup; emitted once per add() or remove() call. */
-    void registryChanged();
     /** @brief An action with parameters was triggered; the UI should prompt for them and invoke it. */
     void parametersRequested(EmuAction *action);
 
@@ -117,6 +122,10 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     void registerItem(EmuMenu *item);
     /** @brief Appends an item and all its descendants, children before parents (post-order). */
     void collectSubtree(EmuMenu *item, QList<EmuMenu *> &out) const;
+    /** @brief Inserts a newly registered item into the existing models that show it. */
+    void notifyModelsAdded(EmuMenu *item);
+    /** @brief Removes an unregistered item from all models, and drops its own models. */
+    void notifyModelsRemoved(EmuMenu *item);
 
     QList<EmuActionElement *> m_elements;
     // all registered items, in registration order
@@ -127,9 +136,13 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     // each menu's direct children in registration order; top-level items are under nullptr
     QHash<const EmuMenu *, QList<EmuMenu *>> m_children;
     bool m_ready{false};
-    int m_revision{0};
     // the implicit menu at AppKey
     EmuMenu *m_appMenu;
     // created once the declared items are registered
     EmuShortcutTracker *m_tracker{nullptr};
+    // Hold actions pressed by trigger() and not yet released by it
+    QSet<EmuAction *> m_latched;
+    // created on request, keyed by menu (null for the top level)
+    QHash<const EmuMenu *, EmuMenuModel *> m_models;
+    QHash<const EmuMenu *, EmuMenuModel *> m_barModels;
 };

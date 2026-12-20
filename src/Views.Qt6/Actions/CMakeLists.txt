@@ -15,6 +15,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "EmuActionParam.hpp"
         "EmuActionRepeater.hpp"
         "EmuMenu.hpp"
+        "EmuMenuModel.hpp"
         "EmuShortcut.hpp"
         "EmuShortcutTracker.hpp"
         "KeyMapping.hpp"
@@ -25,11 +26,14 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "EmuActionParam.cpp"
         "EmuActionRepeater.cpp"
         "EmuMenu.cpp"
+        "EmuMenuModel.cpp"
         "EmuShortcut.cpp"
         "EmuShortcutTracker.cpp"
         "KeyMapping.cpp"
     QML_FILES
+        "ActionMenu.qml"
         "ActionMenuBar.qml"
+        "ActionMenuItem.qml"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PUBLIC
