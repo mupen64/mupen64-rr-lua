@@ -33,7 +33,10 @@ class EmuActionParam : public QObject
     Q_PROPERTY(QString defaultValue READ defaultValue WRITE setDefaultValue NOTIFY defaultValueChanged)
     /** @brief The hints to show when prompting for this parameter. */
     Q_PROPERTY(QJSValue hints READ hints WRITE setHints NOTIFY hintsChanged)
+
   public:
+    using QObject::QObject;
+
     QString key() const;
     void setKey(const QString &key);
 

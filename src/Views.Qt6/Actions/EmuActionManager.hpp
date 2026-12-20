@@ -26,6 +26,7 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     Q_OBJECT
     QML_ELEMENT
     Q_INTERFACES(QQmlParserStatus)
+    // marks `elements` as default in QML
     Q_CLASSINFO("DefaultProperty", "elements")
 
     /** @brief The elements declared in QML, in declaration order. */

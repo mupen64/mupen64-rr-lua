@@ -50,6 +50,8 @@ class EmuMenu : public EmuActionElement
     Q_PROPERTY(bool sep READ hasSep WRITE setSep NOTIFY sepChanged)
 
   public:
+    using EmuActionElement::EmuActionElement;
+
     QString key() const;
     void setKey(const QString &key);
 

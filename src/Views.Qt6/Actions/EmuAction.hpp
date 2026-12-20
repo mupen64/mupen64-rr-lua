@@ -43,6 +43,8 @@ class EmuAction : public EmuMenu
     /** @brief Whether the currently active shortcuts *are* the defaults. */
     Q_PROPERTY(bool shortcutDefaulted READ isShortcutDefaulted NOTIFY shortcutDefaultedChanged)
   public:
+    using EmuMenu::EmuMenu;
+
     enum Type
     {
         Press,
@@ -70,12 +72,14 @@ class EmuAction : public EmuMenu
     QQmlListProperty<EmuShortcut> defaultShortcuts();
 
     bool isShortcutDefaulted() const;
-    void setShortcutDefaulted();
 
     /** @brief Resets shortcuts to their defaults. */
     Q_INVOKABLE void resetShortcuts();
 
-    /** @brief Presses the action from one source; returns false if it is disabled or needs missing arguments. */
+    /**
+     * @brief Presses the action from one source.
+     * @return False if disabled, or if `args` doesn't have exactly the keys of `params` (ignored when it has none).
+     */
     Q_INVOKABLE bool press(const QVariantMap &args = {});
     /** @brief Releases one press; does nothing if none is outstanding. */
     Q_INVOKABLE void release();
@@ -100,6 +104,21 @@ class EmuAction : public EmuMenu
     static void replaceShortcut(QQmlListProperty<EmuShortcut> *list, qsizetype index, EmuShortcut *shortcut);
     static void removeLastShortcut(QQmlListProperty<EmuShortcut> *list);
 
+    // QQmlListProperty functions for `defaultShortcuts`
+    static void appendDefaultShortcut(QQmlListProperty<EmuShortcut> *list, EmuShortcut *shortcut);
+    static qsizetype defaultShortcutCount(QQmlListProperty<EmuShortcut> *list);
+    static EmuShortcut *defaultShortcutAt(QQmlListProperty<EmuShortcut> *list, qsizetype index);
+    static void clearDefaultShortcuts(QQmlListProperty<EmuShortcut> *list);
+
+    /** @brief Takes ownership of a shortcut entering either list and watches it for changes. */
+    void attachShortcut(EmuShortcut *shortcut);
+    /** @brief Stops watching a shortcut that left either list, deleting it if owned and no longer listed. */
+    void detachShortcut(EmuShortcut *shortcut);
+    /** @brief Emits the signals for a change to the `shortcuts` list. */
+    void notifyShortcutsChanged();
+    /** @brief Recomputes `shortcutDefaulted`, emitting its signal only if it changed. */
+    void updateShortcutDefaulted();
+
     bool m_hidden{false};
     bool m_enabled{true};
     bool m_active{false};
@@ -107,6 +126,8 @@ class EmuAction : public EmuMenu
     QList<EmuActionParam *> m_params;
     QList<EmuShortcut *> m_shortcuts;
     QList<EmuShortcut *> m_defaultShortcuts;
+    // cached; both lists start empty, so they match
+    bool m_shortcutDefaulted{true};
 
     // internal, counts the number of sources currently "pressing" for this action
     uint32_t m_pressCount{0};
