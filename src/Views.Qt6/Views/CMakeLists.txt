@@ -8,6 +8,7 @@ qt_add_library(Mupen64RR_Views_Qt6_Views STATIC)
 qt_add_qml_module(Mupen64RR_Views_Qt6_Views
     URI "Mupen64.Views"
     QML_FILES
+        "AppActions.qml"
         "ConfigEmulationPage.qml"
         "ConfigFoldersPage.qml"
         # "ConfigHotkeysPage.qml"

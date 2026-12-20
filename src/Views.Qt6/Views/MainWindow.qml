@@ -67,18 +67,15 @@ ApplicationWindow {
         // sync settings
         settingsCore.sync();
         settingsPaths.sync();
-
-        // rebuild menu bar
-        // menuBar.rebuildMenu();
     }
 
     // MENU BAR
     // =====================================
 
-    // header: ActionMenuBar {
-    //     id: menuBar
-    //     actions: settingsActions
-    // }
+    header: ActionMenuBar {
+        id: menuBar
+        manager: appActions
+    }
 
     // CONTENT VIEW
     // =====================================
@@ -185,17 +182,21 @@ ApplicationWindow {
     SettingsPaths {
         id: settingsPaths
     }
-//     SettingsActions {
-//         id: settingsActions
-//
-//         // core objects
-//         core: core
-//         dialogService: dialogService
-//         settingsCore: settingsCore
-//         winConfig: winConfig
-//         winLua: diaLuaManager
-//         menuOpen: menuBar.opened
-//     }
+
+    // Actions
+    // =====================================
+
+    AppActions {
+        id: appActions
+
+        // core objects
+        core: core
+        dialogService: dialogService
+        settingsCore: settingsCore
+        winConfig: winConfig
+        winLua: diaLuaManager
+        menuOpen: menuBar.opened
+    }
 
     // Auxiliary dialogs
     // =====================================
