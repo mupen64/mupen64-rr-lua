@@ -9,26 +9,6 @@
 #include <cstddef>
 #include <cstdint>
 
-struct _precomp_block;
-struct _precomp_instr;
-
-enum class X64BlockStub : uint8_t
-{
-    Interrupt,
-    Cop1Unusable,
-    FloatInput,
-    FloatOutput,
-    Dispatch,
-    DispatchAfterInterrupt,
-    Count,
-};
-
-using X64StubEmitter = void (*)(const _precomp_block &);
-void call_block_stub(X64BlockStub stub, X64StubEmitter emit);
-void jump_block_stub(X64BlockStub stub, X64StubEmitter emit);
-uint32_t block_instr_offset(const _precomp_instr *instr);
-void mov_block_instr_pointer(int32_t reg, const _precomp_block &block);
-
 #define EAX 0
 #define ECX 1
 #define EDX 2
@@ -74,8 +54,8 @@ struct reg_cache_struct
     int32_t need_map;
     void *needed_registers[10]; // Legacy register numbers, then R13 and R14
     void *&needed_register(int32_t host) { return needed_registers[host < R13 ? host : 8 + host - R13]; }
-    unsigned char *jump_wrapper;
-    bool deferred_delay_slot;
+    unsigned char jump_wrapper[sizeof(cache_registers) / sizeof(*cache_registers) * 13 + 30];
+    int32_t need_cop1_check;
 };
 
 enum class X64Condition : uint8_t
@@ -135,7 +115,6 @@ void mov_m32_imm32(void *_m32, uint32_t imm32);
 void set_reg8_cc(int32_t reg, X64Condition condition);
 void mov_reg8_imm8(int32_t reg, uint8_t imm);
 void test_reg32(int32_t reg);
-void cmovne_reg32_reg32(int32_t dst, int32_t src);
 void test_reg64(int32_t reg);
 void btr_reg32_imm8(int32_t reg, uint8_t bit);
 void combine_reg32_pair(int32_t low, int32_t high);
@@ -166,7 +145,6 @@ void ret();
 void jle_near(uint32_t mi_addr);
 void call_reg32(uint32_t reg32);
 void call_reg64(uint32_t reg32);
-void call_reg64_and_return_from_stub(uint32_t reg32);
 void jne_near_rj(uint32_t saut);
 void jl_rj(unsigned char saut);
 void sub_reg32_m32(int32_t reg32, void *_m32);
@@ -233,9 +211,6 @@ void mov_reg32_preg32preg32pimm32(int32_t reg1, int32_t reg2, int32_t reg3, uint
 void mov_reg32_preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32);
 void cmp_m32_imm8(void *_m32, unsigned char imm8);
 void cmp_m8_imm8(const void *mem, uint8_t imm);
-void test_m8_imm8(const void *mem, uint8_t imm);
-void or_m8_imm8(void *mem, uint8_t imm);
-void and_m8_imm8(void *mem, uint8_t imm);
 void mov_reg32_preg32x4preg32(int32_t reg1, int32_t reg2, int32_t reg3);
 void mov_reg32_preg32x4preg32pimm32(int32_t reg1, int32_t reg2, int32_t reg3, uint32_t imm32);
 void mov_reg32_preg32x4pimm32(int32_t reg1, int32_t reg2, uint32_t imm32);

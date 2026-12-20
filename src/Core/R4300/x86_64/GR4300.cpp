@@ -61,7 +61,7 @@ int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count)
     mov_reg64_imm64(ECX, reinterpret_cast<uintptr_t>(first));
     add_reg64_reg64(EAX, ECX);
     mov_m64_reg64(&PC, EAX);
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(dyna_not_compiled));
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(NOTCOMPILED));
     call_reg64(EAX);
     ud2();
     return stub_size;
@@ -161,22 +161,16 @@ void gencheck_interrupt(uintptr_t instr_structure)
     rj_patch(skip);
 }
 
-static void emit_interrupt_stub(const precomp_block &)
+void gencheck_interrupt_out(uint32_t addr)
 {
-    mov_eax_memoffs32(&last_addr);
-    mov_memoffs32_eax(reinterpret_cast<uint32_t *>(&fake_instr.addr));
-    mov_m64_imm64(&PC, reinterpret_cast<uintptr_t>(&fake_instr));
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
-    call_reg64_and_return_from_stub(EAX);
-}
-
-static void gen_check_interrupt()
-{
-    mov_eax_memoffs32(&next_interrupt);
-    cmp_reg32_m32(EAX, &core_Count);
+    mov_eax_memoffs32((void *)(&next_interrupt));
+    cmp_reg32_m32(EAX, (void *)&core_Count);
     ja_rj(0);
-    const auto skip = code_length - 1;
-    call_block_stub(X64BlockStub::Interrupt, emit_interrupt_stub);
+    int32_t skip = code_length - 1;
+    mov_m32_imm32((void *)(&fake_instr.addr), addr);
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(&fake_instr));
+    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
+    call_reg64(EAX);
     rj_patch(skip);
 }
 
@@ -188,7 +182,7 @@ static void gen_jump_to_slot()
     test_reg32(EAX);
     je_rj(0);
     const int32_t unmapped_entry = code_length - 1;
-    mov_reg64_preg64pimm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
+    lea_reg64_reg64_imm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
     jmp_reg64(EAX);
 
     rj_patch(unmapped_entry);
@@ -311,31 +305,18 @@ static JumpDispatcher build_jump_dispatcher()
     return {code, code + after_interrupt};
 }
 
-static const JumpDispatcher &jump_dispatcher()
-{
-    static const auto dispatcher = build_jump_dispatcher();
-    return dispatcher;
-}
-
-template <bool check_interrupt> static void emit_dispatch_bridge(const precomp_block &block)
-{
-    pop_reg32(R13);
-    mov_block_instr_pointer(R14, block);
-    const auto &dispatcher = jump_dispatcher();
-    const auto *entry = check_interrupt ? dispatcher.immediate : dispatcher.after_interrupt;
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(entry));
-    jmp_reg64(EAX);
-}
-
 static void gen_dispatch_jump(bool check_interrupt)
 {
-    if (jump_dispatcher().immediate)
+    static const auto dispatcher = build_jump_dispatcher();
+    const auto *entry = check_interrupt ? dispatcher.immediate : dispatcher.after_interrupt;
+    if (entry)
     {
-        mov_reg32_imm32(EAX, block_instr_offset(dst + 1));
-        if (check_interrupt)
-            call_block_stub(X64BlockStub::Dispatch, emit_dispatch_bridge<true>);
-        else
-            call_block_stub(X64BlockStub::DispatchAfterInterrupt, emit_dispatch_bridge<false>);
+        mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(dst + 1));
+        lea_reg64_rip_relative(R13, 0);
+        const int32_t continuation = code_length - 4;
+        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(entry));
+        jmp_reg64(EAX);
+        rj_patch_near(continuation);
         return;
     }
 
@@ -350,7 +331,7 @@ void gen_register_jump()
 {
     mov_reg32_m32(EAX, reinterpret_cast<uint32_t *>(&local_rs));
     mov_m32_reg32(&last_addr, EAX);
-    gen_check_interrupt();
+    gencheck_interrupt_reg();
     mov_reg32_m32(EBX, reinterpret_cast<uint32_t *>(&local_rs));
 
     mov_reg32_reg32(EAX, EBX);
@@ -379,6 +360,19 @@ static void gen_jump_out_to(uint32_t target)
     gen_dispatch_jump(true);
 }
 
+void gencheck_interrupt_reg() // addr is in EAX
+{
+    mov_reg32_m32(EBX, (void *)&next_interrupt);
+    cmp_reg32_m32(EBX, (void *)&core_Count);
+    ja_rj(0);
+    int32_t skip = code_length - 1;
+    mov_memoffs32_eax((void *)(&fake_instr.addr));
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(&fake_instr));
+    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
+    call_reg64(EAX);
+    rj_patch(skip);
+}
+
 void gennop()
 {
 }
@@ -401,7 +395,7 @@ void genj()
     naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
 
     mov_m32_imm32((void *)(&last_addr), naddr);
-    gen_check_interrupt();
+    gencheck_interrupt_out(naddr);
     jmp(naddr);
 #endif
 }
@@ -474,7 +468,7 @@ void genjal()
     naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
 
     mov_m32_imm32((void *)(&last_addr), naddr);
-    gen_check_interrupt();
+    gencheck_interrupt_out(naddr);
     jmp(naddr);
 #endif
 }
@@ -644,18 +638,19 @@ void genbeq_test()
 
 void gentest()
 {
-    const uint32_t taken = dst->addr + (dst - 1)->f.i.immediate * 4;
-    const uint32_t fallthrough = dst->addr + 4;
-    mov_reg32_imm32(EAX, fallthrough);
-    mov_reg32_imm32(EDX, taken);
     test_reg8(branch_result_reg);
-    cmovne_reg32_reg32(EAX, EDX);
-    mov_memoffs32_eax(&last_addr);
-    gen_check_interrupt();
+    je_rj(0);
+    const int32_t skip = code_length - 1;
+    mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
+    // Explicit target addr via fake_instr, not &block[slot]: an x64 block slot can be
+    // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
+    gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
+    jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    test_reg8(branch_result_reg);
-    jne_near(taken);
-    jmp(fallthrough);
+    rj_patch(skip);
+    mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
+    gencheck_interrupt_out(dst->addr + 4);
+    jmp(dst->addr + 4);
 }
 
 void genbeq()
@@ -685,7 +680,7 @@ void gentest_out()
 
     patch_local_je(skip);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
-    gen_check_interrupt();
+    gencheck_interrupt_out(dst->addr + 4);
     jmp(dst->addr + 4);
 }
 
@@ -1198,13 +1193,15 @@ void gentestl()
     const int32_t skip = code_length - 4;
     gendelayslot();
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
-    gen_check_interrupt();
+    // Explicit target addr via fake_instr, not &block[slot]: an x64 block slot can be
+    // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
+    gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
     jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
 
     patch_local_je(skip, dst);
     genupdate_count(dst->addr - 4);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
-    gen_check_interrupt();
+    gencheck_interrupt_out(dst->addr + 4);
     jmp(dst->addr + 4);
 }
 
@@ -1237,7 +1234,7 @@ void gentestl_out()
     patch_local_je(skip, dst);
     genupdate_count(dst->addr - 4);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
-    gen_check_interrupt();
+    gencheck_interrupt_out(dst->addr + 4);
     jmp(dst->addr + 4);
 }
 
@@ -1778,23 +1775,16 @@ void genswr()
     gencallinterp((uintptr_t)SWR, 0);
 }
 
-static void emit_cop1_unusable_stub(const precomp_block &block)
-{
-    mov_block_instr_pointer(EDX, block);
-    mov_m64_reg64(&PC, EDX);
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(check_cop1_unusable));
-    call_reg64_and_return_from_stub(EAX);
-}
-
 void gencheck_cop1_unusable()
 {
     free_all_registers();
     simplify_access();
-    test_m8_imm8(reinterpret_cast<const uint8_t *>(&core_Status) + 3, 0x20);
+    test_m32_imm32((uint32_t *)&core_Status, 0x20000000);
     jne_rj(0);
-    const auto skip = code_length - 1;
-    mov_reg32_imm32(EAX, block_instr_offset(dst));
-    call_block_stub(X64BlockStub::Cop1Unusable, emit_cop1_unusable_stub);
+    const int32_t skip = code_length - 1;
+
+    gencallinterp((uintptr_t)check_cop1_unusable, 0);
+
     rj_patch(skip);
 }
 

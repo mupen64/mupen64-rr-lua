@@ -1519,7 +1519,7 @@ void SD()
     check_memory();
 }
 
-static void compile_uncompiled_pc()
+void NOTCOMPILED()
 {
     if ((PC->addr >> 16) == 0xa400)
         recompile_block((int32_t *)SP_DMEM, blocks[0xa4000000 >> 12], PC->addr);
@@ -1548,11 +1548,6 @@ static void compile_uncompiled_pc()
         else
             g_core->log_info("not compiled exception");
     }
-}
-
-void NOTCOMPILED()
-{
-    compile_uncompiled_pc();
     PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (dynacore) dyna_jump();
@@ -1561,23 +1556,6 @@ void NOTCOMPILED()
     // else
     // PC->ops();
 }
-
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-void dyna_not_compiled()
-{
-    if (!PC->reg_cache_infos.deferred_delay_slot)
-    {
-        NOTCOMPILED();
-        return;
-    }
-
-    auto *entry = PC;
-    compile_uncompiled_pc();
-
-    if (PC != entry || PC->reg_cache_infos.deferred_delay_slot) PC->ops();
-    dyna_jump();
-}
-#endif
 
 void NOTCOMPILED2()
 {
@@ -2018,11 +1996,7 @@ void core_start()
         {
             if (blocks[i]->block)
             {
-#if defined(_M_X64) || defined(__x86_64__)
-                free(blocks[i]->block);
-#else
                 free_exec(blocks[i]->block);
-#endif
                 blocks[i]->block = NULL;
             }
             free_dynarec_code(blocks[i]->code);
@@ -2040,9 +2014,9 @@ void core_start()
     if (const auto arena = release_dynarec_code_arena(); arena.slabs)
     {
         g_core->log_trace(std::format("[Dynarec] arena slabs={} mapped_bytes={} block_buffers={} live_bytes={} "
-                                      "retired_bytes={} in_place_growths={} relocations={} wrapper_bytes={}",
+                                      "retired_bytes={} in_place_growths={} relocations={}",
             arena.slabs, arena.mapped_bytes, arena.block_buffers, arena.live_bytes, arena.retired_bytes,
-            arena.in_place_growths, arena.relocations, arena.wrapper_bytes));
+            arena.in_place_growths, arena.relocations));
     }
 
     // Free any buffers that were superseded by realloc_exec but kept alive

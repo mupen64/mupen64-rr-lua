@@ -33,11 +33,11 @@
 // --- SSE double-precision compares (C.cond.D), non-signaling family ---
 static void gen_fcr31_set_c()
 {
-    or_m8_imm8(reinterpret_cast<uint8_t *>(&FCR31) + 2, 0x80);
+    or_m32_imm32((void *)&FCR31, 0x800000);
 }
 static void gen_fcr31_clear_c()
 {
-    and_m8_imm8(reinterpret_cast<uint8_t *>(&FCR31) + 2, 0x7F);
+    and_m32_imm32((void *)&FCR31, ~0x800000);
 }
 static void gen_cmp_load_d()
 {
@@ -374,7 +374,7 @@ void genc_f_d()
     gencallinterp((uintptr_t)C_F_D, 0);
 #else
     gencheck_cop1_unusable();
-    and_m8_imm8(reinterpret_cast<uint8_t *>(&FCR31) + 2, 0x7F);
+    and_m32_imm32((void *)&FCR31, ~0x800000);
 #endif
 }
 

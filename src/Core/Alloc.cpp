@@ -65,14 +65,14 @@ struct CodeSlab
     size_t used;
 };
 
-std::vector<CodeSlab> code_slabs, wrapper_slabs;
+std::vector<CodeSlab> code_slabs;
 DynarecCodeArenaStats code_stats{};
 
-unsigned char *alloc_code_range(std::vector<CodeSlab> &slabs, size_t slab_size, size_t size)
+unsigned char *alloc_code_range(size_t size)
 {
-    if (!slabs.empty())
+    if (!code_slabs.empty())
     {
-        auto &slab = slabs.back();
+        auto &slab = code_slabs.back();
         const auto start = (slab.used + code_alignment - 1) & ~(code_alignment - 1);
         if (size <= slab.capacity - start)
         {
@@ -81,12 +81,12 @@ unsigned char *alloc_code_range(std::vector<CodeSlab> &slabs, size_t slab_size, 
         }
     }
 
-    const auto capacity = std::max(slab_size, (size + slab_alignment - 1) & ~(slab_alignment - 1));
+    const auto capacity = std::max(code_slab_size, (size + slab_alignment - 1) & ~(slab_alignment - 1));
     ExecutableMapping base{static_cast<unsigned char *>(malloc_exec(capacity))};
     if (!base) return nullptr;
-    slabs.push_back({std::move(base), capacity, size});
+    code_slabs.push_back({std::move(base), capacity, size});
     code_stats.mapped_bytes += capacity;
-    return slabs.back().base.get();
+    return code_slabs.back().base.get();
 }
 } // namespace
 
@@ -94,7 +94,7 @@ unsigned char *alloc_dynarec_code(size_t size)
 {
     if constexpr (!use_code_arena) return static_cast<unsigned char *>(malloc_exec(size));
 
-    auto *code = alloc_code_range(code_slabs, code_slab_size, size);
+    auto *code = alloc_code_range(size);
     if (code)
     {
         ++code_stats.block_buffers;
@@ -121,7 +121,7 @@ unsigned char *grow_dynarec_code(unsigned char *ptr, size_t oldsize, size_t news
             return ptr;
         }
 
-        auto *code = alloc_code_range(code_slabs, code_slab_size, newsize);
+        auto *code = alloc_code_range(newsize);
         if (code)
         {
             std::memcpy(code, ptr, oldsize);
@@ -141,18 +141,10 @@ void free_dynarec_code(unsigned char *ptr)
         if (ptr) free_exec(ptr);
 }
 
-unsigned char *alloc_dynarec_wrapper(size_t size)
-{
-    auto *wrapper = alloc_code_range(wrapper_slabs, slab_alignment, size);
-    if (wrapper) code_stats.wrapper_bytes += size;
-    return wrapper;
-}
-
 DynarecCodeArenaStats release_dynarec_code_arena()
 {
-    code_stats.slabs = code_slabs.size() + wrapper_slabs.size();
+    code_stats.slabs = code_slabs.size();
     code_slabs.clear();
-    wrapper_slabs.clear();
     return std::exchange(code_stats, {});
 }
 

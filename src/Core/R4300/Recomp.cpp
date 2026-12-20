@@ -12,7 +12,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <utility>
 
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
@@ -45,32 +44,6 @@ uintptr_t *return_address; // that's where the dynarec will restart when
 static int32_t *SRC;      // currently recompiled instruction in the input stream
 static int32_t check_nop; // next instruction is nop ?
 static int32_t delay_slot_compiled = 0;
-
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-struct DelaySlotEntry
-{
-    precomp_instr *instr;
-    void (*ops)();
-    uintptr_t local_addr;
-    reg_cache_struct cache;
-};
-
-static DelaySlotEntry delay_slot_entry{};
-
-static bool defer_standalone_delay_slot(void (*branch)())
-{
-    if (!delay_slot_entry.instr) return false;
-
-    const auto [instr, ops, local_addr, cache] = std::exchange(delay_slot_entry, {});
-    const bool uncompiled = ops == NOTCOMPILED || ops == NOTCOMPILED2;
-    instr->ops = uncompiled ? NOTCOMPILED2 : ops;
-    instr->local_addr = local_addr;
-    instr->reg_cache_infos = cache;
-    if (uncompiled) instr->reg_cache_infos.deferred_delay_slot = true;
-    if (branch == J_OUT || branch == JAL_OUT || branch == JR || branch == JALR) jmp(instr->addr);
-    return true;
-}
-#endif
 
 static void RSV()
 {
@@ -2852,18 +2825,7 @@ void init_block(int32_t *source, precomp_block *block)
 
     if (!block->block)
     {
-        const auto count = length + 1 + (length >> 2);
-#if defined(_M_X64) || defined(__x86_64__)
-        block->block = static_cast<precomp_instr *>(calloc(count, sizeof(precomp_instr)));
-#else
-        block->block = static_cast<precomp_instr *>(malloc_exec(count * sizeof(precomp_instr)));
-#endif
-        if (!block->block)
-        {
-            g_core->log_error(
-                std::format("[Dynarec] Failed to allocate instruction table for block {:#010x}", block->start));
-            std::abort();
-        }
+        block->block = (precomp_instr *)malloc_exec(((length + 1) + (length >> 2)) * sizeof(precomp_instr));
         already_exist = 0;
     }
 #ifdef MUPEN64RR_ENABLE_DYNAREC
@@ -2893,7 +2855,6 @@ void init_block(int32_t *source, precomp_block *block)
         init_assembler(NULL, 0);
         init_cache(block->block);
 #if defined(_M_X64) || defined(__x86_64__)
-        block->stub_offsets.fill(-1);
         stub_size = gen_not_compiled_stubs(block->block, length);
 #endif
     }
@@ -2913,9 +2874,6 @@ void init_block(int32_t *source, precomp_block *block)
         dst->reg_cache_infos.need_map = 0;
         dst->ops = NOTCOMPILED;
         dst->local_addr = i * stub_size;
-#if defined(_M_X64) || defined(__x86_64__)
-        dst->reg_cache_infos.deferred_delay_slot = false;
-#endif
 #if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_IX86) || defined(__i386__))
         if (dynacore && !already_exist) gennotcompiled();
 #endif
@@ -3061,10 +3019,6 @@ void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
     }
 #endif
 
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-    bool skip_delay_slot = false;
-#endif
-
     for (i = start; /*i<length &&*/ finished != 2; i++)
     {
         if (block->start < 0x80000000 || block->start >= 0xc0000000)
@@ -3074,27 +3028,13 @@ void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
                 blocks[address2 >> 12]->block[(address2 & 0xFFF) / 4].ops = NOTCOMPILED2;
         }
 
-        const bool block_ends_here =
-            i >= length - 2 + (length >> 2) ||
-            (i >= length - 1 && (block->start == 0xa4000000 || block->start >= 0xc0000000 || block->end < 0x80000000));
-        dst = block->block + i;
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-        if (skip_delay_slot)
-        {
-            skip_delay_slot = false;
-            delay_slot_compiled = 0;
-            if (block_ends_here || finished == 1) finished = 2;
-            continue;
-        }
-        dst->reg_cache_infos.deferred_delay_slot = false;
-#endif
-
         SRC = source + i;
         src = source[i];
         if (!source[i + 1])
             check_nop = 1;
         else
             check_nop = 0;
+        dst = block->block + i;
         dst->addr = block->start + i * 4;
         dst->reg_cache_infos.need_map = 0;
         dst->local_addr = code_length;
@@ -3106,9 +3046,6 @@ void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
             dst->src = src;
         }
         dst = block->block + i;
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-        skip_delay_slot = defer_standalone_delay_slot(dst->ops);
-#endif
         /*if ((dst+1)->ops != NOTCOMPILED && !delay_slot_compiled &&
             i < length)
           {
@@ -3125,7 +3062,9 @@ if (dynacore) genlink_subblock();
 #endif
         }
 
-        if (block_ends_here) finished = 2;
+        if (i >= length - 2 + (length >> 2)) finished = 2;
+        if (i >= (length - 1) && (block->start == 0xa4000000 || block->start >= 0xc0000000 || block->end < 0x80000000))
+            finished = 2;
         if (dst->ops == ERET || finished == 1) finished = 2;
         if (/*i >= length &&*/
             (dst->ops == J || dst->ops == J_OUT || dst->ops == JR) &&
@@ -3217,18 +3156,10 @@ void recompile_opcode()
     dst++;
     dst->addr = (dst - 1)->addr + 4;
     dst->reg_cache_infos.need_map = 0;
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-    const DelaySlotEntry entry{dst, dst->ops, dst->local_addr, dst->reg_cache_infos};
-#endif
-    const bool jump = is_jump();
-    if (!jump)
+    if (!is_jump())
         recomp_ops[((src >> 26) & 0x3F)]();
     else
         RNOP();
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
-    if (dynacore && dst->addr < dst_block->end && src && !jump && dst->ops != ERET && !g_ctx.tl_active())
-        delay_slot_entry = entry;
-#endif
     delay_slot_compiled = 2;
 }
 
