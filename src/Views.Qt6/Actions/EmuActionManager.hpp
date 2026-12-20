@@ -19,6 +19,8 @@
 #include "EmuAction.hpp"
 #include "EmuMenu.hpp"
 
+class EmuShortcutTracker;
+
 /**
  * @brief Registry of all menus and actions; declared once in QML.
  */
@@ -50,6 +52,9 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
 
     QQmlListProperty<EmuActionElement> elements();
     bool isReady() const;
+
+    /** @brief The shortcut tracker; null until the component completes. */
+    EmuShortcutTracker *tracker() const;
 
     void classBegin() override;
     void componentComplete() override;
@@ -107,4 +112,6 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     bool m_ready{false};
     // the implicit menu at AppKey
     EmuMenu *m_appMenu;
+    // created once the declared items are registered
+    EmuShortcutTracker *m_tracker{nullptr};
 };

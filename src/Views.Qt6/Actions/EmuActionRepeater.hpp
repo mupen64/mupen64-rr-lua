@@ -8,17 +8,21 @@
 #include <QList>
 #include <QObject>
 #include <QQmlComponent>
+#include <QQmlParserStatus>
 #include <qqmlintegration.h>
 
 #include "EmuMenu.hpp"
 
 /**
  * @brief Instantiates a delegate once per model index, in place of itself.
+ * @note The model and delegate are fixed once the component completes (or is first collected, if created from C++).
  */
-class EmuActionRepeater : public EmuActionElement
+class EmuActionRepeater : public EmuActionElement, public QQmlParserStatus // NOLINT(misc-multiple-inheritance)
 {
     Q_OBJECT
     QML_ELEMENT
+    Q_INTERFACES(QQmlParserStatus)
+    Q_CLASSINFO("DefaultProperty", "delegate")
 
     /** @brief The number of delegate instances. */
     Q_PROPERTY(int model READ model WRITE setModel NOTIFY modelChanged)
@@ -34,6 +38,9 @@ class EmuActionRepeater : public EmuActionElement
     QQmlComponent *delegate() const;
     void setDelegate(QQmlComponent *delegate);
 
+    void classBegin() override;
+    void componentComplete() override;
+
     void collect(QList<EmuMenu *> &out) override;
 
   signals:
@@ -41,8 +48,12 @@ class EmuActionRepeater : public EmuActionElement
     void delegateChanged();
 
   private:
+    /** @brief Creates the instances and locks the model and delegate; does nothing once locked. */
+    void instantiate();
+
     int m_model{0};
     QQmlComponent *m_delegate{nullptr};
-    // owned by this repeater, recreated when the model or delegate changes
+    // owned by this repeater, created once by instantiate()
     QList<EmuActionElement *> m_instances;
+    bool m_locked{false};
 };

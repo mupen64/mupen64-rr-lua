@@ -44,6 +44,7 @@ class ActionScope : public QObject
   public:
     static ActionScopeAttached *qmlAttachedProperties(QObject *object);
 
+    /** @brief Convenience getter for attached `ActionScope.scope` in QML. */
     static QString scope(QWindow *window)
     {
         using namespace Qt::Literals;
@@ -52,6 +53,7 @@ class ActionScope : public QObject
         return attached ? attached->scope() : u""_s;
     }
 
+    /** @brief Convenience setter for attached `ActionScope.scope` in QML. */
     static void setScope(QWindow *window, const QString& scope)
     {
         using namespace Qt::Literals;

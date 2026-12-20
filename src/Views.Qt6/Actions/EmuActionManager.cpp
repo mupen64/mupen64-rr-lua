@@ -7,6 +7,7 @@
 #include "EmuActionManager.hpp"
 #include "EmuAction.hpp"
 #include "EmuMenu.hpp"
+#include "EmuShortcutTracker.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -95,6 +96,11 @@ bool EmuActionManager::isReady() const
     return m_ready;
 }
 
+EmuShortcutTracker *EmuActionManager::tracker() const
+{
+    return m_tracker;
+}
+
 void EmuActionManager::classBegin()
 {
 }
@@ -109,6 +115,8 @@ void EmuActionManager::componentComplete()
         if (!canRegister(items)) continue;
         for (EmuMenu *item : std::as_const(items)) registerItem(item);
     }
+    // Shortcuts work from the moment the manager reports ready.
+    m_tracker = new EmuShortcutTracker(this, this);
     m_ready = true;
     readyChanged();
 }
