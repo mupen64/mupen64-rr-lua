@@ -54,6 +54,7 @@ void push_reg32(int32_t reg32);
 void mov_eax_memoffs32(void *_memoffs32);
 void cmp_reg32_m32(int32_t reg32, void *_m32);
 void jne_rj(unsigned char saut);
+void rj_patch(int32_t disp_pos);
 void mov_reg32_imm32(int32_t reg32, uint32_t imm32);
 void jmp_imm(int32_t saut);
 void dec_reg32(int32_t reg32);

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
@@ -2815,9 +2816,10 @@ static void (*recomp_ops[64])(void) = {RSPECIAL, RREGIMM, RJ, RJAL, RBEQ, RBNE, 
 void init_block(int32_t *source, precomp_block *block)
 {
     int32_t i, length, already_exist = 1;
+#if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
     static int32_t init_length;
+#endif
     int32_t stub_size = 0;
-    // g_core->log_info("init block recompiled {:#06x}\n", (int32_t)block->start);
 
     length = (block->end - block->start) / 4;
 
@@ -2831,7 +2833,13 @@ void init_block(int32_t *source, precomp_block *block)
     {
         if (!block->code)
         {
-            block->code = (unsigned char *)malloc_exec(CODE_BLOCK_SIZE);
+            block->code = alloc_dynarec_code(CODE_BLOCK_SIZE);
+            if (!block->code)
+            {
+                g_core->log_error(
+                    std::format("[Dynarec] Failed to allocate code buffer for block {:#010x}", block->start));
+                std::abort();
+            }
             max_code_length = CODE_BLOCK_SIZE;
         }
         else
@@ -2847,37 +2855,32 @@ void init_block(int32_t *source, precomp_block *block)
         init_assembler(NULL, 0);
         init_cache(block->block);
 #if defined(_M_X64) || defined(__x86_64__)
-        if (!already_exist) stub_size = gen_not_compiled_stubs(block->block, length);
+        stub_size = gen_not_compiled_stubs(block->block, length);
 #endif
     }
 #endif
 
-    if (!already_exist)
-    {
-        for (i = 0; i < length; i++)
-        {
-            dst = block->block + i;
-            dst->addr = block->start + i * 4;
-            dst->reg_cache_infos.need_map = 0;
-            dst->ops = NOTCOMPILED;
-            dst->local_addr = i * stub_size;
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_IX86) || defined(__i386__))
-            if (dynacore) gennotcompiled();
-#endif
-        }
-        init_length = code_length;
-    }
-    else
+#if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
+    if (already_exist)
     {
         code_length = init_length;
-        for (i = 0; i < length; i++)
-        {
-            dst = block->block + i;
-            dst->reg_cache_infos.need_map = 0;
-            dst->local_addr = i * (code_length / length);
-            dst->ops = NOTCOMPILED;
-        }
+        stub_size = length ? code_length / length : 0;
     }
+#endif
+    for (i = 0; i < length; i++)
+    {
+        dst = block->block + i;
+        if (!already_exist) dst->addr = block->start + i * 4;
+        dst->reg_cache_infos.need_map = 0;
+        dst->ops = NOTCOMPILED;
+        dst->local_addr = i * stub_size;
+#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_IX86) || defined(__i386__))
+        if (dynacore && !already_exist) gennotcompiled();
+#endif
+    }
+#if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
+    if (!already_exist) init_length = code_length;
+#endif
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (dynacore)
     {
@@ -2886,6 +2889,8 @@ void init_block(int32_t *source, precomp_block *block)
         block->code_length = code_length;
         block->max_code_length = max_code_length;
         free_assembler(&block->jumps_table, &block->jumps_number);
+        g_core->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
+            block->start, length, block->code_length, block->max_code_length));
     }
 #endif
 
@@ -2997,6 +3002,7 @@ void init_block(int32_t *source, precomp_block *block)
 void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
 {
     int32_t i, length, finished = 0;
+    const int32_t start = (func & 0xFFF) / 4;
     length = (block->end - block->start) / 4;
     dst_block = block;
 
@@ -3009,11 +3015,11 @@ void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
         max_code_length = block->max_code_length;
         inst_pointer = &block->code;
         init_assembler(block->jumps_table, block->jumps_number);
-        init_cache(block->block + (func & 0xFFF) / 4);
+        init_cache(block->block + start);
     }
 #endif
 
-    for (i = (func & 0xFFF) / 4; /*i<length &&*/ finished != 2; i++)
+    for (i = start; /*i<length &&*/ finished != 2; i++)
     {
         if (block->start < 0x80000000 || block->start >= 0xc0000000)
         {
@@ -3065,6 +3071,9 @@ if (dynacore) genlink_subblock();
             !(i >= (length - 1) && (block->start >= 0xc0000000 || block->end < 0x80000000)))
             finished = 1;
     }
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    const int32_t guest_slots = i - start;
+#endif
     if (i >= length)
     {
         dst = block->block + i;
@@ -3089,14 +3098,19 @@ if (dynacore) genlink_subblock();
     if (dynacore)
     {
         free_all_registers();
-        passe2(block->block, (func & 0xFFF) / 4, i, block);
+        const auto previous_length = block->code_length;
+        const auto body_end = code_length;
+        passe2(block->block, start, i, block);
         block->code_length = code_length;
         block->max_code_length = max_code_length;
         free_assembler(&block->jumps_table, &block->jumps_number);
+        g_core->log_trace(
+            std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} appended_bytes={} "
+                        "body_bytes={} finalization_bytes={} code_bytes={} capacity_bytes={}",
+                block->start, func, guest_slots, block->code_length - previous_length, body_end - previous_length,
+                code_length - body_end, block->code_length, block->max_code_length));
     }
 #endif
-    // g_core->log_info("block recompiled ({:#06x}-%x)\n", (int32_t)func, (int32_t)(block->start+i*4));
-    // getchar();
 }
 
 int32_t is_jump()

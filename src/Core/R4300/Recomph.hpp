@@ -19,6 +19,7 @@ extern int32_t fast_memory;
 void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block);
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number);
 void free_assembler(void **block_jumps_table, int32_t *block_jumps_number);
+void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot = nullptr);
 
 void gencallinterp(uintptr_t addr, int32_t jump);
 

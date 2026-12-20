@@ -1999,11 +1999,7 @@ void core_start()
                 free_exec(blocks[i]->block);
                 blocks[i]->block = NULL;
             }
-            if (blocks[i]->code)
-            {
-                free_exec(blocks[i]->code);
-                blocks[i]->code = NULL;
-            }
+            free_dynarec_code(blocks[i]->code);
             if (blocks[i]->jumps_table)
             {
                 free(blocks[i]->jumps_table);
@@ -2014,6 +2010,14 @@ void core_start()
         }
     }
     if (!dynacore && interpcore) free(PC);
+
+    if (const auto arena = release_dynarec_code_arena(); arena.slabs)
+    {
+        g_core->log_trace(std::format("[Dynarec] arena slabs={} mapped_bytes={} block_buffers={} live_bytes={} "
+                                      "retired_bytes={} in_place_growths={} relocations={}",
+            arena.slabs, arena.mapped_bytes, arena.block_buffers, arena.live_bytes, arena.retired_bytes,
+            arena.in_place_growths, arena.relocations));
+    }
 
     // Free any buffers that were superseded by realloc_exec but kept alive
     // because emitted code might still reference them. Safe now that no

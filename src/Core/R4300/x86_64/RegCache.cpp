@@ -247,7 +247,7 @@ int32_t allocate_register(uintptr_t addr)
 
     if (addr != 0)
     {
-        if (addr == r0 || addr == r0 + 1)
+        if (addr == r0 || addr == r0 + sizeof(uint32_t))
             xor_reg32_reg32(reg, reg);
         else
             mov_reg64_m64(reg, (void *)addr);
@@ -423,6 +423,19 @@ int32_t allocate_register_w(uintptr_t addr)
 
 void allocate_64_register_overwrite(uintptr_t addr, int32_t &low, int32_t &high)
 {
+    for (const int32_t host : cache_registers)
+    {
+        if (!last_access[host] || reg_content[host] != addr || r64[host] == -1) continue;
+        low = host;
+        high = r64[host];
+        for (auto *instr = last_access[low] + 1; instr <= dst; ++instr)
+            instr->reg_cache_infos.needed_register(low) = nullptr;
+        for (auto *instr = last_access[high] + 1; instr <= dst; ++instr)
+            instr->reg_cache_infos.needed_register(high) = nullptr;
+        set_64_register_state(low, high, addr, 1);
+        return;
+    }
+
     low = allocate_register_w(addr);
     high = allocate_register_for_write(addr + 4, low);
     set_64_register_state(low, high, addr, 1);
@@ -692,7 +705,7 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
 
     if (addr != 0)
     {
-        if (addr == r0 || addr == r0 + 1)
+        if (addr == r0 || addr == r0 + sizeof(uint32_t))
             xor_reg32_reg32(reg, reg);
         else
             mov_reg64_m64(reg, (void *)addr);
@@ -786,69 +799,11 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
 
     if (addr != 0 && load)
     {
-        if (addr == r0 || addr == r0 + 1)
+        if (addr == r0 || addr == r0 + sizeof(uint32_t))
             xor_reg32_reg32(reg, reg);
         else
             mov_reg64_m64(reg, (void *)addr);
     }
-}
-
-void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
-{
-    int32_t j = 0;
-
-    // Reload needed registers, then jump to block->code + local_addr (R10 scratch, R11 target).
-    // Must NOT touch RSP: always entered via `jmp` at the block's canonical RSP%16==8 (passe2 stub,
-    // genjr/jalr fast paths, and the dyna_jump thunk which already did `add rsp,8`). A `sub rsp,8`
-    // here would misalign the whole block and crash AVX-aligned C callees (e.g. std::format).
-
-    for (const int32_t i : cache_registers)
-    {
-        if (instr->reg_cache_infos.needed_register(i) != NULL)
-        {
-            // mov r10, imm64
-            code[j++] = 0x49;
-            code[j++] = 0xBA;
-            *((uintptr_t *)&code[j]) = (uintptr_t)instr->reg_cache_infos.needed_register(i);
-            j += 8;
-
-            // mov reg32_i, [r10]
-            code[j++] = 0x41 | ((i & 8) >> 1);
-            code[j++] = 0x8B;
-            code[j++] = ((i & 7) << 3) | 0x02;
-        }
-    }
-
-    // Compute the target at RUNTIME from the live fields, not a baked absolute: block->code moves
-    // on realloc and local_addr is recomputed on re-recompile, so a baked value would go stale.
-    // Their *addresses* are stable, so load through them each run. R10 scratch, R11 target.
-
-    // mov r10, imm64(&block->code)
-    code[j++] = 0x49;
-    code[j++] = 0xBA;
-    *((uintptr_t *)&code[j]) = (uintptr_t)&block->code;
-    j += 8;
-
-    // mov r11, [r10]        (r11 = block->code, live)
-    code[j++] = 0x4D;
-    code[j++] = 0x8B;
-    code[j++] = 0x1A;
-
-    // mov r10, imm64(&instr->local_addr)
-    code[j++] = 0x49;
-    code[j++] = 0xBA;
-    *((uintptr_t *)&code[j]) = (uintptr_t)&instr->local_addr;
-    j += 8;
-
-    // add r11, [r10]        (r11 += instr->local_addr, live)
-    code[j++] = 0x4D;
-    code[j++] = 0x03;
-    code[j++] = 0x1A;
-
-    // jmp r11
-    code[j++] = 0x49;
-    code[j++] = 0xFF;
-    code[j++] = 0xE3;
 }
 
 void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
@@ -861,7 +816,7 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
             if (instr[i].reg_cache_infos.needed_register(reg) != NULL)
             {
                 instr[i].reg_cache_infos.need_map = 1;
-                build_wrapper(&instr[i], instr[i].reg_cache_infos.jump_wrapper, block);
+                build_wrapper(&instr[i], block);
                 break;
             }
         }

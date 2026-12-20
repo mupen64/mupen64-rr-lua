@@ -143,7 +143,6 @@ void genjr()
     uint32_t diff = (uint32_t)(&dst->local_addr) - (uint32_t)(dst);
     uint32_t diff_need = (uint32_t)(&dst->reg_cache_infos.need_map) - (uint32_t)(dst);
     uint32_t diff_wrap = (uint32_t)(&dst->reg_cache_infos.jump_wrapper) - (uint32_t)(dst);
-    uint32_t temp, temp2;
 
     if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
@@ -168,18 +167,15 @@ void genjr()
     mov_reg32_reg32(EBX, EAX);
     and_eax_imm32(0xFFFFF000);
     cmp_eax_imm32(dst_block->start & 0xFFFFF000);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t in_block = code_length - 1;
 
     mov_m32_reg32(&jump_to_address, EBX);
     mov_m32_imm32((uint32_t *)(&PC), (uint32_t)(dst + 1));
     mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
     call_reg32(EAX);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     sub_eax_imm32(dst_block->start);
@@ -209,7 +205,6 @@ void genjalr()
     uint32_t diff = (uint32_t)(&dst->local_addr) - (uint32_t)(dst);
     uint32_t diff_need = (uint32_t)(&dst->reg_cache_infos.need_map) - (uint32_t)(dst);
     uint32_t diff_wrap = (uint32_t)(&dst->reg_cache_infos.jump_wrapper) - (uint32_t)(dst);
-    uint32_t temp, temp2;
 
     if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
@@ -240,18 +235,15 @@ void genjalr()
     mov_reg32_reg32(EBX, EAX);
     and_eax_imm32(0xFFFFF000);
     cmp_eax_imm32(dst_block->start & 0xFFFFF000);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t in_block = code_length - 1;
 
     mov_m32_reg32(&jump_to_address, EBX);
     mov_m32_imm32((uint32_t *)(&PC), (uint32_t)(dst + 1));
     mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
     call_reg32(EAX);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     sub_eax_imm32(dst_block->start);
@@ -863,11 +855,11 @@ void genslt()
     int32_t rd = allocate_register_w((uint32_t *)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jl_rj(13);
+    jl_rj(10);
     jne_rj(4);                 // 2
     cmp_reg32_reg32(rs1, rt1); // 2
-    jl_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
+    jl_rj(4);                  // 2
+    xor_reg32_reg32(rd, rd);   // 2
     jmp_imm_short(5);          // 2
     mov_reg32_imm32(rd, 1);    // 5
 #endif
@@ -885,11 +877,11 @@ void gensltu()
     int32_t rd = allocate_register_w((uint32_t *)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jb_rj(13);
+    jb_rj(10);
     jne_rj(4);                 // 2
     cmp_reg32_reg32(rs1, rt1); // 2
-    jb_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
+    jb_rj(4);                  // 2
+    xor_reg32_reg32(rd, rd);   // 2
     jmp_imm_short(5);          // 2
     mov_reg32_imm32(rd, 1);    // 5
 #endif
