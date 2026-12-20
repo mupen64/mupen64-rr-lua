@@ -19,9 +19,9 @@ DialogBase {
 
     title: allowModifiers ?
         //% "Recording..."
-        qsTrId("misc.recordHotkey") :
+        qsTrId("misc.record-hotkey") :
         //% "Recording (no modifiers)..."
-        qsTrId("misc.recordHotkeyNoModifiers")
+        qsTrId("misc.record-hotkey-no-modifiers")
 
     onOpened: {
         lblDisplay.lineTwo = "...";
@@ -42,7 +42,7 @@ DialogBase {
 
             function updateDisplay(key: int, modifiers: int) {
                 if (key == Qt.Key_Escape) {
-                    lineTwo = qsTrId("misc.noHotkey")
+                    lineTwo = qsTrId("misc.no-hotkey")
                 }
 
                 let combined = modifiers;

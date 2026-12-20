@@ -22,7 +22,7 @@ Button {
     signal comboModified()
 
     //% "(none)"
-    text: (combo == null) ? qsTrId("misc.noHotkey") : combo
+    text: (combo == null) ? qsTrId("misc.no-hotkey") : combo
 
     onClicked: {
         accepter.enabled = true;

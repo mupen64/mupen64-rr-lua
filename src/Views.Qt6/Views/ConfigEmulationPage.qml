@@ -22,7 +22,8 @@ ListPage {
     model: [
         {
             //% "Core Type"
-            key: QT_TRID_NOOP("config.core.coreType"),
+            name: qsTrId("config.core.core-type"),
+            setting: "coreType",
             type: ListPageItem.Choices,
             choices: [
                 { text: "Cached Interpreter", value: 0 },
@@ -32,12 +33,14 @@ ListPage {
         },
         {
             //% "Savestate Undo Load"
-            key: QT_TRID_NOOP("config.core.stUndoLoad"),
+            name: qsTrId("config.core.st-undo-load"),
+            setting: "stUndoLoad",
             type: ListPageItem.Bool,
         },
         {
             //% "Max Lag"
-            key: QT_TRID_NOOP("config.core.maxLag"),
+            name: qsTrId("config.core.max-lag"),
+            setting: "maxLag",
             type: ListPageItem.Int,
             from: 0,
             to: 1000,
@@ -45,17 +48,20 @@ ListPage {
         },
         {
             //% "Wii VC Emulation"
-            key: QT_TRID_NOOP("config.core.wiiVCEmulation"),
+            name: qsTrId("config.core.wii-vc-emulation"),
+            setting: "wiiVCEmulation",
             type: ListPageItem.Bool,
         },
         {
             //% "RCP Lag Emulation"
-            key: QT_TRID_NOOP("config.core.rcpLagEmulation"),
+            name: qsTrId("config.core.rcp-lag-emulation"),
+            setting: "rcpLagEmulation",
             type: ListPageItem.Bool,
         },
         {
             //% "CPU Counter Factor"
-            key: QT_TRID_NOOP("config.core.cpuCF"),
+            name: qsTrId("config.core.cpu-cf"),
+            setting: "cpuCF",
             type: ListPageItem.Double,
             from: 1.0,
             to: 4.0,
@@ -64,7 +70,8 @@ ListPage {
         },
         {
             //% "RCP Lag Factor"
-            key: QT_TRID_NOOP("config.core.rcpLagFactor"),
+            name: qsTrId("config.core.rcp-lag-factor"),
+            setting: "rcpLagFactor",
             type: ListPageItem.Double,
             from: 1.0,
             to: 4.0,
@@ -73,27 +80,32 @@ ListPage {
         },
         {
             //% "Float Exception Emulation"
-            key: QT_TRID_NOOP("config.core.floatExceptionEmulation"),
+            name: qsTrId("config.core.float-exception-emulation"),
+            setting: "floatExceptionEmulation",
             type: ListPageItem.Bool,
         },
         {
             //% "Use Summercart"
-            key: QT_TRID_NOOP("config.core.useSummercart"),
+            name: qsTrId("config.core.use-summercart"),
+            setting: "useSummercart",
             type: ListPageItem.Bool,
         },
         {
             //% "Save Screenshot"
-            key: QT_TRID_NOOP("config.core.stScreenshot"),
+            name: qsTrId("config.core.st-screenshot"),
+            setting: "stScreenshot",
             type: ListPageItem.Bool,
         },
         {
             //% "Save using LZ4"
-            key: QT_TRID_NOOP("config.core.stLZ4"),
+            name: qsTrId("config.core.st-lz4"),
+            setting: "stLZ4",
             type: ListPageItem.Bool,
         },
         {
             //% "ROM Cache Size"
-            key: QT_TRID_NOOP("config.core.romCacheSize"),
+            name: qsTrId("config.core.rom-cache-size"),
+            setting: "romCacheSize",
             type: ListPageItem.Int,
             from: 0,
             to: 10,

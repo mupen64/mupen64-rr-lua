@@ -146,10 +146,10 @@ QVariant MovieMetadata::headerData(int section, Qt::Orientation orientation, int
     {
     case 0:
         //% "Name"
-        return qtTrId("dialogs.movie.tableHeaders.name");
+        return qtTrId("dialogs.movie.table-headers.name");
     case 1:
         //% "Value"
-        return qtTrId("dialogs.movie.tableHeaders.value");
+        return qtTrId("dialogs.movie.table-headers.value");
     default:
         return {};
     }

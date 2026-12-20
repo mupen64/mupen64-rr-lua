@@ -482,10 +482,10 @@ void EmuContext::vcrStartRecording(
             if (anyFileExists)
             {
                 //% "Overwrite Movie"
-                auto title = qtTrId("core.dialog.movieOverwriteWarning.title");
+                auto title = qtTrId("core.dialog.movie-overwrite-warning.title");
                 //% "The specified movie file (or one of its accompanying files) already exists."
                 //% " Do you want to overwrite it?"
-                auto content = qtTrId("core.dialog.movieOverwriteWarning");
+                auto content = qtTrId("core.dialog.movie-overwrite-warning");
                 const auto overwrite = startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
 
                 if (!overwrite) return;

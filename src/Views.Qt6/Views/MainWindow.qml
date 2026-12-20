@@ -18,7 +18,7 @@ ApplicationWindow {
     id: window
     visible: true
     //% "mupen64-rr"
-    title: qsTrId("appName")
+    title: qsTrId("app-name")
 
     ActionScope.scope: "window.builtin.main"
 

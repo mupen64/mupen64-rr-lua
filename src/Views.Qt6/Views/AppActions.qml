@@ -407,7 +407,7 @@ EmuActionManager {
         Dialogs.FileDialog {
             id: diaOpenRom
             //% "Load ROM..."
-            title: qsTrId("dialogs.loadROM.title")
+            title: qsTrId("dialogs.load-rom.title")
             fileMode: Dialogs.FileDialog.OpenFile
             //% "N64 ROMs"
             nameFilters: [`${qsTrId("formats.rom")} (*.n64 *.z64 *.v64 *.rom)`]
@@ -419,7 +419,7 @@ EmuActionManager {
         Dialogs.FileDialog {
             id: diaLoadState
             //% "Load State..."
-            title: qsTrId("dialogs.loadState.title")
+            title: qsTrId("dialogs.load-state.title")
             fileMode: Dialogs.FileDialog.OpenFile
             //% "Savestates"
             nameFilters: [`${qsTrId("formats.state")} (*.st *.savestate *.st? *.st??)`]
@@ -431,7 +431,7 @@ EmuActionManager {
         Dialogs.FileDialog {
             id: diaSaveState
             //% "Save State..."
-            title: qsTrId("dialogs.saveState.title")
+            title: qsTrId("dialogs.save-state.title")
             fileMode: Dialogs.FileDialog.SaveFile
             nameFilters: [`${qsTrId("formats.state")} (*.st *.savestate)`]
             onAccepted: {
