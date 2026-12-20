@@ -59,7 +59,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed the option item editbox breaking when scrolling the settings list.
 - Fixed inconsistent capitalization of option item names.
-- Fixed a crash when hittesting zero-length strings with painter API under wine.
+- Fixed various crashes related to the Lua painter API under wine.
 - Fixed TASInput taking focus away from Mupen when appearing.
 - Fixed the crash handler not triggering in certain cases.
 - Potentially fixed spurious swapchain initialization errors on ROM start.

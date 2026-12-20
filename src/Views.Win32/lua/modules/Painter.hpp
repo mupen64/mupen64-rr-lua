@@ -2217,6 +2217,14 @@ inline void draw_text_runs(Painter *painter, const std::vector<TextRun> &runs, I
         const float width = run.rect.right - run.rect.left;
         const float height = run.rect.bottom - run.rect.top;
         if (!(width > 0) || !(height > 0)) continue;
+        // HACK: Workaround for wine crash with offscreen glyphs in this case...
+        if (!run.fit && (run.options & D2D1_DRAW_TEXT_OPTIONS_CLIP))
+        {
+            const auto bounds = transform_rect(command_transform, run.rect);
+            const auto size = painter->target->GetSize();
+            if (bounds.right <= 0 || bounds.bottom <= 0 || bounds.left >= size.width || bounds.top >= size.height)
+                continue;
+        }
         const auto &format_resource = painter->text_formats[run.format];
         const float layout_width = run.fit ? UNCONSTRAINED_LAYOUT_SIZE : width;
         const float layout_height = run.fit ? UNCONSTRAINED_LAYOUT_SIZE : height;
@@ -2480,8 +2488,6 @@ inline int image_paint(lua_State *L)
     if (image->painting) return luaL_error(L, "a PainterImage cannot recursively paint itself");
     auto *context = check_context(L);
     image->painting = true;
-    image->target->BeginDraw();
-    image->target->SetTransform(D2D1::Matrix3x2F::Identity());
     context->d2d_render_target_stack.push(image->target.Get());
     auto *painter = push_painter(L, context, image->target.Get());
     const int painter_index = lua_gettop(L);
@@ -2493,7 +2499,6 @@ inline int image_paint(lua_State *L)
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
     context->d2d_render_target_stack.pop();
-    const HRESULT hr = image->target->EndDraw();
     image->painting = false;
     lua_remove(L, previous_painter);
     lua_remove(L, painter_index);
