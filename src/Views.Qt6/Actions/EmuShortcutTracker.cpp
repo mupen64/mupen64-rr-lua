@@ -211,12 +211,8 @@ bool EmuShortcutTracker::isSameKey(const HeldShortcut &held, const QKeyEvent &ev
 
 bool EmuShortcutTracker::pressAction(EmuAction *action)
 {
-    if (hasParams(action))
-    {
-        if (!action->isEnabled()) return false;
-        parametersRequested(action);
-        return true;
-    }
+    // Actions with parameters can't be held; the manager asks the UI for their arguments instead.
+    if (hasParams(action)) return m_manager && m_manager->trigger(action);
     return action->press();
 }
 

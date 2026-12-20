@@ -36,6 +36,11 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     Q_PROPERTY(QQmlListProperty<EmuActionElement> elements READ elements CONSTANT)
     /** @brief Whether the declared elements have been registered. */
     Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
+    /**
+     * @brief Changes whenever items are added or removed after startup. Its value is meaningless: read it in bindings
+     * that call children() or match(), so they re-evaluate when the registry changes.
+     */
+    Q_PROPERTY(int revision READ revision NOTIFY registryChanged)
 
   public:
     /**
@@ -55,6 +60,8 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
 
     /** @brief The shortcut tracker; null until the component completes. */
     EmuShortcutTracker *tracker() const;
+
+    int revision() const;
 
     void classBegin() override;
     void componentComplete() override;
@@ -79,11 +86,21 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
 
     /** @brief Presses or releases an action by key. */
     Q_INVOKABLE bool invoke(const QString &key, bool up = false, const QVariantMap &args = {});
+    /**
+     * @brief Activates an action once, as a menu or the command palette would: requests its parameters if it has any,
+     * otherwise presses and releases it.
+     * @return False if the action is disabled or refuses the press.
+     */
+    Q_INVOKABLE bool trigger(EmuAction *action);
 
   signals:
     void readyChanged();
     void itemAdded(EmuMenu *item);
     void itemRemoved(EmuMenu *item);
+    /** @brief Items were added or removed after startup; emitted once per add() or remove() call. */
+    void registryChanged();
+    /** @brief An action with parameters was triggered; the UI should prompt for them and invoke it. */
+    void parametersRequested(EmuAction *action);
 
   private:
     // QQmlListProperty functions for `elements`; append-only until componentComplete()
@@ -110,6 +127,7 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     // each menu's direct children in registration order; top-level items are under nullptr
     QHash<const EmuMenu *, QList<EmuMenu *>> m_children;
     bool m_ready{false};
+    int m_revision{0};
     // the implicit menu at AppKey
     EmuMenu *m_appMenu;
     // created once the declared items are registered

@@ -48,6 +48,8 @@ class EmuMenu : public EmuActionElement
     Q_PROPERTY(QString text READ text WRITE setText RESET resetText NOTIFY textChanged)
     /** @brief In the main menu, whether this item is followed by a separator. */
     Q_PROPERTY(bool sep READ hasSep WRITE setSep NOTIFY sepChanged)
+    /** @brief Whether this item is left out of menus; it still works through shortcuts, Lua and the palette. */
+    Q_PROPERTY(bool hidden READ isHidden WRITE setHidden NOTIFY hiddenChanged)
 
   public:
     using EmuActionElement::EmuActionElement;
@@ -62,15 +64,20 @@ class EmuMenu : public EmuActionElement
     bool hasSep() const;
     void setSep(bool sep);
 
+    bool isHidden() const;
+    void setHidden(bool hidden);
+
     void collect(QList<EmuMenu *> &out) override;
 
   signals:
     void keyChanged();
     void textChanged();
     void sepChanged();
+    void hiddenChanged();
 
   private:
     QString m_key;
     std::optional<QString> m_text{std::nullopt};
     bool m_sep{false};
+    bool m_hidden{false};
 };

@@ -101,6 +101,11 @@ EmuShortcutTracker *EmuActionManager::tracker() const
     return m_tracker;
 }
 
+int EmuActionManager::revision() const
+{
+    return m_revision;
+}
+
 void EmuActionManager::classBegin()
 {
 }
@@ -148,6 +153,8 @@ bool EmuActionManager::add(EmuActionElement *element)
         registerItem(item);
         itemAdded(item);
     }
+    ++m_revision;
+    registryChanged();
     return true;
 }
 
@@ -199,6 +206,8 @@ QStringList EmuActionManager::remove(const QString &filter)
     if (m_ready)
     {
         for (EmuMenu *item : std::as_const(removed)) itemRemoved(item);
+        ++m_revision;
+        registryChanged();
     }
     return keys;
 }
@@ -249,6 +258,20 @@ QStringList EmuActionManager::match(const QString &filter) const
         if (keyMatches(item->key(), filter)) keys.append(item->key());
     }
     return keys;
+}
+
+bool EmuActionManager::trigger(EmuAction *action)
+{
+    if (!action || !action->isEnabled()) return false;
+    QQmlListProperty<EmuActionParam> params = action->params();
+    if (params.count(&params) > 0)
+    {
+        parametersRequested(action);
+        return true;
+    }
+    if (!action->press()) return false;
+    action->release();
+    return true;
 }
 
 bool EmuActionManager::invoke(const QString &key, bool up, const QVariantMap &args)
@@ -311,6 +334,12 @@ bool EmuActionManager::canRegister(const QList<EmuMenu *> &items) const
         if (isAction && parentKey.isEmpty())
         {
             qWarning() << "EmuActionManager: action" << key << "must be inside a menu";
+            return false;
+        }
+        // The app menu's children are the menu bar's menus, and a menu bar can't hold actions.
+        if (isAction && parentKey == AppKey)
+        {
+            qWarning() << "EmuActionManager: action" << key << "can't be directly under" << AppKey;
             return false;
         }
 

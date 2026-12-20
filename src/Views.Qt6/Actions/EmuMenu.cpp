@@ -51,6 +51,18 @@ void EmuMenu::resetText()
     textChanged();
 }
 
+bool EmuMenu::isHidden() const
+{
+    return m_hidden;
+}
+
+void EmuMenu::setHidden(bool hidden)
+{
+    if (m_hidden == hidden) return;
+    m_hidden = hidden;
+    hiddenChanged();
+}
+
 bool EmuMenu::hasSep() const
 {
     return m_sep;

@@ -26,8 +26,6 @@ class EmuAction : public EmuMenu
     Q_OBJECT
     QML_ELEMENT
 
-    /** @brief Whether this action shows in the menu or not. */
-    Q_PROPERTY(bool hidden READ isHidden WRITE setHidden NOTIFY hiddenChanged)
     /** @brief Whether this action is enabled. */
     Q_PROPERTY(bool enabled READ isEnabled WRITE setEnabled NOTIFY enabledChanged)
     /** @brief Whether the action is active. */
@@ -52,9 +50,6 @@ class EmuAction : public EmuMenu
         Toggle,
     };
     Q_ENUM(Type)
-
-    bool isHidden() const;
-    void setHidden(bool hidden);
 
     bool isEnabled() const;
     void setEnabled(bool enabled);
@@ -88,7 +83,6 @@ class EmuAction : public EmuMenu
     void pressed(const QVariantMap &args);
     void released();
 
-    void hiddenChanged();
     void enabledChanged();
     void activeChanged();
     void typeChanged();
@@ -119,7 +113,6 @@ class EmuAction : public EmuMenu
     /** @brief Recomputes `shortcutDefaulted`, emitting its signal only if it changed. */
     void updateShortcutDefaulted();
 
-    bool m_hidden{false};
     bool m_enabled{true};
     bool m_active{false};
     Type m_type{Press};

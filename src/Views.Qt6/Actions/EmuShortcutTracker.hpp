@@ -41,10 +41,6 @@ class EmuShortcutTracker : public QObject
     /** @brief Handles input for every window; installed on the application by the constructor. */
     bool eventFilter(QObject *watched, QEvent *event) override;
 
-  signals:
-    /** @brief A shortcut was pressed for an action that needs parameters. */
-    void parametersRequested(EmuAction *action);
-
   private:
     using Trigger = std::variant<Qt::Key, Qt::MouseButton>;
 

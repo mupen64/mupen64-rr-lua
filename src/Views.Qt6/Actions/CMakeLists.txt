@@ -29,6 +29,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "EmuShortcutTracker.cpp"
         "KeyMapping.cpp"
     QML_FILES
+        "ActionMenuBar.qml"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PUBLIC

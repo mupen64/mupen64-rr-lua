@@ -15,18 +15,6 @@
 #include <QDebug>
 #include <QJSEngine>
 
-bool EmuAction::isHidden() const
-{
-    return m_hidden;
-}
-
-void EmuAction::setHidden(bool hidden)
-{
-    if (m_hidden == hidden) return;
-    m_hidden = hidden;
-    hiddenChanged();
-}
-
 bool EmuAction::isEnabled() const
 {
     return m_enabled;
