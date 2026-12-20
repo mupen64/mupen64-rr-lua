@@ -34,7 +34,7 @@ class EmuAction : public EmuMenu
     Q_PROPERTY(Type type READ getType WRITE setType NOTIFY typeChanged)
     /** @brief The parameters this action takes. */
     Q_PROPERTY(QQmlListProperty<EmuActionParam> params READ params CONSTANT)
-    /** @brief The current shortcuts that trigger this action. */
+    /** @brief The current shortcuts that trigger this action; notifies on edits to them too. */
     Q_PROPERTY(QQmlListProperty<EmuShortcut> shortcuts READ shortcuts NOTIFY shortcutsChanged)
     /** @brief The default shortcuts that trigger this action. */
     Q_PROPERTY(QQmlListProperty<EmuShortcut> defaultShortcuts READ defaultShortcuts CONSTANT)
@@ -112,6 +112,8 @@ class EmuAction : public EmuMenu
     void notifyShortcutsChanged();
     /** @brief Recomputes `shortcutDefaulted`, emitting its signal only if it changed. */
     void updateShortcutDefaulted();
+    /** @brief Handles an edit to a watched shortcut, which may be in either list. */
+    void onShortcutEdited();
 
     bool m_enabled{true};
     bool m_active{false};

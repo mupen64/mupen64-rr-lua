@@ -186,9 +186,9 @@ void EmuAction::attachShortcut(EmuShortcut *shortcut)
         shortcut->setParent(this);
         QJSEngine::setObjectOwnership(shortcut, QJSEngine::CppOwnership);
     }
-    // Editing a shortcut in place can change whether the list matches the defaults.
-    connect(shortcut, &EmuShortcut::comboChanged, this, &EmuAction::updateShortcutDefaulted, Qt::UniqueConnection);
-    connect(shortcut, &EmuShortcut::contextsChanged, this, &EmuAction::updateShortcutDefaulted, Qt::UniqueConnection);
+    // Editing a shortcut in place changes the list's contents, and can change whether it matches the defaults.
+    connect(shortcut, &EmuShortcut::comboChanged, this, &EmuAction::onShortcutEdited, Qt::UniqueConnection);
+    connect(shortcut, &EmuShortcut::contextsChanged, this, &EmuAction::onShortcutEdited, Qt::UniqueConnection);
 }
 
 void EmuAction::detachShortcut(EmuShortcut *shortcut)
@@ -201,8 +201,17 @@ void EmuAction::detachShortcut(EmuShortcut *shortcut)
 
 void EmuAction::notifyShortcutsChanged()
 {
-    shortcutsChanged();
+    // Updated first, so handlers of shortcutsChanged see the new value.
     updateShortcutDefaulted();
+    shortcutsChanged();
+}
+
+void EmuAction::onShortcutEdited()
+{
+    if (m_shortcuts.contains(qobject_cast<EmuShortcut *>(sender())))
+        notifyShortcutsChanged();
+    else
+        updateShortcutDefaulted();
 }
 
 void EmuAction::updateShortcutDefaulted()

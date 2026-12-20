@@ -489,10 +489,4 @@ EmuActionManager {
             }
         }
     ]
-
-    // TODO: load saved shortcuts once the hotkey settings exist; until then, every action starts on its defaults.
-    Component.onCompleted: {
-        for (const action of root.actions())
-            action.resetShortcuts();
-    }
 }

@@ -7,6 +7,7 @@
 #include "EmuActionManager.hpp"
 #include "EmuAction.hpp"
 #include "EmuMenu.hpp"
+#include "EmuShortcut.hpp"
 #include "EmuShortcutTracker.hpp"
 
 #include <algorithm>
@@ -16,11 +17,62 @@
 #include <QJSEngine>
 #include <QQmlEngine>
 #include <QSet>
+#include <QSettings>
 
 namespace
 {
 
 EmuActionManager *g_instance = nullptr;
+
+// Applies an action's saved shortcuts, or its defaults if none are saved.
+void loadShortcuts(EmuAction *action)
+{
+    QSettings settings;
+    settings.beginGroup(EmuActionManager::ShortcutsGroup);
+    const QString key = action->key();
+    if (!settings.contains(key + u"/size"))
+    {
+        action->resetShortcuts();
+        return;
+    }
+
+    QQmlListProperty<EmuShortcut> list = action->shortcuts();
+    list.clear(&list);
+    const int count = settings.beginReadArray(key);
+    for (int i = 0; i < count; ++i)
+    {
+        settings.setArrayIndex(i);
+        auto *shortcut = new EmuShortcut(action);
+        shortcut->setCombo(settings.value("combo").toString());
+        if (settings.contains("contexts")) shortcut->setContexts(settings.value("contexts").toStringList());
+        list.append(&list, shortcut);
+    }
+    settings.endArray();
+}
+
+// Saves an action's shortcuts, or forgets them if they're the defaults.
+void saveShortcuts(EmuAction *action)
+{
+    QSettings settings;
+    settings.beginGroup(EmuActionManager::ShortcutsGroup);
+    const QString key = action->key();
+    settings.remove(key);
+    if (action->isShortcutDefaulted()) return;
+
+    QQmlListProperty<EmuShortcut> list = action->shortcuts();
+    const auto count = static_cast<int>(list.count(&list));
+    const QList<QString> defaultContexts = EmuShortcut().contexts();
+    // An empty array still records that the user cleared the defaults.
+    settings.beginWriteArray(key, count);
+    for (int i = 0; i < count; ++i)
+    {
+        settings.setArrayIndex(i);
+        const EmuShortcut *shortcut = list.at(&list, i);
+        settings.setValue("combo", shortcut->combo());
+        if (shortcut->contexts() != defaultContexts) settings.setValue("contexts", shortcut->contexts());
+    }
+    settings.endArray();
+}
 
 // A kebab-case segment, as on Windows: a-z, 0-9 and single inner hyphens.
 bool isValidSegment(QStringView segment)
@@ -203,7 +255,10 @@ QStringList EmuActionManager::remove(const QString &filter)
     for (EmuMenu *item : std::as_const(removed))
     {
         auto *action = qobject_cast<EmuAction *>(item);
-        if (action && m_latched.remove(action)) action->release();
+        if (!action) continue;
+        // Saved shortcuts are kept, so a script's bindings return when it registers its actions again.
+        disconnect(action, &EmuAction::shortcutsChanged, this, nullptr);
+        if (m_latched.remove(action)) action->release();
     }
 
     if (m_ready)
@@ -387,7 +442,13 @@ void EmuActionManager::registerItem(EmuMenu *item)
 {
     m_items.append(item);
     m_itemsByKey.insert(item->key(), item);
-    if (auto *action = qobject_cast<EmuAction *>(item)) m_actions.append(action);
+    if (auto *action = qobject_cast<EmuAction *>(item))
+    {
+        m_actions.append(action);
+        loadShortcuts(action);
+        // Connected after loading, so applying saved shortcuts doesn't write them back.
+        connect(action, &EmuAction::shortcutsChanged, this, [this, action] { saveShortcuts(action); });
+    }
     const QStringView parentKey = parentKeyOf(item->key());
     const EmuMenu *parent = parentKey.isEmpty() ? nullptr : m_itemsByKey.value(parentKey.toString());
     m_children[parent].append(item);

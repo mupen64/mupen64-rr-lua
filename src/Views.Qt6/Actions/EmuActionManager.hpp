@@ -45,6 +45,8 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
      * never displayed; its children are the menu bar's menus.
      */
     static constexpr QStringView AppKey = u"mupen64";
+    /** @brief The settings group holding shortcuts that differ from their defaults, by action key. */
+    static constexpr QStringView ShortcutsGroup = u"shortcuts";
 
     explicit EmuActionManager(QObject *parent = nullptr);
     ~EmuActionManager() override;
