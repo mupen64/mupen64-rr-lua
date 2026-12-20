@@ -38,12 +38,12 @@ class EmuShortcutTracker : public QObject
     /** @brief Releases every held shortcut, e.g. when the application loses focus. */
     void releaseAll();
 
+    /** @brief Handles input for every window; installed on the application by the constructor. */
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
   signals:
     /** @brief A shortcut was pressed for an action that needs parameters. */
     void parametersRequested(EmuAction *action);
-
-  protected:
-    bool eventFilter(QObject *watched, QEvent *event) override;
 
   private:
     using Trigger = std::variant<Qt::Key, Qt::MouseButton>;
@@ -55,6 +55,8 @@ class EmuShortcutTracker : public QObject
         Trigger trigger;
         // the physical key, so the release matches even if modifiers changed first; 0 for mouse buttons
         quint32 nativeScanCode{};
+        // identifies the physical key where there is no scan code (macOS)
+        quint32 nativeVirtualKey{};
     };
 
     bool handleKeyPress(QWindow *window, QKeyEvent *event);
@@ -62,8 +64,12 @@ class EmuShortcutTracker : public QObject
     bool handleMousePress(QWindow *window, QMouseEvent *event);
     bool handleMouseRelease(QMouseEvent *event);
 
-    /** @brief Whether the window's focus object accepts a ShortcutOverride for the key, e.g. a text field. */
-    bool isClaimedByFocusObject(QWindow *window, const QKeyEvent &event) const;
+    /** @brief Whether a key event comes from the same physical key as a held shortcut. */
+    static bool isSameKey(const HeldShortcut &held, const QKeyEvent &event);
+    /** @brief Presses an action; returns false if it didn't trigger. */
+    bool pressAction(EmuAction *action);
+    /** @brief Releases the held entry at an index and removes it. */
+    void releaseHeld(qsizetype index);
 
     QPointer<EmuActionManager> m_manager;
     QList<HeldShortcut> m_held;
