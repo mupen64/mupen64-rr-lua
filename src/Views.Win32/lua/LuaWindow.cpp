@@ -281,7 +281,11 @@ bool LuaWindow::close()
 {
     if (closed) return true;
     closed = true;
-    if (renderer) LuaThread::on_ui([&] { ShowWindow(hwnd, SW_HIDE); });
+    if (renderer)
+    {
+        renderer->pre_shutdown();
+        LuaThread::on_ui([&] { ShowWindow(hwnd, SW_HIDE); });
+    }
     return call(LuaRealmManager::REG_CLOSED, [](lua_State *L) { return lua_pcall(L, 0, 0, 0); });
 }
 

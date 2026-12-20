@@ -6,6 +6,13 @@
 
 #pragma once
 
+#include <mutex>
+#include <span>
+#include <wrl/client.h>
+
+struct LuaLayer;
+struct ID3D11Device;
+
 /**
  * \brief A module responsible for implementing game rendering using Mupen Graphics Extension.
  */
@@ -28,7 +35,13 @@ void create(HWND hwnd);
 void update_screen();
 
 /** \brief Presents the latest frame. Called by the render thread. */
-void present();
+void present(std::span<const LuaLayer> layers);
+
+/** \brief The shared BGRA device for offscreen Lua rendering and composition. */
+Microsoft::WRL::ComPtr<ID3D11Device> device();
+
+/** \brief Serializes whole Direct2D draw batches with the compositor on the shared immediate context. */
+std::mutex &draw_mutex();
 
 /** \brief Releases D3D resources on the render thread before the control is destroyed. */
 void release_render_resources();

@@ -332,7 +332,7 @@ static int SetFont(lua_State *L)
 static int LuaTextOut(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     SetBkMode(lua->renderer.gdi_back_dc, lua->renderer.bkmode);
     SetBkColor(lua->renderer.gdi_back_dc, lua->renderer.bkcol);
@@ -408,7 +408,7 @@ static int GetTextExtent(lua_State *L)
 static int LuaDrawText(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     SetBkMode(lua->renderer.gdi_back_dc, lua->renderer.bkmode);
     SetBkColor(lua->renderer.gdi_back_dc, lua->renderer.bkcol);
@@ -467,7 +467,7 @@ static int LuaDrawText(lua_State *L)
 static int LuaDrawTextAlt(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     SetBkMode(lua->renderer.gdi_back_dc, lua->renderer.bkmode);
     SetBkColor(lua->renderer.gdi_back_dc, lua->renderer.bkcol);
@@ -489,7 +489,7 @@ static int LuaDrawTextAlt(lua_State *L)
 static int DrawRect(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     int left = luaL_checknumber(L, 1);
     int top = luaL_checknumber(L, 2);
@@ -582,7 +582,7 @@ static int save_image(lua_State *L)
 static int DrawImage(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     size_t key = luaL_checkinteger(L, 1);
 
@@ -679,6 +679,7 @@ static int LoadScreen(lua_State *L)
     auto lua = LuaRealmManager::instance().get_by_state(L);
 
     // Copy screen into the loadscreen dc
+    if (!lua->renderer.loadscreen_dc) lua->renderer.loadscreen_reset();
     auto dc = GetDC(g_main_ctx.hwnd);
     BitBlt(lua->renderer.loadscreen_dc, 0, 0, lua->renderer.dc_size.width, lua->renderer.dc_size.height, dc, 0, 0,
         SRCCOPY);
@@ -728,7 +729,7 @@ static int FillPolygonAlpha(lua_State *L)
 {
     // Get lua instance stored in script class
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     // stack should look like
     //--------
@@ -806,7 +807,7 @@ static int FillEllipseAlpha(lua_State *L)
 static int FillRectAlpha(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     int x = luaL_checknumber(L, 1);
     int y = luaL_checknumber(L, 2);
@@ -825,7 +826,7 @@ static int FillRectAlpha(lua_State *L)
 static int FillRect(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     COLORREF color = RGB(luaL_checknumber(L, 5), luaL_checknumber(L, 6), luaL_checknumber(L, 7));
     COLORREF colorold = SetBkColor(lua->renderer.gdi_back_dc, color);
@@ -842,7 +843,7 @@ static int FillRect(lua_State *L)
 static int DrawEllipse(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     SelectObject(lua->renderer.gdi_back_dc, lua->renderer.brush);
     SelectObject(lua->renderer.gdi_back_dc, lua->renderer.pen);
@@ -859,7 +860,7 @@ static int DrawEllipse(lua_State *L)
 static int DrawPolygon(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     POINT p[0x100];
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -892,7 +893,7 @@ static int DrawPolygon(lua_State *L)
 static int DrawLine(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
-    lua->renderer.mark_gdi_content_present();
+    lua->renderer.mark_gdi_dirty();
 
     SelectObject(lua->renderer.gdi_back_dc, lua->renderer.pen);
     ::MoveToEx(lua->renderer.gdi_back_dc, luaL_checknumber(L, 1), luaL_checknumber(L, 2), NULL);
