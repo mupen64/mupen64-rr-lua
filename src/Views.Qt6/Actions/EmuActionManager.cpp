@@ -8,6 +8,7 @@
 #include "EmuAction.hpp"
 #include "EmuMenu.hpp"
 #include "EmuShortcut.hpp"
+#include "EmuShortcutModel.hpp"
 #include "EmuShortcutTracker.hpp"
 
 #include <algorithm>
@@ -506,8 +507,76 @@ EmuMenuModel *EmuActionManager::menuBarModel(const QString &rootKey)
     return model;
 }
 
+EmuShortcutModel *EmuActionManager::shortcutModel()
+{
+    if (m_shortcutModel) return m_shortcutModel;
+    m_shortcutModel = new EmuShortcutModel(this);
+    QQmlEngine::setObjectOwnership(m_shortcutModel, QQmlEngine::CppOwnership);
+    // In registration order, so groups appear in the order of their first action, as on Windows.
+    for (EmuAction *action : std::as_const(m_actions)) m_shortcutModel->insertAction(action);
+    return m_shortcutModel;
+}
+
+bool EmuActionManager::setShortcut(EmuAction *action, const QString &combo)
+{
+    if (!action || findAction(action->key()) != action) return false;
+    QQmlListProperty<EmuShortcut> list = action->shortcuts();
+    const qsizetype count = list.count(&list);
+
+    if (combo.trimmed().isEmpty())
+    {
+        if (count == 0) return true;
+        // The list can only drop its last entry, so the rest shift down first.
+        for (qsizetype i = 0; i + 1 < count; ++i) list.replace(&list, i, list.at(&list, i + 1));
+        list.removeLast(&list);
+        return true;
+    }
+
+    EmuShortcut parsed;
+    parsed.setCombo(combo);
+    if (!parsed.isSet()) return false;
+
+    if (count > 0)
+    {
+        // Edited in place, keeping its contexts.
+        list.at(&list, 0)->setTrigger(parsed.trigger(), parsed.modifiers());
+        return true;
+    }
+    auto *shortcut = new EmuShortcut(action);
+    shortcut->setTrigger(parsed.trigger(), parsed.modifiers());
+    list.append(&list, shortcut);
+    return true;
+}
+
+QStringList EmuActionManager::conflicts(EmuAction *action, const QString &combo) const
+{
+    if (!action) return {};
+    EmuShortcut probe;
+    probe.setCombo(combo);
+    if (!probe.isSet()) return {};
+    // The edited shortcut keeps its contexts, so conflicts are checked in those.
+    QQmlListProperty<EmuShortcut> own = action->shortcuts();
+    if (own.count(&own) > 0) probe.setContexts(own.at(&own, 0)->contexts());
+
+    QStringList keys;
+    for (EmuAction *other : m_actions)
+    {
+        if (other == action) continue;
+        QQmlListProperty<EmuShortcut> list = other->shortcuts();
+        for (qsizetype i = 0; i < list.count(&list); ++i)
+        {
+            if (!probe.conflictsWith(*list.at(&list, i))) continue;
+            keys.append(other->key());
+            break;
+        }
+    }
+    return keys;
+}
+
 void EmuActionManager::notifyModelsAdded(EmuMenu *item)
 {
+    auto *action = qobject_cast<EmuAction *>(item);
+    if (action && m_shortcutModel) m_shortcutModel->insertAction(action);
     const EmuMenu *parent = parentMenu(item);
     if (EmuMenuModel *model = m_models.value(parent, nullptr)) model->insertChild(model->childCount(), item);
     if (EmuMenuModel *bar = m_barModels.value(parent, nullptr))
@@ -525,6 +594,8 @@ void EmuActionManager::notifyModelsAdded(EmuMenu *item)
 
 void EmuActionManager::notifyModelsRemoved(EmuMenu *item)
 {
+    auto *action = qobject_cast<EmuAction *>(item);
+    if (action && m_shortcutModel) m_shortcutModel->removeAction(action);
     for (EmuMenuModel *model : std::as_const(m_models)) model->removeChild(item);
     for (EmuMenuModel *model : std::as_const(m_barModels)) model->removeChild(item);
     // Views of the item's own contents are torn down along with its row, so the models can go after this event.

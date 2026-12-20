@@ -591,5 +591,10 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Script stopped: %1</source>
         <translation>Script stopped: %1</translation>
     </message>
+    <message id="mupen64">
+        <location filename="../Actions/EmuActionManager.hpp" line="49"/>
+        <source>Mupen64</source>
+        <translation>Mupen64</translation>
+    </message>
 </context>
 </TS>

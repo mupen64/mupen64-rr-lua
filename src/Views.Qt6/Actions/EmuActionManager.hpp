@@ -20,6 +20,7 @@
 #include "EmuAction.hpp"
 #include "EmuMenu.hpp"
 #include "EmuMenuModel.hpp"
+#include "EmuShortcutModel.hpp"
 
 class EmuShortcutTracker;
 
@@ -44,7 +45,8 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
      * @brief The key of the implicit menu holding all built-in items. It is registered first, never removed, and
      * never displayed; its children are the menu bar's menus.
      */
-    static constexpr QStringView AppKey = u"mupen64";
+    //% "Mupen64"
+    static constexpr QStringView AppKey = u"" QT_TRID_NOOP("mupen64");
     /** @brief The settings group holding shortcuts that differ from their defaults, by action key. */
     static constexpr QStringView ShortcutsGroup = u"shortcuts";
 
@@ -101,6 +103,16 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
      * @return Null if the key isn't a registered menu. The model is owned by the manager and lives as long as the menu.
      */
     Q_INVOKABLE EmuMenuModel *menuBarModel(const QString &rootKey = AppKey.toString());
+    /** @brief All actions with their shortcuts, for the hotkeys page. The model is owned by the manager. */
+    Q_INVOKABLE EmuShortcutModel *shortcutModel();
+
+    /**
+     * @brief Sets the combo of an action's first shortcut, keeping its contexts; an empty combo removes it.
+     * @return False if the action isn't registered or the combo is invalid.
+     */
+    Q_INVOKABLE bool setShortcut(EmuAction *action, const QString &combo);
+    /** @brief The keys of other actions whose shortcuts conflict with `combo` as the action's first shortcut. */
+    Q_INVOKABLE QStringList conflicts(EmuAction *action, const QString &combo) const;
 
   signals:
     void readyChanged();
@@ -147,4 +159,6 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     // created on request, keyed by menu (null for the top level)
     QHash<const EmuMenu *, EmuMenuModel *> m_models;
     QHash<const EmuMenu *, EmuMenuModel *> m_barModels;
+    // created on request
+    EmuShortcutModel *m_shortcutModel{nullptr};
 };
