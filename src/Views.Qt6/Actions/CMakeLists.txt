@@ -11,16 +11,22 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "ActionHelpers.hpp"
         "ActionScope.hpp"
         "EmuAction.hpp"
+        "EmuActionManager.hpp"
         "EmuMenu.hpp"
         "EmuShortcut.hpp"
+        "KeyMapping.hpp"
         "ActionHelpers.cpp"
         "ActionScope.cpp"
         "EmuAction.cpp"
+        "EmuActionManager.cpp"
         "EmuMenu.cpp"
         "EmuShortcut.cpp"
+        "KeyMapping.cpp"
     QML_FILES
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PUBLIC
     Qt6::Quick Qt6::QuickControls2
 )
+# KeyMapping uses QKeyMapper::possibleKeys
+target_link_libraries(Mupen64RR_Views_Qt6_Actions PRIVATE Qt6::GuiPrivate)

@@ -1,0 +1,89 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#pragma once
+
+#include <QHash>
+#include <QList>
+#include <QObject>
+#include <QQmlListProperty>
+#include <QQmlParserStatus>
+#include <QString>
+#include <QStringList>
+#include <QVariantMap>
+#include <qqmlintegration.h>
+
+#include "EmuAction.hpp"
+#include "EmuMenu.hpp"
+
+/**
+ * @brief Registry of all menus and actions; declared once in QML.
+ */
+class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-multiple-inheritance)
+{
+    Q_OBJECT
+    QML_ELEMENT
+    Q_INTERFACES(QQmlParserStatus)
+    Q_CLASSINFO("DefaultProperty", "elements")
+
+    /** @brief The elements declared in QML, in declaration order. */
+    Q_PROPERTY(QQmlListProperty<EmuActionElement> elements READ elements CONSTANT)
+    /** @brief Whether the declared elements have been registered. */
+    Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
+
+  public:
+    explicit EmuActionManager(QObject *parent = nullptr);
+    ~EmuActionManager() override;
+
+    /** @brief The declared instance, or null if none exists. */
+    static EmuActionManager *instance();
+
+    QQmlListProperty<EmuActionElement> elements();
+    bool isReady() const;
+
+    void classBegin() override;
+    void componentComplete() override;
+
+    /** @brief Registers an element after startup; returns false if any item it expands to is invalid. */
+    Q_INVOKABLE bool add(EmuActionElement *element);
+    /** @brief Unregisters the items matching a filter; returns their keys. */
+    Q_INVOKABLE QStringList remove(const QString &filter);
+
+    /** @brief Finds a menu or action by key. */
+    Q_INVOKABLE EmuMenu *find(const QString &key) const;
+    /** @brief Finds an action by key. */
+    Q_INVOKABLE EmuAction *findAction(const QString &key) const;
+    /** @brief The direct children of a menu, in registration order; an empty key gives the top level. */
+    Q_INVOKABLE QList<EmuMenu *> children(const QString &key) const;
+    /** @brief The parent menu of an item, or null at the top level. */
+    Q_INVOKABLE EmuMenu *parentMenu(const EmuMenu *item) const;
+    /** @brief All registered actions, in registration order. */
+    Q_INVOKABLE QList<EmuAction *> actions() const;
+    /** @brief The keys of items matching a filter such as `mupen64.file.*`. */
+    Q_INVOKABLE QStringList match(const QString &filter) const;
+
+    /** @brief Presses or releases an action by key. */
+    Q_INVOKABLE bool invoke(const QString &key, bool up = false, const QVariantMap &args = {});
+
+  signals:
+    void readyChanged();
+    void itemAdded(EmuMenu *item);
+    void itemRemoved(EmuMenu *item);
+
+  private:
+    // QQmlListProperty functions for `elements`; append-only until componentComplete()
+    static void appendElement(QQmlListProperty<EmuActionElement> *list, EmuActionElement *element);
+    static qsizetype elementCount(QQmlListProperty<EmuActionElement> *list);
+    static EmuActionElement *elementAt(QQmlListProperty<EmuActionElement> *list, qsizetype index);
+
+    /** @brief Validates and registers one item. */
+    bool registerItem(EmuMenu *item);
+
+    QList<EmuActionElement *> m_elements;
+    // all registered items, in registration order
+    QList<EmuMenu *> m_items;
+    QHash<QString, EmuMenu *> m_itemsByKey;
+    bool m_ready{false};
+};
