@@ -12,6 +12,7 @@
 #include <QQmlParserStatus>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <QVariantMap>
 #include <qqmlintegration.h>
 
@@ -35,6 +36,12 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     Q_PROPERTY(bool ready READ isReady NOTIFY readyChanged)
 
   public:
+    /**
+     * @brief The key of the implicit menu holding all built-in items. It is registered first, never removed, and
+     * never displayed; its children are the menu bar's menus.
+     */
+    static constexpr QStringView AppKey = u"mupen64";
+
     explicit EmuActionManager(QObject *parent = nullptr);
     ~EmuActionManager() override;
 
@@ -79,12 +86,25 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     static qsizetype elementCount(QQmlListProperty<EmuActionElement> *list);
     static EmuActionElement *elementAt(QQmlListProperty<EmuActionElement> *list, qsizetype index);
 
-    /** @brief Validates and registers one item. */
-    bool registerItem(EmuMenu *item);
+    /**
+     * @brief Whether items can be registered in order: valid, unused keys whose parent menus exist first.
+     * @note Actions can't be top-level, matching the Windows two-segment minimum.
+     */
+    bool canRegister(const QList<EmuMenu *> &items) const;
+    /** @brief Inserts one item that passed canRegister(). */
+    void registerItem(EmuMenu *item);
+    /** @brief Appends an item and all its descendants, children before parents (post-order). */
+    void collectSubtree(EmuMenu *item, QList<EmuMenu *> &out) const;
 
     QList<EmuActionElement *> m_elements;
     // all registered items, in registration order
     QList<EmuMenu *> m_items;
     QHash<QString, EmuMenu *> m_itemsByKey;
+    // the actions among m_items, so the shortcut tracker can scan them without filtering
+    QList<EmuAction *> m_actions;
+    // each menu's direct children in registration order; top-level items are under nullptr
+    QHash<const EmuMenu *, QList<EmuMenu *>> m_children;
     bool m_ready{false};
+    // the implicit menu at AppKey
+    EmuMenu *m_appMenu;
 };

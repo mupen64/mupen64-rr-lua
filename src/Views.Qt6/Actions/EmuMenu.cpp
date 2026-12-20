@@ -29,7 +29,12 @@ void EmuMenu::setKey(const QString &key)
 
 QString EmuMenu::text() const
 {
-    return m_text.value_or(qtTrId(m_key.toUtf8().constData()));
+    if (m_text) return *m_text;
+    // try to translate the text
+    QString translated = qtTrId(m_key.toUtf8().constData());
+    if (translated != m_key) return translated;
+    // use the last key segment as a fallback
+    return m_key.sliced(m_key.lastIndexOf(u'.') + 1);
 }
 
 void EmuMenu::setText(const QString &text)

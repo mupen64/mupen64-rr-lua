@@ -44,7 +44,7 @@ class EmuMenu : public EmuActionElement
      * @note `mupen64.*` marks keys that belong to Mupen. Lua scripts should use their own prefixes.
      */
     Q_PROPERTY(QString key READ key WRITE setKey NOTIFY keyChanged REQUIRED)
-    /** @brief The display text of the action, or the translation of `key` if unset. */
+    /** @brief The display text; if unset, the translation of `key`, or its last segment if there is none. */
     Q_PROPERTY(QString text READ text WRITE setText RESET resetText NOTIFY textChanged)
     /** @brief In the main menu, whether this item is followed by a separator. */
     Q_PROPERTY(bool sep READ hasSep WRITE setSep NOTIFY sepChanged)
