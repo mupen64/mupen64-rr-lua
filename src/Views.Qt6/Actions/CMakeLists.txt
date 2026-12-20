@@ -14,6 +14,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "EmuActionManager.hpp"
         "EmuMenu.hpp"
         "EmuShortcut.hpp"
+        "EmuShortcutTracker.hpp"
         "KeyMapping.hpp"
         "ActionHelpers.cpp"
         "ActionScope.cpp"
@@ -21,6 +22,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "EmuActionManager.cpp"
         "EmuMenu.cpp"
         "EmuShortcut.cpp"
+        "EmuShortcutTracker.cpp"
         "KeyMapping.cpp"
     QML_FILES
 )

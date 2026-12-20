@@ -7,6 +7,7 @@
 
 #include <variant>
 
+#include <QKeyCombination>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -22,6 +23,12 @@ class EmuShortcut : public QObject
     Q_OBJECT
     QML_ELEMENT
 
+    /**
+     * @brief The key or mouse button and modifiers, in portable text, e.g. "Ctrl+G" or "Ctrl+MiddleButton".
+     * @note Key combos should use the platform's preferred form, the first of KeyMapping::possibleKeys() for the key
+     * press (e.g. "Shift+1", not "Shift+!"). Other forms may never match, or may evade conflictsWith(). The shortcut
+     * capture dialog (not yet implemented) must store this form.
+     */
     Q_PROPERTY(QString combo READ combo WRITE setCombo NOTIFY comboChanged)
     /** @brief The localized text of the combo, for display in menus. */
     Q_PROPERTY(QString displayText READ displayText NOTIFY comboChanged)
@@ -55,6 +62,12 @@ class EmuShortcut : public QObject
      */
     bool matches(const QKeyEvent &event) const;
     /**
+     * @brief Whether a key press triggers this shortcut, from the press's KeyMapping::possibleKeys().
+     * @param keypad Whether the press came from the numpad.
+     * @note Lets the tracker query the key mapper once per press instead of once per shortcut.
+     */
+    bool matches(const QList<QKeyCombination> &candidates, bool keypad) const;
+    /**
      * @brief Whether a mouse button press triggers this shortcut.
      * @note Releases are matched by the tracker against its held shortcuts, since modifiers may be released first.
      */
@@ -63,7 +76,10 @@ class EmuShortcut : public QObject
     /** @brief Whether this shortcut can trigger in a window with the given scope. */
     bool appliesTo(QStringView windowContext) const;
 
-    /** @brief Whether the same input can trigger both shortcuts in at least one window. */
+    /**
+     * @brief Whether the same input can trigger both shortcuts in at least one window.
+     * @note Compares stored combos, so it relies on both using the platform's preferred form (see `combo`).
+     */
     bool conflictsWith(const EmuShortcut &other) const;
 
     /** @brief Whether both shortcuts have the same trigger, modifiers and contexts. */

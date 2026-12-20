@@ -6,6 +6,8 @@
 
 #include "KeyMapping.hpp"
 
+#include <algorithm>
+
 #include <QKeyEvent>
 #include <QtGui/private/qkeymapper_p.h>
 
@@ -38,7 +40,19 @@ QList<QKeyCombination> possibleKeys(const QKeyEvent &event)
 
 bool matches(const QKeyEvent &event, const QKeyCombination combo)
 {
-    // QShortcutMap retries without KeypadModifier; we don't, since numpad keys are distinct shortcuts.
-    return possibleKeys(event).contains(combo);
+    return matches(possibleKeys(event), event.modifiers().testFlag(Qt::KeypadModifier), combo);
+}
+
+bool matches(const QList<QKeyCombination> &candidates, const bool keypad, const QKeyCombination combo)
+{
+    // Numpad keys are distinct shortcuts, so the keypad state must match (QShortcutMap instead retries without
+    // KeypadModifier). The xkb mapper strips KeypadModifier from its candidates, so compare candidates without it and
+    // check the event's own keypad state separately.
+    if (keypad != combo.keyboardModifiers().testFlag(Qt::KeypadModifier)) return false;
+
+    const QKeyCombination target(combo.keyboardModifiers() & ~Qt::KeypadModifier, combo.key());
+    return std::ranges::any_of(candidates, [&](QKeyCombination key) {
+        return QKeyCombination(key.keyboardModifiers() & ~Qt::KeypadModifier, key.key()) == target;
+    });
 }
 } // namespace KeyMapping
