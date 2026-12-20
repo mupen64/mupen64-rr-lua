@@ -863,11 +863,11 @@ void genslt()
     int32_t rd = allocate_register_w((uint32_t *)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jl_rj(13);
+    jl_rj(10);
     jne_rj(4);                 // 2
     cmp_reg32_reg32(rs1, rt1); // 2
-    jl_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
+    jl_rj(4);                  // 2
+    xor_reg32_reg32(rd, rd);   // 2
     jmp_imm_short(5);          // 2
     mov_reg32_imm32(rd, 1);    // 5
 #endif
@@ -885,11 +885,11 @@ void gensltu()
     int32_t rd = allocate_register_w((uint32_t *)dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
-    jb_rj(13);
+    jb_rj(10);
     jne_rj(4);                 // 2
     cmp_reg32_reg32(rs1, rt1); // 2
-    jb_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
+    jb_rj(4);                  // 2
+    xor_reg32_reg32(rd, rd);   // 2
     jmp_imm_short(5);          // 2
     mov_reg32_imm32(rd, 1);    // 5
 #endif

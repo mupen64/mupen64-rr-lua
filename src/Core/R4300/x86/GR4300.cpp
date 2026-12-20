@@ -855,11 +855,11 @@ void genslti()
     int64_t imm = (int64_t)dst->f.i.immediate;
 
     cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
-    jl_rj(17);
+    jl_rj(14);
     jne_rj(8);                           // 2
     cmp_reg32_imm32(rs1, (uint32_t)imm); // 6
-    jl_rj(7);                            // 2
-    mov_reg32_imm32(rt, 0);              // 5
+    jl_rj(4);                            // 2
+    xor_reg32_reg32(rt, rt);             // 2
     jmp_imm_short(5);                    // 2
     mov_reg32_imm32(rt, 1);              // 5
 #endif
@@ -876,11 +876,11 @@ void gensltiu()
     int64_t imm = (int64_t)dst->f.i.immediate;
 
     cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
-    jb_rj(17);
+    jb_rj(14);
     jne_rj(8);                           // 2
     cmp_reg32_imm32(rs1, (uint32_t)imm); // 6
-    jb_rj(7);                            // 2
-    mov_reg32_imm32(rt, 0);              // 5
+    jb_rj(4);                            // 2
+    xor_reg32_reg32(rt, rt);             // 2
     jmp_imm_short(5);                    // 2
     mov_reg32_imm32(rt, 1);              // 5
 #endif

@@ -542,7 +542,7 @@ void genbeq_test()
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         rj_patch(je);
     }
     else if (rt_64bit == -1)
@@ -561,7 +561,7 @@ void genbeq_test()
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         rj_patch(je);
     }
     else
@@ -592,7 +592,7 @@ void genbeq_test()
         int32_t je = code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         rj_patch(je);
     }
 }
@@ -743,7 +743,7 @@ void genbne_test()
         cmp_reg32_m32(rt2, ((uint32_t *)dst->f.i.rs) + 1);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
@@ -762,7 +762,7 @@ void genbne_test()
         cmp_reg32_m32(rs2, ((uint32_t *)dst->f.i.rt) + 1);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
@@ -793,7 +793,7 @@ void genbne_test()
         cmp_reg32_reg32(rs2, rt2);
         jne_rj(0);
         int32_t j2 = code_length - 1;
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t je = code_length - 1;
         rj_patch(j1);
@@ -879,7 +879,7 @@ void genblez_test()
         je_rj(0);
         int32_t je_ = code_length - 1;
         rj_patch(jg);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn);
@@ -901,7 +901,7 @@ void genblez_test()
         je_rj(0);
         int32_t je_ = code_length - 1;
         rj_patch(jg);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn);
@@ -987,7 +987,7 @@ void genbgtz_test()
         jne_rj(0);
         int32_t jn2 = code_length - 1;
         rj_patch(jl);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn1);
@@ -1009,7 +1009,7 @@ void genbgtz_test()
         jne_rj(0);
         int32_t jn2 = code_length - 1;
         rj_patch(jl);
-        mov_reg8_imm8(branch_result_reg, 0);
+        xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
         int32_t jend = code_length - 1;
         rj_patch(jn1);
