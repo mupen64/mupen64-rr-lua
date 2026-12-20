@@ -7,12 +7,14 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <stack>
 #include <unordered_map>
 
 #include <Common.Win32/Common.hpp>
 #include <chrono>
 #include <optional>
+#include <d3d10.h>
 
 struct LuaLayer
 {
@@ -41,6 +43,19 @@ class LuaRenderer
     LuaRenderer &operator=(const LuaRenderer &) = delete;
     LuaRenderer(LuaRenderer &&) = delete;
     LuaRenderer &operator=(LuaRenderer &&) = delete;
+
+    class DrawLock
+    {
+      public:
+        explicit DrawLock(const LuaRenderer &renderer);
+        ~DrawLock();
+        DrawLock(const DrawLock &) = delete;
+        DrawLock &operator=(const DrawLock &) = delete;
+
+      private:
+        std::lock_guard<std::mutex> m_lock;
+        Microsoft::WRL::ComPtr<ID3D10Multithread> m_multithread;
+    };
 
     D2D1_SIZE_U dc_size{};
 
@@ -86,6 +101,7 @@ class LuaRenderer
     bool m_painting{};
     D2D1_SIZE_U m_pending_size{};
     Microsoft::WRL::ComPtr<ID3D11Device> m_device;
+    Microsoft::WRL::ComPtr<ID3D10Multithread> m_multithread;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> m_dc;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_target;
     Microsoft::WRL::ComPtr<IDXGISurface1> m_surface;

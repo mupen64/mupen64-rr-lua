@@ -155,6 +155,17 @@ LuaRenderer::LuaRenderer()
     bkmode = TRANSPARENT;
 }
 
+LuaRenderer::DrawLock::DrawLock(const LuaRenderer &renderer)
+    : m_lock(MGECompositor::draw_mutex()), m_multithread(renderer.m_multithread)
+{
+    m_multithread->Enter();
+}
+
+LuaRenderer::DrawLock::~DrawLock()
+{
+    m_multithread->Leave();
+}
+
 void LuaRenderer::initialize(HWND parent)
 {
     if (gdi_back_dc || m_ignore_create_renderer) return;
@@ -251,6 +262,7 @@ void LuaRenderer::sync_device()
 
     d2d_render_target_stack = {};
     m_dc.Reset();
+    m_multithread.Reset();
     m_surface.Reset();
     m_target.Reset();
     m_d2d_dirty = false;
@@ -273,7 +285,7 @@ void LuaRenderer::create_target()
         D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
     ComPtr<ID2D1Bitmap1> bitmap;
     need(m_dc->CreateBitmapFromDxgiSurface(m_surface.Get(), props, &bitmap), "Create Lua bitmap");
-    std::lock_guard lock(MGECompositor::draw_mutex());
+    const DrawLock lock(*this);
     m_dc->SetTarget(bitmap.Get());
     m_dc->BeginDraw();
     m_dc->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -286,6 +298,9 @@ void LuaRenderer::ensure_d2d_renderer_created()
     if (m_ignore_create_renderer) return;
     sync_device();
     if (m_dc) return;
+    ComPtr<ID3D11DeviceContext> context;
+    m_device->GetImmediateContext(&context);
+    need(context.As(&m_multithread), "Query Lua D3D multithread protection");
     ComPtr<IDXGIDevice> dxgi;
     need(m_device->QueryInterface(IID_PPV_ARGS(&dxgi)), "Query DXGI device");
     ComPtr<ID2D1Device> device;
@@ -354,6 +369,7 @@ void LuaRenderer::shutdown()
 {
     d2d_render_target_stack = {};
     m_dc.Reset();
+    m_multithread.Reset();
     m_surface.Reset();
     m_target.Reset();
     m_device.Reset();
