@@ -125,9 +125,7 @@ static void grow_buffer(size_t required)
     constexpr auto capacity_limit = static_cast<size_t>(INT32_MAX);
     const auto old_size = static_cast<size_t>(max_code_length);
     const auto new_size = std::max(required, std::min(old_size + old_size / 2, capacity_limit));
-    auto *new_buffer = new_size <= capacity_limit
-                           ? static_cast<unsigned char *>(realloc_exec(*inst_pointer, old_size, new_size))
-                           : nullptr;
+    auto *new_buffer = new_size <= capacity_limit ? grow_dynarec_code(*inst_pointer, old_size, new_size) : nullptr;
     if (!new_buffer)
     {
         g_core->log_error(std::format("[Dynarec] FATAL: code buffer growth failed (code_length={}, max_code_length={})",

@@ -2833,7 +2833,13 @@ void init_block(int32_t *source, precomp_block *block)
     {
         if (!block->code)
         {
-            block->code = (unsigned char *)malloc_exec(CODE_BLOCK_SIZE);
+            block->code = alloc_dynarec_code(CODE_BLOCK_SIZE);
+            if (!block->code)
+            {
+                g_core->log_error(
+                    std::format("[Dynarec] Failed to allocate code buffer for block {:#010x}", block->start));
+                std::abort();
+            }
             max_code_length = CODE_BLOCK_SIZE;
         }
         else
