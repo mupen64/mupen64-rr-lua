@@ -144,7 +144,6 @@ void genjr()
     uintptr_t diff = (uintptr_t)(&dst->local_addr) - (uintptr_t)(dst);
     uintptr_t diff_need = (uintptr_t)(&dst->reg_cache_infos.need_map) - (uintptr_t)(dst);
     uintptr_t diff_wrap = (uintptr_t)(&dst->reg_cache_infos.jump_wrapper) - (uintptr_t)(dst);
-    uint32_t temp, temp2;
 
     if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
@@ -169,21 +168,18 @@ void genjr()
     mov_reg32_reg32(EBX, EAX);
     and_eax_imm32(0xFFFFF000);
     cmp_eax_imm32(dst_block->start & 0xFFFFF000);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t in_block = code_length - 1;
 
     gen_register_jump_out();
 
     // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
     // computation below (an out-of-page target would build a bogus local_addr and jump into
     // uncompiled/zeroed code). Mirrors genj_out: leave the sequence after the call.
-    jmp_imm(0);
-    int32_t jr_skip = code_length - 4;
+    jmp_imm_short(0);
+    const int32_t jr_skip = code_length - 1;
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     sub_eax_imm32(dst_block->start);
@@ -201,7 +197,8 @@ void genjr()
     add_reg64_reg64(ECX, EDX);
     mov_reg32_preg64(EBX, ECX);
     cmp_reg32_imm32(EBX, 1);
-    jne_near_rj(16); // skip the need_map branch (10 + 3 + 3 = 16 bytes)
+    jne_rj(0);
+    const int32_t unmapped_entry = code_length - 1;
 
     // need_map == 1: jump to block[index].jump_wrapper[0]
     mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff_wrap); // 10
@@ -209,6 +206,7 @@ void genjr()
     jmp_reg64(EAX);                                                // 3
 
     // need_map == 0: jump to block->code + block[index].local_addr
+    rj_patch(unmapped_entry);
     mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff); // 10
     add_reg64_reg64(EAX, EDX);                                // 3  -> RAX = &block[index].local_addr
     mov_reg64_preg64(EAX, EAX);                               // 3  -> RAX = local_addr
@@ -219,7 +217,7 @@ void genjr()
     add_reg64_reg64(EAX, ECX);                         // 3  -> RAX = code + local_addr
     jmp_reg64(EAX);                                    // 3
 
-    rj_patch_near(jr_skip); // out-of-block path lands here (past the in-block jump)
+    rj_patch(jr_skip); // out-of-block path lands here (past the in-block jump)
 #endif
 }
 
@@ -232,7 +230,6 @@ void genjalr()
     uintptr_t diff = (uintptr_t)(&dst->local_addr) - (uintptr_t)(dst);
     uintptr_t diff_need = (uintptr_t)(&dst->reg_cache_infos.need_map) - (uintptr_t)(dst);
     uintptr_t diff_wrap = (uintptr_t)(&dst->reg_cache_infos.jump_wrapper) - (uintptr_t)(dst);
-    uint32_t temp, temp2;
 
     if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
@@ -263,21 +260,18 @@ void genjalr()
     mov_reg32_reg32(EBX, EAX);
     and_eax_imm32(0xFFFFF000);
     cmp_eax_imm32(dst_block->start & 0xFFFFF000);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t in_block = code_length - 1;
 
     gen_register_jump_out();
 
     // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
     // computation below (an out-of-page target would build a bogus local_addr and jump into
     // uncompiled/zeroed code). Mirrors genj_out: leave the sequence after the call.
-    jmp_imm(0);
-    int32_t jr_skip = code_length - 4;
+    jmp_imm_short(0);
+    const int32_t jr_skip = code_length - 1;
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     sub_eax_imm32(dst_block->start);
@@ -293,7 +287,8 @@ void genjalr()
     add_reg64_reg64(ECX, EDX);
     mov_reg32_preg64(EBX, ECX);
     cmp_reg32_imm32(EBX, 1);
-    jne_near_rj(16); // skip the need_map branch (10 + 3 + 3 = 16 bytes)
+    jne_rj(0);
+    const int32_t unmapped_entry = code_length - 1;
 
     // need_map == 1: jump to block[index].jump_wrapper[0]
     mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff_wrap); // 10
@@ -301,6 +296,7 @@ void genjalr()
     jmp_reg64(EAX);                                                // 3
 
     // need_map == 0: jump to block->code + block[index].local_addr
+    rj_patch(unmapped_entry);
     mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff); // 10
     add_reg64_reg64(EAX, EDX);                                // 3
     mov_reg64_preg64(EAX, EAX);                               // 3
@@ -309,7 +305,7 @@ void genjalr()
     add_reg64_reg64(EAX, ECX);                                // 3
     jmp_reg64(EAX);                                           // 3
 
-    rj_patch_near(jr_skip); // out-of-block path lands here (past the in-block jump)
+    rj_patch(jr_skip); // out-of-block path lands here (past the in-block jump)
 #endif
 }
 

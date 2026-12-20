@@ -177,11 +177,11 @@ static void gen_jump_to_compiled_slot(std::initializer_list<int32_t> guards)
 {
     mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
     cmp_rax_imm64((uintptr_t)NOTCOMPILED);
-    je_near_rj(0);
-    const int32_t uncompiled = code_length - 4;
+    je_rj(0);
+    const int32_t uncompiled = code_length - 1;
     cmp_rax_imm64((uintptr_t)NOTCOMPILED2);
-    je_near_rj(0);
-    const int32_t uncompiled_alias = code_length - 4;
+    je_rj(0);
+    const int32_t uncompiled_alias = code_length - 1;
 
     mov_m64_reg64(&actual, EDX);
     mov_m64_reg64(&PC, ECX);
@@ -200,8 +200,8 @@ static void gen_jump_to_compiled_slot(std::initializer_list<int32_t> guards)
     add_reg64_reg64(EAX, EDX);
     jmp_reg64(EAX);
 
-    rj_patch_near(uncompiled);
-    rj_patch_near(uncompiled_alias);
+    rj_patch(uncompiled);
+    rj_patch(uncompiled_alias);
     for (const auto guard : guards) rj_patch_near(guard);
 }
 
@@ -599,21 +599,16 @@ void genbeq_test()
 
 void gentest()
 {
-    uint32_t temp, temp2;
-
     test_reg8(branch_result_reg);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t skip = code_length - 1;
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
     // Explicit target addr via fake_instr, not &block[slot]: an x64 block slot can be
     // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
     gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
     jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(skip);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt_out(dst->addr + 4);
     jmp(dst->addr + 4);
@@ -639,17 +634,12 @@ void genbeq()
 
 void gentest_out()
 {
-    uint32_t temp, temp2;
-
     test_reg8(branch_result_reg);
     je_near_rj(0);
-    temp = code_length;
+    const int32_t skip = code_length - 4;
     gen_jump_out_to(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    patch_local_je(skip);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt_out(dst->addr + 4);
     jmp(dst->addr + 4);
@@ -675,15 +665,14 @@ void genbeq_out()
 
 void gentest_idle()
 {
-    uint32_t temp, temp2;
     int32_t reg;
 
     reg = lru_register();
     free_register(reg);
 
     test_reg8(branch_result_reg);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t skip = code_length - 1;
 
     mov_reg32_m32(reg, (void *)(&next_interrupt));
     sub_reg32_m32(reg, (void *)(&core_Count));
@@ -695,10 +684,7 @@ void gentest_idle()
     add_m32_reg32((void *)(&core_Count), reg);
     rj_patch(j);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(skip);
 }
 
 void genbeq_idle()
@@ -1200,11 +1186,9 @@ void genlui()
 
 void gentestl()
 {
-    uint32_t temp, temp2;
-
     test_reg8(branch_result_reg);
     je_near_rj(0);
-    temp = code_length;
+    const int32_t skip = code_length - 4;
     gendelayslot();
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
     // Explicit target addr via fake_instr, not &block[slot]: an x64 block slot can be
@@ -1212,10 +1196,7 @@ void gentestl()
     gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
     jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    patch_local_je(skip, dst);
     genupdate_count(dst->addr - 4);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt_out(dst->addr + 4);
@@ -1242,18 +1223,13 @@ void genbeql()
 
 void gentestl_out()
 {
-    uint32_t temp, temp2;
-
     test_reg8(branch_result_reg);
     je_near_rj(0);
-    temp = code_length;
+    const int32_t skip = code_length - 4;
     gendelayslot();
     gen_jump_out_to(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    patch_local_je(skip, dst);
     genupdate_count(dst->addr - 4);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt_out(dst->addr + 4);

@@ -5,6 +5,7 @@
  */
 
 #include <cstdlib>
+#include <cstring>
 
 #include <R4300/Macros.hpp>
 #include <R4300/Recomph.hpp>
@@ -311,6 +312,37 @@ void je_rj(unsigned char saut)
 {
     put8(0x74);
     put8(saut);
+}
+
+void rj_patch(int32_t disp_pos)
+{
+    const int32_t rel = code_length - (disp_pos + 1);
+    if (rel < INT8_MIN || rel > INT8_MAX) std::abort();
+    (*inst_pointer)[disp_pos] = static_cast<unsigned char>(rel);
+}
+
+void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
+{
+    constexpr int32_t bytes_saved = 4;
+    const int32_t body_start = disp_pos + bytes_saved;
+    const int32_t rel = code_length - body_start;
+    auto *code = *inst_pointer;
+    if (rel > INT8_MAX)
+    {
+        std::memcpy(code + disp_pos, &rel, sizeof(rel));
+        return;
+    }
+
+    code[disp_pos - 2] = 0x74;
+    code[disp_pos - 1] = static_cast<unsigned char>(rel);
+    std::memmove(code + disp_pos, code + body_start, rel);
+    for (int32_t i = jumps_number - 1; i >= 0 && jumps_table[i].pc_addr >= static_cast<uint32_t>(body_start); --i)
+        jumps_table[i].pc_addr -= bytes_saved;
+
+    if (delay_slot && delay_slot->local_addr >= static_cast<uintptr_t>(body_start) &&
+        delay_slot->local_addr <= static_cast<uintptr_t>(code_length))
+        delay_slot->local_addr -= bytes_saved;
+    code_length -= bytes_saved;
 }
 
 void jb_rj(unsigned char saut)

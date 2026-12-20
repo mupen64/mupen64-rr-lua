@@ -472,6 +472,36 @@ void rj_patch_near(int32_t disp_pos)
     patch_rel32(disp_pos, code_length);
 }
 
+void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
+{
+    constexpr int32_t bytes_saved = 4;
+    const int32_t body_start = disp_pos + bytes_saved;
+    const int32_t rel = code_length - body_start;
+    if (rel > INT8_MAX)
+    {
+        rj_patch_near(disp_pos);
+        return;
+    }
+
+    auto *code = *inst_pointer;
+    code[disp_pos - 2] = 0x74;
+    code[disp_pos - 1] = static_cast<unsigned char>(rel);
+    std::memmove(code + disp_pos, code + body_start, rel);
+    for (int32_t i = jumps_number - 1; i >= 0 && jumps_table[i].pc_addr >= static_cast<uint32_t>(body_start); --i)
+        jumps_table[i].pc_addr -= bytes_saved;
+
+    for (auto path = slow_paths.rbegin(); path != slow_paths.rend() && path->branch >= body_start; ++path)
+    {
+        path->branch -= bytes_saved;
+        path->continuation -= bytes_saved;
+    }
+
+    if (delay_slot && delay_slot->local_addr >= static_cast<uintptr_t>(body_start) &&
+        delay_slot->local_addr <= static_cast<uintptr_t>(code_length))
+        delay_slot->local_addr -= bytes_saved;
+    code_length -= bytes_saved;
+}
+
 void defer_slow_path(int32_t branch, int32_t continuation)
 {
     // Emit with the current register cache and guest PC, then set the bytes aside.

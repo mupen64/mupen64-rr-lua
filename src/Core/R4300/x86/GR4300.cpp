@@ -384,19 +384,14 @@ void genbeq_test()
 
 void gentest()
 {
-    uint32_t temp, temp2;
-
     cmp_m32_imm32((uint32_t *)(&branch_taken), 0);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t skip = code_length - 1;
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
     gencheck_interrupt((uint32_t)(dst + (dst - 1)->f.i.immediate));
     jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(skip);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt((uint32_t)(dst + 1));
     jmp(dst->addr + 4);
@@ -422,11 +417,9 @@ void genbeq()
 
 void gentest_out()
 {
-    uint32_t temp, temp2;
-
     cmp_m32_imm32((uint32_t *)(&branch_taken), 0);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t skip = code_length - 1;
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
     gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
     mov_m32_imm32(&jump_to_address, dst->addr + (dst - 1)->f.i.immediate * 4);
@@ -434,10 +427,7 @@ void gentest_out()
     mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
     call_reg32(EAX);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(skip);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt((uint32_t)(dst + 1));
     jmp(dst->addr + 4);
@@ -463,15 +453,14 @@ void genbeq_out()
 
 void gentest_idle()
 {
-    uint32_t temp, temp2;
     int32_t reg;
 
     reg = lru_register();
     free_register(reg);
 
     cmp_m32_imm32((uint32_t *)(&branch_taken), 0);
-    je_near_rj(0);
-    temp = code_length;
+    je_rj(0);
+    const int32_t skip = code_length - 1;
 
     mov_reg32_m32(reg, (uint32_t *)(&next_interrupt));
     sub_reg32_m32(reg, (uint32_t *)(&core_Count));
@@ -481,10 +470,7 @@ void gentest_idle()
     and_reg32_imm32(reg, 0xFFFFFFFC);              // 6
     add_m32_reg32((uint32_t *)(&core_Count), reg); // 6
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    rj_patch(skip);
 }
 
 void genbeq_idle()
@@ -944,20 +930,15 @@ void genlui()
 
 void gentestl()
 {
-    uint32_t temp, temp2;
-
     cmp_m32_imm32((uint32_t *)(&branch_taken), 0);
     je_near_rj(0);
-    temp = code_length;
+    const int32_t skip = code_length - 4;
     gendelayslot();
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
     gencheck_interrupt((uint32_t)(dst + (dst - 1)->f.i.immediate));
     jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    patch_local_je(skip, dst);
     genupdate_count(dst->addr - 4);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt((uint32_t)(dst + 1));
@@ -984,11 +965,9 @@ void genbeql()
 
 void gentestl_out()
 {
-    uint32_t temp, temp2;
-
     cmp_m32_imm32((uint32_t *)(&branch_taken), 0);
     je_near_rj(0);
-    temp = code_length;
+    const int32_t skip = code_length - 4;
     gendelayslot();
     mov_m32_imm32((void *)(&last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
     gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
@@ -997,10 +976,7 @@ void gentestl_out()
     mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
     call_reg32(EAX);
 
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
+    patch_local_je(skip, dst);
     genupdate_count(dst->addr - 4);
     mov_m32_imm32((void *)(&last_addr), dst->addr + 4);
     gencheck_interrupt((uint32_t)(dst + 1));
