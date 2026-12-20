@@ -63,9 +63,6 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/modules/Hotkey.hpp"
     "lua/modules/Clipboard.hpp"
     "lua/modules/Dialogs.hpp"
-    "lua/presenters/DCompPresenter.hpp"
-    "lua/presenters/GDIPresenter.hpp"
-    "lua/presenters/Presenter.hpp"
     "plugin/Plugin.hpp"
     "plugin/BuiltinTAS.hpp"
     "plugin/ZEPlugin.hpp"
@@ -118,8 +115,6 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/LuaRenderer.cpp"
     "lua/LuaWindow.cpp"
     "lua/LuaDialog.cpp"
-    "lua/presenters/DCompPresenter.cpp"
-    "lua/presenters/GDIPresenter.cpp"
     "plugin/Plugin.cpp"
     "plugin/ZEPlugin.cpp"
     "plugin/M64RRPlugin.cpp"
@@ -191,7 +186,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     d2d1
     dwrite
     dbghelp
-    dcomp
     d3d11
     dxgi
     dxguid

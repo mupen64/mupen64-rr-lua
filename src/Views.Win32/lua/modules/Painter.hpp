@@ -544,14 +544,9 @@ inline LuaRenderer *check_context(lua_State *L)
     if (!environment) luaL_error(L, "painter is unavailable outside a Lua realm");
     environment->current_renderer().ensure_d2d_renderer_created();
     auto *context = &environment->current_renderer();
-    if (!context->presenter || context->d2d_render_target_stack.empty() || !context->d2d_render_target_stack.top())
+    if (context->d2d_render_target_stack.empty() || !context->d2d_render_target_stack.top())
         luaL_error(L, "Direct2D renderer is unavailable");
     return context;
-}
-
-inline ID2D1RenderTarget *check_current_target(lua_State *L)
-{
-    return check_context(L)->d2d_render_target_stack.top();
 }
 
 inline Image *check_image(lua_State *L, int index)
@@ -1373,9 +1368,11 @@ inline TextFitTransform get_text_fit_transform(IDWriteTextLayout *layout, const 
     return transform;
 }
 
-inline void create_image_target(ID2D1RenderTarget *parent, UINT width, UINT height, bool clear,
+inline void create_image_target(LuaRenderer &renderer, UINT width, UINT height, bool clear,
     ComPtr<ID2D1BitmapRenderTarget> &target, ComPtr<ID2D1Bitmap> &bitmap)
 {
+    const LuaRenderer::DrawLock lock(renderer);
+    auto *parent = renderer.d2d_render_target_stack.top();
     target.Reset();
     bitmap.Reset();
     const D2D1_SIZE_F dip_size = D2D1::SizeF(static_cast<float>(width), static_cast<float>(height));
@@ -1421,7 +1418,8 @@ inline int decode_source(lua_State *L, IWICBitmapSource *source)
     HRESULT hr = source->GetSize(&width, &height);
     if (FAILED(hr) || !width || !height)
         return push_decode_error(L, "IWICBitmapSource::GetSize", FAILED(hr) ? hr : E_INVALIDARG);
-    ID2D1RenderTarget *parent = check_current_target(L);
+    auto &renderer = *check_context(L);
+    auto *parent = renderer.d2d_render_target_stack.top();
     const UINT max_bitmap_size = parent->GetMaximumBitmapSize();
     if (!max_bitmap_size || width > max_bitmap_size || height > max_bitmap_size)
         return push_decode_error(L, "image dimensions exceed the Direct2D bitmap limit", E_INVALIDARG);
@@ -1439,16 +1437,19 @@ inline int decode_source(lua_State *L, IWICBitmapSource *source)
 
     ComPtr<ID2D1BitmapRenderTarget> target;
     ComPtr<ID2D1Bitmap> bitmap;
-    create_image_target(parent, width, height, false, target, bitmap);
+    create_image_target(renderer, width, height, false, target, bitmap);
     ComPtr<ID2D1Bitmap> decoded;
-    need(target->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &decoded),
-        "ID2D1RenderTarget::CreateBitmapFromWicBitmap");
-    need(decoded, "ID2D1RenderTarget::CreateBitmapFromWicBitmap returned null");
-    target->BeginDraw();
-    target->Clear(D2D1::ColorF(0, 0, 0, 0));
-    target->DrawBitmap(decoded.Get(), D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height)), 1,
-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-    need(target->EndDraw(), "ID2D1BitmapRenderTarget::EndDraw");
+    {
+        const LuaRenderer::DrawLock lock(renderer);
+        need(target->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &decoded),
+            "ID2D1RenderTarget::CreateBitmapFromWicBitmap");
+        need(decoded, "ID2D1RenderTarget::CreateBitmapFromWicBitmap returned null");
+        target->BeginDraw();
+        target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        target->DrawBitmap(decoded.Get(), D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height)), 1,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        need(target->EndDraw(), "ID2D1BitmapRenderTarget::EndDraw");
+    }
     push_image(L, std::move(target), std::move(bitmap), width, height);
     return 1;
 }
@@ -2440,23 +2441,31 @@ inline void execute_commands(Painter *painter)
     }
 }
 
+inline HRESULT draw_commands(Painter *painter)
+{
+    const LuaRenderer::DrawLock lock(*painter->context);
+    painter->target->BeginDraw();
+    painter->target->SetTransform(D2D1::Matrix3x2F::Identity());
+    execute_commands(painter);
+    return painter->target->EndDraw();
+}
+
 inline int screen_paint(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     auto *context = check_context(L);
     auto *target = context->d2d_render_target_stack.top();
 
-    target->BeginDraw();
-    target->SetTransform(D2D1::Matrix3x2F::Identity());
+    context->begin_screen_paint();
     auto *painter = push_painter(L, context, target);
     const int painter_index = lua_gettop(L);
     const int previous_painter = set_current_painter(L, painter_index);
     lua_pushvalue(L, 1);
     const int status = lua_pcall(L, 0, 0, 0);
-    if (status == LUA_OK) execute_commands(painter);
+    const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
-    const HRESULT hr = target->EndDraw();
+    context->end_screen_paint();
     lua_remove(L, previous_painter);
     lua_remove(L, painter_index);
 
@@ -2479,7 +2488,7 @@ inline int image_paint(lua_State *L)
     lua_pushvalue(L, 2);
     lua_pushvalue(L, painter_index);
     const int status = lua_pcall(L, 1, 0, 0);
-    if (status == LUA_OK) execute_commands(painter);
+    const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
     context->d2d_render_target_stack.pop();
@@ -2531,13 +2540,14 @@ inline int new_image(lua_State *L)
         return luaL_error(L, "image dimensions must be positive 32-bit integers");
     const UINT width = static_cast<UINT>(width_value);
     const UINT height = static_cast<UINT>(height_value);
-    auto *parent = Detail::check_current_target(L);
+    auto &renderer = *Detail::check_context(L);
+    auto *parent = renderer.d2d_render_target_stack.top();
     const UINT max_bitmap_size = parent->GetMaximumBitmapSize();
     if (!max_bitmap_size || width > max_bitmap_size || height > max_bitmap_size)
         return luaL_error(L, "image dimensions exceed the Direct2D bitmap limit");
     ComPtr<ID2D1BitmapRenderTarget> target;
     ComPtr<ID2D1Bitmap> bitmap;
-    Detail::create_image_target(parent, width, height, true, target, bitmap);
+    Detail::create_image_target(renderer, width, height, true, target, bitmap);
     Detail::push_image(L, std::move(target), std::move(bitmap), width, height);
     return 1;
 }
