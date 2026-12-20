@@ -2815,7 +2815,9 @@ static void (*recomp_ops[64])(void) = {RSPECIAL, RREGIMM, RJ, RJAL, RBEQ, RBNE, 
 void init_block(int32_t *source, precomp_block *block)
 {
     int32_t i, length, already_exist = 1;
+#if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
     static int32_t init_length;
+#endif
     int32_t stub_size = 0;
     // g_core->log_info("init block recompiled {:#06x}\n", (int32_t)block->start);
 
@@ -2847,37 +2849,32 @@ void init_block(int32_t *source, precomp_block *block)
         init_assembler(NULL, 0);
         init_cache(block->block);
 #if defined(_M_X64) || defined(__x86_64__)
-        if (!already_exist) stub_size = gen_not_compiled_stubs(block->block, length);
+        stub_size = gen_not_compiled_stubs(block->block, length);
 #endif
     }
 #endif
 
-    if (!already_exist)
-    {
-        for (i = 0; i < length; i++)
-        {
-            dst = block->block + i;
-            dst->addr = block->start + i * 4;
-            dst->reg_cache_infos.need_map = 0;
-            dst->ops = NOTCOMPILED;
-            dst->local_addr = i * stub_size;
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_IX86) || defined(__i386__))
-            if (dynacore) gennotcompiled();
-#endif
-        }
-        init_length = code_length;
-    }
-    else
+#if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
+    if (already_exist)
     {
         code_length = init_length;
-        for (i = 0; i < length; i++)
-        {
-            dst = block->block + i;
-            dst->reg_cache_infos.need_map = 0;
-            dst->local_addr = i * (code_length / length);
-            dst->ops = NOTCOMPILED;
-        }
+        stub_size = length ? code_length / length : 0;
     }
+#endif
+    for (i = 0; i < length; i++)
+    {
+        dst = block->block + i;
+        if (!already_exist) dst->addr = block->start + i * 4;
+        dst->reg_cache_infos.need_map = 0;
+        dst->ops = NOTCOMPILED;
+        dst->local_addr = i * stub_size;
+#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_IX86) || defined(__i386__))
+        if (dynacore && !already_exist) gennotcompiled();
+#endif
+    }
+#if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
+    if (!already_exist) init_length = code_length;
+#endif
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (dynacore)
     {

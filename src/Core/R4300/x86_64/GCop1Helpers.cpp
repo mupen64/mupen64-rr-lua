@@ -28,10 +28,10 @@ static void gencall_noret(void (*fn)())
     ud2();
 }
 
-static constexpr uint32_t sse_abs_mask_s = 0x7FFFFFFF;
-static constexpr uint32_t sse_sign_mask_s = 0x80000000;
-static constexpr uint64_t sse_abs_mask_d = 0x7FFFFFFFFFFFFFFFULL;
-static constexpr uint64_t sse_sign_mask_d = 0x8000000000000000ULL;
+alignas(16) static constexpr uint32_t sse_abs_mask_s[16 / sizeof(uint32_t)] = {0x7FFFFFFF};
+alignas(16) static constexpr uint32_t sse_sign_mask_s[16 / sizeof(uint32_t)] = {0x80000000};
+alignas(16) static constexpr uint64_t sse_abs_mask_d[16 / sizeof(uint64_t)] = {0x7FFFFFFFFFFFFFFFULL};
+alignas(16) static constexpr uint64_t sse_sign_mask_d[16 / sizeof(uint64_t)] = {0x8000000000000000ULL};
 
 template <typename Float> static constexpr bool single = std::is_same_v<Float, float>;
 
@@ -39,16 +39,13 @@ template <typename Float> static constexpr auto load_fp = single<Float> ? movss_
 
 template <typename Float> static constexpr auto store_fp = single<Float> ? movss_preg64_xmm : movsd_preg64_xmm;
 
-template <typename Float> static constexpr auto and_fp = single<Float> ? andps_xmm_xmm : andpd_xmm_xmm;
-
 template <typename Float> static constexpr auto compare_fp = single<Float> ? ucomiss_xmm_xmm : ucomisd_xmm_xmm;
 
 template <typename Float> static void gen_abs(int32_t xmm)
 {
     const void *mask = single<Float> ? (const void *)&sse_abs_mask_s : (const void *)&sse_abs_mask_d;
-    mov_reg64_imm64(EBX, (uintptr_t)mask);
-    load_fp<Float>(2, EBX);
-    and_fp<Float>(2, xmm); // xmm2 = |x|
+    movaps_xmm_xmm(2, xmm);
+    andps_xmm_m128(2, mask); // xmm2 = |x|
 }
 
 template <typename Float> static void gen_compare_abs(int32_t xmm)
@@ -56,10 +53,8 @@ template <typename Float> static void gen_compare_abs(int32_t xmm)
     gen_abs<Float>(xmm);
     const void *largest_denormal =
         single<Float> ? (const void *)&largest_denormal_float : (const void *)&largest_denormal_double;
-    mov_reg64_imm64(EBX, (uintptr_t)largest_denormal);
-    load_fp<Float>(3, EBX);
     // COMPAT: The comparison uses the current MXCSR, including denormals-are-zero.
-    compare_fp<Float>(2, 3);
+    ucomis_xmm_mem(2, largest_denormal, single<Float>);
 }
 
 template <typename Float> static void gencheck_input(int32_t xmm)
@@ -102,9 +97,8 @@ template <typename Float> static void genstore_checked(void *fpr_slot, int32_t x
     const auto nan = code_length - 1;
 
     const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
-    mov_reg64_imm64(EBX, (uintptr_t)mask);
-    load_fp<Float>(2, EBX);
-    and_fp<Float>(2, xmm); // Flush denormals to zero and keep the sign bit.
+    movaps_xmm_xmm(2, xmm);
+    andps_xmm_m128(2, mask); // Flush denormals to zero and keep the sign bit.
     store_fp<Float>(EAX, 2);
     jmp_imm_short(0);
     const auto flushed = code_length - 1;
@@ -121,9 +115,8 @@ template <typename Float> static void gen_sign(void *fs, void *fd, bool negate)
     if (negate)
     {
         const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
-        mov_reg64_imm64(EBX, (uintptr_t)mask);
-        load_fp<Float>(2, EBX);
-        xorps_xmm_xmm(2, 0);
+        movaps_xmm_xmm(2, 0);
+        xorps_xmm_m128(2, mask);
     }
     else if (!g_core->cfg->float_exception_emulation)
     {
