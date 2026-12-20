@@ -108,26 +108,37 @@ DelegateChooser {
     }
     DelegateChoice {
         roleValue: ListPageItem.FolderPath
-        Config.PathBox {
-            id: folderBox
+        // wrapped, so the gap and collapsing don't depend on GroupBox sizing
+        Item {
+            id: folderItem
             required property string name
             required property string setting
             required property string dialogTitle
             property string acceptLabel
             property string rejectLabel
+            readonly property Config.ListPage page: ListView.view as Config.ListPage
+            readonly property bool collapsed: page?.isCollapsed(ListView.section) ?? false
 
             width: root.itemWidth
-            title: folderBox.name
-            path: root.dataSource[folderBox.setting]
-            onOpenDialog: {
-                folderDialog.open()
+            visible: !collapsed
+            implicitHeight: collapsed ? 0 : folderBox.implicitHeight + (page?.rowSpacing ?? 0)
+
+            Config.PathBox {
+                id: folderBox
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                title: folderItem.name
+                path: root.dataSource[folderItem.setting]
+                onOpenDialog: {
+                    folderDialog.open()
+                }
             }
 
             Dialogs.FolderDialog {
                 id: folderDialog
-                title: folderBox.dialogTitle
-                acceptLabel: folderBox.acceptLabel
-                rejectLabel: folderBox.rejectLabel
+                title: folderItem.dialogTitle
+                acceptLabel: folderItem.acceptLabel
+                rejectLabel: folderItem.rejectLabel
                 onAccepted: {
                     let path = Paths.toLocalFile(folderDialog.selectedFolder)
                     folderBox.setPath(path);
