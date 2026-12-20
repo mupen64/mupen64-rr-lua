@@ -16,6 +16,7 @@ struct DynarecCodeArenaStats
 {
     size_t slabs;
     size_t mapped_bytes;
+    size_t wrapper_bytes;
     size_t block_buffers;
     size_t live_bytes;
     size_t retired_bytes;
@@ -26,6 +27,7 @@ struct DynarecCodeArenaStats
 unsigned char *alloc_dynarec_code(size_t size);
 unsigned char *grow_dynarec_code(unsigned char *ptr, size_t oldsize, size_t newsize);
 void free_dynarec_code(unsigned char *ptr);
+unsigned char *alloc_dynarec_wrapper(size_t size);
 DynarecCodeArenaStats release_dynarec_code_arena();
 
 // Frees all buffers that were superseded by realloc_exec but could not be

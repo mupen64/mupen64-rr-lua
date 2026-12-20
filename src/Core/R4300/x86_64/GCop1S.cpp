@@ -35,11 +35,11 @@
 // ucomiss sets: unordered => PF=1 (ZF=CF=1); ordered less => CF=1; equal => ZF=1.
 static void gen_fcr31_set_c()
 {
-    or_m32_imm32((void *)&FCR31, 0x800000);
+    or_m8_imm8(reinterpret_cast<uint8_t *>(&FCR31) + 2, 0x80);
 }
 static void gen_fcr31_clear_c()
 {
-    and_m32_imm32((void *)&FCR31, ~0x800000);
+    and_m8_imm8(reinterpret_cast<uint8_t *>(&FCR31) + 2, 0x7F);
 }
 static void gen_cmp_load_s()
 {
@@ -407,7 +407,7 @@ void genc_f_s()
     gencallinterp((uintptr_t)C_F_S, 0);
 #else
     gencheck_cop1_unusable();
-    and_m32_imm32((void *)&FCR31, ~0x800000);
+    and_m8_imm8(reinterpret_cast<uint8_t *>(&FCR31) + 2, 0x7F);
 #endif
 }
 

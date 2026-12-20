@@ -42,10 +42,23 @@ static std::vector<SlowPath> slow_paths;
 static std::vector<unsigned char> slow_path_code;
 static void emit_slow_paths();
 
+struct StubFixup
+{
+    int32_t displacement;
+    X64BlockStub stub;
+    X64StubEmitter emit;
+};
+
+static std::vector<StubFixup> stub_fixups;
+static std::vector<StubFixup> slow_path_stub_fixups;
+static void emit_block_stubs(precomp_block &block);
+
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     slow_paths.clear();
     slow_path_code.clear();
+    stub_fixups.clear();
+    slow_path_stub_fixups.clear();
     if (block_jumps_table)
     {
         jumps_table = (jump_table *)block_jumps_table;
@@ -86,6 +99,7 @@ void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *bloc
     uintptr_t addr_dest;
     build_wrappers(dest, start, end, block);
     emit_slow_paths();
+    emit_block_stubs(*block);
     real_code_length = code_length;
 
     for (i = 0; i < jumps_number; i++)
@@ -288,13 +302,25 @@ static void emit_base_mem(uint8_t opcode, int32_t reg, int32_t base, int32_t dis
 
 void build_wrapper(precomp_instr *instr, precomp_block *block)
 {
-    auto *code = instr->reg_cache_infos.jump_wrapper;
+    constexpr auto capacity = std::size(cache_registers) * 13 + 30;
+    auto &wrapper = instr->reg_cache_infos.jump_wrapper;
+    if (!wrapper)
+    {
+        wrapper = alloc_dynarec_wrapper(capacity);
+        if (!wrapper)
+        {
+            g_core->log_error("[Dynarec] Failed to allocate a register-cache jump wrapper");
+            std::abort();
+        }
+    }
+
+    auto *code = wrapper;
     const auto saved_pointer = inst_pointer;
     const auto saved_length = code_length;
     const auto saved_capacity = max_code_length;
     inst_pointer = &code;
     code_length = 0;
-    max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper);
+    max_code_length = capacity;
 
     for (const auto host : cache_registers)
     {
@@ -354,6 +380,11 @@ static void emit_mem32_alu_imm(void *mem, uint8_t operation, uint32_t imm)
 void test_reg32(int32_t reg)
 {
     emit_reg32(0x85, reg, reg);
+}
+
+void cmovne_reg32_reg32(int32_t dst, int32_t src)
+{
+    emit_reg32(0x0F45, dst, src);
 }
 
 void test_reg64(int32_t reg)
@@ -554,6 +585,52 @@ static void patch_rel32(int32_t disp_pos, int32_t target)
     std::memcpy(*inst_pointer + disp_pos, &rel, sizeof(rel));
 }
 
+static void emit_stub_branch(uint8_t opcode, X64BlockStub stub, X64StubEmitter emit)
+{
+    put8(opcode);
+    put32(0);
+    stub_fixups.push_back({code_length - 4, stub, emit});
+}
+
+void call_block_stub(X64BlockStub stub, X64StubEmitter emit)
+{
+    emit_stub_branch(0xE8, stub, emit);
+}
+
+void jump_block_stub(X64BlockStub stub, X64StubEmitter emit)
+{
+    emit_stub_branch(0xE9, stub, emit);
+}
+
+uint32_t block_instr_offset(const precomp_instr *instr)
+{
+    return static_cast<uint32_t>((instr - dst_block->block) * sizeof(precomp_instr));
+}
+
+void mov_block_instr_pointer(int32_t reg, const precomp_block &block)
+{
+    mov_reg64_imm64(reg, reinterpret_cast<uintptr_t>(block.block));
+    add_reg64_reg64(reg, EAX);
+}
+
+static void emit_block_stubs(precomp_block &block)
+{
+    bool emitted = false;
+    for (const auto &fixup : stub_fixups)
+    {
+        auto &offset = block.stub_offsets[static_cast<size_t>(fixup.stub)];
+        if (offset == -1)
+        {
+            if (!emitted) ud2();
+            emitted = true;
+            offset = code_length;
+            fixup.emit(block);
+        }
+        patch_rel32(fixup.displacement, offset);
+    }
+    stub_fixups.clear();
+}
+
 void rj_patch_near(int32_t disp_pos)
 {
     patch_rel32(disp_pos, code_length);
@@ -583,6 +660,9 @@ void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
         path->continuation -= bytes_saved;
     }
 
+    for (auto fixup = stub_fixups.rbegin(); fixup != stub_fixups.rend() && fixup->displacement >= body_start; ++fixup)
+        fixup->displacement -= bytes_saved;
+
     if (delay_slot && delay_slot->local_addr >= static_cast<uintptr_t>(body_start) &&
         delay_slot->local_addr <= static_cast<uintptr_t>(code_length))
         delay_slot->local_addr -= bytes_saved;
@@ -598,6 +678,11 @@ void defer_slow_path(int32_t branch, int32_t continuation)
     const auto return_branch = start + code_length - continuation - 4;
     slow_paths.push_back({branch, continuation, start, return_branch});
     slow_path_code.insert(slow_path_code.end(), *inst_pointer + continuation, *inst_pointer + code_length);
+    const auto first_fixup = std::lower_bound(stub_fixups.begin(), stub_fixups.end(), continuation,
+        [](const StubFixup &fixup, int32_t offset) { return fixup.displacement < offset; });
+    for (auto fixup = first_fixup; fixup != stub_fixups.end(); ++fixup)
+        slow_path_stub_fixups.push_back({start + fixup->displacement - continuation, fixup->stub, fixup->emit});
+    stub_fixups.erase(first_fixup, stub_fixups.end());
     code_length = continuation;
 }
 
@@ -620,6 +705,12 @@ static void emit_slow_paths()
         patch_rel32(start + path.return_branch, path.continuation);
     }
 
+    for (auto fixup : slow_path_stub_fixups)
+    {
+        fixup.displacement += start;
+        stub_fixups.push_back(fixup);
+    }
+    slow_path_stub_fixups.clear();
     slow_paths.clear();
     slow_path_code.clear();
 }
@@ -944,6 +1035,24 @@ void cmp_m32_imm8(void *_m32, unsigned char imm8)
     put8(imm8);
 }
 
+void test_m8_imm8(const void *mem, uint8_t imm)
+{
+    emit_fixed_mem(mem, 0, false, 0xF6);
+    put8(imm);
+}
+
+void or_m8_imm8(void *mem, uint8_t imm)
+{
+    emit_fixed_mem(mem, 1, false, 0x80);
+    put8(imm);
+}
+
+void and_m8_imm8(void *mem, uint8_t imm)
+{
+    emit_fixed_mem(mem, 4, false, 0x80);
+    put8(imm);
+}
+
 void cmp_m8_imm8(const void *mem, uint8_t imm)
 {
     emit_fixed_mem(mem, 7, false, 0x80);
@@ -1097,6 +1206,13 @@ void call_reg64(uint32_t reg32)
 
     // pop r11 (41 5B)
     put_bytes(0x41, 0x5B);
+}
+
+void call_reg64_and_return_from_stub(uint32_t reg32)
+{
+    pop_reg32(R13);
+    call_reg64(reg32);
+    jmp_reg64(R13);
 }
 
 void call_m32(void *_m32)

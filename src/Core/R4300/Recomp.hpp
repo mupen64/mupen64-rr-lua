@@ -9,6 +9,7 @@
 // Must match the backend CMake selects (see src/Core/CMakeLists.txt).
 #if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
+#include <array>
 #elif defined(_M_IX86) || defined(__i386__)
 #include <R4300/x86/Assemble.hpp>
 #elif defined(MUPEN64RR_ENABLE_DYNAREC)
@@ -82,6 +83,9 @@ typedef struct _precomp_block
     void *jumps_table;
     int32_t jumps_number;
     uint64_t hash;
+#if defined(_M_X64) || defined(__x86_64__)
+    std::array<int32_t, static_cast<size_t>(X64BlockStub::Count)> stub_offsets;
+#endif
 } precomp_block;
 
 void recompile_block(int32_t *source, precomp_block *block, uint32_t func);

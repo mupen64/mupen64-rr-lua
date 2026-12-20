@@ -811,6 +811,7 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
     for (int32_t i = start; i < end; i++)
     {
         instr[i].reg_cache_infos.need_map = 0;
+        if (instr[i].reg_cache_infos.deferred_delay_slot) continue;
         for (const int32_t reg : cache_registers)
         {
             if (instr[i].reg_cache_infos.needed_register(reg) != NULL)

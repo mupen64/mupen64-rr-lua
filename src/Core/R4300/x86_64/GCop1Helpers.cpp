@@ -19,13 +19,20 @@ uint32_t g_saved_mxcsr = 0, g_scratch_mxcsr = 0;
 
 const int32_t g_n64_rounding_modes[4] = {MUP_ROUND_NEAREST, MUP_ROUND_TRUNC, MUP_ROUND_CEIL, MUP_ROUND_FLOOR};
 
-static void gencall_noret(void (*fn)())
+template <void (*fail)()> static void emit_float_exception_stub(const precomp_block &block)
 {
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
-    mov_reg64_imm64(EAX, (uintptr_t)fn);
+    mov_block_instr_pointer(EDX, block);
+    mov_m64_reg64(&PC, EDX);
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(fail));
     call_reg64(EAX);
     // COMPAT: Trap if exception dispatch returns to the faulting JIT instruction.
     ud2();
+}
+
+template <void (*fail)()> static void gen_float_exception(X64BlockStub stub)
+{
+    mov_reg32_imm32(EAX, block_instr_offset(dst));
+    jump_block_stub(stub, emit_float_exception_stub<fail>);
 }
 
 alignas(16) static constexpr uint32_t sse_abs_mask_s[16 / sizeof(uint32_t)] = {0x7FFFFFFF};
@@ -71,7 +78,7 @@ template <typename Float> static void gencheck_input(int32_t xmm)
     const auto zero = code_length - 1;
 
     rj_patch(nan); // Denormals fall through here too.
-    gencall_noret(fail_float_input);
+    gen_float_exception<fail_float_input>(X64BlockStub::FloatInput);
     rj_patch(normal);
     rj_patch(zero);
 }
@@ -104,7 +111,7 @@ template <typename Float> static void genstore_checked(void *fpr_slot, int32_t x
     const auto flushed = code_length - 1;
 
     rj_patch(nan);
-    gencall_noret(fail_float_output);
+    gen_float_exception<fail_float_output>(X64BlockStub::FloatOutput);
     rj_patch(normal);
     rj_patch(flushed);
 }

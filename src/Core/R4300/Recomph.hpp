@@ -162,6 +162,7 @@ void genabs_s();
 void gensc();
 #if defined(_M_X64) || defined(__x86_64__)
 int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count);
+void dyna_not_compiled();
 #else
 void gennotcompiled();
 #endif
