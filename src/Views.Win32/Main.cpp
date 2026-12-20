@@ -880,10 +880,10 @@ static void render_thread_proc(const std::stop_token &stop)
     while (!stop.stop_requested())
     {
         PluginUtil::refresh_screen();
-        MGECompositor::present();
+        const auto layers = LuaRendererManager::instance().schedule(next);
+        MGECompositor::present(layers);
 
-        const auto refresh_rate =
-            PluginUtil::video_reads_on_demand() ? Main::screen_refresh_rate() : default_refresh_rate;
+        const auto refresh_rate = Main::screen_refresh_rate();
         next += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / refresh_rate));
         next = std::max(next, clock::now());
         std::this_thread::sleep_until(next);

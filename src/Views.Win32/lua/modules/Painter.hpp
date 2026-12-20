@@ -29,6 +29,7 @@
 #include <Common.Views/LuaHelpers.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaRenderer.hpp>
+#include <components/MGECompositor.hpp>
 
 inline bool operator==(const D2D1_COLOR_F &a, const D2D1_COLOR_F &b)
 {
@@ -544,7 +545,7 @@ inline LuaRenderer *check_context(lua_State *L)
     if (!environment) luaL_error(L, "painter is unavailable outside a Lua realm");
     environment->current_renderer().ensure_d2d_renderer_created();
     auto *context = &environment->current_renderer();
-    if (!context->presenter || context->d2d_render_target_stack.empty() || !context->d2d_render_target_stack.top())
+    if (context->d2d_render_target_stack.empty() || !context->d2d_render_target_stack.top())
         luaL_error(L, "Direct2D renderer is unavailable");
     return context;
 }
@@ -1386,6 +1387,7 @@ inline void create_image_target(ID2D1RenderTarget *parent, UINT width, UINT heig
     need(target, "ID2D1RenderTarget::CreateCompatibleRenderTarget returned null");
     if (clear)
     {
+        std::lock_guard lock(MGECompositor::draw_mutex());
         target->BeginDraw();
         target->Clear(D2D1::ColorF(0, 0, 0, 0));
         need(target->EndDraw(), "ID2D1BitmapRenderTarget::EndDraw");
@@ -1444,11 +1446,14 @@ inline int decode_source(lua_State *L, IWICBitmapSource *source)
     need(target->CreateBitmapFromWicBitmap(converter.Get(), nullptr, &decoded),
         "ID2D1RenderTarget::CreateBitmapFromWicBitmap");
     need(decoded, "ID2D1RenderTarget::CreateBitmapFromWicBitmap returned null");
-    target->BeginDraw();
-    target->Clear(D2D1::ColorF(0, 0, 0, 0));
-    target->DrawBitmap(decoded.Get(), D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height)), 1,
-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
-    need(target->EndDraw(), "ID2D1BitmapRenderTarget::EndDraw");
+    {
+        std::lock_guard lock(MGECompositor::draw_mutex());
+        target->BeginDraw();
+        target->Clear(D2D1::ColorF(0, 0, 0, 0));
+        target->DrawBitmap(decoded.Get(), D2D1::RectF(0, 0, static_cast<float>(width), static_cast<float>(height)), 1,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, nullptr);
+        need(target->EndDraw(), "ID2D1BitmapRenderTarget::EndDraw");
+    }
     push_image(L, std::move(target), std::move(bitmap), width, height);
     return 1;
 }
@@ -2432,12 +2437,22 @@ inline void execute_commands(Painter *painter)
     }
 }
 
+inline HRESULT draw_commands(Painter *painter)
+{
+    std::lock_guard lock(MGECompositor::draw_mutex());
+    painter->target->BeginDraw();
+    painter->target->SetTransform(D2D1::Matrix3x2F::Identity());
+    execute_commands(painter);
+    return painter->target->EndDraw();
+}
+
 inline int screen_paint(lua_State *L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     auto *context = check_context(L);
     auto *target = context->d2d_render_target_stack.top();
 
+    context->begin_screen_paint();
     target->BeginDraw();
     target->SetTransform(D2D1::Matrix3x2F::Identity());
     auto *painter = push_painter(L, context, target);
@@ -2445,10 +2460,11 @@ inline int screen_paint(lua_State *L)
     const int previous_painter = set_current_painter(L, painter_index);
     lua_pushvalue(L, 1);
     const int status = lua_pcall(L, 0, 0, 0);
-    if (status == LUA_OK) execute_commands(painter);
+    const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
     const HRESULT hr = target->EndDraw();
+    context->end_screen_paint();
     lua_remove(L, previous_painter);
     lua_remove(L, painter_index);
 
@@ -2473,7 +2489,7 @@ inline int image_paint(lua_State *L)
     lua_pushvalue(L, 2);
     lua_pushvalue(L, painter_index);
     const int status = lua_pcall(L, 1, 0, 0);
-    if (status == LUA_OK) execute_commands(painter);
+    const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
     context->d2d_render_target_stack.pop();
