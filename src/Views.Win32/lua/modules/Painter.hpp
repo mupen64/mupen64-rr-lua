@@ -2461,8 +2461,6 @@ inline int screen_paint(lua_State *L)
     auto *target = context->d2d_render_target_stack.top();
 
     context->begin_screen_paint();
-    target->BeginDraw();
-    target->SetTransform(D2D1::Matrix3x2F::Identity());
     auto *painter = push_painter(L, context, target);
     const int painter_index = lua_gettop(L);
     const int previous_painter = set_current_painter(L, painter_index);
@@ -2471,7 +2469,6 @@ inline int screen_paint(lua_State *L)
     const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
-    const HRESULT hr = target->EndDraw();
     context->end_screen_paint();
     lua_remove(L, previous_painter);
     lua_remove(L, painter_index);
