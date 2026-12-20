@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
@@ -2819,7 +2820,6 @@ void init_block(int32_t *source, precomp_block *block)
     static int32_t init_length;
 #endif
     int32_t stub_size = 0;
-    // g_core->log_info("init block recompiled {:#06x}\n", (int32_t)block->start);
 
     length = (block->end - block->start) / 4;
 
@@ -2883,6 +2883,8 @@ void init_block(int32_t *source, precomp_block *block)
         block->code_length = code_length;
         block->max_code_length = max_code_length;
         free_assembler(&block->jumps_table, &block->jumps_number);
+        g_core->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
+            block->start, length, block->code_length, block->max_code_length));
     }
 #endif
 
@@ -2994,6 +2996,7 @@ void init_block(int32_t *source, precomp_block *block)
 void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
 {
     int32_t i, length, finished = 0;
+    const int32_t start = (func & 0xFFF) / 4;
     length = (block->end - block->start) / 4;
     dst_block = block;
 
@@ -3006,11 +3009,11 @@ void recompile_block(int32_t *source, precomp_block *block, uint32_t func)
         max_code_length = block->max_code_length;
         inst_pointer = &block->code;
         init_assembler(block->jumps_table, block->jumps_number);
-        init_cache(block->block + (func & 0xFFF) / 4);
+        init_cache(block->block + start);
     }
 #endif
 
-    for (i = (func & 0xFFF) / 4; /*i<length &&*/ finished != 2; i++)
+    for (i = start; /*i<length &&*/ finished != 2; i++)
     {
         if (block->start < 0x80000000 || block->start >= 0xc0000000)
         {
@@ -3062,6 +3065,9 @@ if (dynacore) genlink_subblock();
             !(i >= (length - 1) && (block->start >= 0xc0000000 || block->end < 0x80000000)))
             finished = 1;
     }
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    const int32_t guest_slots = i - start;
+#endif
     if (i >= length)
     {
         dst = block->block + i;
@@ -3086,14 +3092,19 @@ if (dynacore) genlink_subblock();
     if (dynacore)
     {
         free_all_registers();
-        passe2(block->block, (func & 0xFFF) / 4, i, block);
+        const auto previous_length = block->code_length;
+        const auto body_end = code_length;
+        passe2(block->block, start, i, block);
         block->code_length = code_length;
         block->max_code_length = max_code_length;
         free_assembler(&block->jumps_table, &block->jumps_number);
+        g_core->log_trace(
+            std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} appended_bytes={} "
+                        "body_bytes={} finalization_bytes={} code_bytes={} capacity_bytes={}",
+                block->start, func, guest_slots, block->code_length - previous_length, body_end - previous_length,
+                code_length - body_end, block->code_length, block->max_code_length));
     }
 #endif
-    // g_core->log_info("block recompiled ({:#06x}-%x)\n", (int32_t)func, (int32_t)(block->start+i*4));
-    // getchar();
 }
 
 int32_t is_jump()
