@@ -10,10 +10,11 @@
 #include <QWindow>
 #include <QQmlInfo>
 
-ActionScopeAttached* ActionScope::qmlAttachedProperties(QObject *object)
+ActionScopeAttached *ActionScope::qmlAttachedProperties(QObject *object)
 {
-    auto* window = qobject_cast<QWindow*>(object);
-    if (!window) {
+    auto *window = qobject_cast<QWindow *>(object);
+    if (!window)
+    {
         qmlWarning(object) << "Action scopes may only be set on a QWindow";
         return nullptr;
     }
