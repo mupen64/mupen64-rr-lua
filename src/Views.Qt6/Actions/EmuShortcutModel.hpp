@@ -14,6 +14,7 @@
 #include <QObject>
 #include <QString>
 #include <QVariant>
+#include <QVariantMap>
 #include <qqmlintegration.h>
 
 class EmuAction;
@@ -33,6 +34,8 @@ class EmuShortcutModel : public QAbstractListModel
 
     /** @brief The number of rows. */
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    /** @brief Each group's label, by GroupKeyRole. */
+    Q_PROPERTY(QVariantMap groupLabels READ groupLabels NOTIFY groupLabelsChanged)
 
   public:
     enum Role
@@ -45,6 +48,8 @@ class EmuShortcutModel : public QAbstractListModel
         TextRole,
         /** @brief The parent menus' display texts, joined with " > ". */
         GroupRole,
+        /** @brief The parent menu's key; unique and stable, unlike GroupRole. */
+        GroupKeyRole,
         /** @brief The first shortcut's display text; empty if it has none. */
         ShortcutTextRole,
         /** @brief Whether the action's shortcuts are its defaults. */
@@ -56,6 +61,7 @@ class EmuShortcutModel : public QAbstractListModel
     explicit EmuShortcutModel(EmuActionManager *manager);
 
     int count() const;
+    QVariantMap groupLabels() const;
 
     int rowCount(const QModelIndex &parent = {}) const override;
     QVariant data(const QModelIndex &index, int role) const override;
@@ -63,6 +69,7 @@ class EmuShortcutModel : public QAbstractListModel
 
   signals:
     void countChanged();
+    void groupLabelsChanged();
 
   private:
     friend class EmuActionManager;

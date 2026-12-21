@@ -16,15 +16,19 @@ AbstractButton {
     required property string section
     required property ListPage page
     readonly property bool collapsed: page.isCollapsed(section)
+    readonly property string label: page.sectionLabels[section] ?? section
 
+    // rows outside any section have no header
+    visible: section !== ""
     width: page.itemWidth
+    height: visible ? implicitHeight : 0
     topPadding: 10
     bottomPadding: 4
     focusPolicy: Qt.StrongFocus
 
-    text: section
+    text: label
     Accessible.role: Accessible.Button
-    Accessible.name: section
+    Accessible.name: label
 
     onClicked: page.toggleSection(section)
     Keys.onReturnPressed: page.toggleSection(section)
@@ -47,7 +51,7 @@ AbstractButton {
             rotation: root.collapsed ? (root.mirrored ? 180 : 0) : 90
         }
         Label {
-            text: root.section
+            text: root.label
             color: root.palette.windowText
             font.bold: true
         }

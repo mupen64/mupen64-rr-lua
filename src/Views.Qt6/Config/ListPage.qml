@@ -15,13 +15,17 @@ ListView {
 
     property double itemWidth: width - leftMargin - rightMargin
     property real rowSpacing: 10
-    // labels of collapsed sections; reassigned rather than mutated, so bindings update
+    // sections that are collapsed; reassigned rather than mutated, so bindings update
     property var collapsedSections: []
+    // header text by section, for when sections are keys; unlisted sections show as is
+    property var sectionLabels: ({})
 
     function isCollapsed(section: string): bool {
         return root.collapsedSections.includes(section);
     }
     function toggleSection(section: string) {
+        if (section === "")
+            return;
         if (root.isCollapsed(section))
             root.collapsedSections = root.collapsedSections.filter(s => s !== section);
         else
@@ -31,8 +35,14 @@ ListView {
     spacing: 0
     section.criteria: ViewSection.FullString
     section.labelPositioning: ViewSection.InlineLabels | ViewSection.CurrentLabelAtStart
-    section.delegate: SectionHeader {
-        page: root
+    // pages without section.property get no headers; ListView would otherwise section by model data
+    section.delegate: section.property !== "" ? sectionHeader : null
+
+    Component {
+        id: sectionHeader
+        SectionHeader {
+            page: root
+        }
     }
     leftMargin: 10
     rightMargin: 10 + ((scrollBar.visible)? scrollBar.width : 0)

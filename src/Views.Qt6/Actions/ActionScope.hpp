@@ -49,16 +49,16 @@ class ActionScope : public QObject
     {
         using namespace Qt::Literals;
         ActionScopeAttached *attached =
-            qobject_cast<ActionScopeAttached *>(qmlAttachedPropertiesObject<ActionScopeAttached>(window, false));
+            qobject_cast<ActionScopeAttached *>(qmlAttachedPropertiesObject<ActionScope>(window, false));
         return attached ? attached->scope() : u""_s;
     }
 
     /** @brief Convenience setter for attached `ActionScope.scope` in QML. */
-    static void setScope(QWindow *window, const QString& scope)
+    static void setScope(QWindow *window, const QString &scope)
     {
         using namespace Qt::Literals;
         ActionScopeAttached *attached =
-            qobject_cast<ActionScopeAttached *>(qmlAttachedPropertiesObject<ActionScopeAttached>(window, true));
+            qobject_cast<ActionScopeAttached *>(qmlAttachedPropertiesObject<ActionScope>(window, true));
         if (attached) attached->setScope(scope);
     }
 };

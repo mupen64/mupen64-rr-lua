@@ -35,6 +35,13 @@ int EmuShortcutModel::count() const
     return static_cast<int>(m_rows.size());
 }
 
+QVariantMap EmuShortcutModel::groupLabels() const
+{
+    QVariantMap labels;
+    for (const Group &group : m_groups) labels.insert(group.menu->key(), group.label);
+    return labels;
+}
+
 int EmuShortcutModel::rowCount(const QModelIndex &parent) const
 {
     return parent.isValid() ? 0 : count();
@@ -54,6 +61,8 @@ QVariant EmuShortcutModel::data(const QModelIndex &index, int role) const
         return row.action->text();
     case GroupRole:
         return m_groups[groupIndex(row.group)].label;
+    case GroupKeyRole:
+        return row.group->key();
     case ShortcutTextRole: {
         QQmlListProperty<EmuShortcut> list = row.action->shortcuts();
         return list.count(&list) > 0 ? list.at(&list, 0)->displayText() : QString();
@@ -72,6 +81,7 @@ QHash<int, QByteArray> EmuShortcutModel::roleNames() const
         {KeyRole, "key"},
         {TextRole, "text"},
         {GroupRole, "group"},
+        {GroupKeyRole, "groupKey"},
         {ShortcutTextRole, "shortcutText"},
         {DefaultedRole, "defaulted"},
     };
@@ -83,7 +93,8 @@ void EmuShortcutModel::insertAction(EmuAction *action)
     const EmuMenu *parent = m_manager->parentMenu(action);
     if (!parent) return;
 
-    if (groupIndex(parent) < 0)
+    const bool newGroup = groupIndex(parent) < 0;
+    if (newGroup)
     {
         Group group{.menu = parent, .chain = {}, .label = {}};
         for (const EmuMenu *menu = parent; menu; menu = m_manager->parentMenu(menu)) group.chain.prepend(menu);
@@ -102,6 +113,7 @@ void EmuShortcutModel::insertAction(EmuAction *action)
     connect(action, &EmuAction::shortcutsChanged, this, [this, action] { refreshAction(action); });
     connect(action, &EmuAction::shortcutDefaultedChanged, this, [this, action] { refreshAction(action); });
     countChanged();
+    if (newGroup) groupLabelsChanged();
 }
 
 void EmuShortcutModel::removeAction(EmuAction *action)
@@ -123,6 +135,7 @@ void EmuShortcutModel::removeAction(EmuAction *action)
         m_groups.remove(index);
     }
     countChanged();
+    if (first == end) groupLabelsChanged();
 }
 
 void EmuShortcutModel::refreshAction(EmuAction *action)
@@ -135,17 +148,20 @@ void EmuShortcutModel::refreshAction(EmuAction *action)
 
 void EmuShortcutModel::refreshGroups(const EmuMenu *menu)
 {
+    bool changed = false;
     for (Group &group : m_groups)
     {
         if (!group.chain.contains(menu)) continue;
         QString label = labelFor(group.chain);
         if (label == group.label) continue;
         group.label = std::move(label);
+        changed = true;
 
         const auto [first, end] = groupRows(group.menu);
         if (first == end) continue;
         dataChanged(index(static_cast<int>(first)), index(static_cast<int>(end - 1)), {GroupRole});
     }
+    if (changed) groupLabelsChanged();
 }
 
 void EmuShortcutModel::watchMenu(const EmuMenu *menu)
