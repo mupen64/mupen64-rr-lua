@@ -598,7 +598,7 @@ void CrashManager::init()
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     _set_invalid_parameter_handler(invalid_parameter_handler);
     _set_purecall_handler(purecall_handler);
-    std::set_terminate(terminate_handler);
+    std::set_terminate(mupen64_terminate_handler);
 
     std::signal(SIGABRT, signal_handler);
 #ifdef SIGABRT_COMPAT
