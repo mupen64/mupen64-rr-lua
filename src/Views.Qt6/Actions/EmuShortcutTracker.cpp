@@ -213,6 +213,8 @@ bool EmuShortcutTracker::pressAction(EmuAction *action)
 {
     // Actions with parameters can't be held; the manager asks the UI for their arguments instead.
     if (hasParams(action)) return m_manager && m_manager->trigger(action);
+    // As on Windows, a shortcut takes over a menu latch: the action stays down until the shortcut is released.
+    if (m_manager && m_manager->takeLatch(action)) return true;
     return action->press();
 }
 

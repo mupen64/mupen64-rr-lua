@@ -355,6 +355,11 @@ bool EmuActionManager::trigger(EmuAction *action)
     return true;
 }
 
+bool EmuActionManager::takeLatch(EmuAction *action)
+{
+    return m_latched.remove(action);
+}
+
 bool EmuActionManager::invoke(const QString &key, bool up, const QVariantMap &args)
 {
     EmuAction *action = findAction(key);

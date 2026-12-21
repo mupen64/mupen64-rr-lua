@@ -91,6 +91,8 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
      * @return False if the action is disabled or refuses the press.
      */
     Q_INVOKABLE bool trigger(EmuAction *action);
+    /** @brief Hands a Hold action latched by trigger() to the caller, who then releases it; false if not latched. */
+    bool takeLatch(EmuAction *action);
 
     /**
      * @brief The displayed contents of a menu, updated incrementally; an empty key gives the top level.
