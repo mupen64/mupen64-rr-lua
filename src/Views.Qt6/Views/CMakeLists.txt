@@ -19,7 +19,6 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Views
         "MovieDialog.qml"
         "RomBrowser.qml"
         "RomBrowserCell.qml"
-        # "SettingsActions.qml"
         "SettingsCore.qml"
         "SettingsPaths.qml"
         "SimpleTableCell.qml"

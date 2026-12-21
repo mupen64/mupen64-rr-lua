@@ -5,17 +5,17 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
 <context>
     <name/>
     <message id="config.core">
-        <location filename="../Views/ConfigWindow.qml" line="29"/>
+        <location filename="../Views/ConfigWindow.qml" line="30"/>
         <source>Emulation</source>
         <translation>Emulation</translation>
     </message>
     <message id="config.folders">
-        <location filename="../Views/ConfigWindow.qml" line="33"/>
+        <location filename="../Views/ConfigWindow.qml" line="34"/>
         <source>Folders</source>
         <translation>Folders</translation>
     </message>
     <message id="config.hotkeys">
-        <location filename="../Views/ConfigWindow.qml" line="37"/>
+        <location filename="../Views/ConfigWindow.qml" line="38"/>
         <source>Hotkeys</source>
         <translation>Hotkeys</translation>
     </message>
@@ -460,14 +460,6 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <location filename="../Config/HotkeyDialog.qml" line="219"/>
         <source>Proceed Anyway</source>
         <translation>Proceed Anyway</translation>
-    </message>
-    <message id="misc.record-hotkey">
-        <source>Recording...</source>
-        <translation type="vanished">Recording...</translation>
-    </message>
-    <message id="misc.record-hotkey-no-modifiers">
-        <source>Recording (no modifiers)...</source>
-        <translation type="vanished">Recording (no modifiers)...</translation>
     </message>
     <message id="config.core.core-type">
         <location filename="../Views/ConfigEmulationPage.qml" line="25"/>
