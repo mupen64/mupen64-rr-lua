@@ -495,7 +495,7 @@ static void purecall_handler()
     report_fatal_crash("Pure virtual function call (from _set_purecall_handler)", status_fatal_app_exit);
 }
 
-static void terminate_handler()
+static void mupen64_terminate_handler()
 {
     enter_fatal_crash_handler_or_terminate(status_fatal_app_exit);
     fill_stacktrace_info();
