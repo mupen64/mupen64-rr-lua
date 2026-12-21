@@ -210,7 +210,7 @@ ApplicationWindow {
 
     ConfigWindow {
         id: winConfig
-        // settingsActions: settingsActions
+        actions: appActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
     }

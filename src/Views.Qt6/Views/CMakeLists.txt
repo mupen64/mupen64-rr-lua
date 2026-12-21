@@ -11,7 +11,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Views
         "AppActions.qml"
         "ConfigEmulationPage.qml"
         "ConfigFoldersPage.qml"
-        # "ConfigHotkeysPage.qml"
+        "ConfigHotkeysPage.qml"
         "ConfigWindow.qml"
         "DialogService.qml"
         "LuaScriptWindow.qml"

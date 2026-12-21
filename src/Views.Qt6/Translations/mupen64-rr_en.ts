@@ -5,17 +5,17 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
 <context>
     <name/>
     <message id="config.core">
-        <location filename="../Views/ConfigWindow.qml" line="27"/>
+        <location filename="../Views/ConfigWindow.qml" line="29"/>
         <source>Emulation</source>
         <translation>Emulation</translation>
     </message>
     <message id="config.folders">
-        <location filename="../Views/ConfigWindow.qml" line="31"/>
+        <location filename="../Views/ConfigWindow.qml" line="33"/>
         <source>Folders</source>
         <translation>Folders</translation>
     </message>
     <message id="config.hotkeys">
-        <location filename="../Views/ConfigWindow.qml" line="35"/>
+        <location filename="../Views/ConfigWindow.qml" line="37"/>
         <source>Hotkeys</source>
         <translation>Hotkeys</translation>
     </message>
@@ -412,6 +412,7 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
     </message>
     <message id="misc.no-hotkey">
         <location filename="../Config/HotkeyDialog.qml" line="128"/>
+        <location filename="../Views/ConfigHotkeysPage.qml" line="44"/>
         <source>(none)</source>
         <translation>(none)</translation>
     </message>
@@ -642,6 +643,11 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <location filename="../Actions/EmuActionManager.hpp" line="49"/>
         <source>Mupen64</source>
         <translation>Mupen64</translation>
+    </message>
+    <message id="config.hotkeys.reset">
+        <location filename="../Views/ConfigHotkeysPage.qml" line="50"/>
+        <source>Reset</source>
+        <translation>Reset</translation>
     </message>
 </context>
 </TS>

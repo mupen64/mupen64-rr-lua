@@ -56,6 +56,8 @@ DelegateChooser {
                 model: choicesRow.choices
                 textRole: "text"
                 valueRole: "value"
+                // fit the longest choice, not just the current one
+                implicitContentWidthPolicy: ComboBox.WidestText
 
                 currentValue: root.dataSource[choicesRow.setting]
                 onActivated: root.dataSource[choicesRow.setting] = currentValue
