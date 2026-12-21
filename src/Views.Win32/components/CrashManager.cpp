@@ -495,7 +495,7 @@ static void purecall_handler()
     report_fatal_crash("Pure virtual function call (from _set_purecall_handler)", status_fatal_app_exit);
 }
 
-static void mupen64_terminate_handler()
+static void terminate_handler()
 {
     enter_fatal_crash_handler_or_terminate(status_fatal_app_exit);
     fill_stacktrace_info();
@@ -598,7 +598,7 @@ void CrashManager::init()
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
     _set_invalid_parameter_handler(invalid_parameter_handler);
     _set_purecall_handler(purecall_handler);
-    std::set_terminate(on_terminate);
+    std::set_terminate(terminate_handler);
 
     std::signal(SIGABRT, signal_handler);
 #ifdef SIGABRT_COMPAT
