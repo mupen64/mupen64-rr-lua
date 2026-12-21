@@ -12,7 +12,6 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Config
         TARGET Mupen64RR_Views_Qt6_Actions
         TARGET Mupen64RR_Views_Qt6_Components
     QML_FILES
-        "Hotkey.qml"
         "HotkeyDialog.qml"
         "ListPage.qml"
         "ListPageItem.qml"

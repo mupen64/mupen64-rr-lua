@@ -3,91 +3,222 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 
 import Mupen64.Actions
 import Mupen64.Components
 
+// Records a shortcut for one action, or resets it to its defaults, asking first if that conflicts.
 DialogBase {
     id: dialog
 
+    required property EmuActionManager manager
+    property EmuAction action: null
 
-    property var currentCombo: null
-    property bool allowModifiers: true
+    // change waiting on the conflict prompt: a recorded combo or a reset, its display text, and the conflicting keys
+    property string pendingCombo
+    property bool pendingReset
+    property string pendingText
+    property list<string> pendingConflicts
+    readonly property bool resolving: pendingConflicts.length > 0
 
-    title: allowModifiers ?
-        //% "Recording..."
-        qsTrId("misc.record-hotkey") :
-        //% "Recording (no modifiers)..."
-        qsTrId("misc.record-hotkey-no-modifiers")
+    readonly property string currentCombo: action?.shortcuts[0]?.combo ?? ""
+    readonly property string currentText: action?.shortcuts[0]?.displayText ?? ""
 
-    onOpened: {
-        lblDisplay.lineTwo = "...";
+    //% "Bind a Hotkey"
+    title: qsTrId("dialogs.hotkey.title")
+    windowResizable: false
+
+    function bind(action: EmuAction) {
+        dialog.action = action;
+        dialog.open();
     }
 
-    Item {
-        width: 300
-        implicitWidth: 300
+    // Resets the action's shortcuts to their defaults, opening the conflict prompt only if they're taken.
+    function restoreDefaults(action: EmuAction) {
+        const conflicts = dialog.manager.defaultConflicts(action);
+        if (conflicts.length === 0) {
+            action.resetShortcuts();
+            return;
+        }
+        dialog.action = action;
+        dialog.pendingReset = true;
+        dialog.pendingText = action.defaultShortcuts.map(shortcut => shortcut.displayText).filter(text => text).join(", ");
+        dialog.pendingConflicts = conflicts;
+        dialog.open();
+    }
+
+    function apply(combo: string) {
+        dialog.manager.setShortcut(dialog.action, combo);
+        dialog.close();
+    }
+
+    function record(combo: string) {
+        if (combo === dialog.currentCombo) {
+            dialog.close();
+            return;
+        }
+        const conflicts = dialog.manager.conflicts(dialog.action, combo);
+        if (conflicts.length === 0) {
+            dialog.apply(combo);
+            return;
+        }
+        dialog.pendingCombo = combo;
+        dialog.pendingText = recorder.displayText;
+        dialog.pendingConflicts = conflicts;
+        btnKeepNew.forceActiveFocus();
+    }
+
+    // Applies the pending change despite the conflicts.
+    function proceed() {
+        if (dialog.pendingReset) {
+            dialog.action.resetShortcuts();
+            dialog.close();
+        } else {
+            dialog.apply(dialog.pendingCombo);
+        }
+    }
+
+    function keepNew() {
+        for (const key of dialog.pendingConflicts)
+            dialog.manager.setShortcut(dialog.manager.findAction(key), "");
+        dialog.proceed();
+    }
+
+    // Keeps the other actions' shortcuts: a reset is cancelled, a recorded combo leaves this action unbound.
+    function keepOld() {
+        if (dialog.pendingReset)
+            dialog.close();
+        else
+            dialog.apply("");
+    }
+
+    onOpened: {
+        if (dialog.resolving) {
+            btnKeepNew.forceActiveFocus();
+            return;
+        }
+        recorder.reset();
+        recorder.forceActiveFocus();
+    }
+    onClosed: {
+        dialog.pendingConflicts = [];
+        dialog.pendingReset = false;
+        dialog.action = null;
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 10
+
         Label {
-            anchors.centerIn: parent
-            id: lblDisplay
-            focus: true
-            textFormat: Qt.MarkdownText
-            text: `Recording (press Esc to unbind): ${lineTwo}`
+            Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
+            font.bold: true
+            text: dialog.action?.text ?? ""
+        }
+        Label {
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: {
+                //% "(none)"
+                const none = qsTrId("misc.no-hotkey");
+                //% "Current: %1"
+                return qsTrId("dialogs.hotkey.current").arg(dialog.currentText || none);
+            }
+        }
 
-            property string lineTwo: "..."
+        Frame {
+            Layout.fillWidth: true
+            Layout.preferredWidth: 300
+            Layout.preferredHeight: 40
+            visible: !dialog.resolving
 
-            function updateDisplay(key: int, modifiers: int) {
-                if (key == Qt.Key_Escape) {
-                    lineTwo = qsTrId("misc.no-hotkey")
-                }
-
-                let combined = modifiers;
-                if (![Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta].includes(key)) {
-                    combined |= key;
-                }
-                let combo = ActionHelpers.fromIntKeys([combined]);
-
-                lineTwo = combo;
+            background: Rectangle {
+                color: dialog.palette.base
+                border.width: recorder.activeFocus ? 2 : 1
+                border.color: recorder.activeFocus ? dialog.palette.highlight : Qt.alpha(dialog.palette.windowText, 0.25)
             }
 
-            Keys.onShortcutOverride: function(event: KeyEvent) {
-                event.accepted = true;
+            EmuShortcutRecorder {
+                id: recorder
+                anchors.fill: parent
+                enabled: !dialog.resolving
+
+                Accessible.role: Accessible.EditableText
+                Accessible.name: dialog.title
+                Accessible.description: hint.text
+
+                onRecorded: combo => dialog.record(combo)
+                onCleared: dialog.apply("")
+
+                Label {
+                    anchors.centerIn: parent
+                    color: dialog.palette.text
+                    //% "(awaiting key or mouse press...)"
+                    text: recorder.displayText || qsTrId("dialogs.hotkey.awaiting")
+                }
             }
+        }
+        Label {
+            id: hint
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            visible: !dialog.resolving
+            opacity: 0.7
+            //% "Press Esc to unbind."
+            text: qsTrId("dialogs.hotkey.hint")
+        }
 
-            Keys.onPressed: function(event: KeyEvent) {
-                event.accepted = true;
-                if (event.key == Qt.Key_Escape) {
-                    dialog.currentCombo = null;
-                    dialog.accept();
-                    return;
-                }
-                if (event.isAutoRepeat) {
-                    return;
-                }
-
-                lblDisplay.updateDisplay(event.key, event.modifiers);
-                if (!dialog.allowModifiers && event.modifiers !== Qt.NoModifier) {
-                    return;
-                }
-                if ([Qt.Key_Control, Qt.Key_Alt, Qt.Key_Shift, Qt.Key_Meta].includes(event.key)) {
-                    return;
-                }
-                if (event.key == Qt.Key_Tab) {
-                    // FIXME: Qt doesn't like it when you use Tab as a hotkey. It's disabled for now.
-                    return;
-                }
-
-                dialog.currentCombo = ActionHelpers.fromIntKeys([event.key | event.modifiers]);
-                dialog.accept();
-            }
-            Keys.onReleased: function(event: KeyEvent) {
-                lblDisplay.updateDisplay(0, event.modifiers);
+        Label {
+            Layout.fillWidth: true
+            Layout.maximumWidth: 300
+            visible: dialog.resolving
+            wrapMode: Text.Wrap
+            text: {
+                const names = dialog.pendingConflicts.map(key => "- " + (dialog.manager.findAction(key)?.text ?? key));
+                //% "The key combination %1 is already used by:"
+                return qsTrId("dialogs.hotkey.conflict").arg(dialog.pendingText) + "\n\n" + names.join("\n") + "\n\n"
+                    //% "How would you like to proceed?"
+                    + qsTrId("dialogs.hotkey.conflict-question");
             }
         }
     }
 
+    footer: DialogButtonBox {
+        standardButtons: DialogButtonBox.Cancel
+
+        Button {
+            visible: !dialog.resolving
+            //% "Clear Hotkey"
+            text: qsTrId("dialogs.hotkey.clear")
+            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            onClicked: dialog.apply("")
+        }
+        Button {
+            id: btnKeepNew
+            visible: dialog.resolving
+            //% "Keep New"
+            text: qsTrId("dialogs.hotkey.keep-new")
+            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            onClicked: dialog.keepNew()
+        }
+        Button {
+            visible: dialog.resolving
+            //% "Keep Old"
+            text: qsTrId("dialogs.hotkey.keep-old")
+            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            onClicked: dialog.keepOld()
+        }
+        Button {
+            visible: dialog.resolving
+            //% "Proceed Anyway"
+            text: qsTrId("dialogs.hotkey.proceed")
+            DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            onClicked: dialog.proceed()
+        }
+    }
 }

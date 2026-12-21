@@ -25,6 +25,19 @@ namespace
 
 EmuActionManager *g_instance = nullptr;
 
+// Whether any shortcut in `a` conflicts with any in `b`.
+bool anyConflict(QQmlListProperty<EmuShortcut> a, QQmlListProperty<EmuShortcut> b)
+{
+    for (qsizetype i = 0; i < a.count(&a); ++i)
+    {
+        for (qsizetype j = 0; j < b.count(&b); ++j)
+        {
+            if (a.at(&a, i)->conflictsWith(*b.at(&b, j))) return true;
+        }
+    }
+    return false;
+}
+
 // Applies an action's saved shortcuts, or its defaults if none are saved.
 void loadShortcuts(EmuAction *action)
 {
@@ -445,6 +458,12 @@ void EmuActionManager::registerItem(EmuMenu *item)
     m_itemsByKey.insert(item->key(), item);
     if (auto *action = qobject_cast<EmuAction *>(item))
     {
+        for (EmuAction *other : std::as_const(m_actions))
+        {
+            if (anyConflict(action->defaultShortcuts(), other->defaultShortcuts()))
+                qWarning() << "EmuActionManager: default shortcuts of" << action->key() << "conflict with"
+                           << other->key();
+        }
         m_actions.append(action);
         loadShortcuts(action);
         // Connected after loading, so applying saved shortcuts doesn't write them back.
@@ -569,6 +588,17 @@ QStringList EmuActionManager::conflicts(EmuAction *action, const QString &combo)
             keys.append(other->key());
             break;
         }
+    }
+    return keys;
+}
+
+QStringList EmuActionManager::defaultConflicts(EmuAction *action) const
+{
+    if (!action) return {};
+    QStringList keys;
+    for (EmuAction *other : m_actions)
+    {
+        if (other != action && anyConflict(action->defaultShortcuts(), other->shortcuts())) keys.append(other->key());
     }
     return keys;
 }

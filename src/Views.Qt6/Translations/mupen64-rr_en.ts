@@ -405,21 +405,68 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Mouse Forward</source>
         <translation>Mouse Forward</translation>
     </message>
+    <message id="dialogs.hotkey.title">
+        <location filename="../Config/HotkeyDialog.qml" line="33"/>
+        <source>Bind a Hotkey</source>
+        <translation>Bind a Hotkey</translation>
+    </message>
     <message id="misc.no-hotkey">
-        <location filename="../Config/Hotkey.qml" line="25"/>
-        <location filename="../Config/HotkeyDialog.qml" line="45"/>
+        <location filename="../Config/HotkeyDialog.qml" line="128"/>
         <source>(none)</source>
         <translation>(none)</translation>
     </message>
+    <message id="dialogs.hotkey.current">
+        <location filename="../Config/HotkeyDialog.qml" line="130"/>
+        <source>Current: %1</source>
+        <translation>Current: %1</translation>
+    </message>
+    <message id="dialogs.hotkey.awaiting">
+        <location filename="../Config/HotkeyDialog.qml" line="162"/>
+        <source>(awaiting key or mouse press...)</source>
+        <translation>(awaiting key or mouse press...)</translation>
+    </message>
+    <message id="dialogs.hotkey.hint">
+        <location filename="../Config/HotkeyDialog.qml" line="173"/>
+        <source>Press Esc to unbind.</source>
+        <translation>Press Esc to unbind.</translation>
+    </message>
+    <message id="dialogs.hotkey.conflict">
+        <location filename="../Config/HotkeyDialog.qml" line="184"/>
+        <source>The key combination %1 is already used by:</source>
+        <translation>The key combination %1 is already used by:</translation>
+    </message>
+    <message id="dialogs.hotkey.conflict-question">
+        <location filename="../Config/HotkeyDialog.qml" line="186"/>
+        <source>How would you like to proceed?</source>
+        <translation>How would you like to proceed?</translation>
+    </message>
+    <message id="dialogs.hotkey.clear">
+        <location filename="../Config/HotkeyDialog.qml" line="197"/>
+        <source>Clear Hotkey</source>
+        <translation>Clear Hotkey</translation>
+    </message>
+    <message id="dialogs.hotkey.keep-new">
+        <location filename="../Config/HotkeyDialog.qml" line="205"/>
+        <source>Keep New</source>
+        <translation>Keep New</translation>
+    </message>
+    <message id="dialogs.hotkey.keep-old">
+        <location filename="../Config/HotkeyDialog.qml" line="212"/>
+        <source>Keep Old</source>
+        <translation>Keep Old</translation>
+    </message>
+    <message id="dialogs.hotkey.proceed">
+        <location filename="../Config/HotkeyDialog.qml" line="219"/>
+        <source>Proceed Anyway</source>
+        <translation>Proceed Anyway</translation>
+    </message>
     <message id="misc.record-hotkey">
-        <location filename="../Config/HotkeyDialog.qml" line="22"/>
         <source>Recording...</source>
-        <translation>Recording...</translation>
+        <translation type="vanished">Recording...</translation>
     </message>
     <message id="misc.record-hotkey-no-modifiers">
-        <location filename="../Config/HotkeyDialog.qml" line="24"/>
         <source>Recording (no modifiers)...</source>
-        <translation>Recording (no modifiers)...</translation>
+        <translation type="vanished">Recording (no modifiers)...</translation>
     </message>
     <message id="config.core.core-type">
         <location filename="../Views/ConfigEmulationPage.qml" line="25"/>

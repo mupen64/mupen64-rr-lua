@@ -113,6 +113,8 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
     Q_INVOKABLE bool setShortcut(EmuAction *action, const QString &combo);
     /** @brief The keys of other actions whose shortcuts conflict with `combo` as the action's first shortcut. */
     Q_INVOKABLE QStringList conflicts(EmuAction *action, const QString &combo) const;
+    /** @brief The keys of other actions whose shortcuts conflict with the action's default shortcuts. */
+    Q_INVOKABLE QStringList defaultConflicts(EmuAction *action) const;
 
   signals:
     void readyChanged();
