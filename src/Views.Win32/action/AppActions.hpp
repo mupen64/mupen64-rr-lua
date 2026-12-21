@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include <filesystem>
+#include <string>
+
 // Throwaway actions which can be spammed get keys as to not clog up the async executor queue
 #define ASYNC_KEY_CLOSE_ROM (1)
 #define ASYNC_KEY_START_ROM (2)
