@@ -15,7 +15,7 @@ int32_t allocate_register(uintptr_t addr);
 int32_t allocate_64_register1(uintptr_t addr);
 int32_t allocate_64_register2(uintptr_t addr);
 int32_t is64(uintptr_t addr);
-void build_wrapper(precomp_instr *, unsigned char *, precomp_block *);
+void build_wrapper(precomp_instr *, precomp_block *);
 void build_wrappers(precomp_instr *, int32_t, int32_t, precomp_block *);
 int32_t lru_register();
 int32_t allocate_register_w(uintptr_t addr);

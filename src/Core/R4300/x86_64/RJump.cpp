@@ -22,95 +22,15 @@
 
 // NOTE: dynarec isn't compatible with the game debugger
 
-// dyna_jump redirects a return address at a small thunk rather than jumping itself. It is reached
-// through a chain of call_reg64s that each `push r11`, so a direct jump would leave RSP 8 low;
-// instead it points the outer call_reg64's return slot (*return_address) at a thunk the patched
-// `ret` lands in, C chain unwound:  add rsp,8 (undo the push r11) ; mov r11,target ; jmp r11.
-// need_map target = the instruction's jump_wrapper (expects this RSP, doesn't touch it).
+static unsigned char *jump_thunk;
 
-// dyna_jump runs on every block transition (hottest path). Re-synthesizing the thunk each call
-// is slow, so it is generated once per instruction, cached in reg_cache_infos.jump_thunk, reused.
-// Safe: the thunk never bakes the target (need_map -> stable jump_wrapper address; non-map ->
-// block->code + local_addr recomputed at runtime from stable field addresses). Only a need_map
-// flip invalidates it (tracked by jump_thunk_need_map); identical bytes each time -> reentrancy-safe.
-
-// Bump-allocated, never freed (referenced by patched return addresses / cached per instruction).
-static constexpr size_t thunk_max_size = 64;         // largest thunk is 33 bytes
-static constexpr size_t thunk_pool_size = 64 * 1024; // VirtualAlloc reservation granularity
-
-static unsigned char *thunk_alloc()
+struct ResumeTarget
 {
-    static unsigned char *pool = nullptr;
-    static size_t used = 0;
-
-    if (!pool || used + thunk_max_size > thunk_pool_size)
-    {
-        pool = (unsigned char *)malloc_exec(thunk_pool_size);
-        used = 0;
-    }
-
-    unsigned char *slot = pool + used;
-    used += thunk_max_size;
-    return slot;
-}
-
-// Emit the dyna_jump thunk for `cur` into `p` (two forms; see rationale above).
-static void emit_jump_thunk(unsigned char *p, precomp_block *block, precomp_instr *cur, int32_t need_map)
-{
-    // add rsp, 8   (48 83 C4 08)  — undo the push r11 from the outer call_reg64
-    *p++ = 0x48;
-    *p++ = 0x83;
-    *p++ = 0xC4;
-    *p++ = 0x08;
-
-    if (need_map)
-    {
-        // need_map: jump to the stable jump_wrapper address (wrapper doesn't touch RSP).
-        uintptr_t target = (uintptr_t)(cur->reg_cache_infos.jump_wrapper);
-
-        // mov r11, imm64(target)   (49 BB <8 bytes>)
-        *p++ = 0x49;
-        *p++ = 0xBB;
-        for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((target >> (i * 8)) & 0xFF);
-
-        // jmp r11   (49 FF E3)
-        *p++ = 0x49;
-        *p++ = 0xFF;
-        *p++ = 0xE3;
-    }
-    else
-    {
-        // non-map: recompute block->code + local_addr at runtime (baking would go stale when
-        // realloc moves block->code / reassigns local_addr).
-        uintptr_t p_code = (uintptr_t)&block->code;
-        uintptr_t p_local = (uintptr_t)&cur->local_addr;
-
-        // mov r10, imm64(&block->code)   (49 BA <8 bytes>)
-        *p++ = 0x49;
-        *p++ = 0xBA;
-        for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((p_code >> (i * 8)) & 0xFF);
-
-        // mov r11, [r10]        (4D 8B 1A)   r11 = block->code (live)
-        *p++ = 0x4D;
-        *p++ = 0x8B;
-        *p++ = 0x1A;
-
-        // mov r10, imm64(&cur->local_addr)   (49 BA <8 bytes>)
-        *p++ = 0x49;
-        *p++ = 0xBA;
-        for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((p_local >> (i * 8)) & 0xFF);
-
-        // add r11, [r10]        (4D 03 1A)   r11 += local_addr (live)
-        *p++ = 0x4D;
-        *p++ = 0x03;
-        *p++ = 0x1A;
-
-        // jmp r11   (49 FF E3)
-        *p++ = 0x49;
-        *p++ = 0xFF;
-        *p++ = 0xE3;
-    }
-}
+    uintptr_t base;
+    const uintptr_t *offset;
+};
+static volatile ResumeTarget dyna_resume_target;
+static_assert(offsetof(ResumeTarget, offset) == 8);
 
 void dyna_jump()
 {
@@ -119,7 +39,7 @@ void dyna_jump()
     // local_addr with the CURRENT block->code overruns into non-executable memory (DEP fault).
     // Re-derive the instr from the current block so code/local_addr/need_map/jump_wrapper are all
     // from the live compilation (mirrors jump_to_func). A freshly-invalidated block yields a
-    // NOTCOMPILED stub (local_addr == 0), so we jump to block->code + 0 and recompilation kicks in.
+    // NOTCOMPILED stub, which triggers compilation for the selected instruction.
     precomp_block *block = blocks[PC->addr >> 12];
     precomp_instr *cur;
     if (!block || !block->block)
@@ -135,20 +55,17 @@ void dyna_jump()
         cur = block->block + ((PC->addr - block->start) >> 2);
     }
 
-    int32_t need_map = cur->reg_cache_infos.need_map;
-
-    // Reuse the cached thunk; regenerate only on first use or a need_map flip.
-    unsigned char *thunk = cur->reg_cache_infos.jump_thunk;
-    if (!thunk || cur->reg_cache_infos.jump_thunk_need_map != need_map)
+    if (cur->reg_cache_infos.need_map)
     {
-        thunk = thunk_alloc();
-        emit_jump_thunk(thunk, block, cur, need_map);
-        cur->reg_cache_infos.jump_thunk = thunk;
-        cur->reg_cache_infos.jump_thunk_need_map = need_map;
+        dyna_resume_target.base = reinterpret_cast<uintptr_t>(cur->reg_cache_infos.jump_wrapper);
+        dyna_resume_target.offset = nullptr;
     }
-
-    // Patch *return_address to jump to the thunk instead of falling through.
-    *return_address = (uintptr_t)thunk;
+    else
+    {
+        dyna_resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
+        dyna_resume_target.offset = &cur->local_addr;
+    }
+    *return_address = reinterpret_cast<uintptr_t>(jump_thunk);
 }
 
 // dyna_stop() jumps out of recompiled code back to dyna_start() over the intervening JIT/C frames.
@@ -192,7 +109,7 @@ static void (*dynarec_enter)(void (*code)()) = nullptr;
 
 static void build_dynarec_enter()
 {
-    unsigned char *p = (unsigned char *)malloc_exec(64);
+    unsigned char *p = (unsigned char *)malloc_exec(96);
     dynarec_enter = (void (*)(void (*)()))p;
 
     constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
@@ -237,6 +154,39 @@ static void build_dynarec_enter()
 
     // ret   (C3)
     *p++ = 0xC3;
+
+    jump_thunk = p;
+    // add rsp, 8
+    for (const unsigned char byte : {0x48, 0x83, 0xC4, 0x08}) *p++ = byte;
+    // mov r11, &dyna_resume_target
+    *p++ = 0x49;
+    *p++ = 0xBB;
+    const auto target_slot = reinterpret_cast<uintptr_t>(&dyna_resume_target);
+    for (int i = 0; i < 8; ++i) *p++ = static_cast<unsigned char>(target_slot >> (i * 8));
+    constexpr unsigned char resume[] = {
+        0x4D,
+        0x8B,
+        0x53,
+        0x08, // mov r10, [r11 + 8] (offset pointer)
+        0x4D,
+        0x8B,
+        0x1B, // mov r11, [r11]     (base)
+        0x4D,
+        0x85,
+        0xD2, // test r10, r10
+        0x74,
+        0x06, // jz jump
+        0x4D,
+        0x8B,
+        0x1B, // mov r11, [r11]     (live code pointer)
+        0x4D,
+        0x03,
+        0x1A, // add r11, [r10]     (live offset)
+        0x41,
+        0xFF,
+        0xE3, // jump: jmp r11
+    };
+    for (const auto byte : resume) *p++ = byte;
 }
 
 void dyna_start(void (*code)())

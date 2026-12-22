@@ -17,7 +17,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
 - Added an Overwrite in-place movie toggle for recording over existing input samples.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
-- Hid Lua presenter and lazy renderer initialization settings from the config dialog.
+- Removed Lua presenter and lazy renderer initialization settings from the config dialog.
 - Changed readonly option items in the config dialog to be grayed out instead of accompanied by a "deny" icon.
 - Replaced on/off option item text in the config dialog and command palette with checkboxes.
 - Improved A/V sync in captures.
@@ -59,7 +59,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed the option item editbox breaking when scrolling the settings list.
 - Fixed inconsistent capitalization of option item names.
-- Fixed a crash when hittesting zero-length strings with painter API under wine.
+- Fixed various crashes related to the Lua painter API under wine.
 - Fixed TASInput taking focus away from Mupen when appearing.
 - Fixed the crash handler not triggering in certain cases.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
@@ -67,6 +67,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 ## ⚡ Performance
 
 - Greatly improved end-to-end performance.
+- Greatly improved general Lua performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Improved statusbar performance.
 - Improved performance of the dynamic recompiler core (better code generation).

@@ -42,7 +42,6 @@
 #include <d3d11.h>
 #include <dxgi1_3.h>
 #include <dwrite.h>
-#include <dcomp.h>
 #include <d3dcompiler.h>
 
 #include <wrl/client.h>

@@ -323,7 +323,7 @@ void genbranchlink()
         if (dst->addr & 0x80000000)
             mov_reg32_imm32(r312, 0xFFFFFFFF);
         else
-            mov_reg32_imm32(r312, 0);
+            xor_reg32_reg32(r312, r312);
     }
 }
 

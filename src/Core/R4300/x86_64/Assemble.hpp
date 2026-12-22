@@ -21,6 +21,7 @@
 constexpr int32_t R8 = 8;
 constexpr int32_t R9 = 9;
 constexpr int32_t R10 = 10;
+constexpr int32_t R11 = 11;
 constexpr int32_t R12 = 12;
 constexpr int32_t R13 = 13;
 constexpr int32_t R14 = 14;
@@ -53,12 +54,8 @@ struct reg_cache_struct
     int32_t need_map;
     void *needed_registers[10]; // Legacy register numbers, then R13 and R14
     void *&needed_register(int32_t host) { return needed_registers[host < R13 ? host : 8 + host - R13]; }
-    unsigned char jump_wrapper[256];
+    unsigned char jump_wrapper[sizeof(cache_registers) / sizeof(*cache_registers) * 13 + 30];
     int32_t need_cop1_check;
-    // dyna_jump thunk cache (see RJump.cpp): generated once per instruction and reused.
-    // jump_thunk_need_map records the need_map path it was built for (regenerate on flip).
-    unsigned char *jump_thunk;
-    int32_t jump_thunk_need_map;
 };
 
 enum class X64Condition : uint8_t
@@ -73,7 +70,7 @@ enum class X64Condition : uint8_t
 };
 
 // Base kept in r15 across recompiled code (see Assemble.cpp / dyna_start trampoline). Runtime const.
-extern uintptr_t g_dynarec_base;
+extern const uintptr_t g_dynarec_base;
 
 void debug();
 
@@ -117,15 +114,23 @@ void cmp_m32_imm32(void *_m32, uint32_t imm32);
 void mov_m32_imm32(void *_m32, uint32_t imm32);
 void set_reg8_cc(int32_t reg, X64Condition condition);
 void mov_reg8_imm8(int32_t reg, uint8_t imm);
+void test_reg32(int32_t reg);
+void test_reg64(int32_t reg);
+void btr_reg32_imm8(int32_t reg, uint8_t bit);
+void combine_reg32_pair(int32_t low, int32_t high);
+void mul_m64(void *mem);
+void movzx_reg32_m8(int32_t reg, void *mem);
+void movzx_reg32_m16(int32_t reg, void *mem);
 void test_reg8(int32_t reg);
 void set_reg32_cc(int32_t reg, X64Condition condition);
 void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index);
 void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp);
+void lea_reg64_reg64_imm32(int32_t dst, int32_t base, int32_t disp);
 void lea_reg64_rip_relative(int32_t dst, int32_t disp);
-int32_t mov_m64_imm64(void *_m64, uintptr_t imm64);
+void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void je_rj(unsigned char saut);
 void jmp(uint32_t mi_addr);
-void gen_register_jump_out();
+void gen_register_jump();
 void cdq();
 void mov_m32_reg32(void *_m32, uint32_t reg32);
 void mov_m64_reg64(void *_m64, uint32_t reg64);      // x64: save full 64-bit register
@@ -185,7 +190,7 @@ void shl_reg32_cl(uint32_t reg32);
 void cmp_eax_imm32(uint32_t imm32);
 void cmp_eax_r11(); // x64: cmp eax, r11 (compare against 64-bit value in r11)
 void cmp_rax_r11(); // x64: cmp rax, r11 (full 64-bit comparison)
-void mov_rax_preg32x4pimm32(int32_t reg1, int32_t reg2, uint32_t imm32); // x64: mov rax, [reg1*4 + reg2 + imm32]
+void mov_rax_preg32x4pimm32(int32_t reg1, int32_t reg2, uintptr_t base); // x64: mov reg1, [base + reg2*8]
 void cmp_rax_imm64(uintptr_t imm64);                                     // x64: mov r11, imm64 ; cmp rax, r11
 void jg_near(uint32_t mi_addr);
 void add_m32_reg32(void *_m32, int32_t reg32);
@@ -196,6 +201,7 @@ void jle_near_rj(uint32_t saut);
 void call_m32(void *_m32);
 void and_reg32_m32(uint32_t reg32, void *_m32);
 void or_reg32_m32(uint32_t reg32, void *_m32);
+void neg_reg32(int32_t reg);
 void not_reg32(uint32_t reg32);
 void xor_reg32_m32(uint32_t reg32, void *_m32);
 void sar_reg32_cl(uint32_t reg32);
@@ -236,6 +242,10 @@ void fld_preg32_dword(int32_t reg32);
 void fdiv_preg32_dword(int32_t reg32);
 
 // SSE single-precision emitters (FP JIT port)
+void movaps_xmm_xmm(int32_t dst, int32_t src);
+void andps_xmm_m128(int32_t dst, const void *mask);
+void xorps_xmm_m128(int32_t dst, const void *mask);
+void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision);
 void movss_xmm_preg64(int32_t xmm, int32_t reg64);
 void movss_preg64_xmm(int32_t reg64, int32_t xmm);
 void addss_xmm_xmm(int32_t dst, int32_t src);
