@@ -100,14 +100,51 @@ set(fallback_ts_name "${PROJECT_NAME}_${QT_I18N_SOURCE_LANGUAGE}.ts")
 set(ts_dir "${CMAKE_CURRENT_SOURCE_DIR}/Translations")
 set(fallback_ts "${ts_dir}/${fallback_ts_name}")
 
-qt_collect_translation_source_targets(all_i18n_targets DIRECTORY "..")
+# Collects the project's own sources (those under src/) from the given targets.
+# Sources linked in from other targets (e.g. vendored headers) and generated files are left out.
+function(mupen64_collect_i18n_sources out_var)
+    set(src_dir "${PROJECT_SOURCE_DIR}/src")
+    set(result "")
+    foreach(target IN LISTS ARGN)
+        get_target_property(target_sources ${target} SOURCES)
+        get_target_property(target_dir ${target} SOURCE_DIR)
+        if(NOT target_sources)
+            continue()
+        endif()
+        foreach(source IN LISTS target_sources)
+            if(source MATCHES "\\$<")
+                continue()
+            endif()
+            cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${target_dir}" NORMALIZE)
+            cmake_path(IS_PREFIX src_dir "${source}" NORMALIZE in_src)
+            if(in_src AND source MATCHES "\\.(cpp|hpp|h|qml|js)$")
+                list(APPEND result "${source}")
+            endif()
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES result)
+    set(${out_var} "${result}" PARENT_SCOPE)
+endfunction()
 
-qt_add_translations(Mupen64RR_Views_Qt6
-    TARGETS ${all_i18n_targets}
-    SOURCE_TARGETS ${all_i18n_targets}
-    TS_OUTPUT_DIRECTORY "${ts_dir}"
+qt_collect_translation_source_targets(all_i18n_targets DIRECTORY "..")
+mupen64_collect_i18n_sources(i18n_sources ${all_i18n_targets})
+
+# Sources only, not targets: lupdate follows #includes through a target's include paths, and vendored headers like
+# sol.hpp exhaust its memory. All translations are ID-based, so include paths aren't needed.
+qt_add_lupdate(
+    LUPDATE_TARGET "${PROJECT_NAME}_lupdate"
+    SOURCES ${i18n_sources}
     TS_FILES "${fallback_ts}"
-    IMMEDIATE_CALL
+)
+qt_add_lrelease(
+    LRELEASE_TARGET "${PROJECT_NAME}_lrelease"
+    TS_FILES "${fallback_ts}"
+    QM_FILES_OUTPUT_VARIABLE qm_files
+)
+qt_add_resources(Mupen64RR_Views_Qt6 "Mupen64RR_Views_Qt6_translations"
+    PREFIX "/i18n"
+    BASE "${CMAKE_CURRENT_BINARY_DIR}"
+    FILES ${qm_files}
 )
 
 add_custom_command(TARGET mupen64-rr_lupdate POST_BUILD

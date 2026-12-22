@@ -84,9 +84,9 @@ int32_t frameCount()
     return EmuContext::rawContext()->vcr_get_current_vi();
 }
 
-size_t sampleCount()
+int64_t sampleCount()
 {
-    return EmuContext::rawContext()->vcr_get_seek_info().current_sample;
+    return static_cast<int64_t>(EmuContext::rawContext()->vcr_get_seek_info().current_sample);
 }
 
 uint64_t inputCount(sol::this_state L)

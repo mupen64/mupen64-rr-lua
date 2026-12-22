@@ -30,7 +30,7 @@ ApplicationWindow {
     Dialogs.FileDialog {
         id: fileDialog
         //% "Choose Script"
-        title: qsTrId("lua.manager.chooseScript")
+        title: qsTrId("lua.manager.choose-script")
         nameFilters: ["Lua scripts (*.lua)", "All files (*)"]
         onAccepted: {
             let localPath = Paths.toLocalFile(fileDialog.selectedFile);
@@ -78,13 +78,13 @@ ApplicationWindow {
 
                     Button {
                         //% "Start All"
-                        text: qsTrId("lua.manager.startAll")
+                        text: qsTrId("lua.manager.start-all")
                         onClicked: window.instanceManager.startAll()
                     }
 
                     Button {
                         //% "Stop All"
-                        text: qsTrId("lua.manager.stopAll")
+                        text: qsTrId("lua.manager.stop-all")
                         onClicked: window.instanceManager.stopAll()
                     }
                 }
@@ -212,7 +212,7 @@ ApplicationWindow {
 
                     Label {
                         //% "Console for %1"
-                        property string consoleForLabel: qsTrId("lua.manager.consoleFor")
+                        property string consoleForLabel: qsTrId("lua.manager.console-for")
                         //% "Console"
                         property string consoleLabel: qsTrId("lua.manager.console")
                         text: window.selectedInstance ? consoleForLabel.arg(window.selectedInstance.name) : consoleLabel
@@ -236,7 +236,7 @@ ApplicationWindow {
 
                     Button {
                         //% "Clear Output"
-                        text: qsTrId("lua.manager.clearOutput")
+                        text: qsTrId("lua.manager.clear-output")
                         enabled: window.selectedInstance !== null
                         onClicked: {
                             if (window.selectedInstance) {

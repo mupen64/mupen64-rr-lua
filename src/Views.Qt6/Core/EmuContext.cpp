@@ -44,7 +44,7 @@
 #include <qttranslation.h>
 #include <qvariant.h>
 #include <ranges>
-#include <stdexcept>
+#include <exception>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -55,11 +55,10 @@ static std::atomic<EmuContext *> g_core_instance = nullptr;
 static CoreCfg g_core_cfg{};
 static CoreParams g_core_params{};
 
-static void set_core_instance(EmuContext *ptr)
+static void setCoreInstance(EmuContext *ptr)
 {
     EmuContext *expect = nullptr;
-    if (!g_core_instance.compare_exchange_strong(expect, ptr))
-        throw std::logic_error("EmuContext should not be created twice!");
+    if (!g_core_instance.compare_exchange_strong(expect, ptr)) qFatal("EmuContext should not be created twice!");
 }
 
 EmuContext::EmuContext(QQuickItem *parent)
@@ -67,7 +66,7 @@ EmuContext::EmuContext(QQuickItem *parent)
       m_video_source(std::make_shared<VideoSource>()), m_plugins(std::nullopt), m_options(new EmuOptions(this)),
       m_paths(new EmuPaths(this)), m_rom_manager(nullptr)
 {
-    set_core_instance(this);
+    setCoreInstance(this);
 
     m_core_params->cfg = m_core_cfg;
 
@@ -433,7 +432,7 @@ void EmuContext::doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback c
 }
 
 void EmuContext::doSavestateMemory(
-    std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
+    std::vector<uint8_t> &&buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings)
 {
     m_core_ctx->vr_wait_increment();
     CoreCtx *coreCtx = m_core_ctx;
@@ -483,10 +482,10 @@ void EmuContext::vcrStartRecording(
             if (anyFileExists)
             {
                 //% "Overwrite Movie"
-                auto title = qtTrId("core.dialog.movieOverwriteWarning.title");
+                auto title = qtTrId("core.dialog.movie-overwrite-warning.title");
                 //% "The specified movie file (or one of its accompanying files) already exists."
                 //% " Do you want to overwrite it?"
-                auto content = qtTrId("core.dialog.movieOverwriteWarning");
+                auto content = qtTrId("core.dialog.movie-overwrite-warning");
                 const auto overwrite = startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
 
                 if (!overwrite) return;

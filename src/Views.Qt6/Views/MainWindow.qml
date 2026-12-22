@@ -18,7 +18,9 @@ ApplicationWindow {
     id: window
     visible: true
     //% "mupen64-rr"
-    title: qsTrId("appName")
+    title: qsTrId("app-name")
+
+    ActionScope.scope: "window.builtin.main"
 
     // WINDOW SIZE
     // =====================================
@@ -65,9 +67,6 @@ ApplicationWindow {
         // sync settings
         settingsCore.sync();
         settingsPaths.sync();
-
-        // rebuild menu bar
-        menuBar.rebuildMenu();
     }
 
     // MENU BAR
@@ -75,7 +74,7 @@ ApplicationWindow {
 
     header: ActionMenuBar {
         id: menuBar
-        actions: settingsActions
+        manager: appActions
     }
 
     // CONTENT VIEW
@@ -183,8 +182,12 @@ ApplicationWindow {
     SettingsPaths {
         id: settingsPaths
     }
-    SettingsActions {
-        id: settingsActions
+
+    // Actions
+    // =====================================
+
+    AppActions {
+        id: appActions
 
         // core objects
         core: core
@@ -207,7 +210,7 @@ ApplicationWindow {
 
     ConfigWindow {
         id: winConfig
-        settingsActions: settingsActions
+        actions: appActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
     }

@@ -121,7 +121,7 @@ endif()
 
 if(MUPEN64RR_BUILD_QT6)
     find_package(Qt6 CONFIG REQUIRED COMPONENTS
-        Core Gui Widgets
+        Core Gui GuiPrivate Widgets
         Qml Quick QuickControls2 CanvasPainter
         LinguistTools
     )

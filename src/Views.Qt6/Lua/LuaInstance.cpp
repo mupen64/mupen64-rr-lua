@@ -42,7 +42,7 @@ QString LuaInstance::name() const
     if (!m_name.isEmpty()) return m_name;
     if (!m_path.isEmpty()) return QFileInfo(m_path).fileName();
     //% "Untitled Script"
-    return qtTrId("lua.noScriptTitle");
+    return qtTrId("lua.no-script-title");
 }
 
 void LuaInstance::setPath(QStringView path)
@@ -241,7 +241,7 @@ bool LuaInstance::start()
     if (m_path.isEmpty())
     {
         //% "Script path is empty"
-        QString err = qtTrId("lua.error.emptyScriptPath");
+        QString err = qtTrId("lua.error.empty-script-path");
         appendLog(err + "\n");
         setLastError(err);
         return false;
@@ -250,7 +250,7 @@ bool LuaInstance::start()
     if (!QFile::exists(m_path))
     {
         //% "Script file does not exist: %1"
-        QString err = qtTrId("lua.error.scriptDoesNotExist").arg(m_path);
+        QString err = qtTrId("lua.error.script-does-not-exist").arg(m_path);
         appendLog(err + "\n");
         setLastError(err);
         return false;
@@ -331,7 +331,7 @@ bool LuaInstance::start()
     runningChanged();
     started();
     //% "Script started: %1"
-    appendLog(qtTrId("lua.info.scriptStarted").arg(name()) + u'\n');
+    appendLog(qtTrId("lua.info.script-started").arg(name()) + u'\n');
     return true;
 }
 
@@ -381,7 +381,7 @@ void LuaInstance::stop()
         runningChanged();
         stopped();
         //% "Script stopped: %1"
-        appendLog(qtTrId("lua.info.scriptStopped").arg(name()) + u'\n');
+        appendLog(qtTrId("lua.info.script-stopped").arg(name()) + u'\n');
     }
 }
 
