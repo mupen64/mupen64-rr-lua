@@ -3,10 +3,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaWindow.hpp"
+#include "Painter/LuaWindow.hpp"
 #include "LuaInstance.hpp"
-#include "LuaPainter.hpp"
-#include "LuaWindowHost.hpp"
+#include "Painter/LuaPainter.hpp"
+#include "Painter/LuaWindowHost.hpp"
 
 #include <QPoint>
 #include <QSize>

@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaWindowHost.hpp"
+#include "Painter/LuaWindowHost.hpp"
 
 #include <QCloseEvent>
 #include <QColor>

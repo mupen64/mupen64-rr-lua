@@ -3,11 +3,11 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaPainterImage.hpp"
+#include "Painter/LuaPainterImage.hpp"
 #include "LuaInstance.hpp"
 #include "LuaInternal.hpp"
-#include "LuaPainter.hpp"
-#include "LuaWindow.hpp"
+#include "Painter/LuaPainter.hpp"
+#include "Painter/LuaWindow.hpp"
 
 #include <cmath>
 #include <format>

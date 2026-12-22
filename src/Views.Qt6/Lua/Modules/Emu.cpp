@@ -27,7 +27,7 @@
 
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
-#include "LuaWindow.hpp"
+#include "Painter/LuaWindow.hpp"
 #include "EmuContext.hpp"
 
 namespace LuaInternal

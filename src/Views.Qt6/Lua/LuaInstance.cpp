@@ -6,9 +6,9 @@
 #include "LuaInstance.hpp"
 #include "EmuContext.hpp"
 #include "LuaInternal.hpp"
-#include "LuaPainter.hpp"
-#include "LuaPainterImage.hpp"
-#include "LuaWindow.hpp"
+#include "Painter/LuaPainter.hpp"
+#include "Painter/LuaPainterImage.hpp"
+#include "Painter/LuaWindow.hpp"
 #include "Resources.hpp"
 
 #include <Common.Views/LuaHints.hpp>
