@@ -3,8 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "PaintImageQueue.hpp"
-#include "PaintImageStore.hpp"
+#include "Painter/PaintImageQueue.hpp"
+#include "Painter/PaintImageStore.hpp"
 
 #include <algorithm>
 #include <cassert>

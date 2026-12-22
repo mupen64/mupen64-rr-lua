@@ -11,8 +11,8 @@
 #include "Core/Types.hpp"
 #include "CoreEnums.hpp"
 #include "RomManager.hpp"
-#include "plugin/BuiltinTAS.hpp"
-#include "plugin/Plugin.hpp"
+#include "Plugins/BuiltinTAS.hpp"
+#include "Plugins/Plugin.hpp"
 
 #include <algorithm>
 #include <atomic>

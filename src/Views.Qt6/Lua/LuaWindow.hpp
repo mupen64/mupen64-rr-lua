@@ -21,7 +21,7 @@
 
 #include <Common.Views/LuaEventArgs.hpp>
 
-#include <PaintCommandBuffer.hpp>
+#include <Painter/PaintCommandBuffer.hpp>
 
 #include "LuaHandlerList.hpp"
 

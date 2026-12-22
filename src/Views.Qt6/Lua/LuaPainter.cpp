@@ -34,8 +34,8 @@
 #include <QtCanvasPainter/QCanvasPainter>
 #include <QtCanvasPainter/QCanvasRadialGradient>
 
-#include <PaintCommandBuffer.hpp>
-#include <PaintTextLayout.hpp>
+#include <Painter/PaintCommandBuffer.hpp>
+#include <Painter/PaintTextLayout.hpp>
 
 namespace
 {

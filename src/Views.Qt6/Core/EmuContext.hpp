@@ -24,7 +24,7 @@
 #include <qqmlintegration.h>
 
 #include <Core/API.hpp>
-#include "plugin/Plugin.hpp"
+#include "Plugins/Plugin.hpp"
 
 #include "CoreEnums.hpp"
 #include "RomManager.hpp"

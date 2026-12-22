@@ -26,8 +26,8 @@
 #include <InputConversion.hpp>
 
 #include "EmuContext.hpp"
-#include "PaintCommandBuffer.hpp"
-#include "PaintImageQueue.hpp"
+#include "Painter/PaintCommandBuffer.hpp"
+#include "Painter/PaintImageQueue.hpp"
 #include "VideoSource.hpp"
 
 class EmuDisplay;

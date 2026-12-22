@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "PaintTextLayout.hpp"
+#include "Painter/PaintTextLayout.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,7 +13,7 @@
 #include <QTextLine>
 #include <QTextOption>
 
-#include "PaintCommandBuffer.hpp"
+#include "Painter/PaintCommandBuffer.hpp"
 
 // Mirrors QCDistanceFieldGlyphCache::generateGlyphRuns() and QCTextLayout in Qt Canvas Painter 6.12, which lay out
 // fillText(). Keep them in step when Qt changes.

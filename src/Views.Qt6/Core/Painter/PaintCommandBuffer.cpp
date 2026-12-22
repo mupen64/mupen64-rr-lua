@@ -3,10 +3,10 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "PaintCommandBuffer.hpp"
-#include "NineSlice.hpp"
-#include "PaintImageStore.hpp"
-#include "PaintTextLayout.hpp"
+#include "Painter/PaintCommandBuffer.hpp"
+#include "Painter/NineSlice.hpp"
+#include "Painter/PaintImageStore.hpp"
+#include "Painter/PaintTextLayout.hpp"
 
 #include <algorithm>
 #include <cmath>

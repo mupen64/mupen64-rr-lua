@@ -17,8 +17,8 @@
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
-#include "PaintImageQueue.hpp"
-#include "PaintImageStore.hpp"
+#include "Painter/PaintImageQueue.hpp"
+#include "Painter/PaintImageStore.hpp"
 
 class EmuDisplay;
 class PaintCommandBuffer;

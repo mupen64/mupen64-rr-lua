@@ -7,7 +7,7 @@
 #include "Plugin.hpp"
 #include "Core/API.hpp"
 #include "Core/Plugin.hpp"
-#include "plugin/BuiltinTAS.hpp"
+#include "Plugins/BuiltinTAS.hpp"
 
 #include <cstdint>
 #include <cstdio>

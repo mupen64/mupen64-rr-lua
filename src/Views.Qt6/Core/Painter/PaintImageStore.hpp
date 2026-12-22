@@ -16,7 +16,7 @@
 #include <QtCanvasPainter/QCanvasOffscreenCanvas>
 #include <QtCanvasPainter/QCanvasPainter>
 
-#include "PaintImageQueue.hpp"
+#include "Painter/PaintImageQueue.hpp"
 
 /** Holds a display's Lua images on the GPU; only used on the render thread. */
 class PaintImageStore

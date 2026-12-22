@@ -18,7 +18,7 @@
 
 #include <std23/function_ref.h>
 
-#include "PaintCommandBuffer.hpp"
+#include "Painter/PaintCommandBuffer.hpp"
 
 class PaintImageStore;
 

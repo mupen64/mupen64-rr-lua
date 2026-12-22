@@ -14,7 +14,7 @@
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
-#include <PaintCommandBuffer.hpp>
+#include <Painter/PaintCommandBuffer.hpp>
 
 class EmuDisplay;
 
