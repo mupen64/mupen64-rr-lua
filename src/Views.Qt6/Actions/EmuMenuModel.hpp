@@ -46,7 +46,11 @@ class EmuMenuModel : public QAbstractListModel
         KindRole,
     };
 
-    /** @param bar Whether this models a menu bar rather than a menu. */
+    /**
+     * @brief Creates an empty model; the manager fills it.
+     * @param bar Whether this models a menu bar rather than a menu.
+     * @param parent The parent object.
+     */
     explicit EmuMenuModel(bool bar, QObject *parent = nullptr);
 
     int count() const;

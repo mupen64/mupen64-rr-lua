@@ -23,7 +23,7 @@ namespace
 // keys below this are Unicode code points
 constexpr int special_key_base = 0x01000000;
 
-/** Whether Qt swaps Control and Meta (macOS). */
+/** @brief Whether Qt swaps Control and Meta (macOS). */
 bool controlMetaSwapped()
 {
 #ifdef Q_OS_MACOS
@@ -33,7 +33,7 @@ bool controlMetaSwapped()
 #endif
 }
 
-/** Fills the modifier flags of event arguments from the physical keys held. */
+/** @brief Fills the modifier flags of event arguments from the physical keys held. */
 template <class Args> void fillModifiers(Args &args, Qt::KeyboardModifiers modifiers)
 {
     const bool swapped = controlMetaSwapped();
@@ -43,7 +43,7 @@ template <class Args> void fillModifiers(Args &args, Qt::KeyboardModifiers modif
     args.shift = modifiers.testFlag(Qt::ShiftModifier);
 }
 
-/** Whether a key is a modifier. */
+/** @brief Whether a key is a modifier. */
 bool isModifierKey(int key)
 {
     switch (key)
@@ -61,7 +61,7 @@ bool isModifierKey(int key)
     }
 }
 
-/** Identifies a modifier key and its side from native key data. */
+/** @brief Identifies a modifier key and its side from native key data. */
 std::optional<SDL_Keycode> nativeModifierKey(const QKeyEvent &event)
 {
 #ifdef Q_OS_WIN
@@ -137,7 +137,7 @@ std::optional<SDL_Keycode> nativeModifierKey(const QKeyEvent &event)
 #endif
 }
 
-/** Maps keys on the numeric keypad, which Qt marks with KeypadModifier. */
+/** @brief Maps keys on the numeric keypad, which Qt marks with KeypadModifier. */
 std::optional<SDL_Keycode> keypadKey(int key)
 {
     // SDL orders the keypad digits 1-9, then 0
@@ -167,7 +167,7 @@ std::optional<SDL_Keycode> keypadKey(int key)
     }
 }
 
-/** Maps a shifted symbol back to the key it is typed with on a US layout. */
+/** @brief Maps a shifted symbol back to the key it is typed with on a US layout. */
 std::optional<SDL_Keycode> unshiftedUsKey(int key)
 {
     switch (key)
@@ -219,7 +219,7 @@ std::optional<SDL_Keycode> unshiftedUsKey(int key)
     }
 }
 
-/** Maps Qt's non-printable keys. */
+/** @brief Maps Qt's non-printable keys. */
 std::optional<SDL_Keycode> specialKey(int key)
 {
     if (key >= Qt::Key_F1 && key <= Qt::Key_F12) return SDLK_F1 + (key - Qt::Key_F1);

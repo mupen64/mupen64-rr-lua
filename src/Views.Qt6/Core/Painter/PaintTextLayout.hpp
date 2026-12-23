@@ -20,14 +20,17 @@
 struct PaintTextParams;
 
 /**
- * @brief Lays out text the way QCanvasPainter::fillText() does, for measuring and hit testing without a canvas.
+ * @brief Lays out text the way `QCanvasPainter::fillText()` does, for measuring and hit testing without a canvas.
  * @note Coordinates are relative to the layout, before the vertical offset or fit transform that places it in a rect.
- * Positions are UTF-16 positions in the text as given, before canvasText() converts its line breaks.
+ * Positions are UTF-16 positions in the text as given, before `canvasText()` converts its line breaks.
  */
 class PaintTextLayout
 {
   public:
     /**
+     * @brief Lays out the text.
+     * @param text The text to lay out.
+     * @param params The font and line height to lay it out with.
      * @param width The line width, or nullopt for one unwrapped, left-aligned line per paragraph.
      * @param maxLines The most lines to lay out; non-positive for no limit.
      */
@@ -36,29 +39,32 @@ class PaintTextLayout
     PaintTextLayout(const PaintTextLayout &) = delete;
     PaintTextLayout &operator=(const PaintTextLayout &) = delete;
 
-    /** The canvas line height adjustment for `params.lineHeight`. */
+    /** @brief The canvas line height adjustment for `params.lineHeight`. */
     static double lineHeightOffset(const PaintTextParams &params);
-    /** Converts line breaks to U+2028, the only one the canvas breaks lines at. */
+    /** @brief Converts line breaks to U+2028, the only one the canvas breaks lines at. */
     static QString canvasText(QStringView text);
 
     int lineCount() const { return m_layout.lineCount(); }
-    /** The box of line `index`'s text, excluding trailing whitespace. */
+    /** @brief The box of line `index`'s text, excluding trailing whitespace. */
     QRectF lineRect(int index) const;
-    /** The widest line, including trailing whitespace. */
+    /** @brief The widest line, including trailing whitespace. */
     double width() const;
-    /** The bottom of the last line. */
+    /** @brief The bottom of the last line. */
     double height() const;
-    /** The first line's baseline. */
+    /** @brief The first line's baseline. */
     double baseline() const;
-    /** Whether `maxLines` cut off some of the text. */
+    /** @brief Whether `maxLines` cut off some of the text. */
     bool truncated() const { return m_truncated; }
 
-    /** The vertical offset of the layout in a box of height `boxHeight`, by the params' baseline. */
+    /** @brief The vertical offset of the layout in a box of height `boxHeight`, by the params' baseline. */
     double verticalOffset(double boxHeight) const;
-    /** Maps the layout into `rect` like the fit option: scaled down uniformly, then aligned; needs a nullopt width. */
+    /**
+     * @brief Maps the layout into `rect` like the fit option: scaled down uniformly, then aligned; needs a nullopt
+     * width.
+     */
     QTransform fitTransform(const QRectF &rect) const;
 
-    /** The result of hitTest(). */
+    /** @brief The result of hitTest(). */
     struct Hit
     {
         // UTF-16 cursor position in the text
@@ -68,10 +74,10 @@ class PaintTextLayout
         // whether the point lies on the line's text
         bool inside;
     };
-    /** The cursor position nearest to `point`; requires at least one line. */
+    /** @brief The cursor position nearest to `point`; requires at least one line. */
     Hit hitTest(QPointF point) const;
 
-    /** The result of caret(). */
+    /** @brief The result of caret(). */
     struct Caret
     {
         // top of the cursor
@@ -79,11 +85,11 @@ class PaintTextLayout
         // zero-based line
         int line;
     };
-    /** The top of the cursor at UTF-16 position `position`; requires at least one line. */
+    /** @brief The top of the cursor at UTF-16 position `position`; requires at least one line. */
     Caret caret(qsizetype position) const;
 
   private:
-    /** Maps between positions in the given text and the canvas text. */
+    /** @brief Maps between positions in the given text and the canvas text. */
     qsizetype toGiven(qsizetype position) const;
     qsizetype toCanvas(qsizetype position) const;
 

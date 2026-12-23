@@ -22,36 +22,39 @@
 
 class PaintImageStore;
 
-/** Records image operations on the GUI thread, to be applied in order by the renderer. */
+/** @brief Records image operations on the GUI thread, to be applied in order by the renderer. */
 class PaintImageQueue
 {
   public:
-    /** Queues a transparent image of the given pixel size and returns its id. */
+    /** @brief Queues a transparent image of the given pixel size and returns its id. */
     PaintImageId create(QSize size);
 
-    /** Queues an image holding a decoded picture and returns its id. */
+    /** @brief Queues an image holding a decoded picture and returns its id. */
     PaintImageId upload(QImage image);
 
-    /** Starts recording a paint onto an image, inside any paint already recording; finish with endPaint() or
-     * discardPaint(). */
+    /**
+     * @brief Starts recording a paint onto an image, inside any paint already recording; finish with endPaint() or
+     * discardPaint().
+     */
     PaintCommandBuffer &beginPaint(PaintImageId id);
 
-    /** Queues the innermost paint started by beginPaint(). */
+    /** @brief Queues the innermost paint started by beginPaint(). */
     void endPaint();
 
-    /** Drops the innermost paint started by beginPaint(). */
+    /** @brief Drops the innermost paint started by beginPaint(). */
     void discardPaint();
 
-    /** Whether a paint is being recorded. */
+    /** @brief Whether a paint is being recorded. */
     bool isPainting() const { return !m_paints.empty(); }
 
     /**
      * @brief Queues an image's release, dropping its pending operations.
+     * @param id The image to release.
      * @param drawn Whether pending drawing uses the image; its operations are then kept.
      */
     void destroy(PaintImageId id, bool drawn);
 
-    /** Whether no operations are pending. */
+    /** @brief Whether no operations are pending. */
     bool isEmpty() const { return m_ops.empty(); }
 
     /**
@@ -69,28 +72,28 @@ class PaintImageQueue
         std23::function_ref<void(QCanvasOffscreenCanvas &)> beginCanvas, std23::function_ref<void()> endCanvas) const;
 
   private:
-    /** Creates a transparent image. */
+    /** @brief Creates a transparent image. */
     struct OpCreate
     {
         PaintImageId id;
         QSize size;
     };
 
-    /** Creates an image holding a decoded picture. */
+    /** @brief Creates an image holding a decoded picture. */
     struct OpUpload
     {
         PaintImageId id;
         QImage image;
     };
 
-    /** Replays commands onto an image, on top of its existing contents. */
+    /** @brief Replays commands onto an image, on top of its existing contents. */
     struct OpPaint
     {
         PaintImageId id;
         std::unique_ptr<PaintCommandBuffer> commands;
     };
 
-    /** Releases an image. */
+    /** @brief Releases an image. */
     struct OpDestroy
     {
         PaintImageId id;
@@ -98,7 +101,7 @@ class PaintImageQueue
 
     using Op = std::variant<OpCreate, OpUpload, OpPaint, OpDestroy>;
 
-    /** A paint being recorded; an id of 0 means its image was destroyed, so it's dropped when it ends. */
+    /** @brief A paint being recorded; an id of 0 means its image was destroyed, so it's dropped when it ends. */
     struct Paint
     {
         PaintImageId id;
@@ -109,13 +112,13 @@ class PaintImageQueue
 
     static PaintImageId opId(const Op &op);
 
-    /** Pops the innermost paint, queueing it if keep is set, then retries the destroys waiting on it. */
+    /** @brief Pops the innermost paint, queueing it if keep is set, then retries the destroys waiting on it. */
     void finishPaint(bool keep);
 
-    /** Whether a queued paint operation draws an image. */
+    /** @brief Whether a queued paint operation draws an image. */
     bool queuedPaintsDraw(PaintImageId id) const;
 
-    /** Moves the buffers of paint operations into the spare pool. */
+    /** @brief Moves the buffers of paint operations into the spare pool. */
     void recycleBuffers();
 
     std::unique_ptr<PaintCommandBuffer> takeBuffer();

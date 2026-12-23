@@ -71,6 +71,13 @@ enum class PluginID : uint8_t
     NumPlugins,
 };
 
+/**
+ * @brief Looks up functions from a builtin plugin.
+ *
+ * @param id The ID of the plugin.
+ * @param symbol The symbol to look up.
+ * @return void* A pointer to an internal function.
+ */
 void *builtin_dlsym(PluginID id, const char *symbol);
 
 } // namespace BuiltinTAS

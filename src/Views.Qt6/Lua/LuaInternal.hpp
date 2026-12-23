@@ -21,57 +21,57 @@ namespace LuaInternal
 inline constexpr const char *INSTANCE_KEY = "__lua_instance";
 
 /**
- * Retrieves the LuaInstance owning the given Lua state.
+ * @brief Retrieves the LuaInstance owning the given Lua state.
  */
 LuaInstance *getInstance(lua_State *L);
 
 /**
- * Registers the global functions.
+ * @brief Registers the global functions.
  */
 void registerGlobalAPIs(sol::state_view &lua);
 
 /**
- * Registers the `emu` table.
+ * @brief Registers the `emu` table.
  */
 void registerEmuAPIs(sol::state_view &lua);
 
 /**
- * Registers the `memory` table.
+ * @brief Registers the `memory` table.
  */
 void registerMemoryAPIs(sol::state_view &lua);
 
 /**
- * Registers the `joypad` table.
+ * @brief Registers the `joypad` table.
  */
 void registerJoypadAPIs(sol::state_view &state);
 
 /**
- * Registers the `debugger` table.
+ * @brief Registers the `debugger` table.
  */
 void registerDebuggerAPIs(sol::state_view &lua);
 
 /**
- * Registers the `movie` table.
+ * @brief Registers the `movie` table.
  */
 void registerMovieAPIs(sol::state_view &lua);
 
 /**
- * Registers the `savestate` table.
+ * @brief Registers the `savestate` table.
  */
 void registerSavestateAPIs(sol::state_view &lua);
 
 /**
- * Registers the `clipboard` table.
+ * @brief Registers the `clipboard` table.
  */
 void registerClipboardAPIs(sol::state_view &lua);
 
 /**
- * Registers the `painter` table.
+ * @brief Registers the `painter` table.
  */
 void registerPainterAPIs(sol::state_view &lua);
 
 /**
- * Registers the `input` table.
+ * @brief Registers the `input` table.
  */
 void registerInputAPIs(sol::state_view &lua);
 

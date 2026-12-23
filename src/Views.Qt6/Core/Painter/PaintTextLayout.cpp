@@ -52,7 +52,7 @@ Qt::Alignment toQtAlignment(QCanvasPainter::TextAlign align)
     }
 }
 
-/** Font size in canvas units, which are device-independent pixels at 96 DPI. */
+/** @brief Font size in canvas units, which are device-independent pixels at 96 DPI. */
 double fontPixelSize(const QFont &font)
 {
     return font.pixelSize() > 0 ? font.pixelSize() : font.pointSizeF() * 96.0 / 72.0;

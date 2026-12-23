@@ -11,6 +11,9 @@
 
 namespace QtWindowAPI
 {
+/**
+ * @brief Returns a table containing the windowing functions.
+ */
 const M64RRSpec::WindowingAPI &functions();
 
 /**

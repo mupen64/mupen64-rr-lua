@@ -18,7 +18,7 @@
 
 #include "Painter/PaintImageQueue.hpp"
 
-/** Holds a display's Lua images on the GPU; only used on the render thread. */
+/** @brief Holds a display's Lua images on the GPU; only used on the render thread. */
 class PaintImageStore
 {
   public:
@@ -29,30 +29,30 @@ class PaintImageStore
      */
     QCanvasOffscreenCanvas *create(QCanvasPainter *painter, PaintImageId id, QSize size);
 
-    /** Destroys an image's canvas, keeping it until the live buffer no longer draws it. */
+    /** @brief Destroys an image's canvas, keeping it until the live buffer no longer draws it. */
     void destroy(PaintImageId id);
 
-    /** Sets the buffers on display, releasing destroyed images that they don't draw. */
+    /** @brief Sets the buffers on display, releasing destroyed images that they don't draw. */
     void setLiveBuffers(std::span<const PaintCommandBuffer *const> buffers);
 
-    /** Keeps an uploaded picture's texture until releaseDeferred(), as drawing it into a canvas is deferred. */
+    /** @brief Keeps an uploaded picture's texture until releaseDeferred(), as drawing it into a canvas is deferred. */
     void addUpload(const QCanvasImage &source) { m_uploads.push_back(source); }
 
-    /** Releases upload textures and destroyed canvases; call once the frame that drew them is submitted. */
+    /** @brief Releases upload textures and destroyed canvases; call once the frame that drew them is submitted. */
     void releaseDeferred(QCanvasPainter *painter);
 
-    /** Destroys every canvas and upload texture. */
+    /** @brief Destroys every canvas and upload texture. */
     void clear(QCanvasPainter *painter);
 
-    /** The canvas for an image, or nullptr if it has none. */
+    /** @brief The canvas for an image, or nullptr if it has none. */
     QCanvasOffscreenCanvas *canvas(PaintImageId id);
 
-    /** Registers an image's canvas with the painter for drawing, or returns nullopt if it has none. */
+    /** @brief Registers an image's canvas with the painter for drawing, or returns nullopt if it has none. */
     std::optional<QCanvasImage> image(
         QCanvasPainter *painter, PaintImageId id, QCanvasPainter::ImageFlags flags = {}) const;
 
   private:
-    /** Removes an image's canvas, keeping it until releaseDeferred() as drawing it into a canvas is deferred. */
+    /** @brief Removes an image's canvas, keeping it until releaseDeferred() as drawing it into a canvas is deferred. */
     void release(PaintImageId id);
 
     std::unordered_map<PaintImageId, QCanvasOffscreenCanvas> m_canvases;

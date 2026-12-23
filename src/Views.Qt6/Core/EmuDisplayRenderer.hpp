@@ -24,7 +24,7 @@ class EmuDisplay;
 class PaintCommandBuffer;
 class VideoSource;
 
-/** Renderer underlying EmuDisplay; handles both game rendering and painting. */
+/** @brief Renderer underlying EmuDisplay; handles both game rendering and painting. */
 class EmuDisplayRenderer : public QCanvasPainterItemRenderer
 {
   public:

@@ -23,8 +23,9 @@ class VideoSource
 {
   public:
     /**
-     * @brief Locks out readers. Hold this while loading or unloading the video plugin, and while calling
-     * setFunctions().
+     * @brief Locks out readers.
+     *
+     * Hold this while loading or unloading the video plugin, and while calling setFunctions().
      */
     [[nodiscard]] std::unique_lock<std::mutex> lock() { return std::unique_lock(m_mutex); }
 

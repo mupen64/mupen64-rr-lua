@@ -29,7 +29,9 @@ bool matches(const QKeyEvent &event, QKeyCombination combo);
 
 /**
  * @brief Whether a key press can represent the given combination, from its precomputed possibleKeys().
+ * @param candidates The press's possibleKeys().
  * @param keypad Whether the press came from the numpad, i.e. the event's own modifiers include KeypadModifier.
+ * @param combo The combination to match.
  */
 bool matches(const QList<QKeyCombination> &candidates, bool keypad, QKeyCombination combo);
 } // namespace KeyMapping

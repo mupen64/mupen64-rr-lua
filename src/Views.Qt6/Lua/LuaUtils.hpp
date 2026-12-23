@@ -28,7 +28,7 @@ template <StrUtils::StringLiteral Name, auto Fn> inline constexpr luaL_Reg reg{N
 template <StrUtils::StringLiteral Name, auto... Fns>
 inline constexpr luaL_Reg reg_overload{Name, &sol::c_call<sol::wrap<decltype(Fns), Fns>...>};
 
-/** Creates the global table `name` holding the given functions. */
+/** @brief Creates the global table `name` holding the given functions. */
 inline void createNamedFunctionTable(sol::state_view &lua, const char *name, std::initializer_list<luaL_Reg> entries)
 {
     sol::stack_table table(lua, sol::new_table{0, static_cast<int>(entries.size())});
@@ -37,7 +37,7 @@ inline void createNamedFunctionTable(sol::state_view &lua, const char *name, std
     table.pop();
 }
 
-/** Sets the given functions as globals. */
+/** @brief Sets the given functions as globals. */
 inline void setGlobalFunctions(sol::state_view &lua, std::initializer_list<luaL_Reg> entries)
 {
     for (const auto &entry : entries) lua.set(entry.name, entry.func);

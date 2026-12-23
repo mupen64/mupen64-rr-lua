@@ -31,7 +31,7 @@ sol::protected_function getInspect(sol::state_view &lua)
     return (*inspectLib)["inspect"];
 }
 
-/** Formats an inspect() result as Windows does: unquoted, or the error message if inspect failed. */
+/** @brief Formats an inspect() result as Windows does: unquoted, or the error message if inspect failed. */
 std::string formatInspected(const sol::protected_function_result &result, std::string_view quotes)
 {
     if (!result.valid())

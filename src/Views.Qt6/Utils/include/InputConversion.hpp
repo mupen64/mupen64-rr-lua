@@ -17,7 +17,7 @@
 
 #include <Common.Views/LuaEventArgs.hpp>
 
-/** Conversions from Qt input events for the Lua API, matching the Win32 frontend. */
+/** @brief Conversions from Qt input events for the Lua API, matching the Win32 frontend. */
 namespace InputConversion
 {
 

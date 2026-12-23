@@ -57,7 +57,10 @@ class EmuShortcutModel : public QAbstractListModel
     };
     Q_ENUM(Role)
 
-    /** @param manager Owns the model, and resolves the parent menus of inserted actions. */
+    /**
+     * @brief Creates an empty model; the manager fills it.
+     * @param manager Owns the model, and resolves the parent menus of inserted actions.
+     */
     explicit EmuShortcutModel(EmuActionManager *manager);
 
     int count() const;

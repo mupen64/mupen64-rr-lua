@@ -59,7 +59,7 @@ void pushEventArgs(lua_State *L, const LuaMouseEventArgs &args)
 constexpr std::array<std::string_view, 8> ANCHORS{
     "left", "right", "top", "bottom", "left_full", "right_full", "top_full", "bottom_full"};
 
-/** Reads `table[key]` as a `T`; `name` names the option in errors. */
+/** @brief Reads `table[key]` as a `T`; `name` names the option in errors. */
 template <class T, class Table> T requiredOption(const Table &table, const char *key, std::string_view name)
 {
     auto value = table.template get<sol::optional<T>>(key);
@@ -67,7 +67,7 @@ template <class T, class Table> T requiredOption(const Table &table, const char 
     return *std::move(value);
 }
 
-/** Like requiredOption, but returns `fallback` when the option is nil. */
+/** @brief Like requiredOption, but returns `fallback` when the option is nil. */
 template <class T, class Table> T optionalOption(const Table &table, const char *key, T fallback)
 {
     if (!table[key].valid()) return fallback;

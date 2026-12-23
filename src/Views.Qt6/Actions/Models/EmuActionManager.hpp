@@ -42,8 +42,9 @@ class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-
 
   public:
     /**
-     * @brief The key of the implicit menu holding all built-in items. It is registered first, never removed, and
-     * never displayed; its children are the menu bar's menus.
+     * @brief The key of the implicit menu holding all built-in items.
+     *
+     * It is registered first, never removed, and never displayed; its children are the menu bar's menus.
      */
     //% "Mupen64"
     static constexpr QStringView AppKey = u"" QT_TRID_NOOP("mupen64");

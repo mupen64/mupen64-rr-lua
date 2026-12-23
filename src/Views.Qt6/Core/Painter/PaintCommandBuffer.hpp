@@ -24,10 +24,10 @@
 #include <QtCanvasPainter/QCanvasPainter>
 #include <QtCanvasPainter/QCanvasPath>
 
-/** Identifies a Lua image within one display; 0 is never a valid id. */
+/** @brief Identifies a Lua image within one display; 0 is never a valid id. */
 using PaintImageId = uint32_t;
 
-/** Identifies a drawing layer within one display; 0 is never a valid id. */
+/** @brief Identifies a drawing layer within one display; 0 is never a valid id. */
 using PaintLayerId = uint64_t;
 
 class PaintImageStore;
@@ -42,6 +42,7 @@ struct PaintStrokeParams
 
     // TODO: dashes when Qt Canvas Painter implements them
 };
+
 // analogous to Lua PainterTextStyle
 struct PaintTextParams
 {
@@ -71,9 +72,10 @@ struct PaintImageParams
     QColor tint{Qt::white};
 };
 
-/** Fill or stroke paint: a solid color or a gradient brush. */
+/** @brief Fill or stroke paint: a solid color or a gradient brush. */
 using PaintStyle = std::variant<QColor, QCanvasBrush>;
 
+/** @brief Stores commands that can be replayed onto a `QCanvasPainter`. */
 class PaintCommandBuffer
 {
   public:
@@ -84,21 +86,23 @@ class PaintCommandBuffer
      */
     void reset();
 
-    /** Whether no commands have been recorded. */
+    /** @brief Whether no commands have been recorded. */
     bool isEmpty() const { return m_commands.empty(); }
 
     /**
-     * @brief Replays all recorded commands to a QCanvasPainter whose target is targetSize large.
+     * @brief Replays all recorded commands to a QCanvasPainter whose target is `targetSize` large.
+     * @param painter The painter to replay to.
+     * @param targetSize The size of the painter's target.
      * @param base Maps recorded coordinates to the target's, e.g. a device pixel ratio scale.
      * @param images Resolves image draws; they are skipped without it.
      */
     void replay(QCanvasPainter *painter, QSizeF targetSize, const QTransform &base = QTransform(),
         const PaintImageStore *images = nullptr) const;
 
-    /** Appends the ids of every image drawn, possibly with repeats. */
+    /** @brief Appends the ids of every image drawn, possibly with repeats. */
     void collectImages(std::vector<PaintImageId> &ids) const;
 
-    /** Whether an image is drawn. */
+    /** @brief Whether an image is drawn. */
     bool drawsImage(PaintImageId id) const;
 
     // UTILITY OPERATIONS
@@ -136,7 +140,7 @@ class PaintCommandBuffer
     // ===================================
 
     void save();
-    /** Returns false if there is no matching save(). */
+    /** @brief Returns false if there is no matching save(). */
     bool restore();
 
     QTransform transform() const;
@@ -145,7 +149,7 @@ class PaintCommandBuffer
     double alpha() const;
     void setAlpha(double alpha);
 
-    /** Device-space clip, or nullopt if unclipped. */
+    /** @brief Device-space clip, or nullopt if unclipped. */
     std::optional<QRectF> clip() const;
     void addClip(QRectF rect);
 
@@ -178,23 +182,23 @@ class PaintCommandBuffer
   private:
     struct TextRun;
 
-    /** Draws a text run under a fill command's transform, using the current fill style. */
+    /** @brief Draws a text run under a fill command's transform, using the current fill style. */
     static void replayText(QCanvasPainter *painter, const TextRun &run, const QTransform &transform);
 
-    /** Resets the state stack to its base entry. */
+    /** @brief Resets the state stack to its base entry. */
     void resetStack();
 
     // TRACKED STATE
     // =============================
 
-    /** Text queued on the current path. */
+    /** @brief Text queued on the current path. */
     struct TextRun
     {
         QString text;
         QRectF rect;
         PaintTextParams params;
     };
-    /** The current state of the transform stack. */
+    /** @brief The current state of the transform stack. */
     struct StackState
     {
         QTransform transform;
@@ -205,19 +209,19 @@ class PaintCommandBuffer
     // COMMANDS
     // =============================
 
-    /** Clears the whole target, ignoring the clip. */
+    /** @brief Clears the whole target, ignoring the clip. */
     struct CmdClear
     {
         QColor color;
     };
 
-    /** Replaces the clip with a device-space rect, or removes it if empty. */
+    /** @brief Replaces the clip with a device-space rect, or removes it if empty. */
     struct CmdSetClip
     {
         std::optional<QRectF> rect;
     };
 
-    /** Fills a range of m_path, then draws a range of m_textRuns. */
+    /** @brief Fills a range of m_path, then draws a range of m_textRuns. */
     struct CmdFill
     {
         QTransform transform;
@@ -229,7 +233,7 @@ class PaintCommandBuffer
         size_t textCount;
     };
 
-    /** Strokes a range of m_path. */
+    /** @brief Strokes a range of m_path. */
     struct CmdStroke
     {
         QTransform transform;
@@ -240,7 +244,7 @@ class PaintCommandBuffer
         qsizetype pathCount;
     };
 
-    /** Draws an image, in nine slices if center is set. */
+    /** @brief Draws an image, in nine slices if center is set. */
     struct CmdImage
     {
         QTransform transform;

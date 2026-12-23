@@ -48,30 +48,30 @@ class LuaWindow : public QObject
     Q_OBJECT
 
   public:
-    /** A handle to an existing display, such as the main window's. */
+    /** @brief A handle to an existing display, such as the main window's. */
     LuaWindow(LuaInstance *owner, EmuDisplay *display);
-    /** A script-owned window; takes ownership of `host`, which is hidden on close and deleted with this. */
+    /** @brief A script-owned window; takes ownership of `host`, which is hidden on close and deleted with this. */
     LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host);
     ~LuaWindow() override;
 
     LuaInstance *owner() const { return m_owner; }
     EmuDisplay *display() const { return m_display; }
-    /** The script's id for the window; empty for the main window. */
+    /** @brief The script's id for the window; empty for the main window. */
     const std::string &id() const { return m_id; }
-    /** The window this owns, or null for the main window. */
+    /** @brief The window this owns, or null for the main window. */
     LuaWindowHost *host() const { return m_host.get(); }
     bool isClosed() const { return m_closed; }
 
-    /** The drawing area's actual size; for a hidden main display, the size last requested. */
+    /** @brief The drawing area's actual size; for a hidden main display, the size last requested. */
     QSize size() const;
-    /** Resizes the drawing area; does nothing for the main window while no ROM is running. */
+    /** @brief Resizes the drawing area; does nothing for the main window while no ROM is running. */
     void resize(QSize size);
 
-    /** Pushes this window's userdata, which is the same object on every call. */
+    /** @brief Pushes this window's userdata, which is the same object on every call. */
     void push(lua_State *L);
 
     void addHandler(LuaWindowEvent key, const sol::main_reference &func);
-    /** Returns false if `func` was not registered for `key`. */
+    /** @brief Returns false if `func` was not registered for `key`. */
     bool removeHandler(LuaWindowEvent key, const sol::main_reference &func);
 
     /**
@@ -80,40 +80,43 @@ class LuaWindow : public QObject
      */
     bool close();
 
-    /** Drops every Lua reference; call before the owner's Lua state is closed. */
+    /** @brief Drops every Lua reference; call before the owner's Lua state is closed. */
     void releaseLua();
 
     /**
      * @brief Runs the `atpaint` handlers into this window's drawing layer, if a paint is due.
+     * @param now The current time, checked against the target frame rate.
      * @param force Paints even if the target frame rate says it isn't due.
      * @return Whether a paint was due, even if there was nothing to paint.
      */
     bool paint(std::chrono::steady_clock::time_point now, bool force);
 
-    /** The target paint rate, or nullopt to paint on every tick of the paint clock. */
+    /** @brief The target paint rate, or nullopt to paint on every tick of the paint clock. */
     std::optional<double> targetFps() const { return m_targetFps; }
-    /** Ignores non-finite and non-positive rates. */
+    /** @brief Ignores non-finite and non-positive rates. */
     void setTargetFps(std::optional<double> fps);
 
-    /** Registers the `Window` type. */
+    /** @brief Registers the `Window` type. */
     static void registerType(sol::state_view &lua);
 
-    /** `emu.create_window`: creates and shows a script-owned window. See `WindowOptions` in `api.lua`. */
+    /** @brief `emu.create_window`: creates and shows a script-owned window. See `WindowOptions` in `api.lua`. */
     static sol::stack_object luaCreate(sol::this_state L, const sol::stack_table &options);
 
   private:
     /**
      * @brief Calls the handlers for `key` with the top `nargs` stack values; stops the script on error.
+     * @param key The event whose handlers to call.
+     * @param nargs The number of stack values to pass to each handler.
      * @param aroundEach Wraps each handler. See LuaHandlerList::AroundEach.
      * @param onError Runs after a handler fails, before the error is logged.
      */
     bool invokeHandlers(LuaWindowEvent key, int nargs, const LuaHandlerList::AroundEach &aroundEach = {},
         const std::function<void()> &onError = {});
-    /** Removes this window's drawing layer from the display, if it has one. */
+    /** @brief Removes this window's drawing layer from the display, if it has one. */
     void removePaintLayer();
     void onKeyInput(const LuaKeyEventArgs &args);
     void onMouseInput(const LuaMouseEventArgs &args);
-    /** Drops the connections to the display and host; the rest go when this is destroyed. */
+    /** @brief Drops the connections to the display and host; the rest go when this is destroyed. */
     void disconnectSignals();
 
     struct DeleteLater

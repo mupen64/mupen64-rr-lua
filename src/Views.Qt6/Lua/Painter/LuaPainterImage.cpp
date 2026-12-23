@@ -39,7 +39,7 @@ EmuDisplay *activeDisplay(lua_State *L)
     return display;
 }
 
-/** Decodes `reader`'s first image onto the active display, returning `image, nil` or `nil, message`. */
+/** @brief Decodes `reader`'s first image onto the active display, returning `image, nil` or `nil, message`. */
 std::tuple<sol::object, sol::object> decode(sol::this_state L, QImageReader &reader, std::string_view operation)
 {
     const auto failure = [&](const QString &message) {

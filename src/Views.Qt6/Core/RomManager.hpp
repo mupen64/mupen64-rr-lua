@@ -22,7 +22,7 @@
 
 #include "Core/Types.hpp"
 
-// Read-only object encapsulating pre-loaded data for a single ROM.
+/** @brief Read-only object encapsulating pre-loaded data for a single ROM. */
 class RomData : public QObject
 {
     Q_OBJECT

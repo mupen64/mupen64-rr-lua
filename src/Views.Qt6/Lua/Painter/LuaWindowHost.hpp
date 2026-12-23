@@ -26,18 +26,18 @@ class LuaWindowHost : public QQuickWindow
 
     EmuDisplay *display() const { return m_display; }
 
-    /** Whether the user can close the window; when false, close requests are ignored. */
+    /** @brief Whether the user can close the window; when false, close requests are ignored. */
     bool isClosable() const { return m_closable; }
     void setClosable(bool closable) { m_closable = closable; }
 
-    /** Resizes the window's client area; it stays at this size unless the window is maximizable. */
+    /** @brief Resizes the window's client area; it stays at this size unless the window is maximizable. */
     void setClientSize(QSize size);
 
-    /** Moves the window beside its transient parent: `side` is "left", "right", "top" or "bottom". */
+    /** @brief Moves the window beside its transient parent: `side` is "left", "right", "top" or "bottom". */
     void placeBeside(std::string_view side);
 
   signals:
-    /** Emitted when the user asks to close a closable window. The window stays open; the receiver decides. */
+    /** @brief Emitted when the user asks to close a closable window. The window stays open; the receiver decides. */
     void closeRequested();
 
   protected:

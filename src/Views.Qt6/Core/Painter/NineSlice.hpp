@@ -12,17 +12,17 @@
 #include <QRectF>
 #include <QTransform>
 
-/** Splits image draws into nine slices, snapped to device pixels; ported from the Win32 painter. */
+/** @brief Splits image draws into nine slices, snapped to device pixels. */
 namespace NineSlice
 {
-/** A part of the image and where to draw it. */
+/** @brief A part of the image and where to draw it. */
 struct Slice
 {
     QRectF source;
     QRectF destination;
 };
 
-/** Up to nine slices. */
+/** @brief Up to nine slices. */
 struct SliceList
 {
     std::array<Slice, 9> slices;
@@ -34,12 +34,14 @@ struct SliceList
 
 /**
  * @brief Rounds a coordinate to the nearest device pixel along one axis.
+ * @param coordinate The coordinate to round.
  * @param scale,translation Map the coordinate to device pixels.
  */
 double snapCoordinate(double coordinate, double scale, double translation);
 
 /**
  * @brief Snaps one axis of a nine-slice destination to device pixels, shrinking the corners if they overflow.
+ * @param start,innerStart,innerEnd,end The axis's outer and inner edges, in order.
  * @param scale,translation Map coordinates to device pixels.
  * @return The snapped start, innerStart, innerEnd and end.
  */
@@ -48,7 +50,9 @@ std::array<double, 4> snapAxis(
 
 /**
  * @brief Splits a nine-sliced draw of source into destination.
+ * @param source The image rectangle to draw.
  * @param center The center rectangle, within source.
+ * @param destination The rectangle to draw into.
  * @param transform The drawing transform; corners keep their size in the space it maps to.
  * @param deviceTransform Maps destination coordinates to device pixels, for snapping.
  */

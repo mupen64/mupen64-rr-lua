@@ -13,12 +13,18 @@
 #include <Core/Plugin.hpp>
 #include "BuiltinTAS.hpp"
 
+/**
+ * @brief Thrown when a plugin fails to load.
+ */
 class PluginLoadFailed : std::runtime_error
 {
   public:
     using std::runtime_error::runtime_error;
 };
 
+/**
+ * @brief A plugin. It may be built-in or dynamically loaded.
+ */
 class Plugin
 {
   public:
@@ -43,17 +49,17 @@ class Plugin
     void send_event(M64RRSpec::Event event);
 
     /**
-     * \brief Gets the plugin's path
+     * @brief Gets the plugin's path
      */
     auto path() const { return m_path; }
 
     /**
-     * \brief Gets the plugin's name
+     * @brief Gets the plugin's name
      */
     auto name() const { return m_name; }
 
     /**
-     * \brief Gets the plugin's type
+     * @brief Gets the plugin's type
      */
     auto type() const { return m_type; }
 

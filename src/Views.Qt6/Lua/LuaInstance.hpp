@@ -84,40 +84,41 @@ class LuaInstance : public QObject
 
     lua_State *state() const { return m_lua ? m_lua->lua_state() : nullptr; }
 
-    /** The message handler that handlers and callbacks pass errors through. */
+    /** @brief The message handler that handlers and callbacks pass errors through. */
     const sol::reference &messageHandler() const { return m_messageHandler; }
 
-    /** The display that `emu.main_window()` wraps; takes effect from the next start. */
+    /** @brief The display that `emu.main_window()` wraps; takes effect from the next start. */
     void setMainDisplay(EmuDisplay *display);
 
-    /** This script's handle to the main window, or null if the script is not running. */
+    /** @brief This script's handle to the main window, or null if the script is not running. */
     LuaWindow *mainWindow();
 
-    /** The window whose handlers are running, else the main window; null if the script is not running. */
+    /** @brief The window whose handlers are running, else the main window; null if the script is not running. */
     LuaWindow *activeWindow();
-    /** Sets the window whose handlers are running, or null for none; returns the previous one, for restoring. */
+    /** @brief Sets the window whose handlers are running, or null for none; returns the previous one, for restoring. */
     LuaWindow *setActiveWindow(LuaWindow *window) { return std::exchange(m_activeWindow, window); }
 
     EmuDisplay *mainDisplay() const { return m_mainDisplay; }
 
-    /** Whether stop() is running; scripts can't create windows then. */
+    /** @brief Whether stop() is running; scripts can't create windows then. */
     bool isStopping() const { return m_stopping; }
 
-    /** Stops the script once the current Lua call returns, without reporting the error that unwinds it. */
+    /** @brief Stops the script once the current Lua call returns, without reporting the error that unwinds it. */
     void requestStop();
 
-    /** The script-owned window with this id, including closed ones, or null. */
+    /** @brief The script-owned window with this id, including closed ones, or null. */
     LuaWindow *findWindow(std::string_view id) const;
-    /** Takes ownership of a script-owned window until the script stops. */
+    /** @brief Takes ownership of a script-owned window until the script stops. */
     LuaWindow *addWindow(std::unique_ptr<LuaWindow> window);
 
     /**
      * @brief Paints the main window and this script's windows that are due.
+     * @param now The current time, checked against each window's target frame rate.
      * @param force Paints every window, ignoring target frame rates.
      */
     void paintWindows(std::chrono::steady_clock::time_point now, bool force);
 
-    /** Input polls since this instance started (emu.inputcount). */
+    /** @brief Input polls since this instance started (emu.inputcount). */
     quint64 inputCount() const;
 
     Q_INVOKABLE bool start();
@@ -130,17 +131,17 @@ class LuaInstance : public QObject
     void setHint(std::string_view key, std::string_view value);
 
     void addHandler(LuaEvent key, const sol::main_reference &func);
-    /** Returns false if `func` was not registered for `key`. */
+    /** @brief Returns false if `func` was not registered for `key`. */
     bool removeHandler(LuaEvent key, const sol::main_reference &func);
 
     template <LuaEvent Key, class... Args> void dispatchEvent(Args &&...args);
 
-    /** Logs an error raised by a handler or callback. */
+    /** @brief Logs an error raised by a handler or callback. */
     void logScriptError(const sol::error &err);
 
-    /** Holds a one-shot callback until it is invoked or the script stops; returns its id. */
+    /** @brief Holds a one-shot callback until it is invoked or the script stops; returns its id. */
     uint64_t addPendingCallback(const sol::main_reference &func);
-    /** Calls a pending callback with the top `nargs` values on the Lua stack, then pops them. */
+    /** @brief Calls a pending callback with the top `nargs` values on the Lua stack, then pops them. */
     void invokePendingCallback(uint64_t id, int nargs);
 
   signals:
@@ -152,14 +153,14 @@ class LuaInstance : public QObject
     void lastErrorChanged();
     void logAdded(QStringView text);
     void errorOccurred(QStringView error);
-    /** The number of handlers registered for `key` changed by `delta`. */
+    /** @brief The number of handlers registered for `key` changed by `delta`. */
     void handlerCountChanged(LuaEvent key, int delta);
     void started();
     void stopped();
 
   private:
     /**
-     * Invokes the handlers for an event, using the top `nargs` arguments on the Lua stack as parameters.
+     * @brief Invokes the handlers for an event, using the top `nargs` arguments on the Lua stack as parameters.
      * @param key the event
      * @param nargs the number of arguments
      */

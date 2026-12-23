@@ -58,7 +58,7 @@ template <typename T> using OptionalArg = std::variant<sol::lua_nil_t, T>;
 template <typename Object>
 using TableFor = std::conditional_t<sol::is_stack_based_v<Object>, sol::stack_table, sol::table>;
 
-/** Reads a numeric field; nullopt fallback makes it required. */
+/** @brief Reads a numeric field; nullopt fallback makes it required. */
 template <typename Table> double fieldNumber(const Table &table, const char *field, std::optional<double> fallback)
 {
     if (const auto value = table.template get<sol::optional<double>>(field)) return *value;
@@ -76,7 +76,7 @@ template <typename Table> std::string fieldString(const Table &table, const char
     return std::string(fallback);
 }
 
-/** Reads a field as a condition: any value but nil and false is true. */
+/** @brief Reads a field as a condition: any value but nil and false is true. */
 template <typename Table> bool fieldBool(const Table &table, const char *field, bool fallback)
 {
     // sol's bool getter rejects non-booleans in debug builds, so other truthy values are handled here
@@ -90,7 +90,7 @@ template <typename Table> bool hasField(const Table &table, const char *field)
     return table.template get<sol::type>(field) != sol::type::lua_nil;
 }
 
-/** Reads an optional table field. */
+/** @brief Reads an optional table field. */
 template <typename Table> std::optional<sol::table> fieldTable(const Table &table, const char *field)
 {
     const auto value = table.template get<sol::object>(field);
@@ -119,7 +119,7 @@ template <typename Table> QRectF checkRect(const Table &table)
     return QRectF(x, y, w, h);
 }
 
-/** Clamps a color channel, as QColor can't hold values outside [0, 1]. */
+/** @brief Clamps a color channel, as QColor can't hold values outside [0, 1]. */
 float channel(double value)
 {
     return std::isfinite(value) ? static_cast<float>(std::clamp(value, 0.0, 1.0)) : 0.0f;
@@ -387,7 +387,7 @@ std::vector<QPointF> checkPoints(const sol::stack_table &table)
 
 // Text measuring and hit testing. Lua indexes text by UTF-8 byte; the layout by UTF-16 position.
 
-/** The byte length of the UTF-8 sequence starting with `first`, judged by its lead byte like Windows. */
+/** @brief The byte length of the UTF-8 sequence starting with `first`, judged by its lead byte like Windows. */
 size_t utf8Length(unsigned char first)
 {
     if (first >= 0xF0) return 4;
@@ -396,7 +396,7 @@ size_t utf8Length(unsigned char first)
     return 1;
 }
 
-/** The UTF-16 position of byte offset `offset`, which must be at a code point boundary. */
+/** @brief The UTF-16 position of byte offset `offset`, which must be at a code point boundary. */
 qsizetype utf16Position(std::string_view text, size_t offset)
 {
     qsizetype position = 0;
@@ -410,7 +410,7 @@ qsizetype utf16Position(std::string_view text, size_t offset)
     return position;
 }
 
-/** The 1-based byte index of UTF-16 position `position`. */
+/** @brief The 1-based byte index of UTF-16 position `position`. */
 lua_Integer luaIndex(std::string_view text, qsizetype position)
 {
     qsizetype units = 0;
@@ -426,7 +426,7 @@ lua_Integer luaIndex(std::string_view text, qsizetype position)
     return static_cast<lua_Integer>(byte) + 1;
 }
 
-/** The options of the text hit tests. See `PainterTextHitTestOptions` in `api.lua`. */
+/** @brief The options of the text hit tests. See `PainterTextHitTestOptions` in `api.lua`. */
 struct TextHitTestOptions
 {
     std::optional<double> width;
@@ -434,7 +434,7 @@ struct TextHitTestOptions
     bool clip = true;
 };
 
-/** Parses hit test options, applying their layout settings to `params`. */
+/** @brief Parses hit test options, applying their layout settings to `params`. */
 TextHitTestOptions checkHitTestOptions(const OptionalArg<sol::stack_table> &arg, PaintTextParams &params)
 {
     TextHitTestOptions options;
@@ -457,7 +457,7 @@ TextHitTestOptions checkHitTestOptions(const OptionalArg<sol::stack_table> &arg,
     return options;
 }
 
-/** A hit test's layout, and the transform from it to the layout rectangle's coordinates. */
+/** @brief A hit test's layout, and the transform from it to the layout rectangle's coordinates. */
 struct HitTestLayout
 {
     HitTestLayout(const QString &text, const PaintTextParams &params, const TextHitTestOptions &options)

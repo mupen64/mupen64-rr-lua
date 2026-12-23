@@ -11,13 +11,13 @@ namespace
 {
 constexpr double axis_aligned_epsilon = 1e-6;
 
-/** Builds a rect from its edges; QRectF itself stores a size. */
+/** @brief Builds a rect from its edges; QRectF itself stores a size. */
 QRectF fromEdges(double left, double top, double right, double bottom)
 {
     return QRectF(QPointF(left, top), QPointF(right, bottom));
 }
 
-/** The length a unit vector along one axis is scaled to, or 1 if that is degenerate. */
+/** @brief The length a unit vector along one axis is scaled to, or 1 if that is degenerate. */
 double cornerScale(double a, double b)
 {
     const double scale = std::hypot(a, b);

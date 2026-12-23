@@ -63,6 +63,7 @@ class EmuShortcut : public QObject
     bool matches(const QKeyEvent &event) const;
     /**
      * @brief Whether a key press triggers this shortcut, from the press's KeyMapping::possibleKeys().
+     * @param candidates The press's KeyMapping::possibleKeys().
      * @param keypad Whether the press came from the numpad.
      * @note Lets the tracker query the key mapper once per press instead of once per shortcut.
      */
