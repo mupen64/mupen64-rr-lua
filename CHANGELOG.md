@@ -29,6 +29,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 - Improved command palette search.
 - Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
+- Added `memory.readqword2`, `memory.writeqword2`, `memory.readdouble2`, and `memory.writedouble2`.
 
 ## 🐞 Bugfixes
 

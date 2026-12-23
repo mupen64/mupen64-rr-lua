@@ -11,6 +11,8 @@
 #pragma once
 
 #include <Core/Types.hpp>
+#include <bit>
+#include <cstring>
 #include <optional>
 #include <span>
 #include <stack>
@@ -869,34 +871,71 @@ constexpr std::optional<uint32_t> to_addr(const uint32_t addr, const uint8_t siz
 /**
  * \brief Gets the value at the specified address from RDRAM.
  * \tparam T The value's type.
+ * \tparam n64_order Assemble eight-byte values in N64 byte order.
  * \param addr The start address of the value.
  * \return The value at the address, or std::nullopt if the read would be out-of-bounds.
  */
-template <typename T> constexpr std::optional<T> core_rdram_load(uint8_t *rdram, const uint32_t addr)
+template <typename T, bool n64_order = true>
+constexpr std::optional<T> core_rdram_load(uint8_t *rdram, const uint32_t addr)
 {
     const auto addr_opt = to_addr(addr, sizeof(T));
     if (!addr_opt) return std::nullopt;
 
     const uint32_t addr_ = *addr_opt & core_addr_mask;
     if (addr_ + sizeof(T) > core_rdram_size) return std::nullopt;
-    return *(T *)(rdram + addr_);
+    if constexpr (sizeof(T) == 8 && n64_order)
+    {
+        uint64_t bits = 0;
+        for (uint32_t i = 0; i < sizeof(bits); ++i)
+        {
+            bits = (bits << 8) | rdram[*to_addr(addr_ + i, 1)];
+        }
+        return std::bit_cast<T>(bits);
+    }
+    else if constexpr (sizeof(T) == 8)
+    {
+        T value;
+        std::memcpy(&value, rdram + addr_, sizeof(value));
+        return value;
+    }
+    else
+    {
+        return *(T *)(rdram + addr_);
+    }
 }
 
 /**
  * \brief Sets the value at the specified address in RDRAM.
  * \tparam T The value's type.
+ * \tparam n64_order Store eight-byte values in N64 byte order.
  * \param addr The start address of the value.
  * \param value The value to set.
  * \return Whether the write was successful (i.e. the address was within the RDRAM bounds).
  */
-template <typename T> bool core_rdram_store(uint8_t *rdram, const uint32_t addr, T value)
+template <typename T, bool n64_order = true> bool core_rdram_store(uint8_t *rdram, const uint32_t addr, T value)
 {
     const auto addr_opt = to_addr(addr, sizeof(T));
     if (!addr_opt) return false;
 
     const uint32_t addr_ = *addr_opt & core_addr_mask;
     if (addr_ + sizeof(T) > core_rdram_size) return false;
-    *(T *)(rdram + addr_) = value;
+    if constexpr (sizeof(T) == 8 && n64_order)
+    {
+        auto bits = std::bit_cast<uint64_t>(value);
+        for (uint32_t i = sizeof(bits); i > 0; --i)
+        {
+            rdram[*to_addr(addr_ + i - 1, 1)] = static_cast<uint8_t>(bits);
+            bits >>= 8;
+        }
+    }
+    else if constexpr (sizeof(T) == 8)
+    {
+        std::memcpy(rdram + addr_, &value, sizeof(value));
+    }
+    else
+    {
+        *(T *)(rdram + addr_) = value;
+    }
     return true;
 }
 
