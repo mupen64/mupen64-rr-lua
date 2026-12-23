@@ -162,7 +162,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         }
     };
     m_core_params->initiate_plugins = [this] { m_plugins.value().initiatePlugins(m_core_ctx, *m_core_params); };
-    CoreUtil::clear_plugin_funcs(*m_core_params);
+    CoreUtil::clearPluginFuncs(*m_core_params);
 
 #pragma endregion
 
@@ -877,7 +877,7 @@ void EmuContext::closePendingRequests()
     for (const auto &request : romListRequests) request->complete({});
 }
 
-void CoreUtil::clear_plugin_funcs(CoreParams &params)
+void CoreUtil::clearPluginFuncs(CoreParams &params)
 {
     params.video_process_rdp_list = [](auto...) {};
     params.video_show_cfb = [](auto...) {};

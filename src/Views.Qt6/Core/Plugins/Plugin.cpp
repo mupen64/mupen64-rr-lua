@@ -219,7 +219,7 @@ PluginSet::PluginSet(Plugin &&video, Plugin &&audio, Plugin &&input, Plugin &&rs
 
 void PluginSet::initiatePlugins(CoreCtx *ctx, CoreParams &params)
 {
-    CoreUtil::clear_plugin_funcs(params);
+    CoreUtil::clearPluginFuncs(params);
 
     // video init
     m_video.initiate(ctx, params, [](M64RRSpec::PluginInit *init) {
@@ -283,7 +283,7 @@ void PluginSet::emuStopped(CoreParams &params)
     m_input.sendEvent(shutdownEvent);
     m_rsp.sendEvent(shutdownEvent);
 
-    CoreUtil::clear_plugin_funcs(params);
+    CoreUtil::clearPluginFuncs(params);
 }
 
 void PluginSet::getPluginNames(char *video, char *audio, char *input, char *rsp)

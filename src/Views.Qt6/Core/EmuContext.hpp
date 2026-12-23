@@ -725,7 +725,13 @@ class EmuPaths : public QObject
     std::filesystem::path m_backup_dir;
 };
 
+/**
+ * @brief Utility functions directly related to the core.
+ */
 namespace CoreUtil
 {
-void clear_plugin_funcs(CoreParams &params);
+/**
+ * @brief Clears all the plugin callbacks in a `CoreParams`.
+ */
+void clearPluginFuncs(CoreParams &params);
 }
