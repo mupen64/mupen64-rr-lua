@@ -31,6 +31,7 @@ class LuaWindow
     static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 };
 
+bool handle_lua_text_input(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 void handle_lua_window_events(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
 namespace LuaCore::Window

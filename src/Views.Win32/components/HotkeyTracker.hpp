@@ -23,7 +23,8 @@ bool attach(HWND hwnd, const std::string &window_context = "window.builtin.main"
 
 /**
  * \brief Handles keyboard hotkeys before dialog navigation, including messages targeting child controls.
+ * \param ime_input Whether the IME has priority over keyboard hotkeys.
  * \return Whether a hotkey consumed the message.
  */
-bool process_message(const MSG &msg);
+bool process_message(const MSG &msg, bool ime_input);
 } // namespace HotkeyTracker

@@ -135,14 +135,19 @@ static LRESULT CALLBACK action_menu_wnd_subclass_proc(
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
-bool HotkeyTracker::process_message(const MSG &msg)
+bool HotkeyTracker::process_message(const MSG &msg, bool ime_input)
 {
     if (msg.message != WM_KEYDOWN && msg.message != WM_KEYUP && msg.message != WM_SYSKEYDOWN &&
         msg.message != WM_SYSKEYUP)
         return false;
 
     const auto key = static_cast<uint32_t>(msg.wParam);
-    if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) return on_key(true, key, {});
+    if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP)
+    {
+        const bool released = on_key(true, key, {});
+        return released && !ime_input;
+    }
+    if (ime_input) return false;
 
     const auto hwnd = GetAncestor(msg.hwnd, GA_ROOT);
     const auto ctx = static_cast<HotkeyTrackerContext *>(GetProp(hwnd, HOTKEY_TRACKER_CTX));

@@ -182,6 +182,7 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     winmm
     propsys
     comctl32
+    imm32
     uxtheme
     msimg32
     gdiplus
