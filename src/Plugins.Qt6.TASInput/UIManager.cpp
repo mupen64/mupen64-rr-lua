@@ -99,6 +99,18 @@ bool TASInputUIManager::hasPort(int port)
     return m_windows[port] != nullptr;
 }
 
+void TASInputUIManager::setButton(int port, int button, bool pressed)
+{
+}
+
+void TASInputUIManager::setStick(int port, int x, int y)
+{
+}
+
+void TASInputUIManager::setAutofire(int port, int button, bool enabled)
+{
+}
+
 void TASInputUIManager::onStatusUpdate()
 {
     qInfo() << "status: " << m_component->status();

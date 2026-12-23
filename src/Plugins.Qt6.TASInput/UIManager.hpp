@@ -32,6 +32,18 @@ class TASInputUIManager : public QObject
 
     bool hasPort(int port);
 
+    // Called by the window when the user or a gamepad changes the input, but not when it shows a replaced input.
+    // `button` is a TASGamepadManager::Button.
+
+    /** @brief Presses or releases a button. */
+    Q_INVOKABLE void setButton(int port, int button, bool pressed);
+
+    /** @brief Moves the stick; both axes are clamped to -128..127. */
+    Q_INVOKABLE void setStick(int port, int x, int y);
+
+    /** @brief Sets whether a button toggles on every controller poll. */
+    Q_INVOKABLE void setAutofire(int port, int button, bool enabled);
+
   signals:
     void readyChanged();
 

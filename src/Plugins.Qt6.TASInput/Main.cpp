@@ -10,6 +10,7 @@
 #include <Core/Plugin.hpp>
 #include <QQuickWindow>
 #include <QTimer>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <format>
@@ -36,6 +37,19 @@ QPointer<TASInputUIManager> g_ext_ui_manager = nullptr;
 
 namespace
 {
+/** @brief A port's input, shared between the core and the UI thread. */
+struct PortInput
+{
+    // CoreButtons::value; an integer, so that single buttons can be changed with bitwise operations
+    std::atomic<uint32_t> state{0};
+    // whether the UI thread has yet to show the latest state
+    std::atomic<bool> update_queued{false};
+};
+static_assert(sizeof(CoreButtons) == sizeof(uint32_t));
+static_assert(std::atomic<uint32_t>::is_always_lock_free);
+
+std::array<PortInput, 4> g_port_inputs;
+
 CoreButtons jsObjectToButtons(const QVariantMap &map)
 {
     return {
@@ -80,6 +94,16 @@ QVariantMap buttonsToJSObject(CoreButtons buttons)
         {"y", QVariant::fromValue(buttons.y)},
     };
 }
+
+/** @brief Shows a port's current input. Call on the UI thread. */
+void showInput(int32_t index)
+{
+    auto &port = g_port_inputs[index];
+    // cleared before reading, so that an input set after the read queues another update
+    port.update_queued.exchange(false, std::memory_order_acquire);
+    const CoreButtons buttons{.value = port.state.load(std::memory_order_relaxed)};
+    if (g_ui_manager) g_ui_manager->replaceInput(index, buttonsToJSObject(buttons));
+}
 } // namespace
 
 EXPORT void CALL M64RRGetMetadata(M64RRSpec::PluginMetadata *metadata)
@@ -120,6 +144,9 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         break;
     }
     case M64RRSpec::Event::Type::RomOpened: {
+        // updates queued to a deleted UI manager never ran, and would block new ones
+        for (auto &port : g_port_inputs) port.update_queued = false;
+
         auto *window = g_plugin->main_window.qt_window();
 
         // BlockingQueuedConnection isn't sufficient, as we may have to wait for a second event
@@ -208,8 +235,14 @@ void M64RRGetKeys(int32_t index, CoreButtons *buttons)
 }
 void M64RRSetKeys(int32_t index, CoreButtons buttons)
 {
-    // block until the signal fires
-    QMetaObject::invokeMethod(g_ext_ui_manager, &TASInputUIManager::replaceInput, Qt::BlockingQueuedConnection, index,
-        buttonsToJSObject(buttons));
+    if (g_ext_ui_manager.isNull()) return;
+
+    auto &port = g_port_inputs[index];
+    port.state.store(buttons.value, std::memory_order_relaxed);
+    // an update that is already queued will show the new input
+    if (port.update_queued.exchange(true, std::memory_order_release)) return;
+
+    // Don't wait for the UI thread: the core holds its VCR lock here, which the UI thread may be waiting for.
+    QMetaObject::invokeMethod(g_ext_ui_manager.get(), [index] { showInput(index); }, Qt::QueuedConnection);
 }
 } // namespace BuiltinTAS::TASInput_Qt6

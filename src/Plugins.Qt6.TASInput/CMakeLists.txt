@@ -11,11 +11,13 @@ qt_add_qml_module(Mupen64RR_Plugins_Qt6_TASInput
         "GamepadManager.hpp"
         "JoystickData.hpp"
         "Main.hpp"
+        "PortInput.hpp"
         "UIManager.hpp"
 
         "GamepadManager.cpp"
         "JoystickData.cpp"
         "Main.cpp"
+        "PortInput.cpp"
         "UIManager.cpp"
     QML_FILES
         "ButtonsSection.qml"
