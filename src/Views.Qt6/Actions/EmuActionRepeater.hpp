@@ -14,7 +14,7 @@
 #include "EmuMenu.hpp"
 
 /**
- * @brief Instantiates a delegate once per model index, in place of itself.
+ * @brief Instantiates a sequence of `EmuActionElement`s using an integer model.
  * @note The model and delegate are fixed once the component completes (or is first collected, if created from C++).
  */
 class EmuActionRepeater : public EmuActionElement, public QQmlParserStatus // NOLINT(misc-multiple-inheritance)

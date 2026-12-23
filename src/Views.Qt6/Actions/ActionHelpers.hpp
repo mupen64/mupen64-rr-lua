@@ -13,6 +13,9 @@
 #include <QVariant>
 #include <qqmlintegration.h>
 
+/**
+ * @brief Functions exposed to QML to improve key and mouse handling.
+ */
 class ActionHelpers : public QObject
 {
     Q_OBJECT

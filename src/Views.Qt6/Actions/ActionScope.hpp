@@ -34,6 +34,9 @@ class ActionScopeAttached : public QObject
     QString m_scope;
 };
 
+/**
+ * @brief Marks a window with a particular scope.
+ */
 class ActionScope : public QObject
 {
     Q_OBJECT
