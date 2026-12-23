@@ -30,7 +30,8 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 - Improved command palette search.
 - Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 - Added `memory.readqword2`, `memory.writeqword2`, `memory.readdouble2`, and `memory.writedouble2`.
-
+- Added icons for trusted/running states to the Lua instance list.
+ 
 ## 🐞 Bugfixes
 
 - Fixed TASInput randomly ignoring inputs while emulation was running.
