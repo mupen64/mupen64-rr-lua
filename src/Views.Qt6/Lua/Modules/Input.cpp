@@ -6,8 +6,14 @@
 #include "LuaInternal.hpp"
 
 #include <flat_map>
+#include <optional>
+#include <ranges>
+#include <string_view>
+#include <variant>
+#include <vector>
 
 #include <QGuiApplication>
+#include <QPointF>
 
 #include "LuaRealm.hpp"
 #include "LuaUtils.hpp"
@@ -132,53 +138,55 @@ static const std::flat_map<SDL_Keycode, std::string_view> key_table{
     {SDLK_APOSTROPHE, "quote"sv},
 };
 
-void pushKeyEntries(sol::stack_table &table, LuaRealm *realm)
+/** @brief The input state that `input.get` reports. */
+struct InputState
+{
+    // names of the held keys, modifiers and mouse buttons
+    std::vector<std::string_view> held;
+    QPointF mousePos;
+    int wheelDir{};
+};
+
+/** @brief Reads the current input state on the GUI thread; empty if there is no main display. */
+std::optional<InputState> readInputState(const LuaRealm *realm)
 {
     auto *display = realm->mainDisplay();
-    if (!display) return;
+    if (!display) return std::nullopt;
+
+    InputState state{.mousePos = display->mousePosition(), .wheelDir = display->lastWheelDir()};
+
+    auto mouseButtons = QGuiApplication::mouseButtons();
+    if (mouseButtons & Qt::LeftButton) state.held.push_back("leftclick"sv);
+    if (mouseButtons & Qt::RightButton) state.held.push_back("rightclick"sv);
+    if (mouseButtons & Qt::MiddleButton) state.held.push_back("middleclick"sv);
+
+    auto keyMods = QGuiApplication::queryKeyboardModifiers();
+    if (keyMods & Qt::ShiftModifier) state.held.push_back("shift"sv);
+    if (keyMods & Qt::ControlModifier) state.held.push_back("control"sv);
+    if (keyMods & Qt::AltModifier) state.held.push_back("alt"sv);
 
     for (SDL_Keycode code : std::ranges::subrange{display->keysBegin(), display->keysEnd()})
     {
         auto match = key_table.find(code);
-        if (match != key_table.end()) table.set(match->second, true);
+        if (match != key_table.end()) state.held.push_back(match->second);
     }
+    return state;
 }
 
 sol::stack_table get(sol::this_state L)
 {
     auto *realm = getRealm(L);
 
+    std::optional<InputState> state;
+    if (realm) state = onGui([realm] { return readInputState(realm); });
+
     sol::state_view lua{L};
     sol::stack_table result{lua, sol::new_table{}};
+    if (!state) return result;
 
-    if (!realm) return result;
-
-    auto *display = realm->mainDisplay();
-    if (!display) return result;
-
-    // mouse buttons
-    auto mouseButtons = QGuiApplication::mouseButtons();
-    if (mouseButtons & Qt::LeftButton) result.set("leftclick", true);
-    if (mouseButtons & Qt::RightButton) result.set("rightclick", true);
-    if (mouseButtons & Qt::MiddleButton) result.set("middleclick", true);
-
-    // keyboard modifiers
-    auto keyMods = QGuiApplication::queryKeyboardModifiers();
-    if (keyMods & Qt::ShiftModifier) result.set("shift", true);
-    if (keyMods & Qt::ControlModifier) result.set("control", true);
-    if (keyMods & Qt::AltModifier) result.set("alt", true);
-
-    // mouse position
-    auto mousePos = display->mousePosition();
-    result.set("xmouse", mousePos.x(), "ymouse", mousePos.y());
-
-    // mouse wheel
-    auto lastWheelDelta = display->lastWheelDir();
-    result.set("ywmouse", lastWheelDelta);
-
-    // keyboard keys
-    pushKeyEntries(result, realm);
-
+    for (std::string_view name : state->held) result.set(name, true);
+    result.set("xmouse", state->mousePos.x(), "ymouse", state->mousePos.y());
+    result.set("ywmouse", state->wheelDir);
     return result;
 }
 

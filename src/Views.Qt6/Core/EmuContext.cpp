@@ -114,7 +114,7 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma endregion
 
 #pragma region Logging
-    m_core_params->log_trace = [](std::string_view msg) { std::println(stderr, "[TRACE] {}", msg); };
+    // m_core_params->log_trace = [](std::string_view msg) { std::println(stderr, "[TRACE] {}", msg); };
     m_core_params->log_info = [](std::string_view msg) { std::println(stderr, "[INFO]  {}", msg); };
     m_core_params->log_warn = [](std::string_view msg) { std::println(stderr, "[WARN]  {}", msg); };
     m_core_params->log_error = [](std::string_view msg) { std::println(stderr, "[ERROR] {}", msg); };

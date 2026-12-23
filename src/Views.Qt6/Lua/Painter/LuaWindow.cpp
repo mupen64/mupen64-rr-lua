@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "Painter/LuaWindow.hpp"
+#include "LuaInternal.hpp"
 #include "LuaRealm.hpp"
 #include "Painter/LuaPainter.hpp"
 #include "Painter/LuaWindowHost.hpp"
 
 #include <QPoint>
 #include <QSize>
+#include <QString>
+#include <QWindow>
 
 #include <algorithm>
 #include <array>
@@ -140,7 +143,6 @@ LuaWindow::LuaWindow(LuaRealm *owner, std::string id, LuaWindowHost *host) : Lua
 {
     m_id = std::move(id);
     m_host.reset(host);
-    m_host->setTitle(QString::fromStdString(m_id));
     connect(m_host.get(), &LuaWindowHost::closeRequested, this, &LuaWindow::close);
 }
 
@@ -158,14 +160,16 @@ bool LuaWindow::hasDisplay() const
 
 void LuaWindow::resize(QSize size)
 {
-    if (m_host)
-    {
-        m_host->setClientSize(size);
-        return;
-    }
-    // without a ROM, the request would only constrain the ROM browser; the video plugin sets the size on launch anyway
-    if (!m_display || !m_display->context() || !m_display->context()->isLaunched()) return;
-    m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
+    LuaInternal::onGui([this, size] {
+        if (m_host)
+        {
+            m_host->setClientSize(size);
+            return;
+        }
+        // without a ROM, this would only constrain the ROM browser; the video plugin sets the size on launch anyway
+        if (!m_display || !m_display->context() || !m_display->context()->isLaunched()) return;
+        m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
+    });
 }
 
 void LuaWindow::push(lua_State *L)
@@ -190,7 +194,8 @@ bool LuaWindow::close()
     m_closed = true;
     disconnectSignals();
     removePaintLayer();
-    if (m_host) m_host->hide();
+    // runs directly on the GUI thread; from others it is queued, so that stopping never waits or fails
+    if (m_host) QMetaObject::invokeMethod(m_host.get(), &QWindow::hide);
     return invokeHandlers(LuaWindowEvent::Closed, 0);
 }
 
@@ -327,21 +332,24 @@ sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table
     const bool maximizable = optionalOption(options, "maximizable", false);
     const bool closable = optionalOption(options, "closable", true);
 
-    // Construct new Lua window host
-    EmuDisplay *mainDisplay = realm->mainDisplay();
-    auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
-    host->setClosable(closable);
+    std::string_view side = anchor;
+    if (side.ends_with("_full")) side.remove_suffix(5);
+
+    // set up and show the window
+    auto *host = LuaInternal::onGui([realm, title = QString::fromStdString(id), size, side = std::string(side),
+                                        minimizable, maximizable, closable] {
+        EmuDisplay *mainDisplay = realm->mainDisplay();
+        auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
+        host->setClosable(closable);
+        host->setTitle(title);
+        host->setClientSize(size);
+        if (!side.empty()) host->placeBeside(side);
+        host->show();
+        return host;
+    });
 
     auto *window = realm->addWindow(std::make_unique<LuaWindow>(realm, std::move(id), host));
     window->m_anchor = std::move(anchor);
-    window->resize(size);
-    if (!window->m_anchor.empty())
-    {
-        std::string_view side = window->m_anchor;
-        if (side.ends_with("_full")) side.remove_suffix(5);
-        host->placeBeside(side);
-    }
-    host->show();
 
     window->push(L);
     return sol::stack_object(L, -1);

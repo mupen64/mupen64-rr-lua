@@ -110,12 +110,12 @@ bool getPause()
 
 void speed(int32_t speed)
 {
-    EmuContext::instance()->setSpeedModifier(speed);
+    onGui([speed] { EmuContext::instance()->setSpeedModifier(speed); });
 }
 
 int32_t getSpeed()
 {
-    return EmuContext::instance()->speedModifier();
+    return onGui([] { return EmuContext::instance()->speedModifier(); });
 }
 
 int getSpeedMode()
@@ -125,13 +125,13 @@ int getSpeedMode()
 
 void setSpeedMode(int32_t speed)
 {
-    EmuContext::instance()->setSpeedMode((QmlCoreSpeedMode::Value)speed);
+    onGui([speed] { EmuContext::instance()->setSpeedMode((QmlCoreSpeedMode::Value)speed); });
 }
 
 // deprecated emu.speedmode: sets the speed percentage, as on Windows (setSpeedModifier caps it at 1000)
 void setSpeedModeLegacy(std::string_view mode)
 {
-    EmuContext::instance()->setSpeedModifier(mode == "normal" ? 100 : 10000);
+    speed(mode == "normal" ? 100 : 10000);
 }
 
 std::optional<std::string> getHint(sol::this_state L, sol::stack_object keyObj)
@@ -161,17 +161,16 @@ sol::object getPref(sol::this_state L, std::string_view pref)
 {
     using namespace std::string_view_literals;
     if (!qGuiApp) throw std::runtime_error("Qt not initialized!");
-    const QStyleHints *hints = qGuiApp->styleHints();
 
     if (pref == "theme"sv)
     {
-        bool isDark = qGuiApp->palette().color(QPalette::Window).lightness() < 128;
+        const bool isDark = onGui([] { return qGuiApp->palette().color(QPalette::Window).lightness() < 128; });
         return sol::make_object(L, isDark ? "dark"sv : "light"sv);
     }
     if (pref == "accent_color"sv)
     {
         // opaque, as on Windows
-        QColor accent = qGuiApp->palette().color(QPalette::Accent);
+        const QColor accent = onGui([] { return qGuiApp->palette().color(QPalette::Accent); });
         sol::table result{L, sol::new_table{0, 4}};
         result.set("r", accent.redF(), "g", accent.greenF(), "b", accent.blueF(), "a", 1.0);
         return result;
@@ -184,20 +183,21 @@ sol::object getPref(sol::this_state L, std::string_view pref)
     if (pref == "reduced_motion"sv)
     {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
-        return sol::make_object(L, hints->accessibility()->motionPreference() == Qt::MotionPreference::ReducedMotion);
+        const auto motion = onGui([] { return qGuiApp->styleHints()->accessibility()->motionPreference(); });
+        return sol::make_object(L, motion == Qt::MotionPreference::ReducedMotion);
 #else
         return sol::make_object(L, false);
 #endif
     }
     if (pref == "high_contrast"sv)
     {
-        return sol::make_object(
-            L, hints->accessibility()->contrastPreference() == Qt::ContrastPreference::HighContrast);
+        const auto contrast = onGui([] { return qGuiApp->styleHints()->accessibility()->contrastPreference(); });
+        return sol::make_object(L, contrast == Qt::ContrastPreference::HighContrast);
     }
     if (pref == "caret_blink_time"sv)
     {
         // Qt's flash time is a full on-off cycle; Windows' blink time is half of one
-        const int flashTime = hints->cursorFlashTime();
+        const int flashTime = onGui([] { return qGuiApp->styleHints()->cursorFlashTime(); });
         if (flashTime <= 0) return sol::make_object(L, false);
         return sol::make_object(L, flashTime / 2);
     }
@@ -255,9 +255,13 @@ lua_Integer getAddress(const char *name)
 bool isMainWindowInForeground(sol::this_state L)
 {
     auto *realm = getRealm(L);
-    auto *display = realm ? realm->mainDisplay() : nullptr;
-    auto *window = display ? display->window() : nullptr;
-    return window && window->isActive();
+    if (!realm) return false;
+
+    return onGui([realm] {
+        auto *display = realm->mainDisplay();
+        auto *window = display ? display->window() : nullptr;
+        return window && window->isActive();
+    });
 }
 
 } // namespace

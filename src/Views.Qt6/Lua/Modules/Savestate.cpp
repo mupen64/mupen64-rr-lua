@@ -65,8 +65,12 @@ void doSlot(sol::this_state L, lua_Integer slot, std::string_view job, const sol
     // slots are numbered from 1 in Lua
     if (slot < 1 || slot > SavestateSlots::slot_count)
         throw std::invalid_argument(std::format("slot must be between 1 and {}", SavestateSlots::slot_count));
-    EmuContext::instance()->doSavestateSlot(
-        static_cast<size_t>(slot - 1), toJob(job), toSavestateCallback(L, callback), ignoreWarnings.value_or(false));
+
+    const auto coreJob = toJob(job);
+    onGui([slot = static_cast<size_t>(slot - 1), coreJob, callback = toSavestateCallback(L, callback),
+              ignoreWarnings = ignoreWarnings.value_or(false)] {
+        EmuContext::instance()->doSavestateSlot(slot, coreJob, callback, ignoreWarnings);
+    });
 }
 
 void doMemory(sol::this_state L, std::string_view buffer, std::string_view job,
