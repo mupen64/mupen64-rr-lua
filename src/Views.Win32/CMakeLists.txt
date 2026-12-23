@@ -42,6 +42,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "Locales.hpp"
     "lua/LuaTypes.hpp"
     "lua/LuaRealm.hpp"
+    "lua/LuaThread.hpp"
     "lua/LuaWindow.hpp"
     "lua/LuaRealmManager.hpp"
 
@@ -109,6 +110,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "action/AppActions.cpp"
     "Main.cpp"
     "lua/LuaRealm.cpp"
+    "lua/LuaThread.cpp"
     "lua/LuaRealmManager_Callbacks.cpp"
     "lua/LuaRealmManager_Storage.cpp"
     "lua/LuaRealmManager_Registry.cpp"

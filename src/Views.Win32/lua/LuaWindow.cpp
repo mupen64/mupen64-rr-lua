@@ -16,6 +16,7 @@
 #include <lua.hpp>
 #include <lua/LuaWindow.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 #include <components/HotkeyTracker.hpp>
 #include <memory>
 #include <string>
@@ -143,17 +144,23 @@ int resize(lua_State *L)
     const auto width = std::clamp<lua_Integer>(luaL_checkinteger(L, 2), 1, 32767);
     const auto height = std::clamp<lua_Integer>(luaL_checkinteger(L, 3), 1, 32767);
 
-    RECT client_rect{}, window_rect{};
-    GetClientRect(window->hwnd, &client_rect);
-    GetWindowRect(window->hwnd, &window_rect);
-    const auto frame_width = (window_rect.right - window_rect.left) - (client_rect.right - client_rect.left);
-    const auto frame_height = (window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top);
-    const bool previous = window->updating_anchor;
-    window->updating_anchor = true;
-    const bool success = SetWindowPos(window->hwnd, nullptr, 0, 0, static_cast<int>(width) + frame_width,
-        static_cast<int>(height) + frame_height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
-    window->updating_anchor = previous;
+    const bool success = LuaThread::on_ui([&] {
+        RECT client_rect{}, window_rect{};
+        GetClientRect(window->hwnd, &client_rect);
+        GetWindowRect(window->hwnd, &window_rect);
+        const auto frame_width = (window_rect.right - window_rect.left) - (client_rect.right - client_rect.left);
+        const auto frame_height = (window_rect.bottom - window_rect.top) - (client_rect.bottom - client_rect.top);
+        const bool previous = window->updating_anchor;
+        window->updating_anchor = true;
+        const bool resized = SetWindowPos(window->hwnd, nullptr, 0, 0, static_cast<int>(width) + frame_width,
+            static_cast<int>(height) + frame_height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
+        window->updating_anchor = previous;
+        return resized;
+    });
     if (!success) return luaL_error(L, "failed to resize window");
+    RECT rect{};
+    if (window->renderer && GetClientRect(window->hwnd, &rect))
+        window->renderer->resize(rect.right - rect.left, rect.bottom - rect.top);
     window->reposition();
     return 0;
 }
@@ -213,57 +220,61 @@ bool LuaWindow::call(uint8_t key, const std::function<int(lua_State *)> &invoke)
 
 void LuaWindow::reposition()
 {
-    if (updating_anchor || closed || anchor.empty() || IsIconic(hwnd) || IsZoomed(hwnd) || IsIconic(g_main_ctx.hwnd))
-        return;
-    RECT main_rect{}, rect{};
-    if (!GetWindowRect(g_main_ctx.hwnd, &main_rect) || !GetWindowRect(hwnd, &rect)) return;
+    if (closed) return;
+    LuaThread::on_ui([&] {
+        if (updating_anchor || anchor.empty() || IsIconic(hwnd) || IsZoomed(hwnd) || IsIconic(g_main_ctx.hwnd)) return;
+        RECT main_rect{}, rect{};
+        if (!GetWindowRect(g_main_ctx.hwnd, &main_rect) || !GetWindowRect(hwnd, &rect)) return;
 
-    const auto side = anchor_side(anchor);
-    int width = rect.right - rect.left, height = rect.bottom - rect.top;
-    if (anchor.ends_with("_full"))
-    {
-        if (side == "left" || side == "right")
-            height = main_rect.bottom - main_rect.top;
-        else
-            width = main_rect.right - main_rect.left;
-    }
-    int x = main_rect.left, y = main_rect.top;
-    if (side == "right") x = main_rect.right;
-    if (side == "left") x -= width;
-    if (side == "bottom") y = main_rect.bottom;
-    if (side == "top") y -= height;
-    const bool same_size = width == rect.right - rect.left && height == rect.bottom - rect.top;
-    if (rect.left == x && rect.top == y && same_size) return;
+        const auto side = anchor_side(anchor);
+        int width = rect.right - rect.left, height = rect.bottom - rect.top;
+        if (anchor.ends_with("_full"))
+        {
+            if (side == "left" || side == "right")
+                height = main_rect.bottom - main_rect.top;
+            else
+                width = main_rect.right - main_rect.left;
+        }
+        int x = main_rect.left, y = main_rect.top;
+        if (side == "right") x = main_rect.right;
+        if (side == "left") x -= width;
+        if (side == "bottom") y = main_rect.bottom;
+        if (side == "top") y -= height;
+        const bool same_size = width == rect.right - rect.left && height == rect.bottom - rect.top;
+        if (rect.left == x && rect.top == y && same_size) return;
 
-    updating_anchor = true;
-    SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | (same_size ? SWP_NOSIZE : 0));
-    updating_anchor = false;
+        updating_anchor = true;
+        SetWindowPos(hwnd, nullptr, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE | (same_size ? SWP_NOSIZE : 0));
+        updating_anchor = false;
+    });
 }
 
 void LuaWindow::move_group()
 {
-    if (updating_anchor || closed || anchor.empty() || IsIconic(hwnd) || IsZoomed(hwnd) || !renderer ||
-        !renderer->gdi_back_dc || IsIconic(g_main_ctx.hwnd))
-        return;
+    if (closed || !renderer || !renderer->gdi_back_dc) return;
+    const auto size = renderer->dc_size;
+    LuaThread::on_ui([&] {
+        if (updating_anchor || anchor.empty() || IsIconic(hwnd) || IsZoomed(hwnd) || IsIconic(g_main_ctx.hwnd)) return;
 
-    RECT main_rect{}, rect{}, client_rect{};
-    if (!GetWindowRect(g_main_ctx.hwnd, &main_rect) || !GetWindowRect(hwnd, &rect) ||
-        !GetClientRect(hwnd, &client_rect))
-        return;
+        RECT main_rect{}, rect{}, client_rect{};
+        if (!GetWindowRect(g_main_ctx.hwnd, &main_rect) || !GetWindowRect(hwnd, &rect) ||
+            !GetClientRect(hwnd, &client_rect))
+            return;
 
-    if (static_cast<UINT32>(client_rect.right - client_rect.left) != renderer->dc_size.width ||
-        static_cast<UINT32>(client_rect.bottom - client_rect.top) != renderer->dc_size.height)
-        return;
+        if (static_cast<UINT32>(client_rect.right - client_rect.left) != size.width ||
+            static_cast<UINT32>(client_rect.bottom - client_rect.top) != size.height)
+            return;
 
-    const auto side = anchor_side(anchor);
-    int x = rect.left, y = rect.top;
-    if (side == "right") x -= main_rect.right - main_rect.left;
-    if (side == "left") x += rect.right - rect.left;
-    if (side == "bottom") y -= main_rect.bottom - main_rect.top;
-    if (side == "top") y += rect.bottom - rect.top;
-    if (x == main_rect.left && y == main_rect.top) return;
+        const auto side = anchor_side(anchor);
+        int x = rect.left, y = rect.top;
+        if (side == "right") x -= main_rect.right - main_rect.left;
+        if (side == "left") x += rect.right - rect.left;
+        if (side == "bottom") y -= main_rect.bottom - main_rect.top;
+        if (side == "top") y += rect.bottom - rect.top;
+        if (x == main_rect.left && y == main_rect.top) return;
 
-    SetWindowPos(g_main_ctx.hwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SetWindowPos(g_main_ctx.hwnd, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    });
 }
 
 bool LuaWindow::close()
@@ -273,7 +284,7 @@ bool LuaWindow::close()
     if (renderer)
     {
         renderer->pre_shutdown();
-        ShowWindow(hwnd, SW_HIDE);
+        LuaThread::on_ui([&] { ShowWindow(hwnd, SW_HIDE); });
     }
     return call(LuaRealmManager::REG_CLOSED, [](lua_State *L) { return lua_pcall(L, 0, 0, 0); });
 }
@@ -284,44 +295,58 @@ LRESULT CALLBACK LuaWindow::wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     if (msg == WM_NCCREATE)
     {
         window = static_cast<LuaWindow *>(reinterpret_cast<CREATESTRUCT *>(lparam)->lpCreateParams);
-        window->hwnd = hwnd;
         SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
     }
-    if (msg == WM_NCDESTROY)
+    if (!window) return DefWindowProc(hwnd, msg, wparam, lparam);
+
+    const auto dispatch = [window](auto func) {
+        LuaThread::post([owner = window->owner, window, func] {
+            const auto realm = owner.lock();
+            if (!realm || realm->is_stopping) return;
+            for (const auto &active : realm->windows)
+            {
+                if (active.get() == window && !active->closed)
+                {
+                    func(*active);
+                    return;
+                }
+            }
+        });
+    };
+
+    switch (msg)
     {
+    case WM_NCDESTROY:
         handle_lua_window_events(hwnd, msg, wparam, lparam);
         SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
-        if (window)
-        {
-            const auto realm = window->realm->shared_from_this();
-            if (!window->close() && !realm->is_stopping) realm->stop();
-        }
-        return DefWindowProc(hwnd, msg, wparam, lparam);
-    }
-    if (window && !window->closed)
-    {
-        if (msg == WM_MOVE) window->move_group();
-        if (msg == WM_WINDOWPOSCHANGED)
-        {
-            const auto *position = reinterpret_cast<const WINDOWPOS *>(lparam);
-            if (!(position->flags & SWP_NOMOVE)) window->move_group();
-        }
-        if (msg == WM_EXITSIZEMOVE) window->reposition();
-        if (msg == WM_SIZE && wparam != SIZE_MINIMIZED && window->renderer)
+        [[fallthrough]];
+    case WM_CLOSE:
+        if (msg == WM_NCDESTROY || window->closable)
+            dispatch([](LuaWindow &window) {
+                if (!window.close()) window.realm->stop();
+            });
+        if (msg == WM_CLOSE) return 0;
+        break;
+    case WM_MOVE:
+        if (!window->updating_anchor) dispatch([](LuaWindow &window) { window.move_group(); });
+        break;
+    case WM_EXITSIZEMOVE:
+        dispatch([](LuaWindow &window) { window.reposition(); });
+        break;
+    case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED && !window->updating_anchor)
         {
             RECT rect{};
             GetClientRect(hwnd, &rect);
-            window->renderer->resize(rect.right - rect.left, rect.bottom - rect.top);
-            window->reposition();
+            dispatch([rect](LuaWindow &window) {
+                window.renderer->resize(rect.right - rect.left, rect.bottom - rect.top);
+                window.reposition();
+            });
         }
-        if (msg == WM_CLOSE)
-        {
-            if (!window->closable) return 0;
-            const auto realm = window->realm->shared_from_this();
-            if (!window->close()) realm->stop();
-            return 0;
-        }
+        break;
+    default:
         handle_lua_window_events(hwnd, msg, wparam, lparam);
+        break;
     }
     return DefWindowProc(hwnd, msg, wparam, lparam);
 }
@@ -382,42 +407,47 @@ int create(lua_State *L)
     const bool maximizable = window_option(L, "maximizable", false);
     const bool closable = window_option(L, "closable", true);
 
-    WNDCLASS wc{};
-    wc.style = CS_DBLCLKS;
-    wc.lpfnWndProc = LuaWindow::wndproc;
-    wc.hInstance = g_main_ctx.hinst;
-    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-    wc.lpszClassName = WINDOW_CLASS;
-    if (!RegisterClass(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
-        return luaL_error(L, "failed to register Lua window class");
-
     auto window = std::make_unique<LuaWindow>();
     window->realm = realm;
+    window->owner = realm->weak_from_this();
     window->id = id;
     window->anchor = anchor;
     window->closable = closable;
     window->renderer = std::make_unique<LuaRenderer>();
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | (minimizable ? WS_MINIMIZEBOX : 0) |
-                        (maximizable ? WS_MAXIMIZEBOX : 0);
-    RECT rect{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
-    AdjustWindowRect(&rect, style, FALSE);
-    window->hwnd = CreateWindowEx(0, WINDOW_CLASS, id, style, CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left,
-        rect.bottom - rect.top, g_main_ctx.hwnd, nullptr, g_main_ctx.hinst, window.get());
+
+    window->hwnd = LuaThread::on_ui([&]() -> HWND {
+        WNDCLASS wc{};
+        wc.style = CS_DBLCLKS;
+        wc.lpfnWndProc = LuaWindow::wndproc;
+        wc.hInstance = g_main_ctx.hinst;
+        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+        wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+        wc.lpszClassName = WINDOW_CLASS;
+        if (!RegisterClass(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
+
+        const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | (minimizable ? WS_MINIMIZEBOX : 0) |
+                            (maximizable ? WS_MAXIMIZEBOX : 0);
+        RECT rect{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        AdjustWindowRect(&rect, style, FALSE);
+        const auto hwnd = CreateWindowEx(0, WINDOW_CLASS, window->id.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT,
+            rect.right - rect.left, rect.bottom - rect.top, g_main_ctx.hwnd, nullptr, g_main_ctx.hinst, window.get());
+        if (!hwnd) return nullptr;
+        WinDarkMode::attach(hwnd, {.is_dialog = false});
+        HotkeyTracker::attach(hwnd, "window.lua." + window->id);
+        if (!closable) EnableMenuItem(GetSystemMenu(hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
+        return hwnd;
+    });
     if (!window->hwnd)
     {
         window.reset();
         return luaL_error(L, "failed to create Lua window");
     }
-    WinDarkMode::attach(window->hwnd, {.is_dialog = false});
-    HotkeyTracker::attach(window->hwnd, "window.lua." + window->id);
-    if (!closable) EnableMenuItem(GetSystemMenu(window->hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
     auto *result = window.get();
     realm->windows.push_back(std::move(window));
     result->reposition();
     result->renderer->initialize(result->hwnd);
     push_window(L, result);
-    ShowWindow(result->hwnd, SW_SHOWNOACTIVATE);
+    LuaThread::on_ui([&] { ShowWindow(result->hwnd, SW_SHOWNOACTIVATE); });
     return 1;
 }
 } // namespace LuaCore::Window
