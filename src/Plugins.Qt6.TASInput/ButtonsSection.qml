@@ -32,26 +32,9 @@ GridLayout {
     property bool stateB
     property bool stateA
 
-    function doPollUpdate() {
-        btnL.doPollUpdate();
-        btnZ.doPollUpdate();
-        btnR.doPollUpdate();
-
-        btnDU.doPollUpdate();
-        btnDL.doPollUpdate();
-        btnDR.doPollUpdate();
-        btnDD.doPollUpdate();
-
-        btnS.doPollUpdate();
-
-        btnCU.doPollUpdate();
-        btnCL.doPollUpdate();
-        btnCR.doPollUpdate();
-        btnCD.doPollUpdate();
-
-        btnB.doPollUpdate();
-        btnA.doPollUpdate();
-    }
+    // Emitted when the user changes a button; `button` is a GamepadManager.Button.
+    signal buttonToggled(int button, bool pressed)
+    signal autofireToggled(int button, bool enabled)
 
     // trigger buttons
     TASButton {
@@ -62,7 +45,11 @@ GridLayout {
 
         label: "L"
         checked: root.stateL
-        onToggled: root.stateL = checked
+        onToggled: {
+            root.stateL = checked;
+            root.buttonToggled(GamepadManager.L, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.L, rapidFire)
     }
     TASButton {
         id: btnZ
@@ -72,7 +59,11 @@ GridLayout {
 
         label: "Z"
         checked: root.stateZ
-        onToggled: root.stateZ = checked
+        onToggled: {
+            root.stateZ = checked;
+            root.buttonToggled(GamepadManager.Z, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.Z, rapidFire)
     }
     TASButton {
         id: btnR
@@ -82,7 +73,11 @@ GridLayout {
 
         label: "R"
         checked: root.stateR
-        onToggled: root.stateR = checked
+        onToggled: {
+            root.stateR = checked;
+            root.buttonToggled(GamepadManager.R, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.R, rapidFire)
     }
 
     // d-pad
@@ -93,7 +88,11 @@ GridLayout {
 
         label: "\u25B2" // up
         checked: root.stateDU
-        onToggled: root.stateDU = checked
+        onToggled: {
+            root.stateDU = checked;
+            root.buttonToggled(GamepadManager.DU, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.DU, rapidFire)
     }
     TASButton {
         id: btnDL
@@ -102,7 +101,11 @@ GridLayout {
 
         label: "\u25C0" // left
         checked: root.stateDL
-        onToggled: root.stateDL = checked
+        onToggled: {
+            root.stateDL = checked;
+            root.buttonToggled(GamepadManager.DL, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.DL, rapidFire)
     }
     TASButton {
         id: btnDR
@@ -111,7 +114,11 @@ GridLayout {
 
         label: "\u25B6" // right
         checked: root.stateDR
-        onToggled: root.stateDR = checked
+        onToggled: {
+            root.stateDR = checked;
+            root.buttonToggled(GamepadManager.DR, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.DR, rapidFire)
     }
     TASButton {
         id: btnDD
@@ -120,7 +127,11 @@ GridLayout {
 
         label: "\u25BC" // down
         checked: root.stateDD
-        onToggled: root.stateDD = checked
+        onToggled: {
+            root.stateDD = checked;
+            root.buttonToggled(GamepadManager.DD, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.DD, rapidFire)
     }
     TASPadLabel {
         Layout.column: 1
@@ -137,7 +148,11 @@ GridLayout {
 
         label: "S"
         checked: root.stateS
-        onToggled: root.stateS = checked
+        onToggled: {
+            root.stateS = checked;
+            root.buttonToggled(GamepadManager.S, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.S, rapidFire)
     }
 
     // c-buttons
@@ -148,7 +163,11 @@ GridLayout {
 
         label: "\u25B2" // up
         checked: root.stateCU
-        onToggled: root.stateCU = checked
+        onToggled: {
+            root.stateCU = checked;
+            root.buttonToggled(GamepadManager.CU, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.CU, rapidFire)
     }
     TASButton {
         id: btnCL
@@ -157,7 +176,11 @@ GridLayout {
 
         label: "\u25C0" // left
         checked: root.stateCL
-        onToggled: root.stateCL = checked
+        onToggled: {
+            root.stateCL = checked;
+            root.buttonToggled(GamepadManager.CL, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.CL, rapidFire)
     }
     TASButton {
         id: btnCR
@@ -166,7 +189,11 @@ GridLayout {
 
         label: "\u25B6" // right
         checked: root.stateCR
-        onToggled: root.stateCR = checked
+        onToggled: {
+            root.stateCR = checked;
+            root.buttonToggled(GamepadManager.CR, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.CR, rapidFire)
     }
     TASButton {
         id: btnCD
@@ -175,7 +202,11 @@ GridLayout {
 
         label: "\u25BC" // down
         checked: root.stateCD
-        onToggled: root.stateCD = checked
+        onToggled: {
+            root.stateCD = checked;
+            root.buttonToggled(GamepadManager.CD, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.CD, rapidFire)
     }
     TASPadLabel {
         Layout.column: 7
@@ -192,7 +223,11 @@ GridLayout {
 
         label: "B"
         checked: root.stateB
-        onToggled: root.stateB = checked
+        onToggled: {
+            root.stateB = checked;
+            root.buttonToggled(GamepadManager.B, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.B, rapidFire)
     }
     TASButton {
         id: btnA
@@ -201,6 +236,10 @@ GridLayout {
 
         label: "A"
         checked: root.stateA
-        onToggled: root.stateA = checked
+        onToggled: {
+            root.stateA = checked;
+            root.buttonToggled(GamepadManager.A, checked);
+        }
+        onRapidFireChanged: root.autofireToggled(GamepadManager.A, rapidFire)
     }
 }

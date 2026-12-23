@@ -9,13 +9,11 @@
 #include <Common/VersionNameHelpers.hpp>
 #include <Core/Plugin.hpp>
 #include <QQuickWindow>
-#include <QTimer>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <format>
 #include <qcontainerfwd.h>
-#include <qeventloop.h>
 #include <qnamespace.h>
 #include <qobject.h>
 #include <qobjectdefs.h>
@@ -29,6 +27,7 @@ namespace BuiltinTAS::TASInput_Qt6
 {
 
 M64RRSpec::PluginInit *g_plugin = nullptr;
+std::array<PortInput, 4> g_port_inputs;
 
 // managed by the UI thread. DO NOT MODIFY from outside.
 QPointer<TASInputUIManager> g_ui_manager = nullptr;
@@ -37,42 +36,6 @@ QPointer<TASInputUIManager> g_ext_ui_manager = nullptr;
 
 namespace
 {
-/** @brief A port's input, shared between the core and the UI thread. */
-struct PortInput
-{
-    // CoreButtons::value; an integer, so that single buttons can be changed with bitwise operations
-    std::atomic<uint32_t> state{0};
-    // whether the UI thread has yet to show the latest state
-    std::atomic<bool> update_queued{false};
-};
-static_assert(sizeof(CoreButtons) == sizeof(uint32_t));
-static_assert(std::atomic<uint32_t>::is_always_lock_free);
-
-std::array<PortInput, 4> g_port_inputs;
-
-CoreButtons jsObjectToButtons(const QVariantMap &map)
-{
-    return {
-        .dr = map["btnDR"].toBool(),
-        .dl = map["btnDL"].toBool(),
-        .dd = map["btnDD"].toBool(),
-        .du = map["btnDU"].toBool(),
-        .start = map["btnS"].toBool(),
-        .z = map["btnZ"].toBool(),
-        .b = map["btnB"].toBool(),
-        .a = map["btnA"].toBool(),
-        .cr = map["btnCR"].toBool(),
-        .cl = map["btnCL"].toBool(),
-        .cd = map["btnCD"].toBool(),
-        .cu = map["btnCU"].toBool(),
-        .r = map["btnR"].toBool(),
-        .l = map["btnL"].toBool(),
-        .reserved_1 = 0,
-        .reserved_2 = 0,
-        .x = map["x"].toInt(),
-        .y = map["y"].toInt(),
-    };
-}
 QVariantMap buttonsToJSObject(CoreButtons buttons)
 {
     return QVariantMap{
@@ -95,14 +58,19 @@ QVariantMap buttonsToJSObject(CoreButtons buttons)
     };
 }
 
-/** @brief Shows a port's current input. Call on the UI thread. */
-void showInput(int32_t index)
+/** @brief Queues showing a port's current input in its window, without waiting for the UI thread. */
+void queueInputUpdate(int32_t index)
 {
-    auto &port = g_port_inputs[index];
-    // cleared before reading, so that an input set after the read queues another update
-    port.update_queued.exchange(false, std::memory_order_acquire);
-    const CoreButtons buttons{.value = port.state.load(std::memory_order_relaxed)};
-    if (g_ui_manager) g_ui_manager->replaceInput(index, buttonsToJSObject(buttons));
+    if (g_ext_ui_manager.isNull()) return;
+    if (!g_port_inputs[index].requestUpdate()) return;
+
+    QMetaObject::invokeMethod(
+        g_ext_ui_manager.get(),
+        [index] {
+            const CoreButtons buttons = g_port_inputs[index].takeUpdate();
+            if (g_ui_manager) g_ui_manager->replaceInput(index, buttonsToJSObject(buttons));
+        },
+        Qt::QueuedConnection);
 }
 } // namespace
 
@@ -144,9 +112,6 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         break;
     }
     case M64RRSpec::Event::Type::RomOpened: {
-        // updates queued to a deleted UI manager never ran, and would block new ones
-        for (auto &port : g_port_inputs) port.update_queued = false;
-
         auto *window = g_plugin->main_window.qt_window();
 
         // BlockingQueuedConnection isn't sufficient, as we may have to wait for a second event
@@ -209,40 +174,16 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
 void M64RRReadController(int32_t controller, unsigned char *command)
 {
 }
+
+// The core holds its VCR lock during these, which the UI thread may be waiting for, so never wait for that thread here.
 void M64RRGetKeys(int32_t index, CoreButtons *buttons)
 {
-    if (g_ext_ui_manager.isNull()) return;
-
-    // Temporary event loop to wait for a signal
-    QEventLoop event_loop;
-    QTimer timeout;
-
-    // once the input arrives, shut down the event loop and set the buttons
-    QObject::connect(g_ext_ui_manager.get(), &TASInputUIManager::receiveInput, &event_loop,
-        [=, &event_loop](int port, const QVariantMap &map) {
-            if (port != index) return;
-            *buttons = jsObjectToButtons(map);
-            event_loop.quit();
-        });
-
-    // stop if input polling takes too long
-    QObject::connect(&timeout, &QTimer::timeout, &event_loop, &QEventLoop::quit);
-
-    // fire the start signal; the event loop will be stopped by the handler
-    timeout.start(50);
-    QMetaObject::invokeMethod(g_ext_ui_manager.get(), &TASInputUIManager::requestInput, index);
-    event_loop.exec();
+    *buttons = g_port_inputs[index].poll();
+    if (g_port_inputs[index].hasAutofire()) queueInputUpdate(index);
 }
 void M64RRSetKeys(int32_t index, CoreButtons buttons)
 {
-    if (g_ext_ui_manager.isNull()) return;
-
-    auto &port = g_port_inputs[index];
-    port.state.store(buttons.value, std::memory_order_relaxed);
-    // an update that is already queued will show the new input
-    if (port.update_queued.exchange(true, std::memory_order_release)) return;
-
-    // Don't wait for the UI thread: the core holds its VCR lock here, which the UI thread may be waiting for.
-    QMetaObject::invokeMethod(g_ext_ui_manager.get(), [index] { showInput(index); }, Qt::QueuedConnection);
+    g_port_inputs[index].set(buttons);
+    queueInputUpdate(index);
 }
 } // namespace BuiltinTAS::TASInput_Qt6

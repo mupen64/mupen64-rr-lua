@@ -52,6 +52,11 @@ CoreButtons PortInput::poll()
     return {.value = m_state.fetch_xor(autofire, std::memory_order_relaxed) ^ autofire};
 }
 
+bool PortInput::hasAutofire() const
+{
+    return m_autofire.load(std::memory_order_relaxed) != 0;
+}
+
 void PortInput::reset()
 {
     m_state.store(0, std::memory_order_relaxed);

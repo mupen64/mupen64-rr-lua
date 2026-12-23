@@ -61,6 +61,9 @@ class PortInput
     /** @brief Toggles the autofire buttons, then returns the input. Call once per controller poll. */
     CoreButtons poll();
 
+    /** @brief Whether poll() toggles any buttons. */
+    bool hasAutofire() const;
+
     /** @brief Clears the input, autofire and any requested window update. */
     void reset();
 

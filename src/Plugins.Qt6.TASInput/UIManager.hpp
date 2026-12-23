@@ -47,12 +47,6 @@ class TASInputUIManager : public QObject
   signals:
     void readyChanged();
 
-    // Fired by the plugin to request input.
-    void requestInput(int port);
-
-    // Fired by the UI to respond with input state.
-    void receiveInput(int port, const QVariantMap &state);
-
     // Fired by the plugin to change input state.
     void replaceInput(int port, const QVariantMap &state);
 
