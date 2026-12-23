@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "Painter/LuaPainterImage.hpp"
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 #include "LuaInternal.hpp"
 #include "Painter/LuaPainter.hpp"
 #include "Painter/LuaWindow.hpp"
@@ -30,8 +30,8 @@ constexpr int max_image_size = 16384;
 
 EmuDisplay *activeDisplay(lua_State *L)
 {
-    LuaInstance *inst = LuaInternal::getInstance(L);
-    const LuaWindow *window = inst ? inst->activeWindow() : nullptr;
+    LuaRealm *realm = LuaInternal::getRealm(L);
+    const LuaWindow *window = realm ? realm->activeWindow() : nullptr;
     // same message as Windows
     if (!window) throw std::runtime_error("painter is unavailable outside a Lua realm");
     EmuDisplay *display = window->display();

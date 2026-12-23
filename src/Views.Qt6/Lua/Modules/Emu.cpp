@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 
 #include <cstddef>
 #include <format>
@@ -38,16 +38,16 @@ namespace
 
 void subscribeImpl(sol::this_state L, LuaEvent key, const sol::main_protected_function &f, bool unregister = false)
 {
-    auto *inst = getInstance(L);
-    if (!inst) return;
+    auto *realm = getRealm(L);
+    if (!realm) return;
 
     if (unregister)
     {
-        if (!inst->removeHandler(key, f)) throw std::runtime_error("handler is not registered");
+        if (!realm->removeHandler(key, f)) throw std::runtime_error("handler is not registered");
     }
     else
     {
-        inst->addHandler(key, f);
+        realm->addHandler(key, f);
     }
 }
 template <LuaEvent key>
@@ -72,11 +72,11 @@ void console(sol::stack_object obj)
 {
     const auto text = checkString(obj, "console");
 
-    auto *inst = getInstance(obj.lua_state());
-    if (!inst) return;
+    auto *realm = getRealm(obj.lua_state());
+    if (!realm) return;
 
     // Windows ends the message with a newline, despite what api.lua says
-    inst->appendLog(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())) + u'\n');
+    realm->print(QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())) + u'\n');
 }
 
 int32_t frameCount()
@@ -91,10 +91,10 @@ int64_t sampleCount()
 
 uint64_t inputCount(sol::this_state L)
 {
-    auto *inst = getInstance(L);
-    if (!inst) return 0;
+    auto *realm = getRealm(L);
+    if (!realm) return 0;
 
-    return inst->inputCount();
+    return realm->inputCount();
 }
 
 void pause(bool pause)
@@ -139,10 +139,10 @@ std::optional<std::string> getHint(sol::this_state L, sol::stack_object keyObj)
     const auto key = checkString(keyObj, "get_hint");
     if (!LUA_HINTS.contains(key)) throw std::runtime_error(std::format("Unknown hint '{}'", key));
 
-    auto *inst = getInstance(L);
-    if (!inst) return std::nullopt;
+    auto *realm = getRealm(L);
+    if (!realm) return std::nullopt;
 
-    return inst->queryHint(key);
+    return realm->queryHint(key);
 }
 
 void setHint(sol::this_state L, sol::stack_object keyObj, sol::stack_object valueObj)
@@ -151,10 +151,10 @@ void setHint(sol::this_state L, sol::stack_object keyObj, sol::stack_object valu
     const auto value = checkString(valueObj, "set_hint");
     if (auto result = lua_check_hint(key, value); !result) throw std::runtime_error(result.error());
 
-    auto *inst = getInstance(L);
-    if (!inst) return;
+    auto *realm = getRealm(L);
+    if (!realm) return;
 
-    inst->setHint(key, value);
+    realm->setHint(key, value);
 }
 
 sol::object getPref(sol::this_state L, std::string_view pref)
@@ -206,8 +206,8 @@ sol::object getPref(sol::this_state L, std::string_view pref)
 
 sol::object mainWindow(sol::this_state L)
 {
-    auto *inst = getInstance(L);
-    auto *window = inst ? inst->mainWindow() : nullptr;
+    auto *realm = getRealm(L);
+    auto *window = realm ? realm->mainWindow() : nullptr;
     if (!window) throw std::runtime_error("script is not running");
 
     window->push(L);
@@ -254,8 +254,8 @@ lua_Integer getAddress(const char *name)
 
 bool isMainWindowInForeground(sol::this_state L)
 {
-    auto *inst = getInstance(L);
-    auto *display = inst ? inst->mainDisplay() : nullptr;
+    auto *realm = getRealm(L);
+    auto *display = realm ? realm->mainDisplay() : nullptr;
     auto *window = display ? display->window() : nullptr;
     return window && window->isActive();
 }

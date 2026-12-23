@@ -13,17 +13,17 @@
 
 #include <Common/StrUtils.hpp>
 
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 
 namespace LuaInternal
 {
 
-inline constexpr const char *INSTANCE_KEY = "__lua_instance";
+inline constexpr const char *REALM_KEY = "__lua_realm";
 
 /**
- * @brief Retrieves the LuaInstance owning the given Lua state.
+ * @brief Retrieves the LuaRealm owning the given Lua state.
  */
-LuaInstance *getInstance(lua_State *L);
+LuaRealm *getRealm(lua_State *L);
 
 /**
  * @brief Registers the global functions.

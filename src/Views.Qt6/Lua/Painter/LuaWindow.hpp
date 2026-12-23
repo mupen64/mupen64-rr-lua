@@ -26,7 +26,7 @@
 #include "LuaHandlerList.hpp"
 
 class EmuDisplay;
-class LuaInstance;
+class LuaRealm;
 class LuaWindowHost;
 
 enum class LuaWindowEvent : uint8_t
@@ -49,12 +49,12 @@ class LuaWindow : public QObject
 
   public:
     /** @brief A handle to an existing display, such as the main window's. */
-    LuaWindow(LuaInstance *owner, EmuDisplay *display);
+    LuaWindow(LuaRealm *owner, EmuDisplay *display);
     /** @brief A script-owned window; takes ownership of `host`, which is hidden on close and deleted with this. */
-    LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host);
+    LuaWindow(LuaRealm *owner, std::string id, LuaWindowHost *host);
     ~LuaWindow() override;
 
-    LuaInstance *owner() const { return m_owner; }
+    LuaRealm *owner() const { return m_owner; }
     EmuDisplay *display() const { return m_display; }
     /** @brief The script's id for the window; empty for the main window. */
     const std::string &id() const { return m_id; }
@@ -124,7 +124,7 @@ class LuaWindow : public QObject
         void operator()(LuaWindowHost *host) const;
     };
 
-    LuaInstance *m_owner;
+    LuaRealm *m_owner;
     std::string m_id;
     // Only places the window at creation: it doesn't follow the main window, and `_full` doesn't stretch it.
     // Wayland compositors ignore the placement.

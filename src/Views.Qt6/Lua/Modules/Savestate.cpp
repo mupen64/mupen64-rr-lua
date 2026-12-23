@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
 #include "EmuContext.hpp"
@@ -38,16 +38,16 @@ CoreSTJob toJob(std::string_view job)
 /** @brief Wraps a Lua callback so it receives the job's result and buffer, unless the script has stopped since. */
 EmuContext::SavestateCallback toSavestateCallback(sol::this_state L, const sol::main_protected_function &callback)
 {
-    auto *inst = getInstance(L);
-    const auto id = inst->addPendingCallback(callback);
-    return [inst = QPointer<LuaInstance>(inst), id](CoreResult result, const std::vector<uint8_t> &buffer) {
-        if (!inst) return;
-        lua_State *state = inst->state();
+    auto *realm = getRealm(L);
+    const auto id = realm->addPendingCallback(callback);
+    return [realm = QPointer<LuaRealm>(realm), id](CoreResult result, const std::vector<uint8_t> &buffer) {
+        if (!realm) return;
+        lua_State *state = realm->state();
         if (!state) return;
 
         lua_pushinteger(state, static_cast<lua_Integer>(result));
         lua_pushlstring(state, reinterpret_cast<const char *>(buffer.data()), buffer.size());
-        inst->invokePendingCallback(id, 2);
+        realm->invokePendingCallback(id, 2);
     };
 }
 

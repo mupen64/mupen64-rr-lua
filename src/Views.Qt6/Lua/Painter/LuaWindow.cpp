@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "Painter/LuaWindow.hpp"
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 #include "Painter/LuaPainter.hpp"
 #include "Painter/LuaWindowHost.hpp"
 
@@ -127,7 +127,7 @@ sol::table luaMousePosition(LuaWindow &self, sol::this_state L)
 
 } // namespace
 
-LuaWindow::LuaWindow(LuaInstance *owner, EmuDisplay *display) : m_owner(owner), m_display(display)
+LuaWindow::LuaWindow(LuaRealm *owner, EmuDisplay *display) : m_owner(owner), m_display(display)
 {
     if (!m_display) return;
 
@@ -136,7 +136,7 @@ LuaWindow::LuaWindow(LuaInstance *owner, EmuDisplay *display) : m_owner(owner), 
     connect(m_display, &EmuDisplay::mouseInput, this, &LuaWindow::onMouseInput, Qt::DirectConnection);
 }
 
-LuaWindow::LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host) : LuaWindow(owner, host->display())
+LuaWindow::LuaWindow(LuaRealm *owner, std::string id, LuaWindowHost *host) : LuaWindow(owner, host->display())
 {
     m_id = std::move(id);
     m_host.reset(host);
@@ -286,12 +286,7 @@ bool LuaWindow::invokeHandlers(
     {
         // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This
         // isn't queued on the window itself, as the stop destroys it while it would be handling the call.
-        QMetaObject::invokeMethod(
-            m_owner,
-            [owner = m_owner, state] {
-                if (owner->state() == state) owner->stop();
-            },
-            Qt::QueuedConnection);
+        QMetaObject::invokeMethod(m_owner, &LuaRealm::stop, Qt::QueuedConnection);
     }
     return success;
 }
@@ -316,14 +311,14 @@ void LuaWindow::disconnectSignals()
 
 sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table &options)
 {
-    auto *instance = LuaInstance::fromState(L);
-    if (!instance) throw std::runtime_error("script is not running");
-    if (instance->isStopping()) throw std::runtime_error("cannot create windows while the script is stopping");
+    auto *realm = LuaRealm::fromState(L);
+    if (!realm) throw std::runtime_error("script is not running");
+    if (realm->isStopping()) throw std::runtime_error("cannot create windows while the script is stopping");
 
     auto id = requiredOption<std::string>(options, "id", "id");
     if (id.empty() || id.contains('\0'))
         throw std::runtime_error("window option 'id' must be nonempty and contain no NUL bytes");
-    if (instance->findWindow(id)) throw std::runtime_error(std::format("window id already exists: {}", id));
+    if (realm->findWindow(id)) throw std::runtime_error(std::format("window id already exists: {}", id));
 
     const auto sizeTable = requiredOption<sol::table>(options, "size", "size");
     const QSize size(clampSize(requiredOption<int64_t>(sizeTable, "x", "size.x")),
@@ -338,11 +333,11 @@ sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table
     const bool closable = optionalOption(options, "closable", true);
 
     // Construct new Lua window host
-    EmuDisplay *mainDisplay = instance->mainDisplay();
+    EmuDisplay *mainDisplay = realm->mainDisplay();
     auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
     host->setClosable(closable);
 
-    auto *window = instance->addWindow(std::make_unique<LuaWindow>(instance, std::move(id), host));
+    auto *window = realm->addWindow(std::make_unique<LuaWindow>(realm, std::move(id), host));
     window->m_anchor = std::move(anchor);
     window->resize(size);
     if (!window->m_anchor.empty())

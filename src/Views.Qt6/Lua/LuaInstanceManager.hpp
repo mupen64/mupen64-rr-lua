@@ -15,12 +15,12 @@
 
 #include <Core/Types.hpp>
 #include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 #include "EmuContext.hpp"
 #include "EmuDisplay.hpp"
 
 /**
  * @brief Manages Lua instances.
- * 
  */
 class LuaInstanceManager : public QAbstractListModel
 {
@@ -127,6 +127,10 @@ template <LuaEvent Key, class... Args> void LuaInstanceManager::dispatchEvent(Ar
 {
     for (auto *inst : m_instances)
     {
-        if (inst->isRunning()) inst->dispatchEvent<Key>(std::forward<Args>(args)...);
+        LuaRealm *realm = inst->realm();
+        if (!realm || !realm->isRunning()) continue;
+
+        sol::stack::multi_push(realm->state(), args...);
+        realm->invokeHandlers(Key, sizeof...(args));
     }
 }

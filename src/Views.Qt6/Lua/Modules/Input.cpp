@@ -9,7 +9,7 @@
 
 #include <QGuiApplication>
 
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 #include "LuaUtils.hpp"
 
 namespace LuaInternal
@@ -132,9 +132,9 @@ static const std::flat_map<SDL_Keycode, std::string_view> key_table{
     {SDLK_APOSTROPHE, "quote"sv},
 };
 
-void pushKeyEntries(sol::stack_table &table, LuaInstance *inst)
+void pushKeyEntries(sol::stack_table &table, LuaRealm *realm)
 {
-    auto *display = inst->mainDisplay();
+    auto *display = realm->mainDisplay();
     if (!display) return;
 
     for (SDL_Keycode code : std::ranges::subrange{display->keysBegin(), display->keysEnd()})
@@ -146,14 +146,14 @@ void pushKeyEntries(sol::stack_table &table, LuaInstance *inst)
 
 sol::stack_table get(sol::this_state L)
 {
-    auto *inst = getInstance(L);
+    auto *realm = getRealm(L);
 
     sol::state_view lua{L};
     sol::stack_table result{lua, sol::new_table{}};
 
-    if (!inst) return result;
+    if (!realm) return result;
 
-    auto *display = inst->mainDisplay();
+    auto *display = realm->mainDisplay();
     if (!display) return result;
 
     // mouse buttons
@@ -177,7 +177,7 @@ sol::stack_table get(sol::this_state L)
     result.set("ywmouse", lastWheelDelta);
 
     // keyboard keys
-    pushKeyEntries(result, inst);
+    pushKeyEntries(result, realm);
 
     return result;
 }

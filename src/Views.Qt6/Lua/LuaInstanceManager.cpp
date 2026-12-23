@@ -126,7 +126,7 @@ void LuaInstanceManager::storeAndStopAll()
     {
         if (!inst->isRunning()) continue;
         // as on Win32, scripts opting out keep running
-        if (inst->queryHint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
+        if (inst->realm()->queryHint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
         m_storedInstances.append(inst);
     }
 
@@ -223,7 +223,10 @@ void LuaInstanceManager::paintAll(bool force)
     const auto now = std::chrono::steady_clock::now();
     // a copy, as a handler's error stops its script, which other scripts must not notice mid-loop
     const auto instances = m_instances;
-    for (auto *inst : instances) inst->paintWindows(now, force);
+    for (auto *inst : instances)
+    {
+        if (LuaRealm *realm = inst->realm()) realm->paintWindows(now, force);
+    }
 }
 
 void LuaInstanceManager::updatePaintClock()

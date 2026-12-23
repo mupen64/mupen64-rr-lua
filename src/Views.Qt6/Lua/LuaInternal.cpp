@@ -4,19 +4,19 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "LuaInternal.hpp"
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 
 #include <lua.hpp>
 
 namespace LuaInternal
 {
 
-LuaInstance *getInstance(lua_State *L)
+LuaRealm *getRealm(lua_State *L)
 {
-    lua_getfield(L, LUA_REGISTRYINDEX, INSTANCE_KEY);
-    auto *inst = static_cast<LuaInstance *>(lua_touserdata(L, -1));
+    lua_getfield(L, LUA_REGISTRYINDEX, REALM_KEY);
+    auto *realm = static_cast<LuaRealm *>(lua_touserdata(L, -1));
     lua_pop(L, 1);
-    return inst;
+    return realm;
 }
 
 } // namespace LuaInternal

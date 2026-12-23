@@ -3,7 +3,6 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstance.hpp"
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
 #include "EmuContext.hpp"
