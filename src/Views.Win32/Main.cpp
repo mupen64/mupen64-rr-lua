@@ -35,7 +35,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cwctype>
 #include <filesystem>
 #include <format>
 #include <iterator>
@@ -71,6 +70,7 @@
 #include <lua/LuaDialog.hpp>
 #include <HotkeyUtils.hpp>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -94,12 +94,13 @@ bool g_paused_before_focus;
 bool g_vis_since_input_poll_warning_dismissed;
 DWORD g_ui_thread_id{};
 static std::unordered_map<HWND, std::array<bool, 3>> awaiting_triple_click;
+static std::unordered_map<HWND, wchar_t> pending_high_surrogates;
 ULONG_PTR gdi_plus_token;
 
 // See App.hpp
 HWND g_main_hwnd;
 
-constexpr auto wnd_class = "myWindowClass";
+constexpr auto wnd_class = L"myWindowClass";
 constexpr UINT_PTR triple_click_timer_base = 0x4D00;
 
 static void CALLBACK clear_triple_click_timer(HWND hwnd, UINT, UINT_PTR timer_id, DWORD)
@@ -218,21 +219,22 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
     }
 }
 
-static std::string get_titlebar_text()
+static std::wstring get_titlebar_text()
 {
-    auto text = get_mupen_name();
+    auto text = IOUtils::to_wide_string(get_mupen_name());
 
     if (g_main_ctx.core_ctx->vr_get_launched())
-        text += std::format(" - {}", IOUtils::rom_name_to_string(g_main_ctx.core_ctx->vr_get_rom_header()->nom));
+        text += std::format(L" - {}",
+            IOUtils::to_wide_string(IOUtils::rom_name_to_string(g_main_ctx.core_ctx->vr_get_rom_header()->nom)));
 
     if (g_main_ctx.core_ctx->vcr_get_task() != CoreVCRTask::Idle)
     {
         auto vcr_filename = g_main_ctx.core_ctx->vcr_get_path().filename();
-        text += std::format(" - {}", vcr_filename.string());
+        text += std::format(L" - {}", vcr_filename.wstring());
     }
 
     if (CaptureManager::is_capturing())
-        text += std::format(" - {}", CaptureManager::get_current_path().filename().string());
+        text += std::format(L" - {}", CaptureManager::get_current_path().filename().wstring());
 
     return text;
 }
@@ -241,7 +243,7 @@ static void update_titlebar()
 {
     g_main_ctx.dispatcher->invoke([] {
         const auto text = get_titlebar_text();
-        SetWindowText(g_main_ctx.hwnd, text.c_str());
+        SetWindowTextW(g_main_ctx.hwnd, text.c_str());
     });
 }
 
@@ -519,6 +521,7 @@ static void handle_mouse_events(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
 void handle_lua_window_events(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 {
+    if (Message == WM_KILLFOCUS || Message == WM_NCDESTROY) pending_high_surrogates.erase(hwnd);
     if (Message == WM_NCDESTROY)
     {
         awaiting_triple_click.erase(hwnd);
@@ -553,14 +556,31 @@ void handle_lua_window_events(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPa
         break;
     }
     case WM_CHAR: {
+        const auto chr = static_cast<wchar_t>(wParam);
+        if (IS_HIGH_SURROGATE(chr))
+        {
+            pending_high_surrogates[hwnd] = chr;
+            break;
+        }
+
+        const auto high = pending_high_surrogates.extract(hwnd);
+        wchar_t utf16[] = {chr, 0};
+        size_t length = 1;
+        if (IS_LOW_SURROGATE(chr))
+        {
+            if (high.empty()) break;
+            utf16[0] = high.mapped();
+            utf16[1] = chr;
+            length = 2;
+        }
+        else if (chr < 0x20 || (chr >= 0x7f && chr <= 0x9f))
+        {
+            break;
+        }
+
         LuaKeyEventArgs args = get_base_key_event_args();
-        const bool repeat = (HIWORD(lParam) & KF_REPEAT) == KF_REPEAT;
-        const auto chr = static_cast<char>(wParam);
-
-        if (std::iswcntrl(chr)) break;
-
-        args.text = std::string(1, chr);
-        args.repeat = repeat;
+        args.text = IOUtils::to_utf8_string(std::wstring_view(utf16, length));
+        args.repeat = (HIWORD(lParam) & KF_REPEAT) == KF_REPEAT;
         LuaRealmManager::instance().call_atkey(args, hwnd);
         break;
     }
@@ -640,7 +660,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_SYSKEYDOWN:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_down(wParam, lParam);
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_KEYUP:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_up(wParam, lParam);
@@ -648,10 +668,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_SYSKEYUP:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_up(wParam, lParam);
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_CHAR:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
-        break;
+        return 0;
+    case WM_KILLFOCUS:
+    case WM_NCDESTROY:
+        handle_lua_window_events(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:
     case WM_LBUTTONDBLCLK:
@@ -732,7 +756,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     }
     case WM_DISPLAYCHANGE:
         g_refresh_rate_invalidated = true;
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_FOCUS_MAIN_WINDOW:
         SetFocus(g_main_ctx.hwnd);
         break;
@@ -742,7 +766,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_NCCREATE:
         g_main_ctx.hwnd = hwnd;
         g_main_hwnd = hwnd;
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_CREATE:
         g_ui_thread_id = GetCurrentThreadId();
         g_main_ctx.dispatcher = std::make_shared<Dispatcher>(hwnd);
@@ -850,9 +874,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
             }
         }
 
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     default:
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     }
 
     return 0;
@@ -1057,7 +1081,7 @@ static bool is_dialog_message(MSG *msg)
 
     for (const auto &hwnd : hwnds)
     {
-        if (IsWindow(hwnd) && IsDialogMessage(hwnd, msg))
+        if (IsWindow(hwnd) && IsDialogMessageW(hwnd, msg))
         {
             return true;
         }
@@ -1257,8 +1281,8 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     Seeker::init();
     AppActions::init();
 
-    WNDCLASSEX wc = {0};
-    wc.cbSize = sizeof(WNDCLASSEX);
+    WNDCLASSEXW wc = {0};
+    wc.cbSize = sizeof(wc);
     wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.hInstance = hInstance;
     wc.hIcon = LoadIcon(g_main_ctx.hinst, MAKEINTRESOURCE(IDI_M64ICONBIG));
@@ -1267,13 +1291,13 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     wc.lpszClassName = wnd_class;
     wc.lpfnWndProc = WndProc;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    RegisterClassEx(&wc);
+    RegisterClassExW(&wc);
 
     g_view_logger->info("[View] Restoring window @ ({}|{}) {}x{}...", g_config.window_x, g_config.window_y,
         g_config.window_width, g_config.window_height);
 
-    CreateWindowEx(0, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x, g_config.window_y,
-        g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
+    CreateWindowExW(0, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x,
+        g_config.window_y, g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
     need(DropTarget::attach(g_main_ctx.hwnd,
              {.title = L"Drop one file at a time to open it.",
                  .caption = L"ROMs (.n64, .z64, .v64, .rom)\n"
@@ -1326,12 +1350,12 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
 
     MSG msg{};
 
-    while (GetMessage(&msg, nullptr, 0, 0) > 0)
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
     {
         if (HotkeyTracker::process_message(msg)) continue;
         if (is_dialog_message(&msg)) continue;
         TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        DispatchMessageW(&msg);
     }
 
 quit:

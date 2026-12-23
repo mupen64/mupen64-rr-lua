@@ -6,6 +6,7 @@
 
 #include "Common.Views/App.hpp"
 #include "Common.Views/LuaHelpers.hpp"
+#include <Common/IOUtils.hpp>
 #include "Main.hpp"
 #include <WinDarkMode.h>
 #include <algorithm>
@@ -26,7 +27,7 @@
 namespace
 {
 constexpr const char *WINDOW_MT = "Mupen.Window";
-constexpr const char *WINDOW_CLASS = "MupenLuaWindow";
+constexpr const wchar_t *WINDOW_CLASS = L"MupenLuaWindow";
 
 std::string_view anchor_side(std::string_view anchor)
 {
@@ -294,10 +295,10 @@ LRESULT CALLBACK LuaWindow::wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     auto *window = reinterpret_cast<LuaWindow *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE)
     {
-        window = static_cast<LuaWindow *>(reinterpret_cast<CREATESTRUCT *>(lparam)->lpCreateParams);
+        window = static_cast<LuaWindow *>(reinterpret_cast<CREATESTRUCTW *>(lparam)->lpCreateParams);
         SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
     }
-    if (!window) return DefWindowProc(hwnd, msg, wparam, lparam);
+    if (!window) return DefWindowProcW(hwnd, msg, wparam, lparam);
 
     const auto dispatch = [window](auto func) {
         LuaThread::post([owner = window->owner, window, func] {
@@ -327,6 +328,9 @@ LRESULT CALLBACK LuaWindow::wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             });
         if (msg == WM_CLOSE) return 0;
         break;
+    case WM_CHAR:
+        handle_lua_window_events(hwnd, msg, wparam, lparam);
+        return 0;
     case WM_MOVE:
         if (!window->updating_anchor) dispatch([](LuaWindow &window) { window.move_group(); });
         break;
@@ -348,7 +352,7 @@ LRESULT CALLBACK LuaWindow::wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         handle_lua_window_events(hwnd, msg, wparam, lparam);
         break;
     }
-    return DefWindowProc(hwnd, msg, wparam, lparam);
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 namespace LuaCore::Window
@@ -416,21 +420,22 @@ int create(lua_State *L)
     window->renderer = std::make_unique<LuaRenderer>();
 
     window->hwnd = LuaThread::on_ui([&]() -> HWND {
-        WNDCLASS wc{};
+        WNDCLASSW wc{};
         wc.style = CS_DBLCLKS;
         wc.lpfnWndProc = LuaWindow::wndproc;
         wc.hInstance = g_main_ctx.hinst;
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         wc.lpszClassName = WINDOW_CLASS;
-        if (!RegisterClass(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
+        if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
 
         const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | (minimizable ? WS_MINIMIZEBOX : 0) |
                             (maximizable ? WS_MAXIMIZEBOX : 0);
         RECT rect{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
         AdjustWindowRect(&rect, style, FALSE);
-        const auto hwnd = CreateWindowEx(0, WINDOW_CLASS, window->id.c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT,
-            rect.right - rect.left, rect.bottom - rect.top, g_main_ctx.hwnd, nullptr, g_main_ctx.hinst, window.get());
+        const auto hwnd = CreateWindowExW(0, WINDOW_CLASS, IOUtils::to_wide_string(window->id).c_str(), style,
+            CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, g_main_ctx.hwnd, nullptr,
+            g_main_ctx.hinst, window.get());
         if (!hwnd) return nullptr;
         WinDarkMode::attach(hwnd, {.is_dialog = false});
         HotkeyTracker::attach(hwnd, "window.lua." + window->id);
