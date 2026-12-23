@@ -9,6 +9,8 @@
 #include <lua.hpp>
 
 #include <Common.Views/ActionManager.hpp>
+#include <Common.Views/LegacyActionPath.hpp>
+#include <string>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
 #include <lua/modules/Hotkey.hpp>
@@ -36,11 +38,25 @@ template <typename F> static auto dispatch_callback(const std::weak_ptr<LuaRealm
     }
 }
 
-static const char *check_action_id(lua_State *L, int index, bool allow_filter = false)
+static const char *check_action_id(lua_State *L, int index, bool allow_filter = false, ActionManager::ActionAddParams *registration = nullptr)
 {
     size_t length;
     const auto value = luaL_checklstring(L, index, &length);
     const std::string_view filter(value, length);
+    if (filter.contains('>'))
+    {
+        if (auto path = LegacyActionPath::parse(filter, allow_filter))
+        {
+            if (registration)
+            {
+                registration->menu_hidden = path->hidden;
+                registration->has_separator = path->menu.back().has_separator;
+                registration->menu_segments = std::move(path->menu);
+            }
+            return std::move(path->id);
+        }
+        luaL_error(L, "Malformed action path");
+    }
     if (allow_filter && filter.empty()) return value;
     if ((allow_filter || !filter.contains('*')) &&
         LuaThread::on_ui([&] { return !ActionManager::get_segments(std::string(filter)).empty(); }))
@@ -204,7 +220,7 @@ static ActionManager::action_argument_map check_action_param_list(lua_State *L, 
 }
 
 static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> check_action_add_params(
-    lua_State *L, int index)
+    lua_State *L, int index, std::string &original)
 {
     if (lua_gettop(L) < 1 || !lua_istable(L, index))
     {
@@ -217,15 +233,16 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     const auto registered = std::make_shared<bool>(true);
 
     lua_getfield(L, 1, "path");
-    params.path = check_action_id(L, -1);
+    params.path = check_action_id(L, -1, false, &params);
+    original = lua_tostring(L, -1);
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "has_separator");
-    params.has_separator = lua_toboolean(L, -1);
+    if (!lua_isnil(L, -1)) params.has_separator = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "menu_hidden");
-    params.menu_hidden = lua_toboolean(L, -1);
+    if (!lua_isnil(L, -1)) params.menu_hidden = lua_toboolean(L, -1);
     lua_pop(L, 1);
 
     lua_getfield(L, 1, "params");
@@ -392,18 +409,34 @@ static int add(lua_State *L)
 {
     auto lua = LuaRealmManager::instance().get_by_state(L);
 
-    const auto [params, meta] = check_action_add_params(L, 1);
+    std::string original;
+    const auto [params, meta] = check_action_add_params(L, 1, original);
 
     const auto result = LuaThread::on_ui([&] { return ActionManager::add(params); });
 
     if (result)
     {
-        lua->registered_actions.emplace_back(params.path);
+        lua->registered_actions.emplace(params.path, std::move(original));
         lua->param_meta_map[params.path] = meta;
     }
 
     lua_pushboolean(L, result);
     return 1;
+}
+
+static void push_action_path(lua_State *L, const std::string &id)
+{
+    if (std::string_view(lua_tostring(L, 1)).contains('>'))
+    {
+        const auto lua = LuaRealmManager::instance().get_by_state(L);
+        const auto it = lua->registered_actions.find(id);
+        if (it != lua->registered_actions.end())
+        {
+            lua_pushstring(L, it->second.c_str());
+            return;
+        }
+    }
+    lua_pushstring(L, id.c_str());
 }
 
 static int remove(lua_State *L)
@@ -416,7 +449,9 @@ static int remove(lua_State *L)
     size_t i = 1;
     for (const auto &action : removed_actions)
     {
-        lua_pushstring(L, action.c_str());
+        push_action_path(L, action);
+        lua->registered_actions.erase(action);
+        lua->param_meta_map.erase(action);
         lua_seti(L, -2, i++);
     }
 
@@ -558,7 +593,7 @@ static int get_actions_matching_filter(lua_State *L)
     size_t i = 1;
     for (const auto &action : actions)
     {
-        lua_pushstring(L, action.c_str());
+        push_action_path(L, action);
         lua_seti(L, -2, i++);
     }
 

@@ -72,6 +72,7 @@ void doSlot(sol::this_state L, lua_Integer slot, std::string_view job, const sol
 void doMemory(sol::this_state L, std::string_view buffer, std::string_view job,
     const sol::main_protected_function &callback, sol::optional<bool> ignoreWarnings)
 {
+    // allocate a new buffer to save the savestate in C++
     EmuContext::instance()->doSavestateMemory(std::vector<uint8_t>(buffer.begin(), buffer.end()), toJob(job),
         toSavestateCallback(L, callback), ignoreWarnings.value_or(false));
 }

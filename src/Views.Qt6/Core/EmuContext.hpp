@@ -129,7 +129,8 @@ class EmuContext : public QQuickItem
     void doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
 
     // -> st_do_memory
-    void doSavestateMemory(std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+    void doSavestateMemory(
+        std::vector<uint8_t> &&buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
 
     // vcr_* functions
     // ==========================

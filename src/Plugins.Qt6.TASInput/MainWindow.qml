@@ -51,9 +51,9 @@ ApplicationWindow {
             onToggled: settings.gamepadEnabled = checked
             text: gamepad.connected
                 //% "Gamepad: %1"
-                ? qsTrId("tasinput.gamepadConnected").arg(gamepad.deviceName)
+                ? qsTrId("tasinput.gamepad-connected").arg(gamepad.deviceName)
                 //% "No gamepad connected"
-                : qsTrId("tasinput.gamepadNone")
+                : qsTrId("tasinput.gamepad-none")
         }
     }
 

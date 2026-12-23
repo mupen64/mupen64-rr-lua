@@ -308,8 +308,7 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
             }
             else
             {
-                current->children.emplace_back(
-                    path_up_to_here, i == parts.size() - 1 && ActionManager::get_has_separator(path));
+                current->children.emplace_back(path_up_to_here, ActionManager::get_has_separator(path_up_to_here));
                 current = &current->children.back();
             }
 

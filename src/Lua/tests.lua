@@ -959,8 +959,24 @@ retest.describe('mupen64', function()
 
     retest.describe('actions', function()
         retest.describe('add', function()
+            retest.it('registers_distinct_legacy_paths', function()
+                local paths = {
+                    "Legacy Test > Tools --- > Value +1",
+                    "Legacy Test > Tools --- > Value -1",
+                    "Legacy Test > Tools --- > Value +2",
+                    "Legacy Test > Tools --- > Value & 1",
+                    "Legacy Test > Tools --- > Café",
+                    "Legacy Test > Tools --- > # Hidden ---",
+                }
+                for _, path in ipairs(paths) do
+                    retest.expect(action.add({ path = path })).to.equal(true)
+                end
+                retest.expect(action.add({ path = paths[1] })).to.equal(false)
+                retest.expect(action.get_actions_matching_filter("Legacy Test > Tools --- > *")).to.equal(paths)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
 
             retest.it('errors_when_params_are_nil', function()
@@ -993,8 +1009,8 @@ retest.describe('mupen64', function()
                 })
                 retest.expect(result).to.equal(true)
             end)
-            retest.it('rejects_legacy_paths_and_inline_presentation_flags', function()
-                for _, path in ipairs({ "Test > Something", "test.#something", "test.something---" }) do
+            retest.it('rejects_inline_presentation_flags_in_modern_ids', function()
+                for _, path in ipairs({ "test.#something", "test.something---" }) do
                     retest.expect(function() action.add({ path = path }) end).to.fail()
                 end
             end)
@@ -1047,8 +1063,18 @@ retest.describe('mupen64', function()
             end)
         end)
         retest.describe('remove', function()
+            retest.it('returns_legacy_paths_when_removing_a_subtree', function()
+                local paths = { "Legacy Test > Group > One", "Legacy Test > Group > Two ---" }
+                for _, path in ipairs(paths) do
+                    retest.expect(action.add({ path = path })).to.equal(true)
+                end
+                retest.expect(action.remove("Legacy Test > Group > *")).to.equal(paths)
+                retest.expect(action.get_actions_matching_filter("Legacy Test > Group > *")).to.equal({})
+                retest.expect(action.remove(paths[1])).to.equal({})
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
 
             retest.it('errors_when_filter_is_nil', function()
@@ -1088,8 +1114,16 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('associate_hotkey', function()
+            retest.it('associates_a_hotkey_with_a_legacy_path', function()
+                local path = "Legacy Test > Hotkey ---"
+                retest.expect(action.add({ path = path })).to.equal(true)
+                retest.expect(action.associate_hotkey(path, {
+                    trigger = { type = "none" },
+                }, true)).to.equal(true)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
 
             retest.it('errors_when_path_is_nil', function()
@@ -1249,8 +1283,18 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('notify_enabled_changed', function()
+            retest.it('refreshes_enabled_state_for_legacy_filter', function()
+                local enabled = true
+                local path = "Legacy Test > State > Enabled"
+                retest.expect(action.add({ path = path, get_enabled = function() return enabled end })).to.equal(true)
+                retest.expect(action.get_enabled(path)).to.equal(true)
+                enabled = false
+                action.notify_enabled_changed("Legacy Test > State > *")
+                retest.expect(action.get_enabled(path)).to.equal(false)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1268,8 +1312,18 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('notify_active_changed', function()
+            retest.it('refreshes_active_state_for_legacy_filter', function()
+                local active = false
+                local path = "Legacy Test > State > Active"
+                retest.expect(action.add({ path = path, get_active = function() return active end })).to.equal(true)
+                retest.expect(action.get_active(path)).to.equal(false)
+                active = true
+                action.notify_active_changed("Legacy Test > State > *")
+                retest.expect(action.get_active(path)).to.equal(true)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1286,8 +1340,18 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('notify_display_name_changed', function()
+            retest.it('refreshes_display_name_for_legacy_filter', function()
+                local name = "Before"
+                local path = "Legacy Test > Names > Item"
+                retest.expect(action.add({ path = path, get_display_name = function() return name end })).to.equal(true)
+                retest.expect(action.get_display_name(path)).to.equal("Before")
+                name = "After"
+                action.notify_display_name_changed("Legacy Test > Names > *")
+                retest.expect(action.get_display_name(path)).to.equal("After")
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1304,8 +1368,15 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_display_name', function()
+            retest.it('uses_legacy_labels_and_ignores_presentation_markers', function()
+                local path = "Legacy Test > Menu --- > # Special +1 ---"
+                retest.expect(action.add({ path = path })).to.equal(true)
+                retest.expect(action.get_display_name(path)).to.equal("Special +1")
+                retest.expect(action.get_display_name("Legacy Test > Menu ---")).to.equal("Menu")
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1370,8 +1441,14 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_enabled', function()
+            retest.it('reads_enabled_state_using_a_legacy_path', function()
+                local path = "Legacy Test > Enabled?"
+                retest.expect(action.add({ path = path, get_enabled = function() return false end })).to.equal(true)
+                retest.expect(action.get_enabled(path)).to.equal(false)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1408,8 +1485,14 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_active', function()
+            retest.it('reads_active_state_using_a_legacy_path', function()
+                local path = "Legacy Test > Active?"
+                retest.expect(action.add({ path = path, get_active = function() return true end })).to.equal(true)
+                retest.expect(action.get_active(path)).to.equal(true)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1446,8 +1529,14 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_activatability', function()
+            retest.it('reads_activatability_using_a_legacy_path', function()
+                local path = "Legacy Test > Active?"
+                retest.expect(action.add({ path = path, get_active = function() return true end })).to.equal(true)
+                retest.expect(action.get_activatability(path)).to.equal(true)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1485,8 +1574,15 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_params', function()
+            retest.it('returns_params_using_a_legacy_path', function()
+                local path = "Legacy Test > Set value... ---"
+                local params = { { key = "value", name = "Value", validator = function() end } }
+                retest.expect(action.add({ path = path, params = params })).to.equal(true)
+                retest.expect(action.get_params(path)).to.equal(params)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_path_is_nil', function()
                 local func = function()
@@ -1522,8 +1618,19 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_actions_matching_filter', function()
+            retest.it('round_trips_legacy_paths_through_filters', function()
+                local paths = { "Legacy Test > Group > A+B", "Legacy Test > Group > A-B" }
+                for _, path in ipairs(paths) do
+                    retest.expect(action.add({ path = path })).to.equal(true)
+                end
+                retest.expect(action.get_actions_matching_filter("Legacy Test > Group > *")).to.equal(paths)
+                retest.expect(action.get_actions_matching_filter(paths[1])).to.equal({ paths[1] })
+                retest.expect(action.get_actions_matching_filter("Legacy Test > Group > A B")).to.equal({})
+                retest.expect(action.get_actions_matching_filter("Legacy Test > Group")).to.equal({})
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
             retest.it('errors_when_filter_is_nil', function()
                 local func = function()
@@ -1537,8 +1644,8 @@ retest.describe('mupen64', function()
                 end
                 retest.expect(func).to.fail()
             end)
-            retest.it('rejects_legacy_and_malformed_filters', function()
-                for _, filter in ipairs({ "Test > *", " test.* ", "test..*", "test.*.x" }) do
+            retest.it('rejects_malformed_filters', function()
+                for _, filter in ipairs({ "Legacy Test > * > Item", " test.* ", "test..*", "test.*.x" }) do
                     retest.expect(function() action.get_actions_matching_filter(filter) end).to.fail()
                 end
             end)
@@ -1601,8 +1708,24 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('invoke', function()
+            retest.it('invokes_legacy_path_with_arguments_and_release', function()
+                local path = "Legacy Test > Set value... ---"
+                local received
+                local released = false
+                retest.expect(action.add({
+                    path = path,
+                    params = { { key = "value", name = "Value", validator = function() end } },
+                    on_press = function(args) received = args end,
+                    on_release = function() released = true end,
+                })).to.equal(true)
+                action.invoke(path, false, false, { value = "hello" })
+                retest.expect(received).to.equal({ value = "hello" })
+                action.invoke(path, true, nil, { value = "hello" })
+                retest.expect(released).to.equal(true)
+            end)
             retest.after(function()
                 action.remove("test.*")
+                action.remove("Legacy Test > *")
             end)
 
             retest.it('errors_when_path_is_nil', function()

@@ -46,10 +46,20 @@ CommandPaletteItem CommandPaletteItem::make_action(const std::string &action, co
 {
     const auto hotkey_str = hotkey.is_empty() ? "" : hotkey.to_string();
 
+    std::string display_path;
+    std::string prefix;
+    for (const auto &segment : ActionManager::get_segments(action))
+    {
+        if (!prefix.empty()) prefix += ActionManager::SEGMENT_SEPARATOR;
+        prefix += segment;
+        if (!display_path.empty()) display_path += " ";
+        display_path += ActionManager::get_display_name(prefix, true);
+    }
+
     CommandPaletteItem item{};
     item.data = ActionData{.text = ActionManager::get_display_name(action),
         .path = action,
-        .search_path = normalize_search_text(action),
+        .search_path = normalize_search_text(action + " " + display_path),
         .raw_display_name = ActionManager::get_display_name(action, true),
         .hotkey = hotkey_str,
         .enabled = ActionManager::get_enabled(action),

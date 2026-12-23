@@ -147,7 +147,7 @@ void LuaRealm::stop()
     const auto actions = env->registered_actions;
     LuaThread::on_ui([&] {
         ActionManager::begin_batch_work();
-        for (const auto &action : actions)
+        for (const auto &[action, original] : env->registered_actions)
         {
             ActionManager::remove(action);
         }

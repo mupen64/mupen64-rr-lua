@@ -8,16 +8,19 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
+import Mupen64.Actions
+
 ApplicationWindow {
     id: dialog
     modality: Qt.WindowModal
 
-    required property SettingsActions settingsActions
+    required property EmuActionManager actions
     required property SettingsCore settingsCore
     required property SettingsPaths settingsPaths
 
-    // ensure window fits content
-    minimumWidth: 350
+    // ensure window fits content; the hotkeys page needs the most room
+    minimumWidth: 450
+    width: 520
     height: 500
 
     header: TabBar {
@@ -50,7 +53,7 @@ ApplicationWindow {
             settingsPaths: dialog.settingsPaths
         }
         ConfigHotkeysPage {
-            settingsActions: dialog.settingsActions
+            actions: dialog.actions
         }
     }
 
@@ -58,7 +61,6 @@ ApplicationWindow {
         if (!visible) {
             settingsCore.sync();
             settingsPaths.sync();
-            settingsActions.sync();
         }
     }
 }
