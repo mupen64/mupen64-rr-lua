@@ -350,6 +350,10 @@ class EmuContext : public QQuickItem
     // -> callbacks.emu_launched_changed(true); the core waits for handlers, so scripts restart before it runs
     void emuLaunched();
 
+    // -> callbacks.emu_launched_changed(true), after emuLaunched; the core waits for handlers, so the scripts that
+    // emuLaunched restarted finish their top level before it runs
+    void scriptsRestored();
+
     // -> callbacks.emu_stopping; the core waits for handlers, so scripts stop before it does
     void emuStopping();
 

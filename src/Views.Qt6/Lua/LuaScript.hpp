@@ -5,6 +5,8 @@
  */
 #pragma once
 
+#include <cstdint>
+
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -14,6 +16,7 @@
 #include <EmuDisplay.hpp>
 
 #include "LuaRealm.hpp"
+#include "LuaRealmManager.hpp"
 
 /**
  * @brief A script in the script manager; each run of it is a LuaRealm.
@@ -53,7 +56,14 @@ class LuaScript : public QObject
     /** @brief The display that `emu.main_window()` wraps; takes effect from the next start. */
     void setMainDisplay(EmuDisplay *display);
 
-    Q_INVOKABLE bool start();
+    /** @brief Sets what runs the script; takes effect from the next start. */
+    void setRealmManager(LuaRealmManager *manager);
+
+    /** @brief Whether the script was stopped along with emulation and hasn't been started since. */
+    bool restartsWithEmu() const { return m_restartsWithEmu; }
+
+    /** @brief Starts the script unless it is running; a failure sets lastError. */
+    Q_INVOKABLE void start();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void restart();
     Q_INVOKABLE void clearLogs();
@@ -74,11 +84,19 @@ class LuaScript : public QObject
     void stopped();
 
   private:
+    // These only handle the current run; messages from earlier ones are dropped by comparing m_run.
+    void onRealmStarted();
+    void onRealmStartFailed(const QString &error);
+    void onRealmStoppingWithEmu();
     /** @brief Lets go of the current run once it has stopped. */
     void onRealmStopped();
 
     // Deleted later once stopped, as it is still running stop() when it reports that.
     LuaRealm *m_realm{};
+    QPointer<LuaRealmManager> m_realmManager;
+    // Identifies the current run; changes with every start and stop.
+    uint64_t m_run{0};
+    bool m_restartsWithEmu{false};
     QPointer<EmuDisplay> m_mainDisplay;
 
     QString m_path;

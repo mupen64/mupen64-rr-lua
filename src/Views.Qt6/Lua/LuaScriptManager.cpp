@@ -229,6 +229,19 @@ void LuaScriptManager::paintAll(bool force)
     }
 }
 
+bool LuaScriptManager::eventFilter(QObject *watched, QEvent *event)
+{
+    return QAbstractListModel::eventFilter(watched, event);
+}
+
+void LuaScriptManager::startLuaThread()
+{
+}
+
+void LuaScriptManager::stopLuaThreadAndQuit()
+{
+}
+
 void LuaScriptManager::updatePaintClock()
 {
     const bool anyRunning = std::ranges::any_of(m_instances, &LuaScript::isRunning);

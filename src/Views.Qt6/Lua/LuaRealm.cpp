@@ -166,6 +166,10 @@ void LuaRealm::print(const QString &text)
     printed(text);
 }
 
+void LuaRealm::limitQueuedOutput(qsizetype /*size*/)
+{
+}
+
 void LuaRealm::logScriptError(const sol::error &err)
 {
     if (m_stopRequested) return;

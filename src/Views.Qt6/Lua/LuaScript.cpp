@@ -78,9 +78,13 @@ void LuaScript::setMainDisplay(EmuDisplay *display)
     m_mainDisplay = display;
 }
 
-bool LuaScript::start()
+void LuaScript::setRealmManager(LuaRealmManager * /*manager*/)
 {
-    if (m_realm) return false;
+}
+
+void LuaScript::start()
+{
+    if (m_realm) return;
 
     // remove any previously set error (it isn't applicable)
     setLastError(QString());
@@ -91,7 +95,7 @@ bool LuaScript::start()
         QString err = qtTrId("lua.error.empty-script-path");
         appendLog(err + "\n");
         setLastError(err);
-        return false;
+        return;
     }
 
     if (!QFile::exists(m_path))
@@ -100,7 +104,7 @@ bool LuaScript::start()
         QString err = qtTrId("lua.error.script-does-not-exist").arg(m_path);
         appendLog(err + "\n");
         setLastError(err);
-        return false;
+        return;
     }
 
     m_realm = new LuaRealm(m_mainDisplay);
@@ -118,7 +122,7 @@ bool LuaScript::start()
         // stop the engine completely
         errorOccurred(error);
         stop();
-        return false;
+        return;
     }
 
     // mark the script as running
@@ -127,12 +131,23 @@ bool LuaScript::start()
     started();
     //% "Script started: %1"
     appendLog(qtTrId("lua.info.script-started").arg(name()) + u'\n');
-    return true;
 }
 
 void LuaScript::stop()
 {
     if (m_realm) m_realm->stop();
+}
+
+void LuaScript::onRealmStarted()
+{
+}
+
+void LuaScript::onRealmStartFailed(const QString & /*error*/)
+{
+}
+
+void LuaScript::onRealmStoppingWithEmu()
+{
 }
 
 void LuaScript::onRealmStopped()

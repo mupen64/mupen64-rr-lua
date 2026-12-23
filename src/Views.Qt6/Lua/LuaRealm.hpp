@@ -161,6 +161,12 @@ class LuaRealm : public QObject
   signals:
     /** @brief The script printed text, or one of its handlers failed. */
     void printed(const QString &text);
+    /** @brief The script's top level finished; emitted by LuaRealmManager. */
+    void started();
+    /** @brief The script couldn't be started; emitted by LuaRealmManager, which then stops the realm. */
+    void startFailed(const QString &error);
+    /** @brief The script is about to be stopped along with emulation; emitted by LuaRealmManager. */
+    void stoppingWithEmu();
     /** @brief The number of handlers registered for `key` changed by `delta`. */
     void handlerCountChanged(LuaEvent key, int delta);
     /** @brief Emitted once, at the end of stop(). Delete the realm with deleteLater() from here. */
@@ -169,6 +175,9 @@ class LuaRealm : public QObject
   private:
     /** @brief Runs the preludes, registers the API, applies the sandbox if needed, then runs the script. */
     std::expected<void, QString> runScript(const QString &path, bool trusted);
+
+    /** @brief Counts text queued for the console, waiting for the GUI to catch up once 64 Ki characters are queued. */
+    void limitQueuedOutput(qsizetype size);
 
     // m_lua must be declared before anything holding Lua references, so that they are destroyed before the state.
     std::optional<sol::state> m_lua;
@@ -192,5 +201,7 @@ class LuaRealm : public QObject
     bool m_stopRequested{false};
     // EmuContext::inputPollCount() when this realm started
     uint64_t m_inputCountBase{0};
+    // characters printed since the GUI last caught up
+    qsizetype m_queuedOutput{0};
     StrUtils::unordered_string_map<std::string> m_hints;
 };

@@ -10,12 +10,14 @@
 #include <QAbstractListModel>
 #include <QList>
 #include <QPointer>
+#include <QThread>
 #include <QTimer>
 #include <qqmlintegration.h>
 
 #include <Core/Types.hpp>
 #include "LuaScript.hpp"
 #include "LuaRealm.hpp"
+#include "LuaRealmManager.hpp"
 #include "EmuContext.hpp"
 #include "EmuDisplay.hpp"
 
@@ -80,6 +82,9 @@ class LuaScriptManager : public QAbstractListModel
      */
     void paintNow();
 
+    /** @brief Postpones quitting until the ROM is closed and every script has stopped. */
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
   signals:
     void countChanged();
     void contextChanged();
@@ -104,6 +109,17 @@ class LuaScriptManager : public QAbstractListModel
     void updatePaintClock();
     /** @brief Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
     void followRefreshRate();
+
+    /** @brief Starts the Lua thread and the realm manager on it. */
+    void startLuaThread();
+    /** @brief Stops every script, then ends the Lua thread and quits; returns immediately. */
+    void stopLuaThreadAndQuit();
+
+    QThread m_luaThread;
+    // Lives on the Lua thread and is deleted there; reach it only through queued calls.
+    LuaRealmManager *m_realmManager{};
+    // Set once quitting has been postponed to stop the scripts first.
+    bool m_quitAfterStop{false};
 
     QList<LuaScript *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
