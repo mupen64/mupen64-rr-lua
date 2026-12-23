@@ -119,12 +119,12 @@ struct Status
 
     struct SetVisualsRequest
     {
-        CoreButtons input;
-        bool needs_processing;
+        std::optional<CoreButtons> input_override;
     };
 
     std::optional<SetVisualsRequest> pending_set_visuals_request{};
     std::mutex pending_visuals_mutex{};
+    bool updating_axis_edits{};
 
     std::optional<std::string> pending_status{};
     bool status_message_pending{};
@@ -176,10 +176,9 @@ struct Status
     /**
      * \brief Queues the UI to be updated at the next possible opportunity. Doesn't block the caller until the UI has
      * updated.
-     * \param input The values to be shown in the UI
-     * \param needs_processing Whether the UI values need per-frame processing.
+     * \param input_override Explicit input from SetKeys. Otherwise, draw the latest current input with processing.
      */
-    void set_visuals_lazy(CoreButtons input, bool needs_processing = true);
+    void set_visuals_lazy(std::optional<CoreButtons> input_override = std::nullopt);
 
     void set_visuals_if_needed();
 
@@ -303,7 +302,7 @@ end:
         set_status(std::format("Recording... ({})", combos[active_combo_index].samples.size()));
     }
 
-    set_visuals_lazy(current_input, true);
+    set_visuals_lazy();
 }
 
 CoreButtons Status::get_processed_input(CoreButtons input, bool for_next_frame)
@@ -353,7 +352,7 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
         input = get_processed_input(input, true);
     }
 
-    // We don't want to mess with the user's selection
+    updating_axis_edits = true;
     if (GetFocus() != GetDlgItem(hwnd, IDC_EDITX))
     {
         SetDlgItemText(hwnd, IDC_EDITX, std::to_string(input.x).c_str());
@@ -363,6 +362,7 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
     {
         SetDlgItemText(hwnd, IDC_EDITY, std::to_string(input.y).c_str());
     }
+    updating_axis_edits = false;
 
     const auto set_button_visual = [this](int id, bool pressed, bool explicitly_pressed, bool autofire_pressed) {
         auto state = BST_UNCHECKED;
@@ -390,16 +390,15 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
     JoystickControl::set_position(joy_hwnd, input.x, input.y);
 }
 
-void Status::set_visuals_lazy(CoreButtons input, bool needs_processing)
+void Status::set_visuals_lazy(std::optional<CoreButtons> input_override)
 {
     if (!ready) return;
 
-    if (!needs_processing) current_input = input;
+    if (input_override) current_input = *input_override;
 
     std::lock_guard lock(pending_visuals_mutex);
-    if (needs_processing && pending_set_visuals_request.has_value() && !pending_set_visuals_request->needs_processing)
-        return;
-    pending_set_visuals_request = SetVisualsRequest{input, needs_processing};
+    if (!input_override && pending_set_visuals_request && pending_set_visuals_request->input_override) return;
+    pending_set_visuals_request = SetVisualsRequest{input_override};
 }
 
 void Status::set_visuals_if_needed()
@@ -412,7 +411,11 @@ void Status::set_visuals_if_needed()
         pending_set_visuals_request.reset();
     }
 
-    if (request.has_value()) set_visuals(request->input, request->needs_processing);
+    if (!request) return;
+    if (request->input_override)
+        set_visuals(*request->input_override, false);
+    else
+        set_visuals(current_input);
 }
 
 void Status::apply_current_inputs()
@@ -743,17 +746,16 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     break;
     case JoystickControl::wm_joystick_position_changed: {
+        if (wparam) break;
+
         int x{}, y{};
         JoystickControl::get_position(ctx->joy_hwnd, &x, &y);
 
         ctx->current_input.x = (int8_t)x;
         ctx->current_input.y = (int8_t)y;
 
-        if (!wparam)
-        {
-            ctx->set_visuals(ctx->current_input);
-            ctx->apply_current_inputs();
-        }
+        ctx->set_visuals(ctx->current_input);
+        ctx->apply_current_inputs();
 
         break;
     }
@@ -897,7 +899,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         switch (LOWORD(wparam))
         {
         case IDC_EDITX: {
-            if (HIWORD(wparam) != EN_CHANGE)
+            if (HIWORD(wparam) != EN_CHANGE || ctx->updating_axis_edits)
             {
                 break;
             }
@@ -912,7 +914,6 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             {
             }
 
-            // We don't want an infinite loop, since set_visuals will send IDC_EDITX again
             if (ctx->current_input.x != last_input.x)
             {
                 ctx->set_visuals(ctx->current_input);
@@ -922,7 +923,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         break;
 
         case IDC_EDITY: {
-            if (HIWORD(wparam) != EN_CHANGE)
+            if (HIWORD(wparam) != EN_CHANGE || ctx->updating_axis_edits)
             {
                 break;
             }
@@ -937,7 +938,6 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             {
             }
 
-            // We don't want an infinite loop, since set_visuals will send IDC_EDITX again
             if (ctx->current_input.y != last_input.y)
             {
                 ctx->set_visuals(ctx->current_input);
@@ -1411,6 +1411,6 @@ EXPORT void CALL M64RRGetKeys(int32_t index, CoreButtons *buttons)
 
 EXPORT void CALL M64RRSetKeys(int32_t index, CoreButtons buttons)
 {
-    status[index].set_visuals_lazy(buttons, false);
+    status[index].set_visuals_lazy(buttons);
 }
 } // namespace BuiltinTAS::TASInput

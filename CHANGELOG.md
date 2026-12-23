@@ -33,6 +33,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 
 ## 🐞 Bugfixes
 
+- Fixed TASInput randomly ignoring inputs while emulation was running.
 - Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed certain settings not being saved when changed from outside the config dialog.
 - Fixed Unicode text input and clipboard text in Lua scripts.
