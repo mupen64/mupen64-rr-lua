@@ -3,28 +3,28 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstance.hpp"
+#include "LuaScript.hpp"
 
 #include <utility>
 
 #include <QFile>
 #include <QFileInfo>
 
-LuaInstance::LuaInstance(QObject *parent) : QObject(parent)
+LuaScript::LuaScript(QObject *parent) : QObject(parent)
 {
 }
 
-LuaInstance::LuaInstance(const QString &path, QObject *parent) : QObject(parent), m_path(path)
+LuaScript::LuaScript(const QString &path, QObject *parent) : QObject(parent), m_path(path)
 {
     m_name = QFileInfo(path).fileName();
 }
 
-LuaInstance::~LuaInstance()
+LuaScript::~LuaScript()
 {
     stop();
 }
 
-QString LuaInstance::name() const
+QString LuaScript::name() const
 {
     if (!m_name.isEmpty()) return m_name;
     if (!m_path.isEmpty()) return QFileInfo(m_path).fileName();
@@ -32,7 +32,7 @@ QString LuaInstance::name() const
     return qtTrId("lua.no-script-title");
 }
 
-void LuaInstance::setPath(QStringView path)
+void LuaScript::setPath(QStringView path)
 {
     if (m_path == path) return;
     m_path = path.toString();
@@ -41,27 +41,27 @@ void LuaInstance::setPath(QStringView path)
     nameChanged();
 }
 
-void LuaInstance::setTrusted(bool trusted)
+void LuaScript::setTrusted(bool trusted)
 {
     if (m_trusted == trusted) return;
     m_trusted = trusted;
     trustedChanged();
 }
 
-void LuaInstance::setLastError(const QString &err)
+void LuaScript::setLastError(const QString &err)
 {
     if (m_lastError == err) return;
     m_lastError = err;
     lastErrorChanged();
 }
 
-void LuaInstance::clearLogs()
+void LuaScript::clearLogs()
 {
     m_logs.clear();
     logsChanged();
 }
 
-void LuaInstance::appendLog(QStringView text)
+void LuaScript::appendLog(QStringView text)
 {
     constexpr qsizetype maxLogLength = 0x10000;
     m_logs.append(text);
@@ -73,12 +73,12 @@ void LuaInstance::appendLog(QStringView text)
     logsChanged();
 }
 
-void LuaInstance::setMainDisplay(EmuDisplay *display)
+void LuaScript::setMainDisplay(EmuDisplay *display)
 {
     m_mainDisplay = display;
 }
 
-bool LuaInstance::start()
+bool LuaScript::start()
 {
     if (m_realm) return false;
 
@@ -104,9 +104,9 @@ bool LuaInstance::start()
     }
 
     m_realm = new LuaRealm(m_mainDisplay);
-    connect(m_realm, &LuaRealm::printed, this, &LuaInstance::appendLog);
-    connect(m_realm, &LuaRealm::handlerCountChanged, this, &LuaInstance::handlerCountChanged);
-    connect(m_realm, &LuaRealm::stopped, this, &LuaInstance::onRealmStopped);
+    connect(m_realm, &LuaRealm::printed, this, &LuaScript::appendLog);
+    connect(m_realm, &LuaRealm::handlerCountChanged, this, &LuaScript::handlerCountChanged);
+    connect(m_realm, &LuaRealm::stopped, this, &LuaScript::onRealmStopped);
 
     if (const auto result = m_realm->start(m_path, m_trusted); !result)
     {
@@ -130,12 +130,12 @@ bool LuaInstance::start()
     return true;
 }
 
-void LuaInstance::stop()
+void LuaScript::stop()
 {
     if (m_realm) m_realm->stop();
 }
 
-void LuaInstance::onRealmStopped()
+void LuaScript::onRealmStopped()
 {
     std::exchange(m_realm, nullptr)->deleteLater();
 
@@ -150,7 +150,7 @@ void LuaInstance::onRealmStopped()
     }
 }
 
-void LuaInstance::restart()
+void LuaScript::restart()
 {
     stop();
     start();

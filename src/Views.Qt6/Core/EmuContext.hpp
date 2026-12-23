@@ -416,9 +416,9 @@ class EmuContext : public QQuickItem
     // Lua-related state
     // ============================================
 
-    /** @brief Applies a pending Lua controller input override on the core thread (see LuaInstance::setJoypad()). */
+    /** @brief Applies a pending Lua controller input override on the core thread (see luaSetControllerInput()). */
     bool luaApplyControllerInput(int32_t controller, CoreButtons *input);
-    /** @brief Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
+    /** @brief Stashes the current controller input for Lua scripts (see luaControllerInput()). */
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
     /**
      * @brief Runs `fn` on the GUI thread and waits for it to finish, so Lua handlers see the core paused (as on Win32).

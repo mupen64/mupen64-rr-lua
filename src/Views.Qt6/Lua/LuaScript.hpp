@@ -18,7 +18,7 @@
 /**
  * @brief A script in the script manager; each run of it is a LuaRealm.
  */
-class LuaInstance : public QObject
+class LuaScript : public QObject
 {
     Q_OBJECT
     QML_ELEMENT
@@ -31,9 +31,9 @@ class LuaInstance : public QObject
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
 
   public:
-    explicit LuaInstance(QObject *parent = nullptr);
-    explicit LuaInstance(const QString &path, QObject *parent = nullptr);
-    ~LuaInstance() override;
+    explicit LuaScript(QObject *parent = nullptr);
+    explicit LuaScript(const QString &path, QObject *parent = nullptr);
+    ~LuaScript() override;
 
     QString name() const;
     QString path() const { return m_path; }

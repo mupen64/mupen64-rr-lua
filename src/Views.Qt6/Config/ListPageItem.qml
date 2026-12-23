@@ -30,7 +30,7 @@ DelegateChooser {
 
     DelegateChoice {
         id: boolChoice
-        roleValue: ListPageItem.Bool
+        roleValue: Config.ListPageItem.Bool
         Config.Row {
             id: boolRow
             required property string setting
@@ -44,7 +44,7 @@ DelegateChooser {
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.Choices
+        roleValue: Config.ListPageItem.Choices
         Config.Row {
             id: choicesRow
             required property string setting
@@ -65,7 +65,7 @@ DelegateChooser {
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.Int
+        roleValue: Config.ListPageItem.Int
         Config.Row {
             id: intRow
             required property string setting
@@ -86,7 +86,7 @@ DelegateChooser {
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.Double
+        roleValue: Config.ListPageItem.Double
         Config.Row {
             id: doubleRow
             required property string setting
@@ -109,7 +109,7 @@ DelegateChooser {
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.FolderPath
+        roleValue: Config.ListPageItem.FolderPath
         // wrapped, so the gap and collapsing don't depend on GroupBox sizing
         Item {
             id: folderItem
@@ -131,6 +131,7 @@ DelegateChooser {
                 width: parent.width
                 title: folderItem.name
                 path: root.dataSource[folderItem.setting]
+                onPathModified: root.dataSource[folderItem.setting] = path
                 onOpenDialog: {
                     folderDialog.open()
                 }

@@ -220,7 +220,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         // then apply any pending joypad.set() override, and stash the overridden input
         if (luaApplyControllerInput(index, input)) luaStashControllerInput(index, *input);
     };
-    // these feed Lua handlers, so they block like on Win32; LuaInstanceManager only connects them while handlers exist
+    // these feed Lua handlers, so they block like on Win32; LuaScriptManager only connects them while handlers exist
     m_core_params->callbacks.interval = [&] {
         static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::interval);
         emitOnGuiBlocking(s_signal, [this] { interval(); });

@@ -23,9 +23,9 @@ ApplicationWindow {
     width: 720
     height: 480
 
-    required property LuaInstanceManager instanceManager
+    required property LuaScriptManager instanceManager
 
-    property LuaInstance selectedInstance: (instanceManager && instanceManager.count > 0 && scriptList.currentIndex >= 0 && scriptList.currentIndex < instanceManager.count) ? instanceManager.get(scriptList.currentIndex) : null
+    property LuaScript selectedInstance: (instanceManager && instanceManager.count > 0 && scriptList.currentIndex >= 0 && scriptList.currentIndex < instanceManager.count) ? instanceManager.get(scriptList.currentIndex) : null
 
     Dialogs.FileDialog {
         id: fileDialog
@@ -106,7 +106,7 @@ ApplicationWindow {
                             required property bool running
                             required property bool trusted
                             required property string lastError
-                            required property LuaInstance instance
+                            required property LuaScript instance
                             required property int index
 
                             width: ListView.view.width

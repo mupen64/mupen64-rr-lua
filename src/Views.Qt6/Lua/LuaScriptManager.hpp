@@ -14,7 +14,7 @@
 #include <qqmlintegration.h>
 
 #include <Core/Types.hpp>
-#include "LuaInstance.hpp"
+#include "LuaScript.hpp"
 #include "LuaRealm.hpp"
 #include "EmuContext.hpp"
 #include "EmuDisplay.hpp"
@@ -22,7 +22,7 @@
 /**
  * @brief Manages Lua instances.
  */
-class LuaInstanceManager : public QAbstractListModel
+class LuaScriptManager : public QAbstractListModel
 {
     Q_OBJECT
     QML_ELEMENT
@@ -30,7 +30,7 @@ class LuaInstanceManager : public QAbstractListModel
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(EmuContext *context READ context WRITE setContext NOTIFY contextChanged)
     Q_PROPERTY(EmuDisplay *mainDisplay READ mainDisplay WRITE setMainDisplay NOTIFY mainDisplayChanged)
-    Q_PROPERTY(QList<LuaInstance *> instances READ instances NOTIFY instancesChanged)
+    Q_PROPERTY(QList<LuaScript *> instances READ instances NOTIFY instancesChanged)
 
   public:
     enum Roles
@@ -45,15 +45,15 @@ class LuaInstanceManager : public QAbstractListModel
     };
     Q_ENUM(Roles)
 
-    explicit LuaInstanceManager(QObject *parent = nullptr);
-    ~LuaInstanceManager() override;
+    explicit LuaScriptManager(QObject *parent = nullptr);
+    ~LuaScriptManager() override;
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const { return static_cast<int>(m_instances.size()); }
-    QList<LuaInstance *> instances() const { return m_instances; }
+    QList<LuaScript *> instances() const { return m_instances; }
 
     EmuContext *context() const { return m_context; }
     void setContext(EmuContext *ctx);
@@ -62,11 +62,11 @@ class LuaInstanceManager : public QAbstractListModel
     EmuDisplay *mainDisplay() const { return m_mainDisplay; }
     void setMainDisplay(EmuDisplay *display);
 
-    Q_INVOKABLE LuaInstance *addInstance(const QString &path, bool autoStart = false);
+    Q_INVOKABLE LuaScript *addInstance(const QString &path, bool autoStart = false);
     Q_INVOKABLE void removeInstance(int index);
-    Q_INVOKABLE void removeInstance(LuaInstance *instance);
-    Q_INVOKABLE LuaInstance *get(int index) const;
-    Q_INVOKABLE LuaInstance *getByPath(const QString &path) const;
+    Q_INVOKABLE void removeInstance(LuaScript *instance);
+    Q_INVOKABLE LuaScript *get(int index) const;
+    Q_INVOKABLE LuaScript *getByPath(const QString &path) const;
 
     Q_INVOKABLE void startAll();
     Q_INVOKABLE void stopAll();
@@ -85,11 +85,11 @@ class LuaInstanceManager : public QAbstractListModel
     void contextChanged();
     void mainDisplayChanged();
     void instancesChanged();
-    void instanceAdded(LuaInstance *instance);
-    void instanceRemoved(LuaInstance *instance);
+    void instanceAdded(LuaScript *instance);
+    void instanceRemoved(LuaScript *instance);
 
   private:
-    void connectInstance(LuaInstance *inst, int row);
+    void connectInstance(LuaScript *inst, int row);
     void onHandlerCountChanged(LuaEvent key, int delta);
     /** @brief Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
     void connectEvent(LuaEvent key);
@@ -105,7 +105,7 @@ class LuaInstanceManager : public QAbstractListModel
     /** @brief Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
     void followRefreshRate();
 
-    QList<LuaInstance *> m_instances;
+    QList<LuaScript *> m_instances;
     QPointer<EmuContext> m_context{nullptr};
     QPointer<EmuDisplay> m_mainDisplay{nullptr};
 
@@ -114,7 +114,7 @@ class LuaInstanceManager : public QAbstractListModel
     std::array<QMetaObject::Connection, static_cast<size_t>(LuaEvent::NumKeys)> m_eventConnections;
 
     // scripts stopped with emulation, restarted when it launches again
-    QList<QPointer<LuaInstance>> m_storedInstances;
+    QList<QPointer<LuaScript>> m_storedInstances;
 
     // Drives `atpaint` independently of emulation, like the draw clock on Windows.
     QTimer m_paintClock;
@@ -123,7 +123,7 @@ class LuaInstanceManager : public QAbstractListModel
     QMetaObject::Connection m_refreshRateConnection;
 };
 
-template <LuaEvent Key, class... Args> void LuaInstanceManager::dispatchEvent(Args &&...args)
+template <LuaEvent Key, class... Args> void LuaScriptManager::dispatchEvent(Args &&...args)
 {
     for (auto *inst : m_instances)
     {

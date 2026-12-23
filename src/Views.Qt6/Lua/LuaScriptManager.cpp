@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstanceManager.hpp"
+#include "LuaScriptManager.hpp"
 #include "EmuContext.hpp"
 
 #include <Common.Views/LuaHints.hpp>
@@ -27,30 +27,30 @@ namespace
 {
 template <LuaEvent Key, class... Args> struct Dispatch
 {
-    LuaInstanceManager *self;
+    LuaScriptManager *self;
     void operator()(Args... args) const { self->dispatchEvent<Key>(args...); }
 };
 } // namespace
 
-LuaInstanceManager::LuaInstanceManager(QObject *parent) : QAbstractListModel(parent)
+LuaScriptManager::LuaScriptManager(QObject *parent) : QAbstractListModel(parent)
 {
     m_paintClock.setTimerType(Qt::PreciseTimer);
     connect(&m_paintClock, &QTimer::timeout, this, [this] { paintAll(false); });
     followRefreshRate();
 }
 
-LuaInstanceManager::~LuaInstanceManager()
+LuaScriptManager::~LuaScriptManager()
 {
     clearAll();
 }
 
-int LuaInstanceManager::rowCount(const QModelIndex &parent) const
+int LuaScriptManager::rowCount(const QModelIndex &parent) const
 {
     if (parent.isValid()) return 0;
     return static_cast<int>(m_instances.size());
 }
 
-QVariant LuaInstanceManager::data(const QModelIndex &index, int role) const
+QVariant LuaScriptManager::data(const QModelIndex &index, int role) const
 {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_instances.size())
     {
@@ -79,7 +79,7 @@ QVariant LuaInstanceManager::data(const QModelIndex &index, int role) const
     }
 }
 
-QHash<int, QByteArray> LuaInstanceManager::roleNames() const
+QHash<int, QByteArray> LuaScriptManager::roleNames() const
 {
     static const QHash<int, QByteArray> s_roles = {
         {NameRole, "name"},
@@ -93,7 +93,7 @@ QHash<int, QByteArray> LuaInstanceManager::roleNames() const
     return s_roles;
 }
 
-void LuaInstanceManager::setContext(EmuContext *ctx)
+void LuaScriptManager::setContext(EmuContext *ctx)
 {
     if (m_context == ctx) return;
 
@@ -108,8 +108,8 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
 
     if (m_context)
     {
-        connect(m_context, &EmuContext::emuStopping, this, &LuaInstanceManager::storeAndStopAll);
-        connect(m_context, &EmuContext::emuLaunched, this, &LuaInstanceManager::restoreStored);
+        connect(m_context, &EmuContext::emuStopping, this, &LuaScriptManager::storeAndStopAll);
+        connect(m_context, &EmuContext::emuLaunched, this, &LuaScriptManager::restoreStored);
         for (size_t i = 0; i < m_handlerCounts.size(); ++i)
         {
             if (m_handlerCounts[i] > 0) connectEvent(static_cast<LuaEvent>(i));
@@ -119,7 +119,7 @@ void LuaInstanceManager::setContext(EmuContext *ctx)
     contextChanged();
 }
 
-void LuaInstanceManager::storeAndStopAll()
+void LuaScriptManager::storeAndStopAll()
 {
     m_storedInstances.clear();
     for (auto *inst : m_instances)
@@ -133,7 +133,7 @@ void LuaInstanceManager::storeAndStopAll()
     for (const auto &inst : m_storedInstances) inst->stop();
 }
 
-void LuaInstanceManager::restoreStored()
+void LuaScriptManager::restoreStored()
 {
     const auto stored = std::exchange(m_storedInstances, {});
     for (const auto &inst : stored)
@@ -144,7 +144,7 @@ void LuaInstanceManager::restoreStored()
     }
 }
 
-void LuaInstanceManager::onHandlerCountChanged(LuaEvent key, int delta)
+void LuaScriptManager::onHandlerCountChanged(LuaEvent key, int delta)
 {
     const auto i = static_cast<size_t>(key);
     const int old = m_handlerCounts[i];
@@ -161,7 +161,7 @@ void LuaInstanceManager::onHandlerCountChanged(LuaEvent key, int delta)
     }
 }
 
-void LuaInstanceManager::connectEvent(LuaEvent key)
+void LuaScriptManager::connectEvent(LuaEvent key)
 {
     auto &connection = m_eventConnections[static_cast<size_t>(key)];
     if (!m_context || connection) return;
@@ -198,7 +198,7 @@ void LuaInstanceManager::connectEvent(LuaEvent key)
     }
 }
 
-void LuaInstanceManager::setMainDisplay(EmuDisplay *display)
+void LuaScriptManager::setMainDisplay(EmuDisplay *display)
 {
     if (m_mainDisplay == display) return;
     m_mainDisplay = display;
@@ -207,18 +207,18 @@ void LuaInstanceManager::setMainDisplay(EmuDisplay *display)
     disconnect(m_displayWindowConnection);
     if (m_mainDisplay)
         m_displayWindowConnection =
-            connect(m_mainDisplay, &QQuickItem::windowChanged, this, &LuaInstanceManager::followRefreshRate);
+            connect(m_mainDisplay, &QQuickItem::windowChanged, this, &LuaScriptManager::followRefreshRate);
     followRefreshRate();
 
     mainDisplayChanged();
 }
 
-void LuaInstanceManager::paintNow()
+void LuaScriptManager::paintNow()
 {
     paintAll(true);
 }
 
-void LuaInstanceManager::paintAll(bool force)
+void LuaScriptManager::paintAll(bool force)
 {
     const auto now = std::chrono::steady_clock::now();
     // a copy, as a handler's error stops its script, which other scripts must not notice mid-loop
@@ -229,16 +229,16 @@ void LuaInstanceManager::paintAll(bool force)
     }
 }
 
-void LuaInstanceManager::updatePaintClock()
+void LuaScriptManager::updatePaintClock()
 {
-    const bool anyRunning = std::ranges::any_of(m_instances, &LuaInstance::isRunning);
+    const bool anyRunning = std::ranges::any_of(m_instances, &LuaScript::isRunning);
     if (anyRunning && !m_paintClock.isActive())
         m_paintClock.start();
     else if (!anyRunning)
         m_paintClock.stop();
 }
 
-void LuaInstanceManager::followRefreshRate()
+void LuaScriptManager::followRefreshRate()
 {
     disconnect(m_screenConnection);
     disconnect(m_refreshRateConnection);
@@ -246,17 +246,17 @@ void LuaInstanceManager::followRefreshRate()
     QQuickWindow *window = m_mainDisplay ? m_mainDisplay->window() : nullptr;
     QScreen *screen = window ? window->screen() : QGuiApplication::primaryScreen();
     if (window)
-        m_screenConnection = connect(window, &QWindow::screenChanged, this, &LuaInstanceManager::followRefreshRate);
+        m_screenConnection = connect(window, &QWindow::screenChanged, this, &LuaScriptManager::followRefreshRate);
     if (screen)
         m_refreshRateConnection =
-            connect(screen, &QScreen::refreshRateChanged, this, &LuaInstanceManager::followRefreshRate);
+            connect(screen, &QScreen::refreshRateChanged, this, &LuaScriptManager::followRefreshRate);
 
     const qreal rate = screen && screen->refreshRate() > 0 ? screen->refreshRate() : 60.0;
     // rounded up: a tick shorter than a frame would make a target of the refresh rate skip every other tick
     m_paintClock.setInterval(static_cast<int>(std::ceil(1000.0 / rate)));
 }
 
-void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
+void LuaScriptManager::connectInstance(LuaScript *inst, int row)
 {
     auto notifyRowChanged = [this, inst]() {
         int r = m_instances.indexOf(inst);
@@ -267,22 +267,22 @@ void LuaInstanceManager::connectInstance(LuaInstance *inst, int row)
         }
     };
 
-    connect(inst, &LuaInstance::runningChanged, this, notifyRowChanged);
-    connect(inst, &LuaInstance::logsChanged, this, notifyRowChanged);
-    connect(inst, &LuaInstance::lastErrorChanged, this, notifyRowChanged);
-    connect(inst, &LuaInstance::trustedChanged, this, notifyRowChanged);
-    connect(inst, &LuaInstance::nameChanged, this, notifyRowChanged);
-    connect(inst, &LuaInstance::pathChanged, this, notifyRowChanged);
-    connect(inst, &LuaInstance::handlerCountChanged, this, &LuaInstanceManager::onHandlerCountChanged);
-    connect(inst, &LuaInstance::runningChanged, this, &LuaInstanceManager::updatePaintClock);
+    connect(inst, &LuaScript::runningChanged, this, notifyRowChanged);
+    connect(inst, &LuaScript::logsChanged, this, notifyRowChanged);
+    connect(inst, &LuaScript::lastErrorChanged, this, notifyRowChanged);
+    connect(inst, &LuaScript::trustedChanged, this, notifyRowChanged);
+    connect(inst, &LuaScript::nameChanged, this, notifyRowChanged);
+    connect(inst, &LuaScript::pathChanged, this, notifyRowChanged);
+    connect(inst, &LuaScript::handlerCountChanged, this, &LuaScriptManager::onHandlerCountChanged);
+    connect(inst, &LuaScript::runningChanged, this, &LuaScriptManager::updatePaintClock);
 }
 
-LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart)
+LuaScript *LuaScriptManager::addInstance(const QString &path, bool autoStart)
 {
     int newRow = static_cast<int>(m_instances.size());
     beginInsertRows(QModelIndex(), newRow, newRow);
 
-    auto *inst = new LuaInstance(path, this);
+    auto *inst = new LuaScript(path, this);
     inst->setMainDisplay(m_mainDisplay);
     m_instances.append(inst);
     connectInstance(inst, newRow);
@@ -301,7 +301,7 @@ LuaInstance *LuaInstanceManager::addInstance(const QString &path, bool autoStart
     return inst;
 }
 
-void LuaInstanceManager::removeInstance(int index)
+void LuaScriptManager::removeInstance(int index)
 {
     if (index < 0 || index >= m_instances.size()) return;
 
@@ -320,7 +320,7 @@ void LuaInstanceManager::removeInstance(int index)
     inst->deleteLater();
 }
 
-void LuaInstanceManager::removeInstance(LuaInstance *instance)
+void LuaScriptManager::removeInstance(LuaScript *instance)
 {
     int idx = m_instances.indexOf(instance);
     if (idx >= 0)
@@ -329,13 +329,13 @@ void LuaInstanceManager::removeInstance(LuaInstance *instance)
     }
 }
 
-LuaInstance *LuaInstanceManager::get(int index) const
+LuaScript *LuaScriptManager::get(int index) const
 {
     if (index < 0 || index >= m_instances.size()) return nullptr;
     return m_instances[index];
 }
 
-LuaInstance *LuaInstanceManager::getByPath(const QString &path) const
+LuaScript *LuaScriptManager::getByPath(const QString &path) const
 {
     for (auto *inst : m_instances)
     {
@@ -344,7 +344,7 @@ LuaInstance *LuaInstanceManager::getByPath(const QString &path) const
     return nullptr;
 }
 
-void LuaInstanceManager::startAll()
+void LuaScriptManager::startAll()
 {
     for (auto *inst : m_instances)
     {
@@ -352,7 +352,7 @@ void LuaInstanceManager::startAll()
     }
 }
 
-void LuaInstanceManager::stopAll()
+void LuaScriptManager::stopAll()
 {
     for (auto *inst : m_instances)
     {
@@ -360,7 +360,7 @@ void LuaInstanceManager::stopAll()
     }
 }
 
-void LuaInstanceManager::restartAll()
+void LuaScriptManager::restartAll()
 {
     for (auto *inst : m_instances)
     {
@@ -368,7 +368,7 @@ void LuaInstanceManager::restartAll()
     }
 }
 
-void LuaInstanceManager::clearAll()
+void LuaScriptManager::clearAll()
 {
     if (m_instances.isEmpty()) return;
 
