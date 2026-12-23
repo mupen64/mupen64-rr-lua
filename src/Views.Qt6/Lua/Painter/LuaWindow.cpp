@@ -134,9 +134,9 @@ LuaWindow::LuaWindow(LuaRealm *owner, EmuDisplay *display) : m_owner(owner), m_d
     if (!m_display) return;
     m_surface = m_display->paintSurface();
 
-    // the arguments are only valid during emission, so these must be direct connections
-    connect(m_display, &EmuDisplay::keyInput, this, &LuaWindow::onKeyInput, Qt::DirectConnection);
-    connect(m_display, &EmuDisplay::mouseInput, this, &LuaWindow::onMouseInput, Qt::DirectConnection);
+    // queued with copies of the arguments if scripts run on another thread
+    connect(m_display, &EmuDisplay::keyInput, this, &LuaWindow::onKeyInput);
+    connect(m_display, &EmuDisplay::mouseInput, this, &LuaWindow::onMouseInput);
 }
 
 LuaWindow::LuaWindow(LuaRealm *owner, std::string id, LuaWindowHost *host) : LuaWindow(owner, host->display())
@@ -287,18 +287,21 @@ bool LuaWindow::invokeHandlers(
         // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This
         // isn't queued on the window itself, as the stop destroys it while it would be handling the call.
         QMetaObject::invokeMethod(m_owner, &LuaRealm::stop, Qt::QueuedConnection);
+        m_stopQueued = true;
     }
     return success;
 }
 
 void LuaWindow::onKeyInput(const LuaKeyEventArgs &args)
 {
+    if (!acceptsInput()) return;
     pushEventArgs(m_owner->state(), args);
     invokeHandlers(LuaWindowEvent::Key, 1);
 }
 
 void LuaWindow::onMouseInput(const LuaMouseEventArgs &args)
 {
+    if (!acceptsInput()) return;
     pushEventArgs(m_owner->state(), args);
     invokeHandlers(LuaWindowEvent::Mouse, 1);
 }

@@ -116,6 +116,8 @@ class LuaWindow : public QObject
         const std::function<void()> &onError = {});
     /** @brief Removes this window's drawing layer from the surface, if it has one. */
     void removePaintLayer();
+    /** @brief Whether to handle input; events queued before a close or a failed handler still arrive afterwards. */
+    bool acceptsInput() const { return !m_closed && !m_stopQueued; }
     void onKeyInput(const LuaKeyEventArgs &args);
     void onMouseInput(const LuaMouseEventArgs &args);
     /** @brief Drops the connections to the display and host; the rest go when this is destroyed. */
@@ -136,6 +138,8 @@ class LuaWindow : public QObject
     QPointer<EmuDisplay> m_display;
     std::shared_ptr<PaintSurface> m_surface;
     bool m_closed{false};
+    // Set once a handler has failed, as the script then stops.
+    bool m_stopQueued{false};
 
     LuaHandlerMap<LuaWindowEvent> m_handlers;
     sol::reference m_userdata;
