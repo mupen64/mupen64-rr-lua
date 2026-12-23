@@ -10,30 +10,25 @@
 #include <components/MGECompositor.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaRendererManager.hpp>
+#include <lua/LuaThread.hpp>
 #include <lua/modules/Painter.hpp>
 #include <algorithm>
 #include <cmath>
 #include <ranges>
 #include <utility>
 
-constexpr UINT repaint_message = WM_USER + 28;
-
 LRESULT CALLBACK LuaRendererManager::main_window_subclass_proc(
     HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data)
 {
     switch (msg)
     {
-    case repaint_message: {
-        auto &manager = instance();
-        if (!manager.m_stopped) manager.draw();
-        std::lock_guard lock(manager.m_mutex);
-        manager.m_pending = false;
-        return 0;
-    }
     case WM_MOVE:
     case WM_SIZE:
-        for (const auto &realm : LuaRealmManager::instance().realms())
-            for (const auto &window : realm->windows) window->reposition();
+        if (LuaRealmManager::instance().has_realms())
+            LuaThread::post([] {
+                for (const auto &realm : LuaRealmManager::instance().realms())
+                    for (const auto &window : realm->windows) window->reposition();
+            });
         break;
     case WM_NCDESTROY:
         RemoveWindowSubclass(hwnd, main_window_subclass_proc, id);
@@ -45,38 +40,59 @@ LRESULT CALLBACK LuaRendererManager::main_window_subclass_proc(
 std::vector<LuaLayer> LuaRendererManager::schedule(std::chrono::steady_clock::time_point now)
 {
     std::vector<LuaLayer> layers;
-    std::lock_guard lock(m_mutex);
-    if (m_stopped) return layers;
-
-    bool repaint = false;
-    ComPtr<ID3D11Device> device;
-    const std::chrono::duration<double> time = now.time_since_epoch();
-    for (auto *renderer : m_renderers)
+    bool post_repaint = false;
     {
-        const auto &layer = renderer->m_layer;
-        if (renderer->m_device)
-        {
-            if (!device) device = MGECompositor::device();
-            if (renderer->m_device.Get() != device.Get())
-                renderer->m_due = true;
-            else if (layer.d2d || layer.gdi)
-                layers.push_back(layer);
-        }
+        std::lock_guard lock(m_mutex);
+        if (m_stopped) return layers;
 
-        auto &next = renderer->m_next_paint;
-        if (time + std::chrono::microseconds(1) >= next)
+        bool repaint = false;
+        ComPtr<ID3D11Device> device;
+        const std::chrono::duration<double> time = now.time_since_epoch();
+        for (auto *renderer : m_renderers)
         {
-            if (renderer->m_target_fps)
+            const auto &layer = renderer->m_layer;
+            if (renderer->m_device)
             {
-                const std::chrono::duration<double> period(1.0 / *renderer->m_target_fps);
-                if (next.count() == 0 || next + period <= time) next = time;
-                next += period;
+                if (!device) device = MGECompositor::device();
+                if (renderer->m_device.Get() != device.Get())
+                    renderer->m_due = true;
+                else if (layer.d2d || layer.gdi)
+                    layers.push_back(layer);
             }
-            renderer->m_due = true;
+
+            auto &next = renderer->m_next_paint;
+            if (time + std::chrono::microseconds(1) >= next)
+            {
+                if (renderer->m_target_fps)
+                {
+                    const std::chrono::duration<double> period(1.0 / *renderer->m_target_fps);
+                    if (next.count() == 0 || next + period <= time) next = time;
+                    next += period;
+                }
+                renderer->m_due = true;
+            }
+            repaint |= renderer->m_due;
         }
-        repaint |= renderer->m_due;
+        if (repaint && !m_pending)
+        {
+            m_pending = true;
+            post_repaint = true;
+        }
     }
-    if (repaint && !m_pending) m_pending = PostMessage(g_main_ctx.hwnd, repaint_message, 0, 0);
+    if (post_repaint)
+    {
+        LuaThread::post([] {
+            auto &manager = instance();
+            bool stopped{};
+            {
+                std::lock_guard lock(manager.m_mutex);
+                stopped = manager.m_stopped;
+            }
+            if (!stopped) manager.draw();
+            std::lock_guard lock(manager.m_mutex);
+            manager.m_pending = false;
+        });
+    }
     return layers;
 }
 
@@ -92,6 +108,7 @@ bool LuaRenderer::begin_paint(bool force)
 
 void LuaRendererManager::draw(bool force)
 {
+    need(LuaThread::is_current(), "not on Lua thread");
     const auto realms = LuaRealmManager::instance().realms();
     for (const auto &lua : realms)
     {
@@ -133,11 +150,16 @@ void LuaRendererManager::stop()
 
 void LuaRendererManager::resize_main_window()
 {
-    const auto info = get_window_info();
-    const auto width = static_cast<uint32_t>(std::max(1L, info.width));
-    const auto height = static_cast<uint32_t>(std::max(1L, info.height));
-    for (const auto &lua : LuaRealmManager::instance().realms())
-        if (!lua->is_stopping) lua->renderer.resize(width, height);
+    if (!LuaRealmManager::instance().has_realms()) return;
+    g_main_ctx.dispatcher->invoke([] {
+        const auto info = get_window_info();
+        LuaThread::post([info] {
+            const auto width = static_cast<uint32_t>(std::max(1L, info.width));
+            const auto height = static_cast<uint32_t>(std::max(1L, info.height));
+            for (const auto &lua : LuaRealmManager::instance().realms())
+                if (!lua->is_stopping) lua->renderer.resize(width, height);
+        });
+    });
 }
 
 LuaRendererManager &LuaRendererManager::instance()
@@ -182,7 +204,7 @@ void LuaRenderer::initialize(HWND parent)
     }
     else
     {
-        const auto info = get_window_info();
+        const auto info = LuaThread::on_ui(get_window_info);
         resize(std::max(1L, info.width), std::max(1L, info.height));
     }
 
@@ -427,6 +449,7 @@ void LuaRenderer::loadscreen_reset()
 
 void LuaRendererManager::blit_all(HDC hdc)
 {
+    need(LuaThread::is_current(), "not on Lua thread");
     for (const auto &lua : LuaRealmManager::instance().realms())
     {
         auto &renderer = lua->renderer;

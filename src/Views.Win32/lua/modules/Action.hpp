@@ -12,12 +12,32 @@
 #include <Common.Views/LegacyActionPath.hpp>
 #include <string>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 #include <lua/modules/Hotkey.hpp>
 #include <Common/IOUtils.hpp>
 #include <string_view>
 
 namespace LuaCore::Action
 {
+template <typename F> static auto dispatch_callback(const std::weak_ptr<LuaRealm> &owner, F func)
+{
+    using Result = std::invoke_result_t<F, LuaRealm &>;
+    if constexpr (std::is_void_v<Result>)
+    {
+        LuaThread::invoke_reentrant([&] {
+            if (const auto realm = owner.lock()) func(*realm);
+        });
+    }
+    else
+    {
+        Result result{};
+        LuaThread::invoke_reentrant([&] {
+            if (const auto realm = owner.lock()) result = func(*realm);
+        });
+        return result;
+    }
+}
+
 static std::string check_action_id(
     lua_State *L, int index, bool allow_filter = false, ActionManager::ActionAddParams *registration = nullptr)
 {
@@ -39,14 +59,16 @@ static std::string check_action_id(
         luaL_error(L, "Malformed action path");
     }
     if (allow_filter && filter.empty()) return value;
-    if ((allow_filter || !filter.contains('*')) && !ActionManager::get_segments(std::string(filter)).empty())
+    if ((allow_filter || !filter.contains('*')) &&
+        LuaThread::on_ui([&] { return !ActionManager::get_segments(std::string(filter)).empty(); }))
         return value;
 
     luaL_error(L, allow_filter ? "Expected a dot-separated action filter" : "Expected a dot-separated action ID");
     std::unreachable();
 }
 
-static std::pair<ActionManager::ActionParam, ActionParamMeta> check_action_param(lua_State *L, int index)
+static std::pair<ActionManager::ActionParam, ActionParamMeta> check_action_param(
+    lua_State *L, int index, const std::weak_ptr<LuaRealm> &owner, const std::shared_ptr<bool> &registered)
 {
     if (lua_gettop(L) < 1 || !lua_istable(L, index))
     {
@@ -72,26 +94,29 @@ static std::pair<ActionManager::ActionParam, ActionParamMeta> check_action_param
     if (meta.validator)
     {
         param.validator = [=](std::string_view value) -> std::optional<std::string> {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return std::nullopt;
-            }
+            return dispatch_callback(owner, [&](LuaRealm &realm) -> std::optional<std::string> {
+                if (!*registered) return {};
+                auto *L = realm.l();
+                lua_pushcallback(L, meta.validator, false);
+                lua_pushstring(L, std::string(value).c_str());
+                if (lua_pcall(L, 1, 1, 0) != LUA_OK)
+                {
+                    lua_pop(L, 1);
+                    return std::nullopt;
+                }
 
-            lua_pushcallback(L, meta.validator, false);
-            lua_pushstring(L, std::string(value).c_str());
-            lua_pcall(L, 1, 1, 0);
-
-            if (lua_isstring(L, -1))
-            {
-                const auto error_msg = luaL_checkstring(L, -1);
-                lua_pop(L, 1);
-                return error_msg;
-            }
-            else
-            {
-                lua_pop(L, 1);
-                return std::nullopt;
-            }
+                if (lua_isstring(L, -1))
+                {
+                    const auto error_msg = luaL_checkstring(L, -1);
+                    lua_pop(L, 1);
+                    return error_msg;
+                }
+                else
+                {
+                    lua_pop(L, 1);
+                    return std::nullopt;
+                }
+            });
         };
     }
 
@@ -102,20 +127,19 @@ static std::pair<ActionManager::ActionParam, ActionParamMeta> check_action_param
     if (meta.get_initial_value)
     {
         param.get_initial_value = [=]() -> std::string {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return "";
-            }
-
-            lua_pushcallback(L, meta.get_initial_value, false);
-            std::string initial_value;
-            if (lua_pcall(L, 0, 1, 0) == LUA_OK)
-            {
-                const char *value = lua_tostring(L, -1);
-                if (value) initial_value = value;
-            }
-            lua_pop(L, 1);
-            return initial_value;
+            return dispatch_callback(owner, [&](LuaRealm &realm) -> std::string {
+                if (!*registered) return {};
+                auto *L = realm.l();
+                lua_pushcallback(L, meta.get_initial_value, false);
+                std::string initial_value;
+                if (lua_pcall(L, 0, 1, 0) == LUA_OK)
+                {
+                    const char *value = lua_tostring(L, -1);
+                    if (value) initial_value = value;
+                }
+                lua_pop(L, 1);
+                return initial_value;
+            });
         };
     }
 
@@ -126,29 +150,28 @@ static std::pair<ActionManager::ActionParam, ActionParamMeta> check_action_param
     if (meta.get_hints)
     {
         param.get_hints = [=](const std::string_view input) -> std::vector<std::string> {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return {};
-            }
+            return dispatch_callback(owner, [&](LuaRealm &realm) -> std::vector<std::string> {
+                if (!*registered) return {};
+                auto *L = realm.l();
+                lua_pushcallback(L, meta.get_hints, false);
+                lua_pushstring(L, std::string(input).c_str());
+                lua_pcall(L, 1, 1, 0);
 
-            lua_pushcallback(L, meta.get_hints, false);
-            lua_pushstring(L, std::string(input).c_str());
-            lua_pcall(L, 1, 1, 0);
-
-            std::vector<std::string> hints;
-            if (lua_istable(L, -1))
-            {
-                const int hints_table_index = lua_gettop(L);
-                const int hints_count = luaL_len(L, hints_table_index);
-                for (int i = 1; i <= hints_count; ++i)
+                std::vector<std::string> hints;
+                if (lua_istable(L, -1))
                 {
-                    lua_geti(L, hints_table_index, i);
-                    if (const char *hint = lua_tostring(L, -1)) hints.push_back(hint);
-                    lua_pop(L, 1);
+                    const int hints_table_index = lua_gettop(L);
+                    const int hints_count = luaL_len(L, hints_table_index);
+                    for (int i = 1; i <= hints_count; ++i)
+                    {
+                        lua_geti(L, hints_table_index, i);
+                        if (const char *hint = lua_tostring(L, -1)) hints.push_back(hint);
+                        lua_pop(L, 1);
+                    }
                 }
-            }
-            lua_pop(L, 1);
-            return hints;
+                lua_pop(L, 1);
+                return hints;
+            });
         };
     }
 
@@ -207,6 +230,8 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     }
 
     ActionManager::ActionAddParams params{};
+    const auto owner = LuaRealmManager::instance().get_by_state(L)->weak_from_this();
+    const auto registered = std::make_shared<bool>(true);
 
     lua_getfield(L, 1, "path");
     params.path = check_action_id(L, -1, false, &params);
@@ -238,7 +263,7 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
             lua_geti(L, params_table_index, i);
             int element_idx = lua_gettop(L);
 
-            auto [param, meta] = check_action_param(L, element_idx);
+            auto [param, meta] = check_action_param(L, element_idx, owner, registered);
             params.params.push_back(param);
             params_metas.push_back(meta);
 
@@ -254,14 +279,13 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     if (on_press)
     {
         params.on_press = [=](const ActionManager::action_argument_map &params) {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return;
-            }
-
-            lua_pushcallback(L, on_press, false);
-            push_action_params(L, params);
-            if (lua_pcall(L, 1, 0, 0) != LUA_OK) lua_pop(L, 1);
+            dispatch_callback(owner, [&](LuaRealm &realm) {
+                if (!*registered) return;
+                auto *L = realm.l();
+                lua_pushcallback(L, on_press, false);
+                push_action_params(L, params);
+                if (lua_pcall(L, 1, 0, 0) != LUA_OK) lua_pop(L, 1);
+            });
         };
     }
 
@@ -273,13 +297,12 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     if (on_release)
     {
         params.on_release = [=] {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return;
-            }
-
-            lua_pushcallback(L, on_release, false);
-            if (lua_pcall(L, 0, 0, 0) != LUA_OK) lua_pop(L, 1);
+            dispatch_callback(owner, [&](LuaRealm &realm) {
+                if (!*registered) return;
+                auto *L = realm.l();
+                lua_pushcallback(L, on_release, false);
+                if (lua_pcall(L, 0, 0, 0) != LUA_OK) lua_pop(L, 1);
+            });
         };
     }
 
@@ -291,22 +314,21 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     if (get_display_name)
     {
         params.get_display_name = [=] -> std::string {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return "";
-            }
+            return dispatch_callback(owner, [&](LuaRealm &realm) -> std::string {
+                if (!*registered) return {};
+                auto *L = realm.l();
+                lua_pushcallback(L, get_display_name, false);
+                if (lua_pcall(L, 0, 1, 0) != LUA_OK)
+                {
+                    lua_pop(L, 1);
+                    return "";
+                }
 
-            lua_pushcallback(L, get_display_name, false);
-            if (lua_pcall(L, 0, 1, 0) != LUA_OK)
-            {
+                const char *display_name = lua_tostring(L, -1);
+                std::string result = display_name ? display_name : "";
                 lua_pop(L, 1);
-                return "";
-            }
-
-            const char *display_name = lua_tostring(L, -1);
-            std::string result = display_name ? display_name : "";
-            lua_pop(L, 1);
-            return result;
+                return result;
+            });
         };
     }
 
@@ -318,20 +340,19 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     if (get_enabled)
     {
         params.get_enabled = [=] -> bool {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return false;
-            }
+            return dispatch_callback(owner, [&](LuaRealm &realm) -> bool {
+                if (!*registered) return {};
+                auto *L = realm.l();
+                lua_pushcallback(L, get_enabled, false);
+                bool enabled = false;
+                if (lua_pcall(L, 0, 1, 0) == LUA_OK)
+                {
+                    enabled = lua_isboolean(L, -1) && lua_toboolean(L, -1);
+                }
+                lua_pop(L, 1);
 
-            lua_pushcallback(L, get_enabled, false);
-            bool enabled = false;
-            if (lua_pcall(L, 0, 1, 0) == LUA_OK)
-            {
-                enabled = lua_isboolean(L, -1) && lua_toboolean(L, -1);
-            }
-            lua_pop(L, 1);
-
-            return enabled;
+                return enabled;
+            });
         };
     }
 
@@ -343,38 +364,43 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
     if (get_active)
     {
         params.get_active = [=] -> bool {
-            if (!LuaRealmManager::instance().get_by_state(L))
-            {
-                return false;
-            }
+            return dispatch_callback(owner, [&](LuaRealm &realm) -> bool {
+                if (!*registered) return {};
+                auto *L = realm.l();
+                lua_pushcallback(L, get_active, false);
+                bool active = false;
+                if (lua_pcall(L, 0, 1, 0) == LUA_OK)
+                {
+                    active = lua_isboolean(L, -1) && lua_toboolean(L, -1);
+                }
+                lua_pop(L, 1);
 
-            lua_pushcallback(L, get_active, false);
-            bool active = false;
-            if (lua_pcall(L, 0, 1, 0) == LUA_OK)
-            {
-                active = lua_isboolean(L, -1) && lua_toboolean(L, -1);
-            }
-            lua_pop(L, 1);
-
-            return active;
+                return active;
+            });
         };
     }
 
     lua_pop(L, 1);
 
-    params.on_removed = [=] {
-        lua_freecallback(L, on_press);
-        lua_freecallback(L, on_release);
-        lua_freecallback(L, get_enabled);
-        lua_freecallback(L, get_active);
-        lua_freecallback(L, get_display_name);
+    params.on_removed = [=, path = params.path] {
+        dispatch_callback(owner, [&](LuaRealm &realm) {
+            *registered = false;
+            auto *L = realm.l();
+            lua_freecallback(L, on_press);
+            lua_freecallback(L, on_release);
+            lua_freecallback(L, get_enabled);
+            lua_freecallback(L, get_active);
+            lua_freecallback(L, get_display_name);
 
-        for (const auto &meta : params_metas)
-        {
-            lua_freecallback(L, meta.validator);
-            lua_freecallback(L, meta.get_initial_value);
-            lua_freecallback(L, meta.get_hints);
-        }
+            for (const auto &meta : params_metas)
+            {
+                lua_freecallback(L, meta.validator);
+                lua_freecallback(L, meta.get_initial_value);
+                lua_freecallback(L, meta.get_hints);
+            }
+            realm.registered_actions.erase(path);
+            realm.param_meta_map.erase(path);
+        });
     };
 
     return {params, params_metas};
@@ -387,7 +413,7 @@ static int add(lua_State *L)
     std::string original;
     const auto [params, meta] = check_action_add_params(L, 1, original);
 
-    const auto result = ActionManager::add(params);
+    const auto result = LuaThread::on_ui([&] { return ActionManager::add(params); });
 
     if (result)
     {
@@ -399,13 +425,13 @@ static int add(lua_State *L)
     return 1;
 }
 
-static void push_action_path(lua_State *L, const std::string &id)
+static void push_action_path(
+    lua_State *L, const std::string &id, const decltype(LuaRealm::registered_actions) &registered_actions)
 {
     if (std::string_view(lua_tostring(L, 1)).contains('>'))
     {
-        const auto lua = LuaRealmManager::instance().get_by_state(L);
-        const auto it = lua->registered_actions.find(id);
-        if (it != lua->registered_actions.end())
+        const auto it = registered_actions.find(id);
+        if (it != registered_actions.end())
         {
             lua_pushstring(L, it->second.c_str());
             return;
@@ -416,19 +442,16 @@ static void push_action_path(lua_State *L, const std::string &id)
 
 static int remove(lua_State *L)
 {
-    auto lua = LuaRealmManager::instance().get_by_state(L);
-
     const auto filter = check_action_id(L, 1, true);
 
-    const auto removed_actions = ActionManager::remove(filter);
+    const auto registered_actions = LuaRealmManager::instance().get_by_state(L)->registered_actions;
+    const auto removed_actions = LuaThread::on_ui([&] { return ActionManager::remove(filter); });
 
     lua_newtable(L);
     size_t i = 1;
     for (const auto &action : removed_actions)
     {
-        push_action_path(L, action);
-        lua->registered_actions.erase(action);
-        lua->param_meta_map.erase(action);
+        push_action_path(L, action, registered_actions);
         lua_seti(L, -2, i++);
     }
 
@@ -441,7 +464,8 @@ static int associate_hotkey(lua_State *L)
     const auto hotkey = Hotkey::check_hotkey(L, 2);
     const auto overwrite_existing = (bool)luaL_opt(L, lua_toboolean, 3, false);
 
-    const auto result = ActionManager::associate_hotkey(path, hotkey, overwrite_existing);
+    const auto result =
+        LuaThread::on_ui([&] { return ActionManager::associate_hotkey(path, hotkey, overwrite_existing); });
 
     lua_pushboolean(L, result);
     return 1;
@@ -449,34 +473,34 @@ static int associate_hotkey(lua_State *L)
 
 static int begin_batch_work(lua_State *L)
 {
-    ActionManager::begin_batch_work();
+    LuaThread::on_ui([&] { ActionManager::begin_batch_work(); });
     return 0;
 }
 
 static int end_batch_work(lua_State *L)
 {
-    ActionManager::end_batch_work();
+    LuaThread::on_ui([&] { ActionManager::end_batch_work(); });
     return 0;
 }
 
 static int notify_display_name_changed(lua_State *L)
 {
     const auto filter = check_action_id(L, 1, true);
-    ActionManager::notify_display_name_changed(filter);
+    LuaThread::on_ui([&] { ActionManager::notify_display_name_changed(filter); });
     return 0;
 }
 
 static int notify_enabled_changed(lua_State *L)
 {
     const auto filter = check_action_id(L, 1, true);
-    ActionManager::notify_enabled_changed(filter);
+    LuaThread::on_ui([&] { ActionManager::notify_enabled_changed(filter); });
     return 0;
 }
 
 static int notify_active_changed(lua_State *L)
 {
     const auto filter = check_action_id(L, 1, true);
-    ActionManager::notify_active_changed(filter);
+    LuaThread::on_ui([&] { ActionManager::notify_active_changed(filter); });
     return 0;
 }
 
@@ -485,7 +509,7 @@ static int get_display_name(lua_State *L)
     const auto filter = check_action_id(L, 1, true);
     const auto ignore_override = (bool)luaL_opt(L, lua_toboolean, 2, false);
 
-    const auto result = ActionManager::get_display_name(filter, ignore_override);
+    const auto result = LuaThread::on_ui([&] { return ActionManager::get_display_name(filter, ignore_override); });
 
     lua_pushstring(L, result.c_str());
     return 1;
@@ -495,7 +519,7 @@ static int get_enabled(lua_State *L)
 {
     const auto path = check_action_id(L, 1);
 
-    const auto result = ActionManager::get_enabled(path);
+    const auto result = LuaThread::on_ui([&] { return ActionManager::get_enabled(path); });
 
     lua_pushboolean(L, result);
     return 1;
@@ -505,7 +529,7 @@ static int get_active(lua_State *L)
 {
     const auto path = check_action_id(L, 1);
 
-    const auto result = ActionManager::get_active(path);
+    const auto result = LuaThread::on_ui([&] { return ActionManager::get_active(path); });
 
     lua_pushboolean(L, result);
     return 1;
@@ -515,7 +539,7 @@ static int get_activatability(lua_State *L)
 {
     const auto path = check_action_id(L, 1);
 
-    const auto result = ActionManager::get_activatability(path);
+    const auto result = LuaThread::on_ui([&] { return ActionManager::get_activatability(path); });
 
     lua_pushboolean(L, result);
     return 1;
@@ -527,15 +551,15 @@ static int get_params(lua_State *L)
 
     const auto path = check_action_id(L, 1);
 
-    const auto params = ActionManager::get_params(path);
+    const auto params = LuaThread::on_ui([&] { return ActionManager::get_params(path); });
 
-    const auto &meta_it = lua->param_meta_map[path];
+    const auto meta_it = lua->param_meta_map.find(path);
 
     lua_newtable(L);
     size_t i = 1;
     for (const auto &param : params)
     {
-        const auto &meta = meta_it[i - 1];
+        const auto meta = meta_it != lua->param_meta_map.end() ? meta_it->second[i - 1] : ActionParamMeta{};
 
         lua_newtable(L);
 
@@ -563,13 +587,14 @@ static int get_params(lua_State *L)
 static int get_actions_matching_filter(lua_State *L)
 {
     const auto filter = check_action_id(L, 1, true);
-    const auto actions = ActionManager::get_actions_matching_filter(filter);
+    const auto actions = LuaThread::on_ui([&] { return ActionManager::get_actions_matching_filter(filter); });
+    const auto lua = LuaRealmManager::instance().get_by_state(L);
 
     lua_newtable(L);
     size_t i = 1;
     for (const auto &action : actions)
     {
-        push_action_path(L, action);
+        push_action_path(L, action, lua->registered_actions);
         lua_seti(L, -2, i++);
     }
 
@@ -583,7 +608,7 @@ static int invoke(lua_State *L)
     const auto release_on_repress = (bool)luaL_opt(L, lua_toboolean, 3, true);
     const auto params = lua_isnoneornil(L, 4) ? ActionManager::action_argument_map{} : check_action_param_list(L, 4);
 
-    ActionManager::invoke(path, up, release_on_repress, params);
+    LuaThread::on_ui([&] { ActionManager::invoke(path, up, release_on_repress, params); });
 
     return 0;
 }
@@ -605,14 +630,14 @@ static int lock_hotkeys(lua_State *L)
         }
     }
 
-    ActionManager::lock_hotkeys(lock, only);
+    LuaThread::on_ui([&] { ActionManager::lock_hotkeys(lock, only); });
 
     return 0;
 }
 
 static int get_hotkeys_locked(lua_State *L)
 {
-    const auto locked_hotkeys = ActionManager::get_locked_hotkeys();
+    const auto locked_hotkeys = LuaThread::on_ui([&] { return ActionManager::get_locked_hotkeys(); });
     const auto any_locked = locked_hotkeys.has_value();
     lua_pushboolean(L, any_locked);
     return 1;
@@ -620,7 +645,7 @@ static int get_hotkeys_locked(lua_State *L)
 
 static int get_locked_hotkeys(lua_State *L)
 {
-    const auto locked_hotkeys = ActionManager::get_locked_hotkeys();
+    const auto locked_hotkeys = LuaThread::on_ui([&] { return ActionManager::get_locked_hotkeys(); });
 
     if (!locked_hotkeys.has_value())
     {
