@@ -231,7 +231,6 @@ void AppConfig::Legacy::handle_config_ini(mINI::INIStructure &ini)
     // ini
     g_config = AppConfig::default_config();
 
-    HANDLE_VALUE(ignored_version)
     HANDLE_P_VALUE(theme)
     HANDLE_P_VALUE(core.total_rerecords)
     HANDLE_P_VALUE(core.total_frames)
@@ -303,7 +302,6 @@ void AppConfig::Legacy::handle_config_ini(mINI::INIStructure &ini)
     HANDLE_P_VALUE(core.vcr_backups)
     HANDLE_P_VALUE(core.vcr_write_extended_format)
     HANDLE_P_VALUE(core.wait_at_movie_end)
-    HANDLE_P_VALUE(automatic_update_checking)
     HANDLE_P_VALUE(silent_mode)
     HANDLE_P_VALUE(core.max_lag)
     HANDLE_VALUE(seeker_value)
