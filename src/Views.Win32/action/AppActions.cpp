@@ -856,16 +856,6 @@ static void stop_capture()
 
 #pragma region Help
 
-static void check_for_updates(const bool manual)
-{
-    ThreadPool::submit_task([=] { UpdateChecker::check(manual); });
-}
-
-static void check_for_updates_manual()
-{
-    check_for_updates(true);
-}
-
 static void show_about_dialog()
 {
     BetterEmulationLock lock;
@@ -1277,7 +1267,7 @@ void AppActions::add()
         VIDEO_CAPTURE_STOP, Hotkey::make_empty(), stop_capture, enable_when_emu_launched_and_capturing, {}, {}, true);
     add_action(SCREENSHOT, Hotkey(*HotkeyUtils::vk_to_trigger(VK_F12)), screenshot, enable_when_emu_launched);
 
-    add_action(CHECK_FOR_UPDATES, Hotkey::make_empty(), check_for_updates_manual);
+    add_action(CHECK_FOR_UPDATES, Hotkey::make_empty(), UpdateChecker::launch_installer);
     add_action(ABOUT, Hotkey::make_empty(), show_about_dialog);
 
     add_action(LOAD_SCRIPT_DIRECT, load_script_direct,
@@ -1292,6 +1282,4 @@ void AppActions::add()
     add_action(CLOSE_ALL, Hotkey(*HotkeyUtils::vk_to_trigger('W'), true, true), close_all_lua_scripts);
 
     ActionManager::end_batch_work();
-
-    check_for_updates(false);
 }

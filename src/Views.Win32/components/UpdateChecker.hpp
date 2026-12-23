@@ -7,13 +7,9 @@
 #pragma once
 
 /**
- * A module responsible for online update checking.
+ * Launches the Mupen64 installer for the current channel.
  */
 namespace UpdateChecker
 {
-/**
- * Checks for updates.
- * @param manual Whether the update check was initiated via a deliberate user interaction.
- */
-void check(bool manual);
-}; // namespace UpdateChecker
+void launch_installer();
+} // namespace UpdateChecker

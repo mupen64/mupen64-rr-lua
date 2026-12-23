@@ -586,11 +586,6 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(bool, is_unfocused_pause_enabled)});
     interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
         .group_id = interface_group.id,
-        .name = "Automatic Update Checking",
-        .tooltip = "Enables automatic update checking. Requires an internet connection.",
-        GENPROPS(bool, automatic_update_checking)});
-    interface_group.items.emplace_back(OptionItem{.type = OptionItem::Type::Bool,
-        .group_id = interface_group.id,
         .name = "Silent Mode",
         .tooltip = "Suppresses all dialogs and chooses reasonable defaults for multiple-choice dialogs.\nCan cause "
                    "data loss during normal usage; only enable in automation scenarios!",

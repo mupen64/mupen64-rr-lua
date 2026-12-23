@@ -22,7 +22,6 @@
 #define VIEW_DLG_LAG_EXCEEDED "VIEW_DLG_LAG_EXCEEDED"
 #define VIEW_DLG_CLOSE_ROM_WARNING "VIEW_DLG_CLOSE_ROM_WARNING"
 #define VIEW_DLG_HOTKEY_CONFLICT "VIEW_DLG_HOTKEY_CONFLICT"
-#define VIEW_DLG_UPDATE_DIALOG "VIEW_DLG_UPDATE_DIALOG"
 #define VIEW_DLG_PLUGIN_LOAD_ERROR "VIEW_DLG_PLUGIN_LOAD_ERROR"
 #define VIEW_DLG_RAMSTART "VIEW_DLG_RAMSTART"
 #define VIEW_DLG_ABOUT "VIEW_DLG_ABOUT"
@@ -34,7 +33,6 @@ inline constexpr auto savestate_slot_load_failed = "savestate_slot_load_failed";
 inline constexpr auto undo_load_unavailable = "undo_load_unavailable";
 inline constexpr auto undo_load_failed = "undo_load_failed";
 inline constexpr auto update_check_failed = "update_check_failed";
-inline constexpr auto update_already_current = "update_already_current";
 inline constexpr auto lua_notification = "lua_notification";
 inline constexpr auto lua_statusbar_message = "lua_statusbar_message";
 } // namespace ViewNotificationId

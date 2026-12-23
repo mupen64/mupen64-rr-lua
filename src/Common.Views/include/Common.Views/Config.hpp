@@ -59,13 +59,6 @@ struct Config
     CoreCfg core{};
 
     /// <summary>
-    /// The new version of Mupen64 currently ignored by the update checker.
-    /// <para></para>
-    /// "" means no ignored version.
-    /// </summary>
-    std::string ignored_version;
-
-    /// <summary>
     /// The UI theme to use. 0 = Light, 1 = Dark, 2 = System Default.
     /// </summary>
     Theme theme = Theme::System;
@@ -301,11 +294,6 @@ struct Config
     /// Increments the current slot when saving savestate to slot
     /// </summary>
     bool increment_slot = false;
-
-    /// <summary>
-    /// Whether automatic update checking is enabled.
-    /// </summary>
-    bool automatic_update_checking = true;
 
     /// <summary>
     /// Whether mupen will avoid showing modals and other elements which require user interaction

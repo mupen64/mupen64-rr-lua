@@ -139,6 +139,7 @@ endif()
 mupen64rr_copy_vcpkg_deps(Mupen64RR_Views_Win32)
 mupen64rr_copy_mingw_runtime(Mupen64RR_Views_Win32)
 mupen64rr_copy_msvc_runtime(Mupen64RR_Views_Win32)
+configure_file("${PROJECT_SOURCE_DIR}/install.ps1" "${MUPEN64RR_OUT_DIR}/install.ps1" COPYONLY)
 add_custom_command(TARGET Mupen64RR_Views_Win32 POST_BUILD
     COMMAND "${CMAKE_COMMAND}"
         -D "MUPEN64RR_OUT_DIR=${MUPEN64RR_OUT_DIR}"
@@ -193,7 +194,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     dxguid
     dwmapi
     d3dcompiler
-    winhttp
 )
 
 target_compile_definitions(Mupen64RR_Views_Win32 PRIVATE
