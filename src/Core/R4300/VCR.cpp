@@ -222,9 +222,9 @@ static void set_rom_info(CoreVCRMovieHeader *header)
     }
 
     std::memset(header->rom_name, 0, sizeof(header->rom_name));
-    std::memcpy(header->rom_name, ROM_HEADER.nom, sizeof(ROM_HEADER.nom));
-    header->rom_crc1 = ROM_HEADER.CRC1;
-    header->rom_country = ROM_HEADER.Country_code;
+    std::memcpy(header->rom_name, g_r4300.rom.header.nom, sizeof(g_r4300.rom.header.nom));
+    header->rom_crc1 = g_r4300.rom.header.CRC1;
+    header->rom_country = g_r4300.rom.header.Country_code;
 
     header->input_plugin_name[0] = '\0';
     header->video_plugin_name[0] = '\0';
@@ -735,7 +735,7 @@ void vcr_handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
         g_core->submit_task([] {
             CoreResult result;
             {
-                std::lock_guard lock(g_emu_cs);
+                std::lock_guard lock(g_r4300.emu_mutex);
                 result = vr_reset_rom_impl(false, false, true);
             }
 
@@ -1368,21 +1368,21 @@ static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &hea
         return std::nullopt;
     };
 
-    if (StrUtils::c_icmp(header.rom_name, (const char *)ROM_HEADER.nom) != 0)
+    if (StrUtils::c_icmp(header.rom_name, (const char *)g_r4300.rom.header.nom) != 0)
     {
-        const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)ROM_HEADER.nom);
+        const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)g_r4300.rom.header.nom);
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message);
     }
-    if (header.rom_country != ROM_HEADER.Country_code)
+    if (header.rom_country != g_r4300.rom.header.Country_code)
     {
         const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
-        const auto current_country_name = g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code);
+        const auto current_country_name = g_ctx.vr_country_code_to_country_name(g_r4300.rom.header.Country_code);
         const auto ask_message = std::format(rom_country_warning_message, source_country_name, current_country_name);
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
     }
-    if (header.rom_crc1 != ROM_HEADER.CRC1)
+    if (header.rom_crc1 != g_r4300.rom.header.CRC1)
     {
-        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, ROM_HEADER.CRC1);
+        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, g_r4300.rom.header.CRC1);
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message);
     }
 
@@ -1498,7 +1498,7 @@ CoreResult vcr_start_playback(std::filesystem::path path)
         return CoreResult::VCR_BadFile;
     }
 
-    if (!core_executing)
+    if (!g_r4300.core_executing)
     {
         // NOTE: We need to unlock the VCR mutex during the vr_start_rom call, as it needs the core to continue
         // execution in order to exit. If we kept the lock, the core would become permanently stuck waiting for it to be
@@ -2206,7 +2206,7 @@ CoreResult vcr_begin_warp_modify(const std::vector<CoreButtons> &inputs)
     const auto target_sample = std::min(inputs.size(), (size_t)vcr.current_sample);
 
     const auto result = vcr_begin_seek_impl(
-        std::to_string(target_sample), emu_paused || g_r4300.frame_advance_outstanding != 0, false, true);
+        std::to_string(target_sample), g_r4300.emu_paused || g_r4300.frame_advance_outstanding != 0, false, true);
 
     if (result != CoreResult::Res_Ok)
     {

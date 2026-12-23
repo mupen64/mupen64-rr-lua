@@ -25,17 +25,15 @@
 #include <R4300/VCR.hpp>
 #include <Memory/ParityChecker.hpp>
 
-// Amount of VIs since last input poll
-size_t lag_count;
-
 #ifdef DEBUG_PIF
 void print_pif()
 {
     int32_t i;
     for (i = 0; i < (64 / 8); i++)
-        g_core->log_info("{:#06x} {:#06x} {:#06x} {:#06x} | {:#06x} {:#06x} {:#06x} {:#06x}", PIF_RAMb[i * 8 + 0],
-            PIF_RAMb[i * 8 + 1], PIF_RAMb[i * 8 + 2], PIF_RAMb[i * 8 + 3], PIF_RAMb[i * 8 + 4], PIF_RAMb[i * 8 + 5],
-            PIF_RAMb[i * 8 + 6], PIF_RAMb[i * 8 + 7]);
+        g_core->log_info("{:#06x} {:#06x} {:#06x} {:#06x} | {:#06x} {:#06x} {:#06x} {:#06x}",
+            g_r4300.PIF_RAMb[i * 8 + 0], g_r4300.PIF_RAMb[i * 8 + 1], g_r4300.PIF_RAMb[i * 8 + 2],
+            g_r4300.PIF_RAMb[i * 8 + 3], g_r4300.PIF_RAMb[i * 8 + 4], g_r4300.PIF_RAMb[i * 8 + 5],
+            g_r4300.PIF_RAMb[i * 8 + 6], g_r4300.PIF_RAMb[i * 8 + 7]);
     // getchar();
 }
 #endif
@@ -51,7 +49,7 @@ static bool pif_packet_fits(const int32_t offset, const size_t minimum_length)
     if (offset < 0 || offset + 2 > 0x40) return false;
 
     // PIF packet structure: TX RX [TX bytes to send] [RX bytes to receive]
-    const size_t length = (size_t)PIF_RAMb[offset] + (PIF_RAMb[offset + 1] & 0x3F) + 2;
+    const size_t length = (size_t)g_r4300.PIF_RAMb[offset] + (g_r4300.PIF_RAMb[offset + 1] & 0x3F) + 2;
     return length >= minimum_length && length <= 0x40 - (size_t)offset;
 }
 
@@ -76,19 +74,19 @@ void EepromCommand(uint8_t *Command)
         break;
     case 4: // read
     {
-        fseek(g_eeprom_file, 0, SEEK_SET);
-        fread(eeprom, 1, 0x800, g_eeprom_file);
-        memcpy(&Command[4], eeprom + Command[3] * 8, 8);
+        fseek(g_r4300.eeprom_file, 0, SEEK_SET);
+        fread(g_r4300.eeprom, 1, 0x800, g_r4300.eeprom_file);
+        memcpy(&Command[4], g_r4300.eeprom + Command[3] * 8, 8);
     }
     break;
     case 5: // write
     {
-        fseek(g_eeprom_file, 0, SEEK_SET);
-        fread(eeprom, 1, 0x800, g_eeprom_file);
-        memcpy(eeprom + Command[3] * 8, &Command[4], 8);
+        fseek(g_r4300.eeprom_file, 0, SEEK_SET);
+        fread(g_r4300.eeprom, 1, 0x800, g_r4300.eeprom_file);
+        memcpy(g_r4300.eeprom + Command[3] * 8, &Command[4], 8);
 
-        fseek(g_eeprom_file, 0, SEEK_SET);
-        fwrite(eeprom, 1, 0x800, g_eeprom_file);
+        fseek(g_r4300.eeprom_file, 0, SEEK_SET);
+        fwrite(g_r4300.eeprom, 1, 0x800, g_r4300.eeprom_file);
     }
     break;
     default:
@@ -119,10 +117,10 @@ void format_mempacks()
     {
         for (j = 0; j < 0x8000; j += 2)
         {
-            mempack[i][j] = 0;
-            mempack[i][j + 1] = 0x03;
+            g_r4300.mempack[i][j] = 0;
+            g_r4300.mempack[i][j + 1] = 0x03;
         }
-        memcpy(mempack[i], init, 272);
+        memcpy(g_r4300.mempack[i], init, 272);
     }
 }
 
@@ -153,7 +151,7 @@ void internal_ReadController(int32_t Control, uint8_t *Command)
         {
             cht_execute();
 
-            lag_count = 0;
+            g_r4300.lag_count = 0;
             CoreButtons input = {0};
             vcr_on_controller_poll(Control, &input);
             ParityChecker::on_sample(vcr.current_sample);
@@ -218,13 +216,13 @@ void internal_ControllerCommand(int32_t Control, uint8_t *Command)
                     address &= 0xFFE0;
                     if (address <= 0x7FE0)
                     {
-                        fseek(g_mpak_file, 0, SEEK_SET);
-                        fread(mempack[0], 1, 0x8000, g_mpak_file);
-                        fread(mempack[1], 1, 0x8000, g_mpak_file);
-                        fread(mempack[2], 1, 0x8000, g_mpak_file);
-                        fread(mempack[3], 1, 0x8000, g_mpak_file);
+                        fseek(g_r4300.mpak_file, 0, SEEK_SET);
+                        fread(g_r4300.mempack[0], 1, 0x8000, g_r4300.mpak_file);
+                        fread(g_r4300.mempack[1], 1, 0x8000, g_r4300.mpak_file);
+                        fread(g_r4300.mempack[2], 1, 0x8000, g_r4300.mpak_file);
+                        fread(g_r4300.mempack[3], 1, 0x8000, g_r4300.mpak_file);
 
-                        memcpy(&Command[5], &mempack[Control][address], 0x20);
+                        memcpy(&Command[5], &g_r4300.mempack[Control][address], 0x20);
                     }
                     else
                     {
@@ -259,19 +257,19 @@ void internal_ControllerCommand(int32_t Control, uint8_t *Command)
                     address &= 0xFFE0;
                     if (address <= 0x7FE0)
                     {
-                        fseek(g_mpak_file, 0, SEEK_SET);
-                        fread(mempack[0], 1, 0x8000, g_mpak_file);
-                        fread(mempack[1], 1, 0x8000, g_mpak_file);
-                        fread(mempack[2], 1, 0x8000, g_mpak_file);
-                        fread(mempack[3], 1, 0x8000, g_mpak_file);
+                        fseek(g_r4300.mpak_file, 0, SEEK_SET);
+                        fread(g_r4300.mempack[0], 1, 0x8000, g_r4300.mpak_file);
+                        fread(g_r4300.mempack[1], 1, 0x8000, g_r4300.mpak_file);
+                        fread(g_r4300.mempack[2], 1, 0x8000, g_r4300.mpak_file);
+                        fread(g_r4300.mempack[3], 1, 0x8000, g_r4300.mpak_file);
 
-                        memcpy(&mempack[Control][address], &Command[5], 0x20);
+                        memcpy(&g_r4300.mempack[Control][address], &Command[5], 0x20);
 
-                        fseek(g_mpak_file, 0, SEEK_SET);
-                        fwrite(mempack[0], 1, 0x8000, g_mpak_file);
-                        fwrite(mempack[1], 1, 0x8000, g_mpak_file);
-                        fwrite(mempack[2], 1, 0x8000, g_mpak_file);
-                        fwrite(mempack[3], 1, 0x8000, g_mpak_file);
+                        fseek(g_r4300.mpak_file, 0, SEEK_SET);
+                        fwrite(g_r4300.mempack[0], 1, 0x8000, g_r4300.mpak_file);
+                        fwrite(g_r4300.mempack[1], 1, 0x8000, g_r4300.mpak_file);
+                        fwrite(g_r4300.mempack[2], 1, 0x8000, g_r4300.mpak_file);
+                        fwrite(g_r4300.mempack[3], 1, 0x8000, g_r4300.mpak_file);
                     }
                     Command[0x25] = mempack_crc(&Command[5]);
                 }
@@ -303,17 +301,17 @@ void update_pif_write()
         print_pif();
         g_core->log_info("---------------------------------");
     #endif*/
-    if (PIF_RAMb[0x3F] > 1)
+    if (g_r4300.PIF_RAMb[0x3F] > 1)
     {
         // handle PIF commands with bits set past (1 << 0)
-        switch (PIF_RAMb[0x3F])
+        switch (g_r4300.PIF_RAMb[0x3F])
         {
         case 0x02:
             for (i = 0; i < sizeof(g_pif_lut) / 32; i++)
             {
-                if (!memcmp(PIF_RAMb + 64 - 2 * 8, g_pif_lut[i][0], 16))
+                if (!memcmp(g_r4300.PIF_RAMb + 64 - 2 * 8, g_pif_lut[i][0], 16))
                 {
-                    memcpy(PIF_RAMb + 64 - 2 * 8, g_pif_lut[i][1], 16);
+                    memcpy(g_r4300.PIF_RAMb + 64 - 2 * 8, g_pif_lut[i][1], 16);
                     return;
                 }
             }
@@ -321,22 +319,23 @@ void update_pif_write()
             for (i = (64 - 2 * 8) / 8; i < (64 / 8); i++)
             {
                 g_core->log_info(std::format("{:#06x} {:#06x} {:#06x} {:#06x} | {:#06x} {:#06x} {:#06x} {:#06x}",
-                    PIF_RAMb[i * 8 + 0], PIF_RAMb[i * 8 + 1], PIF_RAMb[i * 8 + 2], PIF_RAMb[i * 8 + 3],
-                    PIF_RAMb[i * 8 + 4], PIF_RAMb[i * 8 + 5], PIF_RAMb[i * 8 + 6], PIF_RAMb[i * 8 + 7]));
+                    g_r4300.PIF_RAMb[i * 8 + 0], g_r4300.PIF_RAMb[i * 8 + 1], g_r4300.PIF_RAMb[i * 8 + 2],
+                    g_r4300.PIF_RAMb[i * 8 + 3], g_r4300.PIF_RAMb[i * 8 + 4], g_r4300.PIF_RAMb[i * 8 + 5],
+                    g_r4300.PIF_RAMb[i * 8 + 6], g_r4300.PIF_RAMb[i * 8 + 7]));
             }
             break;
         case 0x08:
-            PIF_RAMb[0x3F] = 0;
+            g_r4300.PIF_RAMb[0x3F] = 0;
             break;
         default:
-            g_core->log_info(std::format("error in update_pif_write : {:#06x}", PIF_RAMb[0x3F]));
+            g_core->log_info(std::format("error in update_pif_write : {:#06x}", g_r4300.PIF_RAMb[0x3F]));
         }
         return;
     }
     // parse joybus command list
     while (i < 0x40)
     {
-        switch (PIF_RAMb[i])
+        switch (g_r4300.PIF_RAMb[i])
         {
         case 0x00:
             // skip this channel
@@ -347,7 +346,7 @@ void update_pif_write()
             // NOP
             break;
         default:
-            if (!(PIF_RAMb[i] & 0xC0))
+            if (!(g_r4300.PIF_RAMb[i] & 0xC0))
             {
                 if (!pif_packet_fits(i, 3))
                 {
@@ -360,7 +359,7 @@ void update_pif_write()
                 if (channel < 4)
                 {
                     // send joybus command to controller
-                    const uint8_t command = PIF_RAMb[i + 2];
+                    const uint8_t command = g_r4300.PIF_RAMb[i + 2];
                     const size_t minimum_length = command == 2 || command == 3
                                                       ? 0x26
                                                       : (command == 1 ? 7 : (command == 0 || command == 0xFF ? 6 : 3));
@@ -372,25 +371,25 @@ void update_pif_write()
                     }
 
                     if (g_core->controls[channel].present && g_core->controls[channel].raw)
-                        g_core->input_controller_command(channel, &PIF_RAMb[i]);
+                        g_core->input_controller_command(channel, &g_r4300.PIF_RAMb[i]);
                     else
-                        internal_ControllerCommand(channel, &PIF_RAMb[i]);
+                        internal_ControllerCommand(channel, &g_r4300.PIF_RAMb[i]);
                 }
                 else if (channel == 4)
                 {
                     // send joybus command to cartridge peripherals
-                    const uint8_t command = PIF_RAMb[i + 2];
+                    const uint8_t command = g_r4300.PIF_RAMb[i + 2];
                     if (!pif_packet_fits(i, command == 4 || command == 5 ? 12 : (command == 0 ? 6 : 3)))
                     {
                         assert(false && "PIF EEPROM write packet is shorter than its command requires");
                         i = 0x40;
                         break;
                     }
-                    EepromCommand(&PIF_RAMb[i]);
+                    EepromCommand(&g_r4300.PIF_RAMb[i]);
                 }
                 else
                     g_core->log_info("channel > 4 in update_pif_write");
-                i += PIF_RAMb[i] + (PIF_RAMb[(i + 1)] & 0x3F) + 1;
+                i += g_r4300.PIF_RAMb[i] + (g_r4300.PIF_RAMb[(i + 1)] & 0x3F) + 1;
                 channel++;
             }
             else
@@ -415,8 +414,8 @@ void update_pif_read()
 {
     // g_core->log_info("pif entry");
     int32_t i = 0, channel = 0;
-    bool once = emu_paused || (g_r4300.frame_advance_outstanding > 0) ||
-                g_wait_counter; // used to pause only once during controller routine
+    bool once = g_r4300.emu_paused || (g_r4300.frame_advance_outstanding > 0) ||
+                g_r4300.wait_counter; // used to pause only once during controller routine
     bool stAllowed = true;      // used to disallow .st being loaded after any controller has already been read
 #ifdef DEBUG_PIF
     g_core->log_info("---------- before read ----------");
@@ -425,7 +424,7 @@ void update_pif_read()
 #endif
     while (i < 0x40)
     {
-        switch (PIF_RAMb[i])
+        switch (g_r4300.PIF_RAMb[i])
         {
         case 0x00:
             channel++;
@@ -442,7 +441,7 @@ void update_pif_read()
             break;
         default:
             // 01 04 01 is read controller 4 bytes
-            if (!(PIF_RAMb[i] & 0xC0)) // mask error bits (isn't this wrong? error bits are on i+1???)
+            if (!(g_r4300.PIF_RAMb[i] & 0xC0)) // mask error bits (isn't this wrong? error bits are on i+1???)
             {
                 if (!pif_packet_fits(i, 3))
                 {
@@ -453,7 +452,7 @@ void update_pif_read()
 
                 if (channel < 4)
                 {
-                    const uint8_t command = PIF_RAMb[i + 2];
+                    const uint8_t command = g_r4300.PIF_RAMb[i + 2];
                     const size_t minimum_length = command == 2 || command == 3
                                                       ? 0x26
                                                       : (command == 1 ? 7 : (command == 0 || command == 0xFF ? 6 : 3));
@@ -464,16 +463,14 @@ void update_pif_read()
                         break;
                     }
 
-                    static int32_t controllerRead = 999;
-
                     // frame advance - pause before every 'frame of input',
                     // which is manually resumed to enter 1 input and emulate until being
                     // paused here again before the next input
-                    if (once && channel <= controllerRead && (&PIF_RAMb[i])[2] == 1)
+                    if (once && channel <= g_r4300.previous_controller_channel && (&g_r4300.PIF_RAMb[i])[2] == 1)
                     {
                         once = false;
 
-                        if (g_wait_counter == 0)
+                        if (g_r4300.wait_counter == 0)
                         {
                             if (g_r4300.frame_advance_outstanding == 1)
                             {
@@ -489,7 +486,7 @@ void update_pif_read()
                             }
                         }
 
-                        while (g_wait_counter && !stop)
+                        while (g_r4300.wait_counter && !g_r4300.stop)
                         {
                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
                             if (stAllowed)
@@ -498,7 +495,7 @@ void update_pif_read()
                             }
                         }
 
-                        while (emu_paused && !stop)
+                        while (g_r4300.emu_paused && !g_r4300.stop)
                         {
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
@@ -514,32 +511,32 @@ void update_pif_read()
                     {
                         st_do_work();
                     }
-                    if (g_st_old)
+                    if (g_r4300.savestate_resume.legacy_input_pending)
                     {
                         // if old savestate, don't fetch controller (matches old behaviour), makes delay fix not work
                         // for that st but syncs all m64s
                         g_core->log_info("old st detected");
-                        g_st_old = false;
+                        g_r4300.savestate_resume.legacy_input_pending = false;
                         return;
                     }
                     stAllowed = false;
-                    controllerRead = channel;
+                    g_r4300.previous_controller_channel = channel;
 
                     // we handle raw data-mode controllers here:
                     // this is incompatible with VCR!
                     if (g_core->controls[channel].present && g_core->controls[channel].raw &&
                         g_ctx.vcr_get_task() == CoreVCRTask::Idle)
                     {
-                        g_core->input_read_controller(channel, &PIF_RAMb[i]);
+                        g_core->input_read_controller(channel, &g_r4300.PIF_RAMb[i]);
                         CoreButtons input;
-                        memcpy(&input, &PIF_RAMb[i + 3], sizeof(input));
+                        memcpy(&input, &g_r4300.PIF_RAMb[i + 3], sizeof(input));
                         g_core->callbacks.input(&input, channel);
-                        memcpy(&PIF_RAMb[i + 3], &input, sizeof(input));
+                        memcpy(&g_r4300.PIF_RAMb[i + 3], &input, sizeof(input));
                     }
                     else
-                        internal_ReadController(channel, &PIF_RAMb[i]);
+                        internal_ReadController(channel, &g_r4300.PIF_RAMb[i]);
                 }
-                i += PIF_RAMb[i] + (PIF_RAMb[(i + 1)] & 0x3F) + 1;
+                i += g_r4300.PIF_RAMb[i] + (g_r4300.PIF_RAMb[(i + 1)] & 0x3F) + 1;
                 channel++;
             }
             else

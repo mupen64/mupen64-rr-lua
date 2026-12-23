@@ -521,9 +521,9 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     header.magic = 0x1a34364d;
     header.version = 3;
     header.extended_version = CoreVCRMovieHeader{}.extended_version + 1;
-    std::memcpy(header.rom_name, ROM_HEADER.nom, sizeof(ROM_HEADER.nom));
-    header.rom_crc1 = ROM_HEADER.CRC1;
-    header.rom_country = ROM_HEADER.Country_code;
+    std::memcpy(header.rom_name, g_r4300.rom.header.nom, sizeof(g_r4300.rom.header.nom));
+    header.rom_crc1 = g_r4300.rom.header.CRC1;
+    header.rom_country = g_r4300.rom.header.Country_code;
 
     std::ofstream movie("test.m64", std::ios::binary);
     REQUIRE(movie.good());
@@ -542,10 +542,10 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
         g_last_notification_tone = tone;
     };
 
-    const auto previous_core_executing = core_executing;
-    core_executing = true;
+    const auto previous_core_executing = g_r4300.core_executing;
+    g_r4300.core_executing = true;
     const auto result = vcr_start_playback("test.m64");
-    core_executing = previous_core_executing;
+    g_r4300.core_executing = previous_core_executing;
     g_core_params.show_notification = [](const auto &...) {};
 
     REQUIRE(result == CoreResult::Res_Ok);
@@ -805,8 +805,8 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
     g_core_params.callbacks.seek_completed = [&] { seek_completed = true; };
 
     g_core_ctx->vr_start_rom = [](std::filesystem::path path) {
-        emu_launched = true;
-        core_executing = true;
+        g_r4300.emu_launched = true;
+        g_r4300.core_executing = true;
         return CoreResult::Res_Ok;
     };
 

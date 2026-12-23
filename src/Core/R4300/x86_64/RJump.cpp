@@ -40,19 +40,19 @@ void dyna_jump()
     // Re-derive the instr from the current block so code/local_addr/need_map/jump_wrapper are all
     // from the live compilation (mirrors jump_to_func). A freshly-invalidated block yields a
     // NOTCOMPILED stub, which triggers compilation for the selected instruction.
-    precomp_block *block = blocks[PC->addr >> 12];
+    precomp_block *block = g_r4300.blocks[g_r4300.PC->addr >> 12];
     precomp_instr *cur;
     if (!block || !block->block)
     {
         // Page has no live block: nothing to re-derive from, and no newer compilation means PC
         // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going
         // through the thunk below -- its `add rsp,8` is what balances call_reg64's `push r11`.
-        block = actual;
-        cur = PC;
+        block = g_r4300.actual;
+        cur = g_r4300.PC;
     }
     else
     {
-        cur = block->block + ((PC->addr - block->start) >> 2);
+        cur = block->block + ((g_r4300.PC->addr - block->start) >> 2);
     }
 
     if (cur->reg_cache_infos.need_map)
@@ -125,10 +125,10 @@ static void build_dynarec_enter()
     *p++ = 0xEC;
     *p++ = 0x08;
 
-    // mov r15, imm64(g_dynarec_base)   (49 BF <8 bytes>)
+    // mov r15, imm64(base)   (49 BF <8 bytes>)
     *p++ = 0x49;
     *p++ = 0xBF;
-    uintptr_t base = g_dynarec_base;
+    uintptr_t base = get_dynarec_base();
     for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((base >> (i * 8)) & 0xFF);
 
     // call <arg register>  — the code pointer arrives in the first integer-arg register.
@@ -191,8 +191,8 @@ static void build_dynarec_enter()
 
 void dyna_start(void (*code)())
 {
-    core_executing = true;
-    g_core->callbacks.core_executing_changed(core_executing);
+    g_r4300.core_executing = true;
+    g_core->callbacks.core_executing_changed(g_r4300.core_executing);
 
     g_dyna_stopped = false;
 

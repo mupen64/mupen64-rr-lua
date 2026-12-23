@@ -16,19 +16,19 @@
 
 void dyna_jump()
 {
-    if (PC->reg_cache_infos.need_map)
-        *return_address = (uintptr_t)(PC->reg_cache_infos.jump_wrapper);
+    if (g_r4300.PC->reg_cache_infos.need_map)
+        *return_address = (uintptr_t)(g_r4300.PC->reg_cache_infos.jump_wrapper);
     else
-        *return_address = (uintptr_t)(actual->code + PC->local_addr);
+        *return_address = (uintptr_t)(g_r4300.actual->code + g_r4300.PC->local_addr);
 }
 
 jmp_buf g_jmp_state;
 
 void dyna_start(void (*code)())
 {
-    core_executing = true;
-    g_core->callbacks.core_executing_changed(core_executing);
-    g_core->log_info(std::format("core_executing: {}", (bool)core_executing));
+    g_r4300.core_executing = true;
+    g_core->callbacks.core_executing_changed(g_r4300.core_executing);
+    g_core->log_info(std::format("core_executing: {}", (bool)g_r4300.core_executing));
     if (setjmp(g_jmp_state) == 0)
     {
         code();

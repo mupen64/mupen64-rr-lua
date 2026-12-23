@@ -150,11 +150,11 @@ void genjr()
 
     free_all_registers();
     simplify_access();
-    if (dst->f.r.rs == reg)
+    if (dst->f.r.rs == g_r4300.reg)
         xor_reg32_reg32(EAX, EAX);
     else
         mov_eax_memoffs32(reinterpret_cast<uint32_t *>(dst->f.r.rs));
-    mov_memoffs32_eax((uint32_t *)&local_rs);
+    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
     gendelayslot();
 
@@ -176,15 +176,15 @@ void genjalr()
 
     free_all_registers();
     simplify_access();
-    if (dst->f.r.rs == reg)
+    if (dst->f.r.rs == g_r4300.reg)
         xor_reg32_reg32(EAX, EAX);
     else
         mov_eax_memoffs32(reinterpret_cast<uint32_t *>(dst->f.r.rs));
-    mov_memoffs32_eax((uint32_t *)&local_rs);
+    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
     gendelayslot();
 
-    if (auto *link = (dst - 1)->f.r.rd; link != reg) mov_m64_imm64(link, static_cast<int32_t>(dst->addr + 4));
+    if (auto *link = (dst - 1)->f.r.rd; link != g_r4300.reg) mov_m64_imm64(link, static_cast<int32_t>(dst->addr + 4));
 
     gen_register_jump();
 #endif
@@ -216,8 +216,8 @@ void genmfhi()
 #else
     int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-    int32_t hi1 = allocate_64_register1((uintptr_t)&hi);
-    int32_t hi2 = allocate_64_register2((uintptr_t)&hi);
+    int32_t hi1 = allocate_64_register1((uintptr_t)&g_r4300.hi);
+    int32_t hi2 = allocate_64_register2((uintptr_t)&g_r4300.hi);
 
     mov_reg32_reg32(rd1, hi1);
     mov_reg32_reg32(rd2, hi2);
@@ -229,8 +229,8 @@ void genmthi()
 #ifdef INTERPRET_MTHI
     gencallinterp((uintptr_t)MTHI, 0);
 #else
-    int32_t hi1 = allocate_64_register1_w((uintptr_t)&hi);
-    int32_t hi2 = allocate_64_register2_w((uintptr_t)&hi);
+    int32_t hi1 = allocate_64_register1_w((uintptr_t)&g_r4300.hi);
+    int32_t hi2 = allocate_64_register2_w((uintptr_t)&g_r4300.hi);
     int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
 
@@ -246,8 +246,8 @@ void genmflo()
 #else
     int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-    int32_t lo1 = allocate_64_register1((uintptr_t)&lo);
-    int32_t lo2 = allocate_64_register2((uintptr_t)&lo);
+    int32_t lo1 = allocate_64_register1((uintptr_t)&g_r4300.lo);
+    int32_t lo2 = allocate_64_register2((uintptr_t)&g_r4300.lo);
 
     mov_reg32_reg32(rd1, lo1);
     mov_reg32_reg32(rd2, lo2);
@@ -259,8 +259,8 @@ void genmtlo()
 #ifdef INTERPRET_MTLO
     gencallinterp((uintptr_t)MTLO, 0);
 #else
-    int32_t lo1 = allocate_64_register1_w((uintptr_t)&lo);
-    int32_t lo2 = allocate_64_register2_w((uintptr_t)&lo);
+    int32_t lo1 = allocate_64_register1_w((uintptr_t)&g_r4300.lo);
+    int32_t lo2 = allocate_64_register2_w((uintptr_t)&g_r4300.lo);
     int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
 
@@ -431,8 +431,8 @@ void genmult()
     gencallinterp((uintptr_t)MULT, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
+    allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
     rs = allocate_register((uintptr_t)dst->f.r.rs);
     rt = allocate_register((uintptr_t)dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
@@ -446,8 +446,8 @@ void genmultu()
     gencallinterp((uintptr_t)MULTU, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
+    allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
     rs = allocate_register((uintptr_t)dst->f.r.rs);
     rt = allocate_register((uintptr_t)dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
@@ -461,8 +461,8 @@ void gendiv()
     gencallinterp((uintptr_t)DIV, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
+    allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
     rs = allocate_register((uintptr_t)dst->f.r.rs);
     rt = allocate_register((uintptr_t)dst->f.r.rt);
     cmp_reg32_imm32(rt, 0);
@@ -479,8 +479,8 @@ void gendivu()
     gencallinterp((uintptr_t)DIVU, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
+    allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
     rs = allocate_register((uintptr_t)dst->f.r.rs);
     rt = allocate_register((uintptr_t)dst->f.r.rt);
     cmp_reg32_imm32(rt, 0);
@@ -506,8 +506,8 @@ void gendmultu()
 
     mov_reg64_m64(EAX, dst->f.r.rs);
     mul_m64(dst->f.r.rt);
-    mov_m64_reg64(&lo, EAX);
-    mov_m64_reg64(&hi, EDX);
+    mov_m64_reg64(&g_r4300.lo, EAX);
+    mov_m64_reg64(&g_r4300.hi, EDX);
 #endif
 }
 
@@ -526,10 +526,10 @@ static void genadd32()
     const auto *rs = dst->f.r.rs;
     const auto *rt = dst->f.r.rt;
     const auto result = reinterpret_cast<uintptr_t>(dst->f.r.rd);
-    if (rs == reg || rt == reg)
+    if (rs == g_r4300.reg || rt == g_r4300.reg)
     {
-        const auto *source = rs == reg ? rt : rs;
-        if (source == reg)
+        const auto *source = rs == g_r4300.reg ? rt : rs;
+        if (source == g_r4300.reg)
         {
             const auto rd = allocate_register_w(result);
             xor_reg32_reg32(rd, rd);
@@ -583,7 +583,7 @@ static void gensub32()
         return;
     }
 
-    if (rt == reg)
+    if (rt == g_r4300.reg)
     {
         const auto left = allocate_register(reinterpret_cast<uintptr_t>(rs));
         mov_reg32_reg32(allocate_register_w(result), left);
@@ -591,7 +591,7 @@ static void gensub32()
     }
 
     const auto right = allocate_register(reinterpret_cast<uintptr_t>(rt));
-    if (rs == reg)
+    if (rs == g_r4300.reg)
     {
         const auto rd = allocate_register_w(result);
         mov_reg32_reg32(rd, right);
@@ -623,10 +623,11 @@ template <Alu64 op> static void gen_alu64(auto low_op, auto high_op)
     const auto *right = dst->f.r.rt;
     const auto *result = dst->f.r.rd;
     constexpr bool commutative = op != Alu64::Subtract;
-    if (commutative && (right == result || left == reg)) std::swap(left, right);
+    if (commutative && (right == result || left == g_r4300.reg)) std::swap(left, right);
 
-    const bool clear = (op == Alu64::And && (left == reg || right == reg)) ||
-                       ((op == Alu64::Subtract || op == Alu64::Xor) && left == right) || (left == reg && right == reg);
+    const bool clear = (op == Alu64::And && (left == g_r4300.reg || right == g_r4300.reg)) ||
+                       ((op == Alu64::Subtract || op == Alu64::Xor) && left == right) ||
+                       (left == g_r4300.reg && right == g_r4300.reg);
     if (clear)
     {
         int32_t low, high;
@@ -645,9 +646,10 @@ template <Alu64 op> static void gen_alu64(auto low_op, auto high_op)
     }
 
     const auto left_addr = reinterpret_cast<uintptr_t>(left);
-    const auto left_low = left == reg ? -1 : allocate_64_register1(left_addr);
-    const auto left_high = left == reg ? -1 : allocate_64_register2(left_addr);
-    const bool use_right = right != reg && (left != right || (op != Alu64::And && op != Alu64::Or && op != Alu64::Nor));
+    const auto left_low = left == g_r4300.reg ? -1 : allocate_64_register1(left_addr);
+    const auto left_high = left == g_r4300.reg ? -1 : allocate_64_register2(left_addr);
+    const bool use_right =
+        right != g_r4300.reg && (left != right || (op != Alu64::And && op != Alu64::Or && op != Alu64::Nor));
     const auto right_addr = reinterpret_cast<uintptr_t>(right);
     const auto right_low = use_right ? allocate_64_register1(right_addr) : -1;
     const auto right_high = use_right ? allocate_64_register2(right_addr) : -1;
@@ -657,7 +659,7 @@ template <Alu64 op> static void gen_alu64(auto low_op, auto high_op)
 
     const auto out_low = low == right_low && low != left_low ? R8 : low;
     const auto out_high = high == right_high && high != left_high ? R9 : high;
-    if (left == reg)
+    if (left == g_r4300.reg)
     {
         xor_reg32_reg32(out_low, out_low);
         xor_reg32_reg32(out_high, out_high);

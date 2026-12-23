@@ -28,7 +28,7 @@ void gen_mxcsr_restore();
 extern uint32_t g_saved_mxcsr, g_scratch_mxcsr;
 
 // Rounding modes indexed by the N64 mode in FCR31[1:0]; used by genctc1 to keep the
-// interpreter's `rounding_mode` global in sync with what CTC1 just wrote to FCR31.
+// interpreter's rounding mode in sync with what CTC1 just wrote to FCR31.
 extern const int32_t g_n64_rounding_modes[4];
 
 #define GEN_FALLBACK_IF_FLOAT_EXC(op)                                                                                  \

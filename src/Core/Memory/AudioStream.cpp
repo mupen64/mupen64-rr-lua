@@ -35,7 +35,7 @@ static uint32_t sample_rate()
 
 static uint64_t vi_position()
 {
-    const auto period = vi_register.vi_delay;
+    const auto period = g_r4300.vi_register.vi_delay;
     const auto remaining = static_cast<int32_t>(get_event(VI_INT) - peek_count());
     if (remaining <= 0) return vi_units;
     const auto ticks_left = static_cast<uint32_t>(remaining);
@@ -47,7 +47,7 @@ static void advance(uint64_t position)
 {
     if (position <= g_vi_position) return;
 
-    const auto denominator = rom_get_vis_per_second(ROM_HEADER.Country_code) * vi_units;
+    const auto denominator = rom_get_vis_per_second(g_r4300.rom.header.Country_code) * vi_units;
     const auto numerator = (position - g_vi_position) * sample_rate() + g_sample_remainder;
     const auto output_samples = static_cast<size_t>(numerator / denominator) * 2;
     g_sample_remainder = numerator % denominator;
@@ -93,16 +93,16 @@ void queue_dma()
     advance(vi_position());
     if (!g_next_dma.empty()) return;
 
-    const auto address = ai_register.ai_dram_addr & 0x00FFFFF8;
-    const auto length = ai_register.ai_len & 0x0003FFF8;
-    if (length == 0 || address >= sizeof(rdram)) return;
+    const auto address = g_r4300.ai_register.ai_dram_addr & 0x00FFFFF8;
+    const auto length = g_r4300.ai_register.ai_len & 0x0003FFF8;
+    if (length == 0 || address >= sizeof(g_r4300.rdram)) return;
 
-    const auto frames = std::min<size_t>(length, sizeof(rdram) - address) / sizeof(uint32_t);
+    const auto frames = std::min<size_t>(length, sizeof(g_r4300.rdram) - address) / sizeof(uint32_t);
     auto &dma = g_current_dma.empty() ? g_current_dma : g_next_dma;
     dma.resize(frames * 2);
     for (size_t i = 0; i < frames; ++i)
     {
-        const auto stereo = rdram[address / sizeof(uint32_t) + i];
+        const auto stereo = g_r4300.rdram[address / sizeof(uint32_t) + i];
         dma[i * 2] = static_cast<int16_t>(stereo >> 16);
         dma[i * 2 + 1] = static_cast<int16_t>(stereo);
     }

@@ -7,7 +7,6 @@
 #pragma once
 
 #include <Core/API.hpp>
-#include <atomic>
 
 namespace CoreNotificationId
 {
@@ -25,4 +24,3 @@ inline constexpr auto vcr_cheat_load_failed = "vcr_cheat_load_failed";
 
 extern CoreParams *g_core;
 extern CoreCtx g_ctx;
-extern std::atomic<int32_t> g_wait_counter;

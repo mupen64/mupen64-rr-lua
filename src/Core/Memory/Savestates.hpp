@@ -8,9 +8,6 @@
 
 #include <Core/API.hpp>
 
-extern bool g_st_skip_dma;
-extern bool g_st_old;
-
 /**
  * \brief Does the pending savestate work.
  * \warning This function must only be called from the emulation thread. Other callers must use the

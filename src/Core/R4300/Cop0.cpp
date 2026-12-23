@@ -24,24 +24,24 @@
 
 void MFC0()
 {
-    switch (PC->f.r.nrd)
+    switch (g_r4300.PC->f.r.nrd)
     {
     case 1:
         critical_stop("MFC0 unimplemented operation");
         break;
     default:
-        rrt32 = reg_cop0[PC->f.r.nrd];
+        rrt32 = g_r4300.reg_cop0[g_r4300.PC->f.r.nrd];
         sign_extended(core_rrt);
     }
-    PC++;
+    g_r4300.PC++;
 }
 
 static uint32_t rebase_count()
 {
-    debug_count += core_Count;
+    g_r4300.debug_count += core_Count;
     translate_event_queue(rrt32);
     const uint32_t count = rrt32;
-    debug_count -= count;
+    g_r4300.debug_count -= count;
     return count;
 }
 
@@ -60,16 +60,16 @@ static void update_fpr_mapping()
     {
         for (int32_t i = 0; i < 32; ++i)
         {
-            reg_cop1_double[i] = reinterpret_cast<double *>(&reg_cop1_fgr_64[i]);
-            reg_cop1_simple[i] = reinterpret_cast<float *>(&reg_cop1_fgr_64[i]);
+            g_r4300.reg_cop1_double[i] = reinterpret_cast<double *>(&g_r4300.reg_cop1_fgr_64[i]);
+            g_r4300.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_r4300.reg_cop1_fgr_64[i]);
         }
     }
     else
     {
         for (int32_t i = 0; i < 32; ++i)
         {
-            if (!(i & 1)) reg_cop1_double[i] = reinterpret_cast<double *>(&reg_cop1_fgr_64[i >> 1]);
-            reg_cop1_simple[i] = reinterpret_cast<float *>(&reg_cop1_fgr_64[i >> 1]) + (i & 1);
+            if (!(i & 1)) g_r4300.reg_cop1_double[i] = reinterpret_cast<double *>(&g_r4300.reg_cop1_fgr_64[i >> 1]);
+            g_r4300.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_r4300.reg_cop1_fgr_64[i >> 1]) + (i & 1);
         }
     }
 }
@@ -78,12 +78,12 @@ static void check_status_interrupts()
 {
     check_interrupt();
     update_count();
-    if (next_interrupt <= core_Count) gen_interrupt();
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void MTC0()
 {
-    switch (PC->f.r.nrd)
+    switch (g_r4300.PC->f.r.nrd)
     {
     case 0: // Index
         core_Index = core_rrt & 0x8000003F;
@@ -114,7 +114,7 @@ void MTC0()
         break;
     case 9: // Count
         update_count();
-        if (next_interrupt <= core_Count) gen_interrupt();
+        if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
         core_Count = rebase_count();
         break;
     case 10: // EntryHi
@@ -128,9 +128,9 @@ void MTC0()
     case 12: // Status
         if ((rrt32 ^ core_Status) & status_fr) update_fpr_mapping();
         core_Status = core_rrt;
-        PC++;
+        g_r4300.PC++;
         check_status_interrupts();
-        PC--;
+        g_r4300.PC--;
         break;
     case 13: // Cause
         if (core_rrt == 0)
@@ -165,10 +165,10 @@ void MTC0()
         core_TagHi = 0;
         break;
     default:
-        critical_stop(std::format("unknown mtc0 write : {}\n", PC->f.r.nrd));
+        critical_stop(std::format("unknown mtc0 write : {}\n", g_r4300.PC->f.r.nrd));
         break;
     }
-    PC++;
+    g_r4300.PC++;
 }
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
@@ -182,20 +182,20 @@ using CacheAddress = uint32_t *;
 static uint32_t prepare_count_write()
 {
     update_count();
-    const bool interrupt_due = next_interrupt <= core_Count;
+    const bool interrupt_due = g_r4300.next_interrupt <= core_Count;
     if (interrupt_due) gen_interrupt();
     const uint32_t count = rebase_count();
     if (interrupt_due) core_Count = count;
-    ++PC;
+    ++g_r4300.PC;
     return count;
 }
 
 static void gen_cop0_set_pc(precomp_instr *instr)
 {
 #if defined(_M_X64) || defined(__x86_64__)
-    mov_m64_imm64(&PC, reinterpret_cast<uintptr_t>(instr));
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(instr));
 #else
-    mov_m32_imm32(&PC, reinterpret_cast<uintptr_t>(instr));
+    mov_m32_imm32(&g_r4300.PC, reinterpret_cast<uintptr_t>(instr));
 #endif
 }
 
@@ -227,7 +227,7 @@ void genmfc0()
         return;
     }
     const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(dst->f.r.rt));
-    mov_reg32_m32(rt, &reg_cop0[dst->f.r.nrd]);
+    mov_reg32_m32(rt, &g_r4300.reg_cop0[dst->f.r.nrd]);
 }
 
 static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
@@ -251,7 +251,7 @@ static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t pres
 void genmtc0()
 {
     auto *const rt = reinterpret_cast<uint32_t *>(dst->f.r.rt);
-    auto *const target = &reg_cop0[dst->f.r.nrd];
+    auto *const target = &g_r4300.reg_cop0[dst->f.r.nrd];
     switch (dst->f.r.nrd)
     {
     case 0: { // Index

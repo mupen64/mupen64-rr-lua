@@ -33,17 +33,17 @@
 // --- SSE double-precision compares (C.cond.D), non-signaling family ---
 static void gen_fcr31_set_c()
 {
-    or_m32_imm32((void *)&FCR31, 0x800000);
+    or_m32_imm32((void *)&g_r4300.FCR31, 0x800000);
 }
 static void gen_fcr31_clear_c()
 {
-    and_m32_imm32((void *)&FCR31, ~0x800000);
+    and_m32_imm32((void *)&g_r4300.FCR31, ~0x800000);
 }
 static void gen_cmp_load_d()
 {
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fs]));
     movsd_xmm_preg64(0, EAX); // xmm0 = fs
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.ft]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.ft]));
     movsd_xmm_preg64(1, EAX); // xmm1 = ft
     ucomisd_xmm_xmm(0, 1);
 }
@@ -111,18 +111,18 @@ static void gen_ccond_sig_clear_d()
 static void gen_binary_d(void (*op_xmm)(int32_t, int32_t), void (*op_mem)(int32_t, int32_t))
 {
     gencheck_cop1_unusable();
-    genload_checked_d(&reg_cop1_double[dst->f.cf.fs], 0);
+    genload_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.fs], 0);
     if (g_core->cfg->float_exception_emulation)
     {
-        genload_checked_d(&reg_cop1_double[dst->f.cf.ft], 1);
+        genload_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.ft], 1);
         op_xmm(0, 1);
     }
     else
     {
-        mov_reg64_m64(EAX, &reg_cop1_double[dst->f.cf.ft]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_double[dst->f.cf.ft]);
         op_mem(0, EAX);
     }
-    genstore_checked_d(&reg_cop1_double[dst->f.cf.fd], 0);
+    genstore_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.fd], 0);
 }
 
 void genadd_d()
@@ -170,15 +170,15 @@ void gensqrt_d()
     gencheck_cop1_unusable();
     if (g_core->cfg->float_exception_emulation)
     {
-        genload_checked_d(&reg_cop1_double[dst->f.cf.fs], 0);
+        genload_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.fs], 0);
         sqrtsd_xmm_xmm(0, 0);
     }
     else
     {
-        mov_reg64_m64(EAX, &reg_cop1_double[dst->f.cf.fs]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_double[dst->f.cf.fs]);
         sqrtsd_xmm_preg64(0, EAX);
     }
-    genstore_checked_d(&reg_cop1_double[dst->f.cf.fd], 0);
+    genstore_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.fd], 0);
 #endif
 }
 
@@ -188,7 +188,7 @@ void genabs_d()
     gencallinterp((uintptr_t)ABS_D, 0);
 #else
     gencheck_cop1_unusable();
-    gen_sign_d(&reg_cop1_double[dst->f.cf.fs], &reg_cop1_double[dst->f.cf.fd], false);
+    gen_sign_d(&g_r4300.reg_cop1_double[dst->f.cf.fs], &g_r4300.reg_cop1_double[dst->f.cf.fd], false);
 #endif
 }
 
@@ -199,10 +199,10 @@ void genmov_d()
 #else
     // Raw 64-bit copy (two dwords), no check. 64-bit pointer loads.
     gencheck_cop1_unusable();
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fs]));
     mov_reg32_preg32(EBX, EAX);
     mov_reg32_preg32pimm32(ECX, EAX, 4);
-    mov_reg64_m64(EAX, (void *)(&reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
     mov_preg32_reg32(EAX, EBX);
     mov_preg32pimm32_reg32(EAX, 4, ECX);
 #endif
@@ -214,7 +214,7 @@ void genneg_d()
     gencallinterp((uintptr_t)NEG_D, 0);
 #else
     gencheck_cop1_unusable();
-    gen_sign_d(&reg_cop1_double[dst->f.cf.fs], &reg_cop1_double[dst->f.cf.fd], true);
+    gen_sign_d(&g_r4300.reg_cop1_double[dst->f.cf.fs], &g_r4300.reg_cop1_double[dst->f.cf.fd], true);
 #endif
 }
 
@@ -223,7 +223,7 @@ static void gen_convert_d_to_int(void (*convert_xmm)(int32_t, int32_t), void (*c
 {
     gencheck_cop1_unusable();
     const bool checked = g_core->cfg->float_exception_emulation;
-    if (checked) genload_checked_d(&reg_cop1_double[dst->f.cf.fs], 0);
+    if (checked) genload_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.fs], 0);
     if (rounding) gen_mxcsr_set_round(*rounding);
 
     // COMPAT: Native .D-to-integer conversions keep SSE's indefinite value on overflow,
@@ -234,19 +234,19 @@ static void gen_convert_d_to_int(void (*convert_xmm)(int32_t, int32_t), void (*c
     }
     else
     {
-        mov_reg64_m64(EAX, &reg_cop1_double[dst->f.cf.fs]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_double[dst->f.cf.fs]);
         convert_mem(EBX, EAX);
     }
 
     if (rounding) gen_mxcsr_restore();
     if (word)
     {
-        mov_reg64_m64(EAX, &reg_cop1_simple[dst->f.cf.fd]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[dst->f.cf.fd]);
         mov_preg64_reg32(EAX, EBX);
     }
     else
     {
-        mov_reg64_m64(EAX, &reg_cop1_double[dst->f.cf.fd]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_double[dst->f.cf.fd]);
         mov_preg64_reg64(EAX, EBX);
     }
 }
@@ -338,15 +338,15 @@ void gencvt_s_d()
     gencheck_cop1_unusable();
     if (g_core->cfg->float_exception_emulation)
     {
-        genload_checked_d(&reg_cop1_double[dst->f.cf.fs], 0);
+        genload_checked_d(&g_r4300.reg_cop1_double[dst->f.cf.fs], 0);
         cvtsd2ss_xmm_xmm(0, 0);
     }
     else
     {
-        mov_reg64_m64(EAX, &reg_cop1_double[dst->f.cf.fs]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_double[dst->f.cf.fs]);
         cvtsd2ss_xmm_preg64(0, EAX);
     }
-    genstore_checked_s(&reg_cop1_simple[dst->f.cf.fd], 0);
+    genstore_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.fd], 0);
 #endif
 }
 
@@ -374,7 +374,7 @@ void genc_f_d()
     gencallinterp((uintptr_t)C_F_D, 0);
 #else
     gencheck_cop1_unusable();
-    and_m32_imm32((void *)&FCR31, ~0x800000);
+    and_m32_imm32((void *)&g_r4300.FCR31, ~0x800000);
 #endif
 }
 

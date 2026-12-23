@@ -185,7 +185,10 @@ static void mov_r11_imm64(uintptr_t imm64)
     put64(imm64);
 }
 
-const uintptr_t g_dynarec_base = reinterpret_cast<uintptr_t>(&reg[16]);
+uintptr_t get_dynarec_base()
+{
+    return reinterpret_cast<uintptr_t>(&g_r4300.reg[16]);
+}
 
 static uint8_t displacement_mode(int32_t disp, int32_t base)
 {
@@ -205,7 +208,7 @@ static bool try_r15_mem_idx(
     const void *addr, int32_t reg, int32_t index, uint8_t scale, bool rex_w, uint16_t opcode, bool p66 = false)
 {
     if (index == ESP) return false;
-    const auto disp = static_cast<int64_t>(reinterpret_cast<uintptr_t>(addr) - g_dynarec_base);
+    const auto disp = static_cast<int64_t>(reinterpret_cast<uintptr_t>(addr) - get_dynarec_base());
     if (disp < INT32_MIN || disp > INT32_MAX) return false;
 
     const bool indexed = index >= 0;

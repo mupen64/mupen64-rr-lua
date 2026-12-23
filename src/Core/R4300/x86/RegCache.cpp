@@ -24,7 +24,7 @@ void init_cache(precomp_instr *start)
         last_access[i] = NULL;
         free_since[i] = start;
     }
-    r0 = (uint32_t *)reg;
+    r0 = (uint32_t *)g_r4300.reg;
 }
 
 void free_all_registers()
