@@ -8,9 +8,13 @@
 
 #include "Main.hpp"
 #include <Common/Assert.hpp>
+#include <exception>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 namespace
 {
@@ -21,14 +25,40 @@ std::mutex mutex;
 std::shared_ptr<Dispatcher> dispatcher;
 bool accepting_work{};
 
-void wait_for_work(std::future<void> &done, HANDLE event)
+struct Invocation
 {
-    while (MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_SENDMESSAGE, 0) == WAIT_OBJECT_0 + 1)
+    const std::function<void()> &func;
+    HANDLE event;
+    std::exception_ptr exception;
+
+    void run() noexcept
     {
+        try
+        {
+            func();
+        }
+        catch (...)
+        {
+            exception = std::current_exception();
+        }
+        if (!SetEvent(event)) std::terminate();
+    }
+};
+
+void wait_for_work(HANDLE event) noexcept
+{
+    for (;;)
+    {
+        const auto result = MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_SENDMESSAGE, 0);
+        if (result == WAIT_OBJECT_0) return;
+        if (result != WAIT_OBJECT_0 + 1)
+        {
+            if (WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0) std::terminate();
+            return;
+        }
         MSG msg{};
         PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     }
-    done.get();
 }
 
 void submit_and_wait(const std::function<void()> &func)
@@ -40,22 +70,25 @@ void submit_and_wait(const std::function<void()> &func)
     }
 
     need(!servicing_lua, "Use a deferred callback while Lua waits for the UI thread");
-    const auto close_event = [](void *event) { CloseHandle(event); };
-    const std::shared_ptr<void> event(CreateEvent(nullptr, FALSE, FALSE, nullptr), close_event);
-    if (!event)
-        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "CreateEvent for Lua");
 
-    auto task = std::make_shared<std::packaged_task<void()>>(func);
-    auto done = task->get_future();
+    thread_local std::unique_ptr<void, decltype([](HANDLE handle) { CloseHandle(handle); })> cached_event;
+    auto event = std::move(cached_event);
+    if (!event)
+    {
+        event.reset(CreateEvent(nullptr, FALSE, FALSE, nullptr));
+        if (!event)
+            throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "CreateEvent for Lua");
+    }
+
+    Invocation request{func, event.get(), {}};
     {
         const std::lock_guard lock(mutex);
         if (!accepting_work) return;
-        dispatcher->post([task, event] {
-            (*task)();
-            SetEvent(event.get());
-        });
+        dispatcher->post([&request] { request.run(); });
     }
-    wait_for_work(done, event.get());
+    wait_for_work(event.get());
+    cached_event = std::move(event);
+    if (request.exception) std::rethrow_exception(request.exception);
 }
 
 LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
