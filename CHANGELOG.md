@@ -32,6 +32,7 @@ Mupen64 now requires SSE 4.1 hardware support to run.
 
 ## 🐞 Bugfixes
 
+- Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed certain settings not being saved when changed from outside the config dialog.
 - Fixed Lua-created windows turning black when unfocused under Wine.
 - Fixed the statusbar turning white after a Lua script resizes the main window under Wine.

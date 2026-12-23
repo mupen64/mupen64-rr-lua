@@ -11,9 +11,12 @@
 #include <components/HotkeyTracker.hpp>
 #include <components/ParameterPalette.hpp>
 #include <HotkeyUtils.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 const auto HOTKEY_TRACKER_CTX = "Mupen64_HotkeyTrackerContext";
 
@@ -25,12 +28,31 @@ struct HotkeyTrackerContext
     bool last_xmb2{};
 };
 
-static bool on_key(bool is_up, int32_t key, const std::string &window_context)
+// A release can arrive in a different window from the press.
+static std::unordered_map<uint32_t, std::vector<std::string>> g_pressed_actions;
+
+static bool on_key(bool is_up, uint32_t key, const std::string &window_context, bool is_repeat = false)
 {
+    if (is_up)
+    {
+        const auto pressed = g_pressed_actions.extract(key);
+        if (pressed.empty()) return false;
+        for (const auto &path : pressed.mapped()) ActionManager::invoke(path, true);
+        return true;
+    }
+
+    std::vector<std::string> repeated_actions;
+    if (is_repeat)
+    {
+        const auto pressed = g_pressed_actions.find(key);
+        if (pressed == g_pressed_actions.end()) return false;
+        repeated_actions = pressed->second;
+    }
+
     const bool shift = GetKeyState(VK_SHIFT) & 0x8000;
     const bool ctrl = GetKeyState(VK_CONTROL) & 0x8000;
     const bool alt = GetKeyState(VK_MENU) & 0x8000;
-    bool hit = false;
+    bool hit = is_repeat;
 
     const auto trigger = HotkeyUtils::vk_to_trigger(key);
     if (!trigger) return false;
@@ -41,6 +63,7 @@ static bool on_key(bool is_up, int32_t key, const std::string &window_context)
         if (!hotkey.matches_context(window_context)) continue;
         if (*trigger == hotkey.trigger && shift == hotkey.shift && ctrl == hotkey.ctrl && alt == hotkey.alt)
         {
+            if (is_repeat && !std::ranges::contains(repeated_actions, path)) continue;
             if (!ActionManager::get_enabled(path)) continue;
             if (ActionManager::is_hotkey_locked(hotkey)) continue;
 
@@ -54,7 +77,14 @@ static bool on_key(bool is_up, int32_t key, const std::string &window_context)
             if (!params.empty())
                 ParameterPalette::show(path);
             else
-                ActionManager::invoke(path, is_up, release_on_repress);
+            {
+                if (!is_repeat)
+                {
+                    auto &pressed = g_pressed_actions[key];
+                    if (!std::ranges::contains(pressed, path)) pressed.push_back(path);
+                }
+                ActionManager::invoke(path, false, release_on_repress);
+            }
 
             hit = true;
         }
@@ -111,13 +141,16 @@ bool HotkeyTracker::process_message(const MSG &msg)
         msg.message != WM_SYSKEYUP)
         return false;
 
+    const auto key = static_cast<uint32_t>(msg.wParam);
+    if (msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) return on_key(true, key, {});
+
     const auto hwnd = GetAncestor(msg.hwnd, GA_ROOT);
     const auto ctx = static_cast<HotkeyTrackerContext *>(GetProp(hwnd, HOTKEY_TRACKER_CTX));
     if (!ctx) return false;
 
     const auto window_context = ctx->window_context;
-    return on_key(
-        msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP, static_cast<int32_t>(msg.wParam), window_context);
+    const bool is_repeat = (HIWORD(msg.lParam) & KF_REPEAT) != 0;
+    return on_key(false, key, window_context, is_repeat);
 }
 
 bool HotkeyTracker::attach(const HWND hwnd, const std::string &window_context)
