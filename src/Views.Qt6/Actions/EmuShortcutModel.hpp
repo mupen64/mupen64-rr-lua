@@ -22,8 +22,7 @@ class EmuActionManager;
 class EmuMenu;
 
 /**
- * @brief Every registered action with its shortcut, grouped by parent menu, kept up to date incrementally by the
- * manager; it watches its own actions and menus for changes.
+ * @brief Incremental list model for UI components that list *all* actions (including hidden ones).
  * @note Hidden actions are included. Each group's rows are contiguous, so views can section on GroupRole.
  */
 class EmuShortcutModel : public QAbstractListModel
@@ -57,7 +56,10 @@ class EmuShortcutModel : public QAbstractListModel
     };
     Q_ENUM(Role)
 
-    /** @param manager Owns the model, and resolves the parent menus of inserted actions. */
+    /**
+     * @brief Creates an empty model; the manager fills it.
+     * @param manager Owns the model, and resolves the parent menus of inserted actions.
+     */
     explicit EmuShortcutModel(EmuActionManager *manager);
 
     int count() const;

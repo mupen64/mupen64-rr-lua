@@ -13,6 +13,9 @@
 #include <QVariant>
 #include <qqmlintegration.h>
 
+/**
+ * @brief Functions exposed to QML to improve key and mouse handling.
+ */
 class ActionHelpers : public QObject
 {
     Q_OBJECT
@@ -42,7 +45,7 @@ class ActionHelpers : public QObject
     Q_INVOKABLE QVariant sequenceListToKeys(const QVariantList &qmlSequences);
 
     /**
-     * Converts a sequence of combined Qt key codes (e.g. Qt.Key_5 | Qt.KeypadModifier) to
+     * @brief Converts a sequence of combined Qt key codes (e.g. Qt.Key_5 | Qt.KeypadModifier) to
      * a string key sequence.
      */
     Q_INVOKABLE QString fromIntKeys(const QVariantList &keyList);

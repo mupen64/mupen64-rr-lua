@@ -10,6 +10,9 @@
 #include <QtQml/QtQml>
 #include <QtQmlIntegration/QtQmlIntegration>
 
+/**
+ * @brief Attached properties class for `ActionScope`.
+ */
 class ActionScopeAttached : public QObject
 {
     Q_OBJECT
@@ -34,6 +37,9 @@ class ActionScopeAttached : public QObject
     QString m_scope;
 };
 
+/**
+ * @brief Marks a window with a particular scope.
+ */
 class ActionScope : public QObject
 {
     Q_OBJECT

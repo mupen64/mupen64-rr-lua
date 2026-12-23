@@ -27,7 +27,7 @@
 
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
-#include "LuaWindow.hpp"
+#include "Painter/LuaWindow.hpp"
 #include "EmuContext.hpp"
 
 namespace LuaInternal
@@ -56,7 +56,7 @@ void subscribe(sol::this_state L, const sol::main_protected_function &f, std::op
     subscribeImpl(L, key, f, unregisterIn.value_or(false));
 }
 
-/** Reads an argument of `func` like luaL_checkstring: numbers are converted, other types are rejected. */
+/** @brief Reads an argument of `func` like luaL_checkstring: numbers are converted, other types are rejected. */
 std::string_view checkString(sol::stack_object obj, std::string_view func)
 {
     const sol::type type = obj.get_type();

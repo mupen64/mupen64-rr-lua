@@ -18,7 +18,7 @@ class QMouseEvent;
 class QWindow;
 
 /**
- * @brief Triggers actions from key and mouse input in any window, via an application-wide event filter.
+ * @brief Receives application-wide input events to trigger shortcuts registered with `EmuActionManager`.
  */
 class EmuShortcutTracker : public QObject
 {

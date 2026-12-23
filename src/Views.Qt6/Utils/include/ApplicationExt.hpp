@@ -9,6 +9,9 @@
 #include <QGuiApplication>
 #include <qqmlintegration.h>
 
+/**
+ * @brief Extended properties of `QGuiApplication` not exposed through QML `Application`.
+ */
 class ApplicationExt : public QObject
 {
     Q_OBJECT

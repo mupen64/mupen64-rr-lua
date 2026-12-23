@@ -51,7 +51,7 @@ template <class T, bool n64Order = true> void writeGeneric(uint32_t addr, T val)
 
 using QwordTable = sol::as_table_t<std::array<uint32_t, 2>>;
 
-/** Qwords are {high, low} tables, as on Windows. */
+/** @brief Qwords are {high, low} tables, as on Windows. */
 QwordTable toQwordTable(uint64_t val)
 {
     return std::array{static_cast<uint32_t>(val >> 32), static_cast<uint32_t>(val)};

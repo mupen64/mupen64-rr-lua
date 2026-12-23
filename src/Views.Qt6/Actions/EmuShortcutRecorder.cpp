@@ -10,8 +10,8 @@
 #include <QKeySequence>
 #include <QMouseEvent>
 
-#include "EmuActionManager.hpp"
-#include "EmuShortcut.hpp"
+#include "Models/EmuActionManager.hpp"
+#include "Models/EmuShortcut.hpp"
 #include "EmuShortcutTracker.hpp"
 #include "KeyMapping.hpp"
 

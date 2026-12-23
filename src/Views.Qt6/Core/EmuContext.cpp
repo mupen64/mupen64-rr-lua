@@ -11,8 +11,8 @@
 #include "Core/Types.hpp"
 #include "CoreEnums.hpp"
 #include "RomManager.hpp"
-#include "plugin/BuiltinTAS.hpp"
-#include "plugin/Plugin.hpp"
+#include "Plugins/BuiltinTAS.hpp"
+#include "Plugins/Plugin.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -123,18 +123,18 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma region Plugin integration
 
     m_core_params->callbacks.emu_starting = [this] {
-        m_plugins.value().emu_started(*m_core_params);
+        m_plugins.value().emuStarted(*m_core_params);
 
         // only once the renderer runs: starting it needs the GUI thread, which a display read would block
         const auto lock = m_video_source->lock();
-        m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo"),
-            (M64RRSpec::PtrGetVideoSequence)m_plugins->video().load_symbol("M64RRGetVideoSequence"));
+        m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().loadSymbol("M64RRReadVideo"),
+            (M64RRSpec::PtrGetVideoSequence)m_plugins->video().loadSymbol("M64RRGetVideoSequence"));
         m_fn_vertical_interrupt =
-            (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().load_symbol("M64RRVerticalInterrupt");
+            (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().loadSymbol("M64RRVerticalInterrupt");
     };
     m_core_params->callbacks.emu_stopped = [this] {
         const auto lock = m_video_source->lock();
-        m_plugins.value().emu_stopped(*m_core_params);
+        m_plugins.value().emuStopped(*m_core_params);
         m_plugins.reset();
         m_video_source->setFunctions(nullptr, nullptr);
         m_fn_vertical_interrupt = nullptr;
@@ -146,13 +146,13 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->load_plugins = [this] {
         try
         {
-            auto video_plugin = Plugin(BuiltinTAS::PluginID::TASVideo);
-            auto audio_plugin = Plugin(BuiltinTAS::PluginID::TASAudio);
-            auto input_plugin = Plugin(BuiltinTAS::PluginID::TASInput);
-            auto rsp_plugin = Plugin(BuiltinTAS::PluginID::TASRSP);
+            auto videoPlugin = Plugin(BuiltinTAS::PluginID::TASVideo);
+            auto audioPlugin = Plugin(BuiltinTAS::PluginID::TASAudio);
+            auto inputPlugin = Plugin(BuiltinTAS::PluginID::TASInput);
+            auto rspPlugin = Plugin(BuiltinTAS::PluginID::TASRSP);
             const auto lock = m_video_source->lock();
             m_plugins.emplace(
-                std::move(video_plugin), std::move(audio_plugin), std::move(input_plugin), std::move(rsp_plugin));
+                std::move(videoPlugin), std::move(audioPlugin), std::move(inputPlugin), std::move(rspPlugin));
             return true;
         }
         catch (const std::exception &err)
@@ -161,8 +161,8 @@ EmuContext::EmuContext(QQuickItem *parent)
             return false;
         }
     };
-    m_core_params->initiate_plugins = [this] { m_plugins.value().initiate_plugins(m_core_ctx, *m_core_params); };
-    CoreUtil::clear_plugin_funcs(*m_core_params);
+    m_core_params->initiate_plugins = [this] { m_plugins.value().initiatePlugins(m_core_ctx, *m_core_params); };
+    CoreUtil::clearPluginFuncs(*m_core_params);
 
 #pragma endregion
 
@@ -170,16 +170,16 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->show_multiple_choice_dialog = [this](std::string_view id, const std::vector<std::string> &choices,
                                                      const char *str, const char *title,
                                                      CoreMessageTone type) -> size_t {
-        auto qt_choices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
+        auto qtChoices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
         std::println("fire! {}", id);
-        return this->startMultiDialog(title, str, qt_choices, QmlCoreMessageTone::from_core(type)).get();
+        return this->startMultiDialog(title, str, qtChoices, QmlCoreMessageTone::fromCore(type)).get();
     };
     m_core_params->show_ask_dialog = [this](std::string_view id, const char *str, const char *title,
                                          bool warning) -> bool {
         return this->startAskDialog(title, str, warning ? QmlCoreMessageTone::Warn : QmlCoreMessageTone::Info).get();
     };
     m_core_params->show_dialog = [this](const char *str, const char *title, CoreMessageTone type) {
-        this->startInfoDialog(title, str, QmlCoreMessageTone::from_core(type)).get();
+        this->startInfoDialog(title, str, QmlCoreMessageTone::fromCore(type)).get();
     };
 #pragma endregion
 
@@ -246,7 +246,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         emitOnGuiBlocking(s_signal, [this] { movieStopped(); });
     };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
-        QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::from_core(value));
+        QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::fromCore(value));
     };
 
     // propagate signals to core
@@ -463,43 +463,42 @@ void EmuContext::vcrStartPlayback(
 
 // -> vcr_start_recording
 void EmuContext::vcrStartRecording(
-    const QString &path_qstr, uint32_t flags_quint, const QString &author_qstr, const QString &description_qstr)
+    const QString &pathQstr, uint32_t flagsQuint, const QString &authorQstr, const QString &descriptionQstr)
 {
-    if (path_qstr.isEmpty()) return;
+    if (pathQstr.isEmpty()) return;
 
     // operation needs to be executed asynchronously to avoid blocking the UI thread
-    m_task_pool.start(
-        [this, path = (std::filesystem::path)(std::u16string_view)path_qstr, flags = (uint16_t)flags_quint,
-            author = author_qstr.toStdString(), description = description_qstr.toStdString()
+    m_task_pool.start([this, path = (std::filesystem::path)(std::u16string_view)pathQstr, flags = (uint16_t)flagsQuint,
+                          author = authorQstr.toStdString(), description = descriptionQstr.toStdString()
 
     ] {
-            const auto fileInfo = m_core_ctx->vcr_get_generated_file_info(path, flags);
-            const auto anyFileExists = std::filesystem::exists(fileInfo.movie_path) ||
-                                       (!fileInfo.st_path.empty() && std::filesystem::exists(fileInfo.st_path)) ||
-                                       (!fileInfo.cht_path.empty() && std::filesystem::exists(fileInfo.cht_path));
+        const auto fileInfo = m_core_ctx->vcr_get_generated_file_info(path, flags);
+        const auto anyFileExists = std::filesystem::exists(fileInfo.movie_path) ||
+                                   (!fileInfo.st_path.empty() && std::filesystem::exists(fileInfo.st_path)) ||
+                                   (!fileInfo.cht_path.empty() && std::filesystem::exists(fileInfo.cht_path));
 
-            // show warning if *any* files could be overwritten
-            if (anyFileExists)
-            {
-                //% "Overwrite Movie"
-                auto title = qtTrId("core.dialog.movie-overwrite-warning.title");
-                //% "The specified movie file (or one of its accompanying files) already exists."
-                //% " Do you want to overwrite it?"
-                auto content = qtTrId("core.dialog.movie-overwrite-warning");
-                const auto overwrite = startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
+        // show warning if *any* files could be overwritten
+        if (anyFileExists)
+        {
+            //% "Overwrite Movie"
+            auto title = qtTrId("core.dialog.movie-overwrite-warning.title");
+            //% "The specified movie file (or one of its accompanying files) already exists."
+            //% " Do you want to overwrite it?"
+            auto content = qtTrId("core.dialog.movie-overwrite-warning");
+            const auto overwrite = startAskDialog(title, content, QmlCoreMessageTone::Warn).get();
 
-                if (!overwrite) return;
-            }
+            if (!overwrite) return;
+        }
 
-            m_core_ctx->vr_wait_increment();
-            auto vcr_result = m_core_ctx->vcr_start_record(path, flags, author, description);
-            m_core_ctx->vr_wait_decrement();
-            if (vcr_result != CoreResult::Res_Ok)
-            {
-                startDialogForCoreResult(vcr_result);
-                return;
-            }
-        });
+        m_core_ctx->vr_wait_increment();
+        auto vcrResult = m_core_ctx->vcr_start_record(path, flags, author, description);
+        m_core_ctx->vr_wait_decrement();
+        if (vcrResult != CoreResult::Res_Ok)
+        {
+            startDialogForCoreResult(vcrResult);
+            return;
+        }
+    });
 }
 
 // -> vcr_continue_recording
@@ -576,20 +575,20 @@ void EmuContext::setGSButton(bool pressed)
 
 QmlCoreSpeedMode::Value EmuContext::speedMode() const
 {
-    return QmlCoreSpeedMode::from_core(m_core_ctx->vr_get_speed_mode());
+    return QmlCoreSpeedMode::fromCore(m_core_ctx->vr_get_speed_mode());
 }
 void EmuContext::setSpeedMode(QmlCoreSpeedMode::Value speedMode)
 {
-    if (speedMode != QmlCoreSpeedMode::from_core(m_core_ctx->vr_get_speed_mode()))
+    if (speedMode != QmlCoreSpeedMode::fromCore(m_core_ctx->vr_get_speed_mode()))
     {
-        m_core_ctx->vr_set_speed_mode(QmlCoreSpeedMode::to_core(speedMode));
+        m_core_ctx->vr_set_speed_mode(QmlCoreSpeedMode::toCore(speedMode));
         speedModeChanged(speedMode);
     }
 }
 
 QmlCoreVCRTask::Value EmuContext::vcrTask() const
 {
-    return QmlCoreVCRTask::from_core(m_core_ctx->vcr_get_task());
+    return QmlCoreVCRTask::fromCore(m_core_ctx->vcr_get_task());
 }
 
 std::filesystem::path EmuContext::vcrPath() const
@@ -775,7 +774,7 @@ void EmuContext::startDialogForCoreResult(CoreResult result)
 
     if (result == CoreResult::Res_Ok) return;
 
-    auto message = QmlCoreResult::messageCpp(QmlCoreResult::from_core(result));
+    auto message = QmlCoreResult::messageCpp(QmlCoreResult::fromCore(result));
     if (!message.has_value()) return;
 
     auto [module, error] = message.value();
@@ -877,7 +876,7 @@ void EmuContext::closePendingRequests()
     for (const auto &request : romListRequests) request->complete({});
 }
 
-void CoreUtil::clear_plugin_funcs(CoreParams &params)
+void CoreUtil::clearPluginFuncs(CoreParams &params)
 {
     params.video_process_rdp_list = [](auto...) {};
     params.video_show_cfb = [](auto...) {};

@@ -17,14 +17,14 @@
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
-#include "PaintImageQueue.hpp"
-#include "PaintImageStore.hpp"
+#include "Painter/PaintImageQueue.hpp"
+#include "Painter/PaintImageStore.hpp"
 
 class EmuDisplay;
 class PaintCommandBuffer;
 class VideoSource;
 
-/** Renderer underlying EmuDisplay; handles both game rendering and painting. */
+/** @brief Renderer underlying EmuDisplay; handles both game rendering and painting. */
 class EmuDisplayRenderer : public QCanvasPainterItemRenderer
 {
   public:

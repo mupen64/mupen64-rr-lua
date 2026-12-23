@@ -5,7 +5,7 @@
  */
 #include "EmuDisplayRenderer.hpp"
 #include "EmuDisplay.hpp"
-#include "PaintCommandBuffer.hpp"
+#include "Painter/PaintCommandBuffer.hpp"
 #include "VideoSource.hpp"
 
 #include <algorithm>

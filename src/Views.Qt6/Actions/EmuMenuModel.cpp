@@ -8,8 +8,8 @@
 
 #include <algorithm>
 
-#include "EmuAction.hpp"
-#include "EmuMenu.hpp"
+#include "Models/EmuAction.hpp"
+#include "Models/EmuMenu.hpp"
 
 EmuMenuModel::EmuMenuModel(bool bar, QObject *parent) : QAbstractListModel(parent), m_bar(bar)
 {

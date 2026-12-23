@@ -18,6 +18,10 @@
 #include "EmuContext.hpp"
 #include "EmuDisplay.hpp"
 
+/**
+ * @brief Manages Lua instances.
+ * 
+ */
 class LuaInstanceManager : public QAbstractListModel
 {
     Q_OBJECT
@@ -54,7 +58,7 @@ class LuaInstanceManager : public QAbstractListModel
     EmuContext *context() const { return m_context; }
     void setContext(EmuContext *ctx);
 
-    /** The display that scripts get from `emu.main_window()`. */
+    /** @brief The display that scripts get from `emu.main_window()`. */
     EmuDisplay *mainDisplay() const { return m_mainDisplay; }
     void setMainDisplay(EmuDisplay *display);
 
@@ -71,7 +75,9 @@ class LuaInstanceManager : public QAbstractListModel
 
     template <LuaEvent Key, class... Args> void dispatchEvent(Args &&...args);
 
-    /** Runs `atpaint` for every script's windows now, ignoring their target frame rates; e.g. before a capture. */
+    /**
+     * @brief Runs `atpaint` for every script's windows now, ignoring their target frame rates; e.g. before a capture.
+     */
     void paintNow();
 
   signals:
@@ -85,18 +91,18 @@ class LuaInstanceManager : public QAbstractListModel
   private:
     void connectInstance(LuaInstance *inst, int row);
     void onHandlerCountChanged(LuaEvent key, int delta);
-    /** Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
+    /** @brief Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
     void connectEvent(LuaEvent key);
-    /** Stops running scripts when emulation stops, remembering those to restart (hint restart_with_emu). */
+    /** @brief Stops running scripts when emulation stops, remembering those to restart (hint restart_with_emu). */
     void storeAndStopAll();
-    /** Restarts the scripts stopped by storeAndStopAll(). */
+    /** @brief Restarts the scripts stopped by storeAndStopAll(). */
     void restoreStored();
 
-    /** Runs `atpaint` for the windows that are due, or all of them if `force` is set. */
+    /** @brief Runs `atpaint` for the windows that are due, or all of them if `force` is set. */
     void paintAll(bool force);
-    /** Runs the paint clock while any script is running. */
+    /** @brief Runs the paint clock while any script is running. */
     void updatePaintClock();
-    /** Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
+    /** @brief Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
     void followRefreshRate();
 
     QList<LuaInstance *> m_instances;

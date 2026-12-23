@@ -10,26 +10,26 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
     SOURCES
         "ActionHelpers.hpp"
         "ActionScope.hpp"
-        "EmuAction.hpp"
-        "EmuActionManager.hpp"
-        "EmuActionParam.hpp"
-        "EmuActionRepeater.hpp"
-        "EmuMenu.hpp"
+        "Models/EmuAction.hpp"
+        "Models/EmuActionManager.hpp"
+        "Models/EmuActionParam.hpp"
+        "Models/EmuActionRepeater.hpp"
+        "Models/EmuMenu.hpp"
         "EmuMenuModel.hpp"
-        "EmuShortcut.hpp"
+        "Models/EmuShortcut.hpp"
         "EmuShortcutModel.hpp"
         "EmuShortcutRecorder.hpp"
         "EmuShortcutTracker.hpp"
         "KeyMapping.hpp"
         "ActionHelpers.cpp"
         "ActionScope.cpp"
-        "EmuAction.cpp"
-        "EmuActionManager.cpp"
-        "EmuActionParam.cpp"
-        "EmuActionRepeater.cpp"
-        "EmuMenu.cpp"
+        "Models/EmuAction.cpp"
+        "Models/EmuActionManager.cpp"
+        "Models/EmuActionParam.cpp"
+        "Models/EmuActionRepeater.cpp"
+        "Models/EmuMenu.cpp"
         "EmuMenuModel.cpp"
-        "EmuShortcut.cpp"
+        "Models/EmuShortcut.cpp"
         "EmuShortcutModel.cpp"
         "EmuShortcutRecorder.cpp"
         "EmuShortcutTracker.cpp"
@@ -40,6 +40,9 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "ActionMenuItem.qml"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
+target_include_directories(Mupen64RR_Views_Qt6_Actions PUBLIC ".")
+# qmltyperegistrar includes QML-registered headers by bare file name
+target_include_directories(Mupen64RR_Views_Qt6_Actions PRIVATE "Models")
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PUBLIC
     Qt6::Quick Qt6::QuickControls2
 )

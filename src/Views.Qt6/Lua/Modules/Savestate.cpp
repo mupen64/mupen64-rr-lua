@@ -35,7 +35,7 @@ CoreSTJob toJob(std::string_view job)
     throw std::invalid_argument(R"(job must be "save" or "load")");
 }
 
-/** Wraps a Lua callback so it receives the job's result and buffer, unless the script has stopped since. */
+/** @brief Wraps a Lua callback so it receives the job's result and buffer, unless the script has stopped since. */
 EmuContext::SavestateCallback toSavestateCallback(sol::this_state L, const sol::main_protected_function &callback)
 {
     auto *inst = getInstance(L);
