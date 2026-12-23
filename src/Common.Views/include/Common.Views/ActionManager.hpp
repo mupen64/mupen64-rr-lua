@@ -80,6 +80,12 @@ struct ActionParam
     std::function<std::vector<std::string>(std::string_view)> get_hints{};
 };
 
+struct MenuSegment
+{
+    std::string label;
+    bool has_separator{};
+};
+
 /**
  * \brief Represents action creation parameters.
  */
@@ -138,6 +144,9 @@ struct ActionAddParams
      * \brief Whether this action should be hidden from menus.
      */
     bool menu_hidden{};
+
+    // Optional presentation for each segment of the ID, including parent menus.
+    std::vector<MenuSegment> menu_segments{};
 };
 
 /**
