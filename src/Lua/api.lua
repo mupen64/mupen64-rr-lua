@@ -690,7 +690,7 @@ Mupen = {
 ---@field shift boolean Whether the Shift key is held down.
 ---@field meta boolean Whether the Meta key is held down.
 ---@field pressed boolean? Whether the key was pressed or released, if the event is a key event.
----@field text string? The typed character, if the event is a char event and the key corresponds to a character.
+---@field text string? The typed text as a UTF-8 string.
 ---@field repeat boolean Whether the event is a repeat event (i.e. the key is being held down and this event is firing multiple times).
 
 ---@alias MouseButton 0|1|2
@@ -2441,7 +2441,7 @@ function action.get_hotkeys_locked() end
 
 ---@alias ClipboardContentType "text"
 
----Gets the clipboard content as text.
+---Gets the clipboard content as UTF-8 text.
 ---@param type ClipboardContentType["text"] The clipboard content type.
 ---@return string? The clipboard content in the desired type, or `nil` if the clipboard content isn't of the same type as requested.
 function clipboard.get(type) end
@@ -2450,7 +2450,7 @@ function clipboard.get(type) end
 ---@return "text" | nil # The clipboard content type, or `nil` if the clipboard is empty.
 function clipboard.get_content_type() end
 
----Sets the clipboard content to the specified text.
+---Sets the clipboard content to the specified UTF-8 text.
 ---@param type ClipboardContentType["text"] The clipboard content type.
 ---@param value string The new clipboard value.
 ---@return boolean # Whether the operation succeeded.

@@ -57,7 +57,7 @@ void wait_for_work(HANDLE event) noexcept
             return;
         }
         MSG msg{};
-        PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     }
 }
 

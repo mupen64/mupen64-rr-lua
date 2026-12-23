@@ -6,15 +6,21 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstring>
 #include <lua.hpp>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+#include <Common/IOUtils.hpp>
 #include <Common.Views/LuaHelpers.hpp>
 
 #include "Main.hpp"
-#include <lua/LuaRealmManager.hpp>
 
 namespace LuaCore::Clipboard
 {
-const std::vector<std::pair<std::string, int32_t>> KNOWN_TYPES = {{"text", CF_TEXT}};
+const std::vector<std::pair<std::string, int32_t>> KNOWN_TYPES = {{"text", CF_UNICODETEXT}};
 
 static int32_t validate_type(lua_State *L, const std::string &type)
 {
@@ -60,18 +66,14 @@ static int get(lua_State *L)
         return 1;
     }
 
-    if (type == "text")
-    {
-        lua_pushstring(L, static_cast<const char *>(cb_data));
-    }
-    else
-    {
-        std::unreachable();
-    }
+    const std::wstring_view buffer(static_cast<const wchar_t *>(cb_data), GlobalSize(data) / sizeof(wchar_t));
+    const auto terminator = buffer.find(L'\0');
+    const auto text = IOUtils::to_utf8_string(buffer.substr(0, terminator));
 
     GlobalUnlock(data);
     CloseClipboard();
 
+    lua_pushlstring(L, text.data(), text.size());
     return 1;
 }
 
@@ -98,76 +100,45 @@ static int set(lua_State *L)
 
     const int32_t clipboard_type = validate_type(L, type);
 
+    const auto text = luaL_checkstlstring(L, 2);
+    const auto wide_text = IOUtils::to_wide_string(text);
+    if (!text.empty() && wide_text.empty())
+    {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+
+    const size_t size = (wide_text.size() + 1) * sizeof(wchar_t);
+    const HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!data)
+    {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+
+    void *buffer = GlobalLock(data);
+    if (!buffer)
+    {
+        GlobalFree(data);
+        lua_pushboolean(L, false);
+        return 1;
+    }
+
+    std::memcpy(buffer, wide_text.c_str(), size);
+    GlobalUnlock(data);
+
     if (!OpenClipboard(g_main_ctx.hwnd))
     {
+        GlobalFree(data);
         lua_pushboolean(L, false);
         return 1;
     }
 
-    if (!EmptyClipboard())
-    {
-        CloseClipboard();
-        lua_pushboolean(L, false);
-        return 1;
-    }
-
-    void *src_data;
-    size_t src_data_size;
-
-    if (type == "text")
-    {
-        const auto str = luaL_checkstlstring(L, 2);
-
-        src_data_size = str.size() + 1;
-        src_data = calloc(str.size() + 1, sizeof(char));
-        memcpy(src_data, str.c_str(), str.size());
-    }
-    else
-    {
-        std::unreachable();
-    }
-
-    if (!src_data)
-    {
-        CloseClipboard();
-        lua_pushboolean(L, false);
-        return 1;
-    }
-
-    const HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, src_data_size);
-    if (!hg)
-    {
-        CloseClipboard();
-        lua_pushboolean(L, false);
-        return 1;
-    }
-
-    void *dst = GlobalLock(hg);
-
-    if (!dst)
-    {
-        GlobalFree(hg);
-        CloseClipboard();
-        lua_pushboolean(L, false);
-        return 1;
-    }
-
-    memcpy(dst, src_data, src_data_size);
-    free(src_data);
-
-    GlobalUnlock(hg);
-
-    if (!SetClipboardData(clipboard_type, hg))
-    {
-        GlobalFree(hg);
-        CloseClipboard();
-        lua_pushboolean(L, false);
-        return 1;
-    }
-
+    const bool success = EmptyClipboard() && SetClipboardData(clipboard_type, data);
     CloseClipboard();
 
-    lua_pushboolean(L, true);
+    if (!success) GlobalFree(data);
+    lua_pushboolean(L, success);
     return 1;
 }
 
