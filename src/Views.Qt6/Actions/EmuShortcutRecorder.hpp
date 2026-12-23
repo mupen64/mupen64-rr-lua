@@ -10,7 +10,7 @@
 #include <qqmlintegration.h>
 
 /**
- * @brief Records key and mouse presses as shortcut combos while it has active focus.
+ * @brief Item that records key and mouse presses as shortcut combos while it has active focus.
  * @note Shortcuts are suspended while it has active focus, so pressing a bound combo records it instead.
  */
 class EmuShortcutRecorder : public QQuickItem

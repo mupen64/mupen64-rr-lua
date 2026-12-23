@@ -10,6 +10,9 @@
 #include <QtQml/QtQml>
 #include <QtQmlIntegration/QtQmlIntegration>
 
+/**
+ * @brief Attached properties class for `ActionScope`.
+ */
 class ActionScopeAttached : public QObject
 {
     Q_OBJECT

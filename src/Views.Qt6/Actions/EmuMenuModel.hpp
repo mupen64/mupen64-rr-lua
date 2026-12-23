@@ -16,7 +16,7 @@
 class EmuMenu;
 
 /**
- * @brief The displayed contents of one menu, or of a menu bar, kept up to date incrementally by the manager.
+ * @brief Incremental model for *one* menu; containing only the visible direct children of a particular key.
  * @note Rows map one-to-one onto menu positions: hidden children have no rows, and a child with `sep` is followed by
  * a separator row. Bar models have no separator rows and leave out actions.
  */

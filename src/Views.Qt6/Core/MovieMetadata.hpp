@@ -17,7 +17,7 @@
 #include <Core/API.hpp>
 
 /**
- * @brief Loads metadata for .m64 models. Also doubles as a table model to display miscellaneous metadata.
+ * @brief Loads metadata for .m64 models. Doubles as a table model to display miscellaneous metadata.
  */
 class MovieMetadata : public QAbstractTableModel
 {

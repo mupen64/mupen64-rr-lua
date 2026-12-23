@@ -32,7 +32,7 @@ using PaintLayerId = uint64_t;
 
 class PaintImageStore;
 
-// analogous to Lua PainterStrokeStyle
+/** @brief Parameters for stroking a path. */
 struct PaintStrokeParams
 {
     double width;
@@ -43,7 +43,7 @@ struct PaintStrokeParams
     // TODO: dashes when Qt Canvas Painter implements them
 };
 
-// analogous to Lua PainterTextStyle
+/** @brief Parameters for drawing text. */
 struct PaintTextParams
 {
     QFont font;
@@ -60,7 +60,7 @@ struct PaintTextParams
     // TODO: overflow and clipping (if possible)
 };
 
-// analogous to Lua PainterImageOptions
+/** @brief Parameters for drawing an image. */
 struct PaintImageParams
 {
     // in image pixels; the whole image if Lua gives none

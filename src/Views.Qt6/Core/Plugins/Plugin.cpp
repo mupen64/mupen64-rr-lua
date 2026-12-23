@@ -39,7 +39,7 @@
 template <class T>
 static inline void load_core_function(Plugin &plugin, const char *symbol, std::function<std::remove_pointer_t<T>> &func)
 {
-    auto pointer = (T)plugin.load_symbol(symbol);
+    auto pointer = (T)plugin.loadSymbol(symbol);
     if (pointer != nullptr)
     {
         // std::println("found symbol {}", symbol);
@@ -83,16 +83,16 @@ static size_t get_config_path(char *data, size_t size)
 
 Plugin::Plugin(const std::filesystem::path &path) : m_lib(std::in_place_type<decan::library>, path), m_path(path)
 {
-    init_common();
+    initCommon();
 }
 Plugin::Plugin(BuiltinTAS::PluginID id) : m_lib(id), m_path()
 {
-    init_common();
+    initCommon();
 }
-void Plugin::init_common()
+void Plugin::initCommon()
 {
     // metadata (required)
-    auto get_metadata = (M64RRSpec::PtrGetMetadata)load_symbol("M64RRGetMetadata");
+    auto get_metadata = (M64RRSpec::PtrGetMetadata)loadSymbol("M64RRGetMetadata");
     if (get_metadata == nullptr) throw std::invalid_argument("Provided plugin does not define M64RRGetMetadata");
 
     M64RRSpec::PluginMetadata metadata;
@@ -103,7 +103,7 @@ void Plugin::init_common()
 
     m_type = metadata.type;
 
-    m_process_event = (M64RRSpec::PtrProcessEvent)load_symbol("M64RRProcessEvent");
+    m_process_event = (M64RRSpec::PtrProcessEvent)loadSymbol("M64RRProcessEvent");
 }
 
 void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void(M64RRSpec::PluginInit *)> &post_init)
@@ -156,15 +156,15 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_process_event(init_event);
 }
 
-void Plugin::bind_functions(CoreParams &params)
+void Plugin::bindFunctions(CoreParams &params)
 {
     switch (m_type)
     {
     case M64RRSpec::PluginType::Video: {
-        const auto fbRead = reinterpret_cast<M64RRSpec::PtrFBRead>(load_symbol("M64RRFBRead"));
-        const auto fbWrite = reinterpret_cast<M64RRSpec::PtrFBWrite>(load_symbol("M64RRFBWrite"));
+        const auto fbRead = reinterpret_cast<M64RRSpec::PtrFBRead>(loadSymbol("M64RRFBRead"));
+        const auto fbWrite = reinterpret_cast<M64RRSpec::PtrFBWrite>(loadSymbol("M64RRFBWrite"));
         const auto fbInfo =
-            reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(load_symbol("M64RRFBGetFrameBufferInfo"));
+            reinterpret_cast<M64RRSpec::PtrFBGetFrameBufferInfo>(loadSymbol("M64RRFBGetFrameBufferInfo"));
         if (fbRead && fbWrite && fbInfo)
         {
             params.video_fb_read = fbRead;
@@ -189,12 +189,12 @@ void Plugin::bind_functions(CoreParams &params)
     }
 }
 
-void Plugin::send_event(M64RRSpec::Event event)
+void Plugin::sendEvent(M64RRSpec::Event event)
 {
     if (m_process_event) m_process_event(event);
 }
 
-void *Plugin::load_symbol(const char *symbol) const
+void *Plugin::loadSymbol(const char *symbol) const
 {
     const auto visitor = MiscHelpers::Overload{
         [=](const decan::library &lib) -> void * {
@@ -217,7 +217,7 @@ PluginSet::PluginSet(Plugin &&video, Plugin &&audio, Plugin &&input, Plugin &&rs
 {
 }
 
-void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
+void PluginSet::initiatePlugins(CoreCtx *ctx, CoreParams &params)
 {
     CoreUtil::clear_plugin_funcs(params);
 
@@ -228,7 +228,7 @@ void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
             QMetaObject::invokeMethod(EmuContext::instance(), &EmuContext::gfxRequestSize, width, height);
         };
     });
-    m_video.send_event(M64RRSpec::Event{
+    m_video.sendEvent(M64RRSpec::Event{
         .initialize_display =
             {
                 .type = M64RRSpec::Event::Type::InitializeDisplay,
@@ -241,7 +241,7 @@ void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
 
     // input init (need to send InitializeControllers afterwards)
     m_input.initiate(ctx, params);
-    m_input.send_event(M64RRSpec::Event{
+    m_input.sendEvent(M64RRSpec::Event{
         .initialize_controllers =
             {
                 .type = M64RRSpec::Event::Type::InitializeControllers,
@@ -253,40 +253,40 @@ void PluginSet::initiate_plugins(CoreCtx *ctx, CoreParams &params)
     m_rsp.initiate(ctx, params);
 }
 
-void PluginSet::emu_started(CoreParams &params)
+void PluginSet::emuStarted(CoreParams &params)
 {
     const auto openedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened};
 
-    m_video.bind_functions(params);
-    m_audio.bind_functions(params);
-    m_input.bind_functions(params);
-    m_rsp.bind_functions(params);
+    m_video.bindFunctions(params);
+    m_audio.bindFunctions(params);
+    m_input.bindFunctions(params);
+    m_rsp.bindFunctions(params);
 
-    m_video.send_event(openedEvent);
-    m_audio.send_event(openedEvent);
-    m_input.send_event(openedEvent);
-    m_rsp.send_event(openedEvent);
+    m_video.sendEvent(openedEvent);
+    m_audio.sendEvent(openedEvent);
+    m_input.sendEvent(openedEvent);
+    m_rsp.sendEvent(openedEvent);
 }
 
-void PluginSet::emu_stopped(CoreParams &params)
+void PluginSet::emuStopped(CoreParams &params)
 {
     const auto closedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed};
     const auto shutdownEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown};
 
-    m_video.send_event(closedEvent);
-    m_audio.send_event(closedEvent);
-    m_input.send_event(closedEvent);
-    m_rsp.send_event(closedEvent);
+    m_video.sendEvent(closedEvent);
+    m_audio.sendEvent(closedEvent);
+    m_input.sendEvent(closedEvent);
+    m_rsp.sendEvent(closedEvent);
 
-    m_video.send_event(shutdownEvent);
-    m_audio.send_event(shutdownEvent);
-    m_input.send_event(shutdownEvent);
-    m_rsp.send_event(shutdownEvent);
+    m_video.sendEvent(shutdownEvent);
+    m_audio.sendEvent(shutdownEvent);
+    m_input.sendEvent(shutdownEvent);
+    m_rsp.sendEvent(shutdownEvent);
 
     CoreUtil::clear_plugin_funcs(params);
 }
 
-void PluginSet::get_plugin_names(char *video, char *audio, char *input, char *rsp)
+void PluginSet::getPluginNames(char *video, char *audio, char *input, char *rsp)
 {
     if (video) strncpy_s(video, 64, m_video.name().c_str(), 64);
     if (audio) strncpy_s(audio, 64, m_audio.name().c_str(), 64);

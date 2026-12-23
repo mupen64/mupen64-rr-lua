@@ -123,18 +123,18 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma region Plugin integration
 
     m_core_params->callbacks.emu_starting = [this] {
-        m_plugins.value().emu_started(*m_core_params);
+        m_plugins.value().emuStarted(*m_core_params);
 
         // only once the renderer runs: starting it needs the GUI thread, which a display read would block
         const auto lock = m_video_source->lock();
-        m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().load_symbol("M64RRReadVideo"),
-            (M64RRSpec::PtrGetVideoSequence)m_plugins->video().load_symbol("M64RRGetVideoSequence"));
+        m_video_source->setFunctions((M64RRSpec::PtrReadVideo)m_plugins->video().loadSymbol("M64RRReadVideo"),
+            (M64RRSpec::PtrGetVideoSequence)m_plugins->video().loadSymbol("M64RRGetVideoSequence"));
         m_fn_vertical_interrupt =
-            (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().load_symbol("M64RRVerticalInterrupt");
+            (M64RRSpec::PtrVerticalInterrupt)m_plugins->video().loadSymbol("M64RRVerticalInterrupt");
     };
     m_core_params->callbacks.emu_stopped = [this] {
         const auto lock = m_video_source->lock();
-        m_plugins.value().emu_stopped(*m_core_params);
+        m_plugins.value().emuStopped(*m_core_params);
         m_plugins.reset();
         m_video_source->setFunctions(nullptr, nullptr);
         m_fn_vertical_interrupt = nullptr;
@@ -161,7 +161,7 @@ EmuContext::EmuContext(QQuickItem *parent)
             return false;
         }
     };
-    m_core_params->initiate_plugins = [this] { m_plugins.value().initiate_plugins(m_core_ctx, *m_core_params); };
+    m_core_params->initiate_plugins = [this] { m_plugins.value().initiatePlugins(m_core_ctx, *m_core_params); };
     CoreUtil::clear_plugin_funcs(*m_core_params);
 
 #pragma endregion
@@ -170,9 +170,9 @@ EmuContext::EmuContext(QQuickItem *parent)
     m_core_params->show_multiple_choice_dialog = [this](std::string_view id, const std::vector<std::string> &choices,
                                                      const char *str, const char *title,
                                                      CoreMessageTone type) -> size_t {
-        auto qt_choices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
+        auto qtChoices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
         std::println("fire! {}", id);
-        return this->startMultiDialog(title, str, qt_choices, QmlCoreMessageTone::from_core(type)).get();
+        return this->startMultiDialog(title, str, qtChoices, QmlCoreMessageTone::from_core(type)).get();
     };
     m_core_params->show_ask_dialog = [this](std::string_view id, const char *str, const char *title,
                                          bool warning) -> bool {

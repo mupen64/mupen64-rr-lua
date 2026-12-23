@@ -12,17 +12,15 @@
 
 #include <Core/Types.hpp>
 
+/**
+ * @brief QML-friendly adaptation of `CoreResult`.
+ */
 class QmlCoreResult : public QObject
 {
     Q_OBJECT
     QML_SINGLETON
     QML_NAMED_ELEMENT(CoreResult)
   public:
-    /**
-     * @brief Result returned by the core.
-     *
-     * Copied directly from `Core/Types.hpp`; allowing it to be used directly from Qt.
-     */
     enum Value
     {
         // Generic
@@ -142,6 +140,9 @@ class QmlCoreResult : public QObject
     }
 };
 
+/**
+ * @brief QML-friendly adaptation of `CoreMessageTone`.
+ */
 class QmlCoreMessageTone : public QObject
 {
     Q_OBJECT
@@ -160,6 +161,9 @@ class QmlCoreMessageTone : public QObject
     static ::CoreMessageTone to_core(Value value) { return (::CoreMessageTone)(int)value; }
 };
 
+/**
+ * @brief QML-friendly adaptation of `CoreSpeedMode`.
+ */
 class QmlCoreSpeedMode : public QObject
 {
     Q_OBJECT
@@ -178,6 +182,9 @@ class QmlCoreSpeedMode : public QObject
     static ::CoreSpeedMode to_core(Value value) { return (::CoreSpeedMode)(int)value; }
 };
 
+/**
+ * @brief QML-friendly adaptation of the VCR start flags.
+ */
 class QmlVCRStartFrom : public QObject
 {
     Q_OBJECT
@@ -196,6 +203,9 @@ class QmlVCRStartFrom : public QObject
     // static ::CoreSpeedMode to_core(Value value) { return (::CoreSpeedMode)(int)value; }
 };
 
+/**
+ * @brief QML-friendly adaptation of `CoreVCRTask`.
+ */
 class QmlCoreVCRTask : public QObject
 {
     Q_OBJECT

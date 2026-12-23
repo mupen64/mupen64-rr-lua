@@ -13,7 +13,6 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Utils
         "include/InputConversion.hpp"
         "include/PathsUtil.hpp"
         "include/QtIconImageProvider.hpp"
-        "include/QtUtils.hpp"
         "InputConversion.cpp"
         "QtIconImageProvider.cpp"
 )

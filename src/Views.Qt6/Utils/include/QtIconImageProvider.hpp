@@ -7,6 +7,9 @@
 
 #include <QQuickImageProvider>
 
+/**
+ * @brief Provides icons from the system icon theme.
+ */
 class QtIconImageProvider : public QQuickImageProvider
 {
     Q_OBJECT

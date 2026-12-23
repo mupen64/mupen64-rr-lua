@@ -25,7 +25,9 @@
 class EmuShortcutTracker;
 
 /**
- * @brief Registry of all menus and actions; declared once in QML.
+ * @brief Registry of all menus and actions.
+ * 
+ * Implemented as a non-singleton, but will throw a tantrum if instantiated more than once.
  */
 class EmuActionManager : public QObject, public QQmlParserStatus // NOLINT(misc-multiple-inheritance)
 {

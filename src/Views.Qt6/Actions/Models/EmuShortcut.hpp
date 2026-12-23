@@ -18,6 +18,11 @@
 class QKeyEvent;
 class QMouseEvent;
 
+/**
+ * @brief A shortcut.
+ *
+ * We can't simply use Qt's shortcut handler, as some shortcuts require handling key releases.
+ */
 class EmuShortcut : public QObject
 {
     Q_OBJECT

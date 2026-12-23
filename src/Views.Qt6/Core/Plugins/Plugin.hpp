@@ -39,14 +39,14 @@ class Plugin
     /**
      * @brief Binds the needed functions from this plugin to the core.
      */
-    void bind_functions(CoreParams &params);
+    void bindFunctions(CoreParams &params);
 
     /**
      * @brief Triggers an arbitrary lifecycle event.
      *
-     * @param event The event
+     * @param event The event.
      */
-    void send_event(M64RRSpec::Event event);
+    void sendEvent(M64RRSpec::Event event);
 
     /**
      * @brief Gets the plugin's path
@@ -68,10 +68,10 @@ class Plugin
      *
      * @return the symbol's address, or nullptr if it doesn't exist
      */
-    void *load_symbol(const char *symbol) const;
+    void *loadSymbol(const char *symbol) const;
 
   private:
-    void init_common();
+    void initCommon();
 
     std::variant<decan::library, BuiltinTAS::PluginID> m_lib;
 
@@ -84,6 +84,9 @@ class Plugin
     std::unique_ptr<M64RRSpec::PluginInit> m_init_data;
 };
 
+/**
+ * @brief A set of loaded plugins (video, audio, input, RSP).
+ */
 class PluginSet
 {
   public:
@@ -94,11 +97,20 @@ class PluginSet
     const Plugin &input() const { return m_input; }
     const Plugin &rsp() const { return m_rsp; }
 
-    void initiate_plugins(CoreCtx *ctx, CoreParams &params);
-    void emu_started(CoreParams &params);
-    void emu_stopped(CoreParams &params);
+    /**
+     * @brief Initializes the plugins.
+     */
+    void initiatePlugins(CoreCtx *ctx, CoreParams &params);
+    /**
+     * @brief Notifies all plugins that the emulator has started. 
+     */
+    void emuStarted(CoreParams &params);
+    /**
+     * @brief Notifies all plugins that the emulator has stopped.
+     */
+    void emuStopped(CoreParams &params);
 
-    void get_plugin_names(char *video, char *audio, char *input, char *rsp);
+    void getPluginNames(char *video, char *audio, char *input, char *rsp);
 
   private:
     Plugin m_video;

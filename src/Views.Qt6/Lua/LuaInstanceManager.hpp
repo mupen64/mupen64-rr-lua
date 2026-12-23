@@ -18,6 +18,10 @@
 #include "EmuContext.hpp"
 #include "EmuDisplay.hpp"
 
+/**
+ * @brief Manages Lua instances.
+ * 
+ */
 class LuaInstanceManager : public QAbstractListModel
 {
     Q_OBJECT

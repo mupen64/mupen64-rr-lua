@@ -33,6 +33,9 @@
 
 class LuaWindow;
 
+/**
+ * @brief Events that `LuaInstance` handles.
+ */
 enum class LuaEvent : uint8_t
 {
     UpdateScreen = 0,
@@ -51,6 +54,9 @@ enum class LuaEvent : uint8_t
     NumKeys,
 };
 
+/**
+ * @brief Encapsulates a running Lua state.
+ */
 class LuaInstance : public QObject
 {
     Q_OBJECT
