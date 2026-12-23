@@ -22,7 +22,7 @@
 
 class PaintImageStore;
 
-/** @brief Records image operations on the GUI thread, to be applied in order by the renderer. */
+/** @brief Records image operations, to be applied in order by the renderer. Not thread-safe; see PaintSurface. */
 class PaintImageQueue
 {
   public:
@@ -56,12 +56,6 @@ class PaintImageQueue
 
     /** @brief Whether no operations are pending. */
     bool isEmpty() const { return m_ops.empty(); }
-
-    /**
-     * @brief Hands this queue's pending operations to other, taking back its applied ones to reuse their buffers.
-     * @note Call on the recording queue; ids and in-progress paints stay with each queue.
-     */
-    void swapOps(PaintImageQueue &other);
 
     /** @brief Moves this queue's pending operations to the end of other's. */
     void moveOpsTo(PaintImageQueue &other);
@@ -126,9 +120,6 @@ class PaintImageQueue
 
     /** @brief Whether a queued paint operation draws an image. */
     bool queuedPaintsDraw(PaintImageId id) const;
-
-    /** @brief Moves the buffers of paint operations into the spare pool. */
-    void recycleBuffers();
 
     std::unique_ptr<PaintCommandBuffer> takeBuffer();
 

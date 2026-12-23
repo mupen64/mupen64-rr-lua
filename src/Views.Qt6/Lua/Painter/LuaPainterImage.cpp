@@ -21,25 +21,24 @@
 #include <QList>
 #include <QString>
 
-#include <EmuDisplay.hpp>
+#include <Painter/PaintSurface.hpp>
 
 namespace
 {
 // larger than Direct2D's usual limit, but well within what GPUs take as a texture
 constexpr int max_image_size = 16384;
 
-EmuDisplay *activeDisplay(lua_State *L)
+const std::shared_ptr<PaintSurface> &activeSurface(lua_State *L)
 {
     LuaRealm *realm = LuaInternal::getRealm(L);
     const LuaWindow *window = realm ? realm->activeWindow() : nullptr;
     // same message as Windows
     if (!window) throw std::runtime_error("painter is unavailable outside a Lua realm");
-    EmuDisplay *display = window->display();
-    if (!display) throw std::runtime_error("the active window has no display to hold images");
-    return display;
+    if (!window->hasDisplay()) throw std::runtime_error("the active window has no display to hold images");
+    return window->surface();
 }
 
-/** @brief Decodes `reader`'s first image onto the active display, returning `image, nil` or `nil, message`. */
+/** @brief Decodes `reader`'s first image onto the active window's surface, returning `image, nil` or `nil, message`. */
 std::tuple<sol::object, sol::object> decode(sol::this_state L, QImageReader &reader, std::string_view operation)
 {
     const auto failure = [&](const QString &message) {
@@ -52,41 +51,41 @@ std::tuple<sol::object, sol::object> decode(sol::this_state L, QImageReader &rea
     if (image.width() > max_image_size || image.height() > max_image_size)
         return failure(QStringLiteral("image dimensions exceed the maximum image size"));
 
-    EmuDisplay *display = activeDisplay(L);
+    const std::shared_ptr<PaintSurface> &surface = activeSurface(L);
     const QSize size = image.size();
-    const PaintImageId id = display->uploadImage(image);
-    return std::tuple(sol::make_object(L, LuaPainterImage(display, id, size)), sol::make_object(L, sol::lua_nil));
+    const PaintImageId id = surface->uploadImage(image);
+    return std::tuple(sol::make_object(L, LuaPainterImage(surface, id, size)), sol::make_object(L, sol::lua_nil));
 }
 } // namespace
 
-LuaPainterImage::LuaPainterImage(EmuDisplay *display, PaintImageId id, QSize size)
-    : m_display(display), m_id(id), m_size(size)
+LuaPainterImage::LuaPainterImage(std::shared_ptr<PaintSurface> surface, PaintImageId id, QSize size)
+    : m_surface(std::move(surface)), m_id(id), m_size(size)
 {
 }
 
 LuaPainterImage::~LuaPainterImage()
 {
     // never while painting: the paint's caller holds the image
-    if (m_id && m_display) m_display->destroyImage(m_id);
+    if (m_id) m_surface->destroyImage(m_id);
 }
 
 LuaPainterImage::LuaPainterImage(LuaPainterImage &&other) noexcept
-    : m_display(std::move(other.m_display)), m_id(std::exchange(other.m_id, 0)), m_size(other.m_size),
+    : m_surface(std::move(other.m_surface)), m_id(std::exchange(other.m_id, 0)), m_size(other.m_size),
       m_painting(other.m_painting)
 {
 }
 
-EmuDisplay *LuaPainterImage::display() const
+PaintSurface &LuaPainterImage::surface() const
 {
     // same message as Windows
     if (!m_id) throw std::runtime_error("attempt to use a closed PainterImage");
-    if (!m_display) throw std::runtime_error("attempt to use a PainterImage whose window was closed");
-    return m_display;
+    if (m_surface->isClosed()) throw std::runtime_error("attempt to use a PainterImage whose window was closed");
+    return *m_surface;
 }
 
-PaintImageId LuaPainterImage::id(const EmuDisplay *display) const
+PaintImageId LuaPainterImage::id(const PaintSurface *surface) const
 {
-    if (this->display() != display)
+    if (&this->surface() != surface)
         throw std::invalid_argument("a PainterImage can only be used on the window that created it");
     return m_id;
 }
@@ -100,34 +99,32 @@ QSize LuaPainterImage::size() const
 
 void LuaPainterImage::paint(sol::this_state L, const sol::protected_function &callback)
 {
-    EmuDisplay *target = display();
+    PaintSurface &target = surface();
     // same message as Windows
     if (m_painting) throw std::invalid_argument("a PainterImage cannot recursively paint itself");
 
-    PaintCommandBuffer &buffer = target->beginImagePaint(m_id);
+    PaintCommandBuffer &buffer = target.beginImagePaint(m_id);
     m_painting = true;
     sol::protected_function_result result;
     {
-        const LuaPainter::Scope scope(L, buffer, target);
+        const LuaPainter::Scope scope(L, buffer, &target);
         result = callback(LuaPainter::currentObject(L));
     }
     m_painting = false;
 
-    // the callback may have closed the window, taking the display and the paint with it
-    if (!m_display) return;
     if (!result.valid())
     {
-        m_display->discardImagePaint();
+        target.discardImagePaint();
         throw result.get<sol::error>();
     }
-    m_display->endImagePaint();
+    target.endImagePaint();
 }
 
 void LuaPainterImage::close()
 {
     // same message as Windows
     if (m_painting) throw std::runtime_error("cannot close a PainterImage while it is being painted");
-    if (m_id && m_display) m_display->destroyImage(m_id);
+    if (m_id) m_surface->destroyImage(m_id);
     m_id = 0;
 }
 
@@ -143,9 +140,9 @@ LuaPainterImage LuaPainterImage::luaNewImage(sol::this_state L, double width, do
     if (width > max_image_size || height > max_image_size)
         throw std::invalid_argument("image dimensions exceed the maximum image size");
 
-    EmuDisplay *display = activeDisplay(L);
+    const std::shared_ptr<PaintSurface> &surface = activeSurface(L);
     const QSize size(static_cast<int>(width), static_cast<int>(height));
-    return {display, display->createImage(size), size};
+    return {surface, surface->createImage(size), size};
 }
 
 std::tuple<sol::object, sol::object> LuaPainterImage::luaLoadImage(sol::this_state L, std::string_view path)

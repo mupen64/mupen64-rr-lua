@@ -28,6 +28,7 @@
 class EmuDisplay;
 class LuaRealm;
 class LuaWindowHost;
+class PaintSurface;
 
 enum class LuaWindowEvent : uint8_t
 {
@@ -55,15 +56,16 @@ class LuaWindow : public QObject
     ~LuaWindow() override;
 
     LuaRealm *owner() const { return m_owner; }
-    EmuDisplay *display() const { return m_display; }
+    /** @brief The surface this draws on, or null if it was created without a display. */
+    const std::shared_ptr<PaintSurface> &surface() const { return m_surface; }
+    /** @brief Whether this has a display that still exists. */
+    bool hasDisplay() const;
     /** @brief The script's id for the window; empty for the main window. */
     const std::string &id() const { return m_id; }
     /** @brief The window this owns, or null for the main window. */
     LuaWindowHost *host() const { return m_host.get(); }
     bool isClosed() const { return m_closed; }
 
-    /** @brief The drawing area's actual size; for a hidden main display, the size last requested. */
-    QSize size() const;
     /** @brief Resizes the drawing area; does nothing for the main window while no ROM is running. */
     void resize(QSize size);
 
@@ -112,7 +114,7 @@ class LuaWindow : public QObject
      */
     bool invokeHandlers(LuaWindowEvent key, int nargs, const LuaHandlerList::AroundEach &aroundEach = {},
         const std::function<void()> &onError = {});
-    /** @brief Removes this window's drawing layer from the display, if it has one. */
+    /** @brief Removes this window's drawing layer from the surface, if it has one. */
     void removePaintLayer();
     void onKeyInput(const LuaKeyEventArgs &args);
     void onMouseInput(const LuaMouseEventArgs &args);
@@ -132,6 +134,7 @@ class LuaWindow : public QObject
     // deleted later, as a stop can come from inside one of its event handlers
     std::unique_ptr<LuaWindowHost, DeleteLater> m_host;
     QPointer<EmuDisplay> m_display;
+    std::shared_ptr<PaintSurface> m_surface;
     bool m_closed{false};
 
     LuaHandlerMap<LuaWindowEvent> m_handlers;

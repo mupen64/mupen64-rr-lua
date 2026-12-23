@@ -117,12 +117,6 @@ void PaintImageQueue::destroy(PaintImageId id, bool drawn)
     if (!createdHere) m_ops.emplace_back(OpDestroy{.id = id});
 }
 
-void PaintImageQueue::swapOps(PaintImageQueue &other)
-{
-    std::swap(m_ops, other.m_ops);
-    recycleBuffers();
-}
-
 void PaintImageQueue::moveOpsTo(PaintImageQueue &other)
 {
     if (&other == this) return;
@@ -135,11 +129,6 @@ void PaintImageQueue::moveSpareBuffersTo(PaintImageQueue &other)
     if (&other == this) return;
     std::ranges::move(m_spareBuffers, std::back_inserter(other.m_spareBuffers));
     m_spareBuffers.clear();
-}
-
-void PaintImageQueue::clearOps()
-{
-    recycleBuffers();
 }
 
 void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
@@ -185,7 +174,7 @@ void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
     }
 }
 
-void PaintImageQueue::recycleBuffers()
+void PaintImageQueue::clearOps()
 {
     for (Op &op : m_ops)
     {

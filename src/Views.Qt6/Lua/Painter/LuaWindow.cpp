@@ -21,6 +21,7 @@
 #include <utility>
 
 #include <EmuDisplay.hpp>
+#include <Painter/PaintSurface.hpp>
 
 namespace
 {
@@ -85,11 +86,10 @@ LuaWindow &checkOpen(LuaWindow &self)
     return self;
 }
 
-EmuDisplay &checkDisplay(LuaWindow &self)
+PaintSurface &checkSurface(LuaWindow &self)
 {
-    auto *display = checkOpen(self).display();
-    if (!display) throw std::runtime_error("window has no display");
-    return *display;
+    if (!checkOpen(self).hasDisplay()) throw std::runtime_error("window has no display");
+    return *self.surface();
 }
 
 template <LuaWindowEvent Key>
@@ -108,20 +108,19 @@ void subscribe(LuaWindow &self, const sol::main_object &func, const sol::object 
 
 sol::table luaSize(LuaWindow &self, sol::this_state L)
 {
-    checkDisplay(self);
-    const QSize size = self.size();
+    const QSize size = checkSurface(self).size();
     return sol::state_view(L).create_table_with("x", size.width(), "y", size.height());
 }
 
 void luaResize(LuaWindow &self, int64_t width, int64_t height)
 {
-    checkDisplay(self);
+    checkSurface(self);
     self.resize(QSize(clampSize(width), clampSize(height)));
 }
 
 sol::table luaMousePosition(LuaWindow &self, sol::this_state L)
 {
-    const QPoint position = checkDisplay(self).mousePosition().toPoint();
+    const QPoint position = checkSurface(self).mousePosition().toPoint();
     return sol::state_view(L).create_table_with("x", position.x(), "y", position.y());
 }
 
@@ -130,6 +129,7 @@ sol::table luaMousePosition(LuaWindow &self, sol::this_state L)
 LuaWindow::LuaWindow(LuaRealm *owner, EmuDisplay *display) : m_owner(owner), m_display(display)
 {
     if (!m_display) return;
+    m_surface = m_display->paintSurface();
 
     // the arguments are only valid during emission, so these must be direct connections
     connect(m_display, &EmuDisplay::keyInput, this, &LuaWindow::onKeyInput, Qt::DirectConnection);
@@ -151,14 +151,9 @@ void LuaWindow::DeleteLater::operator()(LuaWindowHost *host) const
     host->deleteLater();
 }
 
-QSize LuaWindow::size() const
+bool LuaWindow::hasDisplay() const
 {
-    if (m_host) return m_host->size();
-    if (!m_display) return QSize();
-    // the requested size, as the display only takes it after a layout pass; Win32 resizes synchronously
-    const QSize area = m_display->areaSize();
-    if (!area.isEmpty() || !m_display->isVisible()) return area;
-    return m_display->size().toSize();
+    return m_surface && !m_surface->isClosed();
 }
 
 void LuaWindow::resize(QSize size)
@@ -215,7 +210,7 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     if (!force && m_targetFps && now - m_lastPaint < std::chrono::duration<double>(1.0 / *m_targetFps)) return false;
     m_lastPaint = now;
 
-    if (!m_display) return true;
+    if (!hasDisplay()) return true;
     if (m_handlers[LuaWindowEvent::Paint].empty())
     {
         // the drawing goes away with the last handler
@@ -224,18 +219,18 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     }
 
     // acquire a paint layer
-    if (!m_paintLayer) m_paintLayer = m_display->addPaintLayer();
+    if (!m_paintLayer) m_paintLayer = m_surface->addLayer();
     const PaintLayerId layer = *m_paintLayer;
-    PaintCommandBuffer &buffer = m_display->beginPaint(layer);
+    PaintCommandBuffer &buffer = m_surface->beginPaint(layer);
 
     // like on Windows, every handler gets a painter and buffer scope of its own; an error discards the scope
     lua_State *state = m_owner->state();
     m_painting = true;
     invokeHandlers(
         LuaWindowEvent::Paint, 0,
-        [&buffer, state, display = m_display.get()](std23::function_ref<void()> call) {
+        [&buffer, state, surface = m_surface.get()](std23::function_ref<void()> call) {
             buffer.newScope();
-            const LuaPainter::Scope scope(state, buffer, display);
+            const LuaPainter::Scope scope(state, buffer, surface);
             call();
         },
         [&buffer] { buffer.discardScope(); });
@@ -245,8 +240,8 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     if (std::exchange(m_paintLayerRemovalPending, false)) removePaintLayer();
 
     // complete painting
-    else if (m_display)
-        m_display->endPaint(layer);
+    else
+        m_surface->endPaint(layer);
     return true;
 }
 
@@ -263,7 +258,7 @@ void LuaWindow::removePaintLayer()
         m_paintLayerRemovalPending = true;
         return;
     }
-    if (m_paintLayer && m_display) m_display->removePaintLayer(*m_paintLayer);
+    if (m_paintLayer) m_surface->removeLayer(*m_paintLayer);
     m_paintLayer.reset();
 }
 
