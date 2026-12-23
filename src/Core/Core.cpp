@@ -66,27 +66,27 @@ CoreResult core_create(CoreParams *params, CoreCtx **ctx)
         g_core->log_error = log_dummy;
     }
 
-    g_ctx.rdram = rdram;
-    g_ctx.rdram_register = &rdram_register;
-    g_ctx.pi_register = &pi_register;
-    g_ctx.mi_register = &MI_register;
-    g_ctx.sp_register = &sp_register;
-    g_ctx.si_register = &si_register;
-    g_ctx.vi_register = &vi_register;
-    g_ctx.rsp_register = &rsp_register;
-    g_ctx.ri_register = &ri_register;
-    g_ctx.ai_register = &ai_register;
-    g_ctx.dpc_register = &dpc_register;
-    g_ctx.dps_register = &dps_register;
-    g_ctx.sp_dmem = SP_DMEM;
-    g_ctx.sp_imem = SP_IMEM;
-    g_ctx.pif_ram = PIF_RAM;
+    g_ctx.rdram = g_r4300.rdram;
+    g_ctx.rdram_register = &g_r4300.rdram_register;
+    g_ctx.pi_register = &g_r4300.pi_register;
+    g_ctx.mi_register = &g_r4300.MI_register;
+    g_ctx.sp_register = &g_r4300.sp_register;
+    g_ctx.si_register = &g_r4300.si_register;
+    g_ctx.vi_register = &g_r4300.vi_register;
+    g_ctx.rsp_register = &g_r4300.rsp_register;
+    g_ctx.ri_register = &g_r4300.ri_register;
+    g_ctx.ai_register = &g_r4300.ai_register;
+    g_ctx.dpc_register = &g_r4300.dpc_register;
+    g_ctx.dps_register = &g_r4300.dps_register;
+    g_ctx.sp_dmem = g_r4300.SP_DMEM;
+    g_ctx.sp_imem = g_r4300.SP_IMEM;
+    g_ctx.pif_ram = g_r4300.PIF_RAM;
     g_ctx.rcp_counter = &g_r4300.rcp_counter;
-    CORE_RDRAM = rdram;
+    CORE_RDRAM = g_r4300.rdram;
 
     g_ctx.vr_byteswap = rom_byteswap;
     g_ctx.vr_get_rom_path = vr_get_rom_path;
-    g_ctx.vr_get_lag_count = [] { return lag_count; };
+    g_ctx.vr_get_lag_count = [] { return g_r4300.lag_count; };
     g_ctx.vr_get_core_executing = vr_get_core_executing;
     g_ctx.vr_get_launched = vr_get_launched;
     g_ctx.vr_get_frame_advance = vr_get_frame_advance;

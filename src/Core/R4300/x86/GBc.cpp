@@ -13,7 +13,7 @@
 
 void genbc1f_test()
 {
-    test_m32_imm32((uint32_t *)&FCR31, 0x800000);
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
     jne_rj(12);
     mov_m32_imm32((uint32_t *)(&branch_taken), 1); // 10
     jmp_imm_short(10);                             // 2
@@ -79,7 +79,7 @@ void genbc1f_idle()
 
 void genbc1t_test()
 {
-    test_m32_imm32((uint32_t *)&FCR31, 0x800000);
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
     je_rj(12);
     mov_m32_imm32((uint32_t *)(&branch_taken), 1); // 10
     jmp_imm_short(10);                             // 2

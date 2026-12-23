@@ -14,82 +14,82 @@
 
 void NOP()
 {
-    PC++;
+    g_r4300.PC++;
 }
 
 void SLL()
 {
     rrd32 = (uint32_t)(rrt32) << core_rsa;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SRL()
 {
     rrd32 = (uint32_t)rrt32 >> core_rsa;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SRA()
 {
     rrd32 = (int32_t)rrt32 >> core_rsa;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SLLV()
 {
     rrd32 = (uint32_t)(rrt32) << (rrs32 & 0x1F);
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SRLV()
 {
     rrd32 = (uint32_t)rrt32 >> (rrs32 & 0x1F);
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SRAV()
 {
     rrd32 = (int32_t)rrt32 >> (rrs32 & 0x1F);
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void JR()
 {
-    local_rs32 = irs32;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs32 = irs32;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    jump_to(local_rs32);
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    jump_to(g_r4300.local_rs32);
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void JALR()
 {
-    uint64_t *dest = (uint64_t *)PC->f.r.rd;
-    local_rs32 = rrs32;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    uint64_t *dest = (uint64_t *)g_r4300.PC->f.r.rd;
+    g_r4300.local_rs32 = rrs32;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump)
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump)
     {
-        *dest = PC->addr;
+        *dest = g_r4300.PC->addr;
         sign_extended(*dest);
 
-        jump_to(local_rs32);
+        jump_to(g_r4300.local_rs32);
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void SYSCALL()
@@ -100,97 +100,97 @@ void SYSCALL()
 
 void SYNC()
 {
-    PC++;
+    g_r4300.PC++;
 }
 
 void MFHI()
 {
-    core_rrd = hi;
-    PC++;
+    core_rrd = g_r4300.hi;
+    g_r4300.PC++;
 }
 
 void MTHI()
 {
-    hi = core_rrs;
-    PC++;
+    g_r4300.hi = core_rrs;
+    g_r4300.PC++;
 }
 
 void MFLO()
 {
-    core_rrd = lo;
-    PC++;
+    core_rrd = g_r4300.lo;
+    g_r4300.PC++;
 }
 
 void MTLO()
 {
-    lo = core_rrs;
-    PC++;
+    g_r4300.lo = core_rrs;
+    g_r4300.PC++;
 }
 
 void DSLLV()
 {
     core_rrd = core_rrt << (rrs32 & 0x3F);
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSRLV()
 {
     core_rrd = (uint64_t)core_rrt >> (rrs32 & 0x3F);
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSRAV()
 {
     core_rrd = (int64_t)core_rrt >> (rrs32 & 0x3F);
-    PC++;
+    g_r4300.PC++;
 }
 
 void MULT()
 {
     int64_t temp;
     temp = core_rrs * core_rrt;
-    hi = temp >> 32;
-    lo = temp;
-    sign_extended(lo);
-    PC++;
+    g_r4300.hi = temp >> 32;
+    g_r4300.lo = temp;
+    sign_extended(g_r4300.lo);
+    g_r4300.PC++;
 }
 
 void MULTU()
 {
     uint64_t temp;
     temp = (uint32_t)core_rrs * (uint64_t)((uint32_t)core_rrt);
-    hi = (int64_t)temp >> 32;
-    lo = temp;
-    sign_extended(lo);
-    PC++;
+    g_r4300.hi = (int64_t)temp >> 32;
+    g_r4300.lo = temp;
+    sign_extended(g_r4300.lo);
+    g_r4300.PC++;
 }
 
 void DIV()
 {
     if (rrt32)
     {
-        lo = rrs32 / rrt32;
-        hi = rrs32 % rrt32;
-        sign_extended(lo);
-        sign_extended(hi);
+        g_r4300.lo = rrs32 / rrt32;
+        g_r4300.hi = rrs32 % rrt32;
+        sign_extended(g_r4300.lo);
+        sign_extended(g_r4300.hi);
     }
     else
         g_core->log_info("div");
-    PC++;
+    g_r4300.PC++;
 }
 
 void DIVU()
 {
     if (rrt32)
     {
-        lo = (uint32_t)rrs32 / (uint32_t)rrt32;
-        hi = (uint32_t)rrs32 % (uint32_t)rrt32;
-        sign_extended(lo);
-        sign_extended(hi);
+        g_r4300.lo = (uint32_t)rrs32 / (uint32_t)rrt32;
+        g_r4300.hi = (uint32_t)rrs32 % (uint32_t)rrt32;
+        sign_extended(g_r4300.lo);
+        sign_extended(g_r4300.hi);
     }
     else
         g_core->log_info("divu");
-    PC++;
+    g_r4300.PC++;
 }
 
 void DMULT()
@@ -230,17 +230,17 @@ void DMULT()
     result3 = (result2 >> 32) + temp4;
     result4 = (result3 >> 32);
 
-    lo = result1 | (result2 << 32);
-    hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
+    g_r4300.lo = result1 | (result2 << 32);
+    g_r4300.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
     if (sign)
     {
-        hi = ~hi;
-        if (!lo)
-            hi++;
+        g_r4300.hi = ~g_r4300.hi;
+        if (!g_r4300.lo)
+            g_r4300.hi++;
         else
-            lo = ~lo + 1;
+            g_r4300.lo = ~g_r4300.lo + 1;
     }
-    PC++;
+    g_r4300.PC++;
 }
 
 void DMULTU()
@@ -264,84 +264,84 @@ void DMULTU()
     result3 = (result2 >> 32) + temp4;
     result4 = (result3 >> 32);
 
-    lo = result1 | (result2 << 32);
-    hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
+    g_r4300.lo = result1 | (result2 << 32);
+    g_r4300.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
 
-    PC++;
+    g_r4300.PC++;
 }
 
 void DDIV()
 {
     if (core_rrt)
     {
-        lo = (int64_t)core_rrs / (int64_t)core_rrt;
-        hi = (int64_t)core_rrs % (int64_t)core_rrt;
+        g_r4300.lo = (int64_t)core_rrs / (int64_t)core_rrt;
+        g_r4300.hi = (int64_t)core_rrs % (int64_t)core_rrt;
     }
     //   else g_core->log_info("ddiv");
-    PC++;
+    g_r4300.PC++;
 }
 
 void DDIVU()
 {
     if (core_rrt)
     {
-        lo = (uint64_t)core_rrs / (uint64_t)core_rrt;
-        hi = (uint64_t)core_rrs % (uint64_t)core_rrt;
+        g_r4300.lo = (uint64_t)core_rrs / (uint64_t)core_rrt;
+        g_r4300.hi = (uint64_t)core_rrs % (uint64_t)core_rrt;
     }
     //   else g_core->log_info("ddivu");
-    PC++;
+    g_r4300.PC++;
 }
 
 void ADD()
 {
     rrd32 = rrs32 + rrt32;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void ADDU()
 {
     rrd32 = rrs32 + rrt32;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SUB()
 {
     rrd32 = rrs32 - rrt32;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SUBU()
 {
     rrd32 = rrs32 - rrt32;
     sign_extended(core_rrd);
-    PC++;
+    g_r4300.PC++;
 }
 
 void AND()
 {
     core_rrd = core_rrs & core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void OR()
 {
     core_rrd = core_rrs | core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void XOR()
 {
     core_rrd = core_rrs ^ core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void NOR()
 {
     core_rrd = ~(core_rrs | core_rrt);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SLT()
@@ -350,7 +350,7 @@ void SLT()
         core_rrd = 1;
     else
         core_rrd = 0;
-    PC++;
+    g_r4300.PC++;
 }
 
 void SLTU()
@@ -359,31 +359,31 @@ void SLTU()
         core_rrd = 1;
     else
         core_rrd = 0;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DADD()
 {
     core_rrd = core_rrs + core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DADDU()
 {
     core_rrd = core_rrs + core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSUB()
 {
     core_rrd = core_rrs - core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSUBU()
 {
     core_rrd = core_rrs - core_rrt;
-    PC++;
+    g_r4300.PC++;
 }
 
 void TEQ()
@@ -392,41 +392,41 @@ void TEQ()
     {
         critical_stop("Trap exception in TEQ");
     }
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSLL()
 {
     core_rrd = core_rrt << core_rsa;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSRL()
 {
     core_rrd = (uint64_t)core_rrt >> core_rsa;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSRA()
 {
     core_rrd = core_rrt >> core_rsa;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSLL32()
 {
     core_rrd = core_rrt << (32 + core_rsa);
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSRL32()
 {
     core_rrd = (uint64_t)core_rrt >> (32 + core_rsa);
-    PC++;
+    g_r4300.PC++;
 }
 
 void DSRA32()
 {
     core_rrd = (int64_t)core_rrt >> (32 + core_rsa);
-    PC++;
+    g_r4300.PC++;
 }

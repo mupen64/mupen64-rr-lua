@@ -154,24 +154,24 @@ void genjr()
     free_all_registers();
     simplify_access();
     mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    mov_memoffs32_eax((uint32_t *)&local_rs);
+    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
     gendelayslot();
 
-    mov_eax_memoffs32((uint32_t *)&local_rs);
-    mov_memoffs32_eax((uint32_t *)&last_addr);
+    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
+    mov_memoffs32_eax((uint32_t *)&g_r4300.last_addr);
 
     gencheck_interrupt_reg();
 
-    mov_eax_memoffs32((uint32_t *)&local_rs);
+    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
     mov_reg32_reg32(EBX, EAX);
     and_eax_imm32(0xFFFFF000);
     cmp_eax_imm32(dst_block->start & 0xFFFFF000);
     je_rj(0);
     const int32_t in_block = code_length - 1;
 
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m32_imm32((uint32_t *)(&PC), (uint32_t)(dst + 1));
+    mov_m32_reg32(&g_r4300.jump_to_address, EBX);
+    mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(dst + 1));
     mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
     call_reg32(EAX);
 
@@ -216,7 +216,7 @@ void genjalr()
     free_all_registers();
     simplify_access();
     mov_eax_memoffs32((uint32_t *)dst->f.r.rs);
-    mov_memoffs32_eax((uint32_t *)&local_rs);
+    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
     gendelayslot();
 
@@ -226,20 +226,20 @@ void genjalr()
     else
         mov_m32_imm32(((uint32_t *)(dst - 1)->f.r.rd) + 1, 0);
 
-    mov_eax_memoffs32((uint32_t *)&local_rs);
-    mov_memoffs32_eax((uint32_t *)&last_addr);
+    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
+    mov_memoffs32_eax((uint32_t *)&g_r4300.last_addr);
 
     gencheck_interrupt_reg();
 
-    mov_eax_memoffs32((uint32_t *)&local_rs);
+    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
     mov_reg32_reg32(EBX, EAX);
     and_eax_imm32(0xFFFFF000);
     cmp_eax_imm32(dst_block->start & 0xFFFFF000);
     je_rj(0);
     const int32_t in_block = code_length - 1;
 
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m32_imm32((uint32_t *)(&PC), (uint32_t)(dst + 1));
+    mov_m32_reg32(&g_r4300.jump_to_address, EBX);
+    mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(dst + 1));
     mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
     call_reg32(EAX);
 
@@ -290,8 +290,8 @@ void genmfhi()
 #else
     int32_t rd1 = allocate_64_register1_w((uint32_t *)dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uint32_t *)dst->f.r.rd);
-    int32_t hi1 = allocate_64_register1((uint32_t *)&hi);
-    int32_t hi2 = allocate_64_register2((uint32_t *)&hi);
+    int32_t hi1 = allocate_64_register1((uint32_t *)&g_r4300.hi);
+    int32_t hi2 = allocate_64_register2((uint32_t *)&g_r4300.hi);
 
     mov_reg32_reg32(rd1, hi1);
     mov_reg32_reg32(rd2, hi2);
@@ -303,8 +303,8 @@ void genmthi()
 #ifdef INTERPRET_MTHI
     gencallinterp((uint32_t)MTHI, 0);
 #else
-    int32_t hi1 = allocate_64_register1_w((uint32_t *)&hi);
-    int32_t hi2 = allocate_64_register2_w((uint32_t *)&hi);
+    int32_t hi1 = allocate_64_register1_w((uint32_t *)&g_r4300.hi);
+    int32_t hi2 = allocate_64_register2_w((uint32_t *)&g_r4300.hi);
     int32_t rs1 = allocate_64_register1((uint32_t *)dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)dst->f.r.rs);
 
@@ -320,8 +320,8 @@ void genmflo()
 #else
     int32_t rd1 = allocate_64_register1_w((uint32_t *)dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uint32_t *)dst->f.r.rd);
-    int32_t lo1 = allocate_64_register1((uint32_t *)&lo);
-    int32_t lo2 = allocate_64_register2((uint32_t *)&lo);
+    int32_t lo1 = allocate_64_register1((uint32_t *)&g_r4300.lo);
+    int32_t lo2 = allocate_64_register2((uint32_t *)&g_r4300.lo);
 
     mov_reg32_reg32(rd1, lo1);
     mov_reg32_reg32(rd2, lo2);
@@ -333,8 +333,8 @@ void genmtlo()
 #ifdef INTERPRET_MTLO
     gencallinterp((uint32_t)MTLO, 0);
 #else
-    int32_t lo1 = allocate_64_register1_w((uint32_t *)&lo);
-    int32_t lo2 = allocate_64_register2_w((uint32_t *)&lo);
+    int32_t lo1 = allocate_64_register1_w((uint32_t *)&g_r4300.lo);
+    int32_t lo2 = allocate_64_register2_w((uint32_t *)&g_r4300.lo);
     int32_t rs1 = allocate_64_register1((uint32_t *)dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)dst->f.r.rs);
 
@@ -493,8 +493,8 @@ void genmult()
     gencallinterp((uint32_t)MULT, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
     rs = allocate_register((uint32_t *)dst->f.r.rs);
     rt = allocate_register((uint32_t *)dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
@@ -508,8 +508,8 @@ void genmultu()
     gencallinterp((uint32_t)MULTU, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
     rs = allocate_register((uint32_t *)dst->f.r.rs);
     rt = allocate_register((uint32_t *)dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
@@ -523,8 +523,8 @@ void gendiv()
     gencallinterp((uint32_t)DIV, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
     rs = allocate_register((uint32_t *)dst->f.r.rs);
     rt = allocate_register((uint32_t *)dst->f.r.rt);
     cmp_reg32_imm32(rt, 0);
@@ -541,8 +541,8 @@ void gendivu()
     gencallinterp((uint32_t)DIVU, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
     rs = allocate_register((uint32_t *)dst->f.r.rs);
     rt = allocate_register((uint32_t *)dst->f.r.rt);
     cmp_reg32_imm32(rt, 0);
@@ -568,7 +568,7 @@ void gendmultu()
 
     mov_eax_memoffs32((uint32_t *)dst->f.r.rs);
     mul_m32((uint32_t *)dst->f.r.rt); // EDX:EAX = temp1
-    mov_memoffs32_eax((uint32_t *)(&lo));
+    mov_memoffs32_eax((uint32_t *)(&g_r4300.lo));
 
     mov_reg32_reg32(EBX, EDX); // EBX = temp1>>32
     mov_eax_memoffs32((uint32_t *)dst->f.r.rs);
@@ -582,7 +582,7 @@ void gendmultu()
 
     add_reg32_reg32(EBX, EAX);
     adc_reg32_imm32(ECX, 0); // ECX:EBX = result2
-    mov_m32_reg32((uint32_t *)(&lo) + 1, EBX);
+    mov_m32_reg32((uint32_t *)(&g_r4300.lo) + 1, EBX);
 
     mov_reg32_reg32(ESI, EDX); // ESI = temp3>>32
     mov_eax_memoffs32((uint32_t *)(dst->f.r.rs) + 1);
@@ -592,8 +592,8 @@ void gendmultu()
 
     add_reg32_reg32(EAX, ECX);
     adc_reg32_imm32(EDX, 0); // EDX:EAX = result3
-    mov_memoffs32_eax((uint32_t *)(&hi));
-    mov_m32_reg32((uint32_t *)(&hi) + 1, EDX);
+    mov_memoffs32_eax((uint32_t *)(&g_r4300.hi));
+    mov_m32_reg32((uint32_t *)(&g_r4300.hi) + 1, EDX);
 #endif
 }
 

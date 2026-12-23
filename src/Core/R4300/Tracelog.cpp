@@ -57,12 +57,12 @@ void log_bin(uint32_t pc, uint32_t w)
     HEX8(w);
     INSTOPERAND &o = decode.operand;
     // n�͌ォ��f�R�[�h����΂킩��
-#define REGCPU(n) HEX8(reg[n])
+#define REGCPU(n) HEX8(g_r4300.reg[n])
 #define REGCPU2(n, m)                                                                                                  \
     REGCPU(n);                                                                                                         \
     REGCPU(m);
     // 10�i��
-#define REGFPU(n) HEX8(*(uint32_t *)reg_cop1_simple[n])
+#define REGFPU(n) HEX8(*(uint32_t *)g_r4300.reg_cop1_simple[n])
 #define REGFPU2(n, m)                                                                                                  \
     REGFPU(n);                                                                                                         \
     REGFPU(m)
@@ -96,19 +96,19 @@ void log_bin(uint32_t pc, uint32_t w)
         REGCPU2(o.i.rs, o.i.rt);
         break;
     case INSTF_ADDRW:
-        HEX8(reg[o.i.rs] + (int16_t)o.i.immediate);
+        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
         REGCPU(o.i.rt);
         break;
     case INSTF_ADDRR:
-        HEX8(reg[o.i.rs] + (int16_t)o.i.immediate);
+        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
         NONE;
         break;
     case INSTF_LFW:
-        HEX8(reg[o.lf.base] + (int16_t)o.lf.offset);
+        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
         REGFPU(o.lf.ft);
         break;
     case INSTF_LFR:
-        HEX8(reg[o.lf.base] + (int16_t)o.lf.offset);
+        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
         NONE;
         break;
     case INSTF_R1:
@@ -205,7 +205,7 @@ void log(uint32_t pc, uint32_t w)
             *(p++) = *l;                                                                                               \
         }                                                                                                              \
         *(p++) = '=';                                                                                                  \
-        HEX8(reg[n]);                                                                                                  \
+        HEX8(g_r4300.reg[n]);                                                                                          \
     }
 #define REGCPU2(n, m)                                                                                                  \
     REGCPU(n);                                                                                                         \
@@ -220,7 +220,7 @@ void log(uint32_t pc, uint32_t w)
     *(p++) = x[(n) / 10];                                                                                              \
     *(p++) = x[(n) % 10];                                                                                              \
     *(p++) = '=';                                                                                                      \
-    p += snprintf(p, sizeof(traceLoggingBuf) - (p - traceLoggingBuf), "%f", *reg_cop1_simple[n])
+    p += snprintf(p, sizeof(traceLoggingBuf) - (p - traceLoggingBuf), "%f", *g_r4300.reg_cop1_simple[n])
 #define REGFPU2(n, m)                                                                                                  \
     REGFPU(n);                                                                                                         \
     if ((n) != (m))                                                                                                    \
@@ -230,7 +230,7 @@ void log(uint32_t pc, uint32_t w)
     }
 #define C *(p++) = ','
 
-    if (delay_slot)
+    if (g_r4300.delay_slot)
     {
         *(p++) = '#';
     }
@@ -261,7 +261,7 @@ void log(uint32_t pc, uint32_t w)
     case INSTF_ADDRR:
         *(p++) = '@';
         *(p++) = '=';
-        HEX8(reg[o.i.rs] + (int16_t)o.i.immediate);
+        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
         break;
     case INSTF_LFW:
         REGFPU(o.lf.ft);
@@ -269,7 +269,7 @@ void log(uint32_t pc, uint32_t w)
     case INSTF_LFR:
         *(p++) = '@';
         *(p++) = '=';
-        HEX8(reg[o.lf.base] + (int16_t)o.lf.offset);
+        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
         break;
     case INSTF_R1:
         REGCPU(o.r.rd);
@@ -315,11 +315,11 @@ void tracelog_log_pure()
 {
     if (!use_binary)
     {
-        log(interp_addr, vr_op);
+        log(g_r4300.interp_addr, g_r4300.vr_op);
     }
     else
     {
-        log_bin(interp_addr, vr_op);
+        log_bin(g_r4300.interp_addr, g_r4300.vr_op);
     }
 }
 
@@ -329,14 +329,14 @@ void tracelog_log_interp_ops()
     {
         if (!use_binary)
         {
-            log(PC->addr, PC->src);
+            log(g_r4300.PC->addr, g_r4300.PC->src);
         }
         else
         {
-            log_bin(PC->addr, PC->src);
+            log_bin(g_r4300.PC->addr, g_r4300.PC->src);
         }
     }
-    PC->s_ops();
+    g_r4300.PC->s_ops();
 }
 
 void tl_start(std::filesystem::path path, bool binary, bool append)
@@ -345,7 +345,7 @@ void tl_start(std::filesystem::path path, bool binary, bool append)
     IOUtils::path_fopen_s(log_file, path, "wb");
 
     enabled = true;
-    if (interpcore == 0)
+    if (g_r4300.interpcore == 0)
     {
         vr_recompile(UINT32_MAX);
     }

@@ -33,8 +33,6 @@ typedef struct _tlb
     uint32_t phys_odd;
 } tlb;
 
-extern uint32_t tlb_LUT_r[0x100000];
-extern uint32_t tlb_LUT_w[0x100000];
 void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writable);
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w);
 int32_t probe_nop(uint32_t address);

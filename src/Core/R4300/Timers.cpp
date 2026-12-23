@@ -70,7 +70,7 @@ static float get_rate_per_second_from_deltas(const std::span<CoreTimerDelta> &ti
 
 void timer_on_speed_modifier_changed()
 {
-    const double max_vi_s = g_ctx.vr_get_vis_per_second(ROM_HEADER.Country_code);
+    const double max_vi_s = g_ctx.vr_get_vis_per_second(g_r4300.rom.header.Country_code);
     timer.max_vi_s_ms = std::chrono::duration<double, std::milli>(
         1000.0 / (max_vi_s * static_cast<double>(g_core->cfg->fps_modifier) / 100));
 
@@ -138,7 +138,7 @@ static void timer_sleep(std::chrono::time_point<std::chrono::high_resolution_clo
 
 void timer_new_vi()
 {
-    if (g_core->cfg->max_lag != 0 && lag_count >= g_core->cfg->max_lag)
+    if (g_core->cfg->max_lag != 0 && g_r4300.lag_count >= g_core->cfg->max_lag)
     {
         g_core->callbacks.lag_limit_exceeded();
     }
