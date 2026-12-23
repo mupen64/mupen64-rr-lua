@@ -2270,8 +2270,10 @@ inline void draw_text_runs(Painter *painter, const std::vector<TextRun> &runs, I
             cache.add(key, std::move(new_layout));
         }
 
+        // HACK: Wine's aliased glyph renderer can crash while scrolling text into view.
+        const bool antialiased = run.antialiased || g_main_ctx.wine;
         painter->target->SetTextAntialiasMode(
-            run.antialiased ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
+            antialiased ? D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE : D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
         if (!run.fit)
         {
             painter->target->DrawTextLayout(D2D1::Point2F(run.rect.left, run.rect.top), layout, brush, run.options);
