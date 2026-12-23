@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "EmuAction.hpp"
+#include "Models/EmuAction.hpp"
 
 #include <algorithm>
 #include <utility>
 
-#include "EmuActionParam.hpp"
-#include "EmuShortcut.hpp"
+#include "Models/EmuActionParam.hpp"
+#include "Models/EmuShortcut.hpp"
 
 #include <QDebug>
 #include <QJSEngine>

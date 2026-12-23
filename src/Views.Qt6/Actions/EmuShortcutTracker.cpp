@@ -16,9 +16,9 @@
 #include <QWindow>
 
 #include "ActionScope.hpp"
-#include "EmuAction.hpp"
-#include "EmuActionManager.hpp"
-#include "EmuShortcut.hpp"
+#include "Models/EmuAction.hpp"
+#include "Models/EmuActionManager.hpp"
+#include "Models/EmuShortcut.hpp"
 #include "KeyMapping.hpp"
 
 namespace

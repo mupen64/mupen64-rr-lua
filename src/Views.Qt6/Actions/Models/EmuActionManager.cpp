@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "EmuActionManager.hpp"
-#include "EmuAction.hpp"
-#include "EmuMenu.hpp"
-#include "EmuShortcut.hpp"
+#include "Models/EmuActionManager.hpp"
+#include "Models/EmuAction.hpp"
+#include "Models/EmuMenu.hpp"
+#include "Models/EmuShortcut.hpp"
 #include "EmuShortcutModel.hpp"
 #include "EmuShortcutTracker.hpp"
 

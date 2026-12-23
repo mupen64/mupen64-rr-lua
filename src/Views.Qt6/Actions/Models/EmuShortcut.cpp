@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "EmuShortcut.hpp"
+#include "Models/EmuShortcut.hpp"
 #include "KeyMapping.hpp"
 
 #include <algorithm>

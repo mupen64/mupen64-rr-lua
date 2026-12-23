@@ -9,10 +9,10 @@
 #include <QQmlListProperty>
 #include <QStringList>
 
-#include "EmuAction.hpp"
-#include "EmuActionManager.hpp"
-#include "EmuMenu.hpp"
-#include "EmuShortcut.hpp"
+#include "Models/EmuAction.hpp"
+#include "Models/EmuActionManager.hpp"
+#include "Models/EmuMenu.hpp"
+#include "Models/EmuShortcut.hpp"
 
 namespace
 {

@@ -11,7 +11,7 @@
 #include <QQmlParserStatus>
 #include <qqmlintegration.h>
 
-#include "EmuMenu.hpp"
+#include "Models/EmuMenu.hpp"
 
 /**
  * @brief Instantiates a sequence of `EmuActionElement`s using an integer model.

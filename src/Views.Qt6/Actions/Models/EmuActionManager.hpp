@@ -17,8 +17,8 @@
 #include <QVariantMap>
 #include <qqmlintegration.h>
 
-#include "EmuAction.hpp"
-#include "EmuMenu.hpp"
+#include "Models/EmuAction.hpp"
+#include "Models/EmuMenu.hpp"
 #include "EmuMenuModel.hpp"
 #include "EmuShortcutModel.hpp"
 

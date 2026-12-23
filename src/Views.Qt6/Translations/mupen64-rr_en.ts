@@ -391,17 +391,17 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Restart</translation>
     </message>
     <message id="shortcut.mouse.middle">
-        <location filename="../Actions/EmuShortcut.cpp" line="64"/>
+        <location filename="../Actions/Models/EmuShortcut.cpp" line="64"/>
         <source>Middle Mouse</source>
         <translation>Middle Mouse</translation>
     </message>
     <message id="shortcut.mouse.back">
-        <location filename="../Actions/EmuShortcut.cpp" line="67"/>
+        <location filename="../Actions/Models/EmuShortcut.cpp" line="67"/>
         <source>Mouse Back</source>
         <translation>Mouse Back</translation>
     </message>
     <message id="shortcut.mouse.forward">
-        <location filename="../Actions/EmuShortcut.cpp" line="70"/>
+        <location filename="../Actions/Models/EmuShortcut.cpp" line="70"/>
         <source>Mouse Forward</source>
         <translation>Mouse Forward</translation>
     </message>
@@ -632,7 +632,7 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Script stopped: %1</translation>
     </message>
     <message id="mupen64">
-        <location filename="../Actions/EmuActionManager.hpp" line="49"/>
+        <location filename="../Actions/Models/EmuActionManager.hpp" line="49"/>
         <source>Mupen64</source>
         <translation>Mupen64</translation>
     </message>

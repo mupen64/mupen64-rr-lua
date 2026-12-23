@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "EmuActionRepeater.hpp"
+#include "Models/EmuActionRepeater.hpp"
 
 #include <utility>
 

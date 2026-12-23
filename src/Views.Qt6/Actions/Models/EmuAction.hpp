@@ -14,9 +14,9 @@
 #include <QVariant>
 #include <qqmlintegration.h>
 
-#include "EmuActionParam.hpp"
-#include "EmuMenu.hpp"
-#include "EmuShortcut.hpp"
+#include "Models/EmuActionParam.hpp"
+#include "Models/EmuMenu.hpp"
+#include "Models/EmuShortcut.hpp"
 
 /**
  * @brief An action.
