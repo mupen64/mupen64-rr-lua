@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <utility>
 
 namespace
@@ -119,6 +120,25 @@ void PaintImageQueue::destroy(PaintImageId id, bool drawn)
 void PaintImageQueue::swapOps(PaintImageQueue &other)
 {
     std::swap(m_ops, other.m_ops);
+    recycleBuffers();
+}
+
+void PaintImageQueue::moveOpsTo(PaintImageQueue &other)
+{
+    if (&other == this) return;
+    std::ranges::move(m_ops, std::back_inserter(other.m_ops));
+    m_ops.clear();
+}
+
+void PaintImageQueue::moveSpareBuffersTo(PaintImageQueue &other)
+{
+    if (&other == this) return;
+    std::ranges::move(m_spareBuffers, std::back_inserter(other.m_spareBuffers));
+    m_spareBuffers.clear();
+}
+
+void PaintImageQueue::clearOps()
+{
     recycleBuffers();
 }
 

@@ -63,6 +63,15 @@ class PaintImageQueue
      */
     void swapOps(PaintImageQueue &other);
 
+    /** @brief Moves this queue's pending operations to the end of other's. */
+    void moveOpsTo(PaintImageQueue &other);
+
+    /** @brief Moves this queue's unused buffers to other, for its next paints. */
+    void moveSpareBuffersTo(PaintImageQueue &other);
+
+    /** @brief Drops all operations, keeping their buffers for reuse; call once they have been replayed. */
+    void clearOps();
+
     /**
      * @brief Applies the pending operations to store's images, in order.
      * @note Call from prePaint(); beginCanvas and endCanvas wrap the renderer's beginCanvasPainting() and
