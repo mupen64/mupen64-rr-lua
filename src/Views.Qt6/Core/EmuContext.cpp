@@ -806,7 +806,7 @@ void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &
     m_lua_last_controller_data[controller] = input;
 }
 
-void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
+bool EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
 {
     if (QThread::currentThread() == thread())
     {
@@ -816,7 +816,7 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
             enabled = m_gui_dispatch_enabled;
         }
         if (enabled) fn();
-        return;
+        return enabled;
     }
 
     // the invocation owns a copy of fn, as disableGuiDispatch() can release this thread before the GUI runs it
@@ -825,7 +825,7 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
     {
         // checked and registered under one lock, so disableGuiDispatch() can't miss this invocation
         std::lock_guard lock(m_gui_dispatch_mutex);
-        if (!m_gui_dispatch_enabled) return;
+        if (!m_gui_dispatch_enabled) return false;
         m_gui_invocations.push_back(invocation);
     }
 
@@ -839,11 +839,10 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
         std::lock_guard lock(m_gui_dispatch_mutex);
         if (invocation->finished) return;
         invocation->finished = true;
-        invocation->done.set_value();
+        invocation->done.set_value(true);
         std::erase(m_gui_invocations, invocation);
     });
-    // wait() rather than get(): if this object is destroyed first, the queued call is dropped and its promise broken
-    future.wait();
+    return future.get();
 }
 
 void EmuContext::emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn)
@@ -863,7 +862,7 @@ void EmuContext::closePendingRequests()
         {
             if (invocation->finished) continue;
             invocation->finished = true;
-            invocation->done.set_value();
+            invocation->done.set_value(false);
         }
         m_gui_invocations.clear();
         dialogs = std::exchange(m_pending_dialogs, {});
