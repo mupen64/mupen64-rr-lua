@@ -33,10 +33,10 @@ namespace QtWindowAPI
 const M64RRSpec::WindowingAPI &functions()
 {
     static const M64RRSpec::WindowingAPI s_instance{
-        .new_gl_context = new_gl_context,
-        .free_gl_context = free_gl_context,
-        .gl_make_current = gl_make_current,
-        .gl_get_proc_address = gl_get_proc_address,
+        .new_gl_context = newGlContext,
+        .free_gl_context = freeGlContext,
+        .gl_make_current = glMakeCurrent,
+        .gl_get_proc_address = glGetProcAddress,
     };
     return s_instance;
 }
@@ -46,82 +46,81 @@ const M64RRSpec::WindowingAPI &functions()
  * @note The provided context is offscreen, and thus may not have a default framebuffer.
  *
  * @param format The surface format to use.
- * @param context_out The context will be returned through this pointer. It cannot be null.
- * @return A result. If the result is GraphicsResult::Ok, the pointer written to `context_out` will be valid.
+ * @param contextOut The context will be returned through this pointer. It cannot be null.
+ * @return A result. If the result is GraphicsResult::Ok, the pointer written to `contextOut` will be valid.
  */
-M64RRSpec::GraphicsResult new_gl_context(M64RRSpec::GLSurfaceFormat *format, M64RRSpec::GLContext **context_out)
+M64RRSpec::GraphicsResult newGlContext(M64RRSpec::GLSurfaceFormat *format, M64RRSpec::GLContext **contextOut)
 {
-    if (format == nullptr || context_out == nullptr) return M64RRSpec::GraphicsResult::InvalidArgument;
+    if (format == nullptr || contextOut == nullptr) return M64RRSpec::GraphicsResult::InvalidArgument;
 
-    QThread *dst_thread = QThread::currentThread();
+    QThread *dstThread = QThread::currentThread();
     std::promise<std::expected<M64RRSpec::GLContext *, M64RRSpec::GraphicsResult>> promise;
     auto future = promise.get_future();
 
-    QMetaObject::invokeMethod(
-        qGuiApp, [format, context_out, dst_thread, promise = std::move(promise)]() mutable -> void {
-            QSurfaceFormat qt_format;
+    QMetaObject::invokeMethod(qGuiApp, [format, contextOut, dstThread, promise = std::move(promise)]() mutable -> void {
+        QSurfaceFormat qtFormat;
 
-            // copy plugin's surface format to Qt
-            if (format->major_version >= 0) qt_format.setMajorVersion(format->major_version);
-            if (format->minor_version >= 0) qt_format.setMinorVersion(format->minor_version);
-            switch (format->context_type)
-            {
-            case M64RRSpec::GLContextType::OpenGLCore:
-                qt_format.setRenderableType(QSurfaceFormat::OpenGL);
-                qt_format.setProfile(QSurfaceFormat::CoreProfile);
-                break;
-            case M64RRSpec::GLContextType::OpenGLCompat:
-                qt_format.setRenderableType(QSurfaceFormat::OpenGL);
-                qt_format.setProfile(QSurfaceFormat::CompatibilityProfile);
-                break;
-            case M64RRSpec::GLContextType::OpenGLES:
-                qt_format.setRenderableType(QSurfaceFormat::OpenGLES);
-                break;
-            default:
-                break;
-            }
+        // copy plugin's surface format to Qt
+        if (format->major_version >= 0) qtFormat.setMajorVersion(format->major_version);
+        if (format->minor_version >= 0) qtFormat.setMinorVersion(format->minor_version);
+        switch (format->context_type)
+        {
+        case M64RRSpec::GLContextType::OpenGLCore:
+            qtFormat.setRenderableType(QSurfaceFormat::OpenGL);
+            qtFormat.setProfile(QSurfaceFormat::CoreProfile);
+            break;
+        case M64RRSpec::GLContextType::OpenGLCompat:
+            qtFormat.setRenderableType(QSurfaceFormat::OpenGL);
+            qtFormat.setProfile(QSurfaceFormat::CompatibilityProfile);
+            break;
+        case M64RRSpec::GLContextType::OpenGLES:
+            qtFormat.setRenderableType(QSurfaceFormat::OpenGLES);
+            break;
+        default:
+            break;
+        }
 
-            if (format->red_bits >= 0) qt_format.setRedBufferSize(format->red_bits);
-            if (format->green_bits >= 0) qt_format.setGreenBufferSize(format->green_bits);
-            if (format->blue_bits >= 0) qt_format.setBlueBufferSize(format->blue_bits);
-            if (format->alpha_bits >= 0) qt_format.setAlphaBufferSize(format->alpha_bits);
+        if (format->red_bits >= 0) qtFormat.setRedBufferSize(format->red_bits);
+        if (format->green_bits >= 0) qtFormat.setGreenBufferSize(format->green_bits);
+        if (format->blue_bits >= 0) qtFormat.setBlueBufferSize(format->blue_bits);
+        if (format->alpha_bits >= 0) qtFormat.setAlphaBufferSize(format->alpha_bits);
 
-            if (format->depth_bits >= 0) qt_format.setDepthBufferSize(format->depth_bits);
-            if (format->stencil_bits >= 0) qt_format.setStencilBufferSize(format->stencil_bits);
+        if (format->depth_bits >= 0) qtFormat.setDepthBufferSize(format->depth_bits);
+        if (format->stencil_bits >= 0) qtFormat.setStencilBufferSize(format->stencil_bits);
 
-            if (format->msaa_samples >= 0) qt_format.setSamples(format->msaa_samples);
+        if (format->msaa_samples >= 0) qtFormat.setSamples(format->msaa_samples);
 
-            qt_format.setColorSpace(QColorSpace::SRgbLinear);
+        qtFormat.setColorSpace(QColorSpace::SRgbLinear);
 
-            // create surface and OpenGL context
-            std::unique_ptr<QOffscreenSurface> surface{new QOffscreenSurface};
-            surface->setFormat(qt_format);
-            surface->create();
+        // create surface and OpenGL context
+        std::unique_ptr<QOffscreenSurface> surface{new QOffscreenSurface};
+        surface->setFormat(qtFormat);
+        surface->create();
 
-            std::unique_ptr<QOpenGLContext> gl_context{new QOpenGLContext};
-            gl_context->setShareContext(QOpenGLContext::globalShareContext());
-            gl_context->setFormat(qt_format);
-            if (!gl_context->create())
-            {
-                promise.set_value(std::unexpected(M64RRSpec::GraphicsResult::GL_ContextCreationFailed));
-                return;
-            }
+        std::unique_ptr<QOpenGLContext> glContext{new QOpenGLContext};
+        glContext->setShareContext(QOpenGLContext::globalShareContext());
+        glContext->setFormat(qtFormat);
+        if (!glContext->create())
+        {
+            promise.set_value(std::unexpected(M64RRSpec::GraphicsResult::GL_ContextCreationFailed));
+            return;
+        }
 
-            // move to destination thread
-            gl_context->doneCurrent();
-            surface->moveToThread(dst_thread);
-            gl_context->moveToThread(dst_thread);
+        // move to destination thread
+        glContext->doneCurrent();
+        surface->moveToThread(dstThread);
+        glContext->moveToThread(dstThread);
 
-            promise.set_value(new M64RRSpec::GLContext{std::move(surface), std::move(gl_context)});
-        });
+        promise.set_value(new M64RRSpec::GLContext{std::move(surface), std::move(glContext)});
+    });
 
     auto result = future.get();
     if (!result.has_value()) return result.error();
 
-    auto *new_context = result.value();
-    new_context->context->makeCurrent(new_context->surface.get());
+    auto *newContext = result.value();
+    newContext->context->makeCurrent(newContext->surface.get());
 
-    *context_out = g_last_context = new_context;
+    *contextOut = g_last_context = newContext;
 
     return M64RRSpec::GraphicsResult::Ok;
 }
@@ -129,7 +128,7 @@ M64RRSpec::GraphicsResult new_gl_context(M64RRSpec::GLSurfaceFormat *format, M64
  * @brief Frees the provided OpenGL context.
  * @return Frees OpenGL context.
  */
-M64RRSpec::GraphicsResult free_gl_context(M64RRSpec::GLContext *context)
+M64RRSpec::GraphicsResult freeGlContext(M64RRSpec::GLContext *context)
 {
     if (context == nullptr) return M64RRSpec::GraphicsResult::InvalidArgument;
 
@@ -147,7 +146,7 @@ M64RRSpec::GraphicsResult free_gl_context(M64RRSpec::GLContext *context)
  * @brief Makes the provided OpenGL context current.
  * @note OpenGL is single threaded. Calls to this function should occur from at most one thread.
  */
-M64RRSpec::GraphicsResult gl_make_current(M64RRSpec::GLContext *context)
+M64RRSpec::GraphicsResult glMakeCurrent(M64RRSpec::GLContext *context)
 {
     if (context == nullptr) return M64RRSpec::GraphicsResult::InvalidArgument;
     g_last_context = context;
@@ -158,7 +157,7 @@ M64RRSpec::GraphicsResult gl_make_current(M64RRSpec::GLContext *context)
  * @brief Gets a pointer to an OpenGL function.
  * @note This must be called *after* a context is made current.
  */
-void *gl_get_proc_address(const char *symbol)
+void *glGetProcAddress(const char *symbol)
 {
     if (!g_last_context) return nullptr;
     return (void *)g_last_context->context->getProcAddress(symbol);

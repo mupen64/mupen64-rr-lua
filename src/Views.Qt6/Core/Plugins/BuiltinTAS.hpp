@@ -9,6 +9,8 @@
 
 namespace BuiltinTAS
 {
+// Plugin entry points keep the names that plugins export.
+// NOLINTBEGIN(readability-identifier-naming)
 namespace DummyVideo
 {
 void M64RRGetMetadata(M64RRSpec::PluginMetadata *);
@@ -58,6 +60,7 @@ void M64RRReadController(int32_t, unsigned char *);
 void M64RRGetKeys(int32_t, CoreButtons *);
 void M64RRSetKeys(int32_t, CoreButtons);
 } // namespace TASInput_Qt6
+// NOLINTEND(readability-identifier-naming)
 
 enum class PluginID : uint8_t
 {
@@ -78,6 +81,6 @@ enum class PluginID : uint8_t
  * @param symbol The symbol to look up.
  * @return void* A pointer to an internal function.
  */
-void *builtin_dlsym(PluginID id, const char *symbol);
+void *loadBuiltinFn(PluginID id, const char *symbol);
 
 } // namespace BuiltinTAS

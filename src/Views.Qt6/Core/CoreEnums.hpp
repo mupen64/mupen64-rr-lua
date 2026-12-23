@@ -21,6 +21,8 @@ class QmlCoreResult : public QObject
     QML_SINGLETON
     QML_NAMED_ELEMENT(CoreResult)
   public:
+    // Names match ::CoreResult.
+    // NOLINTBEGIN(readability-identifier-naming)
     enum Value
     {
         // Generic
@@ -120,10 +122,11 @@ class QmlCoreResult : public QObject
         // The core params are missing a critical component.
         IN_MissingComponent,
     };
+    // NOLINTEND(readability-identifier-naming)
     Q_ENUM(Value)
 
-    static Value from_core(::CoreResult result) { return (Value)(int)result; }
-    static ::CoreResult to_core(Value value) { return (::CoreResult)(int)value; }
+    static Value fromCore(::CoreResult result) { return (Value)(int)result; }
+    static ::CoreResult toCore(Value value) { return (::CoreResult)(int)value; }
 
     static std::optional<std::pair<QAnyStringView, QAnyStringView>> messageCpp(Value value);
 
@@ -157,8 +160,8 @@ class QmlCoreMessageTone : public QObject
     };
     Q_ENUM(Value)
 
-    static Value from_core(::CoreMessageTone result) { return (Value)(int)result; }
-    static ::CoreMessageTone to_core(Value value) { return (::CoreMessageTone)(int)value; }
+    static Value fromCore(::CoreMessageTone result) { return (Value)(int)result; }
+    static ::CoreMessageTone toCore(Value value) { return (::CoreMessageTone)(int)value; }
 };
 
 /**
@@ -178,8 +181,8 @@ class QmlCoreSpeedMode : public QObject
     };
     Q_ENUM(Value)
 
-    static Value from_core(::CoreSpeedMode result) { return (Value)(int)result; }
-    static ::CoreSpeedMode to_core(Value value) { return (::CoreSpeedMode)(int)value; }
+    static Value fromCore(::CoreSpeedMode result) { return (Value)(int)result; }
+    static ::CoreSpeedMode toCore(Value value) { return (::CoreSpeedMode)(int)value; }
 };
 
 /**
@@ -199,8 +202,8 @@ class QmlVCRStartFrom : public QObject
     };
     Q_FLAG(Value)
 
-    // static Value from_core(::CoreSpeedMode result) { return (Value)(int)result; }
-    // static ::CoreSpeedMode to_core(Value value) { return (::CoreSpeedMode)(int)value; }
+    // static Value fromCore(::CoreSpeedMode result) { return (Value)(int)result; }
+    // static ::CoreSpeedMode toCore(Value value) { return (::CoreSpeedMode)(int)value; }
 };
 
 /**
@@ -224,6 +227,6 @@ class QmlCoreVCRTask : public QObject
     };
     Q_ENUM(Value)
 
-    static Value from_core(::CoreVCRTask result) { return (Value)(int)result; }
-    static ::CoreVCRTask to_core(Value value) { return (::CoreVCRTask)(int)value; }
+    static Value fromCore(::CoreVCRTask result) { return (Value)(int)result; }
+    static ::CoreVCRTask toCore(Value value) { return (::CoreVCRTask)(int)value; }
 };

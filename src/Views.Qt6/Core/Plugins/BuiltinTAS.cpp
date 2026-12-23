@@ -57,7 +57,7 @@ static std::array<StrUtils::unordered_string_map<void *>, (size_t)PluginID::NumP
     },
 };
 
-void *builtin_dlsym(PluginID id, const char *symbol)
+void *loadBuiltinFn(PluginID id, const char *symbol)
 {
     if ((uint8_t)id > (uint8_t)PluginID::NumPlugins) throw std::logic_error("Invalid plugin ID");
 

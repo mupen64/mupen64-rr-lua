@@ -37,7 +37,7 @@
 #include "EmuContext.hpp"
 
 template <class T>
-static inline void load_core_function(Plugin &plugin, const char *symbol, std::function<std::remove_pointer_t<T>> &func)
+static inline void loadCoreFunction(Plugin &plugin, const char *symbol, std::function<std::remove_pointer_t<T>> &func)
 {
     auto pointer = (T)plugin.loadSymbol(symbol);
     if (pointer != nullptr)
@@ -51,14 +51,14 @@ static inline void load_core_function(Plugin &plugin, const char *symbol, std::f
     }
 }
 
-static size_t get_config_path(char *data, size_t size)
+static size_t getConfigPath(char *data, size_t size)
 {
     static const std::string s_configPath =
         QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation).toStdString();
 
     auto dir = QDir();
-    auto config_qstr = QString::fromStdString(s_configPath);
-    if (!dir.exists(config_qstr)) dir.mkpath(config_qstr);
+    auto configQstr = QString::fromStdString(s_configPath);
+    if (!dir.exists(configQstr)) dir.mkpath(configQstr);
 
     if (data == nullptr) return s_configPath.size() + 1;
     if (size < s_configPath.size() + 1) return 0;
@@ -92,11 +92,11 @@ Plugin::Plugin(BuiltinTAS::PluginID id) : m_lib(id), m_path()
 void Plugin::initCommon()
 {
     // metadata (required)
-    auto get_metadata = (M64RRSpec::PtrGetMetadata)loadSymbol("M64RRGetMetadata");
-    if (get_metadata == nullptr) throw std::invalid_argument("Provided plugin does not define M64RRGetMetadata");
+    auto getMetadata = (M64RRSpec::PtrGetMetadata)loadSymbol("M64RRGetMetadata");
+    if (getMetadata == nullptr) throw std::invalid_argument("Provided plugin does not define M64RRGetMetadata");
 
     M64RRSpec::PluginMetadata metadata;
-    get_metadata(&metadata);
+    getMetadata(&metadata);
 
     std::string_view name = {metadata.name, strnlen(metadata.name, sizeof(metadata.name))};
     m_name = name;
@@ -106,7 +106,7 @@ void Plugin::initCommon()
     m_process_event = (M64RRSpec::PtrProcessEvent)loadSymbol("M64RRProcessEvent");
 }
 
-void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void(M64RRSpec::PluginInit *)> &post_init)
+void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void(M64RRSpec::PluginInit *)> &postInit)
 {
     if (!m_process_event) return;
 
@@ -139,21 +139,21 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_init_data->rcp_counter = ctx->rcp_counter;
 
     m_init_data->get_effective_speed_mode = []() { return EmuContext::rawContext()->vr_get_effective_speed_mode(); };
-    m_init_data->config_path = get_config_path;
+    m_init_data->config_path = getConfigPath;
 
     m_init_data->request_size = nullptr;
     m_init_data->apply_input = [](uint8_t, CoreButtons) {};
 
-    if (post_init) post_init(m_init_data.get());
+    if (postInit) postInit(m_init_data.get());
 
-    M64RRSpec::Event init_event{
+    M64RRSpec::Event initEvent{
         .initiate =
             {
                 .type = M64RRSpec::Event::Type::Initiate,
                 .init = m_init_data.get(),
             },
     };
-    m_process_event(init_event);
+    m_process_event(initEvent);
 }
 
 void Plugin::bindFunctions(CoreParams &params)
@@ -174,17 +174,17 @@ void Plugin::bindFunctions(CoreParams &params)
         break;
     }
     case M64RRSpec::PluginType::Audio:
-        load_core_function<M64RRSpec::PtrAIDacrateChanged>(
+        loadCoreFunction<M64RRSpec::PtrAIDacrateChanged>(
             *this, "M64RRAIDacrateChanged", params.audio_ai_dacrate_changed);
-        load_core_function<M64RRSpec::PtrAILenChanged>(*this, "M64RRAILenChanged", params.audio_ai_len_changed);
+        loadCoreFunction<M64RRSpec::PtrAILenChanged>(*this, "M64RRAILenChanged", params.audio_ai_len_changed);
         break;
     case M64RRSpec::PluginType::Input:
-        load_core_function<M64RRSpec::PtrGetKeys>(*this, "M64RRGetKeys", params.input_get_keys);
-        load_core_function<M64RRSpec::PtrSetKeys>(*this, "M64RRSetKeys", params.input_set_keys);
-        load_core_function<M64RRSpec::PtrReadController>(*this, "M64RRReadController", params.input_read_controller);
+        loadCoreFunction<M64RRSpec::PtrGetKeys>(*this, "M64RRGetKeys", params.input_get_keys);
+        loadCoreFunction<M64RRSpec::PtrSetKeys>(*this, "M64RRSetKeys", params.input_set_keys);
+        loadCoreFunction<M64RRSpec::PtrReadController>(*this, "M64RRReadController", params.input_read_controller);
         break;
     case M64RRSpec::PluginType::RSP:
-        load_core_function<M64RRSpec::PtrDoRSPCycles>(*this, "M64RRDoRSPCycles", params.rsp_do_rsp_cycles);
+        loadCoreFunction<M64RRSpec::PtrDoRSPCycles>(*this, "M64RRDoRSPCycles", params.rsp_do_rsp_cycles);
         break;
     }
 }
@@ -207,7 +207,7 @@ void *Plugin::loadSymbol(const char *symbol) const
                 return nullptr;
             }
         },
-        [=](BuiltinTAS::PluginID id) -> void * { return BuiltinTAS::builtin_dlsym(id, symbol); },
+        [=](BuiltinTAS::PluginID id) -> void * { return BuiltinTAS::loadBuiltinFn(id, symbol); },
     };
     return std::visit(visitor, m_lib);
 }
