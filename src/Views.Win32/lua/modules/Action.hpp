@@ -38,7 +38,8 @@ template <typename F> static auto dispatch_callback(const std::weak_ptr<LuaRealm
     }
 }
 
-static const char *check_action_id(lua_State *L, int index, bool allow_filter = false, ActionManager::ActionAddParams *registration = nullptr)
+static std::string check_action_id(
+    lua_State *L, int index, bool allow_filter = false, ActionManager::ActionAddParams *registration = nullptr)
 {
     size_t length;
     const auto value = luaL_checklstring(L, index, &length);
@@ -397,7 +398,7 @@ static std::pair<ActionManager::ActionAddParams, std::vector<ActionParamMeta>> c
                 lua_freecallback(L, meta.get_initial_value);
                 lua_freecallback(L, meta.get_hints);
             }
-            std::erase(realm.registered_actions, path);
+            realm.registered_actions.erase(path);
             realm.param_meta_map.erase(path);
         });
     };
@@ -424,13 +425,13 @@ static int add(lua_State *L)
     return 1;
 }
 
-static void push_action_path(lua_State *L, const std::string &id)
+static void push_action_path(
+    lua_State *L, const std::string &id, const decltype(LuaRealm::registered_actions) &registered_actions)
 {
     if (std::string_view(lua_tostring(L, 1)).contains('>'))
     {
-        const auto lua = LuaRealmManager::instance().get_by_state(L);
-        const auto it = lua->registered_actions.find(id);
-        if (it != lua->registered_actions.end())
+        const auto it = registered_actions.find(id);
+        if (it != registered_actions.end())
         {
             lua_pushstring(L, it->second.c_str());
             return;
@@ -443,15 +444,14 @@ static int remove(lua_State *L)
 {
     const auto filter = check_action_id(L, 1, true);
 
+    const auto registered_actions = LuaRealmManager::instance().get_by_state(L)->registered_actions;
     const auto removed_actions = LuaThread::on_ui([&] { return ActionManager::remove(filter); });
 
     lua_newtable(L);
     size_t i = 1;
     for (const auto &action : removed_actions)
     {
-        push_action_path(L, action);
-        lua->registered_actions.erase(action);
-        lua->param_meta_map.erase(action);
+        push_action_path(L, action, registered_actions);
         lua_seti(L, -2, i++);
     }
 
@@ -588,12 +588,13 @@ static int get_actions_matching_filter(lua_State *L)
 {
     const auto filter = check_action_id(L, 1, true);
     const auto actions = LuaThread::on_ui([&] { return ActionManager::get_actions_matching_filter(filter); });
+    const auto lua = LuaRealmManager::instance().get_by_state(L);
 
     lua_newtable(L);
     size_t i = 1;
     for (const auto &action : actions)
     {
-        push_action_path(L, action);
+        push_action_path(L, action, lua->registered_actions);
         lua_seti(L, -2, i++);
     }
 
