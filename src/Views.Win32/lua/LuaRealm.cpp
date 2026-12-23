@@ -143,7 +143,7 @@ void LuaRealm::stop()
     for (const auto &window : env->windows) window->renderer->pre_shutdown();
 
     ActionManager::begin_batch_work();
-    for (const auto &action : env->registered_actions)
+    for (const auto &[action, original] : env->registered_actions)
     {
         ActionManager::remove(action);
     }

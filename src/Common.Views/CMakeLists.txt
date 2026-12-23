@@ -15,6 +15,7 @@ add_library(Mupen64RR_Common_Views STATIC
     "include/Common.Views/Messages.hpp"
     "include/Common.Views/Messenger.hpp"
     "include/Common.Views/ActionManager.hpp"
+    "include/Common.Views/LegacyActionPath.hpp"
     "include/Common.Views/Resampler.hpp"
     "include/Common.Views/Encoder.hpp"
     "include/Common.Views/IDialogService.hpp"

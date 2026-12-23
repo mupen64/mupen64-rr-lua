@@ -183,7 +183,8 @@ static std::vector<std::string> update_display_names(const std::vector<ActionPtr
     for (const auto &action : actions)
     {
         if (!action->registered) continue;
-        const auto &name = action->segments.back();
+        const auto &menu = action->add_params.menu_segments;
+        const auto &name = menu.empty() ? action->segments.back() : menu.back().label;
         std::string display_name = name;
 
         const bool has_parameters = !action->add_params.params.empty();
@@ -397,6 +398,19 @@ bool ActionManager::associate_hotkey(const action_path &path, const Hotkey &hotk
     return true;
 }
 
+static const ActionManager::MenuSegment *get_category(const action_path &path)
+{
+    const auto depth = ActionManager::get_segments(path).size();
+    if (!depth || path.contains('*')) return nullptr;
+
+    for (const auto &child : get_action_ptrs_matching_filter(path + ".*"))
+    {
+        const auto &menu = child->add_params.menu_segments;
+        if (menu.size() > depth) return &menu[depth - 1];
+    }
+    return nullptr;
+}
+
 std::string ActionManager::get_display_name(const action_filter &filter, bool ignore_override)
 {
     const auto actions = get_action_ptrs_matching_filter(filter);
@@ -406,6 +420,7 @@ std::string ActionManager::get_display_name(const action_filter &filter, bool ig
         const auto segments = get_segments(filter);
         if (segments.empty()) return {};
 
+        if (const auto *category = get_category(filter)) return category->label;
         const auto friendly_name = I18n::get().get(filter);
         return friendly_name == filter ? segments.back() : friendly_name;
     }
@@ -466,13 +481,10 @@ bool ActionManager::get_has_separator(const action_path &path)
 {
     const auto action = get_single_action_ptr_matching_path(path);
 
-    if (!action)
-    {
-        g_view_logger->error("ActionManager::get_has_separator: '{}' didn't resolve to an action", path);
-        return false;
-    }
+    if (action) return action->add_params.has_separator;
 
-    return action->add_params.has_separator;
+    const auto *category = get_category(path);
+    return category && category->has_separator;
 }
 
 bool ActionManager::get_menu_hidden(const action_path &path)
