@@ -1147,19 +1147,28 @@ function memory.readdwordsigned(address) end
 ---@return integer
 function memory.readdword(address) end
 
----Reads a signed qword (8 bytes) from memory at `address` and returns it as a table of the upper and lower 4 bytes.
+---Reads a qword from the emulator's raw memory layout, returning the most significant word first.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.readqword2` for N64 byte order.
 ---@nodiscard
 ---@param address integer
 ---@return qword
 function memory.readqwordsigned(address) end
 
----Reads an unsigned qword (8 bytes) from memory at `address` and returns it as a table of the upper and lower 4 bytes.
+---Reads a qword from the emulator's raw memory layout, returning the most significant word first.
+---Errors if the address is out of bounds.
+---@deprecated Use `memory.readqword2` for N64 byte order.
+---@nodiscard
+---@param address integer
+---@return qword
+function memory.readqword(address) end
+
+---Reads eight consecutive bytes in N64 byte order, returning the most significant word first.
 ---Errors if the address is out of bounds.
 ---@nodiscard
 ---@param address integer
----@return [integer, integer]
-function memory.readqword(address) end
+---@return qword
+function memory.readqword2(address) end
 
 ---Reads a float (4 bytes) from memory at `address` and returns it.
 ---Errors if the address is out of bounds.
@@ -1168,15 +1177,23 @@ function memory.readqword(address) end
 ---@return number
 function memory.readfloat(address) end
 
----Reads a double (8 bytes) from memory at `address` and returns it.
+---Reads a double from the emulator's raw memory layout.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.readdouble2` for N64 byte order.
 ---@nodiscard
 ---@param address integer
 ---@return number
 function memory.readdouble(address) end
 
----Reads `size` bytes from memory at `address` and returns them.
----The memory is treated as signed if `size` is is negative.
+---Reads a double (8 bytes) from memory at `address` in N64 byte order.
+---Errors if the address is out of bounds.
+---@nodiscard
+---@param address integer
+---@return number
+function memory.readdouble2(address) end
+
+---Reads `size` bytes from memory at `address`.
+---Negative sizes select signed integers. Sizes 8 and -8 return a qword from the raw memory layout.
 ---Errors if the address is out of bounds.
 ---@nodiscard
 ---@param address integer
@@ -1205,12 +1222,20 @@ function memory.writeword(address, data) end
 ---@return nil
 function memory.writedword(address, data) end
 
----Writes an unsigned qword consisting of a table with the upper and lower 4 bytes to memory at `address`.
+---Writes a qword to the emulator's raw memory layout, with the most significant word first in `data`.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.writeqword2` for N64 byte order.
 ---@param address integer
 ---@param data qword
 ---@return nil
 function memory.writeqword(address, data) end
+
+---Writes eight consecutive bytes in N64 byte order, with the most significant word first in `data`.
+---Errors if the address is out of bounds.
+---@param address integer
+---@param data qword
+---@return nil
+function memory.writeqword2(address, data) end
 
 ---Writes a float to memory at `address`.
 ---Errors if the address is out of bounds.
@@ -1219,15 +1244,23 @@ function memory.writeqword(address, data) end
 ---@return nil
 function memory.writefloat(address, data) end
 
----Writes a double to memory at `address`.
+---Writes a double to the emulator's raw memory layout.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.writedouble2` for N64 byte order.
 ---@param address integer
 ---@param data number
 ---@return nil
 function memory.writedouble(address, data) end
 
+---Writes a double to memory at `address` in N64 byte order.
+---Errors if the address is out of bounds.
+---@param address integer
+---@param data number
+---@return nil
+function memory.writedouble2(address, data) end
+
 ---Writes `size` bytes to memory at `address`.
----The memory is treated as signed if `size` is is negative.
+---Sizes 8 and -8 take a qword and write to the raw memory layout.
 ---Errors if the address is out of bounds.
 ---@param address integer
 ---@param size 1|2|4|8|-1|-2|-4|-8

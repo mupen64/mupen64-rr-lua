@@ -68,7 +68,7 @@ const luaL_Reg EMU_FUNCS[] = {{"console", LuaCore::Emu::ConsoleWriteLua}, {"stat
 
     {NULL, NULL}};
 
-const luaL_Reg MEMORY_FUNCS[] = { // memory conversion functions
+const luaL_Reg MEMORY_FUNCS[] = {// memory conversion functions
     {"inttofloat", LuaCore::Memory::int_to_float}, {"inttodouble", LuaCore::Memory::int_to_double},
     {"floattoint", LuaCore::Memory::float_to_int}, {"doubletoint", LuaCore::Memory::double_to_int},
     {"qwordtonumber", LuaCore::Memory::qword_to_number},
@@ -76,13 +76,15 @@ const luaL_Reg MEMORY_FUNCS[] = { // memory conversion functions
     {"readbyte", LuaCore::Memory::read_byte}, {"readbytesigned", LuaCore::Memory::read_byte_signed},
     {"readword", LuaCore::Memory::read_word}, {"readwordsigned", LuaCore::Memory::read_word_signed},
     {"readdword", LuaCore::Memory::read_dword}, {"readdwordsigned", LuaCore::Memory::read_dword_signed},
-    {"readqword", LuaCore::Memory::read_qword}, {"readqwordsigned", LuaCore::Memory::read_qword_signed},
-    {"readfloat", LuaCore::Memory::read_float}, {"readdouble", LuaCore::Memory::read_double},
+    {"readqword", LuaCore::Memory::read_qword<false>}, {"readqwordsigned", LuaCore::Memory::read_qword_signed},
+    {"readqword2", LuaCore::Memory::read_qword<>}, {"readfloat", LuaCore::Memory::read_float},
+    {"readdouble", LuaCore::Memory::read_double<false>}, {"readdouble2", LuaCore::Memory::read_double<>},
     {"readsize", LuaCore::Memory::read_size},
 
     {"writebyte", LuaCore::Memory::write_byte}, {"writeword", LuaCore::Memory::write_word},
-    {"writedword", LuaCore::Memory::write_dword}, {"writeqword", LuaCore::Memory::write_qword},
-    {"writefloat", LuaCore::Memory::write_float}, {"writedouble", LuaCore::Memory::write_double},
+    {"writedword", LuaCore::Memory::write_dword}, {"writeqword", LuaCore::Memory::write_qword<false>},
+    {"writeqword2", LuaCore::Memory::write_qword<>}, {"writefloat", LuaCore::Memory::write_float},
+    {"writedouble", LuaCore::Memory::write_double<false>}, {"writedouble2", LuaCore::Memory::write_double<>},
     {"writesize", LuaCore::Memory::write_size},
 
     {"recompile", LuaCore::Memory::recompile}, {"recompilenextall", LuaCore::Memory::recompile_all},

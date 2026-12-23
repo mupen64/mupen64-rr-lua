@@ -20,14 +20,14 @@ namespace LuaInternal
 namespace
 {
 
-template <class T> T readGeneric(uint32_t addr)
+template <class T, bool n64Order = true> T readGeneric(uint32_t addr)
 {
     auto *ctx = EmuContext::rawContext();
     if (!ctx || !ctx->rdram)
     {
         throw std::runtime_error("Core or RDRAM not available");
     }
-    auto val = core_rdram_load<T>((uint8_t *)ctx->rdram, addr);
+    auto val = core_rdram_load<T, n64Order>((uint8_t *)ctx->rdram, addr);
     if (!val.has_value())
     {
         throw std::runtime_error("address out of bounds");
@@ -35,14 +35,14 @@ template <class T> T readGeneric(uint32_t addr)
     return val.value();
 }
 
-template <class T> void writeGeneric(uint32_t addr, T val)
+template <class T, bool n64Order = true> void writeGeneric(uint32_t addr, T val)
 {
     auto *ctx = EmuContext::rawContext();
     if (!ctx || !ctx->rdram)
     {
         throw std::runtime_error("Core or RDRAM not available");
     }
-    bool ok = core_rdram_store<T>((uint8_t *)ctx->rdram, addr, val);
+    bool ok = core_rdram_store<T, n64Order>((uint8_t *)ctx->rdram, addr, val);
     if (!ok)
     {
         throw std::runtime_error("address out of bounds");
@@ -63,14 +63,14 @@ uint64_t fromQwordTable(const QwordTable &table)
     return (static_cast<uint64_t>(halves[0]) << 32) | halves[1];
 }
 
-QwordTable readQword(uint32_t addr)
+template <bool n64Order = true> QwordTable readQword(uint32_t addr)
 {
-    return toQwordTable(readGeneric<uint64_t>(addr));
+    return toQwordTable(readGeneric<uint64_t, n64Order>(addr));
 }
 
-void writeQword(uint32_t addr, QwordTable val)
+template <bool n64Order = true> void writeQword(uint32_t addr, QwordTable val)
 {
-    writeGeneric<uint64_t>(addr, fromQwordTable(val));
+    writeGeneric<uint64_t, n64Order>(addr, fromQwordTable(val));
 }
 
 float intToFloat(lua_Integer n)
@@ -118,7 +118,7 @@ sol::object readSize(sol::this_state L, uint32_t addr, int32_t size)
     // as on Windows, signed qwords are also returned as two unsigned halves
     case 8:
     case -8:
-        return sol::make_object(lua, readQword(addr));
+        return sol::make_object(lua, readQword<false>(addr));
     default:
         throw std::invalid_argument("size must be 1, 2, 4, 8, -1, -2, -4, -8");
     }
@@ -149,7 +149,7 @@ void writeSize(uint32_t addr, int32_t size, sol::object data)
     case 8:
     case -8:
         if (!data.is<sol::table>()) throw std::invalid_argument("data must be a qword table");
-        writeQword(addr, data.as<QwordTable>());
+        writeQword<false>(addr, data.as<QwordTable>());
         break;
     default:
         throw std::invalid_argument("size must be 1, 2, 4, 8, -1, -2, -4, -8");
@@ -182,17 +182,21 @@ void registerMemoryAPIs(sol::state_view &lua)
         reg<"readwordsigned", readGeneric<int16_t>>,
         reg<"readdword", readGeneric<uint32_t>>,
         reg<"readdwordsigned", readGeneric<int32_t>>,
-        reg<"readqword", readQword>,
-        reg<"readqwordsigned", readQword>,
+        reg<"readqword", readQword<false>>,
+        reg<"readqwordsigned", readQword<false>>,
+        reg<"readqword2", readQword<>>,
         reg<"readfloat", readGeneric<float>>,
-        reg<"readdouble", readGeneric<double>>,
+        reg<"readdouble", readGeneric<double, false>>,
+        reg<"readdouble2", readGeneric<double>>,
         reg<"readsize", readSize>,
         reg<"writebyte", writeGeneric<uint8_t>>,
         reg<"writeword", writeGeneric<uint16_t>>,
         reg<"writedword", writeGeneric<uint32_t>>,
-        reg<"writeqword", writeQword>,
+        reg<"writeqword", writeQword<false>>,
+        reg<"writeqword2", writeQword<>>,
         reg<"writefloat", writeGeneric<float>>,
-        reg<"writedouble", writeGeneric<double>>,
+        reg<"writedouble", writeGeneric<double, false>>,
+        reg<"writedouble2", writeGeneric<double>>,
         reg<"writesize", writeSize>,
         reg<"recompile", recompile>,
         reg<"recompilenextall", recompileNextAll>,
