@@ -164,10 +164,18 @@ void LuaRealm::requestStop()
 void LuaRealm::print(const QString &text)
 {
     printed(text);
+    limitQueuedOutput(text.size());
 }
 
-void LuaRealm::limitQueuedOutput(qsizetype /*size*/)
+void LuaRealm::limitQueuedOutput(qsizetype size)
 {
+    constexpr qsizetype maxQueued = 0x10000;
+    m_queuedOutput += size;
+    if (m_queuedOutput < maxQueued) return;
+
+    // the GUI handles this after everything printed so far
+    m_queuedOutput = 0;
+    if (auto *context = EmuContext::instance()) context->invokeOnGuiBlocking([] {});
 }
 
 void LuaRealm::logScriptError(const sol::error &err)

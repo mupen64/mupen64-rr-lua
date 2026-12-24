@@ -5,17 +5,19 @@
  */
 #include "LuaRealm.hpp"
 #include "LuaInternal.hpp"
+#include "LuaSavestateReply.hpp"
 #include "LuaUtils.hpp"
 #include "EmuContext.hpp"
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include <QPointer>
+#include <QObject>
 
 #include <Common.Views/SavestateSlots.hpp>
 
@@ -40,15 +42,21 @@ EmuContext::SavestateCallback toSavestateCallback(sol::this_state L, const sol::
 {
     auto *realm = getRealm(L);
     const auto id = realm->addPendingCallback(callback);
-    return [realm = QPointer<LuaRealm>(realm), id](CoreResult result, const std::vector<uint8_t> &buffer) {
-        if (!realm) return;
-        lua_State *state = realm->state();
-        if (!state) return;
 
-        lua_pushinteger(state, static_cast<lua_Integer>(result));
-        lua_pushlstring(state, reinterpret_cast<const char *>(buffer.data()), buffer.size());
-        realm->invokePendingCallback(id, 2);
-    };
+    // as on Windows, the thread finishing the job waits for the callback
+    auto reply = std::make_shared<LuaSavestateReply>();
+    QObject::connect(
+        reply.get(), &LuaSavestateReply::finished, realm,
+        [realm, id](CoreResult result, const std::vector<uint8_t> &buffer) {
+            lua_State *state = realm->state();
+            if (!state) return;
+
+            lua_pushinteger(state, static_cast<lua_Integer>(result));
+            lua_pushlstring(state, reinterpret_cast<const char *>(buffer.data()), buffer.size());
+            realm->invokePendingCallback(id, 2);
+        },
+        Qt::BlockingQueuedConnection);
+    return [reply](CoreResult result, const std::vector<uint8_t> &buffer) { reply->finished(result, buffer); };
 }
 
 void doFile(sol::this_state L, const std::string &path, std::string_view job,

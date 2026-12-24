@@ -5,10 +5,11 @@
  */
 #include "LuaScript.hpp"
 
-#include <utility>
+#include <memory>
 
 #include <QFile>
 #include <QFileInfo>
+#include <QMetaObject>
 
 LuaScript::LuaScript(QObject *parent) : QObject(parent)
 {
@@ -78,14 +79,16 @@ void LuaScript::setMainDisplay(EmuDisplay *display)
     m_mainDisplay = display;
 }
 
-void LuaScript::setRealmManager(LuaRealmManager * /*manager*/)
+void LuaScript::setRealmManager(LuaRealmManager *manager)
 {
+    m_realmManager = manager;
 }
 
 void LuaScript::start()
 {
-    if (m_realm) return;
+    if (m_running || !m_realmManager) return;
 
+    m_restartsWithEmu = false;
     // remove any previously set error (it isn't applicable)
     setLastError(QString());
 
@@ -107,62 +110,82 @@ void LuaScript::start()
         return;
     }
 
-    m_realm = new LuaRealm(m_mainDisplay);
-    connect(m_realm, &LuaRealm::printed, this, &LuaScript::appendLog);
-    connect(m_realm, &LuaRealm::handlerCountChanged, this, &LuaScript::handlerCountChanged);
-    connect(m_realm, &LuaRealm::stopped, this, &LuaScript::onRealmStopped);
+    auto *realm = new LuaRealm(m_mainDisplay);
+    const uint64_t run = ++m_run;
+    // whether onRealmStartFailed() already reported how the run ended
+    auto failed = std::make_shared<bool>(false);
 
-    if (const auto result = m_realm->start(m_path, m_trusted); !result)
-    {
-        // log the error
-        const QString &error = result.error();
-        appendLog(QString("[Error] %1\n").arg(error));
-        setLastError(error);
+    connect(realm, &LuaRealm::printed, this, &LuaScript::appendLog);
+    connect(realm, &LuaRealm::started, this, [this, run] {
+        if (run == m_run) onRealmStarted();
+    });
+    connect(realm, &LuaRealm::startFailed, this, [this, run, failed](const QString &error) {
+        if (run != m_run) return;
+        *failed = true;
+        onRealmStartFailed(error);
+    });
+    connect(realm, &LuaRealm::stoppingWithEmu, this, [this, run] {
+        if (run == m_run) onRealmStoppingWithEmu();
+    });
+    connect(realm, &LuaRealm::stopped, this, [this, run, failed] {
+        if (run == m_run) onRealmStopped();
+        // logged for earlier runs too, after everything they printed while stopping
+        //% "Script stopped: %1"
+        if (!*failed) appendLog(qtTrId("lua.info.script-stopped").arg(name()) + u'\n');
+    });
 
-        // stop the engine completely
-        errorOccurred(error);
-        stop();
-        return;
-    }
-
-    // mark the script as running
+    m_realm = realm;
     m_running = true;
     runningChanged();
+
+    LuaRealmManager *manager = m_realmManager;
+    realm->moveToThread(manager->thread());
+    QMetaObject::invokeMethod(
+        manager, [manager, realm, path = m_path, trusted = m_trusted] { manager->start(realm, path, trusted); });
+}
+
+void LuaScript::stop()
+{
+    if (!m_running) return;
+
+    LuaRealmManager *manager = m_realmManager;
+    LuaRealm *realm = m_realm;
+    if (manager && realm) QMetaObject::invokeMethod(manager, [manager, realm] { manager->stop(realm); });
+    endRun();
+}
+
+void LuaScript::endRun()
+{
+    ++m_run;
+    m_realm = nullptr;
+    m_running = false;
+    runningChanged();
+    stopped();
+}
+
+void LuaScript::onRealmStarted()
+{
     started();
     //% "Script started: %1"
     appendLog(qtTrId("lua.info.script-started").arg(name()) + u'\n');
 }
 
-void LuaScript::stop()
+void LuaScript::onRealmStartFailed(const QString &error)
 {
-    if (m_realm) m_realm->stop();
-}
-
-void LuaScript::onRealmStarted()
-{
-}
-
-void LuaScript::onRealmStartFailed(const QString & /*error*/)
-{
+    appendLog(QString("[Error] %1\n").arg(error));
+    setLastError(error);
+    endRun();
+    errorOccurred(error);
 }
 
 void LuaScript::onRealmStoppingWithEmu()
 {
+    m_restartsWithEmu = true;
 }
 
 void LuaScript::onRealmStopped()
 {
-    std::exchange(m_realm, nullptr)->deleteLater();
-
-    if (m_running)
-    {
-        // mark the script as stopped
-        m_running = false;
-        runningChanged();
-        stopped();
-        //% "Script stopped: %1"
-        appendLog(qtTrId("lua.info.script-stopped").arg(name()) + u'\n');
-    }
+    endRun();
 }
 
 void LuaScript::restart()

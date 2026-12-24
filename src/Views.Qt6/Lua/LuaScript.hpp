@@ -50,9 +50,6 @@ class LuaScript : public QObject
     QString lastError() const { return m_lastError; }
     void setLastError(const QString &err);
 
-    /** @brief The current run, or null if there is none. */
-    LuaRealm *realm() const { return m_realm; }
-
     /** @brief The display that `emu.main_window()` wraps; takes effect from the next start. */
     void setMainDisplay(EmuDisplay *display);
 
@@ -62,8 +59,9 @@ class LuaScript : public QObject
     /** @brief Whether the script was stopped along with emulation and hasn't been started since. */
     bool restartsWithEmu() const { return m_restartsWithEmu; }
 
-    /** @brief Starts the script unless it is running; a failure sets lastError. */
+    /** @brief Starts the script unless it is running, without waiting for it; a failure sets lastError. */
     Q_INVOKABLE void start();
+    /** @brief Marks the script as stopped and stops it once its current handler returns. */
     Q_INVOKABLE void stop();
     Q_INVOKABLE void restart();
     Q_INVOKABLE void clearLogs();
@@ -78,21 +76,21 @@ class LuaScript : public QObject
     void lastErrorChanged();
     void logAdded(QStringView text);
     void errorOccurred(QStringView error);
-    /** @brief The number of handlers registered for `key` changed by `delta`. */
-    void handlerCountChanged(LuaEvent key, int delta);
     void started();
     void stopped();
 
   private:
+    /** @brief Marks the script as not running; its realm may still be stopping. */
+    void endRun();
+
     // These only handle the current run; messages from earlier ones are dropped by comparing m_run.
     void onRealmStarted();
     void onRealmStartFailed(const QString &error);
     void onRealmStoppingWithEmu();
-    /** @brief Lets go of the current run once it has stopped. */
     void onRealmStopped();
 
-    // Deleted later once stopped, as it is still running stop() when it reports that.
-    LuaRealm *m_realm{};
+    // The current run's realm. Belongs to the realm manager on the Lua thread, so only use it to identify the run.
+    QPointer<LuaRealm> m_realm;
     QPointer<LuaRealmManager> m_realmManager;
     // Identifies the current run; changes with every start and stop.
     uint64_t m_run{0};

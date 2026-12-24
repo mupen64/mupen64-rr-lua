@@ -119,7 +119,7 @@ class EmuContext : public QQuickItem
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
 
-    /** @brief Receives a savestate job's result and buffer on the GUI thread. */
+    /** @brief Receives a savestate job's result and buffer on the thread finishing it. */
     using SavestateCallback = std::function<void(CoreResult result, const std::vector<uint8_t> &buffer)>;
 
     // -> st_do_file

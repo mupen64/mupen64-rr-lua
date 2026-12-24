@@ -6,42 +6,39 @@
 #include "LuaScriptManager.hpp"
 #include "EmuContext.hpp"
 
-#include <Common.Views/LuaHints.hpp>
-
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <utility>
 #include <qabstractitemmodel.h>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QGuiApplication>
+#include <QMetaObject>
 #include <QQuickWindow>
 #include <QScreen>
 #include <QHash>
 #include <QHashFunctions>
 #include <QObject>
 #include <QStringView>
+#include <QThread>
 #include <qtmetamacros.h>
 #include <QVariant>
 
-namespace
-{
-template <LuaEvent Key, class... Args> struct Dispatch
-{
-    LuaScriptManager *self;
-    void operator()(Args... args) const { self->dispatchEvent<Key>(args...); }
-};
-} // namespace
-
 LuaScriptManager::LuaScriptManager(QObject *parent) : QAbstractListModel(parent)
 {
-    m_paintClock.setTimerType(Qt::PreciseTimer);
-    connect(&m_paintClock, &QTimer::timeout, this, [this] { paintAll(false); });
+    startLuaThread();
     followRefreshRate();
+
+    QCoreApplication *app = QCoreApplication::instance();
+    app->installEventFilter(this);
+    // for QCoreApplication::exit(), which eventFilter() can't postpone; scripts still use the context and display
+    connect(app, &QCoreApplication::aboutToQuit, this, [this] { stopLuaThread(true); });
 }
 
 LuaScriptManager::~LuaScriptManager()
 {
     clearAll();
+    stopLuaThread(true);
 }
 
 int LuaScriptManager::rowCount(const QModelIndex &parent) const
@@ -97,104 +94,21 @@ void LuaScriptManager::setContext(EmuContext *ctx)
 {
     if (m_context == ctx) return;
 
-    if (m_context)
-    {
-        // clear all old signal handlers
-        disconnect(m_context, nullptr, this, nullptr);
-        m_eventConnections = {};
-    }
-
+    if (m_context) disconnect(m_context, nullptr, this, nullptr);
     m_context = ctx;
+    if (m_context) connect(m_context, &EmuContext::emuLaunched, this, &LuaScriptManager::restoreStored);
 
-    if (m_context)
-    {
-        connect(m_context, &EmuContext::emuStopping, this, &LuaScriptManager::storeAndStopAll);
-        connect(m_context, &EmuContext::emuLaunched, this, &LuaScriptManager::restoreStored);
-        for (size_t i = 0; i < m_handlerCounts.size(); ++i)
-        {
-            if (m_handlerCounts[i] > 0) connectEvent(static_cast<LuaEvent>(i));
-        }
-    }
+    if (auto *manager = m_realmManager)
+        QMetaObject::invokeMethod(manager, [manager, ctx] { manager->setContext(ctx); });
 
     contextChanged();
 }
 
-void LuaScriptManager::storeAndStopAll()
-{
-    m_storedInstances.clear();
-    for (auto *inst : m_instances)
-    {
-        if (!inst->isRunning()) continue;
-        // as on Win32, scripts opting out keep running
-        if (inst->realm()->queryHint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
-        m_storedInstances.append(inst);
-    }
-
-    for (const auto &inst : m_storedInstances) inst->stop();
-}
-
 void LuaScriptManager::restoreStored()
 {
-    const auto stored = std::exchange(m_storedInstances, {});
-    for (const auto &inst : stored)
+    for (auto *inst : m_instances)
     {
-        // skip removed instances, which may not be deleted yet, and ones the user started meanwhile
-        if (!inst || !m_instances.contains(inst.get()) || inst->isRunning()) continue;
-        inst->start();
-    }
-}
-
-void LuaScriptManager::onHandlerCountChanged(LuaEvent key, int delta)
-{
-    const auto i = static_cast<size_t>(key);
-    const int old = m_handlerCounts[i];
-    m_handlerCounts[i] += delta;
-
-    if (old == 0 && m_handlerCounts[i] > 0)
-    {
-        connectEvent(key);
-    }
-    else if (old > 0 && m_handlerCounts[i] == 0)
-    {
-        disconnect(m_eventConnections[i]);
-        m_eventConnections[i] = {};
-    }
-}
-
-void LuaScriptManager::connectEvent(LuaEvent key)
-{
-    auto &connection = m_eventConnections[static_cast<size_t>(key)];
-    if (!m_context || connection) return;
-
-    switch (key)
-    {
-    case LuaEvent::VI:
-        connection = connect(m_context, &EmuContext::newVI, this, Dispatch<LuaEvent::VI>{this});
-        break;
-    case LuaEvent::Input:
-        connection = connect(m_context, &EmuContext::overrideInput, this, Dispatch<LuaEvent::Input, int32_t>{this});
-        break;
-    case LuaEvent::Interval:
-        connection = connect(m_context, &EmuContext::interval, this, Dispatch<LuaEvent::Interval>{this});
-        break;
-    case LuaEvent::SaveState:
-        connection = connect(m_context, &EmuContext::stateSaved, this, Dispatch<LuaEvent::SaveState>{this});
-        break;
-    case LuaEvent::LoadState:
-        connection = connect(m_context, &EmuContext::stateLoaded, this, Dispatch<LuaEvent::LoadState>{this});
-        break;
-    case LuaEvent::Reset:
-        connection = connect(m_context, &EmuContext::emuReset, this, Dispatch<LuaEvent::Reset>{this});
-        break;
-    case LuaEvent::PlayMovie:
-        connection = connect(m_context, &EmuContext::moviePlayed, this, Dispatch<LuaEvent::PlayMovie>{this});
-        break;
-    case LuaEvent::StopMovie:
-        connection = connect(m_context, &EmuContext::movieStopped, this, Dispatch<LuaEvent::StopMovie>{this});
-        break;
-    default:
-        // not fed by a blocking core callback
-        break;
+        if (inst->restartsWithEmu()) inst->start();
     }
 }
 
@@ -213,42 +127,55 @@ void LuaScriptManager::setMainDisplay(EmuDisplay *display)
     mainDisplayChanged();
 }
 
-void LuaScriptManager::paintNow()
-{
-    paintAll(true);
-}
-
-void LuaScriptManager::paintAll(bool force)
-{
-    const auto now = std::chrono::steady_clock::now();
-    // a copy, as a handler's error stops its script, which other scripts must not notice mid-loop
-    const auto instances = m_instances;
-    for (auto *inst : instances)
-    {
-        if (LuaRealm *realm = inst->realm()) realm->paintWindows(now, force);
-    }
-}
-
 bool LuaScriptManager::eventFilter(QObject *watched, QEvent *event)
 {
-    return QAbstractListModel::eventFilter(watched, event);
+    if (watched != QCoreApplication::instance() || event->type() != QEvent::Quit || !m_luaThread.isRunning())
+        return QAbstractListModel::eventFilter(watched, event);
+
+    // EmuContext closes the ROM first, then quits again
+    if (m_context && m_context->isLaunched()) return QAbstractListModel::eventFilter(watched, event);
+
+    if (!m_quitAfterStop) stopLuaThreadAndQuit();
+    return true;
 }
 
 void LuaScriptManager::startLuaThread()
 {
+    m_realmManager = new LuaRealmManager;
+    m_realmManager->moveToThread(&m_luaThread);
+    m_luaThread.setObjectName(QStringLiteral("Lua"));
+    m_luaThread.start();
+}
+
+void LuaScriptManager::stopLuaThread(bool wait)
+{
+    if (auto *manager = std::exchange(m_realmManager, nullptr))
+    {
+        for (auto *inst : m_instances) inst->setRealmManager(nullptr);
+        QMetaObject::invokeMethod(manager, [manager] {
+            manager->stopAll();
+            // both this and the stopped realms are deleted as the thread ends
+            manager->deleteLater();
+            QThread::currentThread()->quit();
+        });
+    }
+    if (!wait) return;
+
+    // the event loop may have ended, so run the calls that scripts are waiting for here
+    while (!m_luaThread.wait(1))
+    {
+        if (m_context) QCoreApplication::sendPostedEvents(m_context, QEvent::MetaCall);
+    }
 }
 
 void LuaScriptManager::stopLuaThreadAndQuit()
 {
-}
-
-void LuaScriptManager::updatePaintClock()
-{
-    const bool anyRunning = std::ranges::any_of(m_instances, &LuaScript::isRunning);
-    if (anyRunning && !m_paintClock.isActive())
-        m_paintClock.start();
-    else if (!anyRunning)
-        m_paintClock.stop();
+    m_quitAfterStop = true;
+    connect(&m_luaThread, &QThread::finished, this, [this] {
+        m_luaThread.wait();
+        QCoreApplication::quit();
+    });
+    stopLuaThread(false);
 }
 
 void LuaScriptManager::followRefreshRate()
@@ -266,7 +193,9 @@ void LuaScriptManager::followRefreshRate()
 
     const qreal rate = screen && screen->refreshRate() > 0 ? screen->refreshRate() : 60.0;
     // rounded up: a tick shorter than a frame would make a target of the refresh rate skip every other tick
-    m_paintClock.setInterval(static_cast<int>(std::ceil(1000.0 / rate)));
+    const std::chrono::milliseconds interval(static_cast<int>(std::ceil(1000.0 / rate)));
+    if (auto *manager = m_realmManager)
+        QMetaObject::invokeMethod(manager, [manager, interval] { manager->setPaintInterval(interval); });
 }
 
 void LuaScriptManager::connectInstance(LuaScript *inst, int row)
@@ -286,8 +215,6 @@ void LuaScriptManager::connectInstance(LuaScript *inst, int row)
     connect(inst, &LuaScript::trustedChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::nameChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::pathChanged, this, notifyRowChanged);
-    connect(inst, &LuaScript::handlerCountChanged, this, &LuaScriptManager::onHandlerCountChanged);
-    connect(inst, &LuaScript::runningChanged, this, &LuaScriptManager::updatePaintClock);
 }
 
 LuaScript *LuaScriptManager::addInstance(const QString &path, bool autoStart)
@@ -297,6 +224,7 @@ LuaScript *LuaScriptManager::addInstance(const QString &path, bool autoStart)
 
     auto *inst = new LuaScript(path, this);
     inst->setMainDisplay(m_mainDisplay);
+    inst->setRealmManager(m_realmManager);
     m_instances.append(inst);
     connectInstance(inst, newRow);
 

@@ -5,18 +5,14 @@
  */
 #pragma once
 
-#include <array>
-
 #include <QAbstractListModel>
 #include <QList>
 #include <QPointer>
 #include <QThread>
-#include <QTimer>
 #include <qqmlintegration.h>
 
 #include <Core/Types.hpp>
 #include "LuaScript.hpp"
-#include "LuaRealm.hpp"
 #include "LuaRealmManager.hpp"
 #include "EmuContext.hpp"
 #include "EmuDisplay.hpp"
@@ -75,13 +71,6 @@ class LuaScriptManager : public QAbstractListModel
     Q_INVOKABLE void restartAll();
     Q_INVOKABLE void clearAll();
 
-    template <LuaEvent Key, class... Args> void dispatchEvent(Args &&...args);
-
-    /**
-     * @brief Runs `atpaint` for every script's windows now, ignoring their target frame rates; e.g. before a capture.
-     */
-    void paintNow();
-
     /** @brief Postpones quitting until the ROM is closed and every script has stopped. */
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -95,23 +84,19 @@ class LuaScriptManager : public QAbstractListModel
 
   private:
     void connectInstance(LuaScript *inst, int row);
-    void onHandlerCountChanged(LuaEvent key, int delta);
-    /** @brief Connects the EmuContext signal feeding `key`, if any; the core only blocks on connected signals. */
-    void connectEvent(LuaEvent key);
-    /** @brief Stops running scripts when emulation stops, remembering those to restart (hint restart_with_emu). */
-    void storeAndStopAll();
-    /** @brief Restarts the scripts stopped by storeAndStopAll(). */
+    /** @brief Restarts the scripts that stopped along with emulation. */
     void restoreStored();
 
-    /** @brief Runs `atpaint` for the windows that are due, or all of them if `force` is set. */
-    void paintAll(bool force);
-    /** @brief Runs the paint clock while any script is running. */
-    void updatePaintClock();
-    /** @brief Ticks the paint clock at the refresh rate of the main display's screen, following it as it changes. */
+    /** @brief Runs `atpaint` at the refresh rate of the main display's screen, following it as it changes. */
     void followRefreshRate();
 
     /** @brief Starts the Lua thread and the realm manager on it. */
     void startLuaThread();
+    /**
+     * @brief Stops every script, then ends the Lua thread; scripts can't be started afterwards.
+     * @param wait Returns once the thread has ended, running the GUI calls scripts make until then.
+     */
+    void stopLuaThread(bool wait);
     /** @brief Stops every script, then ends the Lua thread and quits; returns immediately. */
     void stopLuaThreadAndQuit();
 
@@ -125,28 +110,7 @@ class LuaScriptManager : public QAbstractListModel
     QPointer<EmuContext> m_context{nullptr};
     QPointer<EmuDisplay> m_mainDisplay{nullptr};
 
-    // handlers registered for each event across all instances
-    std::array<int, static_cast<size_t>(LuaEvent::NumKeys)> m_handlerCounts{};
-    std::array<QMetaObject::Connection, static_cast<size_t>(LuaEvent::NumKeys)> m_eventConnections;
-
-    // scripts stopped with emulation, restarted when it launches again
-    QList<QPointer<LuaScript>> m_storedInstances;
-
-    // Drives `atpaint` independently of emulation, like the draw clock on Windows.
-    QTimer m_paintClock;
     QMetaObject::Connection m_displayWindowConnection;
     QMetaObject::Connection m_screenConnection;
     QMetaObject::Connection m_refreshRateConnection;
 };
-
-template <LuaEvent Key, class... Args> void LuaScriptManager::dispatchEvent(Args &&...args)
-{
-    for (auto *inst : m_instances)
-    {
-        LuaRealm *realm = inst->realm();
-        if (!realm || !realm->isRunning()) continue;
-
-        sol::stack::multi_push(realm->state(), args...);
-        realm->invokeHandlers(Key, sizeof...(args));
-    }
-}
