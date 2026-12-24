@@ -46,5 +46,6 @@ target_include_directories(Mupen64RR_Views_Qt6_Actions PRIVATE "Models")
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PUBLIC
     Qt6::Quick Qt6::QuickControls2
 )
+target_link_libraries(Mupen64RR_Views_Qt6_Actions PRIVATE Mupen64RR_Views_Qt6_Utils)
 # KeyMapping uses QKeyMapper::possibleKeys
 target_link_libraries(Mupen64RR_Views_Qt6_Actions PRIVATE Qt6::GuiPrivate)

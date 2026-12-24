@@ -26,6 +26,8 @@ set_target_properties(Mupen64RR_Views_Qt6 PROPERTIES
     OUTPUT_NAME "mupen64-qt6"
     RUNTIME_OUTPUT_DIRECTORY "${MUPEN64RR_OUT_DIR}"
     PDB_OUTPUT_DIRECTORY "${MUPEN64RR_OUT_DIR}"
+    # only debug builds get a console on Windows
+    WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>
 )
 target_include_directories(Mupen64RR_Views_Qt6 PRIVATE ".")
 target_link_libraries(Mupen64RR_Views_Qt6 PRIVATE

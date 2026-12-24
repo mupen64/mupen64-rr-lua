@@ -10,11 +10,9 @@
 #include "Plugins/BuiltinTAS.hpp"
 
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
-#include <print>
 #include <qobjectdefs.h>
 #include <stdexcept>
 #include <string>
@@ -33,8 +31,18 @@
 
 #include <Common/MiscHelpers.hpp>
 
+#include "Logging.hpp"
 #include "Windowing.hpp"
 #include "EmuContext.hpp"
+
+/** @brief Points a plugin's log callbacks at a logging category. */
+template <const QLoggingCategory &(*Category)()> static void bindLogFunctions(M64RRSpec::PluginInit &init)
+{
+    init.log_trace = Logging::writeTo<Category, QtDebugMsg>;
+    init.log_info = Logging::writeTo<Category, QtInfoMsg>;
+    init.log_warn = Logging::writeTo<Category, QtWarningMsg>;
+    init.log_error = Logging::writeTo<Category, QtCriticalMsg>;
+}
 
 template <class T>
 static inline void loadCoreFunction(Plugin &plugin, const char *symbol, std::function<std::remove_pointer_t<T>> &func)
@@ -120,10 +128,24 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_init_data->dmem = (uint8_t *)ctx->sp_dmem;
     m_init_data->imem = (uint8_t *)ctx->sp_imem;
 
-    m_init_data->log_trace = [](const char *msg) { std::println(stderr, "[PTRACE] {}", msg); };
-    m_init_data->log_info = [](const char *msg) { std::println(stderr, "[PINFO]  {}", msg); };
-    m_init_data->log_warn = [](const char *msg) { std::println(stderr, "[PWARN]  {}", msg); };
-    m_init_data->log_error = [](const char *msg) { std::println(stderr, "[PERROR] {}", msg); };
+    switch (m_type)
+    {
+    case M64RRSpec::PluginType::Video:
+        bindLogFunctions<Logging::lcVideo>(*m_init_data);
+        break;
+    case M64RRSpec::PluginType::Audio:
+        bindLogFunctions<Logging::lcAudio>(*m_init_data);
+        break;
+    case M64RRSpec::PluginType::Input:
+        bindLogFunctions<Logging::lcInput>(*m_init_data);
+        break;
+    case M64RRSpec::PluginType::RSP:
+        bindLogFunctions<Logging::lcRsp>(*m_init_data);
+        break;
+    default:
+        bindLogFunctions<Logging::lcView>(*m_init_data);
+        break;
+    }
 
     m_init_data->mi_register = ctx->mi_register;
     m_init_data->pi_register = ctx->pi_register;

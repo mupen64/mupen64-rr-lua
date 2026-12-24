@@ -143,10 +143,10 @@ void TASInputUIManager::setAutofire(int port, int button, bool enabled)
 
 void TASInputUIManager::onStatusUpdate()
 {
-    qInfo() << "status: " << m_component->status();
+    qCInfo(lcTASInput) << "status: " << m_component->status();
     if (m_component->status() == QQmlComponent::Error)
     {
-        qInfo() << "error: " << m_component->errorString();
+        qCCritical(lcTASInput) << "error: " << m_component->errorString();
     }
     if (m_component->status() == QQmlComponent::Ready) readyChanged();
 }

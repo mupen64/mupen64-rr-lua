@@ -65,8 +65,6 @@ QVariant LuaScriptManager::data(const QModelIndex &index, int role) const
         return inst->isRunning();
     case TrustedRole:
         return inst->isTrusted();
-    case LogsRole:
-        return inst->logs();
     case LastErrorRole:
         return inst->lastError();
     case InstanceRole:
@@ -83,7 +81,6 @@ QHash<int, QByteArray> LuaScriptManager::roleNames() const
         {PathRole, "path"},
         {RunningRole, "running"},
         {TrustedRole, "trusted"},
-        {LogsRole, "logs"},
         {LastErrorRole, "lastError"},
         {InstanceRole, "instance"},
     };
@@ -216,7 +213,6 @@ void LuaScriptManager::connectInstance(LuaScript *inst, int row)
     };
 
     connect(inst, &LuaScript::runningChanged, this, notifyRowChanged);
-    connect(inst, &LuaScript::logsChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::lastErrorChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::trustedChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::nameChanged, this, notifyRowChanged);
