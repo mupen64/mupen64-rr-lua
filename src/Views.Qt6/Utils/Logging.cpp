@@ -91,7 +91,7 @@ spdlog::logger *createLogger()
 
     // Qt's categories do the filtering
     logger->set_level(spdlog::level::trace);
-    logger->flush_on(spdlog::level::warn);
+    logger->flush_on(spdlog::level::info);
     logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
 
     if (!fileError.empty()) logger->warn("[{}] Logging to the console only: {}", lcView().categoryName(), fileError);
