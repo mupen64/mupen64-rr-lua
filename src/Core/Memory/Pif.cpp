@@ -416,7 +416,7 @@ void update_pif_read()
     int32_t i = 0, channel = 0;
     bool once = g_r4300.emu_paused || (g_r4300.frame_advance_outstanding > 0) ||
                 g_r4300.wait_counter; // used to pause only once during controller routine
-    bool stAllowed = true;      // used to disallow .st being loaded after any controller has already been read
+    bool stAllowed = true;            // used to disallow .st being loaded after any controller has already been read
 #ifdef DEBUG_PIF
     g_core->log_info("---------- before read ----------");
     print_pif();

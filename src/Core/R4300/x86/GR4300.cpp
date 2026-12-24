@@ -123,8 +123,8 @@ void gencheck_interrupt(uint32_t instr_structure)
     cmp_reg32_m32(EAX, (void *)&core_Count);
     ja_rj(17);
     mov_m32_imm32((uint32_t *)(&g_r4300.PC), instr_structure); // 10
-    mov_reg32_imm32(EAX, (uint32_t)gen_interrupt);     // 5
-    call_reg32(EAX);                                   // 2
+    mov_reg32_imm32(EAX, (uint32_t)gen_interrupt);             // 5
+    call_reg32(EAX);                                           // 2
 }
 
 void gencheck_interrupt_out(uint32_t addr)
@@ -143,10 +143,10 @@ void gencheck_interrupt_reg() // addr is in EAX
     mov_reg32_m32(EBX, (void *)&g_r4300.next_interrupt);
     cmp_reg32_m32(EBX, (void *)&core_Count);
     ja_rj(22);
-    mov_memoffs32_eax((uint32_t *)(&fake_instr.addr));         // 5
+    mov_memoffs32_eax((uint32_t *)(&fake_instr.addr));                 // 5
     mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(&fake_instr)); // 10
-    mov_reg32_imm32(EAX, (uint32_t)gen_interrupt);             // 5
-    call_reg32(EAX);                                           // 2
+    mov_reg32_imm32(EAX, (uint32_t)gen_interrupt);                     // 5
+    call_reg32(EAX);                                                   // 2
 }
 
 void gennop()
@@ -1251,14 +1251,14 @@ void genlb()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemb); // 7
-    call_reg32(EBX);                                             // 2
-    movsx_reg32_m8(EAX, (unsigned char *)dst->f.i.rt);           // 7
-    jmp_imm_short(16);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemb);      // 7
+    call_reg32(EBX);                                                     // 2
+    movsx_reg32_m8(EAX, (unsigned char *)dst->f.i.rt);                   // 7
+    jmp_imm_short(16);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                       // 6
-    xor_reg8_imm8(BL, 3);                                 // 3
+    and_reg32_imm32(EBX, 0x7FFFFF);                               // 6
+    xor_reg8_imm8(BL, 3);                                         // 3
     movsx_reg32_8preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram); // 7
 
     set_register_state(EAX, (uint32_t *)dst->f.i.rt, 1);
@@ -1291,14 +1291,14 @@ void genlh()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemh); // 7
-    call_reg32(EBX);                                             // 2
-    movsx_reg32_m16(EAX, (uint16_t *)dst->f.i.rt);               // 7
-    jmp_imm_short(16);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemh);      // 7
+    call_reg32(EBX);                                                     // 2
+    movsx_reg32_m16(EAX, (uint16_t *)dst->f.i.rt);                       // 7
+    jmp_imm_short(16);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                        // 6
-    xor_reg8_imm8(BL, 2);                                  // 3
+    and_reg32_imm32(EBX, 0x7FFFFF);                                // 6
+    xor_reg8_imm8(BL, 2);                                          // 3
     movsx_reg32_16preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram); // 7
 
     set_register_state(EAX, (uint32_t *)dst->f.i.rt, 1);
@@ -1336,13 +1336,13 @@ void genlw()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmem); // 7
-    call_reg32(EBX);                                             // 2
-    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));                // 5
-    jmp_imm_short(12);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmem);       // 7
+    call_reg32(EBX);                                                     // 2
+    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));                        // 5
+    jmp_imm_short(12);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                    // 6
+    and_reg32_imm32(EBX, 0x7FFFFF);                            // 6
     mov_reg32_preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram); // 6
 
     set_register_state(EAX, (uint32_t *)dst->f.i.rt, 1);
@@ -1375,14 +1375,14 @@ void genlbu()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemb); // 7
-    call_reg32(EBX);                                             // 2
-    mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);                 // 6
-    jmp_imm_short(15);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemb);      // 7
+    call_reg32(EBX);                                                     // 2
+    mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);                         // 6
+    jmp_imm_short(15);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                    // 6
-    xor_reg8_imm8(BL, 3);                              // 3
+    and_reg32_imm32(EBX, 0x7FFFFF);                            // 6
+    xor_reg8_imm8(BL, 3);                                      // 3
     mov_reg32_preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram); // 6
 
     and_eax_imm32(0xFF);
@@ -1417,14 +1417,14 @@ void genlhu()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemh); // 7
-    call_reg32(EBX);                                             // 2
-    mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);                 // 6
-    jmp_imm_short(15);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemh);      // 7
+    call_reg32(EBX);                                                     // 2
+    mov_reg32_m32(EAX, (uint32_t *)dst->f.i.rt);                         // 6
+    jmp_imm_short(15);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                    // 6
-    xor_reg8_imm8(BL, 2);                              // 3
+    and_reg32_imm32(EBX, 0x7FFFFF);                            // 6
+    xor_reg8_imm8(BL, 2);                                      // 3
     mov_reg32_preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram); // 6
 
     and_eax_imm32(0xFFFF);
@@ -1464,13 +1464,13 @@ void genlwu()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmem); // 7
-    call_reg32(EBX);                                             // 2
-    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));                // 5
-    jmp_imm_short(12);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmem);       // 7
+    call_reg32(EBX);                                                     // 2
+    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));                        // 5
+    jmp_imm_short(12);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                    // 6
+    and_reg32_imm32(EBX, 0x7FFFFF);                            // 6
     mov_reg32_preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram); // 6
 
     xor_reg32_reg32(EBX, EBX);
@@ -1503,36 +1503,36 @@ void gensb()
     }
     je_rj(41);
 
-    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1)); // 10
-    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);        // 6
-    mov_m8_reg8((unsigned char *)(&g_r4300.byte), CL);         // 6
-    shr_reg32_imm8(EBX, 16);                                 // 3
+    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));       // 10
+    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);              // 6
+    mov_m8_reg8((unsigned char *)(&g_r4300.byte), CL);               // 6
+    shr_reg32_imm8(EBX, 16);                                         // 3
     mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.writememb); // 7
-    call_reg32(EBX);                                         // 2
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));       // 5
-    jmp_imm_short(17);                                       // 2
+    call_reg32(EBX);                                                 // 2
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));               // 5
+    jmp_imm_short(17);                                               // 2
 
-    mov_reg32_reg32(EAX, EBX);                       // 2
-    and_reg32_imm32(EBX, 0x7FFFFF);                  // 6
-    xor_reg8_imm8(BL, 3);                            // 3
+    mov_reg32_reg32(EAX, EBX);                               // 2
+    and_reg32_imm32(EBX, 0x7FFFFF);                          // 6
+    xor_reg8_imm8(BL, 3);                                    // 3
     mov_preg32pimm32_reg8(EBX, (uint32_t)g_r4300.rdram, CL); // 6
 
     mov_reg32_reg32(EBX, EAX);
     shr_reg32_imm8(EBX, 12);
     cmp_preg32pimm32_imm8(EBX, (uint32_t)g_r4300.invalid_code, 0);
     jne_rj(54);
-    mov_reg32_reg32(ECX, EBX);                                                      // 2
-    shl_reg32_imm8(EBX, 2);                                                         // 3
-    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                     // 6
+    mov_reg32_reg32(ECX, EBX);                                                                   // 2
+    shl_reg32_imm8(EBX, 2);                                                                      // 3
+    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                                  // 6
     mov_reg32_preg32pimm32(EBX, EBX, (int32_t)&g_r4300.actual->block - (int32_t)g_r4300.actual); // 6
-    and_eax_imm32(0xFFF);                                                           // 5
-    shr_reg32_imm8(EAX, 2);                                                         // 3
-    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                    // 5
-    mul_reg32(EDX);                                                                 // 2
-    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst); // 7
-    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                    // 6
-    je_rj(7);                                                                       // 2
-    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                  // 7
+    and_eax_imm32(0xFFF);                                                                        // 5
+    shr_reg32_imm8(EAX, 2);                                                                      // 3
+    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                                 // 5
+    mul_reg32(EDX);                                                                              // 2
+    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst);              // 7
+    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                                 // 6
+    je_rj(7);                                                                                    // 2
+    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                               // 7
 #endif
 }
 
@@ -1560,36 +1560,36 @@ void gensh()
     }
     je_rj(42);
 
-    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1)); // 10
-    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);        // 6
-    mov_m16_reg16((uint16_t *)(&g_r4300.hword), CX);           // 7
-    shr_reg32_imm8(EBX, 16);                                 // 3
+    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));       // 10
+    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);              // 6
+    mov_m16_reg16((uint16_t *)(&g_r4300.hword), CX);                 // 7
+    shr_reg32_imm8(EBX, 16);                                         // 3
     mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.writememh); // 7
-    call_reg32(EBX);                                         // 2
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));       // 5
-    jmp_imm_short(18);                                       // 2
+    call_reg32(EBX);                                                 // 2
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));               // 5
+    jmp_imm_short(18);                                               // 2
 
-    mov_reg32_reg32(EAX, EBX);                        // 2
-    and_reg32_imm32(EBX, 0x7FFFFF);                   // 6
-    xor_reg8_imm8(BL, 2);                             // 3
+    mov_reg32_reg32(EAX, EBX);                                // 2
+    and_reg32_imm32(EBX, 0x7FFFFF);                           // 6
+    xor_reg8_imm8(BL, 2);                                     // 3
     mov_preg32pimm32_reg16(EBX, (uint32_t)g_r4300.rdram, CX); // 7
 
     mov_reg32_reg32(EBX, EAX);
     shr_reg32_imm8(EBX, 12);
     cmp_preg32pimm32_imm8(EBX, (uint32_t)g_r4300.invalid_code, 0);
     jne_rj(54);
-    mov_reg32_reg32(ECX, EBX);                                                      // 2
-    shl_reg32_imm8(EBX, 2);                                                         // 3
-    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                     // 6
+    mov_reg32_reg32(ECX, EBX);                                                                   // 2
+    shl_reg32_imm8(EBX, 2);                                                                      // 3
+    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                                  // 6
     mov_reg32_preg32pimm32(EBX, EBX, (int32_t)&g_r4300.actual->block - (int32_t)g_r4300.actual); // 6
-    and_eax_imm32(0xFFF);                                                           // 5
-    shr_reg32_imm8(EAX, 2);                                                         // 3
-    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                    // 5
-    mul_reg32(EDX);                                                                 // 2
-    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst); // 7
-    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                    // 6
-    je_rj(7);                                                                       // 2
-    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                  // 7
+    and_eax_imm32(0xFFF);                                                                        // 5
+    shr_reg32_imm8(EAX, 2);                                                                      // 3
+    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                                 // 5
+    mul_reg32(EDX);                                                                              // 2
+    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst);              // 7
+    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                                 // 6
+    je_rj(7);                                                                                    // 2
+    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                               // 7
 #endif
 }
 
@@ -1622,35 +1622,35 @@ void gensw()
     }
     je_rj(41);
 
-    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1)); // 10
-    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);        // 6
-    mov_m32_reg32((uint32_t *)(&g_r4300.word), ECX);           // 6
-    shr_reg32_imm8(EBX, 16);                                // 3
+    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));      // 10
+    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);             // 6
+    mov_m32_reg32((uint32_t *)(&g_r4300.word), ECX);                // 6
+    shr_reg32_imm8(EBX, 16);                                        // 3
     mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.writemem); // 7
-    call_reg32(EBX);                                        // 2
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));      // 5
-    jmp_imm_short(14);                                      // 2
+    call_reg32(EBX);                                                // 2
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));              // 5
+    jmp_imm_short(14);                                              // 2
 
-    mov_reg32_reg32(EAX, EBX);                         // 2
-    and_reg32_imm32(EBX, 0x7FFFFF);                    // 6
+    mov_reg32_reg32(EAX, EBX);                                 // 2
+    and_reg32_imm32(EBX, 0x7FFFFF);                            // 6
     mov_preg32pimm32_reg32(EBX, (uint32_t)g_r4300.rdram, ECX); // 6
 
     mov_reg32_reg32(EBX, EAX);
     shr_reg32_imm8(EBX, 12);
     cmp_preg32pimm32_imm8(EBX, (uint32_t)g_r4300.invalid_code, 0);
     jne_rj(54);
-    mov_reg32_reg32(ECX, EBX);                                                      // 2
-    shl_reg32_imm8(EBX, 2);                                                         // 3
-    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                     // 6
+    mov_reg32_reg32(ECX, EBX);                                                                   // 2
+    shl_reg32_imm8(EBX, 2);                                                                      // 3
+    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                                  // 6
     mov_reg32_preg32pimm32(EBX, EBX, (int32_t)&g_r4300.actual->block - (int32_t)g_r4300.actual); // 6
-    and_eax_imm32(0xFFF);                                                           // 5
-    shr_reg32_imm8(EAX, 2);                                                         // 3
-    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                    // 5
-    mul_reg32(EDX);                                                                 // 2
-    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst); // 7
-    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                    // 6
-    je_rj(7);                                                                       // 2
-    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                  // 7
+    and_eax_imm32(0xFFF);                                                                        // 5
+    shr_reg32_imm8(EAX, 2);                                                                      // 3
+    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                                 // 5
+    mul_reg32(EDX);                                                                              // 2
+    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst);              // 7
+    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                                 // 6
+    je_rj(7);                                                                                    // 2
+    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                               // 7
 #endif
 }
 
@@ -1726,15 +1726,15 @@ void genlwc1()
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                       // 6
     mov_reg32_m32(EDX, (uint32_t *)(&g_r4300.reg_cop1_simple[dst->f.lf.ft])); // 6
     mov_m32_reg32((uint32_t *)(&g_r4300.rdword), EDX);                        // 6
-    shr_reg32_imm8(EBX, 16);                                          // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmem);    // 7
-    call_reg32(EBX);                                                  // 2
-    jmp_imm_short(20);                                                // 2
+    shr_reg32_imm8(EBX, 16);                                                  // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmem);            // 7
+    call_reg32(EBX);                                                          // 2
+    jmp_imm_short(20);                                                        // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                                   // 6
-    mov_reg32_preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram);        // 6
+    and_reg32_imm32(EBX, 0x7FFFFF);                                           // 6
+    mov_reg32_preg32pimm32(EAX, EBX, (uint32_t)g_r4300.rdram);                // 6
     mov_reg32_m32(EBX, (uint32_t *)(&g_r4300.reg_cop1_simple[dst->f.lf.ft])); // 6
-    mov_preg32_reg32(EBX, EAX);                                       // 2
+    mov_preg32_reg32(EBX, EAX);                                               // 2
 #endif
 }
 
@@ -1765,17 +1765,17 @@ void genldc1()
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                       // 6
     mov_reg32_m32(EDX, (uint32_t *)(&g_r4300.reg_cop1_double[dst->f.lf.ft])); // 6
     mov_m32_reg32((uint32_t *)(&g_r4300.rdword), EDX);                        // 6
-    shr_reg32_imm8(EBX, 16);                                          // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemd);   // 7
-    call_reg32(EBX);                                                  // 2
-    jmp_imm_short(32);                                                // 2
+    shr_reg32_imm8(EBX, 16);                                                  // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemd);           // 7
+    call_reg32(EBX);                                                          // 2
+    jmp_imm_short(32);                                                        // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                                   // 6
-    mov_reg32_preg32pimm32(EAX, EBX, ((uint32_t)g_r4300.rdram) + 4);  // 6
-    mov_reg32_preg32pimm32(ECX, EBX, ((uint32_t)g_r4300.rdram));      // 6
+    and_reg32_imm32(EBX, 0x7FFFFF);                                           // 6
+    mov_reg32_preg32pimm32(EAX, EBX, ((uint32_t)g_r4300.rdram) + 4);          // 6
+    mov_reg32_preg32pimm32(ECX, EBX, ((uint32_t)g_r4300.rdram));              // 6
     mov_reg32_m32(EBX, (uint32_t *)(&g_r4300.reg_cop1_double[dst->f.lf.ft])); // 6
-    mov_preg32_reg32(EBX, EAX);                                       // 2
-    mov_preg32pimm32_reg32(EBX, 4, ECX);                              // 6
+    mov_preg32_reg32(EBX, EAX);                                               // 2
+    mov_preg32pimm32_reg32(EBX, 4, ECX);                                      // 6
 #endif
 }
 
@@ -1809,14 +1809,14 @@ void genld()
     mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));           // 10
     mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);                  // 6
     mov_m32_imm32((uint32_t *)(&g_r4300.rdword), (uint32_t)dst->f.i.rt); // 10
-    shr_reg32_imm8(EBX, 16);                                     // 3
-    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemd); // 7
-    call_reg32(EBX);                                             // 2
-    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));                // 5
-    mov_reg32_m32(ECX, (uint32_t *)(dst->f.i.rt) + 1);           // 6
-    jmp_imm_short(18);                                           // 2
+    shr_reg32_imm8(EBX, 16);                                             // 3
+    mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.readmemd);      // 7
+    call_reg32(EBX);                                                     // 2
+    mov_eax_memoffs32((uint32_t *)(dst->f.i.rt));                        // 5
+    mov_reg32_m32(ECX, (uint32_t *)(dst->f.i.rt) + 1);                   // 6
+    jmp_imm_short(18);                                                   // 2
 
-    and_reg32_imm32(EBX, 0x7FFFFF);                          // 6
+    and_reg32_imm32(EBX, 0x7FFFFF);                                  // 6
     mov_reg32_preg32pimm32(EAX, EBX, ((uint32_t)g_r4300.rdram) + 4); // 6
     mov_reg32_preg32pimm32(ECX, EBX, ((uint32_t)g_r4300.rdram));     // 6
 
@@ -1849,35 +1849,35 @@ void genswc1()
     }
     je_rj(41);
 
-    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1)); // 10
-    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);        // 6
-    mov_m32_reg32((uint32_t *)(&g_r4300.word), ECX);           // 6
-    shr_reg32_imm8(EBX, 16);                                // 3
+    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));      // 10
+    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);             // 6
+    mov_m32_reg32((uint32_t *)(&g_r4300.word), ECX);                // 6
+    shr_reg32_imm8(EBX, 16);                                        // 3
     mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.writemem); // 7
-    call_reg32(EBX);                                        // 2
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));      // 5
-    jmp_imm_short(14);                                      // 2
+    call_reg32(EBX);                                                // 2
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));              // 5
+    jmp_imm_short(14);                                              // 2
 
-    mov_reg32_reg32(EAX, EBX);                         // 2
-    and_reg32_imm32(EBX, 0x7FFFFF);                    // 6
+    mov_reg32_reg32(EAX, EBX);                                 // 2
+    and_reg32_imm32(EBX, 0x7FFFFF);                            // 6
     mov_preg32pimm32_reg32(EBX, (uint32_t)g_r4300.rdram, ECX); // 6
 
     mov_reg32_reg32(EBX, EAX);
     shr_reg32_imm8(EBX, 12);
     cmp_preg32pimm32_imm8(EBX, (uint32_t)g_r4300.invalid_code, 0);
     jne_rj(54);
-    mov_reg32_reg32(ECX, EBX);                                                      // 2
-    shl_reg32_imm8(EBX, 2);                                                         // 3
-    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                     // 6
+    mov_reg32_reg32(ECX, EBX);                                                                   // 2
+    shl_reg32_imm8(EBX, 2);                                                                      // 3
+    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                                  // 6
     mov_reg32_preg32pimm32(EBX, EBX, (int32_t)&g_r4300.actual->block - (int32_t)g_r4300.actual); // 6
-    and_eax_imm32(0xFFF);                                                           // 5
-    shr_reg32_imm8(EAX, 2);                                                         // 3
-    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                    // 5
-    mul_reg32(EDX);                                                                 // 2
-    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst); // 7
-    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                    // 6
-    je_rj(7);                                                                       // 2
-    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                  // 7
+    and_eax_imm32(0xFFF);                                                                        // 5
+    shr_reg32_imm8(EAX, 2);                                                                      // 3
+    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                                 // 5
+    mul_reg32(EDX);                                                                              // 2
+    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst);              // 7
+    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                                 // 6
+    je_rj(7);                                                                                    // 2
+    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                               // 7
 #endif
 }
 
@@ -1907,18 +1907,18 @@ void gensdc1()
     }
     je_rj(47);
 
-    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1)); // 10
-    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);        // 6
-    mov_m32_reg32((uint32_t *)(&g_r4300.dword), ECX);          // 6
-    mov_m32_reg32((uint32_t *)(&g_r4300.dword) + 1, EDX);      // 6
-    shr_reg32_imm8(EBX, 16);                                 // 3
+    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));       // 10
+    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);              // 6
+    mov_m32_reg32((uint32_t *)(&g_r4300.dword), ECX);                // 6
+    mov_m32_reg32((uint32_t *)(&g_r4300.dword) + 1, EDX);            // 6
+    shr_reg32_imm8(EBX, 16);                                         // 3
     mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.writememd); // 7
-    call_reg32(EBX);                                         // 2
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));       // 5
-    jmp_imm_short(20);                                       // 2
+    call_reg32(EBX);                                                 // 2
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));               // 5
+    jmp_imm_short(20);                                               // 2
 
-    mov_reg32_reg32(EAX, EBX);                               // 2
-    and_reg32_imm32(EBX, 0x7FFFFF);                          // 6
+    mov_reg32_reg32(EAX, EBX);                                       // 2
+    and_reg32_imm32(EBX, 0x7FFFFF);                                  // 6
     mov_preg32pimm32_reg32(EBX, ((uint32_t)g_r4300.rdram) + 4, ECX); // 6
     mov_preg32pimm32_reg32(EBX, ((uint32_t)g_r4300.rdram) + 0, EDX); // 6
 
@@ -1926,18 +1926,18 @@ void gensdc1()
     shr_reg32_imm8(EBX, 12);
     cmp_preg32pimm32_imm8(EBX, (uint32_t)g_r4300.invalid_code, 0);
     jne_rj(54);
-    mov_reg32_reg32(ECX, EBX);                                                      // 2
-    shl_reg32_imm8(EBX, 2);                                                         // 3
-    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                     // 6
+    mov_reg32_reg32(ECX, EBX);                                                                   // 2
+    shl_reg32_imm8(EBX, 2);                                                                      // 3
+    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                                  // 6
     mov_reg32_preg32pimm32(EBX, EBX, (int32_t)&g_r4300.actual->block - (int32_t)g_r4300.actual); // 6
-    and_eax_imm32(0xFFF);                                                           // 5
-    shr_reg32_imm8(EAX, 2);                                                         // 3
-    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                    // 5
-    mul_reg32(EDX);                                                                 // 2
-    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst); // 7
-    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                    // 6
-    je_rj(7);                                                                       // 2
-    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                  // 7
+    and_eax_imm32(0xFFF);                                                                        // 5
+    shr_reg32_imm8(EAX, 2);                                                                      // 3
+    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                                 // 5
+    mul_reg32(EDX);                                                                              // 2
+    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst);              // 7
+    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                                 // 6
+    je_rj(7);                                                                                    // 2
+    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                               // 7
 #endif
 }
 
@@ -1967,18 +1967,18 @@ void gensd()
     }
     je_rj(47);
 
-    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1)); // 10
-    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);        // 6
-    mov_m32_reg32((uint32_t *)(&g_r4300.dword), ECX);          // 6
-    mov_m32_reg32((uint32_t *)(&g_r4300.dword) + 1, EDX);      // 6
-    shr_reg32_imm8(EBX, 16);                                 // 3
+    mov_m32_imm32((void *)(&g_r4300.PC), (uint32_t)(dst + 1));       // 10
+    mov_m32_reg32((uint32_t *)(&g_r4300.address), EBX);              // 6
+    mov_m32_reg32((uint32_t *)(&g_r4300.dword), ECX);                // 6
+    mov_m32_reg32((uint32_t *)(&g_r4300.dword) + 1, EDX);            // 6
+    shr_reg32_imm8(EBX, 16);                                         // 3
     mov_reg32_preg32x4pimm32(EBX, EBX, (uint32_t)g_r4300.writememd); // 7
-    call_reg32(EBX);                                         // 2
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));       // 5
-    jmp_imm_short(20);                                       // 2
+    call_reg32(EBX);                                                 // 2
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));               // 5
+    jmp_imm_short(20);                                               // 2
 
-    mov_reg32_reg32(EAX, EBX);                               // 2
-    and_reg32_imm32(EBX, 0x7FFFFF);                          // 6
+    mov_reg32_reg32(EAX, EBX);                                       // 2
+    and_reg32_imm32(EBX, 0x7FFFFF);                                  // 6
     mov_preg32pimm32_reg32(EBX, ((uint32_t)g_r4300.rdram) + 4, ECX); // 6
     mov_preg32pimm32_reg32(EBX, ((uint32_t)g_r4300.rdram) + 0, EDX); // 6
 
@@ -1986,18 +1986,18 @@ void gensd()
     shr_reg32_imm8(EBX, 12);
     cmp_preg32pimm32_imm8(EBX, (uint32_t)g_r4300.invalid_code, 0);
     jne_rj(54);
-    mov_reg32_reg32(ECX, EBX);                                                      // 2
-    shl_reg32_imm8(EBX, 2);                                                         // 3
-    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                     // 6
+    mov_reg32_reg32(ECX, EBX);                                                                   // 2
+    shl_reg32_imm8(EBX, 2);                                                                      // 3
+    mov_reg32_preg32pimm32(EBX, EBX, (uint32_t)g_r4300.blocks);                                  // 6
     mov_reg32_preg32pimm32(EBX, EBX, (int32_t)&g_r4300.actual->block - (int32_t)g_r4300.actual); // 6
-    and_eax_imm32(0xFFF);                                                           // 5
-    shr_reg32_imm8(EAX, 2);                                                         // 3
-    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                    // 5
-    mul_reg32(EDX);                                                                 // 2
-    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst); // 7
-    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                    // 6
-    je_rj(7);                                                                       // 2
-    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                  // 7
+    and_eax_imm32(0xFFF);                                                                        // 5
+    shr_reg32_imm8(EAX, 2);                                                                      // 3
+    mov_reg32_imm32(EDX, sizeof(precomp_instr));                                                 // 5
+    mul_reg32(EDX);                                                                              // 2
+    mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int32_t)&dst->ops - (int32_t)dst);              // 7
+    cmp_reg32_imm32(EAX, (uint32_t)NOTCOMPILED);                                                 // 6
+    je_rj(7);                                                                                    // 2
+    mov_preg32pimm32_imm8(ECX, (uint32_t)g_r4300.invalid_code, 1);                               // 7
 #endif
 }
 

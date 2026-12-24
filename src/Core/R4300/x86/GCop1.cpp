@@ -95,17 +95,17 @@ void genctc1()
     cmp_eax_imm32(0);
     jne_rj(12);
     mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_NEAREST); // 10
-    jmp_imm_short(48);                                            // 2
+    jmp_imm_short(48);                                                    // 2
 
-    cmp_eax_imm32(1);                                           // 5
-    jne_rj(12);                                                 // 2
+    cmp_eax_imm32(1);                                                   // 5
+    jne_rj(12);                                                         // 2
     mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_TRUNC); // 10
-    jmp_imm_short(29);                                          // 2
+    jmp_imm_short(29);                                                  // 2
 
-    cmp_eax_imm32(2);                                          // 5
-    jne_rj(12);                                                // 2
+    cmp_eax_imm32(2);                                                  // 5
+    jne_rj(12);                                                        // 2
     mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_CEIL); // 10
-    jmp_imm_short(10);                                         // 2
+    jmp_imm_short(10);                                                 // 2
 
     mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_FLOOR); // 10
 
