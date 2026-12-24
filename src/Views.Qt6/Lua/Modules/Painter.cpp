@@ -31,8 +31,8 @@ sol::object current(sol::this_state L)
 
 LuaWindow &activeWindow(lua_State *L)
 {
-    LuaInstance *inst = getInstance(L);
-    LuaWindow *window = inst ? inst->activeWindow() : nullptr;
+    LuaRealm *realm = getRealm(L);
+    LuaWindow *window = realm ? realm->activeWindow() : nullptr;
     // same message as Windows
     if (!window) throw std::runtime_error("painter is unavailable outside a Lua realm");
     return *window;

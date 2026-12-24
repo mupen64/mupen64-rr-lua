@@ -14,8 +14,8 @@
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
-class EmuDisplay;
 class PaintCommandBuffer;
+class PaintSurface;
 
 /** @brief A script's copy of a painter transform, in Direct2D's 3x2 layout. See `PainterMatrix3x2` in `api.lua`. */
 struct LuaPainterMatrix
@@ -40,12 +40,12 @@ struct LuaPainterMatrix
 class LuaPainter
 {
   public:
-    LuaPainter(PaintCommandBuffer &buffer, const EmuDisplay *display) : m_buffer(&buffer), m_display(display) {}
+    LuaPainter(PaintCommandBuffer &buffer, const PaintSurface *surface) : m_buffer(&buffer), m_surface(surface) {}
 
     /** @brief The buffer to record into; throws unless this painter's scope is running and innermost. */
     PaintCommandBuffer &buffer(lua_State *L) const;
-    /** @brief The display the buffer's drawing ends up on, which images must belong to. */
-    const EmuDisplay *display() const { return m_display; }
+    /** @brief The surface the buffer's drawing ends up on, which images must belong to. */
+    const PaintSurface *surface() const { return m_surface; }
 
     /** @brief The innermost running painter, or null outside any painter scope. */
     static LuaPainter *current(lua_State *L);
@@ -69,7 +69,7 @@ class LuaPainter
     class Scope
     {
       public:
-        Scope(lua_State *L, PaintCommandBuffer &buffer, const EmuDisplay *display);
+        Scope(lua_State *L, PaintCommandBuffer &buffer, const PaintSurface *surface);
         ~Scope();
 
         Scope(const Scope &) = delete;
@@ -89,5 +89,5 @@ class LuaPainter
   private:
     // Null once the scope has ended.
     PaintCommandBuffer *m_buffer;
-    const EmuDisplay *m_display;
+    const PaintSurface *m_surface;
 };

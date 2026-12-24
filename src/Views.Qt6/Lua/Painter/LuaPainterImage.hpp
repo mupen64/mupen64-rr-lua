@@ -5,10 +5,10 @@
  */
 #pragma once
 
+#include <memory>
 #include <string_view>
 #include <tuple>
 
-#include <QPointer>
 #include <QSize>
 
 #include <lua.hpp>
@@ -16,16 +16,16 @@
 
 #include <Painter/PaintCommandBuffer.hpp>
 
-class EmuDisplay;
+class PaintSurface;
 
 /**
- * @brief A script's image on one display, drawable and paintable only there. See `PainterImage` in `api.lua`.
- * @note Lua owns it by value; closing it, collecting it or losing the display releases the display's copy.
+ * @brief A script's image on one surface, drawable and paintable only there. See `PainterImage` in `api.lua`.
+ * @note Lua owns it by value; closing or collecting it releases the surface's copy.
  */
 class LuaPainterImage
 {
   public:
-    LuaPainterImage(EmuDisplay *display, PaintImageId id, QSize size);
+    LuaPainterImage(std::shared_ptr<PaintSurface> surface, PaintImageId id, QSize size);
     ~LuaPainterImage();
 
     LuaPainterImage(LuaPainterImage &&other) noexcept;
@@ -34,16 +34,16 @@ class LuaPainterImage
     LuaPainterImage &operator=(const LuaPainterImage &) = delete;
 
     /**
-     * @brief The image's id on `display`; throws if it is closed, its display is gone, or it belongs to another
-     * display.
+     * @brief The image's id on `surface`; throws if it is closed, its display is gone, or it belongs to another
+     * surface.
      */
-    PaintImageId id(const EmuDisplay *display) const;
+    PaintImageId id(const PaintSurface *surface) const;
     /** @brief The natural size; throws if closed. */
     QSize size() const;
     /** @brief Whether paint() is running. */
     bool isPainting() const { return m_painting; }
 
-    /** @brief Runs `callback` with a painter recording onto this image, then hands the drawing to the display. */
+    /** @brief Runs `callback` with a painter recording onto this image, then hands the drawing to the surface. */
     void paint(sol::this_state L, const sol::protected_function &callback);
     /** @brief Releases the image; later uses throw. */
     void close();
@@ -61,10 +61,11 @@ class LuaPainterImage
     static void registerType(sol::state_view &lua);
 
   private:
-    /** @brief The display, never null; throws if closed or the display is gone. */
-    EmuDisplay *display() const;
+    /** @brief The surface; throws if the image is closed or the display is gone. */
+    PaintSurface &surface() const;
 
-    QPointer<EmuDisplay> m_display;
+    // null once moved from
+    std::shared_ptr<PaintSurface> m_surface;
     // 0 once closed
     PaintImageId m_id;
     QSize m_size;

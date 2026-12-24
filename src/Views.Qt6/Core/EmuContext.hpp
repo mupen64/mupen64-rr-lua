@@ -119,7 +119,7 @@ class EmuContext : public QQuickItem
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
 
-    /** @brief Receives a savestate job's result and buffer on the GUI thread. */
+    /** @brief Receives a savestate job's result and buffer on the thread finishing it. */
     using SavestateCallback = std::function<void(CoreResult result, const std::vector<uint8_t> &buffer)>;
 
     // -> st_do_file
@@ -247,6 +247,16 @@ class EmuContext : public QQuickItem
     /** @brief Input polls since the emulator context was created; thread-safe (emu.inputcount). */
     uint64_t inputPollCount() const { return m_input_poll_count.load(std::memory_order_relaxed); }
 
+    // GUI thread
+    // ============================================
+
+    /**
+     * @brief Runs `fn` on the GUI thread and waits for it to finish; callable from any thread.
+     * @param fn Must not throw.
+     * @return False if the application is closing, in which case `fn` may not have run.
+     */
+    bool invokeOnGuiBlocking(const std::function<void()> &fn);
+
     // Dialog service
     // ============================================
 
@@ -340,6 +350,10 @@ class EmuContext : public QQuickItem
     // -> callbacks.emu_launched_changed(true); the core waits for handlers, so scripts restart before it runs
     void emuLaunched();
 
+    // -> callbacks.emu_launched_changed(true), after emuLaunched; the core waits for handlers, so the scripts that
+    // emuLaunched restarted finish their top level before it runs
+    void scriptsRestored();
+
     // -> callbacks.emu_stopping; the core waits for handlers, so scripts stop before it does
     void emuStopping();
 
@@ -416,14 +430,10 @@ class EmuContext : public QQuickItem
     // Lua-related state
     // ============================================
 
-    /** @brief Applies a pending Lua controller input override on the core thread (see LuaInstance::setJoypad()). */
+    /** @brief Applies a pending Lua controller input override on the core thread (see luaSetControllerInput()). */
     bool luaApplyControllerInput(int32_t controller, CoreButtons *input);
-    /** @brief Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
+    /** @brief Stashes the current controller input for Lua scripts (see luaControllerInput()). */
     void luaStashControllerInput(int32_t controller, const CoreButtons &input);
-    /**
-     * @brief Runs `fn` on the GUI thread and waits for it to finish, so Lua handlers see the core paused (as on Win32).
-     */
-    void invokeOnGuiBlocking(const std::function<void()> &fn);
     /** @brief Like invokeOnGuiBlocking(), but skips the round trip if `signal` has no receivers. */
     void emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn);
     /** @brief Releases all pending GUI requests (blocking calls, dialogs, ROM list) and refuses new ones. */
@@ -459,7 +469,8 @@ class EmuContext : public QQuickItem
     struct GuiInvocation
     {
         std::function<void()> fn;
-        std::promise<void> done;
+        // whether fn ran
+        std::promise<bool> done;
         // set by whichever of the GUI thread or disableGuiDispatch() completes `done` first
         bool finished{};
     };
@@ -734,4 +745,4 @@ namespace CoreUtil
  * @brief Clears all the plugin callbacks in a `CoreParams`.
  */
 void clearPluginFuncs(CoreParams &params);
-}
+} // namespace CoreUtil

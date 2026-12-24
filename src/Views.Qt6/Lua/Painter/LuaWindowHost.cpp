@@ -37,6 +37,11 @@ LuaWindowHost::LuaWindowHost(QWindow *transientParent, bool minimizable, bool ma
     connect(content, &QQuickItem::widthChanged, m_display, [this, content] { m_display->setWidth(content->width()); });
     connect(
         content, &QQuickItem::heightChanged, m_display, [this, content] { m_display->setHeight(content->height()); });
+
+    // scripts see the window's own size, as its content only follows once a resize event arrives
+    const auto updateArea = [this] { m_display->resizeArea(width(), height()); };
+    connect(this, &QWindow::widthChanged, m_display, updateArea);
+    connect(this, &QWindow::heightChanged, m_display, updateArea);
 }
 
 void LuaWindowHost::setClientSize(QSize size)

@@ -26,8 +26,9 @@
 #include "LuaHandlerList.hpp"
 
 class EmuDisplay;
-class LuaInstance;
+class LuaRealm;
 class LuaWindowHost;
+class PaintSurface;
 
 enum class LuaWindowEvent : uint8_t
 {
@@ -49,21 +50,22 @@ class LuaWindow : public QObject
 
   public:
     /** @brief A handle to an existing display, such as the main window's. */
-    LuaWindow(LuaInstance *owner, EmuDisplay *display);
+    LuaWindow(LuaRealm *owner, EmuDisplay *display);
     /** @brief A script-owned window; takes ownership of `host`, which is hidden on close and deleted with this. */
-    LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host);
+    LuaWindow(LuaRealm *owner, std::string id, LuaWindowHost *host);
     ~LuaWindow() override;
 
-    LuaInstance *owner() const { return m_owner; }
-    EmuDisplay *display() const { return m_display; }
+    LuaRealm *owner() const { return m_owner; }
+    /** @brief The surface this draws on, or null if it was created without a display. */
+    const std::shared_ptr<PaintSurface> &surface() const { return m_surface; }
+    /** @brief Whether this has a display that still exists. */
+    bool hasDisplay() const;
     /** @brief The script's id for the window; empty for the main window. */
     const std::string &id() const { return m_id; }
     /** @brief The window this owns, or null for the main window. */
     LuaWindowHost *host() const { return m_host.get(); }
     bool isClosed() const { return m_closed; }
 
-    /** @brief The drawing area's actual size; for a hidden main display, the size last requested. */
-    QSize size() const;
     /** @brief Resizes the drawing area; does nothing for the main window while no ROM is running. */
     void resize(QSize size);
 
@@ -86,14 +88,15 @@ class LuaWindow : public QObject
     /**
      * @brief Runs the `atpaint` handlers into this window's drawing layer, if a paint is due.
      * @param now The current time, checked against the target frame rate.
+     * @param slack How long before it is due a paint may run, normally half the time between calls.
      * @param force Paints even if the target frame rate says it isn't due.
      * @return Whether a paint was due, even if there was nothing to paint.
      */
-    bool paint(std::chrono::steady_clock::time_point now, bool force);
+    bool paint(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration slack, bool force);
 
     /** @brief The target paint rate, or nullopt to paint on every tick of the paint clock. */
     std::optional<double> targetFps() const { return m_targetFps; }
-    /** @brief Ignores non-finite and non-positive rates. */
+    /** @brief Sets the target paint rate, ignoring non-finite and non-positive rates; a new rate paints right away. */
     void setTargetFps(std::optional<double> fps);
 
     /** @brief Registers the `Window` type. */
@@ -112,8 +115,10 @@ class LuaWindow : public QObject
      */
     bool invokeHandlers(LuaWindowEvent key, int nargs, const LuaHandlerList::AroundEach &aroundEach = {},
         const std::function<void()> &onError = {});
-    /** @brief Removes this window's drawing layer from the display, if it has one. */
+    /** @brief Removes this window's drawing layer from the surface, if it has one. */
     void removePaintLayer();
+    /** @brief Whether to handle input; events queued before a close or a failed handler still arrive afterwards. */
+    bool acceptsInput() const { return !m_closed && !m_stopQueued; }
     void onKeyInput(const LuaKeyEventArgs &args);
     void onMouseInput(const LuaMouseEventArgs &args);
     /** @brief Drops the connections to the display and host; the rest go when this is destroyed. */
@@ -124,7 +129,7 @@ class LuaWindow : public QObject
         void operator()(LuaWindowHost *host) const;
     };
 
-    LuaInstance *m_owner;
+    LuaRealm *m_owner;
     std::string m_id;
     // Only places the window at creation: it doesn't follow the main window, and `_full` doesn't stretch it.
     // Wayland compositors ignore the placement.
@@ -132,7 +137,10 @@ class LuaWindow : public QObject
     // deleted later, as a stop can come from inside one of its event handlers
     std::unique_ptr<LuaWindowHost, DeleteLater> m_host;
     QPointer<EmuDisplay> m_display;
+    std::shared_ptr<PaintSurface> m_surface;
     bool m_closed{false};
+    // Set once a handler has failed, as the script then stops.
+    bool m_stopQueued{false};
 
     LuaHandlerMap<LuaWindowEvent> m_handlers;
     sol::reference m_userdata;
@@ -143,5 +151,6 @@ class LuaWindow : public QObject
     bool m_painting{false};
     bool m_paintLayerRemovalPending{false};
     std::optional<double> m_targetFps;
-    std::chrono::steady_clock::time_point m_lastPaint{};
+    // When the next paint is due if there is a target frame rate; in floating point, so low rates can't overflow.
+    std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> m_nextPaint{};
 };

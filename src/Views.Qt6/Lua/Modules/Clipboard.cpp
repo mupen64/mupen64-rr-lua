@@ -30,7 +30,7 @@ void checkType(std::string_view type)
     if (type != "text") throw std::invalid_argument(std::format("Unknown clipboard type: {}", type));
 }
 
-// after clear(), some platforms report empty text rather than no data
+// call on the GUI thread; after clear(), some platforms report empty text rather than no data
 bool hasText()
 {
     const QMimeData *data = QGuiApplication::clipboard()->mimeData();
@@ -40,26 +40,30 @@ bool hasText()
 std::optional<std::string> get(std::string_view type)
 {
     checkType(type);
-    if (!hasText()) return std::nullopt;
-    return QGuiApplication::clipboard()->text().toStdString();
+    return onGui([]() -> std::optional<std::string> {
+        if (!hasText()) return std::nullopt;
+        return QGuiApplication::clipboard()->text().toStdString();
+    });
 }
 
 std::optional<std::string> getContentType()
 {
-    if (!hasText()) return std::nullopt;
+    if (!onGui(hasText)) return std::nullopt;
     return "text";
 }
 
 bool set(std::string_view type, std::string_view value)
 {
     checkType(type);
-    QGuiApplication::clipboard()->setText(QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size())));
+    onGui([text = QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()))] {
+        QGuiApplication::clipboard()->setText(text);
+    });
     return true;
 }
 
 bool clear()
 {
-    QGuiApplication::clipboard()->clear();
+    onGui([] { QGuiApplication::clipboard()->clear(); });
     return true;
 }
 

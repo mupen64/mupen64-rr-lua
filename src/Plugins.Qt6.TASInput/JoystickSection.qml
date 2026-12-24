@@ -13,6 +13,9 @@ GridLayout {
     property int posX
     property int posY
 
+    // Emitted when the user moves the stick.
+    signal posModified()
+
     QtObject {
         id: priv
         readonly property IntValidator stickValidator: IntValidator {
@@ -44,6 +47,7 @@ GridLayout {
         onPosModified: {
             root.posX = posX;
             root.posY = posY;
+            root.posModified();
         }
     }
     GridLayout {
@@ -107,7 +111,10 @@ GridLayout {
 
                 text: `${root.posX}`
                 validator: priv.stickValidator
-                onEditingFinished: root.posX = parseInt(text)
+                onEditingFinished: {
+                    root.posX = parseInt(text);
+                    root.posModified();
+                }
             }
             Label {
                 Layout.column: 0
@@ -122,7 +129,10 @@ GridLayout {
 
                 text: `${root.posY}`
                 validator: priv.stickValidator
-                onEditingFinished: root.posY = parseInt(text)
+                onEditingFinished: {
+                    root.posY = parseInt(text);
+                    root.posModified();
+                }
             }
         }
 
@@ -137,6 +147,7 @@ GridLayout {
                     onTapped: {
                         let nextPosY = root.posY + priv.computeIncrement(1, point.modifiers);
                         root.posY = Math.min(Math.max(nextPosY, -128), 127);
+                        root.posModified();
                     }
                 }
             }
@@ -150,6 +161,7 @@ GridLayout {
                     onTapped: {
                         let nextPosX = root.posX + priv.computeIncrement(-1, point.modifiers);
                         root.posX = Math.min(Math.max(nextPosX, -128), 127);
+                        root.posModified();
                     }
                 }
             }
@@ -163,6 +175,7 @@ GridLayout {
                     onTapped: {
                         root.posX = 0;
                         root.posY = 0;
+                        root.posModified();
                     }
                 }
             }
@@ -176,6 +189,7 @@ GridLayout {
                     onTapped: {
                         let nextPosX = root.posX + priv.computeIncrement(1, point.modifiers);
                         root.posX = Math.min(Math.max(nextPosX, -128), 127);
+                        root.posModified();
                     }
                 }
             }
@@ -189,6 +203,7 @@ GridLayout {
                     onTapped: {
                         let nextPosY = root.posY + priv.computeIncrement(-1, point.modifiers);
                         root.posY = Math.min(Math.max(nextPosY, -128), 127);
+                        root.posModified();
                     }
                 }
             }

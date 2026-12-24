@@ -114,7 +114,7 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma endregion
 
 #pragma region Logging
-    m_core_params->log_trace = [](std::string_view msg) { std::println(stderr, "[TRACE] {}", msg); };
+    // m_core_params->log_trace = [](std::string_view msg) { std::println(stderr, "[TRACE] {}", msg); };
     m_core_params->log_info = [](std::string_view msg) { std::println(stderr, "[INFO]  {}", msg); };
     m_core_params->log_warn = [](std::string_view msg) { std::println(stderr, "[WARN]  {}", msg); };
     m_core_params->log_error = [](std::string_view msg) { std::println(stderr, "[ERROR] {}", msg); };
@@ -187,13 +187,14 @@ EmuContext::EmuContext(QQuickItem *parent)
     // propagate signals from core
     m_core_params->callbacks.emu_launched_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::launchedChanged, value);
+        if (!value) return;
         static const auto s_emuLaunchedSignal = QMetaMethod::fromSignal(&EmuContext::emuLaunched);
-        if (value) emitOnGuiBlocking(s_emuLaunchedSignal, [this] { emuLaunched(); });
+        emitOnGuiBlocking(s_emuLaunchedSignal, [this] { emuLaunched(); });
+        scriptsRestored();
     };
-    m_core_params->callbacks.emu_stopping = [&] {
-        static const auto s_emuStoppingSignal = QMetaMethod::fromSignal(&EmuContext::emuStopping);
-        emitOnGuiBlocking(s_emuStoppingSignal, [this] { emuStopping(); });
-    };
+    // signals that run Lua handlers block like on Win32, as LuaRealmManager connects them with
+    // Qt::BlockingQueuedConnection; most are only connected while handlers exist
+    m_core_params->callbacks.emu_stopping = [&] { emuStopping(); };
     m_core_params->callbacks.emu_paused_changed = [&](bool value) {
         QMetaObject::invokeMethod(this, &EmuContext::pausedChanged, value);
     };
@@ -202,49 +203,24 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->callbacks.vi = [&](bool) {
         if (m_fn_vertical_interrupt) m_fn_vertical_interrupt();
-        static const auto s_intervalSignal = QMetaMethod::fromSignal(&EmuContext::interval);
-        static const auto s_newVISignal = QMetaMethod::fromSignal(&EmuContext::newVI);
-        if (!isSignalConnected(s_intervalSignal) && !isSignalConnected(s_newVISignal)) return;
-        invokeOnGuiBlocking([this] {
-            interval();
-            newVI();
-        });
+        interval();
+        newVI();
     };
     m_core_params->callbacks.input = [&](CoreButtons *input, int index) {
         m_input_poll_count.fetch_add(1, std::memory_order_relaxed);
         // stash the raw input first, so joypad.get() in atinput sees this poll (as on Win32)
         luaStashControllerInput(index, *input);
         // run atinput and wait for it, so that joypad.set() calls made there apply to this poll
-        static const auto s_overrideInputSignal = QMetaMethod::fromSignal(&EmuContext::overrideInput);
-        emitOnGuiBlocking(s_overrideInputSignal, [this, index] { overrideInput(static_cast<int32_t>(index)); });
+        overrideInput(static_cast<int32_t>(index));
         // then apply any pending joypad.set() override, and stash the overridden input
         if (luaApplyControllerInput(index, input)) luaStashControllerInput(index, *input);
     };
-    // these feed Lua handlers, so they block like on Win32; LuaInstanceManager only connects them while handlers exist
-    m_core_params->callbacks.interval = [&] {
-        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::interval);
-        emitOnGuiBlocking(s_signal, [this] { interval(); });
-    };
-    m_core_params->callbacks.save_state = [&] {
-        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::stateSaved);
-        emitOnGuiBlocking(s_signal, [this] { stateSaved(); });
-    };
-    m_core_params->callbacks.load_state = [&] {
-        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::stateLoaded);
-        emitOnGuiBlocking(s_signal, [this] { stateLoaded(); });
-    };
-    m_core_params->callbacks.reset = [&] {
-        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::emuReset);
-        emitOnGuiBlocking(s_signal, [this] { emuReset(); });
-    };
-    m_core_params->callbacks.play_movie = [&] {
-        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::moviePlayed);
-        emitOnGuiBlocking(s_signal, [this] { moviePlayed(); });
-    };
-    m_core_params->callbacks.stop_movie = [&] {
-        static const auto s_signal = QMetaMethod::fromSignal(&EmuContext::movieStopped);
-        emitOnGuiBlocking(s_signal, [this] { movieStopped(); });
-    };
+    m_core_params->callbacks.interval = [&] { interval(); };
+    m_core_params->callbacks.save_state = [&] { stateSaved(); };
+    m_core_params->callbacks.load_state = [&] { stateLoaded(); };
+    m_core_params->callbacks.reset = [&] { emuReset(); };
+    m_core_params->callbacks.play_movie = [&] { moviePlayed(); };
+    m_core_params->callbacks.stop_movie = [&] { movieStopped(); };
     m_core_params->callbacks.task_changed = [&](CoreVCRTask value) {
         QMetaObject::invokeMethod(this, &EmuContext::vcrTaskChanged, QmlCoreVCRTask::fromCore(value));
     };
@@ -408,10 +384,8 @@ void EmuContext::queueSavestateJob(const std::filesystem::path &path, CoreSTJob 
 CoreSTCallback EmuContext::toCoreCallback(SavestateCallback callback)
 {
     if (!callback) return nullptr;
-    return [self = QPointer<EmuContext>(this), callback = std::move(callback)](
-               const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
-        QMetaObject::invokeMethod(self, [callback, result = info.result, buffer] { callback(result, buffer); });
-    };
+    return [callback = std::move(callback)](
+               const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) { callback(info.result, buffer); };
 }
 
 void EmuContext::doSavestateFile(
@@ -806,7 +780,7 @@ void EmuContext::luaStashControllerInput(int32_t controller, const CoreButtons &
     m_lua_last_controller_data[controller] = input;
 }
 
-void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
+bool EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
 {
     if (QThread::currentThread() == thread())
     {
@@ -816,7 +790,7 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
             enabled = m_gui_dispatch_enabled;
         }
         if (enabled) fn();
-        return;
+        return enabled;
     }
 
     // the invocation owns a copy of fn, as disableGuiDispatch() can release this thread before the GUI runs it
@@ -825,7 +799,7 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
     {
         // checked and registered under one lock, so disableGuiDispatch() can't miss this invocation
         std::lock_guard lock(m_gui_dispatch_mutex);
-        if (!m_gui_dispatch_enabled) return;
+        if (!m_gui_dispatch_enabled) return false;
         m_gui_invocations.push_back(invocation);
     }
 
@@ -839,11 +813,10 @@ void EmuContext::invokeOnGuiBlocking(const std::function<void()> &fn)
         std::lock_guard lock(m_gui_dispatch_mutex);
         if (invocation->finished) return;
         invocation->finished = true;
-        invocation->done.set_value();
+        invocation->done.set_value(true);
         std::erase(m_gui_invocations, invocation);
     });
-    // wait() rather than get(): if this object is destroyed first, the queued call is dropped and its promise broken
-    future.wait();
+    return future.get();
 }
 
 void EmuContext::emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn)
@@ -863,7 +836,7 @@ void EmuContext::closePendingRequests()
         {
             if (invocation->finished) continue;
             invocation->finished = true;
-            invocation->done.set_value();
+            invocation->done.set_value(false);
         }
         m_gui_invocations.clear();
         dialogs = std::exchange(m_pending_dialogs, {});

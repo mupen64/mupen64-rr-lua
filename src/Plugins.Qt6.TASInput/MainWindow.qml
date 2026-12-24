@@ -40,9 +40,12 @@ ApplicationWindow {
         id: rootItem
         JoystickSection {
             id: joystick
+            onPosModified: root.backend.setStick(root.port, posX, posY)
         }
         ButtonsSection {
             id: buttons
+            onButtonToggled: (button, pressed) => root.backend.setButton(root.port, button, pressed)
+            onAutofireToggled: (button, enabled) => root.backend.setAutofire(root.port, button, enabled)
         }
         CheckBox {
             // the option lives in the port settings: it survives restarts, and stays reachable
@@ -65,10 +68,12 @@ ApplicationWindow {
 
         onButtonEdge: function (button, pressed) {
             buttons[buttonStates[button]] = pressed;
+            root.backend.setButton(root.port, button, pressed);
         }
         onStickMoved: function (x, y) {
             joystick.posX = x;
             joystick.posY = y;
+            root.backend.setStick(root.port, x, y);
         }
     }
 
@@ -82,35 +87,6 @@ ApplicationWindow {
     Connections {
         enabled: root.backend != null
         target: root.backend
-        function onRequestInput(port: int) {
-            if (port != root.port) return;
-
-            gamepad.poll();
-
-            // buttons need to be updated
-            buttons.doPollUpdate();
-
-            // Yes, this is comically inefficient, but it's the easiest way to send all
-            // this data over the FFI barrier.
-            root.backend.receiveInput(port, {
-                x: joystick.posX,
-                y: joystick.posY,
-                btnL: buttons.stateL,
-                btnZ: buttons.stateZ,
-                btnR: buttons.stateR,
-                btnDU: buttons.stateDU,
-                btnDL: buttons.stateDL,
-                btnDR: buttons.stateDR,
-                btnDD: buttons.stateDD,
-                btnS: buttons.stateS,
-                btnCU: buttons.stateCU,
-                btnCL: buttons.stateCL,
-                btnCR: buttons.stateCR,
-                btnCD: buttons.stateCD,
-                btnB: buttons.stateB,
-                btnA: buttons.stateA
-            });
-        }
         function onReplaceInput(port: int, state: var) {
             if (port != root.port) return;
             joystick.posX = state.x;

@@ -6,12 +6,17 @@
 
 #include "UIManager.hpp"
 
+#include "GamepadManager.hpp"
 #include "Main.hpp"
+#include "PortInput.hpp"
 
 #include <QDir>
 #include <QQmlComponent>
 #include <QUrl>
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <qcontainerfwd.h>
 #include <qlogging.h>
 #include <qobject.h>
@@ -23,6 +28,24 @@
 #define CONFIG_FILE_NAME "TASInputQt6.ini"
 
 using namespace BuiltinTAS::TASInput_Qt6;
+
+// indexed by TASGamepadManager::Button
+static constexpr std::array<uint32_t, TASGamepadManager::CR + 1> BUTTON_MASKS{
+    BUTTON_A,
+    BUTTON_B,
+    BUTTON_Z,
+    BUTTON_S,
+    BUTTON_L,
+    BUTTON_R,
+    BUTTON_DU,
+    BUTTON_DD,
+    BUTTON_DL,
+    BUTTON_DR,
+    BUTTON_CU,
+    BUTTON_CD,
+    BUTTON_CL,
+    BUTTON_CR,
+};
 
 static QString get_config_path()
 {
@@ -63,6 +86,9 @@ void TASInputUIManager::open()
     if (m_is_open) return;
     m_is_open = true;
 
+    // the new windows start blank; this also drops updates that were queued to a deleted UI manager
+    for (auto &input : g_port_inputs) input.reset();
+
     for (size_t i = 0; i < 4; i++)
     {
         // check if port is present
@@ -97,6 +123,22 @@ void TASInputUIManager::close()
 bool TASInputUIManager::hasPort(int port)
 {
     return m_windows[port] != nullptr;
+}
+
+void TASInputUIManager::setButton(int port, int button, bool pressed)
+{
+    g_port_inputs[port].setButton(BUTTON_MASKS[button], pressed);
+}
+
+void TASInputUIManager::setStick(int port, int x, int y)
+{
+    g_port_inputs[port].setStick(
+        static_cast<int8_t>(std::clamp(x, -128, 127)), static_cast<int8_t>(std::clamp(y, -128, 127)));
+}
+
+void TASInputUIManager::setAutofire(int port, int button, bool enabled)
+{
+    g_port_inputs[port].setAutofire(BUTTON_MASKS[button], enabled);
 }
 
 void TASInputUIManager::onStatusUpdate()

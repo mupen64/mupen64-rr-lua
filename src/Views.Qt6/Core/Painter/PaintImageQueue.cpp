@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <utility>
 
 namespace
@@ -116,10 +117,18 @@ void PaintImageQueue::destroy(PaintImageId id, bool drawn)
     if (!createdHere) m_ops.emplace_back(OpDestroy{.id = id});
 }
 
-void PaintImageQueue::swapOps(PaintImageQueue &other)
+void PaintImageQueue::moveOpsTo(PaintImageQueue &other)
 {
-    std::swap(m_ops, other.m_ops);
-    recycleBuffers();
+    if (&other == this) return;
+    std::ranges::move(m_ops, std::back_inserter(other.m_ops));
+    m_ops.clear();
+}
+
+void PaintImageQueue::moveSpareBuffersTo(PaintImageQueue &other)
+{
+    if (&other == this) return;
+    std::ranges::move(m_spareBuffers, std::back_inserter(other.m_spareBuffers));
+    m_spareBuffers.clear();
 }
 
 void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
@@ -165,7 +174,7 @@ void PaintImageQueue::replay(QCanvasPainter *painter, PaintImageStore &store,
     }
 }
 
-void PaintImageQueue::recycleBuffers()
+void PaintImageQueue::clearOps()
 {
     for (Op &op : m_ops)
     {

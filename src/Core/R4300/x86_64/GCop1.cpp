@@ -94,9 +94,9 @@ void genctc1()
 
     if (dst->f.r.nrd != 31) return;
     // FCR31 = (int32)reg[rt]  (rrt32 = low 32 bits of the source register)
-    mov_reg64_m64(EAX, (void *)dst->f.r.rt); // RAX = reg[rt]; EAX = low 32 = rrt32
+    mov_reg64_m64(EAX, (void *)dst->f.r.rt);    // RAX = reg[rt]; EAX = low 32 = rrt32
     mov_m32_reg32((void *)&g_r4300.FCR31, EAX); // FCR31 = EAX
-    and_eax_imm32(3);                        // EAX = FCR31 & 3 = N64 rounding mode
+    and_eax_imm32(3);                           // EAX = FCR31 & 3 = N64 rounding mode
 
     // Keep the interpreter's rounding mode in sync (interpreter/savestate paths).
     // MUP_ROUND_* are the impl-defined FE_* values, so a table is needed rather than

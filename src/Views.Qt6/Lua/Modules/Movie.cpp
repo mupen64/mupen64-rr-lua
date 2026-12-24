@@ -26,9 +26,11 @@ lua_Integer play(std::optional<std::string> path)
     if (!path) return static_cast<lua_Integer>(CoreResult::VCR_BadFile);
 
     // as on Windows, the movie plays read-only and failures aren't reported
-    auto *emu = EmuContext::instance();
-    emu->setVcrReadonly(true);
-    emu->vcrStartPlayback(QString::fromStdString(*path), QVariant(), QVariant(), false);
+    onGui([path = QString::fromStdString(*path)] {
+        auto *emu = EmuContext::instance();
+        emu->setVcrReadonly(true);
+        emu->vcrStartPlayback(path, QVariant(), QVariant(), false);
+    });
     return static_cast<lua_Integer>(CoreResult::Res_Ok);
 }
 
@@ -55,7 +57,7 @@ bool getReadonly()
 
 void setReadonly(bool readonly)
 {
-    EmuContext::instance()->setVcrReadonly(readonly);
+    onGui([readonly] { EmuContext::instance()->setVcrReadonly(readonly); });
 }
 
 } // namespace

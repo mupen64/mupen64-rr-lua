@@ -11,17 +11,16 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <vector>
+#include <unordered_map>
 
 #include <QtCanvasPainter/QCanvasOffscreenCanvas>
 #include <QtCanvasPainter/QCanvasPainterItem>
 #include <QtCanvasPainter/QCanvasPainterItemRenderer>
 
-#include "Painter/PaintImageQueue.hpp"
 #include "Painter/PaintImageStore.hpp"
+#include "Painter/PaintSurface.hpp"
 
 class EmuDisplay;
-class PaintCommandBuffer;
 class VideoSource;
 
 /** @brief Renderer underlying EmuDisplay; handles both game rendering and painting. */
@@ -45,28 +44,11 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     // Set in synchronizeData(); only copied on the render thread, and checked on the GUI thread.
     QPointer<EmuDisplay> m_display;
 
-    // Drawing layers, each with its own canvas so a clear only affects its own layer, like on Windows.
-    struct PaintLayer
-    {
-        PaintLayerId id;
-        std::unique_ptr<PaintCommandBuffer> buffer;
-        QCanvasOffscreenCanvas canvas;
-        // Set when the canvas must be redrawn: a new buffer arrived, or the canvas was recreated.
-        bool dirty{true};
-    };
-    // Bottom to top, in the display's order.
-    std::vector<PaintLayer> m_paintLayers;
-    // Canvases of removed layers; destroyed in prePaint(), which has the painter.
-    std::vector<QCanvasOffscreenCanvas> m_droppedCanvases;
-    qreal m_devicePixelRatio{1.0};
-
-    // Lua images; the queue holds the last operations taken from the display until the next swap.
-    PaintImageQueue m_imageQueue;
+    std::shared_ptr<PaintSurface> m_paintSurface;
+    // The drawings and image operations last taken from m_paintSurface.
+    PaintSurface::Frame m_paintFrame;
+    // One canvas per nonempty layer, so a clear only affects its own layer, like on Windows.
+    std::unordered_map<PaintLayerId, QCanvasOffscreenCanvas> m_layerCanvases;
     PaintImageStore m_imageStore;
-    // Set when new image operations arrived; they must only be applied once.
-    bool m_imageOpsPending{false};
-    // Set when the display had more operations while the last ones were still pending.
-    bool m_imageOpsDeferred{false};
-    // Set when the layers changed; the image store must learn which images they draw.
-    bool m_liveBuffersChanged{false};
+    qreal m_devicePixelRatio{1.0};
 };

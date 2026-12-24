@@ -9,6 +9,7 @@
 #include "VideoSource.hpp"
 
 #include <algorithm>
+#include <vector>
 
 #include <QGuiApplication>
 #include <QQuickWindow>
@@ -36,89 +37,42 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
     m_frameLoop = display->m_frameLoop;
     m_display = display;
 
-    // follow the display's layers, taking each newest drawing; the display gets the old buffer back to record into
-    if (display->m_paintLayersChanged)
-    {
-        display->m_paintLayersChanged = false;
-
-        std::vector<PaintLayer> layers;
-        layers.reserve(display->m_paintLayers.size());
-        for (auto &source : display->m_paintLayers)
-        {
-            auto it = std::ranges::find(m_paintLayers, source.id, &PaintLayer::id);
-            PaintLayer layer = it != m_paintLayers.end()
-                                   ? std::move(*it)
-                                   : PaintLayer{.id = source.id, .buffer = std::make_unique<PaintCommandBuffer>()};
-            if (it != m_paintLayers.end()) m_paintLayers.erase(it);
-
-            if (source.pending)
-            {
-                source.pending = false;
-                std::swap(layer.buffer, source.buffer);
-                layer.dirty = true;
-            }
-            layers.push_back(std::move(layer));
-        }
-
-        // whatever is left was removed from the display
-        for (auto &removed : m_paintLayers)
-            if (!removed.canvas.isNull()) m_droppedCanvases.push_back(std::move(removed.canvas));
-        m_paintLayers = std::move(layers);
-        m_liveBuffersChanged = true;
-    }
-    // take the pending image operations; the display gets the applied ones back to reuse their buffers
-    if (!display->m_imageQueue.isEmpty())
-    {
-        if (m_imageOpsPending)
-        {
-            // the last operations haven't been applied yet; swapping now would hand them back unapplied
-            m_imageOpsDeferred = true;
-        }
-        else
-        {
-            display->m_imageQueue.swapOps(m_imageQueue);
-            m_imageOpsPending = true;
-        }
-    }
+    m_paintSurface = display->m_paintSurface;
 
     m_devicePixelRatio = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
 }
 void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
-    for (auto &canvas : m_droppedCanvases) painter->destroyCanvas(canvas);
-    m_droppedCanvases.clear();
     // the previous frame drew these into canvases
     m_imageStore.releaseDeferred(painter);
 
+    // taken here rather than in synchronizeData(), which the frame loop doesn't call
+    if (m_paintSurface) m_paintSurface->take(m_paintFrame);
+
     // before the image operations, so destroying an image the new drawings use is deferred
-    if (m_liveBuffersChanged)
+    if (m_paintFrame.layersChanged)
     {
-        m_liveBuffersChanged = false;
+        m_paintFrame.layersChanged = false;
+
+        std::erase_if(m_layerCanvases, [&](auto &entry) {
+            if (std::ranges::contains(m_paintFrame.layers, entry.first, &PaintSurface::Frame::Layer::id)) return false;
+            painter->destroyCanvas(entry.second);
+            return true;
+        });
+
         std::vector<const PaintCommandBuffer *> buffers;
-        buffers.reserve(m_paintLayers.size());
-        for (const auto &layer : m_paintLayers) buffers.push_back(layer.buffer.get());
+        buffers.reserve(m_paintFrame.layers.size());
+        for (const auto &layer : m_paintFrame.layers) buffers.push_back(layer.buffer.get());
         m_imageStore.setLiveBuffers(buffers);
     }
 
     // images first, so this frame's drawing sees them
-    if (m_imageOpsPending)
+    if (m_paintFrame.imagesPending)
     {
-        m_imageOpsPending = false;
-        m_imageQueue.replay(
+        m_paintFrame.imagesPending = false;
+        m_paintFrame.images.replay(
             painter, m_imageStore, [this](QCanvasOffscreenCanvas &canvas) { beginCanvasPainting(canvas); },
             [this] { endCanvasPainting(); });
-
-        if (m_imageOpsDeferred)
-        {
-            m_imageOpsDeferred = false;
-            // ask for another sync to pick up the operations left on the display
-            QMetaObject::invokeMethod(
-                qApp,
-                [display = m_display] {
-                    if (display) display->m_painterItem->update();
-                },
-                Qt::QueuedConnection);
-        }
     }
 
     // offscreen canvases always render at a device pixel ratio of 1, so size and scale them to match the screen
@@ -126,21 +80,27 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
     const QSize pixelSize = (logicalSize * m_devicePixelRatio).toSize();
     const QTransform base = QTransform::fromScale(m_devicePixelRatio, m_devicePixelRatio);
 
-    for (auto &layer : m_paintLayers)
+    for (auto &layer : m_paintFrame.layers)
     {
         // an empty layer draws nothing, so it needs no canvas
         if (layer.buffer->isEmpty() || pixelSize.isEmpty())
         {
-            if (!layer.canvas.isNull()) painter->destroyCanvas(layer.canvas);
+            if (auto it = m_layerCanvases.find(layer.id); it != m_layerCanvases.end())
+            {
+                painter->destroyCanvas(it->second);
+                m_layerCanvases.erase(it);
+            }
             layer.dirty = true;
             continue;
         }
 
-        if (layer.canvas.size() != pixelSize)
+        // resize canvas if necessary
+        QCanvasOffscreenCanvas &canvas = m_layerCanvases[layer.id];
+        if (canvas.size() != pixelSize)
         {
-            if (!layer.canvas.isNull()) painter->destroyCanvas(layer.canvas);
-            layer.canvas = painter->createCanvas(pixelSize);
-            layer.canvas.setFillColor(Qt::transparent);
+            if (!canvas.isNull()) painter->destroyCanvas(canvas);
+            canvas = painter->createCanvas(pixelSize);
+            canvas.setFillColor(Qt::transparent);
             layer.dirty = true;
         }
 
@@ -148,7 +108,8 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
         if (!layer.dirty) continue;
         layer.dirty = false;
 
-        beginCanvasPainting(layer.canvas);
+        // now we can actually draw
+        beginCanvasPainting(canvas);
         layer.buffer->replay(painter, logicalSize, base, &m_imageStore);
         endCanvasPainting();
     }
@@ -164,11 +125,12 @@ void EmuDisplayRenderer::paint(QCanvasPainter *painter)
         painter->drawImage(emuImage, 0, 0, m_emuFrame.width(), m_emuFrame.height());
     }
 
-    for (const auto &layer : m_paintLayers)
+    for (const auto &layer : m_paintFrame.layers)
     {
-        if (layer.canvas.isNull()) continue;
+        auto it = m_layerCanvases.find(layer.id);
+        if (it == m_layerCanvases.end() || it->second.isNull()) continue;
         // canvas textures hold premultiplied alpha
-        auto paintImage = painter->addImage(layer.canvas, QCanvasPainter::ImageFlag::Premultiplied);
+        auto paintImage = painter->addImage(it->second, QCanvasPainter::ImageFlag::Premultiplied);
         painter->drawImage(paintImage, 0, 0, width(), height());
     }
 

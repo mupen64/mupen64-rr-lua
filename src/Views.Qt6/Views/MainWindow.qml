@@ -167,7 +167,7 @@ ApplicationWindow {
         }
     }
 
-    LuaInstanceManager {
+    LuaScriptManager {
         id: luaManager
         context: core
         mainDisplay: coreDisplay

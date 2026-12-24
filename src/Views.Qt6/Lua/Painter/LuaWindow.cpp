@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "Painter/LuaWindow.hpp"
-#include "LuaInstance.hpp"
+#include "LuaInternal.hpp"
+#include "LuaRealm.hpp"
 #include "Painter/LuaPainter.hpp"
 #include "Painter/LuaWindowHost.hpp"
 
 #include <QPoint>
 #include <QSize>
+#include <QString>
+#include <QWindow>
 
 #include <algorithm>
 #include <array>
@@ -21,6 +24,7 @@
 #include <utility>
 
 #include <EmuDisplay.hpp>
+#include <Painter/PaintSurface.hpp>
 
 namespace
 {
@@ -85,11 +89,10 @@ LuaWindow &checkOpen(LuaWindow &self)
     return self;
 }
 
-EmuDisplay &checkDisplay(LuaWindow &self)
+PaintSurface &checkSurface(LuaWindow &self)
 {
-    auto *display = checkOpen(self).display();
-    if (!display) throw std::runtime_error("window has no display");
-    return *display;
+    if (!checkOpen(self).hasDisplay()) throw std::runtime_error("window has no display");
+    return *self.surface();
 }
 
 template <LuaWindowEvent Key>
@@ -108,39 +111,38 @@ void subscribe(LuaWindow &self, const sol::main_object &func, const sol::object 
 
 sol::table luaSize(LuaWindow &self, sol::this_state L)
 {
-    checkDisplay(self);
-    const QSize size = self.size();
+    const QSize size = checkSurface(self).size();
     return sol::state_view(L).create_table_with("x", size.width(), "y", size.height());
 }
 
 void luaResize(LuaWindow &self, int64_t width, int64_t height)
 {
-    checkDisplay(self);
+    checkSurface(self);
     self.resize(QSize(clampSize(width), clampSize(height)));
 }
 
 sol::table luaMousePosition(LuaWindow &self, sol::this_state L)
 {
-    const QPoint position = checkDisplay(self).mousePosition().toPoint();
+    const QPoint position = checkSurface(self).mousePosition().toPoint();
     return sol::state_view(L).create_table_with("x", position.x(), "y", position.y());
 }
 
 } // namespace
 
-LuaWindow::LuaWindow(LuaInstance *owner, EmuDisplay *display) : m_owner(owner), m_display(display)
+LuaWindow::LuaWindow(LuaRealm *owner, EmuDisplay *display) : m_owner(owner), m_display(display)
 {
     if (!m_display) return;
+    m_surface = m_display->paintSurface();
 
-    // the arguments are only valid during emission, so these must be direct connections
-    connect(m_display, &EmuDisplay::keyInput, this, &LuaWindow::onKeyInput, Qt::DirectConnection);
-    connect(m_display, &EmuDisplay::mouseInput, this, &LuaWindow::onMouseInput, Qt::DirectConnection);
+    // queued with copies of the arguments if scripts run on another thread
+    connect(m_display, &EmuDisplay::keyInput, this, &LuaWindow::onKeyInput);
+    connect(m_display, &EmuDisplay::mouseInput, this, &LuaWindow::onMouseInput);
 }
 
-LuaWindow::LuaWindow(LuaInstance *owner, std::string id, LuaWindowHost *host) : LuaWindow(owner, host->display())
+LuaWindow::LuaWindow(LuaRealm *owner, std::string id, LuaWindowHost *host) : LuaWindow(owner, host->display())
 {
     m_id = std::move(id);
     m_host.reset(host);
-    m_host->setTitle(QString::fromStdString(m_id));
     connect(m_host.get(), &LuaWindowHost::closeRequested, this, &LuaWindow::close);
 }
 
@@ -151,26 +153,23 @@ void LuaWindow::DeleteLater::operator()(LuaWindowHost *host) const
     host->deleteLater();
 }
 
-QSize LuaWindow::size() const
+bool LuaWindow::hasDisplay() const
 {
-    if (m_host) return m_host->size();
-    if (!m_display) return QSize();
-    // the requested size, as the display only takes it after a layout pass; Win32 resizes synchronously
-    const QSize area = m_display->areaSize();
-    if (!area.isEmpty() || !m_display->isVisible()) return area;
-    return m_display->size().toSize();
+    return m_surface && !m_surface->isClosed();
 }
 
 void LuaWindow::resize(QSize size)
 {
-    if (m_host)
-    {
-        m_host->setClientSize(size);
-        return;
-    }
-    // without a ROM, the request would only constrain the ROM browser; the video plugin sets the size on launch anyway
-    if (!m_display || !m_display->context() || !m_display->context()->isLaunched()) return;
-    m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
+    LuaInternal::onGui([this, size] {
+        if (m_host)
+        {
+            m_host->setClientSize(size);
+            return;
+        }
+        // without a ROM, this would only constrain the ROM browser; the video plugin sets the size on launch anyway
+        if (!m_display || !m_display->context() || !m_display->context()->isLaunched()) return;
+        m_display->resizeArea(static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()));
+    });
 }
 
 void LuaWindow::push(lua_State *L)
@@ -195,7 +194,8 @@ bool LuaWindow::close()
     m_closed = true;
     disconnectSignals();
     removePaintLayer();
-    if (m_host) m_host->hide();
+    // runs directly on the GUI thread; from others it is queued, so that stopping never waits or fails
+    if (m_host) QMetaObject::invokeMethod(m_host.get(), &QWindow::hide);
     return invokeHandlers(LuaWindowEvent::Closed, 0);
 }
 
@@ -207,15 +207,25 @@ void LuaWindow::releaseLua()
     m_userdata.reset();
 }
 
-bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
+bool LuaWindow::paint(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration slack, bool force)
 {
     if (m_closed) return false;
 
     // check if we can wait for a repaint; this also paces the main window's atupdatescreen, so it comes first
-    if (!force && m_targetFps && now - m_lastPaint < std::chrono::duration<double>(1.0 / *m_targetFps)) return false;
-    m_lastPaint = now;
+    if (m_targetFps)
+    {
+        const bool due = now + slack >= m_nextPaint;
+        if (!due && !force) return false;
+        if (due)
+        {
+            const std::chrono::duration<double> period(1.0 / *m_targetFps);
+            // restart the schedule if it is a whole period behind
+            if (now - m_nextPaint >= period) m_nextPaint = now;
+            m_nextPaint += period;
+        }
+    }
 
-    if (!m_display) return true;
+    if (!hasDisplay()) return true;
     if (m_handlers[LuaWindowEvent::Paint].empty())
     {
         // the drawing goes away with the last handler
@@ -224,18 +234,18 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     }
 
     // acquire a paint layer
-    if (!m_paintLayer) m_paintLayer = m_display->addPaintLayer();
+    if (!m_paintLayer) m_paintLayer = m_surface->addLayer();
     const PaintLayerId layer = *m_paintLayer;
-    PaintCommandBuffer &buffer = m_display->beginPaint(layer);
+    PaintCommandBuffer &buffer = m_surface->beginPaint(layer);
 
     // like on Windows, every handler gets a painter and buffer scope of its own; an error discards the scope
     lua_State *state = m_owner->state();
     m_painting = true;
     invokeHandlers(
         LuaWindowEvent::Paint, 0,
-        [&buffer, state, display = m_display.get()](std23::function_ref<void()> call) {
+        [&buffer, state, surface = m_surface.get()](std23::function_ref<void()> call) {
             buffer.newScope();
-            const LuaPainter::Scope scope(state, buffer, display);
+            const LuaPainter::Scope scope(state, buffer, surface);
             call();
         },
         [&buffer] { buffer.discardScope(); });
@@ -245,15 +255,16 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
     if (std::exchange(m_paintLayerRemovalPending, false)) removePaintLayer();
 
     // complete painting
-    else if (m_display)
-        m_display->endPaint(layer);
+    else
+        m_surface->endPaint(layer);
     return true;
 }
 
 void LuaWindow::setTargetFps(std::optional<double> fps)
 {
-    if (fps && (!std::isfinite(*fps) || *fps <= 0)) return;
+    if (m_targetFps == fps || (fps && (!std::isfinite(*fps) || *fps <= 0))) return;
     m_targetFps = fps;
+    m_nextPaint = {};
 }
 
 void LuaWindow::removePaintLayer()
@@ -263,7 +274,7 @@ void LuaWindow::removePaintLayer()
         m_paintLayerRemovalPending = true;
         return;
     }
-    if (m_paintLayer && m_display) m_display->removePaintLayer(*m_paintLayer);
+    if (m_paintLayer) m_surface->removeLayer(*m_paintLayer);
     m_paintLayer.reset();
 }
 
@@ -286,24 +297,22 @@ bool LuaWindow::invokeHandlers(
     {
         // Stopping now would destroy this window while it is still in use, so wait until control returns to Qt. This
         // isn't queued on the window itself, as the stop destroys it while it would be handling the call.
-        QMetaObject::invokeMethod(
-            m_owner,
-            [owner = m_owner, state] {
-                if (owner->state() == state) owner->stop();
-            },
-            Qt::QueuedConnection);
+        QMetaObject::invokeMethod(m_owner, &LuaRealm::stop, Qt::QueuedConnection);
+        m_stopQueued = true;
     }
     return success;
 }
 
 void LuaWindow::onKeyInput(const LuaKeyEventArgs &args)
 {
+    if (!acceptsInput()) return;
     pushEventArgs(m_owner->state(), args);
     invokeHandlers(LuaWindowEvent::Key, 1);
 }
 
 void LuaWindow::onMouseInput(const LuaMouseEventArgs &args)
 {
+    if (!acceptsInput()) return;
     pushEventArgs(m_owner->state(), args);
     invokeHandlers(LuaWindowEvent::Mouse, 1);
 }
@@ -316,14 +325,14 @@ void LuaWindow::disconnectSignals()
 
 sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table &options)
 {
-    auto *instance = LuaInstance::fromState(L);
-    if (!instance) throw std::runtime_error("script is not running");
-    if (instance->isStopping()) throw std::runtime_error("cannot create windows while the script is stopping");
+    auto *realm = LuaRealm::fromState(L);
+    if (!realm) throw std::runtime_error("script is not running");
+    if (realm->isStopping()) throw std::runtime_error("cannot create windows while the script is stopping");
 
     auto id = requiredOption<std::string>(options, "id", "id");
     if (id.empty() || id.contains('\0'))
         throw std::runtime_error("window option 'id' must be nonempty and contain no NUL bytes");
-    if (instance->findWindow(id)) throw std::runtime_error(std::format("window id already exists: {}", id));
+    if (realm->findWindow(id)) throw std::runtime_error(std::format("window id already exists: {}", id));
 
     const auto sizeTable = requiredOption<sol::table>(options, "size", "size");
     const QSize size(clampSize(requiredOption<int64_t>(sizeTable, "x", "size.x")),
@@ -337,21 +346,24 @@ sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table
     const bool maximizable = optionalOption(options, "maximizable", false);
     const bool closable = optionalOption(options, "closable", true);
 
-    // Construct new Lua window host
-    EmuDisplay *mainDisplay = instance->mainDisplay();
-    auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
-    host->setClosable(closable);
+    std::string_view side = anchor;
+    if (side.ends_with("_full")) side.remove_suffix(5);
 
-    auto *window = instance->addWindow(std::make_unique<LuaWindow>(instance, std::move(id), host));
+    // set up and show the window
+    auto *host = LuaInternal::onGui([realm, title = QString::fromStdString(id), size, side = std::string(side),
+                                        minimizable, maximizable, closable] {
+        EmuDisplay *mainDisplay = realm->mainDisplay();
+        auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
+        host->setClosable(closable);
+        host->setTitle(title);
+        host->setClientSize(size);
+        if (!side.empty()) host->placeBeside(side);
+        host->show();
+        return host;
+    });
+
+    auto *window = realm->addWindow(std::make_unique<LuaWindow>(realm, std::move(id), host));
     window->m_anchor = std::move(anchor);
-    window->resize(size);
-    if (!window->m_anchor.empty())
-    {
-        std::string_view side = window->m_anchor;
-        if (side.ends_with("_full")) side.remove_suffix(5);
-        host->placeBeside(side);
-    }
-    host->show();
 
     window->push(L);
     return sol::stack_object(L, -1);

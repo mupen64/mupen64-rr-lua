@@ -632,7 +632,7 @@ void luaImage(Self self, State L, const LuaPainterImage &image, const sol::stack
     const OptionalArg<sol::stack_table> &options)
 {
     PaintCommandBuffer &buffer = self.buffer(L);
-    const PaintImageId id = image.id(self.display());
+    const PaintImageId id = image.id(self.surface());
     if (image.isPainting()) fail("a PainterImage cannot draw itself while it is being painted");
 
     PaintImageParams params{.source = QRectF(QPointF(), image.size())};
@@ -813,9 +813,9 @@ void LuaPainter::registerType(sol::state_view &lua)
     lua.set("Painter", sol::lua_nil);
 }
 
-LuaPainter::Scope::Scope(lua_State *L, PaintCommandBuffer &buffer, const EmuDisplay *display) : m_state(L)
+LuaPainter::Scope::Scope(lua_State *L, PaintCommandBuffer &buffer, const PaintSurface *surface) : m_state(L)
 {
-    sol::stack::push(L, LuaPainter(buffer, display));
+    sol::stack::push(L, LuaPainter(buffer, surface));
     m_painter = sol::stack::get<LuaPainter *>(L, -1);
     m_userdata = sol::reference(L, -1);
     lua_pop(L, 1);

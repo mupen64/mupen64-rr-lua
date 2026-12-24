@@ -124,7 +124,6 @@ void print_queue()
     g_core->log_info("------------------");
 }
 
-
 /// <summary>
 /// Checks if evt1 will happen before evt2
 /// </summary>
