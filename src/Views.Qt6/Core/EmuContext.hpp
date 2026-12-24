@@ -745,4 +745,4 @@ namespace CoreUtil
  * @brief Clears all the plugin callbacks in a `CoreParams`.
  */
 void clearPluginFuncs(CoreParams &params);
-}
+} // namespace CoreUtil
