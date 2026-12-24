@@ -154,9 +154,10 @@ class LuaRealm : public QObject
     /**
      * @brief Paints the main window and this script's windows that are due.
      * @param now The current time, checked against each window's target frame rate.
+     * @param slack How long before it is due a paint may run, normally half the time between calls.
      * @param force Paints every window, ignoring target frame rates.
      */
-    void paintWindows(std::chrono::steady_clock::time_point now, bool force);
+    void paintWindows(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration slack, bool force);
 
   signals:
     /** @brief The script printed text, or one of its handlers failed. */

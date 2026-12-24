@@ -44,7 +44,8 @@ class EmuDisplayRenderer : public QCanvasPainterItemRenderer
     // Set in synchronizeData(); only copied on the render thread, and checked on the GUI thread.
     QPointer<EmuDisplay> m_display;
 
-    // The drawings and image operations last taken from the display's surface.
+    std::shared_ptr<PaintSurface> m_paintSurface;
+    // The drawings and image operations last taken from m_paintSurface.
     PaintSurface::Frame m_paintFrame;
     // One canvas per nonempty layer, so a clear only affects its own layer, like on Windows.
     std::unordered_map<PaintLayerId, QCanvasOffscreenCanvas> m_layerCanvases;

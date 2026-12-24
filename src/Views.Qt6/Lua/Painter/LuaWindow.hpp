@@ -88,14 +88,15 @@ class LuaWindow : public QObject
     /**
      * @brief Runs the `atpaint` handlers into this window's drawing layer, if a paint is due.
      * @param now The current time, checked against the target frame rate.
+     * @param slack How long before it is due a paint may run, normally half the time between calls.
      * @param force Paints even if the target frame rate says it isn't due.
      * @return Whether a paint was due, even if there was nothing to paint.
      */
-    bool paint(std::chrono::steady_clock::time_point now, bool force);
+    bool paint(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration slack, bool force);
 
     /** @brief The target paint rate, or nullopt to paint on every tick of the paint clock. */
     std::optional<double> targetFps() const { return m_targetFps; }
-    /** @brief Ignores non-finite and non-positive rates. */
+    /** @brief Sets the target paint rate, ignoring non-finite and non-positive rates; a new rate paints right away. */
     void setTargetFps(std::optional<double> fps);
 
     /** @brief Registers the `Window` type. */
@@ -150,5 +151,6 @@ class LuaWindow : public QObject
     bool m_painting{false};
     bool m_paintLayerRemovalPending{false};
     std::optional<double> m_targetFps;
-    std::chrono::steady_clock::time_point m_lastPaint{};
+    // When the next paint is due if there is a target frame rate; in floating point, so low rates can't overflow.
+    std::chrono::time_point<std::chrono::steady_clock, std::chrono::duration<double>> m_nextPaint{};
 };

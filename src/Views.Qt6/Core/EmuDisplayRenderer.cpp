@@ -37,7 +37,7 @@ void EmuDisplayRenderer::synchronizeData(QCanvasPainterItem *item)
     m_frameLoop = display->m_frameLoop;
     m_display = display;
 
-    display->m_paintSurface->take(m_paintFrame);
+    m_paintSurface = display->m_paintSurface;
 
     m_devicePixelRatio = item->window() ? item->window()->effectiveDevicePixelRatio() : 1.0;
 }
@@ -45,6 +45,9 @@ void EmuDisplayRenderer::prePaint(QCanvasPainter *painter)
 {
     // the previous frame drew these into canvases
     m_imageStore.releaseDeferred(painter);
+
+    // taken here rather than in synchronizeData(), which the frame loop doesn't call
+    if (m_paintSurface) m_paintSurface->take(m_paintFrame);
 
     // before the image operations, so destroying an image the new drawings use is deferred
     if (m_paintFrame.layersChanged)

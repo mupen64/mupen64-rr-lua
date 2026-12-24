@@ -46,8 +46,10 @@ EmuDisplay::EmuDisplay(QQuickItem *parent)
 
     connect(this, &EmuDisplay::widthChanged, this, &EmuDisplay::updateSurfaceSize);
     connect(this, &EmuDisplay::heightChanged, this, &EmuDisplay::updateSurfaceSize);
-    // not covered by the frame loop while no ROM is running
-    connect(m_paintSurface.get(), &PaintSurface::published, this, [this] { m_painterItem->update(); });
+    // the frame loop picks up new drawings by itself; an update would make the GUI thread wait for the next frame
+    connect(m_paintSurface.get(), &PaintSurface::published, this, [this] {
+        if (!m_frameLoop) m_painterItem->update();
+    });
 }
 
 EmuDisplay::~EmuDisplay()

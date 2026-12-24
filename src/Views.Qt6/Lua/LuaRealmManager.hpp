@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -37,7 +38,7 @@ class LuaRealmManager : public QObject
     /** @brief Sets the emulator whose events the scripts receive; null for none. */
     void setContext(EmuContext *context);
 
-    /** @brief Sets the time between paint ticks, normally one frame of the main display's screen. */
+    /** @brief Sets the time between frames of the main display's screen, which paces painting when none arrive. */
     void setPaintInterval(std::chrono::milliseconds interval);
 
     // Scripts
@@ -61,6 +62,12 @@ class LuaRealmManager : public QObject
      * @brief Runs `atpaint` for every script's windows now, ignoring their target frame rates; e.g. before a capture.
      */
     void paintNow();
+
+    /**
+     * @brief Queues `atpaint` for the windows that are due, unless a request is pending; call once per displayed frame.
+     * @note Callable from any thread.
+     */
+    void requestPaint();
 
   private:
     // Core events
@@ -93,6 +100,12 @@ class LuaRealmManager : public QObject
     /** @brief Runs `atpaint` for the windows that are due, or all of them if `force` is set. */
     void paintAll(bool force);
 
+    /** @brief Handles a request from requestPaint(), holding off the paint timer. */
+    void onPaintRequested();
+
+    /** @brief Paints when no frames are arriving, then ticks once per screen refresh until they do. */
+    void onPaintTimeout();
+
     /** @brief Runs the paint timer while there are any scripts. */
     void updatePaintTimer();
 
@@ -104,6 +117,10 @@ class LuaRealmManager : public QObject
     std::array<int, static_cast<size_t>(LuaEvent::NumKeys)> m_handlerCounts{};
     std::array<QMetaObject::Connection, static_cast<size_t>(LuaEvent::NumKeys)> m_eventConnections;
 
-    // Drives `atpaint` independently of emulation. A child of this, so that it changes threads with it.
+    // Drives `atpaint` while no frames are displayed. A child of this, so that it changes threads with it.
     QTimer m_paintTimer;
+    std::chrono::milliseconds m_paintInterval{17};
+    std::chrono::steady_clock::time_point m_lastPaint{};
+    // Set from requestPaint() until its paint is done, so that slow scripts skip frames instead of queueing paints.
+    std::atomic<bool> m_paintRequested{false};
 };

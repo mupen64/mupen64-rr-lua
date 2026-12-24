@@ -207,13 +207,23 @@ void LuaWindow::releaseLua()
     m_userdata.reset();
 }
 
-bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
+bool LuaWindow::paint(std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration slack, bool force)
 {
     if (m_closed) return false;
 
     // check if we can wait for a repaint; this also paces the main window's atupdatescreen, so it comes first
-    if (!force && m_targetFps && now - m_lastPaint < std::chrono::duration<double>(1.0 / *m_targetFps)) return false;
-    m_lastPaint = now;
+    if (m_targetFps)
+    {
+        const bool due = now + slack >= m_nextPaint;
+        if (!due && !force) return false;
+        if (due)
+        {
+            const std::chrono::duration<double> period(1.0 / *m_targetFps);
+            // restart the schedule if it is a whole period behind
+            if (now - m_nextPaint >= period) m_nextPaint = now;
+            m_nextPaint += period;
+        }
+    }
 
     if (!hasDisplay()) return true;
     if (m_handlers[LuaWindowEvent::Paint].empty())
@@ -252,8 +262,9 @@ bool LuaWindow::paint(std::chrono::steady_clock::time_point now, bool force)
 
 void LuaWindow::setTargetFps(std::optional<double> fps)
 {
-    if (fps && (!std::isfinite(*fps) || *fps <= 0)) return;
+    if (m_targetFps == fps || (fps && (!std::isfinite(*fps) || *fps <= 0))) return;
     m_targetFps = fps;
+    m_nextPaint = {};
 }
 
 void LuaWindow::removePaintLayer()

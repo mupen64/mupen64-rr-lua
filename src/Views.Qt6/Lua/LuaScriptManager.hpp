@@ -87,7 +87,7 @@ class LuaScriptManager : public QAbstractListModel
     /** @brief Restarts the scripts that stopped along with emulation. */
     void restoreStored();
 
-    /** @brief Runs `atpaint` at the refresh rate of the main display's screen, following it as it changes. */
+    /** @brief Tells the realm manager the refresh rate of the main display's screen, following it as it changes. */
     void followRefreshRate();
 
     /** @brief Starts the Lua thread and the realm manager on it. */
@@ -101,7 +101,7 @@ class LuaScriptManager : public QAbstractListModel
     void stopLuaThreadAndQuit();
 
     QThread m_luaThread;
-    // Lives on the Lua thread and is deleted there; reach it only through queued calls.
+    // Lives on the Lua thread and is deleted there; reach it only through queued calls and requestPaint().
     LuaRealmManager *m_realmManager{};
     // Set once quitting has been postponed to stop the scripts first.
     bool m_quitAfterStop{false};

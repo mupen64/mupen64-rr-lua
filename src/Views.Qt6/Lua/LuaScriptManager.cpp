@@ -96,7 +96,13 @@ void LuaScriptManager::setContext(EmuContext *ctx)
 
     if (m_context) disconnect(m_context, nullptr, this, nullptr);
     m_context = ctx;
-    if (m_context) connect(m_context, &EmuContext::emuLaunched, this, &LuaScriptManager::restoreStored);
+    if (m_context)
+    {
+        connect(m_context, &EmuContext::emuLaunched, this, &LuaScriptManager::restoreStored);
+        connect(m_context, &EmuContext::displayFrame, this, [this] {
+            if (m_realmManager) m_realmManager->requestPaint();
+        });
+    }
 
     if (auto *manager = m_realmManager)
         QMetaObject::invokeMethod(manager, [manager, ctx] { manager->setContext(ctx); });
@@ -192,7 +198,7 @@ void LuaScriptManager::followRefreshRate()
             connect(screen, &QScreen::refreshRateChanged, this, &LuaScriptManager::followRefreshRate);
 
     const qreal rate = screen && screen->refreshRate() > 0 ? screen->refreshRate() : 60.0;
-    // rounded up: a tick shorter than a frame would make a target of the refresh rate skip every other tick
+    // rounded up, so that the paint timer never outpaces the screen
     const std::chrono::milliseconds interval(static_cast<int>(std::ceil(1000.0 / rate)));
     if (auto *manager = m_realmManager)
         QMetaObject::invokeMethod(manager, [manager, interval] { manager->setPaintInterval(interval); });

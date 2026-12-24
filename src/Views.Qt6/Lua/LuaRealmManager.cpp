@@ -14,10 +14,15 @@
 
 #include <lua.hpp>
 
+using namespace std::chrono_literals;
+
+// How long to wait for the next displayed frame before the paint timer takes over.
+static constexpr auto FRAME_TIMEOUT = 100ms;
+
 LuaRealmManager::LuaRealmManager(QObject *parent) : QObject(parent), m_paintTimer(this)
 {
     m_paintTimer.setTimerType(Qt::PreciseTimer);
-    connect(&m_paintTimer, &QTimer::timeout, this, [this] { paintAll(false); });
+    connect(&m_paintTimer, &QTimer::timeout, this, &LuaRealmManager::onPaintTimeout);
 }
 
 LuaRealmManager::~LuaRealmManager()
@@ -45,7 +50,8 @@ void LuaRealmManager::setContext(EmuContext *context)
 
 void LuaRealmManager::setPaintInterval(std::chrono::milliseconds interval)
 {
-    m_paintTimer.setInterval(interval);
+    // the timer picks this up on its next tick
+    m_paintInterval = interval;
 }
 
 // Scripts
@@ -84,6 +90,12 @@ void LuaRealmManager::stopAll()
 void LuaRealmManager::paintNow()
 {
     paintAll(true);
+}
+
+void LuaRealmManager::requestPaint()
+{
+    if (m_paintRequested.exchange(true)) return;
+    QMetaObject::invokeMethod(this, &LuaRealmManager::onPaintRequested, Qt::QueuedConnection);
 }
 
 // Core events
@@ -195,8 +207,27 @@ void LuaRealmManager::onRealmStopped(LuaRealm *realm)
 
 void LuaRealmManager::paintAll(bool force)
 {
-    const auto now = std::chrono::steady_clock::now();
-    for (auto *realm : m_realms) realm->paintWindows(now, force);
+    m_lastPaint = std::chrono::steady_clock::now();
+    // half a frame of slack puts each paint on the frame nearest to when it is due
+    for (auto *realm : m_realms) realm->paintWindows(m_lastPaint, m_paintInterval / 2, force);
+}
+
+void LuaRealmManager::onPaintRequested()
+{
+    if (!m_realms.empty())
+    {
+        // without vsync, frames can come much faster than the screen shows them
+        if (std::chrono::steady_clock::now() - m_lastPaint >= m_paintInterval / 2) paintAll(false);
+        // after painting, so that a slow paint doesn't use up the timeout
+        m_paintTimer.start(FRAME_TIMEOUT);
+    }
+    m_paintRequested = false;
+}
+
+void LuaRealmManager::onPaintTimeout()
+{
+    if (m_paintTimer.intervalAsDuration() != m_paintInterval) m_paintTimer.setInterval(m_paintInterval);
+    paintAll(false);
 }
 
 void LuaRealmManager::updatePaintTimer()
@@ -204,5 +235,5 @@ void LuaRealmManager::updatePaintTimer()
     if (m_realms.empty())
         m_paintTimer.stop();
     else if (!m_paintTimer.isActive())
-        m_paintTimer.start();
+        m_paintTimer.start(m_paintInterval);
 }

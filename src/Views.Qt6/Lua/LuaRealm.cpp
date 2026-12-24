@@ -295,13 +295,14 @@ LuaWindow *LuaRealm::addWindow(std::unique_ptr<LuaWindow> window)
     return m_windows.emplace_back(std::move(window)).get();
 }
 
-void LuaRealm::paintWindows(std::chrono::steady_clock::time_point now, bool force)
+void LuaRealm::paintWindows(
+    std::chrono::steady_clock::time_point now, std::chrono::steady_clock::duration slack, bool force)
 {
     if (!m_lua || !m_running || m_stopRequested) return;
 
     // like Windows, atupdatescreen runs at the main window's paint rate, so the main window is needed even unused
-    if (mainWindow()->paint(now, force)) invokeHandlers(LuaEvent::UpdateScreen);
+    if (mainWindow()->paint(now, slack, force)) invokeHandlers(LuaEvent::UpdateScreen);
 
     // by index, as a handler can create windows
-    for (size_t i = 0; i < m_windows.size(); ++i) m_windows[i]->paint(now, force);
+    for (size_t i = 0; i < m_windows.size(); ++i) m_windows[i]->paint(now, slack, force);
 }
