@@ -8,6 +8,7 @@
 #include <R4300/x86_64/Assemble.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -317,9 +318,13 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
     }
 
     mov_reg64_m64(R10, &block->code);
-    mov_reg64_imm64(R11, reinterpret_cast<uintptr_t>(instr));
-    static_assert(offsetof(precomp_instr, local_addr) <= INT8_MAX);
-    emit_base_mem(0x03, R10, R11, offsetof(precomp_instr, local_addr), true);
+
+    constexpr int32_t wrapper_offset =
+        offsetof(precomp_instr, reg_cache_infos) + offsetof(reg_cache_struct, jump_wrapper);
+    constexpr int32_t local_addr_offset = offsetof(precomp_instr, local_addr);
+    put_bytes(0x4C, 0x03, 0x15); // add r10, [rip + disp32]
+    const auto next_rip_offset = wrapper_offset + g_dynarec.assembler.code_length + int32_t{sizeof(int32_t)};
+    put32(static_cast<uint32_t>(local_addr_offset - next_rip_offset));
     jmp_reg64(R10);
 
     g_dynarec.assembler.inst_pointer = saved_pointer;
