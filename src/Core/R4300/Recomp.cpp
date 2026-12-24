@@ -2855,6 +2855,7 @@ void init_block(int32_t *source, precomp_block *block)
         init_assembler(NULL, 0);
         init_cache(block->block);
 #if defined(_M_X64) || defined(__x86_64__)
+        block->interrupt_delivery_offset = 0;
         stub_size = gen_not_compiled_stubs(block->block, length);
 #endif
     }

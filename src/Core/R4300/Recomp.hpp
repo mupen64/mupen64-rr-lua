@@ -81,6 +81,9 @@ typedef struct _precomp_block
     uint32_t max_code_length;
     void *jumps_table;
     int32_t jumps_number;
+#if defined(_M_X64) || defined(__x86_64__)
+    int32_t interrupt_delivery_offset; // Zero until this block emits an interrupt delivery routine.
+#endif
     uint64_t hash;
 } precomp_block;
 

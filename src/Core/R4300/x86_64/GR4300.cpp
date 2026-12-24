@@ -270,17 +270,26 @@ void gencheck_interrupt(uintptr_t instr_structure)
     rj_patch(skip);
 }
 
-void gencheck_interrupt_out(uint32_t addr)
+static void gencheck_interrupt_out(uint32_t addr)
 {
-    mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
-    cmp_reg32_m32(EAX, (void *)&core_Count);
+    mov_m32_imm32(&g_r4300.last_addr, addr);
+    mov_eax_memoffs32(&g_r4300.next_interrupt);
+    cmp_reg32_m32(EAX, &core_Count);
     ja_rj(0);
-    int32_t skip = g_dynarec.assembler.code_length - 1;
-    mov_m32_imm32((void *)(&g_codegeni.fake_instr.addr), addr);
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&g_codegeni.fake_instr));
-    mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
-    call_reg64(EAX);
+    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    call_interrupt_delivery();
     rj_patch(skip);
+}
+
+void gen_interrupt_delivery()
+{
+    pop_reg32(R12);
+    mov_eax_memoffs32(&g_r4300.last_addr);
+    mov_memoffs32_eax(&g_codegeni.fake_instr.addr);
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
+    call_reg64(EAX);
+    jmp_reg64(R12);
 }
 
 // RCX points to the instruction and RDX points to the block.
@@ -499,7 +508,6 @@ void genj()
     gendelayslot();
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
-    mov_m32_imm32((void *)(&g_r4300.last_addr), naddr);
     gencheck_interrupt_out(naddr);
     jmp(naddr);
 #endif
@@ -575,7 +583,6 @@ void genjal()
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
-    mov_m32_imm32((void *)(&g_r4300.last_addr), naddr);
     gencheck_interrupt_out(naddr);
     jmp(naddr);
 #endif
@@ -751,14 +758,10 @@ void gentest()
     test_reg8(branch_result_reg);
     je_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
-    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
-    // Explicit target addr via g_codegeni.fake_instr, not &block[slot]: an x64 block slot can be
-    // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
     gencheck_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
     rj_patch(skip);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
     gencheck_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
 }
@@ -790,7 +793,6 @@ void gentest_out()
     gen_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
     patch_local_je(skip);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
     gencheck_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
 }
@@ -1314,15 +1316,11 @@ void gentestl()
     je_near_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 4;
     gendelayslot();
-    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
-    // Explicit target addr via g_codegeni.fake_instr, not &block[slot]: an x64 block slot can be
-    // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
     gencheck_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
     patch_local_je(skip, g_recomp.dst);
     genupdate_count(g_recomp.dst->addr - 4);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
     gencheck_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
 }
@@ -1356,7 +1354,6 @@ void gentestl_out()
 
     patch_local_je(skip, g_recomp.dst);
     genupdate_count(g_recomp.dst->addr - 4);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
     gencheck_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
 }

@@ -45,17 +45,20 @@ struct AssemblerInternal
     int32_t max_jumps_number{};
     std::vector<SlowPath> slow_paths;
     std::vector<unsigned char> slow_path_code;
+    std::vector<int32_t> interrupt_delivery_calls;
 };
 
 AssemblerInternal g_assembleri;
 } // namespace
 
 static void emit_slow_paths();
+static void finalize_interrupt_delivery(precomp_block *block);
 
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     g_assembleri.slow_paths.clear();
     g_assembleri.slow_path_code.clear();
+    g_assembleri.interrupt_delivery_calls.clear();
     if (block_jumps_table)
     {
         g_assembleri.jumps_table = (jump_table *)block_jumps_table;
@@ -97,6 +100,7 @@ void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *bloc
     uintptr_t addr_dest;
     build_wrappers(dest, start, end, block);
     emit_slow_paths();
+    finalize_interrupt_delivery(block);
     real_code_length = g_dynarec.assembler.code_length;
 
     for (i = 0; i < g_assembleri.jumps_number; i++)
@@ -605,10 +609,36 @@ void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
         path->continuation -= bytes_saved;
     }
 
+    auto &calls = g_assembleri.interrupt_delivery_calls;
+    for (auto call = calls.rbegin(); call != calls.rend() && *call >= body_start; ++call) *call -= bytes_saved;
+
     if (delay_slot && delay_slot->local_addr >= static_cast<uintptr_t>(body_start) &&
         delay_slot->local_addr <= static_cast<uintptr_t>(g_dynarec.assembler.code_length))
         delay_slot->local_addr -= bytes_saved;
     g_dynarec.assembler.code_length -= bytes_saved;
+}
+
+void call_interrupt_delivery()
+{
+    put8(0xE8); // call rel32
+    g_assembleri.interrupt_delivery_calls.push_back(g_dynarec.assembler.code_length);
+    put32(0);
+}
+
+static void finalize_interrupt_delivery(precomp_block *block)
+{
+    auto &calls = g_assembleri.interrupt_delivery_calls;
+    if (calls.empty()) return;
+
+    if (!block->interrupt_delivery_offset)
+    {
+        ud2();
+        block->interrupt_delivery_offset = g_dynarec.assembler.code_length;
+        gen_interrupt_delivery();
+    }
+
+    for (const int32_t call : calls) patch_rel32(call, block->interrupt_delivery_offset);
+    calls.clear();
 }
 
 void defer_slow_path(int32_t branch, int32_t continuation)
