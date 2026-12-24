@@ -1902,13 +1902,16 @@ void gencheck_cop1_unusable()
 {
     free_all_registers();
     simplify_access();
-    test_m32_imm32((uint32_t *)&core_Status, 0x20000000);
-    jne_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    // CU1 lives in the high byte of the little-endian Status register.
+    test_m8_imm8(reinterpret_cast<const unsigned char *>(&core_Status) + 3, cop1_usable_mask >> 24);
+    je_near_rj(0);
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
+    const int32_t continuation = g_dynarec.assembler.code_length;
 
-    gencallinterp((uintptr_t)check_cop1_unusable, 0);
-
-    rj_patch(skip);
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
+    call_reg64(EAX);
+    defer_slow_path(slow, continuation);
 }
 
 void genlwc1()

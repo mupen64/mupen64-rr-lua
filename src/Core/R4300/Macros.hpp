@@ -83,6 +83,16 @@
 #define core_TagHi g_r4300.reg_cop0[29]
 #define core_ErrorEPC g_r4300.reg_cop0[30]
 
+constexpr uint32_t cop1_usable_mask = 1u << 29;
+
+inline int32_t check_cop1_unusable()
+{
+    if (core_Status & cop1_usable_mask) [[likely]]
+        return 0;
+    raise_cop1_unusable();
+    return 1;
+}
+
 #if defined(_M_X64) || defined(__x86_64__)
 // A full page starts with 1024 five-byte calls and a shared footer.
 #define CODE_BLOCK_SIZE 8192

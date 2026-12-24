@@ -353,6 +353,7 @@ void adc_reg32_reg32(uint32_t reg1, uint32_t reg2);
 void sbb_reg32_reg32(int32_t reg1, int32_t reg2);
 void shld_reg32_reg32_imm8(uint32_t reg1, uint32_t reg2, unsigned char imm8);
 void cmp_preg32pimm32_imm8(int32_t reg32, uint32_t imm32, unsigned char imm8);
+void test_m8_imm8(const void *mem, uint8_t imm);
 void test_m32_imm32(void *_m32, uint32_t imm32);
 void fldcw_m16(uint16_t *m16);
 void fsqrt();

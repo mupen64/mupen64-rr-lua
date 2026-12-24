@@ -1616,15 +1616,10 @@ void jump_to_func()
 #endif
 }
 
-int32_t check_cop1_unusable()
+void raise_cop1_unusable()
 {
-    if (!(core_Status & 0x20000000))
-    {
-        core_Cause = (11 << 2) | 0x10000000;
-        exception_general();
-        return 1;
-    }
-    return 0;
+    core_Cause = (11 << 2) | 0x10000000;
+    exception_general();
 }
 
 uint32_t peek_count()

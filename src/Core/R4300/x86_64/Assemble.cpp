@@ -514,6 +514,12 @@ void test_m32_imm32(void *_m32, uint32_t imm32)
     put32(imm32);
 }
 
+void test_m8_imm8(const void *mem, uint8_t imm)
+{
+    emit_fixed_mem(mem, 0, false, 0xF6);
+    put8(imm);
+}
+
 void test_al_imm8(unsigned char imm8)
 {
     put_bytes(0xA8, imm8);
