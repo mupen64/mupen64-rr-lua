@@ -22,7 +22,8 @@ constexpr auto float_exception_msg = "A floating point exception has occured in 
 
 static void fail_float(std::string_view msg)
 {
-    const auto message = std::format(float_exception_msg, msg, interpcore ? interp_addr : PC->addr);
+    const auto message =
+        std::format(float_exception_msg, msg, g_r4300.interpcore ? g_r4300.interp_addr : g_r4300.PC->addr);
     const auto choice = g_core->show_multiple_choice_dialog(
         CORE_DLG_FLOAT_EXCEPTION, {"Close ROM", "Continue"}, message.c_str(), "Core", CoreMessageTone::Error);
 

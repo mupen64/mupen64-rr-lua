@@ -69,8 +69,8 @@ enum class X64Condition : uint8_t
     Greater = 0x9F,
 };
 
-// Base kept in r15 across recompiled code (see Assemble.cpp / dyna_start trampoline). Runtime const.
-extern const uintptr_t g_dynarec_base;
+// Base kept in r15 across recompiled code (see the dyna_start trampoline).
+uintptr_t get_dynarec_base();
 
 void debug();
 

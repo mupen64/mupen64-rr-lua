@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 
-struct summercart
+struct SummerCartState
 {
     char buffer[8192];
     uint32_t status;
@@ -22,8 +22,6 @@ struct summercart
     char lock_seq;
     char pad[492];
 };
-
-extern struct summercart summercart;
 
 void save_summercart(const std::filesystem::path &path);
 void load_summercart(const std::filesystem::path &path);

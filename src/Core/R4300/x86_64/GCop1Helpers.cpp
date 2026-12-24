@@ -21,7 +21,7 @@ const int32_t g_n64_rounding_modes[4] = {MUP_ROUND_NEAREST, MUP_ROUND_TRUNC, MUP
 
 static void gencall_noret(void (*fn)())
 {
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst));
     mov_reg64_imm64(EAX, (uintptr_t)fn);
     call_reg64(EAX);
     // COMPAT: Trap if exception dispatch returns to the faulting JIT instruction.

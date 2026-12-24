@@ -14,9 +14,9 @@ void gencvt_s_w()
     gencallinterp((uint32_t)CVT_S_W, 0);
 #else
     gencheck_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&reg_cop1_simple[dst->f.cf.fs]));
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
     fild_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&reg_cop1_simple[dst->f.cf.fd]));
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
 #endif
 }
@@ -27,9 +27,9 @@ void gencvt_d_w()
     gencallinterp((uint32_t)CVT_D_W, 0);
 #else
     gencheck_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&reg_cop1_simple[dst->f.cf.fs]));
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
     fild_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&reg_cop1_double[dst->f.cf.fd]));
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }

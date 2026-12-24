@@ -78,7 +78,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         auto request = std::make_shared<RomListRequest>();
         auto romListFuture = request->promise.get_future();
         {
-            // registered first, so disableGuiDispatch() can release this thread (it holds g_emu_cs)
+            // registered first, so disableGuiDispatch() can release this thread (it holds g_r4300.emu_mutex)
             std::lock_guard lock(m_gui_dispatch_mutex);
             if (!m_gui_dispatch_enabled) return {};
             std::erase_if(m_rom_list_requests, [](const auto &r) { return r->finished.test(); });

@@ -30,70 +30,56 @@
 #include <limits>
 #include <string>
 
-typedef struct _interrupt_queue
-{
-    int32_t type;
-    uint32_t count;
-    struct _interrupt_queue *next;
-} interrupt_queue;
-
-static interrupt_queue *q = NULL;
-uint32_t last_vi_origin{};
-
-constexpr size_t pool_size = 128;
 constexpr size_t pool_sentinel = SIZE_MAX - 1;
-static interrupt_queue g_pool[pool_size]{};
-static size_t g_pool_free_stack[pool_size];
-static size_t g_pool_free_head = 0;
 
-static interrupt_queue *pool_alloc()
+static R4300State::InterruptEvent *pool_alloc()
 {
-    assert(g_pool_free_head != SIZE_MAX && "Interrupt pool exhausted!");
+    assert(g_r4300.interrupts.free_head != SIZE_MAX && "Interrupt pool exhausted!");
 
-    const size_t unused_index = g_pool_free_head;
-    g_pool_free_head = g_pool_free_stack[unused_index];
-    g_pool_free_stack[unused_index] = pool_sentinel;
+    const size_t unused_index = g_r4300.interrupts.free_head;
+    g_r4300.interrupts.free_head = g_r4300.interrupts.free_stack[unused_index];
+    g_r4300.interrupts.free_stack[unused_index] = pool_sentinel;
 
-    return &g_pool[unused_index];
+    return &g_r4300.interrupts.pool[unused_index];
 }
 
-static void pool_free(const interrupt_queue *ptr)
+static void pool_free(const R4300State::InterruptEvent *ptr)
 {
-    const size_t index_in_pool = ptr - g_pool;
-    assert(index_in_pool < std::size(g_pool) && "Pointer outside of pool!");
-    assert(g_pool_free_stack[index_in_pool] == pool_sentinel && "Double free or invalid free detected!");
+    const size_t index_in_pool = ptr - g_r4300.interrupts.pool;
+    assert(index_in_pool < std::size(g_r4300.interrupts.pool) && "Pointer outside of pool!");
+    assert(g_r4300.interrupts.free_stack[index_in_pool] == pool_sentinel && "Double free or invalid free detected!");
 
-    g_pool_free_stack[index_in_pool] = g_pool_free_head;
-    g_pool_free_head = index_in_pool;
+    g_r4300.interrupts.free_stack[index_in_pool] = g_r4300.interrupts.free_head;
+    g_r4300.interrupts.free_head = index_in_pool;
 }
 
 static void pool_clear()
 {
-    const size_t pool_capacity = std::size(g_pool);
+    const size_t pool_capacity = std::size(g_r4300.interrupts.pool);
     for (size_t i = 0; i < pool_capacity - 1; ++i)
     {
-        g_pool_free_stack[i] = i + 1;
+        g_r4300.interrupts.free_stack[i] = i + 1;
     }
 
-    g_pool_free_stack[pool_capacity - 1] = SIZE_MAX;
-    g_pool_free_head = 0;
+    g_r4300.interrupts.free_stack[pool_capacity - 1] = SIZE_MAX;
+    g_r4300.interrupts.free_head = 0;
 }
 
 static void clear_queue()
 {
-    while (q != nullptr)
+    while (g_r4300.interrupts.queue != nullptr)
     {
-        interrupt_queue *aux = q->next;
-        q = aux;
+        R4300State::InterruptEvent *aux = g_r4300.interrupts.queue->next;
+        g_r4300.interrupts.queue = aux;
     }
     pool_clear();
 }
 
 void print_queue()
 {
-    interrupt_queue *aux;
+    R4300State::InterruptEvent *aux;
     g_core->log_info(std::format("------------------ {:#06x}", core_Count));
-    aux = q;
+    aux = g_r4300.interrupts.queue;
     while (aux != NULL)
     {
         // todo: this can probably even be
@@ -138,7 +124,6 @@ void print_queue()
     g_core->log_info("------------------");
 }
 
-static int32_t SPECIAL_done = 0;
 
 /// <summary>
 /// Checks if evt1 will happen before evt2
@@ -165,7 +150,7 @@ int32_t before_event(uint32_t evt1, uint32_t evt2, int32_t type2)
                 switch (type2)
                 {
                 case SPECIAL_INT:
-                    if (SPECIAL_done)
+                    if (g_r4300.interrupts.special_done)
                         return 1;
                     else
                         return 0;
@@ -193,14 +178,14 @@ void add_interrupt_event(int32_t type, uint32_t delay)
     int32_t special = 0;
 
     if (type == SPECIAL_INT /*|| type == COMPARE_INT*/) special = 1;
-    if (core_Count > 0x80000000) SPECIAL_done = 0;
+    if (core_Count > 0x80000000) g_r4300.interrupts.special_done = 0;
 
     if (get_event(type))
     {
         g_core->log_info(std::format("two events of type {:#06x} in queue", type));
         print_queue();
     }
-    interrupt_queue *aux = q;
+    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
 
     // if (type == PI_INT)
     //{
@@ -208,25 +193,25 @@ void add_interrupt_event(int32_t type, uint32_t delay)
     // count = Count + delay/**2*/;
     // }
 
-    if (q == NULL)
+    if (g_r4300.interrupts.queue == NULL)
     {
-        q = pool_alloc();
-        q->next = NULL;
-        q->count = count;
-        q->type = type;
-        next_interrupt = q->count;
+        g_r4300.interrupts.queue = pool_alloc();
+        g_r4300.interrupts.queue->next = NULL;
+        g_r4300.interrupts.queue->count = count;
+        g_r4300.interrupts.queue->type = type;
+        g_r4300.next_interrupt = g_r4300.interrupts.queue->count;
         // print_queue();
         return;
     }
 
     // finds place in queue to insert the interrupt ( its sorted )
-    if (before_event(count, q->count, q->type) && !special)
+    if (before_event(count, g_r4300.interrupts.queue->count, g_r4300.interrupts.queue->type) && !special)
     {
-        q = pool_alloc();
-        q->next = aux;
-        q->count = count;
-        q->type = type;
-        next_interrupt = q->count;
+        g_r4300.interrupts.queue = pool_alloc();
+        g_r4300.interrupts.queue->next = aux;
+        g_r4300.interrupts.queue->count = count;
+        g_r4300.interrupts.queue->type = type;
+        g_r4300.next_interrupt = g_r4300.interrupts.queue->count;
         // print_queue();
         return;
     }
@@ -243,7 +228,7 @@ void add_interrupt_event(int32_t type, uint32_t delay)
     }
     else
     {
-        interrupt_queue *aux2;
+        R4300State::InterruptEvent *aux2;
         if (type != SPECIAL_INT)
             while (aux->next != NULL && aux->next->count == count) aux = aux->next;
         aux2 = aux->next;
@@ -273,14 +258,15 @@ void add_interrupt_event_count(int32_t type, uint32_t count)
 
 void remove_interrupt_event()
 {
-    interrupt_queue *aux = q->next;
-    if (q->type == SPECIAL_INT) SPECIAL_done = 1;
-    pool_free(q);
-    q = aux;
-    if (q != NULL && (q->count > core_Count || (core_Count - q->count) < 0x80000000))
-        next_interrupt = q->count;
+    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue->next;
+    if (g_r4300.interrupts.queue->type == SPECIAL_INT) g_r4300.interrupts.special_done = 1;
+    pool_free(g_r4300.interrupts.queue);
+    g_r4300.interrupts.queue = aux;
+    if (g_r4300.interrupts.queue != NULL &&
+        (g_r4300.interrupts.queue->count > core_Count || (core_Count - g_r4300.interrupts.queue->count) < 0x80000000))
+        g_r4300.next_interrupt = g_r4300.interrupts.queue->count;
     else
-        next_interrupt = 0;
+        g_r4300.next_interrupt = 0;
 }
 
 /// <summary>
@@ -290,9 +276,9 @@ void remove_interrupt_event()
 /// <returns></returns>
 uint32_t get_event(int32_t type)
 {
-    interrupt_queue *aux = q;
-    if (q == NULL) return 0;
-    if (q->type == type) return q->count;
+    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
+    if (g_r4300.interrupts.queue == NULL) return 0;
+    if (g_r4300.interrupts.queue->type == type) return g_r4300.interrupts.queue->count;
     while (aux->next != NULL && aux->next->type != type) aux = aux->next;
     if (aux->next != NULL) return aux->next->count;
     return 0;
@@ -304,19 +290,19 @@ uint32_t get_event(int32_t type)
 /// <param name="type">interrupt type to find</param>
 void remove_event(int32_t type)
 {
-    interrupt_queue *aux = q;
-    if (q == NULL) return;
-    if (q->type == type)
+    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
+    if (g_r4300.interrupts.queue == NULL) return;
+    if (g_r4300.interrupts.queue->type == type)
     {
         aux = aux->next;
-        pool_free(q);
-        q = aux;
+        pool_free(g_r4300.interrupts.queue);
+        g_r4300.interrupts.queue = aux;
         return;
     }
     while (aux->next != NULL && aux->next->type != type) aux = aux->next;
     if (aux->next != NULL) // it's a type int32_t
     {
-        interrupt_queue *aux2 = aux->next->next;
+        R4300State::InterruptEvent *aux2 = aux->next->next;
         pool_free(aux->next);
         aux->next = aux2;
     }
@@ -324,10 +310,10 @@ void remove_event(int32_t type)
 
 void translate_event_queue(uint32_t base)
 {
-    interrupt_queue *aux;
+    R4300State::InterruptEvent *aux;
     remove_event(COMPARE_INT);
     remove_event(SPECIAL_INT);
-    aux = q;
+    aux = g_r4300.interrupts.queue;
     while (aux != NULL)
     {
         aux->count = (aux->count - core_Count) + base;
@@ -346,8 +332,8 @@ int32_t save_eventqueue_infos(char *buf)
         g_core->log_info("SI_INT not found");
 #endif
     int32_t len = 0;
-    interrupt_queue *aux = q;
-    if (q == NULL)
+    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
+    if (g_r4300.interrupts.queue == NULL)
     {
         *((uint32_t *)&buf[0]) = 0xFFFFFFFF;
         return 4;
@@ -379,12 +365,12 @@ void load_eventqueue_infos(char *buf)
 void init_interrupt()
 {
     AudioStream::reset();
-    SPECIAL_done = 1;
-    next_vi = next_interrupt = 5000;
-    vi_register.vi_delay = next_vi;
-    vi_field = 0;
+    g_r4300.interrupts.special_done = 1;
+    g_r4300.next_vi = g_r4300.next_interrupt = 5000;
+    g_r4300.vi_register.vi_delay = g_r4300.next_vi;
+    g_r4300.vi_field = 0;
     clear_queue();
-    add_interrupt_event_count(VI_INT, next_vi);
+    add_interrupt_event_count(VI_INT, g_r4300.next_vi);
     add_interrupt_event_count(SPECIAL_INT, 0);
 }
 
@@ -394,7 +380,7 @@ void check_interrupt()
     // if yes, sets the pending RCP bit
 
     // same thing is done in gen_interrupt, but this is needed so that the bit is cleared properly
-    if (MI_register.mi_intr_reg & MI_register.mi_intr_mask_reg)
+    if (g_r4300.MI_register.mi_intr_reg & g_r4300.MI_register.mi_intr_mask_reg)
         core_Cause = (core_Cause | 0x400) & 0xFFFFFF83; // 0x400 is CAUSE_IP3 (rcp interrupt pending)
     else
         core_Cause &= ~0x400;
@@ -403,57 +389,57 @@ void check_interrupt()
     // (which does nothing itself but makes cpu jump to general exception vector)
     if (core_Status & core_Cause & 0xFF00)
     {
-        if (q == NULL)
+        if (g_r4300.interrupts.queue == NULL)
         {
-            q = pool_alloc();
-            q->next = NULL;
-            q->count = core_Count;
-            q->type = CHECK_INT;
+            g_r4300.interrupts.queue = pool_alloc();
+            g_r4300.interrupts.queue->next = NULL;
+            g_r4300.interrupts.queue->count = core_Count;
+            g_r4300.interrupts.queue->type = CHECK_INT;
         }
         else
         {
-            interrupt_queue *aux = pool_alloc();
-            aux->next = q;
+            R4300State::InterruptEvent *aux = pool_alloc();
+            aux->next = g_r4300.interrupts.queue;
             aux->count = core_Count;
             aux->type = CHECK_INT;
-            q = aux;
+            g_r4300.interrupts.queue = aux;
         }
-        next_interrupt = core_Count;
+        g_r4300.next_interrupt = core_Count;
     }
 }
 
 void gen_interrupt()
 {
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (stop)
+    if (g_r4300.stop)
     {
         dyna_stop();
     }
 #endif
 
-    if (skip_jump)
+    if (g_r4300.skip_jump)
     {
-        if (q->count > core_Count || (core_Count - q->count) < 0x80000000)
-            next_interrupt = q->count;
+        if (g_r4300.interrupts.queue->count > core_Count || (core_Count - g_r4300.interrupts.queue->count) < 0x80000000)
+            g_r4300.next_interrupt = g_r4300.interrupts.queue->count;
         else
-            next_interrupt = 0;
-        if (interpcore)
+            g_r4300.next_interrupt = 0;
+        if (g_r4300.interpcore)
         {
-            interp_addr = skip_jump;
-            last_addr = interp_addr;
+            g_r4300.interp_addr = g_r4300.skip_jump;
+            g_r4300.last_addr = g_r4300.interp_addr;
         }
         else
         {
-            const uint32_t dest = skip_jump;
-            skip_jump = 0;
+            const uint32_t dest = g_r4300.skip_jump;
+            g_r4300.skip_jump = 0;
             jump_to(dest);
-            last_addr = PC->addr;
+            g_r4300.last_addr = g_r4300.PC->addr;
         }
-        skip_jump = 0;
+        g_r4300.skip_jump = 0;
         return;
     }
-    auto type = q->type;
-    switch (q->type)
+    auto type = g_r4300.interrupts.queue->type;
+    switch (g_r4300.interrupts.queue->type)
     {
     case SPECIAL_INT:
         if (core_Count > 0x10000000) return;
@@ -461,52 +447,52 @@ void gen_interrupt()
         add_interrupt_event_count(SPECIAL_INT, 0);
         return;
     case VI_INT: {
-        lag_count++;
+        g_r4300.lag_count++;
         AudioStream::on_vi();
 
         // Count the next graphics task as a new frame.
         g_r4300.frame_counted = false;
 
         // Detecting when a new frame is being presented requires checking if the VI origin changed.
-        const bool vi_origin_changed = last_vi_origin != vi_register.vi_origin;
+        const bool vi_origin_changed = g_r4300.interrupts.last_vi_origin != g_r4300.vi_register.vi_origin;
 
         g_core->callbacks.vi(vi_origin_changed);
         vcr_on_vi();
         timer_new_vi();
 
-        last_vi_origin = vi_register.vi_origin;
+        g_r4300.interrupts.last_vi_origin = g_r4300.vi_register.vi_origin;
 
-        if (vi_register.vi_v_sync == 0)
-            vi_register.vi_delay = 500000;
+        if (g_r4300.vi_register.vi_v_sync == 0)
+            g_r4300.vi_register.vi_delay = 500000;
         else
         {
             constexpr double max_vi_delay = (std::numeric_limits<uint32_t>::max)();
             const double cpu_delay_value =
-                (static_cast<double>(vi_register.vi_v_sync) + 1.0) * 1500.0 * g_core->cfg->cpu_cf;
+                (static_cast<double>(g_r4300.vi_register.vi_v_sync) + 1.0) * 1500.0 * g_core->cfg->cpu_cf;
             const uint32_t cpu_delay = std::isfinite(cpu_delay_value)
                                            ? static_cast<uint32_t>(std::clamp(cpu_delay_value, 0.0, max_vi_delay))
                                            : 0;
             if (!g_core->cfg->rcp_lag_emulation) [[likely]]
-                vi_register.vi_delay = cpu_delay;
+                g_r4300.vi_register.vi_delay = cpu_delay;
             else
             {
                 const double rcp_delay_value = static_cast<double>(g_r4300.rcp_counter) * g_core->cfg->rcp_lag_factor;
                 const uint32_t rcp_delay = std::isfinite(rcp_delay_value)
                                                ? static_cast<uint32_t>(std::clamp(rcp_delay_value, 0.0, max_vi_delay))
                                                : 0;
-                vi_register.vi_delay = cpu_delay > rcp_delay ? cpu_delay - rcp_delay : 0;
+                g_r4300.vi_register.vi_delay = cpu_delay > rcp_delay ? cpu_delay - rcp_delay : 0;
             }
         }
         // this is the place
-        next_vi += vi_register.vi_delay;
-        if (vi_register.vi_status & 0x40)
-            vi_field = 1 - vi_field;
+        g_r4300.next_vi += g_r4300.vi_register.vi_delay;
+        if (g_r4300.vi_register.vi_status & 0x40)
+            g_r4300.vi_field = 1 - g_r4300.vi_field;
         else
-            vi_field = 0;
+            g_r4300.vi_field = 0;
 
         remove_interrupt_event();
-        add_interrupt_event_count(VI_INT, next_vi);
-        MI_register.mi_intr_reg |= 0x08;
+        add_interrupt_event_count(VI_INT, g_r4300.next_vi);
+        g_r4300.MI_register.mi_intr_reg |= 0x08;
         g_r4300.rcp_counter = 1;
         break;
     }
@@ -527,42 +513,42 @@ void gen_interrupt()
     // notice this is spammed a lot during loading
     case SI_INT:
         // g_core->log_info("SI, count: {:#06x}", q->count);
-        PIF_RAMb[0x3F] = 0x0;
+        g_r4300.PIF_RAMb[0x3F] = 0x0;
         remove_interrupt_event();
-        MI_register.mi_intr_reg |= 0x02;
-        si_register.si_status |= 0x1000;
+        g_r4300.MI_register.mi_intr_reg |= 0x02;
+        g_r4300.si_register.si_status |= 0x1000;
         break;
 
     // peripherial interface, dma between cartridge and rdram finished
     case PI_INT:
         // g_core->log_info("PI, count: {:#06x}", q->count);
         remove_interrupt_event();
-        MI_register.mi_intr_reg |= 0x10;
-        pi_register.read_pi_status_reg &= ~3; // PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY clear
+        g_r4300.MI_register.mi_intr_reg |= 0x10;
+        g_r4300.pi_register.read_pi_status_reg &= ~3; // PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY clear
         break;
 
     case AI_INT:
         // g_core->log_info("AI, count: {:#06x}", q->count);
-        if (ai_register.ai_status & 0x80000000) // full
+        if (g_r4300.ai_register.ai_status & 0x80000000) // full
         {
             uint32_t ai_event = get_event(AI_INT);
             remove_interrupt_event();
-            ai_register.ai_status &= ~0x80000000;
-            ai_register.current_delay = ai_register.next_delay;
-            ai_register.current_len = ai_register.next_len;
+            g_r4300.ai_register.ai_status &= ~0x80000000;
+            g_r4300.ai_register.current_delay = g_r4300.ai_register.next_delay;
+            g_r4300.ai_register.current_len = g_r4300.ai_register.next_len;
             // add_interrupt_event(AI_INT, ai_register.next_delay/**2*/);
-            add_interrupt_event_count(AI_INT, ai_event + ai_register.next_delay);
+            add_interrupt_event_count(AI_INT, ai_event + g_r4300.ai_register.next_delay);
 
-            MI_register.mi_intr_reg |= 0x04;
+            g_r4300.MI_register.mi_intr_reg |= 0x04;
             // apparently this should be moved to when AIlen is changed (when sound start splaying)
         }
         else
         {
             remove_interrupt_event();
-            ai_register.ai_status &= ~0x40000000;
+            g_r4300.ai_register.ai_status &= ~0x40000000;
 
             //-------
-            MI_register.mi_intr_reg |= 0x04; // this too
+            g_r4300.MI_register.mi_intr_reg |= 0x04; // this too
             // return;
         }
         break;
@@ -570,21 +556,21 @@ void gen_interrupt()
     case SP_INT: // related to rsp
         // g_core->log_info("SP, count: {:#06x}", q->count);
         remove_interrupt_event();
-        sp_register.sp_status_reg |= 0x303;
+        g_r4300.sp_register.sp_status_reg |= 0x303;
         // sp_register.signal1 = 1;
-        sp_register.signal2 = 1;
-        sp_register.broke = 1;
-        sp_register.halt = 1;
+        g_r4300.sp_register.signal2 = 1;
+        g_r4300.sp_register.broke = 1;
+        g_r4300.sp_register.halt = 1;
 
-        if (!sp_register.intr_break) return;
-        MI_register.mi_intr_reg |= 0x01;
+        if (!g_r4300.sp_register.intr_break) return;
+        g_r4300.MI_register.mi_intr_reg |= 0x01;
         break;
 
     case DP_INT:
         remove_interrupt_event();
-        dpc_register.dpc_status &= ~2;
-        dpc_register.dpc_status |= 0x81;
-        MI_register.mi_intr_reg |= 0x20;
+        g_r4300.dpc_register.dpc_status &= ~2;
+        g_r4300.dpc_register.dpc_status |= 0x81;
+        g_r4300.MI_register.mi_intr_reg |= 0x20;
         break;
 
     default:
@@ -596,7 +582,7 @@ void gen_interrupt()
     if (type == COMPARE_INT) core_Cause = (core_Cause | 0x8000) & 0xFFFFFF83; // COMPARE interrupt to be pending
     if (type != CHECK_INT)
     {
-        if (MI_register.mi_intr_reg & MI_register.mi_intr_mask_reg)
+        if (g_r4300.MI_register.mi_intr_reg & g_r4300.MI_register.mi_intr_mask_reg)
             core_Cause = (core_Cause | 0x400) & 0xFFFFFF83; // RCP interrupt is pending
         else
             return;

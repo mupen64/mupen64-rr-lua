@@ -38,12 +38,6 @@
 
 constexpr auto rdram_device_manuf_new_fix_bit = (1U << 31);
 
-// st that comes from no delay fix mupen, it has some differences compared to new st:
-// - one frame of input is "embedded", that is the pif ram holds already fetched controller info.
-// - execution continues at exception handler (after input poll) at 0x80000180.
-bool g_st_old;
-bool g_st_skip_dma{};
-
 /// Represents a task to be performed by the savestate system.
 struct SavestateTask
 {
@@ -87,67 +81,67 @@ constexpr size_t first_block_size = 0xA02BB4 - 32;
 std::vector<uint8_t> g_undo_savestate;
 void get_paths_for_task(const SavestateTask &task, std::filesystem::path &st_path, std::filesystem::path &sd_path)
 {
-    sd_path = g_core->get_saves_directory() / IOUtils::rom_name_to_path_component((const char *)ROM_HEADER.nom);
+    sd_path = g_core->get_saves_directory() / IOUtils::rom_name_to_path_component((const char *)g_r4300.rom.header.nom);
     sd_path.replace_extension(".vhd");
 }
 
 void load_memory_from_buffer(const uint8_t *p)
 {
     sync_rdram_framebuffers();
-    MiscHelpers::memread(&p, &rdram_register, sizeof(CoreRDRAMReg));
-    if (rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
+    MiscHelpers::memread(&p, &g_r4300.rdram_register, sizeof(CoreRDRAMReg));
+    if (g_r4300.rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
     {
-        rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
-        g_st_skip_dma = true;                                                 // tell dma.c to skip it
+        g_r4300.rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
+        g_r4300.savestate_resume.skip_dma = true;                                     // tell dma.c to skip it
     }
-    MiscHelpers::memread(&p, &MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::memread(&p, &pi_register, sizeof(CorePIReg));
-    MiscHelpers::memread(&p, &sp_register, sizeof(CoreSPReg));
-    MiscHelpers::memread(&p, &rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::memread(&p, &si_register, sizeof(CoreSIReg));
-    MiscHelpers::memread(&p, &vi_register, sizeof(CoreVIReg));
-    MiscHelpers::memread(&p, &ri_register, sizeof(CoreRIReg));
-    MiscHelpers::memread(&p, &ai_register, sizeof(CoreAIReg));
-    MiscHelpers::memread(&p, &dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::memread(&p, &dps_register, sizeof(CoreDPSReg));
-    MiscHelpers::memread(&p, rdram, 0x800000);
-    MiscHelpers::memread(&p, SP_DMEM, 0x1000);
-    MiscHelpers::memread(&p, SP_IMEM, 0x1000);
-    MiscHelpers::memread(&p, PIF_RAM, 0x40);
+    MiscHelpers::memread(&p, &g_r4300.MI_register, sizeof(CoreMIPSReg));
+    MiscHelpers::memread(&p, &g_r4300.pi_register, sizeof(CorePIReg));
+    MiscHelpers::memread(&p, &g_r4300.sp_register, sizeof(CoreSPReg));
+    MiscHelpers::memread(&p, &g_r4300.rsp_register, sizeof(CoreRSPReg));
+    MiscHelpers::memread(&p, &g_r4300.si_register, sizeof(CoreSIReg));
+    MiscHelpers::memread(&p, &g_r4300.vi_register, sizeof(CoreVIReg));
+    MiscHelpers::memread(&p, &g_r4300.ri_register, sizeof(CoreRIReg));
+    MiscHelpers::memread(&p, &g_r4300.ai_register, sizeof(CoreAIReg));
+    MiscHelpers::memread(&p, &g_r4300.dpc_register, sizeof(CoreDPCReg));
+    MiscHelpers::memread(&p, &g_r4300.dps_register, sizeof(CoreDPSReg));
+    MiscHelpers::memread(&p, g_r4300.rdram, 0x800000);
+    MiscHelpers::memread(&p, g_r4300.SP_DMEM, 0x1000);
+    MiscHelpers::memread(&p, g_r4300.SP_IMEM, 0x1000);
+    MiscHelpers::memread(&p, g_r4300.PIF_RAM, 0x40);
 
     char buf[4 * 32];
     MiscHelpers::memread(&p, buf, 24);
     load_flashram_infos(buf);
 
-    MiscHelpers::memread(&p, tlb_LUT_r, 0x100000);
-    MiscHelpers::memread(&p, tlb_LUT_w, 0x100000);
+    MiscHelpers::memread(&p, g_r4300.tlb_lut_r, 0x100000);
+    MiscHelpers::memread(&p, g_r4300.tlb_lut_w, 0x100000);
 
-    MiscHelpers::memread(&p, &llbit, 4);
-    MiscHelpers::memread(&p, reg, 32 * 8);
+    MiscHelpers::memread(&p, &g_r4300.llbit, 4);
+    MiscHelpers::memread(&p, g_r4300.reg, 32 * 8);
     for (int32_t i = 0; i < 32; i++)
     {
-        MiscHelpers::memread(&p, reg_cop0 + i, 4);
+        MiscHelpers::memread(&p, g_r4300.reg_cop0 + i, 4);
         MiscHelpers::memread(&p, buf, 4); // for compatibility with old versions purpose
     }
-    MiscHelpers::memread(&p, &lo, 8);
-    MiscHelpers::memread(&p, &hi, 8);
-    MiscHelpers::memread(&p, reg_cop1_fgr_64, 32 * 8);
-    MiscHelpers::memread(&p, &FCR0, 4);
-    MiscHelpers::memread(&p, &FCR31, 4);
-    MiscHelpers::memread(&p, tlb_e, 32 * sizeof(tlb));
-    if (!dynacore && interpcore)
-        MiscHelpers::memread(&p, &interp_addr, 4);
+    MiscHelpers::memread(&p, &g_r4300.lo, 8);
+    MiscHelpers::memread(&p, &g_r4300.hi, 8);
+    MiscHelpers::memread(&p, g_r4300.reg_cop1_fgr_64, 32 * 8);
+    MiscHelpers::memread(&p, &g_r4300.FCR0, 4);
+    MiscHelpers::memread(&p, &g_r4300.FCR31, 4);
+    MiscHelpers::memread(&p, g_r4300.tlb_e, 32 * sizeof(tlb));
+    if (!g_r4300.dynacore && g_r4300.interpcore)
+        MiscHelpers::memread(&p, &g_r4300.interp_addr, 4);
     else
     {
         uint32_t target_addr;
         MiscHelpers::memread(&p, &target_addr, 4);
-        for (char &i : invalid_code) i = 1;
+        for (char &i : g_r4300.invalid_code) i = 1;
         jump_to(target_addr)
     }
 
-    MiscHelpers::memread(&p, &next_interrupt, 4);
-    MiscHelpers::memread(&p, &next_vi, 4);
-    MiscHelpers::memread(&p, &vi_field, 4);
+    MiscHelpers::memread(&p, &g_r4300.next_interrupt, 4);
+    MiscHelpers::memread(&p, &g_r4300.next_vi, 4);
+    MiscHelpers::memread(&p, &g_r4300.vi_field, 4);
 }
 
 /**
@@ -175,10 +169,11 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     if (!pure && get_event(SI_INT) == 0)
     {
         g_core->log_warn("[ST] Finishing up DMA...");
-        for (size_t i = 0; i < 64 / 4; i++) rdram[si_register.si_dram_addr / 4 + i] = std::byteswap(PIF_RAM[i]);
+        for (size_t i = 0; i < 64 / 4; i++)
+            g_r4300.rdram[g_r4300.si_register.si_dram_addr / 4 + i] = std::byteswap(g_r4300.PIF_RAM[i]);
         update_count();
         add_interrupt_event(SI_INT, 0x900);
-        g_st_skip_dma = true;
+        g_r4300.savestate_resume.skip_dma = true;
     }
 
     // NOTE: This saving needs to be done **after** the fixing block, as it is now. See previous regression in
@@ -186,46 +181,46 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     save_flashram_infos(g_flashram_buf);
     const int32_t event_queue_len = save_eventqueue_infos(g_event_queue_buf);
 
-    MiscHelpers::vecwrite(b, rom_md5, 32);
-    MiscHelpers::vecwrite(b, &rdram_register, sizeof(CoreRDRAMReg));
-    MiscHelpers::vecwrite(b, &MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::vecwrite(b, &pi_register, sizeof(CorePIReg));
-    MiscHelpers::vecwrite(b, &sp_register, sizeof(CoreSPReg));
-    MiscHelpers::vecwrite(b, &rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::vecwrite(b, &si_register, sizeof(CoreSIReg));
-    MiscHelpers::vecwrite(b, &vi_register, sizeof(CoreVIReg));
-    MiscHelpers::vecwrite(b, &ri_register, sizeof(CoreRIReg));
-    MiscHelpers::vecwrite(b, &ai_register, sizeof(CoreAIReg));
-    MiscHelpers::vecwrite(b, &dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::vecwrite(b, &dps_register, sizeof(CoreDPSReg));
-    MiscHelpers::vecwrite(b, rdram, 0x800000);
-    MiscHelpers::vecwrite(b, SP_DMEM, 0x1000);
-    MiscHelpers::vecwrite(b, SP_IMEM, 0x1000);
-    MiscHelpers::vecwrite(b, PIF_RAM, 0x40);
+    MiscHelpers::vecwrite(b, g_r4300.rom.md5, 32);
+    MiscHelpers::vecwrite(b, &g_r4300.rdram_register, sizeof(CoreRDRAMReg));
+    MiscHelpers::vecwrite(b, &g_r4300.MI_register, sizeof(CoreMIPSReg));
+    MiscHelpers::vecwrite(b, &g_r4300.pi_register, sizeof(CorePIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.sp_register, sizeof(CoreSPReg));
+    MiscHelpers::vecwrite(b, &g_r4300.rsp_register, sizeof(CoreRSPReg));
+    MiscHelpers::vecwrite(b, &g_r4300.si_register, sizeof(CoreSIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.vi_register, sizeof(CoreVIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.ri_register, sizeof(CoreRIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.ai_register, sizeof(CoreAIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.dpc_register, sizeof(CoreDPCReg));
+    MiscHelpers::vecwrite(b, &g_r4300.dps_register, sizeof(CoreDPSReg));
+    MiscHelpers::vecwrite(b, g_r4300.rdram, 0x800000);
+    MiscHelpers::vecwrite(b, g_r4300.SP_DMEM, 0x1000);
+    MiscHelpers::vecwrite(b, g_r4300.SP_IMEM, 0x1000);
+    MiscHelpers::vecwrite(b, g_r4300.PIF_RAM, 0x40);
     MiscHelpers::vecwrite(b, g_flashram_buf, 24);
-    MiscHelpers::vecwrite(b, tlb_LUT_r, 0x100000);
-    MiscHelpers::vecwrite(b, tlb_LUT_w, 0x100000);
-    MiscHelpers::vecwrite(b, &llbit, 4);
-    MiscHelpers::vecwrite(b, reg, 32 * 8);
+    MiscHelpers::vecwrite(b, g_r4300.tlb_lut_r, 0x100000);
+    MiscHelpers::vecwrite(b, g_r4300.tlb_lut_w, 0x100000);
+    MiscHelpers::vecwrite(b, &g_r4300.llbit, 4);
+    MiscHelpers::vecwrite(b, g_r4300.reg, 32 * 8);
     for (size_t i = 0; i < 32; i++)
     {
         // 8 bytes per register for compatibility with old versions
-        const uint64_t value = reg_cop0[i];
+        const uint64_t value = g_r4300.reg_cop0[i];
         MiscHelpers::vecwrite(b, &value, 8);
     }
-    MiscHelpers::vecwrite(b, &lo, 8);
-    MiscHelpers::vecwrite(b, &hi, 8);
-    MiscHelpers::vecwrite(b, reg_cop1_fgr_64, 32 * 8);
-    MiscHelpers::vecwrite(b, &FCR0, 4);
-    MiscHelpers::vecwrite(b, &FCR31, 4);
-    MiscHelpers::vecwrite(b, tlb_e, 32 * sizeof(tlb));
-    if (!dynacore && interpcore)
-        MiscHelpers::vecwrite(b, &interp_addr, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.lo, 8);
+    MiscHelpers::vecwrite(b, &g_r4300.hi, 8);
+    MiscHelpers::vecwrite(b, g_r4300.reg_cop1_fgr_64, 32 * 8);
+    MiscHelpers::vecwrite(b, &g_r4300.FCR0, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.FCR31, 4);
+    MiscHelpers::vecwrite(b, g_r4300.tlb_e, 32 * sizeof(tlb));
+    if (!g_r4300.dynacore && g_r4300.interpcore)
+        MiscHelpers::vecwrite(b, &g_r4300.interp_addr, 4);
     else
-        MiscHelpers::vecwrite(b, &PC->addr, 4);
-    MiscHelpers::vecwrite(b, &next_interrupt, 4);
-    MiscHelpers::vecwrite(b, &next_vi, 4);
-    MiscHelpers::vecwrite(b, &vi_field, 4);
+        MiscHelpers::vecwrite(b, &g_r4300.PC->addr, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.next_interrupt, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.next_vi, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.vi_field, 4);
     MiscHelpers::vecwrite(b, g_event_queue_buf, event_queue_len);
 
     if (!pure)
@@ -318,7 +313,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 {
     // This might have been set previously by a save operation. Keeping it breaks loading because we might skip DMA when
     // it's not needed.
-    g_st_skip_dma = false;
+    g_r4300.savestate_resume.skip_dma = false;
 
     // TODO: Reimplement timing
 
@@ -362,7 +357,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     char md5[33] = {0};
     MiscHelpers::memread(&ptr, &md5, 32);
 
-    if (!task.ignore_warnings && memcmp(md5, rom_md5, 32))
+    if (!task.ignore_warnings && memcmp(md5, g_r4300.rom.md5, 32))
     {
         auto result = g_core->show_ask_dialog(CORE_DLG_ST_HASH_MISMATCH,
             std::format("The savestate was created on a rom with hash {}, but is being loaded on another rom.\r\nThe "
@@ -553,18 +548,20 @@ failedLoad:
     // legacy .st fix, makes BEQ instruction ignore jump, because .st writes new address explictly.
     // This should cause issues anyway but libultra seems to be flexible (this means there's a chance it fails).
     // For safety, load .sts in dynarec because it completely avoids this issue by being differently coded
-    g_st_old = (interp_addr == 0x80000180 || PC->addr == 0x80000180);
+    g_r4300.savestate_resume.legacy_input_pending =
+        (g_r4300.interp_addr == 0x80000180 || g_r4300.PC->addr == 0x80000180);
     // doubled because can't just reuse this variable
-    if (interp_addr == 0x80000180 || (PC->addr == 0x80000180 && !dynacore)) g_vr_beq_ignore_jmp = true;
-    if (!dynacore && interpcore)
+    if (g_r4300.interp_addr == 0x80000180 || (g_r4300.PC->addr == 0x80000180 && !g_r4300.dynacore))
+        g_r4300.beq_ignore_jmp = true;
+    if (!g_r4300.dynacore && g_r4300.interpcore)
     {
         // g_core->log_info(".st jump: {:#06x}, stopped here:{:#06x}", interp_addr, last_addr);
-        last_addr = interp_addr;
+        g_r4300.last_addr = g_r4300.interp_addr;
     }
     else
     {
         // g_core->log_info(".st jump: {:#06x}, stopped here:{:#06x}", PC->addr, last_addr);
-        last_addr = PC->addr;
+        g_r4300.last_addr = g_r4300.PC->addr;
     }
 }
 
@@ -741,7 +738,7 @@ void st_on_core_stop()
  */
 bool can_push_work()
 {
-    return core_executing;
+    return g_r4300.core_executing;
 }
 
 bool st_do_file(

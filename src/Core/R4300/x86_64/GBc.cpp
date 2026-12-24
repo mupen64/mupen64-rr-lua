@@ -17,7 +17,7 @@
 
 void genbc1f_test()
 {
-    test_m32_imm32((uint32_t *)&FCR31, 0x800000);
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
     set_reg8_cc(branch_result_reg, X64Condition::Equal);
 }
 
@@ -80,7 +80,7 @@ void genbc1f_idle()
 
 void genbc1t_test()
 {
-    test_m32_imm32((uint32_t *)&FCR31, 0x800000);
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
     set_reg8_cc(branch_result_reg, X64Condition::NotEqual);
 }
 

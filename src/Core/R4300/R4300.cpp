@@ -6,7 +6,6 @@
 
 #include "R4300.hpp"
 
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -36,7 +35,6 @@
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
-#include <R4300/R4300.hpp>
 #include <R4300/Recomp.hpp>
 #include <R4300/VCR.hpp>
 #include <Alloc.hpp>
@@ -45,12 +43,26 @@
 #error "Big Endian builds aren't supported"
 #endif
 
+R4300State::R4300State()
+    : rounding_mode(MUP_ROUND_NEAREST), trunc_mode(MUP_ROUND_TRUNC), round_mode(MUP_ROUND_NEAREST),
+      ceil_mode(MUP_ROUND_CEIL), floor_mode(MUP_ROUND_FLOOR)
+{
+}
+
+R4300State g_r4300;
+
+namespace
+{
 struct R4300Internal
 {
+    std::filesystem::path rom_path;
+    volatile bool emu_resetting{};
+    bool gs_button{};
+
     std::mutex emu_thread_mutex;
     std::condition_variable_any emu_thread_cv;
     std::condition_variable emu_thread_stopped_cv;
-    bool emu_thread_start_requested;
+    bool emu_thread_start_requested{};
     bool emu_session_stopped = true;
 
     // This is last to ensure it's stopped before any of the
@@ -59,62 +71,12 @@ struct R4300Internal
 };
 
 R4300Internal g_r4300i;
-
-// Lock to prevent emu state change race conditions
-std::recursive_mutex g_emu_cs;
-
-std::filesystem::path rom_path;
-
-bool g_vr_beq_ignore_jmp;
-volatile bool emu_launched = false;
-volatile bool emu_paused = false;
-volatile bool core_executing = false;
-volatile bool emu_resetting = false;
-size_t g_total_frames = 0;
-bool gs_button = false;
-
-uint32_t i, dynacore = 0, interpcore = 0;
-int32_t stop, llbit;
-int64_t reg[32], hi, lo;
-int64_t local_rs, local_rt;
-uint32_t reg_cop0[32];
-int32_t local_rs32, local_rt32;
-uint32_t jump_target;
-float *reg_cop1_simple[32];
-double *reg_cop1_double[32];
-int32_t reg_cop1_fgr_32[32];
-int64_t reg_cop1_fgr_64[32];
-int32_t FCR0, FCR31;
-tlb tlb_e[32];
-uint32_t delay_slot, skip_jump = 0, dyna_interp = 0, last_addr;
-uint64_t debug_count = 0;
-uint32_t next_interrupt, CIC_Chip;
-precomp_instr *PC;
-char invalid_code[0x100000];
-precomp_block *blocks[0x100000], *actual;
-int32_t rounding_mode = MUP_ROUND_NEAREST;
-int32_t trunc_mode = MUP_ROUND_TRUNC, round_mode = MUP_ROUND_NEAREST, ceil_mode = MUP_ROUND_CEIL,
-        floor_mode = MUP_ROUND_FLOOR;
-void (*code)();
-uint32_t next_vi;
-int32_t vi_field = 0;
-CoreSpeedMode g_vr_speed_mode{};
-CoreSystemType g_sys_type;
-std::atomic<int32_t> g_wait_counter = 0;
-r4300 g_r4300{};
-
-FILE *g_eeprom_file;
-FILE *g_sram_file;
-FILE *g_fram_file;
-FILE *g_mpak_file;
-
-/*#define check_memory() \
-   if (!invalid_code[address>>12]) \
-       invalid_code[address>>12] = 1;*/
+} // namespace
 
 #define check_memory()                                                                                                 \
-    if (!invalid_code[address >> 12])                                                                                  \
-        if (blocks[address >> 12]->block[(address & 0xFFF) / 4].ops != NOTCOMPILED) invalid_code[address >> 12] = 1;
+    if (!g_r4300.invalid_code[g_r4300.address >> 12])                                                                  \
+        if (g_r4300.blocks[g_r4300.address >> 12]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)            \
+            g_r4300.invalid_code[g_r4300.address >> 12] = 1;
 
 bool vr_is_ceqs_effectively_accurate()
 {
@@ -124,8 +86,8 @@ bool vr_is_ceqs_effectively_accurate()
 
 static std::filesystem::path get_save_path(const std::string_view extension)
 {
-    auto filename = IOUtils::rom_name_to_path_component((const char *)ROM_HEADER.nom);
-    filename += std::format(" {}{}", g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code), extension);
+    auto filename = IOUtils::rom_name_to_path_component((const char *)g_r4300.rom.header.nom);
+    filename += std::format(" {}{}", g_ctx.vr_country_code_to_country_name(g_r4300.rom.header.Country_code), extension);
 
     return g_core->get_saves_directory() / filename;
 }
@@ -157,22 +119,22 @@ void vr_resume_emu_impl(bool force)
         return;
     }
 
-    if (emu_launched)
+    if (g_r4300.emu_launched)
     {
-        emu_paused = 0;
+        g_r4300.emu_paused = 0;
     }
 
-    g_core->callbacks.emu_paused_changed(emu_paused);
+    g_core->callbacks.emu_paused_changed(g_r4300.emu_paused);
 }
 
 void vr_wait_increment()
 {
-    ++g_wait_counter;
+    ++g_r4300.wait_counter;
 }
 
 void vr_wait_decrement()
 {
-    --g_wait_counter;
+    --g_r4300.wait_counter;
 }
 
 void vr_resume_emu()
@@ -187,12 +149,12 @@ void vr_pause_emu()
         return;
     }
 
-    if (emu_launched)
+    if (g_r4300.emu_launched)
     {
-        emu_paused = 1;
+        g_r4300.emu_paused = 1;
     }
 
-    g_core->callbacks.emu_paused_changed(emu_paused);
+    g_core->callbacks.emu_paused_changed(g_r4300.emu_paused);
 }
 
 void vr_frame_advance(size_t count)
@@ -209,7 +171,7 @@ void vr_frame_advance(size_t count)
 
 bool vr_get_paused()
 {
-    return emu_paused;
+    return g_r4300.emu_paused;
 }
 
 size_t vr_get_frame_advance()
@@ -260,106 +222,109 @@ void vr_update_effective_speed_mode()
 
 bool vr_get_core_executing()
 {
-    return core_executing;
+    return g_r4300.core_executing;
 }
 
 bool vr_get_launched()
 {
-    return emu_launched;
+    return g_r4300.emu_launched;
 }
 
 std::filesystem::path vr_get_rom_path()
 {
-    return rom_path;
+    return g_r4300i.rom_path;
 }
 
 void NI()
 {
-    g_core->log_error(std::format("NI() @ {:#06x}\n", (int32_t)PC->addr));
+    g_core->log_error(std::format("NI() @ {:#06x}\n", (int32_t)g_r4300.PC->addr));
     g_core->log_error("opcode not implemented : ");
-    if (PC->addr >= 0xa4000000 && PC->addr < 0xa4001000)
-        g_core->log_info(
-            std::format("{:#06x}:{:#06x}", (int32_t)PC->addr, (int32_t)SP_DMEM[(PC->addr - 0xa4000000) / 4]));
+    if (g_r4300.PC->addr >= 0xa4000000 && g_r4300.PC->addr < 0xa4001000)
+        g_core->log_info(std::format("{:#06x}:{:#06x}", (int32_t)g_r4300.PC->addr,
+            (int32_t)g_r4300.SP_DMEM[(g_r4300.PC->addr - 0xa4000000) / 4]));
     else
-        g_core->log_info(
-            std::format("{:#06x}:{:#06x}", (int32_t)PC->addr, (int32_t)rdram[(PC->addr - 0x80000000) / 4]));
+        g_core->log_info(std::format(
+            "{:#06x}:{:#06x}", (int32_t)g_r4300.PC->addr, (int32_t)g_r4300.rdram[(g_r4300.PC->addr - 0x80000000) / 4]));
     critical_stop("Executed NI. See logs for more info");
 }
 
 void RESERVED()
 {
     g_core->log_info("reserved opcode : ");
-    if (PC->addr >= 0xa4000000 && PC->addr < 0xa4001000)
-        g_core->log_info(
-            std::format("{:#06x}:{:#06x}", (int32_t)PC->addr, (int32_t)SP_DMEM[(PC->addr - 0xa4000000) / 4]));
+    if (g_r4300.PC->addr >= 0xa4000000 && g_r4300.PC->addr < 0xa4001000)
+        g_core->log_info(std::format("{:#06x}:{:#06x}", (int32_t)g_r4300.PC->addr,
+            (int32_t)g_r4300.SP_DMEM[(g_r4300.PC->addr - 0xa4000000) / 4]));
     else
-        g_core->log_info(
-            std::format("{:#06x}:{:#06x}", (int32_t)PC->addr, (int32_t)rdram[(PC->addr - 0x80000000) / 4]));
+        g_core->log_info(std::format(
+            "{:#06x}:{:#06x}", (int32_t)g_r4300.PC->addr, (int32_t)g_r4300.rdram[(g_r4300.PC->addr - 0x80000000) / 4]));
     critical_stop("Executed RESERVED. See logs for more info");
 }
 
 void FIN_BLOCK()
 {
-    if (!delay_slot)
+    if (!g_r4300.delay_slot)
     {
-        jump_to((PC - 1)->addr + 4);
-        PC->ops();
+        jump_to((g_r4300.PC - 1)->addr + 4);
+        g_r4300.PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (dynacore) dyna_jump();
+        if (g_r4300.dynacore) dyna_jump();
 #endif
     }
     else
     {
-        precomp_block *blk = actual;
-        precomp_instr *inst = PC;
-        jump_to((PC - 1)->addr + 4);
+        precomp_block *blk = g_r4300.actual;
+        precomp_instr *inst = g_r4300.PC;
+        jump_to((g_r4300.PC - 1)->addr + 4);
 
-        if (!skip_jump)
+        if (!g_r4300.skip_jump)
         {
-            PC->ops();
-            actual = blk;
-            PC = inst + 1;
+            g_r4300.PC->ops();
+            g_r4300.actual = blk;
+            g_r4300.PC = inst + 1;
         }
         else
-            PC->ops();
+            g_r4300.PC->ops();
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (dynacore) dyna_jump();
+        if (g_r4300.dynacore) dyna_jump();
 #endif
     }
 }
 
 void J()
 {
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump)
-        PC = actual->block + (((((PC - 2)->f.j.inst_index << 2) | ((PC - 1)->addr & 0xF0000000)) - actual->start) >> 2);
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump)
+        g_r4300.PC = g_r4300.actual->block +
+                     (((((g_r4300.PC - 2)->f.j.inst_index << 2) | ((g_r4300.PC - 1)->addr & 0xF0000000)) -
+                          g_r4300.actual->start) >>
+                         2);
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void J_OUT()
 {
-    jump_target = (PC->addr & 0xF0000000) | (PC->f.j.inst_index << 2);
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.jump_target = (g_r4300.PC->addr & 0xF0000000) | (g_r4300.PC->f.j.inst_index << 2);
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump) jump_to(jump_target);
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump) jump_to(g_r4300.jump_target);
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void J_IDLE()
 {
     int32_t skip;
     update_count();
-    skip = next_interrupt - core_Count;
+    skip = g_r4300.next_interrupt - core_Count;
     if (skip > 3)
         core_Count += (skip & 0xFFFFFFFC);
     else
@@ -368,46 +333,49 @@ void J_IDLE()
 
 void JAL()
 {
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump)
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump)
     {
-        reg[31] = PC->addr;
-        sign_extended(reg[31]);
+        g_r4300.reg[31] = g_r4300.PC->addr;
+        sign_extended(g_r4300.reg[31]);
 
-        PC = actual->block + (((((PC - 2)->f.j.inst_index << 2) | ((PC - 1)->addr & 0xF0000000)) - actual->start) >> 2);
+        g_r4300.PC = g_r4300.actual->block +
+                     (((((g_r4300.PC - 2)->f.j.inst_index << 2) | ((g_r4300.PC - 1)->addr & 0xF0000000)) -
+                          g_r4300.actual->start) >>
+                         2);
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void JAL_OUT()
 {
-    jump_target = (PC->addr & 0xF0000000) | (PC->f.j.inst_index << 2);
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.jump_target = (g_r4300.PC->addr & 0xF0000000) | (g_r4300.PC->f.j.inst_index << 2);
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump)
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump)
     {
-        reg[31] = PC->addr;
-        sign_extended(reg[31]);
+        g_r4300.reg[31] = g_r4300.PC->addr;
+        sign_extended(g_r4300.reg[31]);
 
-        jump_to(jump_target);
+        jump_to(g_r4300.jump_target);
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void JAL_IDLE()
 {
     int32_t skip;
     update_count();
-    skip = next_interrupt - core_Count;
+    skip = g_r4300.next_interrupt - core_Count;
     if (skip > 3)
         core_Count += (skip & 0xFFFFFFFC);
     else
@@ -416,31 +384,33 @@ void JAL_IDLE()
 
 void BEQ()
 {
-    local_rs = core_irs;
-    local_rt = core_irt;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.local_rt = core_irt;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (local_rs == local_rt && !skip_jump && !g_vr_beq_ignore_jmp) PC += (PC - 2)->f.i.immediate - 1;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (g_r4300.local_rs == g_r4300.local_rt && !g_r4300.skip_jump && !g_r4300.beq_ignore_jmp)
+        g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BEQ_OUT()
 {
-    local_rs = core_irs;
-    local_rt = core_irt;
-    jump_target = (int32_t)PC->f.i.immediate;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.local_rt = core_irt;
+    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump && local_rs == local_rt) jump_to(PC->addr + ((jump_target - 1) << 2));
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump && g_r4300.local_rs == g_r4300.local_rt)
+        jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BEQ_IDLE()
@@ -449,7 +419,7 @@ void BEQ_IDLE()
     if (core_irs == core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -461,31 +431,32 @@ void BEQ_IDLE()
 
 void BNE()
 {
-    local_rs = core_irs;
-    local_rt = core_irt;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.local_rt = core_irt;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (local_rs != local_rt && !skip_jump) PC += (PC - 2)->f.i.immediate - 1;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (g_r4300.local_rs != g_r4300.local_rt && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BNE_OUT()
 {
-    local_rs = core_irs;
-    local_rt = core_irt;
-    jump_target = (int32_t)PC->f.i.immediate;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.local_rt = core_irt;
+    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump && local_rs != local_rt) jump_to(PC->addr + ((jump_target - 1) << 2));
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump && g_r4300.local_rs != g_r4300.local_rt)
+        jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BNE_IDLE()
@@ -494,7 +465,7 @@ void BNE_IDLE()
     if (core_irs != core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -506,29 +477,29 @@ void BNE_IDLE()
 
 void BLEZ()
 {
-    local_rs = core_irs;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (local_rs <= 0 && !skip_jump) PC += (PC - 2)->f.i.immediate - 1;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (g_r4300.local_rs <= 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BLEZ_OUT()
 {
-    local_rs = core_irs;
-    jump_target = (int32_t)PC->f.i.immediate;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump && local_rs <= 0) jump_to(PC->addr + ((jump_target - 1) << 2));
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump && g_r4300.local_rs <= 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BLEZ_IDLE()
@@ -537,7 +508,7 @@ void BLEZ_IDLE()
     if (core_irs <= core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -549,29 +520,29 @@ void BLEZ_IDLE()
 
 void BGTZ()
 {
-    local_rs = core_irs;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (local_rs > 0 && !skip_jump) PC += (PC - 2)->f.i.immediate - 1;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (g_r4300.local_rs > 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BGTZ_OUT()
 {
-    local_rs = core_irs;
-    jump_target = (int32_t)PC->f.i.immediate;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_r4300.local_rs = core_irs;
+    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump && local_rs > 0) jump_to(PC->addr + ((jump_target - 1) << 2));
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump && g_r4300.local_rs > 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BGTZ_IDLE()
@@ -580,7 +551,7 @@ void BGTZ_IDLE()
     if (core_irs > core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -594,14 +565,14 @@ void ADDI()
 {
     irt32 = irs32 + core_iimmediate;
     sign_extended(core_irt);
-    PC++;
+    g_r4300.PC++;
 }
 
 void ADDIU()
 {
     irt32 = irs32 + core_iimmediate;
     sign_extended(core_irt);
-    PC++;
+    g_r4300.PC++;
 }
 
 void SLTI()
@@ -610,7 +581,7 @@ void SLTI()
         core_irt = 1;
     else
         core_irt = 0;
-    PC++;
+    g_r4300.PC++;
 }
 
 void SLTIU()
@@ -619,73 +590,73 @@ void SLTIU()
         core_irt = 1;
     else
         core_irt = 0;
-    PC++;
+    g_r4300.PC++;
 }
 
 void ANDI()
 {
     core_irt = core_irs & (uint16_t)core_iimmediate;
-    PC++;
+    g_r4300.PC++;
 }
 
 void ORI()
 {
     core_irt = core_irs | (uint16_t)core_iimmediate;
-    PC++;
+    g_r4300.PC++;
 }
 
 void XORI()
 {
     core_irt = core_irs ^ (uint16_t)core_iimmediate;
-    PC++;
+    g_r4300.PC++;
 }
 
 void LUI()
 {
     irt32 = core_iimmediate << 16;
     sign_extended(core_irt);
-    PC++;
+    g_r4300.PC++;
 }
 
 void BEQL()
 {
     if (core_irs == core_irt)
     {
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) PC += (PC - 2)->f.i.immediate - 1;
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BEQL_OUT()
 {
     if (core_irs == core_irt)
     {
-        jump_target = (int32_t)PC->f.i.immediate;
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) jump_to(PC->addr + ((jump_target - 1) << 2));
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BEQL_IDLE()
@@ -694,7 +665,7 @@ void BEQL_IDLE()
     if (core_irs == core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -708,41 +679,41 @@ void BNEL()
 {
     if (core_irs != core_irt)
     {
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) PC += (PC - 2)->f.i.immediate - 1;
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BNEL_OUT()
 {
     if (core_irs != core_irt)
     {
-        jump_target = (int32_t)PC->f.i.immediate;
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) jump_to(PC->addr + ((jump_target - 1) << 2));
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BNEL_IDLE()
@@ -751,7 +722,7 @@ void BNEL_IDLE()
     if (core_irs != core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -765,41 +736,41 @@ void BLEZL()
 {
     if (core_irs <= 0)
     {
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) PC += (PC - 2)->f.i.immediate - 1;
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BLEZL_OUT()
 {
     if (core_irs <= 0)
     {
-        jump_target = (int32_t)PC->f.i.immediate;
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) jump_to(PC->addr + ((jump_target - 1) << 2));
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BLEZL_IDLE()
@@ -808,7 +779,7 @@ void BLEZL_IDLE()
     if (core_irs <= core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -822,41 +793,41 @@ void BGTZL()
 {
     if (core_irs > 0)
     {
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) PC += (PC - 2)->f.i.immediate - 1;
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BGTZL_OUT()
 {
     if (core_irs > 0)
     {
-        jump_target = (int32_t)PC->f.i.immediate;
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) jump_to(PC->addr + ((jump_target - 1) << 2));
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     }
     else
     {
-        PC += 2;
+        g_r4300.PC += 2;
         update_count();
     }
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_r4300.last_addr = g_r4300.PC->addr;
+    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 void BGTZL_IDLE()
@@ -865,7 +836,7 @@ void BGTZL_IDLE()
     if (core_irs > core_irt)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_r4300.next_interrupt - core_Count;
         if (skip > 3)
             core_Count += (skip & 0xFFFFFFFC);
         else
@@ -878,67 +849,67 @@ void BGTZL_IDLE()
 void DADDI()
 {
     core_irt = core_irs + core_iimmediate;
-    PC++;
+    g_r4300.PC++;
 }
 
 void DADDIU()
 {
     core_irt = core_irs + core_iimmediate;
-    PC++;
+    g_r4300.PC++;
 }
 
 void LDL()
 {
     uint64_t word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 7)
     {
     case 0:
-        address = core_lsaddr;
-        rdword = (uint64_t *)&core_lsrt;
+        g_r4300.address = core_lsaddr;
+        g_r4300.rdword = (uint64_t *)&core_lsrt;
         read_dword_in_memory();
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
         break;
     case 4:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFF) | (word << 32);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFF) | (word << 32);
         break;
     case 5:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFLL) | (word << 40);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFLL) | (word << 40);
         break;
     case 6:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFLL) | (word << 48);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFLL) | (word << 48);
         break;
     case 7:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFFLL) | (word << 56);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFFLL) | (word << 56);
         break;
     }
 }
@@ -946,54 +917,54 @@ void LDL()
 void LDR()
 {
     uint64_t word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 7)
     {
     case 0:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | (word >> 40);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | (word >> 40);
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFF00000000LL) | (word >> 32);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFF00000000LL) | (word >> 32);
         break;
     case 4:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFF0000000000LL) | (word >> 24);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFF0000000000LL) | (word >> 24);
         break;
     case 5:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFF000000000000LL) | (word >> 16);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFF000000000000LL) | (word >> 16);
         break;
     case 6:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFF00000000000000LL) | (word >> 8);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFF00000000000000LL) | (word >> 8);
         break;
     case 7:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = (uint64_t *)&core_lsrt;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = (uint64_t *)&core_lsrt;
         read_dword_in_memory();
         break;
     }
@@ -1001,134 +972,134 @@ void LDR()
 
 void LB()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_byte_in_memory();
-    if (address) sign_extendedb(core_lsrt);
+    if (g_r4300.address) sign_extendedb(core_lsrt);
 }
 
 void LH()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_hword_in_memory();
-    if (address) sign_extendedh(core_lsrt);
+    if (g_r4300.address) sign_extendedh(core_lsrt);
 }
 
 void LWL()
 {
     uint64_t word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 3)
     {
     case 0:
-        address = core_lsaddr;
-        rdword = (uint64_t *)&core_lsrt;
+        g_r4300.address = core_lsaddr;
+        g_r4300.rdword = (uint64_t *)&core_lsrt;
         read_word_in_memory();
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &word;
         read_word_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &word;
         read_word_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &word;
         read_word_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
         break;
     }
-    if (address) sign_extended(core_lsrt);
+    if (g_r4300.address) sign_extended(core_lsrt);
 }
 
 void LW()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_word_in_memory();
-    if (address) sign_extended(core_lsrt);
+    if (g_r4300.address) sign_extended(core_lsrt);
 }
 
 void LBU()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_byte_in_memory();
 }
 
 void LHU()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_hword_in_memory();
 }
 
 void LWR()
 {
     uint64_t word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 3)
     {
     case 0:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &word;
         read_word_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &word;
         read_word_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &word;
         read_word_in_memory();
-        if (address) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0XFFFFFF);
+        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0XFFFFFF);
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = (uint64_t *)&core_lsrt;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = (uint64_t *)&core_lsrt;
         read_word_in_memory();
-        if (address) sign_extended(core_lsrt);
+        if (g_r4300.address) sign_extended(core_lsrt);
     }
 }
 
 void LWU()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_word_in_memory();
 }
 
 void SB()
 {
-    PC++;
-    address = core_lsaddr;
-    g_byte = (unsigned char)(core_lsrt & 0xFF);
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.byte = (unsigned char)(core_lsrt & 0xFF);
     write_byte_in_memory();
     check_memory();
 }
 
 void SH()
 {
-    PC++;
-    address = core_lsaddr;
-    hword = (uint16_t)(core_lsrt & 0xFFFF);
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.hword = (uint16_t)(core_lsrt & 0xFFFF);
     write_hword_in_memory();
     check_memory();
 }
@@ -1136,40 +1107,40 @@ void SH()
 void SWL()
 {
     uint64_t old_word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 3)
     {
     case 0:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        word = (uint32_t)core_lsrt;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.word = (uint32_t)core_lsrt;
         write_word_in_memory();
         check_memory();
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &old_word;
         read_word_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            word = ((uint32_t)core_lsrt >> 8) | (old_word & 0xFF000000);
+            g_r4300.word = ((uint32_t)core_lsrt >> 8) | (old_word & 0xFF000000);
             write_word_in_memory();
             check_memory();
         }
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &old_word;
         read_word_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            word = ((uint32_t)core_lsrt >> 16) | (old_word & 0xFFFF0000);
+            g_r4300.word = ((uint32_t)core_lsrt >> 16) | (old_word & 0xFFFF0000);
             write_word_in_memory();
             check_memory();
         }
         break;
     case 3:
-        address = core_lsaddr;
-        g_byte = (unsigned char)(core_lsrt >> 24);
+        g_r4300.address = core_lsaddr;
+        g_r4300.byte = (unsigned char)(core_lsrt >> 24);
         write_byte_in_memory();
         check_memory();
         break;
@@ -1178,9 +1149,9 @@ void SWL()
 
 void SW()
 {
-    PC++;
-    address = core_lsaddr;
-    word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
     write_word_in_memory();
     check_memory();
 }
@@ -1188,88 +1159,88 @@ void SW()
 void SDL()
 {
     uint64_t old_word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 7)
     {
     case 0:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        dword = core_lsrt;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.dword = core_lsrt;
         write_dword_in_memory();
         check_memory();
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 8) | (old_word & 0xFF00000000000000LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 8) | (old_word & 0xFF00000000000000LL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 16) | (old_word & 0xFFFF000000000000LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 16) | (old_word & 0xFFFF000000000000LL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 24) | (old_word & 0xFFFFFF0000000000LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 24) | (old_word & 0xFFFFFF0000000000LL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 4:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 32) | (old_word & 0xFFFFFFFF00000000LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 32) | (old_word & 0xFFFFFFFF00000000LL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 5:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 40) | (old_word & 0xFFFFFFFFFF000000LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 40) | (old_word & 0xFFFFFFFFFF000000LL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 6:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 48) | (old_word & 0xFFFFFFFFFFFF0000LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 48) | (old_word & 0xFFFFFFFFFFFF0000LL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 7:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = ((uint64_t)core_lsrt >> 56) | (old_word & 0xFFFFFFFFFFFFFF00LL);
+            g_r4300.dword = ((uint64_t)core_lsrt >> 56) | (old_word & 0xFFFFFFFFFFFFFF00LL);
             write_dword_in_memory();
             check_memory();
         }
@@ -1280,89 +1251,89 @@ void SDL()
 void SDR()
 {
     uint64_t old_word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 7)
     {
     case 0:
-        address = core_lsaddr;
-        rdword = &old_word;
+        g_r4300.address = core_lsaddr;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 56) | (old_word & 0x00FFFFFFFFFFFFFFLL);
+            g_r4300.dword = (core_lsrt << 56) | (old_word & 0x00FFFFFFFFFFFFFFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 48) | (old_word & 0x0000FFFFFFFFFFFFLL);
+            g_r4300.dword = (core_lsrt << 48) | (old_word & 0x0000FFFFFFFFFFFFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 40) | (old_word & 0x000000FFFFFFFFFFLL);
+            g_r4300.dword = (core_lsrt << 40) | (old_word & 0x000000FFFFFFFFFFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 32) | (old_word & 0x00000000FFFFFFFFLL);
+            g_r4300.dword = (core_lsrt << 32) | (old_word & 0x00000000FFFFFFFFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 4:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 24) | (old_word & 0x0000000000FFFFFFLL);
+            g_r4300.dword = (core_lsrt << 24) | (old_word & 0x0000000000FFFFFFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 5:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 16) | (old_word & 0x000000000000FFFFLL);
+            g_r4300.dword = (core_lsrt << 16) | (old_word & 0x000000000000FFFFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 6:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.rdword = &old_word;
         read_dword_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            dword = (core_lsrt << 8) | (old_word & 0x00000000000000FFLL);
+            g_r4300.dword = (core_lsrt << 8) | (old_word & 0x00000000000000FFLL);
             write_dword_in_memory();
             check_memory();
         }
         break;
     case 7:
-        address = (core_lsaddr) & 0xFFFFFFF8;
-        dword = core_lsrt;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
+        g_r4300.dword = core_lsrt;
         write_dword_in_memory();
         check_memory();
         break;
@@ -1372,45 +1343,45 @@ void SDR()
 void SWR()
 {
     uint64_t old_word = 0;
-    PC++;
+    g_r4300.PC++;
     switch ((core_lsaddr) & 3)
     {
     case 0:
-        address = core_lsaddr;
-        rdword = &old_word;
+        g_r4300.address = core_lsaddr;
+        g_r4300.rdword = &old_word;
         read_word_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            word = ((uint32_t)core_lsrt << 24) | (old_word & 0x00FFFFFF);
+            g_r4300.word = ((uint32_t)core_lsrt << 24) | (old_word & 0x00FFFFFF);
             write_word_in_memory();
             check_memory();
         }
         break;
     case 1:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &old_word;
         read_word_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            word = ((uint32_t)core_lsrt << 16) | (old_word & 0x0000FFFF);
+            g_r4300.word = ((uint32_t)core_lsrt << 16) | (old_word & 0x0000FFFF);
             write_word_in_memory();
             check_memory();
         }
         break;
     case 2:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        rdword = &old_word;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.rdword = &old_word;
         read_word_in_memory();
-        if (address)
+        if (g_r4300.address)
         {
-            word = ((uint32_t)core_lsrt << 8) | (old_word & 0x000000FF);
+            g_r4300.word = ((uint32_t)core_lsrt << 8) | (old_word & 0x000000FF);
             write_word_in_memory();
             check_memory();
         }
         break;
     case 3:
-        address = (core_lsaddr) & 0xFFFFFFFC;
-        word = (uint32_t)core_lsrt;
+        g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
+        g_r4300.word = (uint32_t)core_lsrt;
         write_word_in_memory();
         check_memory();
         break;
@@ -1419,19 +1390,19 @@ void SWR()
 
 void CACHE()
 {
-    PC++;
+    g_r4300.PC++;
 }
 
 void LL()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_word_in_memory();
-    if (address)
+    if (g_r4300.address)
     {
         sign_extended(core_lsrt);
-        llbit = 1;
+        g_r4300.llbit = 1;
     }
 }
 
@@ -1439,27 +1410,27 @@ void LWC1()
 {
     uint64_t temp;
     if (check_cop1_unusable()) return;
-    PC++;
-    address = core_lslfaddr;
-    rdword = &temp;
+    g_r4300.PC++;
+    g_r4300.address = core_lslfaddr;
+    g_r4300.rdword = &temp;
     read_word_in_memory();
-    if (address) *((int32_t *)reg_cop1_simple[core_lslfft]) = *rdword;
+    if (g_r4300.address) *((int32_t *)g_r4300.reg_cop1_simple[core_lslfft]) = *g_r4300.rdword;
 }
 
 void LDC1()
 {
     if (check_cop1_unusable()) return;
-    PC++;
-    address = core_lslfaddr;
-    rdword = (uint64_t *)reg_cop1_double[core_lslfft];
+    g_r4300.PC++;
+    g_r4300.address = core_lslfaddr;
+    g_r4300.rdword = (uint64_t *)g_r4300.reg_cop1_double[core_lslfft];
     read_dword_in_memory();
 }
 
 void LD()
 {
-    PC++;
-    address = core_lsaddr;
-    rdword = (uint64_t *)&core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.rdword = (uint64_t *)&core_lsrt;
     read_dword_in_memory();
 }
 
@@ -1474,14 +1445,14 @@ void SC()
     }
     core_lsrt = llbit;*/
 
-    PC++;
-    if (llbit)
+    g_r4300.PC++;
+    if (g_r4300.llbit)
     {
-        address = core_lsaddr;
-        word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
+        g_r4300.address = core_lsaddr;
+        g_r4300.word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
         write_word_in_memory();
         check_memory();
-        llbit = 0;
+        g_r4300.llbit = 0;
         core_lsrt = 1;
     }
     else
@@ -1493,9 +1464,9 @@ void SC()
 void SWC1()
 {
     if (check_cop1_unusable()) return;
-    PC++;
-    address = core_lslfaddr;
-    word = *((int32_t *)reg_cop1_simple[core_lslfft]);
+    g_r4300.PC++;
+    g_r4300.address = core_lslfaddr;
+    g_r4300.word = *((int32_t *)g_r4300.reg_cop1_simple[core_lslfft]);
     write_word_in_memory();
     check_memory();
 }
@@ -1503,54 +1474,59 @@ void SWC1()
 void SDC1()
 {
     if (check_cop1_unusable()) return;
-    PC++;
-    address = core_lslfaddr;
-    dword = *((uint64_t *)reg_cop1_double[core_lslfft]);
+    g_r4300.PC++;
+    g_r4300.address = core_lslfaddr;
+    g_r4300.dword = *((uint64_t *)g_r4300.reg_cop1_double[core_lslfft]);
     write_dword_in_memory();
     check_memory();
 }
 
 void SD()
 {
-    PC++;
-    address = core_lsaddr;
-    dword = core_lsrt;
+    g_r4300.PC++;
+    g_r4300.address = core_lsaddr;
+    g_r4300.dword = core_lsrt;
     write_dword_in_memory();
     check_memory();
 }
 
 void NOTCOMPILED()
 {
-    if ((PC->addr >> 16) == 0xa400)
-        recompile_block((int32_t *)SP_DMEM, blocks[0xa4000000 >> 12], PC->addr);
+    if ((g_r4300.PC->addr >> 16) == 0xa400)
+        recompile_block((int32_t *)g_r4300.SP_DMEM, g_r4300.blocks[0xa4000000 >> 12], g_r4300.PC->addr);
     else
     {
         uint32_t paddr = 0;
-        if (PC->addr >= 0x80000000 && PC->addr < 0xc0000000) paddr = PC->addr;
+        if (g_r4300.PC->addr >= 0x80000000 && g_r4300.PC->addr < 0xc0000000) paddr = g_r4300.PC->addr;
         // else paddr = (tlb_LUT_r[PC->addr>>12]&0xFFFFF000)|(PC->addr&0xFFF);
         else
-            paddr = virtual_to_physical_address(PC->addr, 2);
+            paddr = virtual_to_physical_address(g_r4300.PC->addr, 2);
         if (paddr)
         {
             if ((paddr & 0x1FFFFFFF) >= 0x10000000)
             {
                 // g_core->log_info("not compiled rom:{:#06x}", paddr);
                 recompile_block(
-                    (int32_t *)rom +
-                        ((((paddr - (PC->addr - blocks[PC->addr >> 12]->start)) & 0x1FFFFFFF) - 0x10000000) >> 2),
-                    blocks[PC->addr >> 12], PC->addr);
+                    (int32_t *)g_r4300.rom.data +
+                        ((((paddr - (g_r4300.PC->addr - g_r4300.blocks[g_r4300.PC->addr >> 12]->start)) & 0x1FFFFFFF) -
+                             0x10000000) >>
+                            2),
+                    g_r4300.blocks[g_r4300.PC->addr >> 12], g_r4300.PC->addr);
             }
             else
                 recompile_block(
-                    (int32_t *)(rdram + (((paddr - (PC->addr - blocks[PC->addr >> 12]->start)) & 0x1FFFFFFF) >> 2)),
-                    blocks[PC->addr >> 12], PC->addr);
+                    (int32_t *)(g_r4300.rdram +
+                                (((paddr - (g_r4300.PC->addr - g_r4300.blocks[g_r4300.PC->addr >> 12]->start)) &
+                                     0x1FFFFFFF) >>
+                                    2)),
+                    g_r4300.blocks[g_r4300.PC->addr >> 12], g_r4300.PC->addr);
         }
         else
             g_core->log_info("not compiled exception");
     }
-    PC->ops();
+    g_r4300.PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (dynacore) dyna_jump();
+    if (g_r4300.dynacore) dyna_jump();
 #endif
     //*return_address = (uint32_t)(blocks[PC->addr>>12]->code + PC->local_addr);
     // else
@@ -1565,28 +1541,28 @@ void NOTCOMPILED2()
 // x64 self-modifying-code invalidation check, called from generated store code.
 // Replaces the old inline sequence that read 64-bit pointers (blocks[page],
 // ->block, [i].ops) as 32-bit and indexed blocks[] with the wrong (x4) scale,
-// truncating pointers to garbage/0 and crashing. `address` (Memory global) holds
+// truncating pointers to garbage/0 and crashing. `g_r4300.address` holds
 // the store target, published by the emitter (gen_check_invalidate) before the call.
 void dyna_mem_invalidate()
 {
-    uint32_t page = address >> 12;
-    if (!invalid_code[page] && blocks[page] && blocks[page]->block &&
-        blocks[page]->block[(address & 0xFFF) / 4].ops != NOTCOMPILED)
-        invalid_code[page] = 1;
+    uint32_t page = g_r4300.address >> 12;
+    if (!g_r4300.invalid_code[page] && g_r4300.blocks[page] && g_r4300.blocks[page]->block &&
+        g_r4300.blocks[page]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)
+        g_r4300.invalid_code[page] = 1;
 }
 
 static uint32_t update_invalid_addr(uint32_t addr)
 {
     if (addr >= 0x80000000 && addr < 0xa0000000)
     {
-        if (invalid_code[addr >> 12]) invalid_code[(addr + 0x20000000) >> 12] = 1;
-        if (invalid_code[(addr + 0x20000000) >> 12]) invalid_code[addr >> 12] = 1;
+        if (g_r4300.invalid_code[addr >> 12]) g_r4300.invalid_code[(addr + 0x20000000) >> 12] = 1;
+        if (g_r4300.invalid_code[(addr + 0x20000000) >> 12]) g_r4300.invalid_code[addr >> 12] = 1;
         return addr;
     }
     else if (addr >= 0xa0000000 && addr < 0xc0000000)
     {
-        if (invalid_code[addr >> 12]) invalid_code[(addr - 0x20000000) >> 12] = 1;
-        if (invalid_code[(addr - 0x20000000) >> 12]) invalid_code[addr >> 12] = 1;
+        if (g_r4300.invalid_code[addr >> 12]) g_r4300.invalid_code[(addr - 0x20000000) >> 12] = 1;
+        if (g_r4300.invalid_code[(addr - 0x20000000) >> 12]) g_r4300.invalid_code[addr >> 12] = 1;
         return addr;
     }
     else
@@ -1596,50 +1572,48 @@ static uint32_t update_invalid_addr(uint32_t addr)
         {
             uint32_t beg_paddr = paddr - (addr - (addr & ~0xFFF));
             update_invalid_addr(paddr);
-            if (invalid_code[(beg_paddr + 0x000) >> 12]) invalid_code[addr >> 12] = 1;
-            if (invalid_code[(beg_paddr + 0xFFC) >> 12]) invalid_code[addr >> 12] = 1;
-            if (invalid_code[addr >> 12]) invalid_code[(beg_paddr + 0x000) >> 12] = 1;
-            if (invalid_code[addr >> 12]) invalid_code[(beg_paddr + 0xFFC) >> 12] = 1;
+            if (g_r4300.invalid_code[(beg_paddr + 0x000) >> 12]) g_r4300.invalid_code[addr >> 12] = 1;
+            if (g_r4300.invalid_code[(beg_paddr + 0xFFC) >> 12]) g_r4300.invalid_code[addr >> 12] = 1;
+            if (g_r4300.invalid_code[addr >> 12]) g_r4300.invalid_code[(beg_paddr + 0x000) >> 12] = 1;
+            if (g_r4300.invalid_code[addr >> 12]) g_r4300.invalid_code[(beg_paddr + 0xFFC) >> 12] = 1;
         }
         return paddr;
     }
 }
 
-#define addr jump_to_address
-uint32_t jump_to_address;
-
 void jump_to_func()
 {
+    const auto &addr = g_r4300.jump_to_address;
     // #ifdef _DEBUG
     //	g_core->log_info("dyna jump: {:#08x}", addr);
     // #endif
     uint32_t paddr;
-    if (skip_jump) return;
+    if (g_r4300.skip_jump) return;
     paddr = update_invalid_addr(addr);
     if (!paddr) return;
-    actual = blocks[addr >> 12];
-    if (invalid_code[addr >> 12])
+    g_r4300.actual = g_r4300.blocks[addr >> 12];
+    if (g_r4300.invalid_code[addr >> 12])
     {
-        if (!blocks[addr >> 12])
+        if (!g_r4300.blocks[addr >> 12])
         {
-            blocks[addr >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
-            actual = blocks[addr >> 12];
-            blocks[addr >> 12]->code = NULL;
-            blocks[addr >> 12]->block = NULL;
-            blocks[addr >> 12]->jumps_table = NULL;
+            g_r4300.blocks[addr >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
+            g_r4300.actual = g_r4300.blocks[addr >> 12];
+            g_r4300.blocks[addr >> 12]->code = NULL;
+            g_r4300.blocks[addr >> 12]->block = NULL;
+            g_r4300.blocks[addr >> 12]->jumps_table = NULL;
         }
-        blocks[addr >> 12]->start = addr & ~0xFFF;
-        blocks[addr >> 12]->end = (addr & ~0xFFF) + 0x1000;
-        init_block((int32_t *)(rdram + (((paddr - (addr - blocks[addr >> 12]->start)) & 0x1FFFFFFF) >> 2)),
-            blocks[addr >> 12]);
+        g_r4300.blocks[addr >> 12]->start = addr & ~0xFFF;
+        g_r4300.blocks[addr >> 12]->end = (addr & ~0xFFF) + 0x1000;
+        init_block(
+            (int32_t *)(g_r4300.rdram + (((paddr - (addr - g_r4300.blocks[addr >> 12]->start)) & 0x1FFFFFFF) >> 2)),
+            g_r4300.blocks[addr >> 12]);
     }
-    PC = actual->block + ((addr - actual->start) >> 2);
+    g_r4300.PC = g_r4300.actual->block + ((addr - g_r4300.actual->start) >> 2);
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (dynacore) dyna_jump();
+    if (g_r4300.dynacore) dyna_jump();
 #endif
 }
-#undef addr
 
 int32_t check_cop1_unusable()
 {
@@ -1654,18 +1628,18 @@ int32_t check_cop1_unusable()
 
 uint32_t peek_count()
 {
-    const auto addr = interpcore ? interp_addr : PC->addr;
-    return core_Count + (addr - last_addr) / 2;
+    const auto addr = g_r4300.interpcore ? g_r4300.interp_addr : g_r4300.PC->addr;
+    return core_Count + (addr - g_r4300.last_addr) / 2;
 }
 
 void update_count()
 {
-    if (!interpcore && PC->addr < last_addr)
+    if (!g_r4300.interpcore && g_r4300.PC->addr < g_r4300.last_addr)
     {
         g_core->log_info("PC->addr < last_addr");
     }
     core_Count = peek_count();
-    last_addr = interpcore ? interp_addr : PC->addr;
+    g_r4300.last_addr = g_r4300.interpcore ? g_r4300.interp_addr : g_r4300.PC->addr;
 }
 
 void init_blocks()
@@ -1673,30 +1647,32 @@ void init_blocks()
     int32_t i;
     for (i = 0; i < 0x100000; i++)
     {
-        invalid_code[i] = 1;
-        blocks[i] = NULL;
+        g_r4300.invalid_code[i] = 1;
+        g_r4300.blocks[i] = NULL;
     }
-    blocks[0xa4000000 >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
-    invalid_code[0xa4000000 >> 12] = 1;
-    blocks[0xa4000000 >> 12]->code = NULL;
-    blocks[0xa4000000 >> 12]->block = NULL;
-    blocks[0xa4000000 >> 12]->jumps_table = NULL;
-    blocks[0xa4000000 >> 12]->start = 0xa4000000;
-    blocks[0xa4000000 >> 12]->end = 0xa4001000;
-    actual = blocks[0xa4000000 >> 12];
-    init_block((int32_t *)SP_DMEM, blocks[0xa4000000 >> 12]);
-    PC = actual->block + (0x40 / 4);
+    g_r4300.blocks[0xa4000000 >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
+    g_r4300.invalid_code[0xa4000000 >> 12] = 1;
+    g_r4300.blocks[0xa4000000 >> 12]->code = NULL;
+    g_r4300.blocks[0xa4000000 >> 12]->block = NULL;
+    g_r4300.blocks[0xa4000000 >> 12]->jumps_table = NULL;
+    g_r4300.blocks[0xa4000000 >> 12]->start = 0xa4000000;
+    g_r4300.blocks[0xa4000000 >> 12]->end = 0xa4001000;
+    g_r4300.actual = g_r4300.blocks[0xa4000000 >> 12];
+    init_block((int32_t *)g_r4300.SP_DMEM, g_r4300.blocks[0xa4000000 >> 12]);
+    g_r4300.PC = g_r4300.actual->block + (0x40 / 4);
 }
 
 void print_stop_debug()
 {
-    g_core->log_info(std::format("PC={:#08x}:{:#08x}", PC->addr, rdram[(PC->addr & 0xFFFFFF) / 4]));
+    g_core->log_info(
+        std::format("PC={:#08x}:{:#08x}", g_r4300.PC->addr, g_r4300.rdram[(g_r4300.PC->addr & 0xFFFFFF) / 4]));
     for (int32_t j = 0; j < 16; j++)
         g_core->log_info(std::format("reg[{}]:{:#08x}{:#08x}        reg[{}]:{:#08x}{:#08x}", j,
-            (uint32_t)(reg[j] >> 32), (uint32_t)reg[j], j + 16, (uint32_t)(reg[j + 16] >> 32), (uint32_t)reg[j + 16]));
-    g_core->log_info(std::format("hi:{:#08x}{:#08x}        lo:{:#08x}{:#08x}", (uint32_t)(hi >> 32), (uint32_t)hi,
-        (uint32_t)(lo >> 32), (uint32_t)lo));
-    g_core->log_info(std::format("Executed {} ({:#08x}) instructions", debug_count, debug_count));
+            (uint32_t)(g_r4300.reg[j] >> 32), (uint32_t)g_r4300.reg[j], j + 16, (uint32_t)(g_r4300.reg[j + 16] >> 32),
+            (uint32_t)g_r4300.reg[j + 16]));
+    g_core->log_info(std::format("hi:{:#08x}{:#08x}        lo:{:#08x}{:#08x}", (uint32_t)(g_r4300.hi >> 32),
+        (uint32_t)g_r4300.hi, (uint32_t)(g_r4300.lo >> 32), (uint32_t)g_r4300.lo));
+    g_core->log_info(std::format("Executed {} ({:#08x}) instructions", g_r4300.debug_count, g_r4300.debug_count));
 }
 
 void core_start()
@@ -1705,51 +1681,51 @@ void core_start()
     uint32_t j;
 
     j = 0;
-    debug_count = 0;
+    g_r4300.debug_count = 0;
     g_core->log_info("starting r4300 core");
-    memcpy((char *)SP_DMEM + 0x40, rom + 0x40, 0xFBC);
-    delay_slot = 0;
-    stop = 0;
-    for (i = 0; i < 32; i++)
+    memcpy((char *)g_r4300.SP_DMEM + 0x40, g_r4300.rom.data + 0x40, 0xFBC);
+    g_r4300.delay_slot = 0;
+    g_r4300.stop = 0;
+    for (uint32_t i = 0; i < 32; i++)
     {
-        reg[i] = 0;
-        reg_cop0[i] = 0;
-        reg_cop1_fgr_32[i] = 0;
-        reg_cop1_fgr_64[i] = 0;
+        g_r4300.reg[i] = 0;
+        g_r4300.reg_cop0[i] = 0;
+        g_r4300.reg_cop1_fgr_32[i] = 0;
+        g_r4300.reg_cop1_fgr_64[i] = 0;
 
-        reg_cop1_double[i] = (double *)&reg_cop1_fgr_64[i];
-        reg_cop1_simple[i] = (float *)&reg_cop1_fgr_64[i];
+        g_r4300.reg_cop1_double[i] = (double *)&g_r4300.reg_cop1_fgr_64[i];
+        g_r4300.reg_cop1_simple[i] = (float *)&g_r4300.reg_cop1_fgr_64[i];
 
         // --------------tlb------------------------
-        tlb_e[i].mask = 0;
-        tlb_e[i].vpn2 = 0;
-        tlb_e[i].g = 0;
-        tlb_e[i].asid = 0;
-        tlb_e[i].pfn_even = 0;
-        tlb_e[i].c_even = 0;
-        tlb_e[i].d_even = 0;
-        tlb_e[i].v_even = 0;
-        tlb_e[i].pfn_odd = 0;
-        tlb_e[i].c_odd = 0;
-        tlb_e[i].d_odd = 0;
-        tlb_e[i].v_odd = 0;
-        tlb_e[i].r = 0;
+        g_r4300.tlb_e[i].mask = 0;
+        g_r4300.tlb_e[i].vpn2 = 0;
+        g_r4300.tlb_e[i].g = 0;
+        g_r4300.tlb_e[i].asid = 0;
+        g_r4300.tlb_e[i].pfn_even = 0;
+        g_r4300.tlb_e[i].c_even = 0;
+        g_r4300.tlb_e[i].d_even = 0;
+        g_r4300.tlb_e[i].v_even = 0;
+        g_r4300.tlb_e[i].pfn_odd = 0;
+        g_r4300.tlb_e[i].c_odd = 0;
+        g_r4300.tlb_e[i].d_odd = 0;
+        g_r4300.tlb_e[i].v_odd = 0;
+        g_r4300.tlb_e[i].r = 0;
         // tlb_e[i].check_parity_mask=0x1000;
 
-        tlb_e[i].start_even = 0;
-        tlb_e[i].end_even = 0;
-        tlb_e[i].phys_even = 0;
-        tlb_e[i].start_odd = 0;
-        tlb_e[i].end_odd = 0;
-        tlb_e[i].phys_odd = 0;
+        g_r4300.tlb_e[i].start_even = 0;
+        g_r4300.tlb_e[i].end_even = 0;
+        g_r4300.tlb_e[i].phys_even = 0;
+        g_r4300.tlb_e[i].start_odd = 0;
+        g_r4300.tlb_e[i].end_odd = 0;
+        g_r4300.tlb_e[i].phys_odd = 0;
     }
-    memset(tlb_LUT_r, 0, sizeof(tlb_LUT_r));
-    memset(tlb_LUT_r, 0, sizeof(tlb_LUT_w));
-    llbit = 0;
-    hi = 0;
-    lo = 0;
-    FCR0 = 0x511;
-    FCR31 = 0;
+    memset(g_r4300.tlb_lut_r, 0, sizeof(g_r4300.tlb_lut_r));
+    memset(g_r4300.tlb_lut_r, 0, sizeof(g_r4300.tlb_lut_w));
+    g_r4300.llbit = 0;
+    g_r4300.hi = 0;
+    g_r4300.lo = 0;
+    g_r4300.FCR0 = 0x511;
+    g_r4300.FCR31 = 0;
 
     //--------
     /*reg[20]=1;
@@ -1764,12 +1740,12 @@ void core_start()
     // the following values are extracted from the pj64 source code
     // thanks to Zilmar and Jabo
 
-    reg[6] = 0xFFFFFFFFA4001F0CLL;
-    reg[7] = 0xFFFFFFFFA4001F08LL;
-    reg[8] = 0x00000000000000C0LL;
-    reg[10] = 0x0000000000000040LL;
-    reg[11] = 0xFFFFFFFFA4000040LL;
-    reg[29] = 0xFFFFFFFFA4001FF0LL;
+    g_r4300.reg[6] = 0xFFFFFFFFA4001F0CLL;
+    g_r4300.reg[7] = 0xFFFFFFFFA4001F08LL;
+    g_r4300.reg[8] = 0x00000000000000C0LL;
+    g_r4300.reg[10] = 0x0000000000000040LL;
+    g_r4300.reg[11] = 0xFFFFFFFFA4000040LL;
+    g_r4300.reg[29] = 0xFFFFFFFFA4001FF0LL;
 
     core_Random = 31;
     core_Status = 0x34000000;
@@ -1782,30 +1758,30 @@ void core_start()
     core_BadVAddr = 0xFFFFFFFF;
     core_ErrorEPC = 0xFFFFFFFF;
 
-    for (i = 0x40 / 4; i < (0x1000 / 4); i++) CRC += SP_DMEM[i];
+    for (uint32_t i = 0x40 / 4; i < (0x1000 / 4); i++) CRC += g_r4300.SP_DMEM[i];
     switch (CRC)
     {
     case 0x000000D0027FDF31LL:
     case 0x000000CFFB631223LL:
-        CIC_Chip = 1;
+        g_r4300.CIC_Chip = 1;
         break;
     case 0x000000D057C85244LL:
-        CIC_Chip = 2;
+        g_r4300.CIC_Chip = 2;
         break;
     case 0x000000D6497E414BLL:
-        CIC_Chip = 3;
+        g_r4300.CIC_Chip = 3;
         break;
     case 0x0000011A49F60E96LL:
-        CIC_Chip = 5;
+        g_r4300.CIC_Chip = 5;
         break;
     case 0x000000D6D5BE5580LL:
-        CIC_Chip = 6;
+        g_r4300.CIC_Chip = 6;
         break;
     default:
-        CIC_Chip = 2;
+        g_r4300.CIC_Chip = 2;
     }
 
-    switch (ROM_HEADER.Country_code & 0xFF)
+    switch (g_r4300.rom.header.Country_code & 0xFF)
     {
     case 0x44:
     case 0x46:
@@ -1815,134 +1791,134 @@ void core_start()
     case 0x55:
     case 0x58:
     case 0x59:
-        switch (CIC_Chip)
+        switch (g_r4300.CIC_Chip)
         {
         case 2:
-            reg[5] = 0xFFFFFFFFC0F1D859LL;
-            reg[14] = 0x000000002DE108EALL;
+            g_r4300.reg[5] = 0xFFFFFFFFC0F1D859LL;
+            g_r4300.reg[14] = 0x000000002DE108EALL;
             break;
         case 3:
-            reg[5] = 0xFFFFFFFFD4646273LL;
-            reg[14] = 0x000000001AF99984LL;
+            g_r4300.reg[5] = 0xFFFFFFFFD4646273LL;
+            g_r4300.reg[14] = 0x000000001AF99984LL;
             break;
         case 5:
-            SP_IMEM[1] = 0xBDA807FC;
-            reg[5] = 0xFFFFFFFFDECAAAD1LL;
-            reg[14] = 0x000000000CF85C13LL;
-            reg[24] = 0x0000000000000002LL;
+            g_r4300.SP_IMEM[1] = 0xBDA807FC;
+            g_r4300.reg[5] = 0xFFFFFFFFDECAAAD1LL;
+            g_r4300.reg[14] = 0x000000000CF85C13LL;
+            g_r4300.reg[24] = 0x0000000000000002LL;
             break;
         case 6:
-            reg[5] = 0xFFFFFFFFB04DC903LL;
-            reg[14] = 0x000000001AF99984LL;
-            reg[24] = 0x0000000000000002LL;
+            g_r4300.reg[5] = 0xFFFFFFFFB04DC903LL;
+            g_r4300.reg[14] = 0x000000001AF99984LL;
+            g_r4300.reg[24] = 0x0000000000000002LL;
             break;
         }
-        reg[23] = 0x0000000000000006LL;
-        reg[31] = 0xFFFFFFFFA4001554LL;
+        g_r4300.reg[23] = 0x0000000000000006LL;
+        g_r4300.reg[31] = 0xFFFFFFFFA4001554LL;
         break;
     case 0x37:
     case 0x41:
     case 0x45:
     case 0x4A:
     default:
-        switch (CIC_Chip)
+        switch (g_r4300.CIC_Chip)
         {
         case 2:
-            reg[5] = 0xFFFFFFFFC95973D5LL;
-            reg[14] = 0x000000002449A366LL;
+            g_r4300.reg[5] = 0xFFFFFFFFC95973D5LL;
+            g_r4300.reg[14] = 0x000000002449A366LL;
             break;
         case 3:
-            reg[5] = 0xFFFFFFFF95315A28LL;
-            reg[14] = 0x000000005BACA1DFLL;
+            g_r4300.reg[5] = 0xFFFFFFFF95315A28LL;
+            g_r4300.reg[14] = 0x000000005BACA1DFLL;
             break;
         case 5:
-            SP_IMEM[1] = 0x8DA807FC;
-            reg[5] = 0x000000005493FB9ALL;
-            reg[14] = 0xFFFFFFFFC2C20384LL;
+            g_r4300.SP_IMEM[1] = 0x8DA807FC;
+            g_r4300.reg[5] = 0x000000005493FB9ALL;
+            g_r4300.reg[14] = 0xFFFFFFFFC2C20384LL;
             break;
         case 6:
-            reg[5] = 0xFFFFFFFFE067221FLL;
-            reg[14] = 0x000000005CD2B70FLL;
+            g_r4300.reg[5] = 0xFFFFFFFFE067221FLL;
+            g_r4300.reg[14] = 0x000000005CD2B70FLL;
             break;
         }
-        reg[20] = 0x0000000000000001LL;
-        reg[24] = 0x0000000000000003LL;
-        reg[31] = 0xFFFFFFFFA4001550LL;
+        g_r4300.reg[20] = 0x0000000000000001LL;
+        g_r4300.reg[24] = 0x0000000000000003LL;
+        g_r4300.reg[31] = 0xFFFFFFFFA4001550LL;
     }
-    switch (CIC_Chip)
+    switch (g_r4300.CIC_Chip)
     {
     case 1:
-        reg[22] = 0x000000000000003FLL;
+        g_r4300.reg[22] = 0x000000000000003FLL;
         break;
     case 2:
-        reg[1] = 0x0000000000000001LL;
-        reg[2] = 0x000000000EBDA536LL;
-        reg[3] = 0x000000000EBDA536LL;
-        reg[4] = 0x000000000000A536LL;
-        reg[12] = 0xFFFFFFFFED10D0B3LL;
-        reg[13] = 0x000000001402A4CCLL;
-        reg[15] = 0x000000003103E121LL;
-        reg[22] = 0x000000000000003FLL;
-        reg[25] = 0xFFFFFFFF9DEBB54FLL;
+        g_r4300.reg[1] = 0x0000000000000001LL;
+        g_r4300.reg[2] = 0x000000000EBDA536LL;
+        g_r4300.reg[3] = 0x000000000EBDA536LL;
+        g_r4300.reg[4] = 0x000000000000A536LL;
+        g_r4300.reg[12] = 0xFFFFFFFFED10D0B3LL;
+        g_r4300.reg[13] = 0x000000001402A4CCLL;
+        g_r4300.reg[15] = 0x000000003103E121LL;
+        g_r4300.reg[22] = 0x000000000000003FLL;
+        g_r4300.reg[25] = 0xFFFFFFFF9DEBB54FLL;
         break;
     case 3:
-        reg[1] = 0x0000000000000001LL;
-        reg[2] = 0x0000000049A5EE96LL;
-        reg[3] = 0x0000000049A5EE96LL;
-        reg[4] = 0x000000000000EE96LL;
-        reg[12] = 0xFFFFFFFFCE9DFBF7LL;
-        reg[13] = 0xFFFFFFFFCE9DFBF7LL;
-        reg[15] = 0x0000000018B63D28LL;
-        reg[22] = 0x0000000000000078LL;
-        reg[25] = 0xFFFFFFFF825B21C9LL;
+        g_r4300.reg[1] = 0x0000000000000001LL;
+        g_r4300.reg[2] = 0x0000000049A5EE96LL;
+        g_r4300.reg[3] = 0x0000000049A5EE96LL;
+        g_r4300.reg[4] = 0x000000000000EE96LL;
+        g_r4300.reg[12] = 0xFFFFFFFFCE9DFBF7LL;
+        g_r4300.reg[13] = 0xFFFFFFFFCE9DFBF7LL;
+        g_r4300.reg[15] = 0x0000000018B63D28LL;
+        g_r4300.reg[22] = 0x0000000000000078LL;
+        g_r4300.reg[25] = 0xFFFFFFFF825B21C9LL;
         break;
     case 5:
-        SP_IMEM[0] = 0x3C0DBFC0;
-        SP_IMEM[2] = 0x25AD07C0;
-        SP_IMEM[3] = 0x31080080;
-        SP_IMEM[4] = 0x5500FFFC;
-        SP_IMEM[5] = 0x3C0DBFC0;
-        SP_IMEM[6] = 0x8DA80024;
-        SP_IMEM[7] = 0x3C0BB000;
-        reg[2] = 0xFFFFFFFFF58B0FBFLL;
-        reg[3] = 0xFFFFFFFFF58B0FBFLL;
-        reg[4] = 0x0000000000000FBFLL;
-        reg[12] = 0xFFFFFFFF9651F81ELL;
-        reg[13] = 0x000000002D42AAC5LL;
-        reg[15] = 0x0000000056584D60LL;
-        reg[22] = 0x0000000000000091LL;
-        reg[25] = 0xFFFFFFFFCDCE565FLL;
+        g_r4300.SP_IMEM[0] = 0x3C0DBFC0;
+        g_r4300.SP_IMEM[2] = 0x25AD07C0;
+        g_r4300.SP_IMEM[3] = 0x31080080;
+        g_r4300.SP_IMEM[4] = 0x5500FFFC;
+        g_r4300.SP_IMEM[5] = 0x3C0DBFC0;
+        g_r4300.SP_IMEM[6] = 0x8DA80024;
+        g_r4300.SP_IMEM[7] = 0x3C0BB000;
+        g_r4300.reg[2] = 0xFFFFFFFFF58B0FBFLL;
+        g_r4300.reg[3] = 0xFFFFFFFFF58B0FBFLL;
+        g_r4300.reg[4] = 0x0000000000000FBFLL;
+        g_r4300.reg[12] = 0xFFFFFFFF9651F81ELL;
+        g_r4300.reg[13] = 0x000000002D42AAC5LL;
+        g_r4300.reg[15] = 0x0000000056584D60LL;
+        g_r4300.reg[22] = 0x0000000000000091LL;
+        g_r4300.reg[25] = 0xFFFFFFFFCDCE565FLL;
         break;
     case 6:
-        reg[2] = 0xFFFFFFFFA95930A4LL;
-        reg[3] = 0xFFFFFFFFA95930A4LL;
-        reg[4] = 0x00000000000030A4LL;
-        reg[12] = 0xFFFFFFFFBCB59510LL;
-        reg[13] = 0xFFFFFFFFBCB59510LL;
-        reg[15] = 0x000000007A3C07F4LL;
-        reg[22] = 0x0000000000000085LL;
-        reg[25] = 0x00000000465E3F72LL;
+        g_r4300.reg[2] = 0xFFFFFFFFA95930A4LL;
+        g_r4300.reg[3] = 0xFFFFFFFFA95930A4LL;
+        g_r4300.reg[4] = 0x00000000000030A4LL;
+        g_r4300.reg[12] = 0xFFFFFFFFBCB59510LL;
+        g_r4300.reg[13] = 0xFFFFFFFFBCB59510LL;
+        g_r4300.reg[15] = 0x000000007A3C07F4LL;
+        g_r4300.reg[22] = 0x0000000000000085LL;
+        g_r4300.reg[25] = 0x00000000465E3F72LL;
         break;
     }
 
-    rounding_mode = MUP_ROUND_NEAREST;
+    g_r4300.rounding_mode = MUP_ROUND_NEAREST;
     set_rounding();
 
-    last_addr = 0xa4000040;
+    g_r4300.last_addr = 0xa4000040;
     // next_interrupt = 624999; //this is later overwritten with different value so what's the point...
     init_interrupt();
-    interpcore = 0;
+    g_r4300.interpcore = 0;
 
 // set a default mode if one wasn't set
 // cached interpreter if dynarec disabled
 // dynarec if enabled
 #if !defined(MUPEN64RR_ENABLE_DYNAREC)
-    if (dynacore > 2) dynacore = 0;
+    if (g_r4300.dynacore > 2) g_r4300.dynacore = 0;
 #else
-    if (dynacore > 2) dynacore = 1;
+    if (g_r4300.dynacore > 2) g_r4300.dynacore = 1;
 #endif
 
-    switch (dynacore)
+    switch (g_r4300.dynacore)
     {
 #if !defined(MUPEN64RR_ENABLE_DYNAREC)
     case 1:
@@ -1952,14 +1928,14 @@ void core_start()
         // cached interpreter
         g_core->log_info("interpreter");
         init_blocks();
-        last_addr = PC->addr;
-        core_executing = true;
-        g_core->callbacks.core_executing_changed(core_executing);
-        g_core->log_info(std::format("core_executing: {}", (bool)core_executing));
-        while (!stop)
+        g_r4300.last_addr = g_r4300.PC->addr;
+        g_r4300.core_executing = true;
+        g_core->callbacks.core_executing_changed(g_r4300.core_executing);
+        g_core->log_info(std::format("core_executing: {}", (bool)g_r4300.core_executing));
+        while (!g_r4300.stop)
         {
-            PC->ops();
-            g_vr_beq_ignore_jmp = false;
+            g_r4300.PC->ops();
+            g_r4300.beq_ignore_jmp = false;
         }
     }
     break;
@@ -1969,17 +1945,16 @@ void core_start()
         g_core->log_info("dynamic recompiler");
         init_blocks();
 
-        auto code_addr = actual->code + (actual->block[0x40 / 4].local_addr);
+        auto code_addr = g_r4300.actual->code + (g_r4300.actual->block[0x40 / 4].local_addr);
 
-        code = (void (*)(void))(code_addr);
-        dyna_start(code);
+        dyna_start(reinterpret_cast<void (*)()>(code_addr));
     }
     break;
 #endif
     case 2: {
         // pure interpreter
-        dynacore = 0;
-        interpcore = 1;
+        g_r4300.dynacore = 0;
+        g_r4300.interpcore = 1;
         pure_interpreter();
     }
     break;
@@ -1988,28 +1963,28 @@ void core_start()
         abort();
     }
 
-    debug_count += core_Count;
+    g_r4300.debug_count += core_Count;
     // print_stop_debug();
-    for (i = 0; i < 0x100000; i++)
+    for (uint32_t i = 0; i < 0x100000; i++)
     {
-        if (blocks[i] != NULL)
+        if (g_r4300.blocks[i] != NULL)
         {
-            if (blocks[i]->block)
+            if (g_r4300.blocks[i]->block)
             {
-                free_exec(blocks[i]->block);
-                blocks[i]->block = NULL;
+                free_exec(g_r4300.blocks[i]->block);
+                g_r4300.blocks[i]->block = NULL;
             }
-            free_dynarec_code(blocks[i]->code);
-            if (blocks[i]->jumps_table)
+            free_dynarec_code(g_r4300.blocks[i]->code);
+            if (g_r4300.blocks[i]->jumps_table)
             {
-                free(blocks[i]->jumps_table);
-                blocks[i]->jumps_table = NULL;
+                free(g_r4300.blocks[i]->jumps_table);
+                g_r4300.blocks[i]->jumps_table = NULL;
             }
-            free(blocks[i]);
-            blocks[i] = NULL;
+            free(g_r4300.blocks[i]);
+            g_r4300.blocks[i] = NULL;
         }
     }
-    if (!dynacore && interpcore) free(PC);
+    if (!g_r4300.dynacore && g_r4300.interpcore) free(g_r4300.PC);
 
     if (const auto arena = release_dynarec_code_arena(); arena.slabs)
     {
@@ -2024,8 +1999,8 @@ void core_start()
     // dynarec code is executing.
     free_all_deferred_exec_buffers();
 
-    core_executing = false;
-    g_core->callbacks.core_executing_changed(core_executing);
+    g_r4300.core_executing = false;
+    g_core->callbacks.core_executing_changed(g_r4300.core_executing);
 }
 
 bool open_core_file_stream(const std::filesystem::path &path, FILE **file)
@@ -2049,34 +2024,34 @@ bool open_core_file_stream(const std::filesystem::path &path, FILE **file)
 void clear_save_data()
 {
     // TODO: this assumes the files open.
-    if (!open_core_file_stream(get_eeprom_path(), &g_eeprom_file)) abort();
-    if (!open_core_file_stream(get_sram_path(), &g_sram_file)) abort();
-    if (!open_core_file_stream(get_flashram_path(), &g_fram_file)) abort();
-    if (!open_core_file_stream(get_mempak_path(), &g_mpak_file)) abort();
+    if (!open_core_file_stream(get_eeprom_path(), &g_r4300.eeprom_file)) abort();
+    if (!open_core_file_stream(get_sram_path(), &g_r4300.sram_file)) abort();
+    if (!open_core_file_stream(get_flashram_path(), &g_r4300.fram_file)) abort();
+    if (!open_core_file_stream(get_mempak_path(), &g_r4300.mpak_file)) abort();
 
     {
-        memset(sram, 0, sizeof(sram));
-        fseek(g_sram_file, 0, SEEK_SET);
-        fwrite(sram, 1, 0x8000, g_sram_file);
+        memset(g_r4300.sram, 0, sizeof(g_r4300.sram));
+        fseek(g_r4300.sram_file, 0, SEEK_SET);
+        fwrite(g_r4300.sram, 1, 0x8000, g_r4300.sram_file);
     }
     {
-        memset(eeprom, 0, sizeof(eeprom));
-        fseek(g_eeprom_file, 0, SEEK_SET);
-        fwrite(eeprom, 1, 0x800, g_eeprom_file);
+        memset(g_r4300.eeprom, 0, sizeof(g_r4300.eeprom));
+        fseek(g_r4300.eeprom_file, 0, SEEK_SET);
+        fwrite(g_r4300.eeprom, 1, 0x800, g_r4300.eeprom_file);
     }
     {
-        fseek(g_mpak_file, 0, SEEK_SET);
-        for (auto buf : mempack)
+        fseek(g_r4300.mpak_file, 0, SEEK_SET);
+        for (auto buf : g_r4300.mempack)
         {
-            memset(buf, 0, sizeof(mempack) / 4);
-            fwrite(buf, 1, 0x800, g_mpak_file);
+            memset(buf, 0, sizeof(g_r4300.mempack) / 4);
+            fwrite(buf, 1, 0x800, g_r4300.mpak_file);
         }
     }
 
-    fclose(g_eeprom_file);
-    fclose(g_sram_file);
-    fclose(g_fram_file);
-    fclose(g_mpak_file);
+    fclose(g_r4300.eeprom_file);
+    fclose(g_r4300.sram_file);
+    fclose(g_r4300.fram_file);
+    fclose(g_r4300.mpak_file);
 }
 
 void emu_thread(std::stop_token stop_token)
@@ -2099,7 +2074,7 @@ void emu_thread(std::stop_token stop_token)
         init_memory();
         g_core->callbacks.emu_starting();
 
-        dynacore = g_core->cfg->core_type;
+        g_r4300.dynacore = g_core->cfg->core_type;
 
         g_core->callbacks.emu_launched_changed(true);
         g_core->callbacks.emu_starting_changed(false);
@@ -2112,10 +2087,10 @@ void emu_thread(std::stop_token stop_token)
         st_on_core_stop();
         g_core->callbacks.emu_stopped();
 
-        emu_paused = true;
-        emu_launched = false;
+        g_r4300.emu_paused = true;
+        g_r4300.emu_launched = false;
 
-        if (!emu_resetting)
+        if (!g_r4300i.emu_resetting)
         {
             g_core->callbacks.emu_launched_changed(false);
         }
@@ -2129,7 +2104,7 @@ void emu_thread(std::stop_token stop_token)
 
 CoreResult vr_close_rom_impl(bool stop_vcr)
 {
-    if (!emu_launched)
+    if (!g_r4300.emu_launched)
     {
         return CoreResult::VR_NotRunning;
     }
@@ -2143,21 +2118,21 @@ CoreResult vr_close_rom_impl(bool stop_vcr)
 
     g_core->log_info("[Core] Stopping emulation thread...");
 
-    stop = 1;
+    g_r4300.stop = 1;
 
     {
         std::unique_lock lock(g_r4300i.emu_thread_mutex);
         g_r4300i.emu_thread_stopped_cv.wait(lock, [] { return g_r4300i.emu_session_stopped; });
     }
 
-    fflush(g_eeprom_file);
-    fflush(g_sram_file);
-    fflush(g_fram_file);
-    fflush(g_mpak_file);
-    fclose(g_eeprom_file);
-    fclose(g_sram_file);
-    fclose(g_fram_file);
-    fclose(g_mpak_file);
+    fflush(g_r4300.eeprom_file);
+    fflush(g_r4300.sram_file);
+    fflush(g_r4300.fram_file);
+    fflush(g_r4300.mpak_file);
+    fclose(g_r4300.eeprom_file);
+    fclose(g_r4300.sram_file);
+    fclose(g_r4300.fram_file);
+    fclose(g_r4300.mpak_file);
 
     return CoreResult::Res_Ok;
 }
@@ -2191,7 +2166,7 @@ CoreResult vr_start_rom_impl(std::filesystem::path path)
     }
 
     // We can't overwrite core. Emu needs to stop first, but that might fail...
-    if (emu_launched)
+    if (g_r4300.emu_launched)
     {
         auto result = vr_close_rom_impl(true);
         if (result != CoreResult::Res_Ok)
@@ -2202,7 +2177,7 @@ CoreResult vr_start_rom_impl(std::filesystem::path path)
     }
 
     g_core->callbacks.emu_starting_changed(true);
-    rom_path = path;
+    g_r4300i.rom_path = path;
 
     if (!g_core->load_plugins())
     {
@@ -2217,10 +2192,10 @@ CoreResult vr_start_rom_impl(std::filesystem::path path)
     }
 
     // Open all the save file streams
-    if (!open_core_file_stream(get_eeprom_path(), &g_eeprom_file) ||
-        !open_core_file_stream(get_sram_path(), &g_sram_file) ||
-        !open_core_file_stream(get_flashram_path(), &g_fram_file) ||
-        !open_core_file_stream(get_mempak_path(), &g_mpak_file))
+    if (!open_core_file_stream(get_eeprom_path(), &g_r4300.eeprom_file) ||
+        !open_core_file_stream(get_sram_path(), &g_r4300.sram_file) ||
+        !open_core_file_stream(get_flashram_path(), &g_r4300.fram_file) ||
+        !open_core_file_stream(get_mempak_path(), &g_r4300.mpak_file))
     {
         g_core->callbacks.emu_starting_changed(false);
         return CoreResult::VR_FileOpenFailed;
@@ -2231,8 +2206,8 @@ CoreResult vr_start_rom_impl(std::filesystem::path path)
     g_core->log_info(std::format("[Core] vr_start_rom entry took {}ms",
         static_cast<int32_t>((std::chrono::high_resolution_clock::now() - start_time).count() / 1'000'000)));
 
-    emu_paused = false;
-    emu_launched = true;
+    g_r4300.emu_paused = false;
+    g_r4300.emu_launched = true;
     {
         std::lock_guard lock(g_r4300i.emu_thread_mutex);
         g_r4300i.emu_session_stopped = false;
@@ -2250,26 +2225,26 @@ CoreResult vr_start_rom_impl(std::filesystem::path path)
     // We need to wait until the core is actually done and running before we can continue, because we release the lock
     // If we return too early (before core is ready to also be killed), then another start or close might come in during
     // the core initialization (catastrophe)
-    while (!core_executing);
+    while (!g_r4300.core_executing);
 
     return CoreResult::Res_Ok;
 }
 
 CoreResult vr_start_rom(std::filesystem::path path)
 {
-    std::lock_guard lock(g_emu_cs);
+    std::lock_guard lock(g_r4300.emu_mutex);
     return vr_start_rom_impl(path);
 }
 
 CoreResult vr_close_rom(bool stop_vcr)
 {
-    std::lock_guard lock(g_emu_cs);
+    std::lock_guard lock(g_r4300.emu_mutex);
     return vr_close_rom_impl(stop_vcr);
 }
 
 CoreResult vr_reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check)
 {
-    if (!emu_launched) return CoreResult::VR_NotRunning;
+    if (!g_r4300.emu_launched) return CoreResult::VR_NotRunning;
 
     // Special case:
     // If we're recording a movie and have reset recording enabled, we don't reset immediately, but let the VCR
@@ -2286,13 +2261,13 @@ CoreResult vr_reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_rese
     // but it should be possible to reset the game while it's still running
     // simply by clearing out some memory and maybe notifying the plugins...
     g_r4300.frame_advance_outstanding = 0;
-    emu_resetting = true;
+    g_r4300i.emu_resetting = true;
     vr_update_effective_speed_mode();
 
     CoreResult result = g_ctx.vr_close_rom(stop_vcr);
     if (result != CoreResult::Res_Ok)
     {
-        emu_resetting = false;
+        g_r4300i.emu_resetting = false;
         g_core->callbacks.reset_completed();
         return result;
     }
@@ -2302,22 +2277,22 @@ CoreResult vr_reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_rese
         clear_save_data();
     }
 
-    result = g_ctx.vr_start_rom(rom_path);
+    result = g_ctx.vr_start_rom(g_r4300i.rom_path);
     if (result != CoreResult::Res_Ok)
     {
-        emu_resetting = false;
+        g_r4300i.emu_resetting = false;
         g_core->callbacks.reset_completed();
         return result;
     }
 
-    emu_resetting = false;
+    g_r4300i.emu_resetting = false;
     g_core->callbacks.reset_completed();
     return CoreResult::Res_Ok;
 }
 
 CoreResult vr_reset_rom(bool reset_save_data, bool stop_vcr)
 {
-    std::lock_guard lock(g_emu_cs);
+    std::lock_guard lock(g_r4300.emu_mutex);
     return vr_reset_rom_impl(reset_save_data, stop_vcr);
 }
 
@@ -2339,10 +2314,10 @@ void vr_set_speed_mode(CoreSpeedMode mode)
 
 bool vr_get_gs_button()
 {
-    return gs_button;
+    return g_r4300i.gs_button;
 }
 
 void vr_set_gs_button(bool value)
 {
-    gs_button = value;
+    g_r4300i.gs_button = value;
 }
