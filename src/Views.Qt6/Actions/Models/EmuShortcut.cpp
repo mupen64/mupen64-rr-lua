@@ -6,6 +6,7 @@
 
 #include "Models/EmuShortcut.hpp"
 #include "KeyMapping.hpp"
+#include "Logging.hpp"
 
 #include <algorithm>
 #include <array>
@@ -138,7 +139,7 @@ void EmuShortcut::setCombo(const QString &combo)
     const auto parsed = parseCombo(combo.trimmed());
     if (!parsed)
     {
-        qWarning() << "EmuShortcut: invalid combo" << combo;
+        qCWarning(Logging::lcView) << "EmuShortcut: invalid combo" << combo;
         setTrigger(NoKey, {});
         return;
     }
@@ -189,7 +190,7 @@ void EmuShortcut::setTrigger(std::variant<Qt::Key, Qt::MouseButton> trigger, Qt:
         }
         else
         {
-            qWarning() << "EmuShortcut: mouse button" << *button << "can't be used as a shortcut";
+            qCWarning(Logging::lcView) << "EmuShortcut: mouse button" << *button << "can't be used as a shortcut";
             trigger = NoKey;
         }
     }

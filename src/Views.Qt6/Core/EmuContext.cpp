@@ -10,6 +10,7 @@
 #include "Core/Plugin.hpp"
 #include "Core/Types.hpp"
 #include "CoreEnums.hpp"
+#include "Logging.hpp"
 #include "RomManager.hpp"
 #include "Plugins/BuiltinTAS.hpp"
 #include "Plugins/Plugin.hpp"
@@ -18,14 +19,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <functional>
 #include <future>
 #include <mutex>
 #include <optional>
-#include <print>
 
 #include <QCoreApplication>
 #include <QEvent>
@@ -114,10 +113,10 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma endregion
 
 #pragma region Logging
-    // m_core_params->log_trace = [](std::string_view msg) { std::println(stderr, "[TRACE] {}", msg); };
-    m_core_params->log_info = [](std::string_view msg) { std::println(stderr, "[INFO]  {}", msg); };
-    m_core_params->log_warn = [](std::string_view msg) { std::println(stderr, "[WARN]  {}", msg); };
-    m_core_params->log_error = [](std::string_view msg) { std::println(stderr, "[ERROR] {}", msg); };
+    m_core_params->log_trace = Logging::writeTo<Logging::lcCore, QtDebugMsg>;
+    m_core_params->log_info = Logging::writeTo<Logging::lcCore, QtInfoMsg>;
+    m_core_params->log_warn = Logging::writeTo<Logging::lcCore, QtWarningMsg>;
+    m_core_params->log_error = Logging::writeTo<Logging::lcCore, QtCriticalMsg>;
 #pragma endregion
 
 #pragma region Plugin integration
@@ -157,7 +156,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         }
         catch (const std::exception &err)
         {
-            std::println(stderr, "[ERROR] Plugin load failed: {}", err.what());
+            qCCritical(Logging::lcView) << "Plugin load failed:" << err.what();
             return false;
         }
     };
@@ -171,7 +170,6 @@ EmuContext::EmuContext(QQuickItem *parent)
                                                      const char *str, const char *title,
                                                      CoreMessageTone type) -> size_t {
         auto qtChoices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
-        std::println("fire! {}", id);
         return this->startMultiDialog(title, str, qtChoices, QmlCoreMessageTone::fromCore(type)).get();
     };
     m_core_params->show_ask_dialog = [this](std::string_view id, const char *str, const char *title,

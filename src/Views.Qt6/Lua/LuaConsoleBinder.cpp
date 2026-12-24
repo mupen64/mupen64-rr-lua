@@ -5,6 +5,8 @@
  */
 #include "LuaConsoleBinder.hpp"
 
+#include "Logging.hpp"
+
 #include <QDebug>
 #include <QQuickTextDocument>
 #include <QTextOption>
@@ -32,7 +34,7 @@ void LuaConsoleBinder::setTextArea(QQuickItem *textArea)
 {
     if (m_textArea == textArea) return;
     if (textArea && !quickDocumentOf(textArea))
-        qWarning() << "LuaConsoleBinder: not a TextArea or TextEdit:" << textArea;
+        qCWarning(Logging::lcView) << "LuaConsoleBinder: not a TextArea or TextEdit:" << textArea;
 
     // the previous TextArea keeps its empty document
     attach(emptyDocument());
