@@ -42,7 +42,6 @@ typedef struct
     int32_t need_cop1_check;
 } reg_cache_struct;
 
-extern int32_t branch_taken;
 
 void debug();
 

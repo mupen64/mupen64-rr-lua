@@ -105,7 +105,6 @@ struct R4300State
     int32_t vi_field{};
 
     precomp_instr *PC{};
-    uint32_t interp_addr{};
     uint32_t vr_op{};
     char invalid_code[0x100000]{};
     precomp_block *blocks[0x100000]{};
@@ -215,7 +214,6 @@ struct R4300State
 
 extern R4300State g_r4300;
 
-void pure_interpreter();
 void jump_to_func();
 void update_count();
 uint32_t peek_count();

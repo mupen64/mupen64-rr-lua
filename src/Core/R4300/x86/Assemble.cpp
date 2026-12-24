@@ -19,64 +19,75 @@ typedef struct _jump_table
     uint32_t pc_addr;
 } jump_table;
 
-static jump_table *jumps_table = NULL;
-static int32_t jumps_number, max_jumps_number;
+namespace
+{
+struct AssemblerInternal
+{
+    jump_table *jumps_table{};
+    int32_t jumps_number{};
+    int32_t max_jumps_number{};
+};
+
+AssemblerInternal g_assembleri;
+} // namespace
 
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     if (block_jumps_table)
     {
-        jumps_table = (jump_table *)block_jumps_table;
-        jumps_number = block_jumps_number;
-        max_jumps_number = jumps_number;
+        g_assembleri.jumps_table = (jump_table *)block_jumps_table;
+        g_assembleri.jumps_number = block_jumps_number;
+        g_assembleri.max_jumps_number = g_assembleri.jumps_number;
     }
     else
     {
-        jumps_table = (jump_table *)malloc(JUMP_TABLE_SIZE * sizeof(jump_table));
-        jumps_number = 0;
-        max_jumps_number = JUMP_TABLE_SIZE;
+        g_assembleri.jumps_table = (jump_table *)malloc(JUMP_TABLE_SIZE * sizeof(jump_table));
+        g_assembleri.jumps_number = 0;
+        g_assembleri.max_jumps_number = JUMP_TABLE_SIZE;
     }
 }
 
 void free_assembler(void **block_jumps_table, int32_t *block_jumps_number)
 {
-    *block_jumps_table = jumps_table;
-    *block_jumps_number = jumps_number;
+    *block_jumps_table = g_assembleri.jumps_table;
+    *block_jumps_number = g_assembleri.jumps_number;
 }
 
 static void add_jump(uint32_t pc_addr, uint32_t mi_addr)
 {
-    if (jumps_number == max_jumps_number)
+    if (g_assembleri.jumps_number == g_assembleri.max_jumps_number)
     {
-        max_jumps_number += JUMP_TABLE_SIZE;
-        jumps_table = (jump_table *)realloc(jumps_table, max_jumps_number * sizeof(jump_table));
+        g_assembleri.max_jumps_number += JUMP_TABLE_SIZE;
+        g_assembleri.jumps_table =
+            (jump_table *)realloc(g_assembleri.jumps_table, g_assembleri.max_jumps_number * sizeof(jump_table));
     }
-    jumps_table[jumps_number].pc_addr = pc_addr;
-    jumps_table[jumps_number].mi_addr = mi_addr;
-    jumps_number++;
+    g_assembleri.jumps_table[g_assembleri.jumps_number].pc_addr = pc_addr;
+    g_assembleri.jumps_table[g_assembleri.jumps_number].mi_addr = mi_addr;
+    g_assembleri.jumps_number++;
 }
 
 void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
 {
     uint32_t i, real_code_length, addr_dest;
     build_wrappers(dest, start, end, block);
-    real_code_length = code_length;
+    real_code_length = g_dynarec.assembler.code_length;
 
-    for (i = 0; i < jumps_number; i++)
+    for (i = 0; i < g_assembleri.jumps_number; i++)
     {
-        code_length = jumps_table[i].pc_addr;
-        if (dest[(jumps_table[i].mi_addr - dest[0].addr) / 4].reg_cache_infos.need_map)
+        g_dynarec.assembler.code_length = g_assembleri.jumps_table[i].pc_addr;
+        if (dest[(g_assembleri.jumps_table[i].mi_addr - dest[0].addr) / 4].reg_cache_infos.need_map)
         {
-            addr_dest = (uint32_t)dest[(jumps_table[i].mi_addr - dest[0].addr) / 4].reg_cache_infos.jump_wrapper;
-            put32(addr_dest - ((uint32_t)block->code + code_length) - 4);
+            addr_dest =
+                (uint32_t)dest[(g_assembleri.jumps_table[i].mi_addr - dest[0].addr) / 4].reg_cache_infos.jump_wrapper;
+            put32(addr_dest - ((uint32_t)block->code + g_dynarec.assembler.code_length) - 4);
         }
         else
         {
-            addr_dest = dest[(jumps_table[i].mi_addr - dest[0].addr) / 4].local_addr;
-            put32(addr_dest - code_length - 4);
+            addr_dest = dest[(g_assembleri.jumps_table[i].mi_addr - dest[0].addr) / 4].local_addr;
+            put32(addr_dest - g_dynarec.assembler.code_length - 4);
         }
     }
-    code_length = real_code_length;
+    g_dynarec.assembler.code_length = real_code_length;
 }
 
 void debug()
@@ -85,35 +96,38 @@ void debug()
 
 void put8(unsigned char octet)
 {
-    (*inst_pointer)[code_length] = octet;
-    code_length++;
-    if (code_length == max_code_length)
+    (*g_dynarec.assembler.inst_pointer)[g_dynarec.assembler.code_length] = octet;
+    g_dynarec.assembler.code_length++;
+    if (g_dynarec.assembler.code_length == g_dynarec.assembler.max_code_length)
     {
-        max_code_length += JUMP_TABLE_SIZE;
-        *inst_pointer = (unsigned char *)realloc_exec(*inst_pointer, code_length, max_code_length);
+        g_dynarec.assembler.max_code_length += JUMP_TABLE_SIZE;
+        *g_dynarec.assembler.inst_pointer = (unsigned char *)realloc_exec(
+            *g_dynarec.assembler.inst_pointer, g_dynarec.assembler.code_length, g_dynarec.assembler.max_code_length);
     }
 }
 
 void put32(uint32_t dword)
 {
-    if ((code_length + 4) >= max_code_length)
+    if ((g_dynarec.assembler.code_length + 4) >= g_dynarec.assembler.max_code_length)
     {
-        max_code_length += JUMP_TABLE_SIZE;
-        *inst_pointer = (unsigned char *)realloc_exec(*inst_pointer, code_length, max_code_length);
+        g_dynarec.assembler.max_code_length += JUMP_TABLE_SIZE;
+        *g_dynarec.assembler.inst_pointer = (unsigned char *)realloc_exec(
+            *g_dynarec.assembler.inst_pointer, g_dynarec.assembler.code_length, g_dynarec.assembler.max_code_length);
     }
-    *((uint32_t *)(&(*inst_pointer)[code_length])) = dword;
-    code_length += 4;
+    *((uint32_t *)(&(*g_dynarec.assembler.inst_pointer)[g_dynarec.assembler.code_length])) = dword;
+    g_dynarec.assembler.code_length += 4;
 }
 
 void put16(uint16_t word)
 {
-    if ((code_length + 2) >= max_code_length)
+    if ((g_dynarec.assembler.code_length + 2) >= g_dynarec.assembler.max_code_length)
     {
-        max_code_length += JUMP_TABLE_SIZE;
-        *inst_pointer = (unsigned char *)realloc_exec(*inst_pointer, code_length, max_code_length);
+        g_dynarec.assembler.max_code_length += JUMP_TABLE_SIZE;
+        *g_dynarec.assembler.inst_pointer = (unsigned char *)realloc_exec(
+            *g_dynarec.assembler.inst_pointer, g_dynarec.assembler.code_length, g_dynarec.assembler.max_code_length);
     }
-    *((uint16_t *)(&(*inst_pointer)[code_length])) = word;
-    code_length += 2;
+    *((uint16_t *)(&(*g_dynarec.assembler.inst_pointer)[g_dynarec.assembler.code_length])) = word;
+    g_dynarec.assembler.code_length += 2;
 }
 
 void push_reg32(int32_t reg32)
@@ -316,17 +330,17 @@ void je_rj(unsigned char saut)
 
 void rj_patch(int32_t disp_pos)
 {
-    const int32_t rel = code_length - (disp_pos + 1);
+    const int32_t rel = g_dynarec.assembler.code_length - (disp_pos + 1);
     if (rel < INT8_MIN || rel > INT8_MAX) std::abort();
-    (*inst_pointer)[disp_pos] = static_cast<unsigned char>(rel);
+    (*g_dynarec.assembler.inst_pointer)[disp_pos] = static_cast<unsigned char>(rel);
 }
 
 void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
 {
     constexpr int32_t bytes_saved = 4;
     const int32_t body_start = disp_pos + bytes_saved;
-    const int32_t rel = code_length - body_start;
-    auto *code = *inst_pointer;
+    const int32_t rel = g_dynarec.assembler.code_length - body_start;
+    auto *code = *g_dynarec.assembler.inst_pointer;
     if (rel > INT8_MAX)
     {
         std::memcpy(code + disp_pos, &rel, sizeof(rel));
@@ -336,13 +350,14 @@ void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
     code[disp_pos - 2] = 0x74;
     code[disp_pos - 1] = static_cast<unsigned char>(rel);
     std::memmove(code + disp_pos, code + body_start, rel);
-    for (int32_t i = jumps_number - 1; i >= 0 && jumps_table[i].pc_addr >= static_cast<uint32_t>(body_start); --i)
-        jumps_table[i].pc_addr -= bytes_saved;
+    for (int32_t i = g_assembleri.jumps_number - 1;
+        i >= 0 && g_assembleri.jumps_table[i].pc_addr >= static_cast<uint32_t>(body_start); --i)
+        g_assembleri.jumps_table[i].pc_addr -= bytes_saved;
 
     if (delay_slot && delay_slot->local_addr >= static_cast<uintptr_t>(body_start) &&
-        delay_slot->local_addr <= static_cast<uintptr_t>(code_length))
+        delay_slot->local_addr <= static_cast<uintptr_t>(g_dynarec.assembler.code_length))
         delay_slot->local_addr -= bytes_saved;
-    code_length -= bytes_saved;
+    g_dynarec.assembler.code_length -= bytes_saved;
 }
 
 void jb_rj(unsigned char saut)
@@ -404,7 +419,7 @@ void je_near(uint32_t mi_addr)
     put8(0x0F);
     put8(0x84);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void je_near_rj(uint32_t saut)
@@ -419,7 +434,7 @@ void jl_near(uint32_t mi_addr)
     put8(0x0F);
     put8(0x8C);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jl_near_rj(uint32_t saut)
@@ -434,7 +449,7 @@ void jne_near(uint32_t mi_addr)
     put8(0x0F);
     put8(0x85);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jne_near_rj(uint32_t saut)
@@ -449,7 +464,7 @@ void jge_near(uint32_t mi_addr)
     put8(0x0F);
     put8(0x8D);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jge_near_rj(uint32_t saut)
@@ -464,7 +479,7 @@ void jg_near(uint32_t mi_addr)
     put8(0x0F);
     put8(0x8F);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jle_near(uint32_t mi_addr)
@@ -472,7 +487,7 @@ void jle_near(uint32_t mi_addr)
     put8(0x0F);
     put8(0x8E);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jle_near_rj(uint32_t saut)
@@ -678,7 +693,7 @@ void jmp(uint32_t mi_addr)
 {
     put8(0xE9);
     put32(0);
-    add_jump(code_length - 4, mi_addr);
+    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void cdq()

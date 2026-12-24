@@ -43,9 +43,9 @@ static void gen_fcr31_clear_c()
 }
 static void gen_cmp_load_s()
 {
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     movss_xmm_preg64(0, EAX); // xmm0 = fs
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.ft]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     movss_xmm_preg64(1, EAX); // xmm1 = ft
     ucomiss_xmm_xmm(0, 1);
 }
@@ -54,10 +54,10 @@ static void ccond_setjump_body_s(void (*jset)(unsigned char))
 {
     gen_cmp_load_s();
     jset(0);
-    int32_t js = code_length - 1;
+    int32_t js = g_dynarec.assembler.code_length - 1;
     gen_fcr31_clear_c();
     jmp_imm_short(0);
-    int32_t jd = code_length - 1;
+    int32_t jd = g_dynarec.assembler.code_length - 1;
     rj_patch(js);
     gen_fcr31_set_c();
     rj_patch(jd);
@@ -67,12 +67,12 @@ static void ccond_clearjump_body_s(void (*jclear2)(unsigned char))
 {
     gen_cmp_load_s();
     jp_rj(0);
-    int32_t jc1 = code_length - 1;
+    int32_t jc1 = g_dynarec.assembler.code_length - 1;
     jclear2(0);
-    int32_t jc2 = code_length - 1;
+    int32_t jc2 = g_dynarec.assembler.code_length - 1;
     gen_fcr31_set_c();
     jmp_imm_short(0);
-    int32_t jd = code_length - 1;
+    int32_t jd = g_dynarec.assembler.code_length - 1;
     rj_patch(jc1);
     rj_patch(jc2);
     gen_fcr31_clear_c();
@@ -84,9 +84,9 @@ static void ccond_signaling_nan_s()
 {
     gen_cmp_load_s();
     jp_rj(0);
-    int32_t jf = code_length - 1;
+    int32_t jf = g_dynarec.assembler.code_length - 1;
     jmp_imm_short(0);
-    int32_t jsk = code_length - 1;
+    int32_t jsk = g_dynarec.assembler.code_length - 1;
     rj_patch(jf);
     gencallinterp((uintptr_t)fail_float_input, 0); // returning call
     rj_patch(jsk);
@@ -119,18 +119,18 @@ static void gen_ccond_sig_clear_s()
 static void gen_binary_s(void (*op_xmm)(int32_t, int32_t), void (*op_mem)(int32_t, int32_t))
 {
     gencheck_cop1_unusable();
-    genload_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.fs], 0);
+    genload_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 0);
     if (g_core->cfg->float_exception_emulation)
     {
-        genload_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.ft], 1);
+        genload_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 1);
         op_xmm(0, 1);
     }
     else
     {
-        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[dst->f.cf.ft]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]);
         op_mem(0, EAX);
     }
-    genstore_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.fd], 0);
+    genstore_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 0);
 }
 
 void genadd_s()
@@ -178,17 +178,17 @@ void gensqrt_s()
     gencheck_cop1_unusable();
     if (g_core->cfg->float_exception_emulation)
     {
-        genload_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.fs], 0);
+        genload_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 0);
         cvtss2sd_xmm_xmm(0, 0);
     }
     else
     {
-        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[dst->f.cf.fs]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
         cvtss2sd_xmm_preg64(0, EAX);
     }
     sqrtsd_xmm_xmm(0, 0);   // xmm0 = sqrt(xmm0)
     cvtsd2ss_xmm_xmm(0, 0); // xmm0 = (float)xmm0
-    genstore_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.fd], 0);
+    genstore_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 0);
 #endif
 }
 
@@ -198,7 +198,7 @@ void genabs_s()
     gencallinterp((uintptr_t)ABS_S, 0);
 #else
     gencheck_cop1_unusable();
-    gen_sign_s(&g_r4300.reg_cop1_simple[dst->f.cf.fs], &g_r4300.reg_cop1_simple[dst->f.cf.fd], false);
+    gen_sign_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], false);
 #endif
 }
 
@@ -210,9 +210,9 @@ void genmov_s()
     // Raw 32-bit copy (no check). 64-bit pointer loads (the old mov_eax_memoffs32
     // truncated the FPR pointer on x64).
     gencheck_cop1_unusable();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     mov_reg32_preg32(EBX, EAX);
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     mov_preg32_reg32(EAX, EBX);
 #endif
 }
@@ -223,7 +223,7 @@ void genneg_s()
     gencallinterp((uintptr_t)NEG_S, 0);
 #else
     gencheck_cop1_unusable();
-    gen_sign_s(&g_r4300.reg_cop1_simple[dst->f.cf.fs], &g_r4300.reg_cop1_simple[dst->f.cf.fd], true);
+    gen_sign_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], true);
 #endif
 }
 
@@ -235,10 +235,10 @@ void genround_l_s()
     GEN_FALLBACK_IF_FLOAT_EXC(ROUND_L_S);
     gencheck_cop1_unusable();
     gen_mxcsr_set_round(0x0000); // nearest
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX);
     gen_mxcsr_restore();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg64(EAX, EBX);
 #endif
 }
@@ -250,9 +250,9 @@ void gentrunc_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(TRUNC_L_S);
     gencheck_cop1_unusable();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvttss2si_reg64_preg64(EBX, EAX); // rbx = (int64)trunc(fs)
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg64(EAX, EBX); // fd = rbx
 #endif
 }
@@ -265,10 +265,10 @@ void genceil_l_s()
     GEN_FALLBACK_IF_FLOAT_EXC(CEIL_L_S);
     gencheck_cop1_unusable();
     gen_mxcsr_set_round(0x4000); // up (+inf)
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX);
     gen_mxcsr_restore();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg64(EAX, EBX);
 #endif
 }
@@ -281,10 +281,10 @@ void genfloor_l_s()
     GEN_FALLBACK_IF_FLOAT_EXC(FLOOR_L_S);
     gencheck_cop1_unusable();
     gen_mxcsr_set_round(0x2000); // down (-inf)
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX);
     gen_mxcsr_restore();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg64(EAX, EBX);
 #endif
 }
@@ -297,10 +297,10 @@ void genround_w_s()
     GEN_FALLBACK_IF_FLOAT_EXC(ROUND_W_S);
     gencheck_cop1_unusable();
     gen_mxcsr_set_round(0x0000); // nearest
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX);
     gen_mxcsr_restore();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg32(EAX, EBX);
 #endif
 }
@@ -312,9 +312,9 @@ void gentrunc_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(TRUNC_W_S);
     gencheck_cop1_unusable();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvttss2si_reg32_preg64(EBX, EAX); // ebx = (int32)trunc(fs)
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg32(EAX, EBX); // fd = ebx
 #endif
 }
@@ -327,10 +327,10 @@ void genceil_w_s()
     GEN_FALLBACK_IF_FLOAT_EXC(CEIL_W_S);
     gencheck_cop1_unusable();
     gen_mxcsr_set_round(0x4000); // up (+inf)
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX);
     gen_mxcsr_restore();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg32(EAX, EBX);
 #endif
 }
@@ -343,10 +343,10 @@ void genfloor_w_s()
     GEN_FALLBACK_IF_FLOAT_EXC(FLOOR_W_S);
     gencheck_cop1_unusable();
     gen_mxcsr_set_round(0x2000); // down (-inf)
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX);
     gen_mxcsr_restore();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg32(EAX, EBX);
 #endif
 }
@@ -360,15 +360,15 @@ void gencvt_d_s()
     gencheck_cop1_unusable();
     if (g_core->cfg->float_exception_emulation)
     {
-        genload_checked_s(&g_r4300.reg_cop1_simple[dst->f.cf.fs], 0);
+        genload_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 0);
         cvtss2sd_xmm_xmm(0, 0);
     }
     else
     {
-        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[dst->f.cf.fs]);
+        mov_reg64_m64(EAX, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
         cvtss2sd_xmm_preg64(0, EAX);
     }
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     movsd_preg64_xmm(EAX, 0);
 #endif
 }
@@ -380,9 +380,9 @@ void gencvt_w_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CVT_W_S);
     gencheck_cop1_unusable();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg32_preg64(EBX, EAX); // ebx = (int32)round(fs) per MXCSR
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg32(EAX, EBX); // fd = ebx
 #endif
 }
@@ -394,9 +394,9 @@ void gencvt_l_s()
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CVT_L_S);
     gencheck_cop1_unusable();
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[dst->f.cf.fs]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     cvtss2si_reg64_preg64(EBX, EAX); // rbx = (int64)round(fs) per MXCSR
-    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[dst->f.cf.fd]));
+    mov_reg64_m64(EAX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     mov_preg64_reg64(EAX, EBX); // fd = rbx
 #endif
 }

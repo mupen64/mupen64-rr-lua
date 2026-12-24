@@ -94,4 +94,11 @@ void dyna_start(void (*code)());
 void dyna_stop();
 void vr_recompile(uint32_t addr);
 
-extern precomp_instr *dst;
+struct RecompState
+{
+    precomp_instr *dst{};
+    precomp_block *dst_block{};
+    uint32_t src{};
+};
+
+extern RecompState g_recomp;

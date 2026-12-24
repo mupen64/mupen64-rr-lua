@@ -11,8 +11,8 @@
 void gentlbwi()
 {
     gencallinterp((uintptr_t)TLBWI, 0);
-    /*dst->local_addr = code_length;
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
+    /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)(TLBWI));
     call_reg64(EAX);
     genupdate_system(0);*/
@@ -21,8 +21,8 @@ void gentlbwi()
 void gentlbp()
 {
     gencallinterp((uintptr_t)TLBP, 0);
-    /*dst->local_addr = code_length;
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
+    /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)(TLBP));
     call_reg64(EAX);
     genupdate_system(0);*/
@@ -31,8 +31,8 @@ void gentlbp()
 void gentlbr()
 {
     gencallinterp((uintptr_t)TLBR, 0);
-    /*dst->local_addr = code_length;
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
+    /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)(TLBR));
     call_reg64(EAX);
     genupdate_system(0);*/
@@ -41,8 +41,8 @@ void gentlbr()
 void generet()
 {
     gencallinterp((uintptr_t)ERET, 1);
-    /*dst->local_addr = code_length;
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst));
+    /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     genupdate_system(0);
     mov_reg64_imm64(EAX, (uintptr_t)(ERET));
     call_reg64(EAX);

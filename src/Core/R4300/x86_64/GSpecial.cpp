@@ -21,11 +21,11 @@ void gensll()
 #ifdef INTERPRET_SLL
     gencallinterp((uintptr_t)SLL, 0);
 #else
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt);
-    shl_reg32_imm8(rd, dst->f.r.sa);
+    shl_reg32_imm8(rd, g_recomp.dst->f.r.sa);
 #endif
 }
 
@@ -34,11 +34,11 @@ void gensrl()
 #ifdef INTERPRET_SRL
     gencallinterp((uintptr_t)SRL, 0);
 #else
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt);
-    shr_reg32_imm8(rd, dst->f.r.sa);
+    shr_reg32_imm8(rd, g_recomp.dst->f.r.sa);
 #endif
 }
 
@@ -47,11 +47,11 @@ void gensra()
 #ifdef INTERPRET_SRA
     gencallinterp((uintptr_t)SRA, 0);
 #else
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt);
-    sar_reg32_imm8(rd, dst->f.r.sa);
+    sar_reg32_imm8(rd, g_recomp.dst->f.r.sa);
 #endif
 }
 
@@ -61,10 +61,10 @@ void gensllv()
     gencallinterp((uintptr_t)SLLV, 0);
 #else
     int32_t rt, rd;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    allocate_register_manually(ECX, (uintptr_t)g_recomp.dst->f.r.rs);
 
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
+    rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     if (rd != ECX)
     {
@@ -88,10 +88,10 @@ void gensrlv()
     gencallinterp((uintptr_t)SRLV, 0);
 #else
     int32_t rt, rd;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    allocate_register_manually(ECX, (uintptr_t)g_recomp.dst->f.r.rs);
 
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
+    rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     if (rd != ECX)
     {
@@ -115,10 +115,10 @@ void gensrav()
     gencallinterp((uintptr_t)SRAV, 0);
 #else
     int32_t rt, rd;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    allocate_register_manually(ECX, (uintptr_t)g_recomp.dst->f.r.rs);
 
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
+    rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     if (rd != ECX)
     {
@@ -141,7 +141,8 @@ void genjr()
 #ifdef INTERPRET_JR
     gencallinterp((uintptr_t)JR, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)JR, 1);
@@ -150,10 +151,10 @@ void genjr()
 
     free_all_registers();
     simplify_access();
-    if (dst->f.r.rs == g_r4300.reg)
+    if (g_recomp.dst->f.r.rs == g_r4300.reg)
         xor_reg32_reg32(EAX, EAX);
     else
-        mov_eax_memoffs32(reinterpret_cast<uint32_t *>(dst->f.r.rs));
+        mov_eax_memoffs32(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs));
     mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
     gendelayslot();
@@ -167,7 +168,8 @@ void genjalr()
 #ifdef INTERPRET_JALR
     gencallinterp((uintptr_t)JALR, 0);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)JALR, 1);
@@ -176,15 +178,16 @@ void genjalr()
 
     free_all_registers();
     simplify_access();
-    if (dst->f.r.rs == g_r4300.reg)
+    if (g_recomp.dst->f.r.rs == g_r4300.reg)
         xor_reg32_reg32(EAX, EAX);
     else
-        mov_eax_memoffs32(reinterpret_cast<uint32_t *>(dst->f.r.rs));
+        mov_eax_memoffs32(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs));
     mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
     gendelayslot();
 
-    if (auto *link = (dst - 1)->f.r.rd; link != g_r4300.reg) mov_m64_imm64(link, static_cast<int32_t>(dst->addr + 4));
+    if (auto *link = (g_recomp.dst - 1)->f.r.rd; link != g_r4300.reg)
+        mov_m64_imm64(link, static_cast<int32_t>(g_recomp.dst->addr + 4));
 
     gen_register_jump();
 #endif
@@ -214,8 +217,8 @@ void genmfhi()
 #ifdef INTERPRET_MFHI
     gencallinterp((uintptr_t)MFHI, 0);
 #else
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
+    int32_t rd1 = allocate_64_register1_w((uintptr_t)g_recomp.dst->f.r.rd);
+    int32_t rd2 = allocate_64_register2_w((uintptr_t)g_recomp.dst->f.r.rd);
     int32_t hi1 = allocate_64_register1((uintptr_t)&g_r4300.hi);
     int32_t hi2 = allocate_64_register2((uintptr_t)&g_r4300.hi);
 
@@ -231,8 +234,8 @@ void genmthi()
 #else
     int32_t hi1 = allocate_64_register1_w((uintptr_t)&g_r4300.hi);
     int32_t hi2 = allocate_64_register2_w((uintptr_t)&g_r4300.hi);
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
+    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rs);
+    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rs);
 
     mov_reg32_reg32(hi1, rs1);
     mov_reg32_reg32(hi2, rs2);
@@ -244,8 +247,8 @@ void genmflo()
 #ifdef INTERPRET_MFLO
     gencallinterp((uintptr_t)MFLO, 0);
 #else
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
+    int32_t rd1 = allocate_64_register1_w((uintptr_t)g_recomp.dst->f.r.rd);
+    int32_t rd2 = allocate_64_register2_w((uintptr_t)g_recomp.dst->f.r.rd);
     int32_t lo1 = allocate_64_register1((uintptr_t)&g_r4300.lo);
     int32_t lo2 = allocate_64_register2((uintptr_t)&g_r4300.lo);
 
@@ -261,8 +264,8 @@ void genmtlo()
 #else
     int32_t lo1 = allocate_64_register1_w((uintptr_t)&g_r4300.lo);
     int32_t lo2 = allocate_64_register2_w((uintptr_t)&g_r4300.lo);
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
+    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rs);
+    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rs);
 
     mov_reg32_reg32(lo1, rs1);
     mov_reg32_reg32(lo2, rs2);
@@ -275,12 +278,12 @@ void gendsllv()
     gencallinterp((uintptr_t)DSLLV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    allocate_register_manually(ECX, (uintptr_t)g_recomp.dst->f.r.rs);
 
-    rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
+    rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
+    rd1 = allocate_64_register1_w((uintptr_t)g_recomp.dst->f.r.rd);
+    rd2 = allocate_64_register2_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     if (rd1 != ECX && rd2 != ECX)
     {
@@ -290,7 +293,7 @@ void gendsllv()
         shl_reg32_cl(rd1);
         test_reg32_imm32(ECX, 0x20);
         je_rj(0);
-        const int32_t skip = code_length - 1;
+        const int32_t skip = g_dynarec.assembler.code_length - 1;
         mov_reg32_reg32(rd2, rd1);
         xor_reg32_reg32(rd1, rd1);
         rj_patch(skip);
@@ -310,7 +313,7 @@ void gendsllv()
         shl_reg32_cl(temp1);
         test_reg32_imm32(ECX, 0x20);
         je_rj(0);
-        const int32_t skip = code_length - 1;
+        const int32_t skip = g_dynarec.assembler.code_length - 1;
         mov_reg32_reg32(temp2, temp1);
         xor_reg32_reg32(temp1, temp1);
         rj_patch(skip);
@@ -327,12 +330,12 @@ void gendsrlv()
     gencallinterp((uintptr_t)DSRLV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    allocate_register_manually(ECX, (uintptr_t)g_recomp.dst->f.r.rs);
 
-    rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
+    rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
+    rd1 = allocate_64_register1_w((uintptr_t)g_recomp.dst->f.r.rd);
+    rd2 = allocate_64_register2_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     if (rd1 != ECX && rd2 != ECX)
     {
@@ -342,7 +345,7 @@ void gendsrlv()
         shr_reg32_cl(rd2);
         test_reg32_imm32(ECX, 0x20);
         je_rj(0);
-        const int32_t skip = code_length - 1;
+        const int32_t skip = g_dynarec.assembler.code_length - 1;
         mov_reg32_reg32(rd1, rd2);
         xor_reg32_reg32(rd2, rd2);
         rj_patch(skip);
@@ -362,7 +365,7 @@ void gendsrlv()
         shr_reg32_cl(temp2);
         test_reg32_imm32(ECX, 0x20);
         je_rj(0);
-        const int32_t skip = code_length - 1;
+        const int32_t skip = g_dynarec.assembler.code_length - 1;
         mov_reg32_reg32(temp1, temp2);
         xor_reg32_reg32(temp2, temp2);
         rj_patch(skip);
@@ -379,12 +382,12 @@ void gendsrav()
     gencallinterp((uintptr_t)DSRAV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    allocate_register_manually(ECX, (uintptr_t)g_recomp.dst->f.r.rs);
 
-    rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
+    rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
+    rd1 = allocate_64_register1_w((uintptr_t)g_recomp.dst->f.r.rd);
+    rd2 = allocate_64_register2_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     if (rd1 != ECX && rd2 != ECX)
     {
@@ -394,7 +397,7 @@ void gendsrav()
         sar_reg32_cl(rd2);
         test_reg32_imm32(ECX, 0x20);
         je_rj(0);
-        const int32_t skip = code_length - 1;
+        const int32_t skip = g_dynarec.assembler.code_length - 1;
         mov_reg32_reg32(rd1, rd2);
         sar_reg32_imm8(rd2, 31);
         rj_patch(skip);
@@ -414,7 +417,7 @@ void gendsrav()
         sar_reg32_cl(temp2);
         test_reg32_imm32(ECX, 0x20);
         je_rj(0);
-        const int32_t skip = code_length - 1;
+        const int32_t skip = g_dynarec.assembler.code_length - 1;
         mov_reg32_reg32(temp1, temp2);
         sar_reg32_imm8(temp2, 31);
         rj_patch(skip);
@@ -433,8 +436,8 @@ void genmult()
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
     allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
+    rs = allocate_register((uintptr_t)g_recomp.dst->f.r.rs);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
     imul_reg32(rt);
 #endif
@@ -448,8 +451,8 @@ void genmultu()
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
     allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
+    rs = allocate_register((uintptr_t)g_recomp.dst->f.r.rs);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
     mul_reg32(rt);
 #endif
@@ -463,8 +466,8 @@ void gendiv()
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
     allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
+    rs = allocate_register((uintptr_t)g_recomp.dst->f.r.rs);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
     cmp_reg32_imm32(rt, 0);
     je_rj((rs == EAX ? 0 : 2) + 1 + 2);
     mov_reg32_reg32(EAX, rs); // 0 or 2
@@ -481,8 +484,8 @@ void gendivu()
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uintptr_t)&g_r4300.lo, 0);
     allocate_register_manually_w(EDX, (uintptr_t)&g_r4300.hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
+    rs = allocate_register((uintptr_t)g_recomp.dst->f.r.rs);
+    rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
     cmp_reg32_imm32(rt, 0);
     je_rj((rs == EAX ? 0 : 2) + 2 + 2);
     mov_reg32_reg32(EAX, rs);  // 0 or 2
@@ -504,8 +507,8 @@ void gendmultu()
     free_all_registers();
     simplify_access();
 
-    mov_reg64_m64(EAX, dst->f.r.rs);
-    mul_m64(dst->f.r.rt);
+    mov_reg64_m64(EAX, g_recomp.dst->f.r.rs);
+    mul_m64(g_recomp.dst->f.r.rt);
     mov_m64_reg64(&g_r4300.lo, EAX);
     mov_m64_reg64(&g_r4300.hi, EDX);
 #endif
@@ -523,9 +526,9 @@ void genddivu()
 
 static void genadd32()
 {
-    const auto *rs = dst->f.r.rs;
-    const auto *rt = dst->f.r.rt;
-    const auto result = reinterpret_cast<uintptr_t>(dst->f.r.rd);
+    const auto *rs = g_recomp.dst->f.r.rs;
+    const auto *rt = g_recomp.dst->f.r.rt;
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd);
     if (rs == g_r4300.reg || rt == g_r4300.reg)
     {
         const auto *source = rs == g_r4300.reg ? rt : rs;
@@ -573,9 +576,9 @@ void genaddu()
 
 static void gensub32()
 {
-    const auto *rs = dst->f.r.rs;
-    const auto *rt = dst->f.r.rt;
-    const auto result = reinterpret_cast<uintptr_t>(dst->f.r.rd);
+    const auto *rs = g_recomp.dst->f.r.rs;
+    const auto *rt = g_recomp.dst->f.r.rt;
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd);
     if (rs == rt)
     {
         const auto rd = allocate_register_w(result);
@@ -619,9 +622,9 @@ enum class Alu64
 
 template <Alu64 op> static void gen_alu64(auto low_op, auto high_op)
 {
-    const auto *left = dst->f.r.rs;
-    const auto *right = dst->f.r.rt;
-    const auto *result = dst->f.r.rd;
+    const auto *left = g_recomp.dst->f.r.rs;
+    const auto *right = g_recomp.dst->f.r.rt;
+    const auto *result = g_recomp.dst->f.r.rd;
     constexpr bool commutative = op != Alu64::Subtract;
     if (commutative && (right == result || left == g_r4300.reg)) std::swap(left, right);
 
@@ -742,15 +745,15 @@ void genslt()
 #ifdef INTERPRET_SLT
     gencallinterp((uintptr_t)SLT, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rs);
+    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rs);
+    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
     jne_rj(0);
-    const int32_t high_differs = code_length - 1;
+    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
     cmp_reg32_reg32(rs1, rt1);
     rj_patch(high_differs);
     set_reg32_cc(rd, X64Condition::Less);
@@ -762,15 +765,15 @@ void gensltu()
 #ifdef INTERPRET_SLTU
     gencallinterp((uintptr_t)SLTU, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rs);
+    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rs);
+    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     cmp_reg32_reg32(rs2, rt2);
     jne_rj(0);
-    const int32_t high_differs = code_length - 1;
+    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
     cmp_reg32_reg32(rs1, rt1);
     rj_patch(high_differs);
     set_reg32_cc(rd, X64Condition::Below);
@@ -823,16 +826,16 @@ void gendsll()
 #ifdef INTERPRET_DSLL
     gencallinterp((uintptr_t)DSLL, 0);
 #else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
+    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
     int32_t rd1, rd2;
-    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(dst->f.r.rd), rd1, rd2);
+    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd), rd1, rd2);
 
     mov_reg32_reg32(rd1, rt1);
     mov_reg32_reg32(rd2, rt2);
-    shld_reg32_reg32_imm8(rd2, rd1, dst->f.r.sa);
-    shl_reg32_imm8(rd1, dst->f.r.sa);
-    if (dst->f.r.sa & 0x20)
+    shld_reg32_reg32_imm8(rd2, rd1, g_recomp.dst->f.r.sa);
+    shl_reg32_imm8(rd1, g_recomp.dst->f.r.sa);
+    if (g_recomp.dst->f.r.sa & 0x20)
     {
         mov_reg32_reg32(rd2, rd1);
         xor_reg32_reg32(rd1, rd1);
@@ -845,16 +848,16 @@ void gendsrl()
 #ifdef INTERPRET_DSRL
     gencallinterp((uintptr_t)DSRL, 0);
 #else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
+    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
     int32_t rd1, rd2;
-    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(dst->f.r.rd), rd1, rd2);
+    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd), rd1, rd2);
 
     mov_reg32_reg32(rd1, rt1);
     mov_reg32_reg32(rd2, rt2);
-    shrd_reg32_reg32_imm8(rd1, rd2, dst->f.r.sa);
-    shr_reg32_imm8(rd2, dst->f.r.sa);
-    if (dst->f.r.sa & 0x20)
+    shrd_reg32_reg32_imm8(rd1, rd2, g_recomp.dst->f.r.sa);
+    shr_reg32_imm8(rd2, g_recomp.dst->f.r.sa);
+    if (g_recomp.dst->f.r.sa & 0x20)
     {
         mov_reg32_reg32(rd1, rd2);
         xor_reg32_reg32(rd2, rd2);
@@ -867,16 +870,16 @@ void gendsra()
 #ifdef INTERPRET_DSRA
     gencallinterp((uintptr_t)DSRA, 0);
 #else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
+    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
     int32_t rd1, rd2;
-    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(dst->f.r.rd), rd1, rd2);
+    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd), rd1, rd2);
 
     mov_reg32_reg32(rd1, rt1);
     mov_reg32_reg32(rd2, rt2);
-    shrd_reg32_reg32_imm8(rd1, rd2, dst->f.r.sa);
-    sar_reg32_imm8(rd2, dst->f.r.sa);
-    if (dst->f.r.sa & 0x20)
+    shrd_reg32_reg32_imm8(rd1, rd2, g_recomp.dst->f.r.sa);
+    sar_reg32_imm8(rd2, g_recomp.dst->f.r.sa);
+    if (g_recomp.dst->f.r.sa & 0x20)
     {
         mov_reg32_reg32(rd1, rd2);
         sar_reg32_imm8(rd2, 31);
@@ -889,12 +892,12 @@ void gendsll32()
 #ifdef INTERPRET_DSLL32
     gencallinterp((uintptr_t)DSLL32, 0);
 #else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
+    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
     int32_t rd1, rd2;
-    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(dst->f.r.rd), rd1, rd2);
+    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd), rd1, rd2);
 
     mov_reg32_reg32(rd2, rt1);
-    shl_reg32_imm8(rd2, dst->f.r.sa);
+    shl_reg32_imm8(rd2, g_recomp.dst->f.r.sa);
     xor_reg32_reg32(rd1, rd1);
 #endif
 }
@@ -904,12 +907,12 @@ void gendsrl32()
 #ifdef INTERPRET_DSRL32
     gencallinterp((uintptr_t)DSRL32, 0);
 #else
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
     int32_t rd1, rd2;
-    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(dst->f.r.rd), rd1, rd2);
+    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd), rd1, rd2);
 
     mov_reg32_reg32(rd1, rt2);
-    shr_reg32_imm8(rd1, dst->f.r.sa);
+    shr_reg32_imm8(rd1, g_recomp.dst->f.r.sa);
     xor_reg32_reg32(rd2, rd2);
 #endif
 }
@@ -919,10 +922,10 @@ void gendsra32()
 #ifdef INTERPRET_DSRA32
     gencallinterp((uintptr_t)DSRA32, 0);
 #else
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
+    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt2);
-    sar_reg32_imm8(rd, dst->f.r.sa);
+    sar_reg32_imm8(rd, g_recomp.dst->f.r.sa);
 #endif
 }

@@ -21,7 +21,7 @@ typedef enum INSTSETOP_t
     // COP2‚Íundefinedˆµ‚¢‚Å
 } INSTSETOP;
 
-static INSTSETOP OpInstructionSet[1 << 6] = {
+static constexpr INSTSETOP OpInstructionSet[1 << 6] = {
     // bit31-26
     INSTSETOP_SPECIAL,
     INSTSETOP_REGIMM,
@@ -88,7 +88,7 @@ static INSTSETOP OpInstructionSet[1 << 6] = {
     INSTSETOP_UNDEF,
     INSTSETOP_MAIN,
 };
-static INST MainInstruction[1 << 6] = {
+static constexpr INST MainInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
     INST_J,
@@ -154,7 +154,7 @@ static INST MainInstruction[1 << 6] = {
     INST_UNDEF,
     INST_SD,
 };
-static INST SpecialInstruction[1 << 6] = {
+static constexpr INST SpecialInstruction[1 << 6] = {
     INST_SLL,
     INST_UNDEF,
     INST_SRL,
@@ -220,7 +220,7 @@ static INST SpecialInstruction[1 << 6] = {
     INST_DSRL32,
     INST_DSRA32,
 };
-static INST RegimmInstruction[1 << 5] = {
+static constexpr INST RegimmInstruction[1 << 5] = {
     INST_BLTZ,
     INST_BGEZ,
     INST_BLTZL,
@@ -263,7 +263,7 @@ typedef enum INSTSETCOP0_t
     INSTSETCOP0_TLB,
 } INSTSETCOP0;
 
-static INSTSETCOP0 Cop0InstructionSet[1 << 5] = {
+static constexpr INSTSETCOP0 Cop0InstructionSet[1 << 5] = {
     INSTSETCOP0_MAIN,
     INSTSETCOP0_MAIN,
     INSTSETCOP0_MAIN,
@@ -297,7 +297,7 @@ static INSTSETCOP0 Cop0InstructionSet[1 << 5] = {
     INSTSETCOP0_UNDEF,
     INSTSETCOP0_UNDEF,
 };
-static INST Cop0Instruction[1 << 5] = {
+static constexpr INST Cop0Instruction[1 << 5] = {
     INST_MFC0,
     INST_UNDEF,
     INST_UNDEF,
@@ -331,9 +331,9 @@ static INST Cop0Instruction[1 << 5] = {
     INST_UNDEF,
     INST_UNDEF,
 };
-static INST Bc0Instruction[1 << 2] = { // ‘S•”•s–¾‚¾‚©‚çUNDEF‚É‚µ‚Æ‚­
+static constexpr INST Bc0Instruction[1 << 2] = {// ‘S•”•s–¾‚¾‚©‚çUNDEF‚É‚µ‚Æ‚­
     INST_UNDEF, INST_UNDEF, INST_UNDEF, INST_UNDEF};
-static INST TlbInstruction[1 << 6] = {
+static constexpr INST TlbInstruction[1 << 6] = {
     INST_UNDEF,
     INST_TLBR,
     INST_TLBWI,
@@ -411,7 +411,7 @@ typedef enum INSTSETCOP1_t
     INSTSETCOP1_L,
 } INSTSETCOP1;
 
-static INSTSETCOP1 Cop1InstructionSet[1 << 5] = {
+static constexpr INSTSETCOP1 Cop1InstructionSet[1 << 5] = {
     INSTSETCOP1_MAIN,
     INSTSETCOP1_MAIN,
     INSTSETCOP1_MAIN,
@@ -445,7 +445,7 @@ static INSTSETCOP1 Cop1InstructionSet[1 << 5] = {
     INSTSETCOP1_UNDEF,
     INSTSETCOP1_UNDEF,
 };
-static INST Cop1Instruction[1 << 5] = {
+static constexpr INST Cop1Instruction[1 << 5] = {
     INST_MFC1,
     INST_DMFC1,
     INST_CFC1,
@@ -479,13 +479,13 @@ static INST Cop1Instruction[1 << 5] = {
     INST_UNDEF,
     INST_UNDEF,
 };
-static INST Bc1Instruction[1 << 2] = {
+static constexpr INST Bc1Instruction[1 << 2] = {
     INST_BC1F,
     INST_BC1T,
     INST_BC1FL,
     INST_BC1TL,
 };
-static INST SInstruction[1 << 6] = {
+static constexpr INST SInstruction[1 << 6] = {
     INST_ADD_S,
     INST_SUB_S,
     INST_MUL_S,
@@ -551,7 +551,7 @@ static INST SInstruction[1 << 6] = {
     INST_C_LE_S,
     INST_C_NGT_S,
 };
-static INST DInstruction[1 << 6] = {
+static constexpr INST DInstruction[1 << 6] = {
     INST_ADD_D,
     INST_SUB_D,
     INST_MUL_D,
@@ -617,7 +617,7 @@ static INST DInstruction[1 << 6] = {
     INST_C_LE_D,
     INST_C_NGT_D,
 };
-static INST WInstruction[1 << 6] = {
+static constexpr INST WInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
     INST_UNDEF,
@@ -683,7 +683,7 @@ static INST WInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
 };
-static INST LInstruction[1 << 6] = {
+static constexpr INST LInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
     INST_UNDEF,
@@ -1283,7 +1283,8 @@ const INSTFTYPE InstFormatType[INSTF_COUNT] = {INSTFTYPE_NONE, INSTFTYPE_I, INST
     INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_J, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R,
     INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_LF, INSTFTYPE_LF, INSTFTYPE_CF,
     INSTFTYPE_CF, INSTFTYPE_CF};
-void (*InstFormatTypeFunc[INSTFTYPE_COUNT])(uint32_t, INSTOPERAND *) = {noneType, iType, jType, rType, lfType, cfType};
+void (*const InstFormatTypeFunc[INSTFTYPE_COUNT])(uint32_t, INSTOPERAND *) = {
+    noneType, iType, jType, rType, lfType, cfType};
 
 void DecodeInstruction(uint32_t w, INSTDECODE *d)
 {

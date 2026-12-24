@@ -9,8 +9,8 @@
 #include "Macros.hpp"
 #include <cmath>
 
-extern float largest_denormal_float;
-extern double largest_denormal_double;
+inline constexpr float largest_denormal_float = 1.1754942106924411e-38f;
+inline constexpr double largest_denormal_double = 2.225073858507201e-308;
 
 void fail_float_input();
 void fail_float_input_arg(double x);

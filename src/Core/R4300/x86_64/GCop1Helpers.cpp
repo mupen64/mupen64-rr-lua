@@ -21,7 +21,7 @@ const int32_t g_n64_rounding_modes[4] = {MUP_ROUND_NEAREST, MUP_ROUND_TRUNC, MUP
 
 static void gencall_noret(void (*fn)())
 {
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst));
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)fn);
     call_reg64(EAX);
     // COMPAT: Trap if exception dispatch returns to the faulting JIT instruction.
@@ -61,14 +61,14 @@ template <typename Float> static void gencheck_input(int32_t xmm)
 {
     gen_compare_abs<Float>(xmm);
     ja_rj(0); // Normal or infinity.
-    const auto normal = code_length - 1;
+    const auto normal = g_dynarec.assembler.code_length - 1;
 
     xorps_xmm_xmm(3, 3);
     compare_fp<Float>(2, 3);
     jp_rj(0); // NaN.
-    const auto nan = code_length - 1;
+    const auto nan = g_dynarec.assembler.code_length - 1;
     je_rj(0); // Either sign of zero.
-    const auto zero = code_length - 1;
+    const auto zero = g_dynarec.assembler.code_length - 1;
 
     rj_patch(nan); // Denormals fall through here too.
     gencall_noret(fail_float_input);
@@ -92,16 +92,16 @@ template <typename Float> static void genstore_checked(void *fpr_slot, int32_t x
 
     gen_compare_abs<Float>(xmm);
     ja_rj(0); // Normal or infinity.
-    const auto normal = code_length - 1;
+    const auto normal = g_dynarec.assembler.code_length - 1;
     jp_rj(0); // NaN.
-    const auto nan = code_length - 1;
+    const auto nan = g_dynarec.assembler.code_length - 1;
 
     const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
     movaps_xmm_xmm(2, xmm);
     andps_xmm_m128(2, mask); // Flush denormals to zero and keep the sign bit.
     store_fp<Float>(EAX, 2);
     jmp_imm_short(0);
-    const auto flushed = code_length - 1;
+    const auto flushed = g_dynarec.assembler.code_length - 1;
 
     rj_patch(nan);
     gencall_noret(fail_float_output);

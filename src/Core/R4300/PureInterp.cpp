@@ -15,19 +15,28 @@
 #include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
+#include <R4300/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <format>
+
+PureInterpreterState g_pure_interpreter;
 
 void prefetch();
 
 namespace
 {
+struct PureInterpreterInternal
+{
+    precomp_instr decoded_instruction{};
+};
+
+PureInterpreterInternal g_pure_interpreter_internal;
+
 extern void (*const interp_ops[64])();
 } // namespace
 
@@ -40,55 +49,55 @@ static void SLL()
 {
     rrd32 = (uint32_t)(rrt32) << core_rsa;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SRL()
 {
     rrd32 = (uint32_t)rrt32 >> core_rsa;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SRA()
 {
     rrd32 = (int32_t)rrt32 >> core_rsa;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SLLV()
 {
     rrd32 = (uint32_t)(rrt32) << (rrs32 & 0x1F);
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SRLV()
 {
     rrd32 = (uint32_t)rrt32 >> (rrs32 & 0x1F);
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SRAV()
 {
     rrd32 = (int32_t)rrt32 >> (rrs32 & 0x1F);
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void JR()
 {
     g_r4300.local_rs32 = irs32;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    g_r4300.interp_addr = g_r4300.local_rs32;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_pure_interpreter.address = g_r4300.local_rs32;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -96,7 +105,7 @@ static void JALR()
 {
     uint64_t *dest = (uint64_t *)g_r4300.PC->f.r.rd;
     g_r4300.local_rs32 = rrs32;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
@@ -104,12 +113,12 @@ static void JALR()
     g_r4300.delay_slot = 0;
     if (!g_r4300.skip_jump)
     {
-        *dest = g_r4300.interp_addr;
+        *dest = g_pure_interpreter.address;
         sign_extended(*dest);
 
-        g_r4300.interp_addr = g_r4300.local_rs32;
+        g_pure_interpreter.address = g_r4300.local_rs32;
     }
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -124,50 +133,50 @@ static void SYNC()
 #ifdef LUA_BREAKPOINTSYNC_PURE
     LuaBreakpointSyncPure();
 #else
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 #endif
 }
 
 static void MFHI()
 {
     core_rrd = g_r4300.hi;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MTHI()
 {
     g_r4300.hi = core_rrs;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MFLO()
 {
     core_rrd = g_r4300.lo;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MTLO()
 {
     g_r4300.lo = core_rrs;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSLLV()
 {
     core_rrd = core_rrt << (rrs32 & 0x3F);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSRLV()
 {
     core_rrd = (uint64_t)core_rrt >> (rrs32 & 0x3F);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSRAV()
 {
     core_rrd = (int64_t)core_rrt >> (rrs32 & 0x3F);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MULT()
@@ -177,7 +186,7 @@ static void MULT()
     g_r4300.hi = temp >> 32;
     g_r4300.lo = temp;
     sign_extended(g_r4300.lo);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MULTU()
@@ -187,7 +196,7 @@ static void MULTU()
     g_r4300.hi = (int64_t)temp >> 32;
     g_r4300.lo = temp;
     sign_extended(g_r4300.lo);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DIV()
@@ -201,7 +210,7 @@ static void DIV()
     }
     else
         g_core->log_info("div");
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DIVU()
@@ -215,7 +224,7 @@ static void DIVU()
     }
     else
         g_core->log_info("divu");
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DMULT()
@@ -265,7 +274,7 @@ static void DMULT()
         else
             g_r4300.lo = ~g_r4300.lo + 1;
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DMULTU()
@@ -292,7 +301,7 @@ static void DMULTU()
     g_r4300.lo = result1 | (result2 << 32);
     g_r4300.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
 
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DDIV()
@@ -304,7 +313,7 @@ static void DDIV()
     }
     else
         g_core->log_info("ddiv");
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DDIVU()
@@ -316,59 +325,59 @@ static void DDIVU()
     }
     else
         g_core->log_info("ddivu");
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ADD()
 {
     rrd32 = rrs32 + rrt32;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ADDU()
 {
     rrd32 = rrs32 + rrt32;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SUB()
 {
     rrd32 = rrs32 - rrt32;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SUBU()
 {
     rrd32 = rrs32 - rrt32;
     sign_extended(core_rrd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void AND()
 {
     core_rrd = core_rrs & core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void OR()
 {
     core_rrd = core_rrs | core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void XOR()
 {
     core_rrd = core_rrs ^ core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void NOR()
 {
     core_rrd = ~(core_rrs | core_rrt);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SLT()
@@ -377,7 +386,7 @@ static void SLT()
         core_rrd = 1;
     else
         core_rrd = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SLTU()
@@ -386,31 +395,31 @@ static void SLTU()
         core_rrd = 1;
     else
         core_rrd = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DADD()
 {
     core_rrd = core_rrs + core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DADDU()
 {
     core_rrd = core_rrs + core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSUB()
 {
     core_rrd = core_rrs - core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSUBU()
 {
     core_rrd = core_rrs - core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TEQ()
@@ -419,58 +428,58 @@ static void TEQ()
     {
         critical_stop("trap exception in teq");
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSLL()
 {
     core_rrd = core_rrt << core_rsa;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSRL()
 {
     core_rrd = (uint64_t)core_rrt >> core_rsa;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSRA()
 {
     core_rrd = core_rrt >> core_rsa;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSLL32()
 {
     core_rrd = core_rrt << (32 + core_rsa);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSRL32()
 {
     core_rrd = (uint64_t)core_rrt >> (32 + core_rsa);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DSRA32()
 {
     core_rrd = (int64_t)core_rrt >> (32 + core_rsa);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
-static void (*interp_special[64])(void) = {SLL, NI, SRL, SRA, SLLV, NI, SRLV, SRAV, JR, JALR, NI, NI, SYSCALL, NI, NI,
-    SYNC, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV, DDIVU, ADD,
-    ADDU, SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, NI, NI, NI, NI, TEQ, NI, NI, NI,
-    DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
+static constexpr void (*interp_special[64])(void) = {SLL, NI, SRL, SRA, SLLV, NI, SRLV, SRAV, JR, JALR, NI, NI, SYSCALL,
+    NI, NI, SYNC, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV, DDIVU,
+    ADD, ADDU, SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, NI, NI, NI, NI, TEQ, NI, NI,
+    NI, DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
 
 static void BLTZ()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (g_r4300.local_rs < 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -481,14 +490,14 @@ static void BLTZ()
                 }
             }
         }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs < 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if (g_r4300.local_rs < 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -496,10 +505,10 @@ static void BGEZ()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (g_r4300.local_rs >= 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -510,14 +519,14 @@ static void BGEZ()
                 }
             }
         }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs >= 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if (g_r4300.local_rs >= 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -525,10 +534,10 @@ static void BLTZL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (core_irs < 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -541,17 +550,17 @@ static void BLTZL()
         }
     if (core_irs < 0)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
-        g_r4300.interp_addr += 8;
-    g_r4300.last_addr = g_r4300.interp_addr;
+        g_pure_interpreter.address += 8;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -559,10 +568,10 @@ static void BGEZL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (core_irs >= 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -575,17 +584,17 @@ static void BGEZL()
         }
     if (core_irs >= 0)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
-        g_r4300.interp_addr += 8;
-    g_r4300.last_addr = g_r4300.interp_addr;
+        g_pure_interpreter.address += 8;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -593,13 +602,13 @@ static void BLTZAL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.interp_addr + 8;
+    g_r4300.reg[31] = g_pure_interpreter.address + 8;
     if ((&core_irs) != (g_r4300.reg + 31))
     {
-        if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+        if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
             if (g_r4300.local_rs < 0)
             {
-                if (probe_nop(g_r4300.interp_addr + 4))
+                if (probe_nop(g_pure_interpreter.address + 4))
                 {
                     update_count();
                     const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -610,17 +619,17 @@ static void BLTZAL()
                     }
                 }
             }
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        if (g_r4300.local_rs < 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
+        if (g_r4300.local_rs < 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
         g_core->log_error("erreur dans bltzal");
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -628,13 +637,13 @@ static void BGEZAL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.interp_addr + 8;
+    g_r4300.reg[31] = g_pure_interpreter.address + 8;
     if ((&core_irs) != (g_r4300.reg + 31))
     {
-        if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+        if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
             if (g_r4300.local_rs >= 0)
             {
-                if (probe_nop(g_r4300.interp_addr + 4))
+                if (probe_nop(g_pure_interpreter.address + 4))
                 {
                     update_count();
                     const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -645,17 +654,17 @@ static void BGEZAL()
                     }
                 }
             }
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        if (g_r4300.local_rs >= 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
+        if (g_r4300.local_rs >= 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
         g_core->log_error("erreur dans bgezal");
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -663,13 +672,13 @@ static void BLTZALL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.interp_addr + 8;
+    g_r4300.reg[31] = g_pure_interpreter.address + 8;
     if ((&core_irs) != (g_r4300.reg + 31))
     {
-        if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+        if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
             if (g_r4300.local_rs < 0)
             {
-                if (probe_nop(g_r4300.interp_addr + 4))
+                if (probe_nop(g_pure_interpreter.address + 4))
                 {
                     update_count();
                     const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -682,20 +691,20 @@ static void BLTZALL()
             }
         if (g_r4300.local_rs < 0)
         {
-            g_r4300.interp_addr += 4;
+            g_pure_interpreter.address += 4;
             g_r4300.delay_slot = 1;
             prefetch();
             interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
             update_count();
             g_r4300.delay_slot = 0;
-            g_r4300.interp_addr += (local_immediate - 1) * 4;
+            g_pure_interpreter.address += (local_immediate - 1) * 4;
         }
         else
-            g_r4300.interp_addr += 8;
+            g_pure_interpreter.address += 8;
     }
     else
         g_core->log_error("erreur dans bltzall");
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -703,13 +712,13 @@ static void BGEZALL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.interp_addr + 8;
+    g_r4300.reg[31] = g_pure_interpreter.address + 8;
     if ((&core_irs) != (g_r4300.reg + 31))
     {
-        if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+        if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
             if (g_r4300.local_rs >= 0)
             {
-                if (probe_nop(g_r4300.interp_addr + 4))
+                if (probe_nop(g_pure_interpreter.address + 4))
                 {
                     update_count();
                     const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -722,25 +731,25 @@ static void BGEZALL()
             }
         if (g_r4300.local_rs >= 0)
         {
-            g_r4300.interp_addr += 4;
+            g_pure_interpreter.address += 4;
             g_r4300.delay_slot = 1;
             prefetch();
             interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
             update_count();
             g_r4300.delay_slot = 0;
-            g_r4300.interp_addr += (local_immediate - 1) * 4;
+            g_pure_interpreter.address += (local_immediate - 1) * 4;
         }
         else
-            g_r4300.interp_addr += 8;
+            g_pure_interpreter.address += 8;
     }
     else
         g_core->log_info("erreur dans bgezall");
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
-static void (*interp_regimm[32])(void) = {BLTZ, BGEZ, BLTZL, BGEZL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static constexpr void (*interp_regimm[32])(void) = {BLTZ, BGEZ, BLTZL, BGEZL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
 
 static void TLBR()
 {
@@ -752,7 +761,7 @@ static void TLBR()
                     (g_r4300.tlb_e[index].d_even << 2) | (g_r4300.tlb_e[index].v_even << 1) | g_r4300.tlb_e[index].g;
     core_EntryLo1 = (g_r4300.tlb_e[index].pfn_odd << 6) | (g_r4300.tlb_e[index].c_odd << 3) |
                     (g_r4300.tlb_e[index].d_odd << 2) | (g_r4300.tlb_e[index].v_odd << 1) | g_r4300.tlb_e[index].g;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void clear_tlb_pages(uint32_t start, uint32_t end, bool writable)
@@ -804,7 +813,7 @@ static void TLBWI()
     if (g_r4300.tlb_e[core_Index & 0x3F].v_odd)
         map_tlb_pages(g_r4300.tlb_e[core_Index & 0x3F].start_odd, g_r4300.tlb_e[core_Index & 0x3F].end_odd,
             g_r4300.tlb_e[core_Index & 0x3F].phys_odd, g_r4300.tlb_e[core_Index & 0x3F].d_odd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TLBWR()
@@ -847,7 +856,7 @@ static void TLBWR()
     if (g_r4300.tlb_e[core_Random].v_odd)
         map_tlb_pages(g_r4300.tlb_e[core_Random].start_odd, g_r4300.tlb_e[core_Random].end_odd,
             g_r4300.tlb_e[core_Random].phys_odd, g_r4300.tlb_e[core_Random].d_odd);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TLBP()
@@ -864,7 +873,7 @@ static void TLBP()
             break;
         }
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ERET()
@@ -877,17 +886,17 @@ static void ERET()
     else
     {
         core_Status &= 0xFFFFFFFD;
-        g_r4300.interp_addr = core_EPC;
+        g_pure_interpreter.address = core_EPC;
     }
     g_r4300.llbit = 0;
     check_interrupt();
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
-static void (*interp_tlb[64])(void) = {NI, TLBR, TLBWI, NI, NI, NI, TLBWR, NI, TLBP, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, ERET, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static constexpr void (*interp_tlb[64])(void) = {NI, TLBR, TLBWI, NI, NI, NI, TLBWR, NI, TLBP, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, NI, NI, ERET, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
 
 static void MFC0()
 {
@@ -900,7 +909,7 @@ static void MFC0()
         rrt32 = g_r4300.reg_cop0[g_r4300.PC->f.r.nrd];
         sign_extended(core_rrt);
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MTC0()
@@ -976,11 +985,11 @@ static void MTC0()
             }
         }
         core_Status = core_rrt;
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         check_interrupt();
         update_count();
         if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
-        g_r4300.interp_addr -= 4;
+        g_pure_interpreter.address -= 4;
         break;
     case 13: // Cause
         if (core_rrt == 0)
@@ -1017,7 +1026,7 @@ static void MTC0()
     default:
         critical_stop(std::format("Unknown mtc0 write to {}", g_r4300.PC->f.r.nrd));
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TLB()
@@ -1025,16 +1034,16 @@ static void TLB()
     interp_tlb[(g_r4300.vr_op & 0x3F)]();
 }
 
-static void (*interp_cop0[32])(void) = {MFC0, NI, NI, NI, MTC0, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, TLB, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static constexpr void (*interp_cop0[32])(void) = {MFC0, NI, NI, NI, MTC0, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    TLB, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
 
 static void BC1F()
 {
     int16_t local_immediate = core_iimmediate;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if ((g_r4300.FCR31 & 0x800000) == 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -1045,24 +1054,24 @@ static void BC1F()
                 }
             }
         }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if ((g_r4300.FCR31 & 0x800000) == 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if ((g_r4300.FCR31 & 0x800000) == 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 static void BC1T()
 {
     int16_t local_immediate = core_iimmediate;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if ((g_r4300.FCR31 & 0x800000) != 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -1073,24 +1082,24 @@ static void BC1T()
                 }
             }
         }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if ((g_r4300.FCR31 & 0x800000) != 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if ((g_r4300.FCR31 & 0x800000) != 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 static void BC1FL()
 {
     int16_t local_immediate = core_iimmediate;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if ((g_r4300.FCR31 & 0x800000) == 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -1103,27 +1112,27 @@ static void BC1FL()
         }
     if ((g_r4300.FCR31 & 0x800000) == 0)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
-        g_r4300.interp_addr += 8;
-    g_r4300.last_addr = g_r4300.interp_addr;
+        g_pure_interpreter.address += 8;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 static void BC1TL()
 {
     int16_t local_immediate = core_iimmediate;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if ((g_r4300.FCR31 & 0x800000) != 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -1136,21 +1145,21 @@ static void BC1TL()
         }
     if ((g_r4300.FCR31 & 0x800000) != 0)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
-        g_r4300.interp_addr += 8;
-    g_r4300.last_addr = g_r4300.interp_addr;
+        g_pure_interpreter.address += 8;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
-static void (*interp_cop1_bc[4])(void) = {BC1F, BC1T, BC1FL, BC1TL};
+static constexpr void (*interp_cop1_bc[4])(void) = {BC1F, BC1T, BC1FL, BC1TL};
 
 static void ADD_S()
 {
@@ -1159,7 +1168,7 @@ static void ADD_S()
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cfft]);
     *g_r4300.reg_cop1_simple[core_cffd] = *g_r4300.reg_cop1_simple[core_cffs] + *g_r4300.reg_cop1_simple[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_simple[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SUB_S()
@@ -1169,7 +1178,7 @@ static void SUB_S()
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cfft]);
     *g_r4300.reg_cop1_simple[core_cffd] = *g_r4300.reg_cop1_simple[core_cffs] - *g_r4300.reg_cop1_simple[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_simple[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MUL_S()
@@ -1179,7 +1188,7 @@ static void MUL_S()
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cfft]);
     *g_r4300.reg_cop1_simple[core_cffd] = *g_r4300.reg_cop1_simple[core_cffs] * *g_r4300.reg_cop1_simple[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_simple[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DIV_S()
@@ -1193,7 +1202,7 @@ static void DIV_S()
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cfft]);
     *g_r4300.reg_cop1_simple[core_cffd] = *g_r4300.reg_cop1_simple[core_cffs] / *g_r4300.reg_cop1_simple[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_simple[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SQRT_S()
@@ -1202,27 +1211,27 @@ static void SQRT_S()
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
     *g_r4300.reg_cop1_simple[core_cffd] = sqrt(*g_r4300.reg_cop1_simple[core_cffs]);
     CHECK_OUTPUT(*g_r4300.reg_cop1_simple[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ABS_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
     *g_r4300.reg_cop1_simple[core_cffd] = fabs(*g_r4300.reg_cop1_simple[core_cffs]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MOV_S()
 {
     *g_r4300.reg_cop1_simple[core_cffd] = *g_r4300.reg_cop1_simple[core_cffs];
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void NEG_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
     *g_r4300.reg_cop1_simple[core_cffd] = -(*g_r4300.reg_cop1_simple[core_cffs]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ROUND_L_S()
@@ -1233,7 +1242,7 @@ static void ROUND_L_S()
     FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TRUNC_L_S()
@@ -1244,7 +1253,7 @@ static void TRUNC_L_S()
     FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CEIL_L_S()
@@ -1255,7 +1264,7 @@ static void CEIL_L_S()
     FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void FLOOR_L_S()
@@ -1266,7 +1275,7 @@ static void FLOOR_L_S()
     FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ROUND_W_S()
@@ -1277,7 +1286,7 @@ static void ROUND_W_S()
     FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TRUNC_W_S()
@@ -1288,7 +1297,7 @@ static void TRUNC_W_S()
     FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CEIL_W_S()
@@ -1299,7 +1308,7 @@ static void CEIL_W_S()
     FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void FLOOR_W_S()
@@ -1310,14 +1319,14 @@ static void FLOOR_W_S()
     FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_D_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
     *g_r4300.reg_cop1_double[core_cffd] = *g_r4300.reg_cop1_simple[core_cffs];
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_W_S()
@@ -1327,7 +1336,7 @@ static void CVT_W_S()
     clear_x87_exceptions();
     FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_simple[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_L_S()
@@ -1337,13 +1346,13 @@ static void CVT_L_S()
     clear_x87_exceptions();
     FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_simple[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_F_S()
 {
     g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_UN_S()
@@ -1352,7 +1361,7 @@ static void C_UN_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_EQ_S()
@@ -1362,7 +1371,7 @@ static void C_EQ_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_UEQ_S()
@@ -1372,7 +1381,7 @@ static void C_UEQ_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_OLT_S()
@@ -1382,7 +1391,7 @@ static void C_OLT_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_ULT_S()
@@ -1392,7 +1401,7 @@ static void C_ULT_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_OLE_S()
@@ -1402,7 +1411,7 @@ static void C_OLE_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_ULE_S()
@@ -1412,7 +1421,7 @@ static void C_ULE_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_SF_S()
@@ -1422,7 +1431,7 @@ static void C_SF_S()
         fail_float_input();
     }
     g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGLE_S()
@@ -1432,7 +1441,7 @@ static void C_NGLE_S()
         fail_float_input();
     }
     g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_SEQ_S()
@@ -1445,7 +1454,7 @@ static void C_SEQ_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGL_S()
@@ -1458,7 +1467,7 @@ static void C_NGL_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_LT_S()
@@ -1471,7 +1480,7 @@ static void C_LT_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGE_S()
@@ -1484,7 +1493,7 @@ static void C_NGE_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_LE_S()
@@ -1497,7 +1506,7 @@ static void C_LE_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGT_S()
@@ -1510,13 +1519,14 @@ static void C_NGT_S()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
-static void (*interp_cop1_s[64])(void) = {ADD_S, SUB_S, MUL_S, DIV_S, SQRT_S, ABS_S, MOV_S, NEG_S, ROUND_L_S, TRUNC_L_S,
-    CEIL_L_S, FLOOR_L_S, ROUND_W_S, TRUNC_W_S, CEIL_W_S, FLOOR_W_S, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, CVT_D_S, NI, NI, CVT_W_S, CVT_L_S, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, C_F_S, C_UN_S, C_EQ_S,
-    C_UEQ_S, C_OLT_S, C_ULT_S, C_OLE_S, C_ULE_S, C_SF_S, C_NGLE_S, C_SEQ_S, C_NGL_S, C_LT_S, C_NGE_S, C_LE_S, C_NGT_S};
+static constexpr void (*interp_cop1_s[64])(void) = {ADD_S, SUB_S, MUL_S, DIV_S, SQRT_S, ABS_S, MOV_S, NEG_S, ROUND_L_S,
+    TRUNC_L_S, CEIL_L_S, FLOOR_L_S, ROUND_W_S, TRUNC_W_S, CEIL_W_S, FLOOR_W_S, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, CVT_D_S, NI, NI, CVT_W_S, CVT_L_S, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, C_F_S,
+    C_UN_S, C_EQ_S, C_UEQ_S, C_OLT_S, C_ULT_S, C_OLE_S, C_ULE_S, C_SF_S, C_NGLE_S, C_SEQ_S, C_NGL_S, C_LT_S, C_NGE_S,
+    C_LE_S, C_NGT_S};
 
 static void ADD_D()
 {
@@ -1525,7 +1535,7 @@ static void ADD_D()
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cfft]);
     *g_r4300.reg_cop1_double[core_cffd] = *g_r4300.reg_cop1_double[core_cffs] + *g_r4300.reg_cop1_double[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_double[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SUB_D()
@@ -1535,7 +1545,7 @@ static void SUB_D()
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cfft]);
     *g_r4300.reg_cop1_double[core_cffd] = *g_r4300.reg_cop1_double[core_cffs] - *g_r4300.reg_cop1_double[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_double[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MUL_D()
@@ -1545,7 +1555,7 @@ static void MUL_D()
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cfft]);
     *g_r4300.reg_cop1_double[core_cffd] = *g_r4300.reg_cop1_double[core_cffs] * *g_r4300.reg_cop1_double[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_double[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DIV_D()
@@ -1564,7 +1574,7 @@ static void DIV_D()
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cfft]);
     *g_r4300.reg_cop1_double[core_cffd] = *g_r4300.reg_cop1_double[core_cffs] / *g_r4300.reg_cop1_double[core_cfft];
     CHECK_OUTPUT(*g_r4300.reg_cop1_double[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SQRT_D()
@@ -1573,27 +1583,27 @@ static void SQRT_D()
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
     *g_r4300.reg_cop1_double[core_cffd] = sqrt(*g_r4300.reg_cop1_double[core_cffs]);
     CHECK_OUTPUT(*g_r4300.reg_cop1_double[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ABS_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
     *g_r4300.reg_cop1_double[core_cffd] = fabs(*g_r4300.reg_cop1_double[core_cffs]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MOV_D()
 {
     *g_r4300.reg_cop1_double[core_cffd] = *g_r4300.reg_cop1_double[core_cffs];
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void NEG_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
     *g_r4300.reg_cop1_double[core_cffd] = -(*g_r4300.reg_cop1_double[core_cffs]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ROUND_L_D()
@@ -1604,7 +1614,7 @@ static void ROUND_L_D()
     FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TRUNC_L_D()
@@ -1615,7 +1625,7 @@ static void TRUNC_L_D()
     FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     set_rounding();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CEIL_L_D()
@@ -1626,7 +1636,7 @@ static void CEIL_L_D()
     FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void FLOOR_L_D()
@@ -1637,7 +1647,7 @@ static void FLOOR_L_D()
     FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ROUND_W_D()
@@ -1648,7 +1658,7 @@ static void ROUND_W_D()
     FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void TRUNC_W_D()
@@ -1659,7 +1669,7 @@ static void TRUNC_W_D()
     FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CEIL_W_D()
@@ -1670,7 +1680,7 @@ static void CEIL_W_D()
     FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void FLOOR_W_D()
@@ -1681,7 +1691,7 @@ static void FLOOR_W_D()
     FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     set_rounding();
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_S_D()
@@ -1698,7 +1708,7 @@ static void CVT_S_D()
     *g_r4300.reg_cop1_simple[core_cffd] = *g_r4300.reg_cop1_double[core_cffs];
     set_rounding();
     CHECK_OUTPUT(*g_r4300.reg_cop1_simple[core_cffd]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_W_D()
@@ -1708,7 +1718,7 @@ static void CVT_W_D()
     clear_x87_exceptions();
     FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_L_D()
@@ -1718,13 +1728,13 @@ static void CVT_L_D()
     clear_x87_exceptions();
     FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_F_D()
 {
     g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_UN_D()
@@ -1733,7 +1743,7 @@ static void C_UN_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_EQ_D()
@@ -1743,7 +1753,7 @@ static void C_EQ_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_UEQ_D()
@@ -1753,7 +1763,7 @@ static void C_UEQ_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_OLT_D()
@@ -1763,7 +1773,7 @@ static void C_OLT_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_ULT_D()
@@ -1773,7 +1783,7 @@ static void C_ULT_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_OLE_D()
@@ -1783,7 +1793,7 @@ static void C_OLE_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_ULE_D()
@@ -1793,7 +1803,7 @@ static void C_ULE_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_SF_D()
@@ -1803,7 +1813,7 @@ static void C_SF_D()
         fail_float_input();
     }
     g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGLE_D()
@@ -1813,7 +1823,7 @@ static void C_NGLE_D()
         fail_float_input();
     }
     g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_SEQ_D()
@@ -1826,7 +1836,7 @@ static void C_SEQ_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGL_D()
@@ -1839,7 +1849,7 @@ static void C_NGL_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_LT_D()
@@ -1852,7 +1862,7 @@ static void C_LT_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGE_D()
@@ -1865,7 +1875,7 @@ static void C_NGE_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_LE_D()
@@ -1878,7 +1888,7 @@ static void C_LE_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void C_NGT_D()
@@ -1891,61 +1901,62 @@ static void C_NGT_D()
         g_r4300.FCR31 |= 0x800000;
     else
         g_r4300.FCR31 &= ~0x800000;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
-static void (*interp_cop1_d[64])(void) = {ADD_D, SUB_D, MUL_D, DIV_D, SQRT_D, ABS_D, MOV_D, NEG_D, ROUND_L_D, TRUNC_L_D,
-    CEIL_L_D, FLOOR_L_D, ROUND_W_D, TRUNC_W_D, CEIL_W_D, FLOOR_W_D, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, CVT_S_D, NI, NI, NI, CVT_W_D, CVT_L_D, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, C_F_D, C_UN_D, C_EQ_D,
-    C_UEQ_D, C_OLT_D, C_ULT_D, C_OLE_D, C_ULE_D, C_SF_D, C_NGLE_D, C_SEQ_D, C_NGL_D, C_LT_D, C_NGE_D, C_LE_D, C_NGT_D};
+static constexpr void (*interp_cop1_d[64])(void) = {ADD_D, SUB_D, MUL_D, DIV_D, SQRT_D, ABS_D, MOV_D, NEG_D, ROUND_L_D,
+    TRUNC_L_D, CEIL_L_D, FLOOR_L_D, ROUND_W_D, TRUNC_W_D, CEIL_W_D, FLOOR_W_D, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, CVT_S_D, NI, NI, NI, CVT_W_D, CVT_L_D, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, C_F_D,
+    C_UN_D, C_EQ_D, C_UEQ_D, C_OLT_D, C_ULT_D, C_OLE_D, C_ULE_D, C_SF_D, C_NGLE_D, C_SEQ_D, C_NGL_D, C_LT_D, C_NGE_D,
+    C_LE_D, C_NGT_D};
 
 static void CVT_S_W()
 {
     set_rounding();
     *g_r4300.reg_cop1_simple[core_cffd] = *((int32_t *)g_r4300.reg_cop1_simple[core_cffs]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_D_W()
 {
     set_rounding();
     *g_r4300.reg_cop1_double[core_cffd] = *((int32_t *)g_r4300.reg_cop1_simple[core_cffs]);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
-static void (*interp_cop1_w[64])(void) = {NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, CVT_S_W, CVT_D_W, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static constexpr void (*interp_cop1_w[64])(void) = {NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, CVT_S_W, CVT_D_W, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
 
 static void CVT_S_L()
 {
     set_rounding();
     *g_r4300.reg_cop1_simple[core_cffd] = *((int64_t *)(g_r4300.reg_cop1_double[core_cffs]));
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CVT_D_L()
 {
     set_rounding();
     *g_r4300.reg_cop1_double[core_cffd] = *((int64_t *)(g_r4300.reg_cop1_double[core_cffs]));
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
-static void (*interp_cop1_l[64])(void) = {NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, CVT_S_L, CVT_D_L, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static constexpr void (*interp_cop1_l[64])(void) = {NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, CVT_S_L, CVT_D_L, NI, NI, NI, NI, NI, NI, NI, NI, NI,
+    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
 
 static void MFC1()
 {
     rrt32 = *((int32_t *)g_r4300.reg_cop1_simple[core_rfs]);
     sign_extended(core_rrt);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DMFC1()
 {
     core_rrt = *((int64_t *)(g_r4300.reg_cop1_double[core_rfs]));
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CFC1()
@@ -1960,19 +1971,19 @@ static void CFC1()
         rrt32 = g_r4300.FCR0;
         sign_extended(core_rrt);
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void MTC1()
 {
     *((int32_t *)g_r4300.reg_cop1_simple[core_rfs]) = rrt32;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DMTC1()
 {
     *((int64_t *)g_r4300.reg_cop1_double[core_rfs]) = core_rrt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void CTC1()
@@ -1996,7 +2007,7 @@ static void CTC1()
     // if ((FCR31 >> 7) & 0x1F) g_core->log_info("FPU Exception enabled : {:#06x}\n",
     //				   (int32_t)((FCR31 >> 7) & 0x1F));
     set_rounding();
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void BC()
@@ -2024,8 +2035,8 @@ static void L()
     interp_cop1_l[(g_r4300.vr_op & 0x3F)]();
 }
 
-static void (*interp_cop1[32])(void) = {MFC1, DMFC1, CFC1, NI, MTC1, DMTC1, CTC1, NI, BC, NI, NI, NI, NI, NI, NI, NI, S,
-    D, NI, NI, W, L, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static constexpr void (*interp_cop1[32])(void) = {MFC1, DMFC1, CFC1, NI, MTC1, DMTC1, CTC1, NI, BC, NI, NI, NI, NI, NI,
+    NI, NI, S, D, NI, NI, W, L, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
 
 static void SPECIAL()
 {
@@ -2039,7 +2050,7 @@ static void REGIMM()
 
 // skips idle loop and advances to next interrupt
 #define SKIP_IDLE()                                                                                                    \
-    if (probe_nop(g_r4300.interp_addr + 4))                                                                            \
+    if (probe_nop(g_pure_interpreter.address + 4))                                                                     \
     {                                                                                                                  \
         update_count();                                                                                                \
         const int32_t skip = g_r4300.next_interrupt - core_Count;                                                      \
@@ -2052,30 +2063,30 @@ static void REGIMM()
 
 static void J()
 {
-    uint32_t naddr = (g_r4300.PC->f.j.inst_index << 2) | (g_r4300.interp_addr & 0xF0000000);
-    if (naddr == g_r4300.interp_addr)
+    uint32_t naddr = (g_r4300.PC->f.j.inst_index << 2) | (g_pure_interpreter.address & 0xF0000000);
+    if (naddr == g_pure_interpreter.address)
     {
         SKIP_IDLE()
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    g_r4300.interp_addr = naddr;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_pure_interpreter.address = naddr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 static void JAL()
 {
-    uint32_t naddr = (g_r4300.PC->f.j.inst_index << 2) | (g_r4300.interp_addr & 0xF0000000);
-    if (naddr == g_r4300.interp_addr)
+    uint32_t naddr = (g_r4300.PC->f.j.inst_index << 2) | (g_pure_interpreter.address & 0xF0000000);
+    if (naddr == g_pure_interpreter.address)
     {
         SKIP_IDLE()
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
@@ -2083,12 +2094,12 @@ static void JAL()
     g_r4300.delay_slot = 0;
     if (!g_r4300.skip_jump)
     {
-        g_r4300.reg[31] = g_r4300.interp_addr;
+        g_r4300.reg[31] = g_pure_interpreter.address;
         sign_extended(g_r4300.reg[31]);
 
-        g_r4300.interp_addr = naddr;
+        g_pure_interpreter.address = naddr;
     }
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2097,20 +2108,20 @@ static void BEQ()
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
     g_r4300.local_rt = core_irt;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr &&
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address &&
         g_r4300.local_rs == g_r4300.local_rt)
     {
         SKIP_IDLE()
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
     if (g_r4300.local_rs == g_r4300.local_rt && !g_r4300.beq_ignore_jmp)
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2119,19 +2130,19 @@ static void BNE()
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
     g_r4300.local_rt = core_irt;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr &&
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address &&
         g_r4300.local_rs != g_r4300.local_rt)
     {
         SKIP_IDLE()
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs != g_r4300.local_rt) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if (g_r4300.local_rs != g_r4300.local_rt) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2139,18 +2150,18 @@ static void BLEZ()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr && g_r4300.local_rs <= 0)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address && g_r4300.local_rs <= 0)
     {
         SKIP_IDLE()
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs <= 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if (g_r4300.local_rs <= 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2158,18 +2169,18 @@ static void BGTZ()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr && g_r4300.local_rs <= 0)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address && g_r4300.local_rs <= 0)
     {
         SKIP_IDLE()
     }
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.delay_slot = 1;
     prefetch();
     interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     update_count();
     g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs > 0) g_r4300.interp_addr += (local_immediate - 1) * 4;
-    g_r4300.last_addr = g_r4300.interp_addr;
+    if (g_r4300.local_rs > 0) g_pure_interpreter.address += (local_immediate - 1) * 4;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2179,14 +2190,14 @@ static void ADDI()
 {
     irt32 = irs32 + core_iimmediate;
     sign_extended(core_irt);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ADDIU()
 {
     irt32 = irs32 + core_iimmediate;
     sign_extended(core_irt);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SLTI()
@@ -2195,7 +2206,7 @@ static void SLTI()
         core_irt = 1;
     else
         core_irt = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void SLTIU()
@@ -2204,32 +2215,32 @@ static void SLTIU()
         core_irt = 1;
     else
         core_irt = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ANDI()
 {
     core_irt = core_irs & (uint16_t)core_iimmediate;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void ORI()
 {
     core_irt = core_irs | (uint16_t)core_iimmediate;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void XORI()
 {
     core_irt = core_irs ^ (uint16_t)core_iimmediate;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void LUI()
 {
     irt32 = core_iimmediate << 16;
     sign_extended(core_irt);
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void COP0()
@@ -2248,10 +2259,10 @@ static void BEQL()
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
     g_r4300.local_rt = core_irt;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (core_irs == core_irt)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -2264,20 +2275,20 @@ static void BEQL()
         }
     if (g_r4300.local_rs == g_r4300.local_rt)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
     {
-        g_r4300.interp_addr += 8;
+        g_pure_interpreter.address += 8;
         update_count();
     }
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2286,10 +2297,10 @@ static void BNEL()
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
     g_r4300.local_rt = core_irt;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (core_irs != core_irt)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -2302,20 +2313,20 @@ static void BNEL()
         }
     if (g_r4300.local_rs != g_r4300.local_rt)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
     {
-        g_r4300.interp_addr += 8;
+        g_pure_interpreter.address += 8;
         update_count();
     }
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2323,10 +2334,10 @@ static void BLEZL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (core_irs <= 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -2339,20 +2350,20 @@ static void BLEZL()
         }
     if (g_r4300.local_rs <= 0)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
     {
-        g_r4300.interp_addr += 8;
+        g_pure_interpreter.address += 8;
         update_count();
     }
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
@@ -2360,10 +2371,10 @@ static void BGTZL()
 {
     int16_t local_immediate = core_iimmediate;
     g_r4300.local_rs = core_irs;
-    if ((g_r4300.interp_addr + (local_immediate + 1) * 4) == g_r4300.interp_addr)
+    if ((g_pure_interpreter.address + (local_immediate + 1) * 4) == g_pure_interpreter.address)
         if (core_irs > 0)
         {
-            if (probe_nop(g_r4300.interp_addr + 4))
+            if (probe_nop(g_pure_interpreter.address + 4))
             {
                 update_count();
                 const int32_t skip = g_r4300.next_interrupt - core_Count;
@@ -2376,39 +2387,39 @@ static void BGTZL()
         }
     if (g_r4300.local_rs > 0)
     {
-        g_r4300.interp_addr += 4;
+        g_pure_interpreter.address += 4;
         g_r4300.delay_slot = 1;
         prefetch();
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         update_count();
         g_r4300.delay_slot = 0;
-        g_r4300.interp_addr += (local_immediate - 1) * 4;
+        g_pure_interpreter.address += (local_immediate - 1) * 4;
     }
     else
     {
-        g_r4300.interp_addr += 8;
+        g_pure_interpreter.address += 8;
         update_count();
     }
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_r4300.last_addr = g_pure_interpreter.address;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
 static void DADDI()
 {
     core_irt = core_irs + core_iimmediate;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void DADDIU()
 {
     core_irt = core_irs + core_iimmediate;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void LDL()
 {
     uint64_t word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 7)
     {
     case 0:
@@ -2464,7 +2475,7 @@ static void LDL()
 static void LDR()
 {
     uint64_t word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 7)
     {
     case 0:
@@ -2519,7 +2530,7 @@ static void LDR()
 
 static void LB()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
     read_byte_in_memory();
@@ -2528,7 +2539,7 @@ static void LB()
 
 static void LH()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
     read_hword_in_memory();
@@ -2538,7 +2549,7 @@ static void LH()
 static void LWL()
 {
     uint64_t word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 3)
     {
     case 0:
@@ -2572,14 +2583,14 @@ static void LW()
 {
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     read_word_in_memory();
     sign_extended(core_irt);
 }
 
 static void LBU()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
     read_byte_in_memory();
@@ -2587,7 +2598,7 @@ static void LBU()
 
 static void LHU()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
     read_hword_in_memory();
@@ -2596,7 +2607,7 @@ static void LHU()
 static void LWR()
 {
     uint64_t word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 3)
     {
     case 0:
@@ -2629,13 +2640,13 @@ static void LWU()
 {
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     read_word_in_memory();
 }
 
 static void SB()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.byte = (unsigned char)(core_irt & 0xFF);
     write_byte_in_memory();
@@ -2643,7 +2654,7 @@ static void SB()
 
 static void SH()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.hword = (uint16_t)(core_irt & 0xFFFF);
     write_hword_in_memory();
@@ -2652,7 +2663,7 @@ static void SH()
 static void SWL()
 {
     uint64_t old_word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 3)
     {
     case 0:
@@ -2684,7 +2695,7 @@ static void SWL()
 
 static void SW()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.word = (uint32_t)(core_irt & 0xFFFFFFFF);
     write_word_in_memory();
@@ -2693,7 +2704,7 @@ static void SW()
 static void SDL()
 {
     uint64_t old_word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 7)
     {
     case 0:
@@ -2756,7 +2767,7 @@ static void SDL()
 static void SDR()
 {
     uint64_t old_word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 7)
     {
     case 0:
@@ -2819,7 +2830,7 @@ static void SDR()
 static void SWR()
 {
     uint64_t old_word = 0;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     switch ((core_iimmediate + irs32) & 3)
     {
     case 0:
@@ -2853,14 +2864,14 @@ static void SWR()
 
 static void CACHE()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
 }
 
 static void LL()
 {
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     read_word_in_memory();
     sign_extended(core_irt);
     g_r4300.llbit = 1;
@@ -2870,7 +2881,7 @@ static void LWC1()
 {
     uint64_t temp;
     if (check_cop1_unusable()) return;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_lfoffset + g_r4300.reg[core_lfbase];
     g_r4300.rdword = &temp;
     read_word_in_memory();
@@ -2880,7 +2891,7 @@ static void LWC1()
 static void LDC1()
 {
     if (check_cop1_unusable()) return;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_lfoffset + g_r4300.reg[core_lfbase];
     g_r4300.rdword = (uint64_t *)g_r4300.reg_cop1_double[core_lfft];
     read_dword_in_memory();
@@ -2888,7 +2899,7 @@ static void LDC1()
 
 static void LD()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.rdword = (uint64_t *)&core_irt;
     read_dword_in_memory();
@@ -2896,7 +2907,7 @@ static void LD()
 
 static void SC()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     if (g_r4300.llbit)
     {
         g_r4300.address = core_iimmediate + irs32;
@@ -2914,7 +2925,7 @@ static void SC()
 static void SWC1()
 {
     if (check_cop1_unusable()) return;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_lfoffset + g_r4300.reg[core_lfbase];
     g_r4300.word = *((int32_t *)g_r4300.reg_cop1_simple[core_lfft]);
     write_word_in_memory();
@@ -2923,7 +2934,7 @@ static void SWC1()
 static void SDC1()
 {
     if (check_cop1_unusable()) return;
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_lfoffset + g_r4300.reg[core_lfbase];
     g_r4300.dword = *((uint64_t *)g_r4300.reg_cop1_double[core_lfft]);
     write_dword_in_memory();
@@ -2931,7 +2942,7 @@ static void SDC1()
 
 static void SD()
 {
-    g_r4300.interp_addr += 4;
+    g_pure_interpreter.address += 4;
     g_r4300.address = core_iimmediate + irs32;
     g_r4300.dword = core_irt;
     write_dword_in_memory();
@@ -2968,38 +2979,38 @@ void prefetch()
          interp_addr, op, line);*/
     //}
     // g_core->log_info("addr:%x", interp_addr);
-    if ((g_r4300.interp_addr >= 0x80000000) && (g_r4300.interp_addr < 0xc0000000))
+    if ((g_pure_interpreter.address >= 0x80000000) && (g_pure_interpreter.address < 0xc0000000))
     {
-        if (/*(interp_addr >= 0x80000000) && */ (g_r4300.interp_addr < 0x80800000))
+        if (/*(interp_addr >= 0x80000000) && */ (g_pure_interpreter.address < 0x80800000))
         {
-            g_r4300.vr_op = *(uint32_t *)&((unsigned char *)g_r4300.rdram)[(g_r4300.interp_addr & 0xFFFFFF)];
+            g_r4300.vr_op = *(uint32_t *)&((unsigned char *)g_r4300.rdram)[(g_pure_interpreter.address & 0xFFFFFF)];
             /*if ((debug_count+Count) > 0xabaa20)
               g_core->log_info("count:%x, add:%x, op:%x, l{}\n", (int32_t)(Count+debug_count),
                  interp_addr, op, line);*/
             prefetch_opcode(g_r4300.vr_op);
         }
-        else if ((g_r4300.interp_addr >= 0xa4000000) && (g_r4300.interp_addr < 0xa4001000))
+        else if ((g_pure_interpreter.address >= 0xa4000000) && (g_pure_interpreter.address < 0xa4001000))
         {
-            g_r4300.vr_op = g_r4300.SP_DMEM[(g_r4300.interp_addr & 0xFFF) / 4];
+            g_r4300.vr_op = g_r4300.SP_DMEM[(g_pure_interpreter.address & 0xFFF) / 4];
             prefetch_opcode(g_r4300.vr_op);
         }
-        else if ((g_r4300.interp_addr > 0xb0000000))
+        else if ((g_pure_interpreter.address > 0xb0000000))
         {
-            g_r4300.vr_op = ((uint32_t *)g_r4300.rom.data)[(g_r4300.interp_addr & 0xFFFFFFF) / 4];
+            g_r4300.vr_op = ((uint32_t *)g_r4300.rom.data)[(g_pure_interpreter.address & 0xFFFFFFF) / 4];
             prefetch_opcode(g_r4300.vr_op);
         }
         else
         {
             critical_stop(
-                std::format("Attempted to prefetch unmapped memory at {:#08x}", (int32_t)g_r4300.interp_addr));
+                std::format("Attempted to prefetch unmapped memory at {:#08x}", (int32_t)g_pure_interpreter.address));
         }
     }
     else
     {
-        uint32_t addr = g_r4300.interp_addr, phys;
-        phys = virtual_to_physical_address(g_r4300.interp_addr, 2);
+        uint32_t addr = g_pure_interpreter.address, phys;
+        phys = virtual_to_physical_address(g_pure_interpreter.address, 2);
         if (phys != 0x00000000)
-            g_r4300.interp_addr = phys;
+            g_pure_interpreter.address = phys;
         else
         {
             prefetch();
@@ -3009,7 +3020,7 @@ void prefetch()
         // tlb_used = 1;
         prefetch();
         // tlb_used = 0;
-        g_r4300.interp_addr = addr;
+        g_pure_interpreter.address = addr;
         return;
     }
     if (g_ctx.tl_active()) tracelog_log_pure();
@@ -3017,16 +3028,17 @@ void prefetch()
 
 void pure_interpreter()
 {
-    g_r4300.interp_addr = 0xa4000040;
+    g_pure_interpreter.address = 0xa4000040;
     g_r4300.stop = 0;
-    g_r4300.PC = (precomp_instr *)malloc(sizeof(precomp_instr));
-    g_r4300.last_addr = g_r4300.interp_addr;
+    g_pure_interpreter_internal.decoded_instruction = {};
+    g_r4300.PC = &g_pure_interpreter_internal.decoded_instruction;
+    g_r4300.last_addr = g_pure_interpreter.address;
     g_r4300.core_executing = true;
     g_core->callbacks.core_executing_changed(g_r4300.core_executing);
     g_core->log_info(std::format("core_executing: {}", (bool)g_r4300.core_executing));
     while (!g_r4300.stop)
     {
-        const uint32_t instr_addr = g_r4300.interp_addr;
+        const uint32_t instr_addr = g_pure_interpreter.address;
 
         prefetch();
 
@@ -3037,20 +3049,21 @@ void pure_interpreter()
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
         g_r4300.beq_ignore_jmp = false;
     }
-    g_r4300.PC->addr = g_r4300.interp_addr;
+    g_r4300.PC->addr = g_pure_interpreter.address;
 }
 
 void interprete_section(uint32_t addr)
 {
-    g_r4300.interp_addr = addr;
-    g_r4300.PC = (precomp_instr *)malloc(sizeof(precomp_instr));
-    g_r4300.last_addr = g_r4300.interp_addr;
-    while (!g_r4300.stop && (addr >> 12) == (g_r4300.interp_addr >> 12))
+    g_pure_interpreter.address = addr;
+    g_pure_interpreter_internal.decoded_instruction = {};
+    g_r4300.PC = &g_pure_interpreter_internal.decoded_instruction;
+    g_r4300.last_addr = g_pure_interpreter.address;
+    while (!g_r4300.stop && (addr >> 12) == (g_pure_interpreter.address >> 12))
     {
         prefetch();
         if (g_ctx.tl_active()) tracelog_log_pure();
-        g_r4300.PC->addr = g_r4300.interp_addr;
+        g_r4300.PC->addr = g_pure_interpreter.address;
         interp_ops[((g_r4300.vr_op >> 26) & 0x3F)]();
     }
-    g_r4300.PC->addr = g_r4300.interp_addr;
+    g_r4300.PC->addr = g_pure_interpreter.address;
 }

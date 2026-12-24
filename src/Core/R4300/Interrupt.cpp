@@ -20,6 +20,7 @@
 #include <R4300/Interrupt.hpp>
 #include <Memory/AudioStream.hpp>
 #include <Memory/Memory.hpp>
+#include <R4300/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Exception.hpp>
@@ -413,8 +414,8 @@ void gen_interrupt()
             g_r4300.next_interrupt = 0;
         if (g_r4300.interpcore)
         {
-            g_r4300.interp_addr = g_r4300.skip_jump;
-            g_r4300.last_addr = g_r4300.interp_addr;
+            g_pure_interpreter.address = g_r4300.skip_jump;
+            g_r4300.last_addr = g_pure_interpreter.address;
         }
         else
         {

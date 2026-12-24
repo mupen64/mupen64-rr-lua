@@ -215,24 +215,24 @@ static void gen_cop0_patch_skip(int32_t displacement)
 #if defined(_M_X64) || defined(__x86_64__)
     rj_patch(displacement);
 #else
-    (*inst_pointer)[displacement] = code_length - displacement - 1;
+    (*g_dynarec.assembler.inst_pointer)[displacement] = g_dynarec.assembler.code_length - displacement - 1;
 #endif
 }
 
 void genmfc0()
 {
-    if (dst->f.r.nrd == 1) // Random is unsupported.
+    if (g_recomp.dst->f.r.nrd == 1) // Random is unsupported.
     {
         gencallinterp(reinterpret_cast<uintptr_t>(MFC0), 0);
         return;
     }
-    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(dst->f.r.rt));
-    mov_reg32_m32(rt, &g_r4300.reg_cop0[dst->f.r.nrd]);
+    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
+    mov_reg32_m32(rt, &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd]);
 }
 
 static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
-    const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(dst->f.r.rt));
+    const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
     const int32_t value = allocate_register(0);
     mov_reg32_reg32(value, rt);
     and_reg32_imm32(value, mask);
@@ -250,9 +250,9 @@ static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t pres
 
 void genmtc0()
 {
-    auto *const rt = reinterpret_cast<uint32_t *>(dst->f.r.rt);
-    auto *const target = &g_r4300.reg_cop0[dst->f.r.nrd];
-    switch (dst->f.r.nrd)
+    auto *const rt = reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rt);
+    auto *const target = &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd];
+    switch (g_recomp.dst->f.r.nrd)
     {
     case 0: { // Index
         free_all_registers();
@@ -262,8 +262,8 @@ void genmtc0()
         mov_memoffs32_eax(target);
         test_m32_imm32(target, 0x20);
         je_rj(0);
-        const int32_t valid = code_length - 1;
-        gen_cop0_set_pc(dst);
+        const int32_t valid = g_dynarec.assembler.code_length - 1;
+        gen_cop0_set_pc(g_recomp.dst);
         gen_cop0_call(MTC0);
         gen_cop0_patch_skip(valid);
         break;
@@ -290,7 +290,7 @@ void genmtc0()
     case 19: { // WatchHi
         const int32_t source = allocate_register(reinterpret_cast<CacheAddress>(rt));
         mov_m32_reg32(target, source);
-        if (dst->f.r.nrd == 6) mov_m32_imm32(&core_Random, 31);
+        if (g_recomp.dst->f.r.nrd == 6) mov_m32_imm32(&core_Random, 31);
         break;
     }
     case 9: // Count
@@ -313,13 +313,13 @@ void genmtc0()
         xor_reg32_m32(EAX, target);
         and_eax_imm32(status_fr);
         je_rj(0);
-        const int32_t unchanged = code_length - 1;
-        gen_cop0_set_pc(dst);
+        const int32_t unchanged = g_dynarec.assembler.code_length - 1;
+        gen_cop0_set_pc(g_recomp.dst);
         gen_cop0_call(update_fpr_mapping);
         gen_cop0_patch_skip(unchanged);
         mov_eax_memoffs32(rt);
         mov_memoffs32_eax(target);
-        gen_cop0_set_pc(dst + 1);
+        gen_cop0_set_pc(g_recomp.dst + 1);
         gen_cop0_call(check_status_interrupts);
         break;
     }
@@ -329,12 +329,12 @@ void genmtc0()
         mov_eax_memoffs32(rt);
         or_reg32_m32(EAX, rt + 1);
         jne_rj(0);
-        const int32_t invalid = code_length - 1;
+        const int32_t invalid = g_dynarec.assembler.code_length - 1;
         mov_m32_imm32(target, 0);
         jmp_imm_short(0);
-        const int32_t done = code_length - 1;
+        const int32_t done = g_dynarec.assembler.code_length - 1;
         gen_cop0_patch_skip(invalid);
-        gen_cop0_set_pc(dst);
+        gen_cop0_set_pc(g_recomp.dst);
         gen_cop0_call(MTC0);
         gen_cop0_patch_skip(done);
         break;

@@ -18,12 +18,33 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <optional>
 #include <utility>
 
-extern uint32_t src; // recomp.c
+namespace
+{
+struct JumpDispatcher
+{
+    const unsigned char *immediate;
+    const unsigned char *after_interrupt;
+};
 
-precomp_instr fake_instr;
-static int32_t eax, ebx, ecx, edx, esp, ebp, esi, edi;
+struct CodegenInternal
+{
+    precomp_instr fake_instr{};
+    uint64_t eax{};
+    uint64_t ebx{};
+    uint64_t ecx{};
+    uint64_t edx{};
+    uint64_t esp{};
+    uint64_t ebp{};
+    uint64_t esi{};
+    uint64_t edi{};
+    std::optional<JumpDispatcher> dispatcher;
+};
+
+CodegenInternal g_codegeni;
+} // namespace
 
 static void gen_check_invalidate(int32_t address_reg = EAX)
 {
@@ -32,8 +53,8 @@ static void gen_check_invalidate(int32_t address_reg = EAX)
     shr_reg32_imm8(address_reg, 12);
     cmp_preg32pimm32_imm8_r11(address_reg, (uintptr_t)g_r4300.invalid_code, 0);
     je_near_rj(0);
-    const int32_t slow = code_length - 4;
-    const int32_t continuation = code_length;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
+    const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
     mov_reg64_imm64(EAX, (uintptr_t)dyna_mem_invalidate);
     call_reg64(EAX);
@@ -46,8 +67,8 @@ int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count)
     if (count == 0) return 0;
 
     constexpr int32_t stub_size = 5;
-    const auto first_return = code_length + stub_size;
-    reserve_code(code_length + static_cast<size_t>(count) * stub_size);
+    const auto first_return = g_dynarec.assembler.code_length + stub_size;
+    reserve_code(g_dynarec.assembler.code_length + static_cast<size_t>(count) * stub_size);
     for (int32_t i = 0; i < count; ++i)
     {
         put8(0xE8);
@@ -55,7 +76,7 @@ int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count)
     }
 
     pop_reg32(EAX);
-    lea_reg64_rip_relative(ECX, first_return - (code_length + 7));
+    lea_reg64_rip_relative(ECX, first_return - (g_dynarec.assembler.code_length + 7));
     sub_reg32_reg32(EAX, ECX);
     imul_reg32_imm32(EAX, 0xCCCCCCCDu * static_cast<uint32_t>(sizeof(precomp_instr)));
     mov_reg64_imm64(ECX, reinterpret_cast<uintptr_t>(first));
@@ -70,34 +91,34 @@ int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count)
 void genlink_subblock()
 {
     free_all_registers();
-    jmp(dst->addr + 4);
+    jmp(g_recomp.dst->addr + 4);
 }
 
 void gendebug()
 {
     // free_all_registers();
-    mov_m64_reg64((void *)&eax, EAX);
-    mov_m64_reg64((void *)&ebx, EBX);
-    mov_m64_reg64((void *)&ecx, ECX);
-    mov_m64_reg64((void *)&edx, EDX);
-    mov_m64_reg64((void *)&esp, ESP);
-    mov_m64_reg64((void *)&ebp, EBP);
-    mov_m64_reg64((void *)&esi, ESI);
-    mov_m64_reg64((void *)&edi, EDI);
+    mov_m64_reg64((void *)&g_codegeni.eax, EAX);
+    mov_m64_reg64((void *)&g_codegeni.ebx, EBX);
+    mov_m64_reg64((void *)&g_codegeni.ecx, ECX);
+    mov_m64_reg64((void *)&g_codegeni.edx, EDX);
+    mov_m64_reg64((void *)&g_codegeni.esp, ESP);
+    mov_m64_reg64((void *)&g_codegeni.ebp, EBP);
+    mov_m64_reg64((void *)&g_codegeni.esi, ESI);
+    mov_m64_reg64((void *)&g_codegeni.edi, EDI);
 
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst));
-    mov_m32_imm32((void *)(&g_r4300.vr_op), (uintptr_t)(src));
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
+    mov_m32_imm32((void *)(&g_r4300.vr_op), (uintptr_t)(g_recomp.src));
     mov_reg64_imm64(EAX, (uintptr_t)debug);
     call_reg64(EAX);
 
-    mov_reg64_m64(EAX, (void *)&eax);
-    mov_reg64_m64(EBX, (void *)&ebx);
-    mov_reg64_m64(ECX, (void *)&ecx);
-    mov_reg64_m64(EDX, (void *)&edx);
-    mov_reg64_m64(ESP, (void *)&esp);
-    mov_reg64_m64(EBP, (void *)&ebp);
-    mov_reg64_m64(ESI, (void *)&esi);
-    mov_reg64_m64(EDI, (void *)&edi);
+    mov_reg64_m64(EAX, (void *)&g_codegeni.eax);
+    mov_reg64_m64(EBX, (void *)&g_codegeni.ebx);
+    mov_reg64_m64(ECX, (void *)&g_codegeni.ecx);
+    mov_reg64_m64(EDX, (void *)&g_codegeni.edx);
+    mov_reg64_m64(ESP, (void *)&g_codegeni.esp);
+    mov_reg64_m64(EBP, (void *)&g_codegeni.ebp);
+    mov_reg64_m64(ESI, (void *)&g_codegeni.esi);
+    mov_reg64_m64(EDI, (void *)&g_codegeni.edi);
 }
 
 void gencallinterp(uintptr_t addr, int32_t jump)
@@ -105,7 +126,7 @@ void gencallinterp(uintptr_t addr, int32_t jump)
     free_all_registers();
     simplify_access();
     if (jump) mov_m32_imm32((void *)(&g_r4300.dyna_interp), 1);
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst));
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, addr);
     call_reg64(EAX);
     if (jump)
@@ -131,7 +152,7 @@ void gendelayslot()
     recompile_opcode();
 
     free_all_registers();
-    genupdate_count(dst->addr + 4);
+    genupdate_count(g_recomp.dst->addr + 4);
 
     if (!nop) mov_m32_imm32(&g_r4300.delay_slot, 0);
 }
@@ -154,7 +175,7 @@ void gencheck_interrupt(uintptr_t instr_structure)
     mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
     cmp_reg32_m32(EAX, (void *)&core_Count);
     ja_rj(0);
-    int32_t skip = code_length - 1;
+    int32_t skip = g_dynarec.assembler.code_length - 1;
     mov_m64_imm64((void *)(&g_r4300.PC), instr_structure);
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
@@ -166,9 +187,9 @@ void gencheck_interrupt_out(uint32_t addr)
     mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
     cmp_reg32_m32(EAX, (void *)&core_Count);
     ja_rj(0);
-    int32_t skip = code_length - 1;
-    mov_m32_imm32((void *)(&fake_instr.addr), addr);
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&fake_instr));
+    int32_t skip = g_dynarec.assembler.code_length - 1;
+    mov_m32_imm32((void *)(&g_codegeni.fake_instr.addr), addr);
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
     rj_patch(skip);
@@ -181,7 +202,7 @@ static void gen_jump_to_slot()
     mov_reg32_preg32pimm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, need_map));
     test_reg32(EAX);
     je_rj(0);
-    const int32_t unmapped_entry = code_length - 1;
+    const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
     lea_reg64_reg64_imm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
     jmp_reg64(EAX);
 
@@ -198,19 +219,13 @@ static void gen_dispatch_interrupt_check()
     mov_reg32_m32(R10, &g_r4300.next_interrupt);
     cmp_reg32_m32(R10, &core_Count);
     ja_rj(0);
-    const int32_t no_interrupt = code_length - 1;
-    mov_m32_reg32(&fake_instr.addr, EBX);
-    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&fake_instr));
+    const int32_t no_interrupt = g_dynarec.assembler.code_length - 1;
+    mov_m32_reg32(&g_codegeni.fake_instr.addr, EBX);
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
     rj_patch(no_interrupt);
 }
-
-struct JumpDispatcher
-{
-    const unsigned char *immediate;
-    const unsigned char *after_interrupt;
-};
 
 static JumpDispatcher build_jump_dispatcher()
 {
@@ -218,12 +233,12 @@ static JumpDispatcher build_jump_dispatcher()
     auto *code = static_cast<unsigned char *>(malloc_exec(initial_size));
     if (!code) return {};
 
-    const auto saved_buffer = std::exchange(inst_pointer, &code);
-    const auto saved_length = std::exchange(code_length, 0);
-    const auto saved_capacity = std::exchange(max_code_length, initial_size);
+    const auto saved_buffer = std::exchange(g_dynarec.assembler.inst_pointer, &code);
+    const auto saved_length = std::exchange(g_dynarec.assembler.code_length, 0);
+    const auto saved_capacity = std::exchange(g_dynarec.assembler.max_code_length, initial_size);
 
     gen_dispatch_interrupt_check();
-    const auto after_interrupt = code_length;
+    const auto after_interrupt = g_dynarec.assembler.code_length;
 
     constexpr uint32_t alias_bit = 0x20000000;
     mov_reg32_reg32(EAX, EBX);
@@ -231,29 +246,29 @@ static JumpDispatcher build_jump_dispatcher()
     sub_eax_imm32(0x80000000);
     cmp_eax_imm32(sizeof(g_r4300.rdram));
     jb_rj(0);
-    const int32_t rdram_target = code_length - 1;
+    const int32_t rdram_target = g_dynarec.assembler.code_length - 1;
     jmp_imm(0);
-    const int32_t outside_rdram = code_length - 4;
+    const int32_t outside_rdram = g_dynarec.assembler.code_length - 4;
     rj_patch(rdram_target);
 
     test_reg32_imm32(EBX, 3);
     jne_near_rj(0);
-    const int32_t unaligned = code_length - 4;
+    const int32_t unaligned = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_m32(EAX, &g_r4300.skip_jump);
     cmp_reg32_imm8(EAX, 0);
     jne_near_rj(0);
-    const int32_t pending_exception = code_length - 4;
+    const int32_t pending_exception = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(EAX, EBX);
     shr_reg32_imm8(EAX, 12);
     cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)g_r4300.invalid_code, 0);
     jne_near_rj(0);
-    const int32_t invalid_page = code_length - 4;
+    const int32_t invalid_page = g_dynarec.assembler.code_length - 4;
     xor_reg32_imm32(EAX, alias_bit >> 12);
     cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)g_r4300.invalid_code, 0);
     jne_near_rj(0);
-    const int32_t invalid_alias = code_length - 4;
+    const int32_t invalid_alias = g_dynarec.assembler.code_length - 4;
     xor_reg32_imm32(EAX, alias_bit >> 12);
 
     shl_reg32_imm8(EAX, 3);
@@ -263,12 +278,12 @@ static JumpDispatcher build_jump_dispatcher()
     xor_reg32_reg32(ECX, ECX);
     cmp_reg64_reg64(EDX, ECX);
     je_near_rj(0);
-    const int32_t missing_block = code_length - 4;
+    const int32_t missing_block = g_dynarec.assembler.code_length - 4;
 
     mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, block));
     cmp_reg64_reg64(EAX, ECX);
     je_near_rj(0);
-    const int32_t missing_slots = code_length - 4;
+    const int32_t missing_slots = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(ECX, EBX);
     and_reg32_imm32(ECX, 0xFFF);
@@ -278,10 +293,10 @@ static JumpDispatcher build_jump_dispatcher()
     mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED));
     je_rj(0);
-    const int32_t uncompiled = code_length - 1;
+    const int32_t uncompiled = g_dynarec.assembler.code_length - 1;
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED2));
     je_rj(0);
-    const int32_t uncompiled_alias = code_length - 1;
+    const int32_t uncompiled_alias = g_dynarec.assembler.code_length - 1;
 
     mov_m64_reg64(&g_r4300.actual, EDX);
     mov_m64_reg64(&g_r4300.PC, ECX);
@@ -299,21 +314,22 @@ static JumpDispatcher build_jump_dispatcher()
     call_reg64(EAX);
     jmp_reg64(R13);
 
-    inst_pointer = saved_buffer;
-    code_length = saved_length;
-    max_code_length = saved_capacity;
+    g_dynarec.assembler.inst_pointer = saved_buffer;
+    g_dynarec.assembler.code_length = saved_length;
+    g_dynarec.assembler.max_code_length = saved_capacity;
     return {code, code + after_interrupt};
 }
 
 static void gen_dispatch_jump(bool check_interrupt)
 {
-    static const auto dispatcher = build_jump_dispatcher();
-    const auto *entry = check_interrupt ? dispatcher.immediate : dispatcher.after_interrupt;
+    auto &dispatcher = g_codegeni.dispatcher;
+    if (!dispatcher) dispatcher = build_jump_dispatcher();
+    const auto *entry = check_interrupt ? dispatcher->immediate : dispatcher->after_interrupt;
     if (entry)
     {
-        mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(dst + 1));
+        mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
         lea_reg64_rip_relative(R13, 0);
-        const int32_t continuation = code_length - 4;
+        const int32_t continuation = g_dynarec.assembler.code_length - 4;
         mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(entry));
         jmp_reg64(EAX);
         rj_patch_near(continuation);
@@ -322,7 +338,7 @@ static void gen_dispatch_jump(bool check_interrupt)
 
     if (check_interrupt) gen_dispatch_interrupt_check();
     mov_m32_reg32(&g_r4300.jump_to_address, EBX);
-    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(dst + 1));
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(jump_to_func));
     call_reg64(EAX);
 }
@@ -336,18 +352,18 @@ void gen_register_jump()
 
     mov_reg32_reg32(EAX, EBX);
     shr_reg32_imm8(EAX, 12);
-    cmp_eax_imm32(dst_block->start >> 12);
+    cmp_eax_imm32(g_recomp.dst_block->start >> 12);
     jne_rj(0);
-    const int32_t cross_page = code_length - 1;
+    const int32_t cross_page = g_dynarec.assembler.code_length - 1;
 
     // Same-page jumps can index the originating block directly.
     mov_reg32_reg32(ECX, EBX);
     and_reg32_imm32(ECX, 0xFFF);
     shr_reg32_imm8(ECX, 2);
     imul_reg32_imm32(ECX, sizeof(precomp_instr));
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(dst_block->block));
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(g_recomp.dst_block->block));
     add_reg64_reg64(ECX, EAX);
-    mov_reg64_imm64(EDX, reinterpret_cast<uintptr_t>(dst_block));
+    mov_reg64_imm64(EDX, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
     gen_jump_to_slot();
 
     rj_patch(cross_page);
@@ -365,9 +381,9 @@ void gencheck_interrupt_reg() // addr is in EAX
     mov_reg32_m32(EBX, (void *)&g_r4300.next_interrupt);
     cmp_reg32_m32(EBX, (void *)&core_Count);
     ja_rj(0);
-    int32_t skip = code_length - 1;
-    mov_memoffs32_eax((void *)(&fake_instr.addr));
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&fake_instr));
+    int32_t skip = g_dynarec.assembler.code_length - 1;
+    mov_memoffs32_eax((void *)(&g_codegeni.fake_instr.addr));
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
     rj_patch(skip);
@@ -384,7 +400,8 @@ void genj()
 #else
     uint32_t naddr;
 
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)J, 1);
@@ -392,7 +409,7 @@ void genj()
     }
 
     gendelayslot();
-    naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
+    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
     mov_m32_imm32((void *)(&g_r4300.last_addr), naddr);
     gencheck_interrupt_out(naddr);
@@ -407,7 +424,8 @@ void genj_out()
 #else
     uint32_t naddr;
 
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)J_OUT, 1);
@@ -415,7 +433,7 @@ void genj_out()
     }
 
     gendelayslot();
-    naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
+    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
     gen_jump_out_to(naddr);
 #endif
@@ -426,7 +444,8 @@ void genj_idle()
 #ifdef INTERPRET_J_IDLE
     gencallinterp((uintptr_t)J_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)J_IDLE, 1);
@@ -437,7 +456,7 @@ void genj_idle()
     sub_reg32_m32(EAX, (void *)(&core_Count));
     cmp_reg32_imm8(EAX, 3);
     jbe_rj(0);
-    int32_t j = code_length - 1;
+    int32_t j = g_dynarec.assembler.code_length - 1;
 
     and_eax_imm32(0xFFFFFFFC);
     add_m32_reg32((void *)(&core_Count), EAX);
@@ -454,7 +473,8 @@ void genjal()
 #else
     uint32_t naddr;
 
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)JAL, 1);
@@ -463,9 +483,9 @@ void genjal()
 
     gendelayslot();
 
-    mov_m64_imm64(&g_r4300.reg[31], static_cast<int32_t>(dst->addr + 4));
+    mov_m64_imm64(&g_r4300.reg[31], static_cast<int32_t>(g_recomp.dst->addr + 4));
 
-    naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
+    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
     mov_m32_imm32((void *)(&g_r4300.last_addr), naddr);
     gencheck_interrupt_out(naddr);
@@ -480,7 +500,8 @@ void genjal_out()
 #else
     uint32_t naddr;
 
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)JAL_OUT, 1);
@@ -489,9 +510,9 @@ void genjal_out()
 
     gendelayslot();
 
-    mov_m64_imm64(&g_r4300.reg[31], static_cast<int32_t>(dst->addr + 4));
+    mov_m64_imm64(&g_r4300.reg[31], static_cast<int32_t>(g_recomp.dst->addr + 4));
 
-    naddr = ((dst - 1)->f.j.inst_index << 2) | (dst->addr & 0xF0000000);
+    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
     gen_jump_out_to(naddr);
 #endif
@@ -502,7 +523,8 @@ void genjal_idle()
 #ifdef INTERPRET_JAL_IDLE
     gencallinterp((uintptr_t)JAL_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)JAL_IDLE, 1);
@@ -513,7 +535,7 @@ void genjal_idle()
     sub_reg32_m32(EAX, (void *)(&core_Count));
     cmp_reg32_imm8(EAX, 3);
     jbe_rj(0);
-    int32_t j = code_length - 1;
+    int32_t j = g_dynarec.assembler.code_length - 1;
 
     and_eax_imm32(0xFFFFFFFC);
     add_m32_reg32((void *)(&core_Count), EAX);
@@ -525,8 +547,8 @@ void genjal_idle()
 
 static bool gen_equality_with_zero(X64Condition condition)
 {
-    const auto *rs = dst->f.i.rs;
-    const auto *rt = dst->f.i.rt;
+    const auto *rs = g_recomp.dst->f.i.rs;
+    const auto *rt = g_recomp.dst->f.i.rt;
     if (rs != g_r4300.reg && rt != g_r4300.reg) return false;
     if (rs == rt)
     {
@@ -554,31 +576,31 @@ void genbeq_test()
 {
     if (gen_equality_with_zero(X64Condition::Equal)) return;
 
-    int32_t rs_64bit = is64((uintptr_t)dst->f.i.rs);
-    int32_t rt_64bit = is64((uintptr_t)dst->f.i.rt);
+    int32_t rs_64bit = is64((uintptr_t)g_recomp.dst->f.i.rs);
+    int32_t rt_64bit = is64((uintptr_t)g_recomp.dst->f.i.rt);
 
     if (!rs_64bit && !rt_64bit)
     {
-        int32_t rs = allocate_register((uintptr_t)dst->f.i.rs);
-        int32_t rt = allocate_register((uintptr_t)dst->f.i.rt);
+        int32_t rs = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
+        int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.i.rt);
 
         cmp_reg32_reg32(rs, rt);
         set_reg8_cc(branch_result_reg, X64Condition::Equal);
     }
     else if (rs_64bit == -1)
     {
-        int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.i.rt);
-        int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.i.rt);
+        int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
+        int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
 
-        cmp_reg32_m32(rt1, (uint32_t *)dst->f.i.rs);
+        cmp_reg32_m32(rt1, (uint32_t *)g_recomp.dst->f.i.rs);
         jne_rj(0);
-        int32_t j1 = code_length - 1;
-        cmp_reg32_m32(rt2, ((uint32_t *)dst->f.i.rs) + 1);
+        int32_t j1 = g_dynarec.assembler.code_length - 1;
+        cmp_reg32_m32(rt2, ((uint32_t *)g_recomp.dst->f.i.rs) + 1);
         jne_rj(0);
-        int32_t j2 = code_length - 1;
+        int32_t j2 = g_dynarec.assembler.code_length - 1;
         mov_reg8_imm8(branch_result_reg, 1);
         jmp_imm_short(0);
-        int32_t je = code_length - 1;
+        int32_t je = g_dynarec.assembler.code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
         xor_reg32_reg32(branch_result_reg, branch_result_reg);
@@ -586,18 +608,18 @@ void genbeq_test()
     }
     else if (rt_64bit == -1)
     {
-        int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-        int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
+        int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+        int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
 
-        cmp_reg32_m32(rs1, (uint32_t *)dst->f.i.rt);
+        cmp_reg32_m32(rs1, (uint32_t *)g_recomp.dst->f.i.rt);
         jne_rj(0);
-        int32_t j1 = code_length - 1;
-        cmp_reg32_m32(rs2, ((uint32_t *)dst->f.i.rt) + 1);
+        int32_t j1 = g_dynarec.assembler.code_length - 1;
+        cmp_reg32_m32(rs2, ((uint32_t *)g_recomp.dst->f.i.rt) + 1);
         jne_rj(0);
-        int32_t j2 = code_length - 1;
+        int32_t j2 = g_dynarec.assembler.code_length - 1;
         mov_reg8_imm8(branch_result_reg, 1);
         jmp_imm_short(0);
-        int32_t je = code_length - 1;
+        int32_t je = g_dynarec.assembler.code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
         xor_reg32_reg32(branch_result_reg, branch_result_reg);
@@ -608,27 +630,27 @@ void genbeq_test()
         int32_t rs1, rs2, rt1, rt2;
         if (!rs_64bit)
         {
-            rt1 = allocate_64_register1((uintptr_t)dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)dst->f.i.rt);
-            rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
+            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
+            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
+            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
         }
         else
         {
-            rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
-            rt1 = allocate_64_register1((uintptr_t)dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)dst->f.i.rt);
+            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
+            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
+            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
         }
         cmp_reg32_reg32(rs1, rt1);
         jne_rj(0);
-        int32_t j1 = code_length - 1;
+        int32_t j1 = g_dynarec.assembler.code_length - 1;
         cmp_reg32_reg32(rs2, rt2);
         jne_rj(0);
-        int32_t j2 = code_length - 1;
+        int32_t j2 = g_dynarec.assembler.code_length - 1;
         mov_reg8_imm8(branch_result_reg, 1);
         jmp_imm_short(0);
-        int32_t je = code_length - 1;
+        int32_t je = g_dynarec.assembler.code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
         xor_reg32_reg32(branch_result_reg, branch_result_reg);
@@ -640,17 +662,17 @@ void gentest()
 {
     test_reg8(branch_result_reg);
     je_rj(0);
-    const int32_t skip = code_length - 1;
-    mov_m32_imm32((void *)(&g_r4300.last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
-    // Explicit target addr via fake_instr, not &block[slot]: an x64 block slot can be
+    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    // Explicit target addr via g_codegeni.fake_instr, not &block[slot]: an x64 block slot can be
     // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
-    gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
-    jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
+    gencheck_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
     rj_patch(skip);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), dst->addr + 4);
-    gencheck_interrupt_out(dst->addr + 4);
-    jmp(dst->addr + 4);
+    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
+    gencheck_interrupt_out(g_recomp.dst->addr + 4);
+    jmp(g_recomp.dst->addr + 4);
 }
 
 void genbeq()
@@ -658,7 +680,8 @@ void genbeq()
 #ifdef INTERPRET_BEQ
     gencallinterp((uintptr_t)BEQ, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BEQ, 1);
@@ -675,13 +698,13 @@ void gentest_out()
 {
     test_reg8(branch_result_reg);
     je_near_rj(0);
-    const int32_t skip = code_length - 4;
-    gen_jump_out_to(dst->addr + (dst - 1)->f.i.immediate * 4);
+    const int32_t skip = g_dynarec.assembler.code_length - 4;
+    gen_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
     patch_local_je(skip);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), dst->addr + 4);
-    gencheck_interrupt_out(dst->addr + 4);
-    jmp(dst->addr + 4);
+    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
+    gencheck_interrupt_out(g_recomp.dst->addr + 4);
+    jmp(g_recomp.dst->addr + 4);
 }
 
 void genbeq_out()
@@ -689,7 +712,8 @@ void genbeq_out()
 #ifdef INTERPRET_BEQ_OUT
     gencallinterp((uintptr_t)BEQ_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BEQ_OUT, 1);
@@ -711,13 +735,13 @@ void gentest_idle()
 
     test_reg8(branch_result_reg);
     je_rj(0);
-    const int32_t skip = code_length - 1;
+    const int32_t skip = g_dynarec.assembler.code_length - 1;
 
     mov_reg32_m32(reg, (void *)(&g_r4300.next_interrupt));
     sub_reg32_m32(reg, (void *)(&core_Count));
     cmp_reg32_imm8(reg, 3);
     jbe_rj(0);
-    int32_t j = code_length - 1;
+    int32_t j = g_dynarec.assembler.code_length - 1;
 
     and_reg32_imm32(reg, 0xFFFFFFFC);
     add_m32_reg32((void *)(&core_Count), reg);
@@ -731,7 +755,8 @@ void genbeq_idle()
 #ifdef INTERPRET_BEQ_IDLE
     gencallinterp((uintptr_t)BEQ_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BEQ_IDLE, 1);
@@ -748,31 +773,31 @@ void genbne_test()
 {
     if (gen_equality_with_zero(X64Condition::NotEqual)) return;
 
-    int32_t rs_64bit = is64((uintptr_t)dst->f.i.rs);
-    int32_t rt_64bit = is64((uintptr_t)dst->f.i.rt);
+    int32_t rs_64bit = is64((uintptr_t)g_recomp.dst->f.i.rs);
+    int32_t rt_64bit = is64((uintptr_t)g_recomp.dst->f.i.rt);
 
     if (!rs_64bit && !rt_64bit)
     {
-        int32_t rs = allocate_register((uintptr_t)dst->f.i.rs);
-        int32_t rt = allocate_register((uintptr_t)dst->f.i.rt);
+        int32_t rs = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
+        int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.i.rt);
 
         cmp_reg32_reg32(rs, rt);
         set_reg8_cc(branch_result_reg, X64Condition::NotEqual);
     }
     else if (rs_64bit == -1)
     {
-        int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.i.rt);
-        int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.i.rt);
+        int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
+        int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
 
-        cmp_reg32_m32(rt1, (uint32_t *)dst->f.i.rs);
+        cmp_reg32_m32(rt1, (uint32_t *)g_recomp.dst->f.i.rs);
         jne_rj(0);
-        int32_t j1 = code_length - 1;
-        cmp_reg32_m32(rt2, ((uint32_t *)dst->f.i.rs) + 1);
+        int32_t j1 = g_dynarec.assembler.code_length - 1;
+        cmp_reg32_m32(rt2, ((uint32_t *)g_recomp.dst->f.i.rs) + 1);
         jne_rj(0);
-        int32_t j2 = code_length - 1;
+        int32_t j2 = g_dynarec.assembler.code_length - 1;
         xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
-        int32_t je = code_length - 1;
+        int32_t je = g_dynarec.assembler.code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
         mov_reg8_imm8(branch_result_reg, 1);
@@ -780,18 +805,18 @@ void genbne_test()
     }
     else if (rt_64bit == -1)
     {
-        int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-        int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
+        int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+        int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
 
-        cmp_reg32_m32(rs1, (uint32_t *)dst->f.i.rt);
+        cmp_reg32_m32(rs1, (uint32_t *)g_recomp.dst->f.i.rt);
         jne_rj(0);
-        int32_t j1 = code_length - 1;
-        cmp_reg32_m32(rs2, ((uint32_t *)dst->f.i.rt) + 1);
+        int32_t j1 = g_dynarec.assembler.code_length - 1;
+        cmp_reg32_m32(rs2, ((uint32_t *)g_recomp.dst->f.i.rt) + 1);
         jne_rj(0);
-        int32_t j2 = code_length - 1;
+        int32_t j2 = g_dynarec.assembler.code_length - 1;
         xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
-        int32_t je = code_length - 1;
+        int32_t je = g_dynarec.assembler.code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
         mov_reg8_imm8(branch_result_reg, 1);
@@ -802,27 +827,27 @@ void genbne_test()
         int32_t rs1, rs2, rt1, rt2;
         if (!rs_64bit)
         {
-            rt1 = allocate_64_register1((uintptr_t)dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)dst->f.i.rt);
-            rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
+            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
+            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
+            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
         }
         else
         {
-            rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
-            rt1 = allocate_64_register1((uintptr_t)dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)dst->f.i.rt);
+            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
+            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
+            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
         }
         cmp_reg32_reg32(rs1, rt1);
         jne_rj(0);
-        int32_t j1 = code_length - 1;
+        int32_t j1 = g_dynarec.assembler.code_length - 1;
         cmp_reg32_reg32(rs2, rt2);
         jne_rj(0);
-        int32_t j2 = code_length - 1;
+        int32_t j2 = g_dynarec.assembler.code_length - 1;
         xor_reg32_reg32(branch_result_reg, branch_result_reg);
         jmp_imm_short(0);
-        int32_t je = code_length - 1;
+        int32_t je = g_dynarec.assembler.code_length - 1;
         rj_patch(j1);
         rj_patch(j2);
         mov_reg8_imm8(branch_result_reg, 1);
@@ -835,7 +860,8 @@ void genbne()
 #ifdef INTERPRET_BNE
     gencallinterp((uintptr_t)BNE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BNE, 1);
@@ -853,7 +879,8 @@ void genbne_out()
 #ifdef INTERPRET_BNE_OUT
     gencallinterp((uintptr_t)BNE_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BNE_OUT, 1);
@@ -871,7 +898,8 @@ void genbne_idle()
 #ifdef INTERPRET_BNE_IDLE
     gencallinterp((uintptr_t)BNE_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BNE_IDLE, 1);
@@ -886,7 +914,7 @@ void genbne_idle()
 
 static void gen_compare_zero(X64Condition condition)
 {
-    const auto source = reinterpret_cast<uintptr_t>(dst->f.i.rs);
+    const auto source = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs);
     const auto width = is64(source);
     if (width == 0)
     {
@@ -894,7 +922,7 @@ static void gen_compare_zero(X64Condition condition)
     }
     else if (width == -1)
     {
-        mov_reg64_m64(R10, dst->f.i.rs);
+        mov_reg64_m64(R10, g_recomp.dst->f.i.rs);
         test_reg64(R10);
     }
     else
@@ -916,7 +944,8 @@ void genblez()
 #ifdef INTERPRET_BLEZ
     gencallinterp((uintptr_t)BLEZ, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BLEZ, 1);
@@ -934,7 +963,8 @@ void genblez_out()
 #ifdef INTERPRET_BLEZ_OUT
     gencallinterp((uintptr_t)BLEZ_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BLEZ_OUT, 1);
@@ -952,7 +982,8 @@ void genblez_idle()
 #ifdef INTERPRET_BLEZ_IDLE
     gencallinterp((uintptr_t)BLEZ_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BLEZ_IDLE, 1);
@@ -975,7 +1006,8 @@ void genbgtz()
 #ifdef INTERPRET_BGTZ
     gencallinterp((uintptr_t)BGTZ, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BGTZ, 1);
@@ -993,7 +1025,8 @@ void genbgtz_out()
 #ifdef INTERPRET_BGTZ_OUT
     gencallinterp((uintptr_t)BGTZ_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BGTZ_OUT, 1);
@@ -1011,7 +1044,8 @@ void genbgtz_idle()
 #ifdef INTERPRET_BGTZ_IDLE
     gencallinterp((uintptr_t)BGTZ_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BGTZ_IDLE, 1);
@@ -1026,9 +1060,9 @@ void genbgtz_idle()
 
 static void gen_add_imm32()
 {
-    const auto imm = dst->f.i.immediate;
-    const auto result = reinterpret_cast<uintptr_t>(dst->f.i.rt);
-    if (dst->f.i.rs == g_r4300.reg)
+    const auto imm = g_recomp.dst->f.i.immediate;
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    if (g_recomp.dst->f.i.rs == g_r4300.reg)
     {
         const auto rt = allocate_register_w(result);
         if (imm)
@@ -1038,7 +1072,7 @@ static void gen_add_imm32()
         return;
     }
 
-    const auto rs = allocate_register(reinterpret_cast<uintptr_t>(dst->f.i.rs));
+    const auto rs = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs));
     const auto rt = allocate_register_w(result);
     if (!imm)
         mov_reg32_reg32(rt, rs);
@@ -1071,14 +1105,14 @@ void genslti()
 #ifdef INTERPRET_SLTI
     gencallinterp((uintptr_t)SLTI, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
-    int32_t rt = allocate_register_w((uintptr_t)dst->f.i.rt);
-    int64_t imm = (int64_t)dst->f.i.immediate;
+    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
+    int32_t rt = allocate_register_w((uintptr_t)g_recomp.dst->f.i.rt);
+    int64_t imm = (int64_t)g_recomp.dst->f.i.immediate;
 
     cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
     jne_rj(0);
-    const int32_t high_differs = code_length - 1;
+    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
     cmp_reg32_imm32(rs1, (uint32_t)imm);
     rj_patch(high_differs);
     set_reg32_cc(rt, X64Condition::Less);
@@ -1090,14 +1124,14 @@ void gensltiu()
 #ifdef INTERPRET_SLTIU
     gencallinterp((uintptr_t)SLTIU, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.i.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.i.rs);
-    int32_t rt = allocate_register_w((uintptr_t)dst->f.i.rt);
-    int64_t imm = (int64_t)dst->f.i.immediate;
+    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
+    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
+    int32_t rt = allocate_register_w((uintptr_t)g_recomp.dst->f.i.rt);
+    int64_t imm = (int64_t)g_recomp.dst->f.i.immediate;
 
     cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
     jne_rj(0);
-    const int32_t high_differs = code_length - 1;
+    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
     cmp_reg32_imm32(rs1, (uint32_t)imm);
     rj_patch(high_differs);
     set_reg32_cc(rt, X64Condition::Below);
@@ -1109,16 +1143,16 @@ void genandi()
 #ifdef INTERPRET_ANDI
     gencallinterp((uintptr_t)ANDI, 0);
 #else
-    const auto result = reinterpret_cast<uintptr_t>(dst->f.i.rt);
-    const auto imm = static_cast<uint16_t>(dst->f.i.immediate);
-    if (dst->f.i.rs == g_r4300.reg || !imm)
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    const auto imm = static_cast<uint16_t>(g_recomp.dst->f.i.immediate);
+    if (g_recomp.dst->f.i.rs == g_r4300.reg || !imm)
     {
         const auto rt = allocate_register_w(result);
         xor_reg32_reg32(rt, rt);
         return;
     }
 
-    const auto rs = allocate_register(reinterpret_cast<uintptr_t>(dst->f.i.rs));
+    const auto rs = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs));
     const auto rt = allocate_register_w(result);
     mov_reg32_reg32(rt, rs);
     and_reg32_imm32(rt, imm);
@@ -1127,9 +1161,9 @@ void genandi()
 
 static void gen_alu_imm64(int32_t imm, auto emit, bool add = false)
 {
-    const auto result = reinterpret_cast<uintptr_t>(dst->f.i.rt);
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
     int32_t low, high;
-    if (dst->f.i.rs == g_r4300.reg)
+    if (g_recomp.dst->f.i.rs == g_r4300.reg)
     {
         allocate_64_register_overwrite(result, low, high);
         if (imm)
@@ -1144,7 +1178,7 @@ static void gen_alu_imm64(int32_t imm, auto emit, bool add = false)
         return;
     }
 
-    const auto source = reinterpret_cast<uintptr_t>(dst->f.i.rs);
+    const auto source = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs);
     const auto source_low = allocate_64_register1(source);
     const auto source_high = allocate_64_register2(source);
     allocate_64_register_overwrite(result, low, high);
@@ -1162,7 +1196,7 @@ void genori()
 #ifdef INTERPRET_ORI
     gencallinterp((uintptr_t)ORI, 0);
 #else
-    gen_alu_imm64(static_cast<uint16_t>(dst->f.i.immediate), or_reg32_imm32);
+    gen_alu_imm64(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), or_reg32_imm32);
 #endif
 }
 
@@ -1171,7 +1205,7 @@ void genxori()
 #ifdef INTERPRET_XORI
     gencallinterp((uintptr_t)XORI, 0);
 #else
-    gen_alu_imm64(static_cast<uint16_t>(dst->f.i.immediate), xor_reg32_imm32);
+    gen_alu_imm64(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), xor_reg32_imm32);
 #endif
 }
 
@@ -1180,9 +1214,9 @@ void genlui()
 #ifdef INTERPRET_LUI
     gencallinterp((uintptr_t)LUI, 0);
 #else
-    int32_t rt = allocate_register_w((uintptr_t)dst->f.i.rt);
+    int32_t rt = allocate_register_w((uintptr_t)g_recomp.dst->f.i.rt);
 
-    mov_reg32_imm32(rt, (uint32_t)dst->f.i.immediate << 16);
+    mov_reg32_imm32(rt, (uint32_t)g_recomp.dst->f.i.immediate << 16);
 #endif
 }
 
@@ -1190,19 +1224,19 @@ void gentestl()
 {
     test_reg8(branch_result_reg);
     je_near_rj(0);
-    const int32_t skip = code_length - 4;
+    const int32_t skip = g_dynarec.assembler.code_length - 4;
     gendelayslot();
-    mov_m32_imm32((void *)(&g_r4300.last_addr), dst->addr + (dst - 1)->f.i.immediate * 4);
-    // Explicit target addr via fake_instr, not &block[slot]: an x64 block slot can be
+    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    // Explicit target addr via g_codegeni.fake_instr, not &block[slot]: an x64 block slot can be
     // uninitialised (addr 0) -> PC->addr=0 -> Count/EPC corruption on interrupt delivery.
-    gencheck_interrupt_out(dst->addr + (dst - 1)->f.i.immediate * 4);
-    jmp(dst->addr + (dst - 1)->f.i.immediate * 4);
+    gencheck_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    patch_local_je(skip, dst);
-    genupdate_count(dst->addr - 4);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), dst->addr + 4);
-    gencheck_interrupt_out(dst->addr + 4);
-    jmp(dst->addr + 4);
+    patch_local_je(skip, g_recomp.dst);
+    genupdate_count(g_recomp.dst->addr - 4);
+    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
+    gencheck_interrupt_out(g_recomp.dst->addr + 4);
+    jmp(g_recomp.dst->addr + 4);
 }
 
 void genbeql()
@@ -1210,7 +1244,8 @@ void genbeql()
 #ifdef INTERPRET_BEQL
     gencallinterp((uintptr_t)BEQL, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BEQL, 1);
@@ -1227,15 +1262,15 @@ void gentestl_out()
 {
     test_reg8(branch_result_reg);
     je_near_rj(0);
-    const int32_t skip = code_length - 4;
+    const int32_t skip = g_dynarec.assembler.code_length - 4;
     gendelayslot();
-    gen_jump_out_to(dst->addr + (dst - 1)->f.i.immediate * 4);
+    gen_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    patch_local_je(skip, dst);
-    genupdate_count(dst->addr - 4);
-    mov_m32_imm32((void *)(&g_r4300.last_addr), dst->addr + 4);
-    gencheck_interrupt_out(dst->addr + 4);
-    jmp(dst->addr + 4);
+    patch_local_je(skip, g_recomp.dst);
+    genupdate_count(g_recomp.dst->addr - 4);
+    mov_m32_imm32((void *)(&g_r4300.last_addr), g_recomp.dst->addr + 4);
+    gencheck_interrupt_out(g_recomp.dst->addr + 4);
+    jmp(g_recomp.dst->addr + 4);
 }
 
 void genbeql_out()
@@ -1243,7 +1278,8 @@ void genbeql_out()
 #ifdef INTERPRET_BEQL_OUT
     gencallinterp((uintptr_t)BEQL_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BEQL_OUT, 1);
@@ -1261,7 +1297,8 @@ void genbeql_idle()
 #ifdef INTERPRET_BEQL_IDLE
     gencallinterp((uintptr_t)BEQL_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BEQL_IDLE, 1);
@@ -1279,7 +1316,8 @@ void genbnel()
 #ifdef INTERPRET_BNEL
     gencallinterp((uintptr_t)BNEL, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BNEL, 1);
@@ -1297,7 +1335,8 @@ void genbnel_out()
 #ifdef INTERPRET_BNEL_OUT
     gencallinterp((uintptr_t)BNEL_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BNEL_OUT, 1);
@@ -1315,7 +1354,8 @@ void genbnel_idle()
 #ifdef INTERPRET_BNEL_IDLE
     gencallinterp((uintptr_t)BNEL_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BNEL_IDLE, 1);
@@ -1333,7 +1373,8 @@ void genblezl()
 #ifdef INTERPRET_BLEZL
     gencallinterp((uintptr_t)BLEZL, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BLEZL, 1);
@@ -1351,7 +1392,8 @@ void genblezl_out()
 #ifdef INTERPRET_BLEZL_OUT
     gencallinterp((uintptr_t)BLEZL_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BLEZL_OUT, 1);
@@ -1369,7 +1411,8 @@ void genblezl_idle()
 #ifdef INTERPRET_BLEZL_IDLE
     gencallinterp((uintptr_t)BLEZL_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BLEZL_IDLE, 1);
@@ -1387,7 +1430,8 @@ void genbgtzl()
 #ifdef INTERPRET_BGTZL
     gencallinterp((uintptr_t)BGTZL, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BGTZL, 1);
@@ -1405,7 +1449,8 @@ void genbgtzl_out()
 #ifdef INTERPRET_BGTZL_OUT
     gencallinterp((uintptr_t)BGTZL_OUT, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BGTZL_OUT, 1);
@@ -1423,7 +1468,8 @@ void genbgtzl_idle()
 #ifdef INTERPRET_BGTZL_IDLE
     gencallinterp((uintptr_t)BGTZL_IDLE, 1);
 #else
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
+    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
+            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
         gencallinterp((uintptr_t)BGTZL_IDLE, 1);
@@ -1441,7 +1487,7 @@ void gendaddi()
 #ifdef INTERPRET_DADDI
     gencallinterp((uintptr_t)DADDI, 0);
 #else
-    gen_alu_imm64(dst->f.i.immediate, add_reg32_imm32, true);
+    gen_alu_imm64(g_recomp.dst->f.i.immediate, add_reg32_imm32, true);
 #endif
 }
 
@@ -1450,7 +1496,7 @@ void gendaddiu()
 #ifdef INTERPRET_DADDIU
     gencallinterp((uintptr_t)DADDIU, 0);
 #else
-    gen_alu_imm64(dst->f.i.immediate, add_reg32_imm32, true);
+    gen_alu_imm64(g_recomp.dst->f.i.immediate, add_reg32_imm32, true);
 #endif
 }
 
@@ -1519,12 +1565,12 @@ static void gen_memory_handler_call(MemoryHandler *handlers)
 // Use R8/R9 as scratch so normal register allocation continues across the RDRAM path.
 static void gen_integer_load(MemorySize size, bool sign_extend, MemoryHandler *handlers, MemoryHandler rdram_handler)
 {
-    const auto target = (uintptr_t)dst->f.i.rt;
-    const auto base = allocate_register((uintptr_t)dst->f.i.rs);
-    lea_reg32_reg32_imm32(R8, base, dst->f.i.immediate);
+    const auto target = (uintptr_t)g_recomp.dst->f.i.rt;
+    const auto base = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
+    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     gen_rdram_test(handlers, rdram_handler);
     jne_near_rj(0);
-    const int32_t slow = code_length - 4;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
 
     gen_rdram_offset();
     switch (size)
@@ -1552,9 +1598,9 @@ static void gen_integer_load(MemorySize size, bool sign_extend, MemoryHandler *h
         break;
     }
 
-    const int32_t continuation = code_length;
+    const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
-    mov_m64_imm64(&g_r4300.PC, (uintptr_t)(dst + 1));
+    mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
     mov_m32_reg32(&g_r4300.address, R8);
     mov_m64_imm64(&g_r4300.rdword, target);
     gen_memory_handler_call(handlers);
@@ -1606,14 +1652,14 @@ static void gen_integer_load(MemorySize size, bool sign_extend, MemoryHandler *h
 
 static void gen_integer_store(MemorySize size, MemoryHandler *handlers, MemoryHandler rdram_handler)
 {
-    const auto base = allocate_register((uintptr_t)dst->f.i.rs);
-    lea_reg32_reg32_imm32(R8, base, dst->f.i.immediate);
-    const auto target = (uintptr_t)dst->f.i.rt;
+    const auto base = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
+    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
+    const auto target = (uintptr_t)g_recomp.dst->f.i.rt;
     const auto low = size == MemorySize::Doubleword ? allocate_64_register1(target) : allocate_register(target);
     const auto high = size == MemorySize::Doubleword ? allocate_64_register2(target) : -1;
     gen_rdram_test(handlers, rdram_handler);
     jne_near_rj(0);
-    const int32_t slow = code_length - 4;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
 
     gen_rdram_offset();
     switch (size)
@@ -1635,7 +1681,7 @@ static void gen_integer_store(MemorySize size, MemoryHandler *handlers, MemoryHa
         break;
     }
 
-    const int32_t continuation = code_length;
+    const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
     mov_m32_reg32(&g_r4300.address, R8);
     switch (size)
@@ -1654,7 +1700,7 @@ static void gen_integer_store(MemorySize size, MemoryHandler *handlers, MemoryHa
         mov_m32_reg32((uint32_t *)&g_r4300.dword + 1, high);
         break;
     }
-    mov_m64_imm64(&g_r4300.PC, (uintptr_t)(dst + 1));
+    mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
     gen_memory_handler_call(handlers);
     reload_registers_after_call();
     mov_reg32_m32(R8, &g_r4300.address);
@@ -1781,7 +1827,7 @@ void gencheck_cop1_unusable()
     simplify_access();
     test_m32_imm32((uint32_t *)&core_Status, 0x20000000);
     jne_rj(0);
-    const int32_t skip = code_length - 1;
+    const int32_t skip = g_dynarec.assembler.code_length - 1;
 
     gencallinterp((uintptr_t)check_cop1_unusable, 0);
 
@@ -1795,8 +1841,8 @@ void genlwc1()
 #else
     gencheck_cop1_unusable();
 
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[dst->f.lf.base]));
-    add_eax_imm32((int32_t)dst->f.lf.offset);
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
     mov_reg32_reg32(EBX, EAX);
     if (g_r4300.fast_memory)
     {
@@ -1810,17 +1856,17 @@ void genlwc1()
         cmp_reg32_imm32(EAX, (uintptr_t)read_rdram);
     }
     jne_near_rj(0);
-    const int32_t slow = code_length - 4;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
 
     and_reg32_imm32(EBX, 0x7FFFFF);
     mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)g_r4300.rdram);
-    mov_reg64_m64(EBX, (void *)(&g_r4300.reg_cop1_simple[dst->f.lf.ft])); // 64-bit: this is a float* pointer
+    mov_reg64_m64(EBX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft])); // 64-bit: this is a float* pointer
     mov_preg32_reg32(EBX, EAX);
 
-    const int32_t continuation = code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst + 1));
+    const int32_t continuation = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
     mov_m32_reg32((void *)(&g_r4300.address), EBX);
-    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_simple[dst->f.lf.ft])); // 64-bit: this is a float* pointer
+    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft])); // 64-bit: this is a float* pointer
     mov_m64_reg64((void *)(&g_r4300.rdword), EDX);
     shr_reg32_imm8(EBX, 16);
     mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)g_r4300.readmem);
@@ -1836,8 +1882,8 @@ void genldc1()
 #else
     gencheck_cop1_unusable();
 
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[dst->f.lf.base]));
-    add_eax_imm32((int32_t)dst->f.lf.offset);
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
     mov_reg32_reg32(EBX, EAX);
     if (g_r4300.fast_memory)
     {
@@ -1851,19 +1897,19 @@ void genldc1()
         cmp_reg32_imm32(EAX, (uintptr_t)read_rdramd);
     }
     jne_near_rj(0);
-    const int32_t slow = code_length - 4;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
 
     and_reg32_imm32(EBX, 0x7FFFFF);
     mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)g_r4300.rdram + 4);
     mov_reg32_preg32pimm32_r11(ECX, EBX, (uintptr_t)g_r4300.rdram);
-    mov_reg64_m64(EBX, (void *)(&g_r4300.reg_cop1_double[dst->f.lf.ft])); // 64-bit: this is a double* pointer
+    mov_reg64_m64(EBX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])); // 64-bit: this is a double* pointer
     mov_preg32_reg32(EBX, EAX);
     mov_preg32pimm32_reg32(EBX, 4, ECX);
 
-    const int32_t continuation = code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst + 1));
+    const int32_t continuation = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
     mov_m32_reg32((void *)(&g_r4300.address), EBX);
-    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_double[dst->f.lf.ft])); // 64-bit: this is a double* pointer
+    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])); // 64-bit: this is a double* pointer
     mov_m64_reg64((void *)(&g_r4300.rdword), EDX);
     shr_reg32_imm8(EBX, 16);
     mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)g_r4300.readmemd);
@@ -1892,10 +1938,10 @@ void genswc1()
 #else
     gencheck_cop1_unusable();
 
-    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_simple[dst->f.lf.ft])); // 64-bit: this is a float* pointer
+    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft])); // 64-bit: this is a float* pointer
     mov_reg32_preg32(ECX, EDX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[dst->f.lf.base]));
-    add_eax_imm32((int32_t)dst->f.lf.offset);
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
     mov_reg32_reg32(EBX, EAX);
     if (g_r4300.fast_memory)
     {
@@ -1909,14 +1955,14 @@ void genswc1()
         cmp_reg32_imm32(EAX, (uintptr_t)write_rdram);
     }
     jne_near_rj(0);
-    const int32_t slow = code_length - 4;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(EAX, EBX);
     and_reg32_imm32(EBX, 0x7FFFFF);
     mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)g_r4300.rdram, ECX);
 
-    const int32_t continuation = code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst + 1));
+    const int32_t continuation = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
     mov_m32_reg32((void *)(&g_r4300.address), EBX);
     mov_m32_reg32((void *)(&g_r4300.word), ECX);
     shr_reg32_imm8(EBX, 16);
@@ -1937,11 +1983,11 @@ void gensdc1()
 #else
     gencheck_cop1_unusable();
 
-    mov_reg64_m64(ESI, (void *)(&g_r4300.reg_cop1_double[dst->f.lf.ft])); // 64-bit: this is a double* pointer
+    mov_reg64_m64(ESI, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])); // 64-bit: this is a double* pointer
     mov_reg32_preg32(ECX, ESI);
     mov_reg32_preg32pimm32(EDX, ESI, 4);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[dst->f.lf.base]));
-    add_eax_imm32((int32_t)dst->f.lf.offset);
+    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
     mov_reg32_reg32(EBX, EAX);
     if (g_r4300.fast_memory)
     {
@@ -1955,15 +2001,15 @@ void gensdc1()
         cmp_reg32_imm32(EAX, (uintptr_t)write_rdramd);
     }
     jne_near_rj(0);
-    const int32_t slow = code_length - 4;
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(EAX, EBX);
     and_reg32_imm32(EBX, 0x7FFFFF);
     mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)g_r4300.rdram + 4, ECX);
     mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)g_r4300.rdram, EDX);
 
-    const int32_t continuation = code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(dst + 1));
+    const int32_t continuation = g_dynarec.assembler.code_length;
+    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
     mov_m32_reg32((void *)(&g_r4300.address), EBX);
     mov_m32_reg32((void *)(&g_r4300.dword), ECX);
     mov_m32_reg32((uint32_t *)(&g_r4300.dword) + 1, EDX);

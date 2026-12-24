@@ -22,15 +22,33 @@
 
 // NOTE: dynarec isn't compatible with the game debugger
 
-static unsigned char *jump_thunk;
-
+namespace
+{
 struct ResumeTarget
 {
     uintptr_t base;
     const uintptr_t *offset;
 };
-static volatile ResumeTarget dyna_resume_target;
 static_assert(offsetof(ResumeTarget, offset) == 8);
+
+struct RJumpInternal
+{
+    unsigned char *jump_thunk{};
+    volatile ResumeTarget resume_target{};
+    void (*enter)(void (*code)()){};
+
+#ifdef _WIN32
+    CONTEXT context{};
+#else
+    jmp_buf context{};
+#endif
+
+    // RtlCaptureContext returns through the same instruction on entry and resume.
+    volatile bool stopped{};
+};
+
+RJumpInternal g_rjumpi;
+} // namespace
 
 void dyna_jump()
 {
@@ -57,60 +75,45 @@ void dyna_jump()
 
     if (cur->reg_cache_infos.need_map)
     {
-        dyna_resume_target.base = reinterpret_cast<uintptr_t>(cur->reg_cache_infos.jump_wrapper);
-        dyna_resume_target.offset = nullptr;
+        g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(cur->reg_cache_infos.jump_wrapper);
+        g_rjumpi.resume_target.offset = nullptr;
     }
     else
     {
-        dyna_resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
-        dyna_resume_target.offset = &cur->local_addr;
+        g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
+        g_rjumpi.resume_target.offset = &cur->local_addr;
     }
-    *return_address = reinterpret_cast<uintptr_t>(jump_thunk);
+    *g_dynarec.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
 // dyna_stop() jumps out of recompiled code back to dyna_start() over the intervening JIT/C frames.
 // MSVC x64 longjmp can't be used: it unwinds via RtlUnwindEx, which walks SEH tables that
 // recompiled code / thunks don't register -> faults. RtlRestoreContext restores registers without
 // unwinding, which is what we want. Nothing is cleaned up, so dynarec callouts must not throw.
-namespace
-{
-#ifdef _WIN32
-CONTEXT g_dyna_ctx;
-#else
-jmp_buf g_dyna_ctx;
-#endif
-
-// RtlCaptureContext, unlike setjmp, gives no way to tell a resume apart from the
-// initial call, so the distinction is carried in memory. Written before the context is
-// restored, hence volatile.
-volatile bool g_dyna_stopped;
-} // namespace
 
 // Saves the resume point. Like setjmp, this returns twice: false on the initial call and
 // true once dyna_restore_context() jumps back to it. Must be a macro for the same reason
 // setjmp is one — the save has to happen in the caller's own frame.
 #ifdef _WIN32
-#define dyna_save_context() (RtlCaptureContext(&g_dyna_ctx), (bool)g_dyna_stopped)
+#define dyna_save_context() (RtlCaptureContext(&g_rjumpi.context), (bool)g_rjumpi.stopped)
 #else
-#define dyna_save_context() (setjmp(g_dyna_ctx) != 0)
+#define dyna_save_context() (setjmp(g_rjumpi.context) != 0)
 #endif
 
 [[noreturn]] static void dyna_restore_context() noexcept
 {
 #ifdef _WIN32
-    RtlRestoreContext(&g_dyna_ctx, nullptr);
+    RtlRestoreContext(&g_rjumpi.context, nullptr);
     std::unreachable(); // RtlRestoreContext isn't declared noreturn, but never comes back
 #else
-    longjmp(g_dyna_ctx, 1);
+    longjmp(g_rjumpi.context, 1);
 #endif
 }
-
-static void (*dynarec_enter)(void (*code)()) = nullptr;
 
 static void build_dynarec_enter()
 {
     unsigned char *p = (unsigned char *)malloc_exec(96);
-    dynarec_enter = (void (*)(void (*)()))p;
+    g_rjumpi.enter = (void (*)(void (*)()))p;
 
     constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
     for (const int32_t host : saved)
@@ -155,13 +158,13 @@ static void build_dynarec_enter()
     // ret   (C3)
     *p++ = 0xC3;
 
-    jump_thunk = p;
+    g_rjumpi.jump_thunk = p;
     // add rsp, 8
     for (const unsigned char byte : {0x48, 0x83, 0xC4, 0x08}) *p++ = byte;
-    // mov r11, &dyna_resume_target
+    // mov r11, &g_rjumpi.resume_target
     *p++ = 0x49;
     *p++ = 0xBB;
-    const auto target_slot = reinterpret_cast<uintptr_t>(&dyna_resume_target);
+    const auto target_slot = reinterpret_cast<uintptr_t>(&g_rjumpi.resume_target);
     for (int i = 0; i < 8; ++i) *p++ = static_cast<unsigned char>(target_slot >> (i * 8));
     constexpr unsigned char resume[] = {
         0x4D,
@@ -194,18 +197,18 @@ void dyna_start(void (*code)())
     g_r4300.core_executing = true;
     g_core->callbacks.core_executing_changed(g_r4300.core_executing);
 
-    g_dyna_stopped = false;
+    g_rjumpi.stopped = false;
 
-    if (!dynarec_enter) build_dynarec_enter();
+    if (!g_rjumpi.enter) build_dynarec_enter();
 
     if (!dyna_save_context())
     {
-        dynarec_enter(code);
+        g_rjumpi.enter(code);
     }
 }
 
 void dyna_stop()
 {
-    g_dyna_stopped = true;
+    g_rjumpi.stopped = true;
     dyna_restore_context();
 }

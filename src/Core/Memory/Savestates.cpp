@@ -20,6 +20,7 @@
 #include <Memory/Savestates.hpp>
 #include <Memory/Summercart.hpp>
 #include <R4300/Interrupt.hpp>
+#include <R4300/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
@@ -222,7 +223,7 @@ void load_memory_from_buffer(const uint8_t *p)
     MiscHelpers::memread(&p, &g_r4300.FCR31, 4);
     MiscHelpers::memread(&p, g_r4300.tlb_e, 32 * sizeof(tlb));
     if (!g_r4300.dynacore && g_r4300.interpcore)
-        MiscHelpers::memread(&p, &g_r4300.interp_addr, 4);
+        MiscHelpers::memread(&p, &g_pure_interpreter.address, 4);
     else
     {
         uint32_t target_addr;
@@ -305,7 +306,7 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     MiscHelpers::vecwrite(b, &g_r4300.FCR31, 4);
     MiscHelpers::vecwrite(b, g_r4300.tlb_e, 32 * sizeof(tlb));
     if (!g_r4300.dynacore && g_r4300.interpcore)
-        MiscHelpers::vecwrite(b, &g_r4300.interp_addr, 4);
+        MiscHelpers::vecwrite(b, &g_pure_interpreter.address, 4);
     else
         MiscHelpers::vecwrite(b, &g_r4300.PC->addr, 4);
     MiscHelpers::vecwrite(b, &g_r4300.next_interrupt, 4);
@@ -567,7 +568,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     // legacy .st fix, makes BEQ instruction ignore jump, because .st writes new address explictly.
     // This should cause issues anyway but libultra seems to be flexible (this means there's a chance it fails).
     // For safety, load .sts in dynarec because it completely avoids this issue by being differently coded
-    const auto address = !g_r4300.dynacore && g_r4300.interpcore ? g_r4300.interp_addr : g_r4300.PC->addr;
+    const auto address = !g_r4300.dynacore && g_r4300.interpcore ? g_pure_interpreter.address : g_r4300.PC->addr;
     g_r4300.savestate_resume.legacy_input_pending = address == 0x80000180;
     if (g_r4300.savestate_resume.legacy_input_pending && !g_r4300.dynacore) g_r4300.beq_ignore_jmp = true;
     g_r4300.last_addr = address;

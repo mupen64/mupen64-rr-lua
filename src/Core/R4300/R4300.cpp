@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "PureInterp.hpp"
 #include "R4300.hpp"
 
 #include <chrono>
@@ -1628,7 +1629,7 @@ int32_t check_cop1_unusable()
 
 uint32_t peek_count()
 {
-    const auto addr = g_r4300.interpcore ? g_r4300.interp_addr : g_r4300.PC->addr;
+    const auto addr = g_r4300.interpcore ? g_pure_interpreter.address : g_r4300.PC->addr;
     return core_Count + (addr - g_r4300.last_addr) / 2;
 }
 
@@ -1639,7 +1640,7 @@ void update_count()
         g_core->log_info("PC->addr < last_addr");
     }
     core_Count = peek_count();
-    g_r4300.last_addr = g_r4300.interpcore ? g_r4300.interp_addr : g_r4300.PC->addr;
+    g_r4300.last_addr = g_r4300.interpcore ? g_pure_interpreter.address : g_r4300.PC->addr;
 }
 
 void init_blocks()
@@ -1984,7 +1985,6 @@ void core_start()
             g_r4300.blocks[i] = NULL;
         }
     }
-    if (!g_r4300.dynacore && g_r4300.interpcore) free(g_r4300.PC);
 
     if (const auto arena = release_dynarec_code_arena(); arena.slabs)
     {

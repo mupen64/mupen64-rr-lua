@@ -22,7 +22,9 @@
 #include <Memory/Pif.hpp>
 #include <R4300/R4300.hpp>
 
-struct timer_state
+namespace
+{
+struct TimerInternal
 {
     std::chrono::duration<double, std::nano> last_sleep_error;
     std::chrono::duration<double, std::milli> max_vi_s_ms;
@@ -40,7 +42,8 @@ struct timer_state
     std::mutex vi_deltas_mtx{};
 };
 
-static timer_state timer{};
+TimerInternal timer;
+} // namespace
 
 /**
  * \brief Computes the average rate of entries in the time queue per second (e.g.: FPS from frame deltas)

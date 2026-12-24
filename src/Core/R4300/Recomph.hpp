@@ -8,11 +8,25 @@
 
 #include "Recomp.hpp"
 
-extern int32_t code_length;
-extern int32_t max_code_length;
-extern unsigned char **inst_pointer;
-extern precomp_block *dst_block;
-extern uintptr_t *return_address;
+struct DynarecState
+{
+    struct AssemblerState
+    {
+        int32_t code_length{};
+        int32_t max_code_length{};
+        unsigned char **inst_pointer{};
+    } assembler;
+
+    struct RuntimeState
+    {
+        uintptr_t *return_address{};
+#if defined(_M_IX86) || defined(__i386__)
+        int32_t branch_taken{};
+#endif
+    } runtime;
+};
+
+extern DynarecState g_dynarec;
 
 void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block);
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number);
