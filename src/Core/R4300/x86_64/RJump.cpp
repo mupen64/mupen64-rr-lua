@@ -64,7 +64,7 @@ void dyna_jump()
     {
         // Page has no live block: nothing to re-derive from, and no newer compilation means PC
         // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going
-        // through the thunk below -- its `add rsp,8` is what balances call_reg64's `push r11`.
+        // through the thunk below -- its `add rsp,8` balances the generated caller's `push r11`.
         block = g_r4300.actual;
         cur = g_r4300.PC;
     }

@@ -198,7 +198,7 @@ void je_near_rj(uint32_t saut);
 void jge_near_rj(uint32_t saut);
 void jl_near_rj(uint32_t saut);
 void jle_near_rj(uint32_t saut);
-void call_m32(void *_m32);
+void call_shared_helper(const unsigned char *const *entry);
 void and_reg32_m32(uint32_t reg32, void *_m32);
 void or_reg32_m32(uint32_t reg32, void *_m32);
 void neg_reg32(int32_t reg);

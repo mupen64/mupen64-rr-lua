@@ -15,6 +15,7 @@
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -27,6 +28,41 @@ struct JumpDispatcher
 {
     const unsigned char *immediate;
     const unsigned char *after_interrupt;
+};
+
+enum class MemorySize
+{
+    Byte,
+    Half,
+    Word,
+    Doubleword,
+};
+
+using MemoryHandler = void (*)();
+
+struct MemoryHandlers
+{
+    MemoryHandler *table;
+    MemoryHandler rdram;
+    const unsigned char *entry{};
+};
+
+struct MemoryHelpers
+{
+    std::array<MemoryHandlers, 4> reads{{
+        {g_r4300.readmemb, read_rdramb},
+        {g_r4300.readmemh, read_rdramh},
+        {g_r4300.readmem, read_rdram},
+        {g_r4300.readmemd, read_rdramd},
+    }};
+    std::array<MemoryHandlers, 4> writes{{
+        {g_r4300.writememb, write_rdramb},
+        {g_r4300.writememh, write_rdramh},
+        {g_r4300.writemem, write_rdram},
+        {g_r4300.writememd, write_rdramd},
+    }};
+    const unsigned char *invalidate{};
+    const unsigned char *call_r9{};
 };
 
 struct CodegenInternal
@@ -46,6 +82,50 @@ struct CodegenInternal
 CodegenInternal g_codegeni;
 } // namespace
 
+static void gen_memory_handler_lookup(MemoryHandler *table)
+{
+    mov_reg32_reg32(R9, R8);
+    shr_reg32_imm8(R9, 16);
+    mov_reg32_preg32x4pimm64(R9, R9, reinterpret_cast<uintptr_t>(table));
+}
+
+static MemoryHelpers build_memory_helpers()
+{
+    MemoryHelpers helpers;
+    constexpr int32_t capacity = 512;
+    auto *code = static_cast<unsigned char *>(malloc_exec(capacity));
+    if (!code) return helpers;
+
+    const auto saved_assembler = g_dynarec.assembler;
+    g_dynarec.assembler = {.max_code_length = capacity, .inst_pointer = &code};
+
+    for (auto *group : {&helpers.reads, &helpers.writes})
+    {
+        for (auto &handlers : *group)
+        {
+            handlers.entry = code + g_dynarec.assembler.code_length;
+            mov_m64_reg64(&g_dynarec.runtime.return_address, ESP);
+            gen_memory_handler_lookup(handlers.table);
+            jmp_reg64(R9);
+        }
+    }
+
+    helpers.invalidate = code + g_dynarec.assembler.code_length;
+    mov_reg64_imm64(R9, reinterpret_cast<uintptr_t>(dyna_mem_invalidate));
+    helpers.call_r9 = code + g_dynarec.assembler.code_length;
+    mov_m64_reg64(&g_dynarec.runtime.return_address, ESP);
+    jmp_reg64(R9);
+
+    g_dynarec.assembler = saved_assembler;
+    return helpers;
+}
+
+static const MemoryHelpers &memory_helpers()
+{
+    static const auto helpers = build_memory_helpers();
+    return helpers;
+}
+
 static void gen_check_invalidate(int32_t address_reg = EAX)
 {
     mov_m32_reg32(&g_r4300.address, address_reg);
@@ -56,8 +136,16 @@ static void gen_check_invalidate(int32_t address_reg = EAX)
     const int32_t slow = g_dynarec.assembler.code_length - 4;
     const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
-    mov_reg64_imm64(EAX, (uintptr_t)dyna_mem_invalidate);
-    call_reg64(EAX);
+    const auto &entry = memory_helpers().invalidate;
+    if (entry)
+    {
+        call_shared_helper(&entry);
+    }
+    else
+    {
+        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(dyna_mem_invalidate));
+        call_reg64(EAX);
+    }
     reload_registers_after_call();
     defer_slow_path(slow, continuation);
 }
@@ -1510,18 +1598,8 @@ void genldr()
     gencallinterp((uintptr_t)LDR, 0);
 }
 
-enum class MemorySize
-{
-    Byte,
-    Half,
-    Word,
-    Doubleword,
-};
-
-using MemoryHandler = void (*)();
-
 // R8 holds the guest address. R9 holds the handler pointer on the table path.
-static void gen_rdram_test(MemoryHandler *handlers, MemoryHandler rdram_handler)
+static void gen_rdram_test(const MemoryHandlers &handlers)
 {
     if (g_r4300.fast_memory)
     {
@@ -1530,10 +1608,8 @@ static void gen_rdram_test(MemoryHandler *handlers, MemoryHandler rdram_handler)
     }
     else
     {
-        mov_reg32_reg32(R9, R8);
-        shr_reg32_imm8(R9, 16);
-        mov_reg32_preg32x4pimm64(R9, R9, (uintptr_t)handlers);
-        mov_reg64_imm64(R10, (uintptr_t)rdram_handler);
+        gen_memory_handler_lookup(handlers.table);
+        mov_reg64_imm64(R10, reinterpret_cast<uintptr_t>(handlers.rdram));
         cmp_reg64_reg64(R9, R10);
     }
 }
@@ -1551,24 +1627,27 @@ static void gen_rdram_offset()
     }
 }
 
-static void gen_memory_handler_call(MemoryHandler *handlers)
+static void gen_memory_handler_call(const MemoryHandlers &handlers)
 {
-    if (g_r4300.fast_memory)
+    const auto &entry = g_r4300.fast_memory ? handlers.entry : memory_helpers().call_r9;
+    if (entry)
     {
-        mov_reg32_reg32(R9, R8);
-        shr_reg32_imm8(R9, 16);
-        mov_reg32_preg32x4pimm64(R9, R9, (uintptr_t)handlers);
+        call_shared_helper(&entry);
+        return;
     }
+
+    if (g_r4300.fast_memory) gen_memory_handler_lookup(handlers.table);
     call_reg64(R9);
 }
 
 // Use R8/R9 as scratch so normal register allocation continues across the RDRAM path.
-static void gen_integer_load(MemorySize size, bool sign_extend, MemoryHandler *handlers, MemoryHandler rdram_handler)
+static void gen_integer_load(MemorySize size, bool sign_extend)
 {
+    const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
     const auto target = (uintptr_t)g_recomp.dst->f.i.rt;
     const auto base = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
-    gen_rdram_test(handlers, rdram_handler);
+    gen_rdram_test(handlers);
     jne_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
 
@@ -1650,14 +1729,15 @@ static void gen_integer_load(MemorySize size, bool sign_extend, MemoryHandler *h
     }
 }
 
-static void gen_integer_store(MemorySize size, MemoryHandler *handlers, MemoryHandler rdram_handler)
+static void gen_integer_store(MemorySize size)
 {
+    const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
     const auto base = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     const auto target = (uintptr_t)g_recomp.dst->f.i.rt;
     const auto low = size == MemorySize::Doubleword ? allocate_64_register1(target) : allocate_register(target);
     const auto high = size == MemorySize::Doubleword ? allocate_64_register2(target) : -1;
-    gen_rdram_test(handlers, rdram_handler);
+    gen_rdram_test(handlers);
     jne_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
 
@@ -1715,7 +1795,7 @@ void genlb()
 #ifdef INTERPRET_LB
     gencallinterp((uintptr_t)LB, 0);
 #else
-    gen_integer_load(MemorySize::Byte, true, g_r4300.readmemb, read_rdramb);
+    gen_integer_load(MemorySize::Byte, true);
 #endif
 }
 
@@ -1724,7 +1804,7 @@ void genlh()
 #ifdef INTERPRET_LH
     gencallinterp((uintptr_t)LH, 0);
 #else
-    gen_integer_load(MemorySize::Half, true, g_r4300.readmemh, read_rdramh);
+    gen_integer_load(MemorySize::Half, true);
 #endif
 }
 
@@ -1738,7 +1818,7 @@ void genlw()
 #ifdef INTERPRET_LW
     gencallinterp((uintptr_t)LW, 0);
 #else
-    gen_integer_load(MemorySize::Word, true, g_r4300.readmem, read_rdram);
+    gen_integer_load(MemorySize::Word, true);
 #endif
 }
 
@@ -1747,7 +1827,7 @@ void genlbu()
 #ifdef INTERPRET_LBU
     gencallinterp((uintptr_t)LBU, 0);
 #else
-    gen_integer_load(MemorySize::Byte, false, g_r4300.readmemb, read_rdramb);
+    gen_integer_load(MemorySize::Byte, false);
 #endif
 }
 
@@ -1756,7 +1836,7 @@ void genlhu()
 #ifdef INTERPRET_LHU
     gencallinterp((uintptr_t)LHU, 0);
 #else
-    gen_integer_load(MemorySize::Half, false, g_r4300.readmemh, read_rdramh);
+    gen_integer_load(MemorySize::Half, false);
 #endif
 }
 
@@ -1770,7 +1850,7 @@ void genlwu()
 #ifdef INTERPRET_LWU
     gencallinterp((uintptr_t)LWU, 0);
 #else
-    gen_integer_load(MemorySize::Word, false, g_r4300.readmem, read_rdram);
+    gen_integer_load(MemorySize::Word, false);
 #endif
 }
 
@@ -1779,7 +1859,7 @@ void gensb()
 #ifdef INTERPRET_SB
     gencallinterp((uintptr_t)SB, 0);
 #else
-    gen_integer_store(MemorySize::Byte, g_r4300.writememb, write_rdramb);
+    gen_integer_store(MemorySize::Byte);
 #endif
 }
 
@@ -1788,7 +1868,7 @@ void gensh()
 #ifdef INTERPRET_SH
     gencallinterp((uintptr_t)SH, 0);
 #else
-    gen_integer_store(MemorySize::Half, g_r4300.writememh, write_rdramh);
+    gen_integer_store(MemorySize::Half);
 #endif
 }
 
@@ -1802,7 +1882,7 @@ void gensw()
 #ifdef INTERPRET_SW
     gencallinterp((uintptr_t)SW, 0);
 #else
-    gen_integer_store(MemorySize::Word, g_r4300.writemem, write_rdram);
+    gen_integer_store(MemorySize::Word);
 #endif
 }
 
@@ -1927,7 +2007,7 @@ void genld()
 #ifdef INTERPRET_LD
     gencallinterp((uintptr_t)LD, 0);
 #else
-    gen_integer_load(MemorySize::Doubleword, false, g_r4300.readmemd, read_rdramd);
+    gen_integer_load(MemorySize::Doubleword, false);
 #endif
 }
 
@@ -2029,7 +2109,7 @@ void gensd()
 #ifdef INTERPRET_SD
     gencallinterp((uintptr_t)SD, 0);
 #else
-    gen_integer_store(MemorySize::Doubleword, g_r4300.writememd, write_rdramd);
+    gen_integer_store(MemorySize::Doubleword);
 #endif
 }
 

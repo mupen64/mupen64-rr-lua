@@ -1123,9 +1123,12 @@ void call_reg64(uint32_t reg32)
     put_bytes(0x41, 0x5B);
 }
 
-void call_m32(void *_m32)
+void call_shared_helper(const unsigned char *const *entry)
 {
-    emit_fixed_mem(_m32, 2, false, 0xFF);
+    // Keep the same stack layout as call_reg64. The helper publishes the return slot.
+    push_reg32(R11);
+    emit_fixed_mem(entry, 2, false, 0xFF);
+    pop_reg32(R11);
 }
 
 void shr_reg32_imm8(uint32_t reg32, unsigned char imm8)
