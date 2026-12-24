@@ -411,7 +411,8 @@ bool vcr_freeze(vcr_freeze_info &freeze)
     // last frame is garbage data
     freeze.input_buffer = {};
     freeze.input_buffer.resize(vcr.hdr.length_samples + 1);
-    memcpy(freeze.input_buffer.data(), vcr.inputs.data(), sizeof(CoreButtons) * vcr.hdr.length_samples);
+    if (vcr.hdr.length_samples)
+        memcpy(freeze.input_buffer.data(), vcr.inputs.data(), sizeof(CoreButtons) * vcr.hdr.length_samples);
 
     // Also probably a good time to flush the movie
     write_movie();
@@ -435,15 +436,15 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         return CoreResult::VCR_InvalidFormat;
     }
 
-    const uint32_t space_needed = sizeof(CoreButtons) * (freeze.length_samples + 1);
+    const uint64_t space_needed = sizeof(CoreButtons) * (uint64_t{freeze.length_samples} + 1);
 
     if (freeze.uid != vcr.hdr.uid) return CoreResult::VCR_NotFromThisMovie;
 
-    // This means playback desync in read-only mode, but in read-write mode it's fine, as the input buffer will be
-    // copied and grown from st.
     if (freeze.current_sample > freeze.length_samples && g_core->cfg->vcr_readonly) return CoreResult::VCR_InvalidFrame;
 
-    if (space_needed > freeze.size) return CoreResult::VCR_InvalidFormat;
+    if (space_needed > freeze.size || freeze.current_sample > freeze.length_samples ||
+        freeze.current_sample > freeze.input_buffer.size() || freeze.current_vi > INT32_MAX)
+        return CoreResult::VCR_InvalidFormat;
 
     vcr.current_sample = (int32_t)freeze.current_sample;
     vcr.current_vi = (int32_t)freeze.current_vi;
@@ -484,7 +485,8 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         {
             vcr.hdr.length_samples = freeze.current_sample;
             vcr.inputs.resize(freeze.current_sample);
-            memcpy(vcr.inputs.data(), freeze.input_buffer.data(), sizeof(CoreButtons) * freeze.current_sample);
+            if (freeze.current_sample)
+                memcpy(vcr.inputs.data(), freeze.input_buffer.data(), sizeof(CoreButtons) * freeze.current_sample);
 
             write_movie();
         }
@@ -500,14 +502,15 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         vcr.task = CoreVCRTask::Playback;
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    g_core->callbacks.task_changed(vcr.task);
-    g_core->callbacks.current_sample_changed(vcr.current_sample);
-    g_core->callbacks.rerecords_changed(get_rerecord_count());
-    g_core->callbacks.frame();
-    g_core->callbacks.unfreeze_completed();
-}
+finish:
+    {
+        vcr_anti_lock bypass;
+        g_core->callbacks.task_changed(vcr.task);
+        g_core->callbacks.current_sample_changed(vcr.current_sample);
+        g_core->callbacks.rerecords_changed(get_rerecord_count());
+        g_core->callbacks.frame();
+        g_core->callbacks.unfreeze_completed();
+    }
     return CoreResult::Res_Ok;
 }
 
@@ -1523,8 +1526,9 @@ CoreResult vcr_start_playback(std::filesystem::path path)
 
     std::vector<CoreButtons> movie_inputs{};
     movie_inputs.resize(header.length_samples);
-    memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
-        sizeof(CoreButtons) * header.length_samples);
+    if (!movie_inputs.empty())
+        memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
+            sizeof(CoreButtons) * header.length_samples);
 
     if (!check_controller_compatibility(header))
     {
@@ -1895,18 +1899,19 @@ static CoreResult vcr_begin_seek_impl(std::string str, bool pause_at_end, bool r
         });
     }
 
-finish: {
-    vcr_anti_lock bypass;
-    while (!post_unlock_callbacks.empty())
+finish:
     {
-        post_unlock_callbacks.front()();
-        post_unlock_callbacks.pop();
-    }
+        vcr_anti_lock bypass;
+        while (!post_unlock_callbacks.empty())
+        {
+            post_unlock_callbacks.front()();
+            post_unlock_callbacks.pop();
+        }
 
-    vr_update_effective_speed_mode();
-    g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
-    g_core->callbacks.seek_status_changed();
-}
+        vr_update_effective_speed_mode();
+        g_core->callbacks.readonly_changed((bool)g_core->cfg->vcr_readonly);
+        g_core->callbacks.seek_status_changed();
+    }
     return CoreResult::Res_Ok;
 }
 
@@ -2267,7 +2272,7 @@ void vcr_on_vi()
 {
     std::unique_lock lock(vcr_mtx);
 
-    vcr.current_vi++;
+    if (vcr.current_vi < INT32_MAX) vcr.current_vi++;
 
     if (vcr.task == CoreVCRTask::Recording && !vcr.warp_modify_active) vcr.hdr.length_vis = vcr.current_vi;
 }

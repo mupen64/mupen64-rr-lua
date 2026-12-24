@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include <Common/MiscHelpers.hpp>
 #include <Core.hpp>
 #include <R4300/Interrupt.hpp>
 #include <Memory/AudioStream.hpp>
@@ -173,6 +174,11 @@ int32_t before_event(uint32_t evt1, uint32_t evt2, int32_t type2)
 /// <param name="delay">how much to wait</param>
 void add_interrupt_event(int32_t type, uint32_t delay)
 {
+    if (g_r4300.interrupts.free_head == SIZE_MAX)
+    {
+        critical_stop("Interrupt pool exhausted");
+        return;
+    }
     uint32_t count = core_Count + delay /**2*/;
     int32_t special = 0;
 
@@ -322,43 +328,21 @@ void translate_event_queue(uint32_t base)
     add_interrupt_event_count(SPECIAL_INT, 0);
 }
 
-int32_t save_eventqueue_infos(char *buf)
+void save_eventqueue_infos(std::vector<uint8_t> &buffer)
 {
-#ifdef _DEBUG
-    if (get_event(SI_INT))
-        g_core->log_info("SI_INT in queue, good");
-    else
-        g_core->log_info("SI_INT not found");
-#endif
-    int32_t len = 0;
-    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
-    if (g_r4300.interrupts.queue == NULL)
+    for (auto event = g_r4300.interrupts.queue; event; event = event->next)
     {
-        *((uint32_t *)&buf[0]) = 0xFFFFFFFF;
-        return 4;
+        MiscHelpers::vecwrite(buffer, &event->type, sizeof(event->type));
+        MiscHelpers::vecwrite(buffer, &event->count, sizeof(event->count));
     }
-    while (aux != NULL)
-    {
-        memcpy(buf + len, &aux->type, 4);
-        memcpy(buf + len + 4, &aux->count, 4);
-        len += 8;
-        aux = aux->next;
-    }
-    *((uint32_t *)&buf[len]) = 0xFFFFFFFF;
-    return len + 4;
+    constexpr uint32_t terminator = UINT32_MAX;
+    MiscHelpers::vecwrite(buffer, &terminator, sizeof(terminator));
 }
 
-void load_eventqueue_infos(char *buf)
+void load_eventqueue_infos(std::span<const SavedInterrupt> events)
 {
-    int32_t len = 0;
     clear_queue();
-    while (*((uint32_t *)&buf[len]) != 0xFFFFFFFF)
-    {
-        int32_t type = *((uint32_t *)&buf[len]);
-        uint32_t count = *((uint32_t *)&buf[len + 4]);
-        add_interrupt_event_count(type, count);
-        len += 8;
-    }
+    for (const auto &event : events) add_interrupt_event_count(event.type, event.count);
 }
 
 void init_interrupt()
@@ -388,6 +372,11 @@ void check_interrupt()
     // (which does nothing itself but makes cpu jump to general exception vector)
     if (core_Status & core_Cause & 0xFF00)
     {
+        if (g_r4300.interrupts.free_head == SIZE_MAX)
+        {
+            critical_stop("Interrupt pool exhausted");
+            return;
+        }
         if (g_r4300.interrupts.queue == NULL)
         {
             g_r4300.interrupts.queue = pool_alloc();

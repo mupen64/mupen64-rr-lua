@@ -8,6 +8,7 @@
 #include <cassert>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <vector>
 
 #include <Common/StrUtils.hpp>
@@ -32,7 +33,8 @@ namespace IOUtils
 // ==============================
 
 // reads a file from beginning to end.
-inline std::vector<uint8_t> read_entire_file(const std::filesystem::path &path)
+inline std::vector<uint8_t> read_entire_file(
+    const std::filesystem::path &path, size_t max_size = std::numeric_limits<size_t>::max())
 {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open())
@@ -40,7 +42,8 @@ inline std::vector<uint8_t> read_entire_file(const std::filesystem::path &path)
         return {};
     }
 
-    const auto size = file.tellg();
+    const std::streamoff size = file.tellg();
+    if (size < 0 || static_cast<uintmax_t>(size) > max_size) return {};
     file.seekg(0, std::ios::beg);
 
     std::vector<uint8_t> buffer(size);
