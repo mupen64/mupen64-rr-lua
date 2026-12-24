@@ -27,6 +27,10 @@
 #include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace Logging
 {
 
@@ -129,6 +133,10 @@ void handleMessage(QtMsgType type, const QMessageLogContext &context, const QStr
 
 void init()
 {
+#ifdef Q_OS_WIN
+    // log text is UTF-8
+    SetConsoleOutputCP(CP_UTF8);
+#endif
     g_logger = createLogger();
     qInstallMessageHandler(handleMessage);
 }
