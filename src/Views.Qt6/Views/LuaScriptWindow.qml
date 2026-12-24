@@ -25,7 +25,11 @@ ApplicationWindow {
 
     required property LuaScriptManager instanceManager
 
-    property LuaScript selectedInstance: (instanceManager && instanceManager.count > 0 && scriptList.currentIndex >= 0 && scriptList.currentIndex < instanceManager.count) ? instanceManager.get(scriptList.currentIndex) : null
+    property LuaScript selectedInstance: (() => {
+        if (!instanceManager || instanceManager.count == 0) return null;
+        if (scriptList.currentIndex < 0 || scriptList.currentIndex >= instanceManager.count) return null;
+        return instanceManager.get(scriptList.currentIndex);
+    })()
 
     Dialogs.FileDialog {
         id: fileDialog
@@ -38,6 +42,11 @@ ApplicationWindow {
                 return;
             window.instanceManager.addInstance(localPath, false);
         }
+    }
+
+    LuaConsoleBinder {
+        textArea: logArea
+        script: window.selectedInstance
     }
 
     SplitView {
@@ -251,7 +260,7 @@ ApplicationWindow {
                     Layout.fillHeight: true
 
                     ScrollBar.vertical: ScrollBar {
-                        policy: ScrollBar.AsNeeded
+                        policy: ScrollBar.AlwaysOn
                     }
 
                     TextArea {
@@ -261,7 +270,6 @@ ApplicationWindow {
 
                         font.family: "Monospace"
                         font.pointSize: 9
-                        text: window.selectedInstance ? window.selectedInstance.logs : ""
                         background: Rectangle {
                             color: "#1E1E1E"
                             border.color: "#333333"

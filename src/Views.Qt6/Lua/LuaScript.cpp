@@ -10,13 +10,17 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
+#include <QTextBlock>
+#include <QTextCursor>
 
 LuaScript::LuaScript(QObject *parent) : QObject(parent)
 {
+    m_logDocument->setUndoRedoEnabled(false);
 }
 
-LuaScript::LuaScript(const QString &path, QObject *parent) : QObject(parent), m_path(path)
+LuaScript::LuaScript(const QString &path, QObject *parent) : LuaScript(parent)
 {
+    m_path = path;
     m_name = QFileInfo(path).fileName();
 }
 
@@ -58,20 +62,34 @@ void LuaScript::setLastError(const QString &err)
 
 void LuaScript::clearLogs()
 {
-    m_logs.clear();
-    logsChanged();
+    m_logDocument->clear();
 }
 
 void LuaScript::appendLog(QStringView text)
 {
-    constexpr qsizetype maxLogLength = 0x10000;
-    m_logs.append(text);
-    if (m_logs.size() > maxLogLength)
-    {
-        m_logs.remove(0, m_logs.size() - maxLogLength / 2);
-    }
-    logAdded(text);
-    logsChanged();
+    QTextCursor cursor(m_logDocument);
+    cursor.movePosition(QTextCursor::End);
+    cursor.insertText(text.toString());
+    trimLog();
+}
+
+void LuaScript::trimLog()
+{
+    constexpr int maxLength = 0x10000;
+    constexpr int keptLength = maxLength / 2;
+
+    // the document always ends with an extra paragraph separator
+    const int length = m_logDocument->characterCount() - 1;
+    if (length <= maxLength) return;
+
+    int cut = length - keptLength;
+    // drop the line at the cut whole, unless it's so long that little else would be left
+    const QTextBlock line = m_logDocument->findBlock(cut);
+    if (line.position() < cut && line.length() <= keptLength) cut = line.next().position();
+
+    QTextCursor cursor(m_logDocument);
+    cursor.setPosition(cut, QTextCursor::KeepAnchor);
+    cursor.removeSelectedText();
 }
 
 void LuaScript::setMainDisplay(EmuDisplay *display)

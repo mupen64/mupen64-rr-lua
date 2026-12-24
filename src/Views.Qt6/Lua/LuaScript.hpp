@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QString>
 #include <QStringView>
+#include <QTextDocument>
 #include <qqmlintegration.h>
 
 #include <EmuDisplay.hpp>
@@ -30,7 +31,6 @@ class LuaScript : public QObject
     Q_PROPERTY(QString path READ path WRITE setPath NOTIFY pathChanged)
     Q_PROPERTY(bool running READ isRunning NOTIFY runningChanged)
     Q_PROPERTY(bool trusted READ isTrusted WRITE setTrusted NOTIFY trustedChanged)
-    Q_PROPERTY(QString logs READ logs NOTIFY logsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
 
   public:
@@ -46,7 +46,8 @@ class LuaScript : public QObject
     bool isTrusted() const { return m_trusted; }
     void setTrusted(bool trusted);
 
-    QString logs() const { return m_logs; }
+    /** @brief The console's contents; owned by the script and only used on the GUI thread. */
+    QTextDocument *logDocument() const { return m_logDocument; }
     QString lastError() const { return m_lastError; }
     void setLastError(const QString &err);
 
@@ -72,9 +73,7 @@ class LuaScript : public QObject
     void pathChanged();
     void runningChanged();
     void trustedChanged();
-    void logsChanged();
     void lastErrorChanged();
-    void logAdded(QStringView text);
     void errorOccurred(QStringView error);
     void started();
     void stopped();
@@ -82,6 +81,9 @@ class LuaScript : public QObject
   private:
     /** @brief Marks the script as not running; its realm may still be stopping. */
     void endRun();
+
+    /** @brief Removes the oldest output once the console exceeds 64 Ki characters, keeping about the last 32 Ki. */
+    void trimLog();
 
     // These only handle the current run; messages from earlier ones are dropped by comparing m_run.
     void onRealmStarted();
@@ -101,6 +103,6 @@ class LuaScript : public QObject
     QString m_name;
     bool m_running{false};
     bool m_trusted{false};
-    QString m_logs;
+    QTextDocument *m_logDocument{new QTextDocument(this)};
     QString m_lastError;
 };

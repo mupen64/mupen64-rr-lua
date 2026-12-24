@@ -12,6 +12,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         TARGET Mupen64RR_Views_Qt6_Core
         TARGET Mupen64RR_Views_Qt6_Utils
     SOURCES
+        "LuaConsoleBinder.hpp"
         "LuaHandlerList.hpp"
         "LuaHandlerList.cpp"
         "LuaScript.hpp"
@@ -36,6 +37,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "Modules/Movie.cpp"
         "Modules/Painter.cpp"
         "Modules/Savestate.cpp"
+        "LuaConsoleBinder.cpp"
         "LuaScript.cpp"
         "LuaScriptManager.cpp"
         "LuaInternal.cpp"

@@ -37,7 +37,6 @@ class LuaScriptManager : public QAbstractListModel
         PathRole = Qt::UserRole + 1,
         RunningRole,
         TrustedRole,
-        LogsRole,
         LastErrorRole,
         InstanceRole
     };
