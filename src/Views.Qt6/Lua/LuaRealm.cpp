@@ -84,6 +84,8 @@ std::expected<void, QString> LuaRealm::runScript(const QString &path, bool trust
     LuaInternal::registerClipboardAPIs(lua);
     LuaInternal::registerPainterAPIs(lua);
     LuaInternal::registerInputAPIs(lua);
+    LuaInternal::registerActionAPIs(lua);
+    LuaInternal::registerHotkeyAPIs(lua);
     LuaWindow::registerType(lua);
     LuaPainter::registerType(lua);
     LuaPainterImage::registerType(lua);

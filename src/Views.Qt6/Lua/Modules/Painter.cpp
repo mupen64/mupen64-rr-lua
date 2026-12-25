@@ -43,7 +43,7 @@ std::optional<double> getTargetFps(sol::this_state L)
     return activeWindow(L).targetFps();
 }
 
-void setTargetFps(sol::this_state L, const std::variant<sol::lua_nil_t, double> &fps)
+void setTargetFps(sol::this_state L, const LuaOptional<double> &fps)
 {
     // nil follows the monitor's refresh rate; the window ignores non-finite and non-positive rates
     if (const auto *value = std::get_if<double>(&fps))

@@ -27,10 +27,12 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "Painter/LuaWindowHost.hpp"
         "Resources.hpp"
 
+        "Modules/Action.cpp"
         "Modules/Clipboard.cpp"
         "Modules/Debugger.cpp"
         "Modules/Emu.cpp"
         "Modules/Global.cpp"
+        "Modules/Hotkey.cpp"
         "Modules/Input.cpp"
         "Modules/Joypad.cpp"
         "Modules/Memory.cpp"

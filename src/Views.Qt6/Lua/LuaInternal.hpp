@@ -102,4 +102,14 @@ void registerPainterAPIs(sol::state_view &lua);
  */
 void registerInputAPIs(sol::state_view &lua);
 
+/**
+ * @brief Registers the `action` table.
+ */
+void registerActionAPIs(sol::state_view &lua);
+
+/**
+ * @brief Registers the `hotkey` table.
+ */
+void registerHotkeyAPIs(sol::state_view &lua);
+
 } // namespace LuaInternal
