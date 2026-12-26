@@ -43,6 +43,14 @@ void start_capture(std::filesystem::path path, Config::EncoderType encoder_type,
     const std::function<void(bool)> &callback = nullptr);
 
 /**
+ * \brief Like `start_capture`, but starts synchronously.
+ * \remarks This function must be called from a thread that isn't directly or indirectly interlocked with the
+ * emulator thread.
+ */
+bool start_capture_sync(
+    const std::filesystem::path &path, Config::EncoderType encoder_type, bool ask_for_capture_settings);
+
+/**
  * \brief Stops capturing a video.
  * \param callback The callback that will be invoked when the operation completes. Can be null.
  * \remarks This function must be called from a thread that isn't directly or indirectly interlocked with the emulator
