@@ -7,6 +7,9 @@
 #pragma once
 
 #include <Common/I18n.hpp>
+#include <Common.Views/ActionManager.hpp>
+#include <Common.Views/Messages.hpp>
+#include <Main.hpp>
 #include <lua/LuaRealmManager.hpp>
 
 #include <cstddef>
@@ -28,7 +31,7 @@ static std::string_view check_string(lua_State *L, int index)
 static int add(lua_State *L)
 {
     const auto key = check_string(L, 1);
-    if (key.starts_with("mupen64."))
+    if (key == "mupen64" || key.starts_with("mupen64."))
     {
         lua_rawgeti(L, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
         auto *environment = LuaRealmManager::instance().get_by_state(lua_tothread(L, -1));
@@ -40,6 +43,14 @@ static int add(lua_State *L)
     const auto value = check_string(L, 2);
     const auto locale = check_string(L, 3);
     ::I18n::get().add(std::string(key), std::string(value), std::string(locale));
+    if (!key.contains('*'))
+    {
+        g_main_ctx.dispatcher->post([path = std::string(key)] {
+            if (!ActionManager::get_actions_matching_filter(path).empty() ||
+                !ActionManager::get_actions_matching_filter(path + ".*").empty())
+                Messenger::broadcast<Messenger::Message::ActionDisplayNameChanged>({path});
+        });
+    }
     return 0;
 }
 
@@ -57,15 +68,8 @@ static int has(lua_State *L)
     return 1;
 }
 
-static int format(lua_State *L)
+static bool push_formatted(lua_State *L, std::string_view translation)
 {
-    const auto key = check_string(L, 1);
-    const auto translation = ::I18n::get().get(key);
-    if (translation == key)
-    {
-        lua_pushlstring(L, key.data(), key.size());
-        return 1;
-    }
     fmt::dynamic_format_arg_store<fmt::format_context> args;
     for (int i = 2; i <= lua_gettop(L); ++i)
     {
@@ -84,19 +88,36 @@ static int format(lua_State *L)
             args.push_back(lua_toboolean(L, i) != 0);
             break;
         default:
-            return luaL_argerror(L, i, "expected a string, number, or boolean");
+            lua_pushfstring(L, "bad argument #%d to 'format' (expected a string, number, or boolean)", i);
+            return false;
         }
     }
     try
     {
         const auto result = fmt::vformat(translation, args);
         lua_pushlstring(L, result.data(), result.size());
-        return 1;
+        return true;
     }
     catch (const fmt::format_error &error)
     {
-        return luaL_error(L, "%s", error.what());
+        lua_pushstring(L, error.what());
+        return false;
     }
+}
+
+static int format(lua_State *L)
+{
+    const auto key = check_string(L, 1);
+    {
+        const auto translation = ::I18n::get().get(key);
+        if (translation == key)
+        {
+            lua_pushlstring(L, key.data(), key.size());
+            return 1;
+        }
+        if (push_formatted(L, translation)) return 1;
+    }
+    return lua_error(L);
 }
 
 } // namespace LuaCore::I18n

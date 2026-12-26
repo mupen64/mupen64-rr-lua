@@ -8,6 +8,10 @@
       ]
     },
     "catch2",
+    {
+      "name": "fmt",
+      "platform": "windows"
+    },
     "libdeflate",
     "lua",
     "nlohmann-json",

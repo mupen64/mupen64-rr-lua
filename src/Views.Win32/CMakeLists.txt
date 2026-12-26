@@ -159,6 +159,7 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     Mupen64RR_Core
     Mupen64RR_Views_Win32_Headers
     Lua::Lua
+    fmt::fmt
     spdlog::spdlog
     SDL3::SDL3
     nlohmann_json::nlohmann_json

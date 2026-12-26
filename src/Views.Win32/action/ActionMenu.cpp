@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <Common/Assert.hpp>
+#include <Common/StrUtils.hpp>
 #include <Common.Views/Messages.hpp>
 #include <Common.Views/ActionManager.hpp>
 #include <components/ParameterPalette.hpp>
@@ -53,7 +54,7 @@ struct MenuItem
      */
     void iterate_children_and_self(const std::function<void(MenuItem &item)> &action);
 
-    [[nodiscard]] const auto &raw_path() const { return m_path; }
+    [[nodiscard]] const auto &path() const { return m_path; }
 
     [[nodiscard]] const bool &has_separator() const { return m_has_separator; }
 };
@@ -96,15 +97,14 @@ void MenuItem::iterate_children_and_self(const std::function<void(MenuItem &item
 }
 
 /**
- * \brief Walks the command tree to find the command item corresponding to the "Name" segment of the fully-qualified
- * action path.
+ * \brief Finds an action or submenu by its fully-qualified path.
  */
 static MenuItem *find_item_by_path(ActionMenuContext &ctx, const std::string &path)
 {
     MenuItem *found_item = nullptr;
 
     ctx.menu.iterate_children_and_self([&](MenuItem &item) {
-        if (item.action_path == path)
+        if (item.path() == path)
         {
             found_item = &item;
         }
@@ -118,8 +118,7 @@ static MenuItem *find_item_by_path(ActionMenuContext &ctx, const std::string &pa
  */
 static std::string get_display_name(const MenuItem &item)
 {
-    const auto &action_or_menu_path = item.action_path.empty() ? item.raw_path() : item.action_path;
-    auto display_name = ActionManager::get_display_name(action_or_menu_path);
+    auto display_name = ActionManager::get_display_name(item.path());
 
     // Add the accelerator text if there is any :P
     if (!item.action_path.empty() && g_config.hotkeys.contains(item.action_path))
@@ -266,6 +265,8 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
     {
         root_parts.pop_back();
     }
+    auto root_prefix = StrUtils::join_string(root_parts, ActionManager::SEGMENT_SEPARATOR);
+    if (!root_prefix.empty()) root_prefix += ActionManager::SEGMENT_SEPARATOR;
 
     for (const auto &path : g_am_ctx.actions)
     {
@@ -285,7 +286,7 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
             parts.erase(parts.begin(), std::next(parts.begin(), static_cast<std::ptrdiff_t>(root_parts.size())));
         }
 
-        std::string path_up_to_here;
+        auto path_up_to_here = root_prefix;
         path_up_to_here.reserve(parts.size() * 20);
 
         if (!is_visible_in_menu(path))
@@ -300,7 +301,7 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
             path_up_to_here += parts[i];
 
             const auto it = std::ranges::find_if(
-                current->children, [&](const MenuItem &item) { return item.raw_path() == path_up_to_here; });
+                current->children, [&](const MenuItem &item) { return item.path() == path_up_to_here; });
 
             if (it != current->children.end())
             {

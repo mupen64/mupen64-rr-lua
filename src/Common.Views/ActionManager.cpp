@@ -33,10 +33,9 @@ struct Action
 {
     ActionAddParams add_params{};
 
-    std::string raw_name{};
     std::vector<std::string> segments{};
 
-    std::optional<std::string> display_name{};
+    std::optional<std::string> display_name_override{};
     std::optional<bool> enabled{};
     std::optional<bool> active{};
 
@@ -176,43 +175,15 @@ static std::vector<std::string> map_action_ptrs_to_paths(const std::vector<Actio
 }
 
 /**
- * \brief Updates the display names of the specified actions and returns the actions mapped to action paths.
+ * \brief Updates the display name overrides and returns the affected action paths.
  */
 static std::vector<std::string> update_display_names(const std::vector<ActionPtr> &actions)
 {
     for (const auto &action : actions)
     {
         if (!action->registered) continue;
-        const auto &menu = action->add_params.menu_segments;
-        const auto &name = menu.empty() ? action->segments.back() : menu.back().label;
-        std::string display_name = name;
-
-        const bool has_parameters = !action->add_params.params.empty();
-        if (has_parameters) display_name = "> " + display_name;
-
-        action->raw_name = display_name;
-
-        bool has_override = false;
-        if (action->add_params.get_display_name)
-        {
-            const auto override_display_name = action->add_params.get_display_name();
-            if (!override_display_name.empty())
-            {
-                display_name = override_display_name;
-                has_override = true;
-            }
-        }
-
-        if (!has_override)
-        {
-            const auto translated_display_name = I18n::get().get(action->add_params.path);
-            if (translated_display_name != action->add_params.path)
-            {
-                display_name = translated_display_name;
-            }
-        }
-
-        action->display_name = std::make_optional(display_name);
+        const auto &get_override = action->add_params.get_display_name;
+        action->display_name_override = get_override ? get_override() : std::string{};
     }
     return map_action_ptrs_to_paths(actions);
 }
@@ -420,25 +391,28 @@ std::string ActionManager::get_display_name(const action_filter &filter, bool ig
         const auto segments = get_segments(filter);
         if (segments.empty()) return {};
 
-        if (const auto *category = get_category(filter)) return category->label;
         const auto friendly_name = I18n::get().get(filter);
-        return friendly_name == filter ? segments.back() : friendly_name;
+        if (friendly_name != filter) return friendly_name;
+        if (const auto *category = get_category(filter)) return category->label;
+        return segments.back();
     }
 
     const auto action = actions.front();
 
-    if (ignore_override)
+    if (!ignore_override && action->add_params.get_display_name)
     {
-        if (action->raw_name.empty()) update_display_names({action});
-        return action->raw_name;
+        if (!action->display_name_override.has_value()) update_display_names({action});
+        if (!action->display_name_override->empty()) return *action->display_name_override;
     }
 
-    if (!action->display_name.has_value())
+    auto display_name = I18n::get().get(action->add_params.path);
+    if (display_name == action->add_params.path)
     {
-        update_display_names({action});
+        const auto &menu = action->add_params.menu_segments;
+        display_name = menu.empty() ? action->segments.back() : menu.back().label;
     }
-
-    return action->display_name.value();
+    if (!action->add_params.params.empty()) display_name.insert(0, "> ");
+    return display_name;
 }
 
 bool ActionManager::get_enabled(const action_path &path)

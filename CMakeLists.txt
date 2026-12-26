@@ -115,6 +115,7 @@ endif()
 
 # Windows-only dependencies
 if(MUPEN64RR_BUILD_WIN32)
+    find_package(fmt CONFIG REQUIRED)
     pkg_check_modules(speexdsp IMPORTED_TARGET GLOBAL "speexdsp")
     pkg_check_modules(libav IMPORTED_TARGET GLOBAL "libavformat" "libavcodec" "libavutil")
 endif()

@@ -1557,9 +1557,12 @@ std::vector<OptionGroup> ConfigDialog::get_option_groups()
     for (auto &option_group : dynamic_option_groups)
     {
         auto segments = ActionManager::get_segments(option_group.name);
+        std::string prefix;
         for (auto &segment : segments)
         {
-            segment = ActionManager::get_display_name(segment, true);
+            if (!prefix.empty()) prefix += ActionManager::SEGMENT_SEPARATOR;
+            prefix += segment;
+            segment = ActionManager::get_display_name(prefix, true);
         }
         const auto name = StrUtils::join_string(segments, std::format(" {} ", ActionManager::SEGMENT_SEPARATOR));
         option_group.name = name;
