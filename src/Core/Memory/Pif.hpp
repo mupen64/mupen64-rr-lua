@@ -6,9 +6,5 @@
 
 #pragma once
 
-#include <cstddef>
-
 void update_pif_write();
 void update_pif_read();
-
-extern size_t lag_count;

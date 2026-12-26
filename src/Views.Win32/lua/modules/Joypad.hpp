@@ -20,9 +20,10 @@ static int lua_get_joypad(lua_State *L)
     {
         luaL_error(L, "port: 1-4");
     }
+    const auto buttons = g_main_ctx.last_controller_data[i].load();
     lua_newtable(L);
 #define A(a, s)                                                                                                        \
-    lua_pushboolean(L, g_main_ctx.last_controller_data[i].a);                                                          \
+    lua_pushboolean(L, buttons.a);                                                                                     \
     lua_setfield(L, -2, s)
     A(dr, "right");
     A(dl, "left");
@@ -39,9 +40,9 @@ static int lua_get_joypad(lua_State *L)
     A(r, "R");
     A(l, "L");
 #undef A
-    lua_pushinteger(L, g_main_ctx.last_controller_data[i].y);
+    lua_pushinteger(L, buttons.y);
     lua_setfield(L, -2, "Y");
-    lua_pushinteger(L, g_main_ctx.last_controller_data[i].x);
+    lua_pushinteger(L, buttons.x);
     lua_setfield(L, -2, "X");
     return 1;
 }

@@ -6,9 +6,14 @@
 
 #include <Alloc.hpp>
 
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <ranges>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -39,6 +44,109 @@ static std::unordered_map<void *, size_t> page_alloc_sizes;
 //    all execution paths redirect to the new buffer
 static std::vector<void *> deferred_free_list;
 static std::mutex deferred_free_mutex;
+
+namespace
+{
+constexpr size_t code_slab_size = 1024 * 1024;
+constexpr size_t code_alignment = 16;
+constexpr size_t slab_alignment = 64 * 1024;
+#if defined(_M_X64) || defined(__x86_64__)
+constexpr bool use_code_arena = true;
+#else
+constexpr bool use_code_arena = false;
+#endif
+
+using ExecutableMapping = std::unique_ptr<unsigned char, decltype([](unsigned char *ptr) { free_exec(ptr); })>;
+
+struct CodeSlab
+{
+    ExecutableMapping base;
+    size_t capacity;
+    size_t used;
+};
+
+std::vector<CodeSlab> code_slabs;
+DynarecCodeArenaStats code_stats{};
+
+unsigned char *alloc_code_range(size_t size)
+{
+    if (!code_slabs.empty())
+    {
+        auto &slab = code_slabs.back();
+        const auto start = (slab.used + code_alignment - 1) & ~(code_alignment - 1);
+        if (size <= slab.capacity - start)
+        {
+            slab.used = start + size;
+            return slab.base.get() + start;
+        }
+    }
+
+    const auto capacity = std::max(code_slab_size, (size + slab_alignment - 1) & ~(slab_alignment - 1));
+    ExecutableMapping base{static_cast<unsigned char *>(malloc_exec(capacity))};
+    if (!base) return nullptr;
+    code_slabs.push_back({std::move(base), capacity, size});
+    code_stats.mapped_bytes += capacity;
+    return code_slabs.back().base.get();
+}
+} // namespace
+
+unsigned char *alloc_dynarec_code(size_t size)
+{
+    if constexpr (!use_code_arena) return static_cast<unsigned char *>(malloc_exec(size));
+
+    auto *code = alloc_code_range(size);
+    if (code)
+    {
+        ++code_stats.block_buffers;
+        code_stats.live_bytes += size;
+    }
+    return code;
+}
+
+unsigned char *grow_dynarec_code(unsigned char *ptr, size_t oldsize, size_t newsize)
+{
+    assert(newsize > oldsize);
+    const auto growth = newsize - oldsize;
+    const auto address = reinterpret_cast<uintptr_t>(ptr);
+    for (auto &slab : code_slabs | std::views::reverse)
+    {
+        const auto base = reinterpret_cast<uintptr_t>(slab.base.get());
+        if (address < base || address - base >= slab.used) continue;
+
+        if (address - base + oldsize == slab.used && growth <= slab.capacity - slab.used)
+        {
+            slab.used += growth;
+            code_stats.live_bytes += growth;
+            ++code_stats.in_place_growths;
+            return ptr;
+        }
+
+        auto *code = alloc_code_range(newsize);
+        if (code)
+        {
+            std::memcpy(code, ptr, oldsize);
+            code_stats.live_bytes += growth;
+            code_stats.retired_bytes += oldsize;
+            ++code_stats.relocations;
+        }
+        return code;
+    }
+
+    return static_cast<unsigned char *>(realloc_exec(ptr, oldsize, newsize));
+}
+
+void free_dynarec_code(unsigned char *ptr)
+{
+    if constexpr (!use_code_arena)
+        if (ptr) free_exec(ptr);
+}
+
+DynarecCodeArenaStats release_dynarec_code_arena()
+{
+    code_stats.slabs = code_slabs.size();
+    code_slabs.clear();
+    return std::exchange(code_stats, {});
+}
 
 void *malloc_exec(size_t size)
 {

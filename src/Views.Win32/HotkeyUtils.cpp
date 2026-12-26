@@ -11,6 +11,7 @@
 #include "Common.hpp"
 #include "Core/Types.hpp"
 #include "Main.hpp"
+#include <WinDarkMode.h>
 #include <SDL3/SDL_keycode.h>
 #include <SDL3/SDL_mouse.h>
 #include <cstddef>
@@ -333,6 +334,7 @@ static INT_PTR CALLBACK DlgProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetWindowSubclass(
             GetDlgItem(hwnd, IDC_CURRENT_HOTKEY), HotkeyButtonSubclassProc, 0, reinterpret_cast<DWORD_PTR>(params));
+        WinDarkMode::attach(hwnd, {.is_dialog = true});
         return TRUE;
     }
     case WM_CLOSE:

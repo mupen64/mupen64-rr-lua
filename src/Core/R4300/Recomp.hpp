@@ -81,16 +81,27 @@ typedef struct _precomp_block
     uint32_t max_code_length;
     void *jumps_table;
     int32_t jumps_number;
+#if defined(_M_X64) || defined(__x86_64__)
+    int32_t interrupt_delivery_offset; // Zero until this block emits an interrupt delivery routine.
+#endif
     uint64_t hash;
 } precomp_block;
 
 void recompile_block(int32_t *source, precomp_block *block, uint32_t func);
 void init_block(int32_t *source, precomp_block *block);
 void recompile_opcode();
+bool delay_slot_is_nop();
 void prefetch_opcode(uint32_t op);
 void dyna_jump();
 void dyna_start(void (*code)());
 void dyna_stop();
 void vr_recompile(uint32_t addr);
 
-extern precomp_instr *dst;
+struct RecompState
+{
+    precomp_instr *dst{};
+    precomp_block *dst_block{};
+    uint32_t src{};
+};
+
+extern RecompState g_recomp;

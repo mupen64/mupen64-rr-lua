@@ -8,13 +8,8 @@
 
 #include <Core/API.hpp>
 
-extern uint8_t *rom;
-extern size_t rom_size;
-extern char rom_md5[33];
-extern CoreROMHeader ROM_HEADER;
-
 /**
- * \brief Reads the specified rom and initializes the rom module's globals
+ * \brief Reads the specified rom and initializes the active ROM state
  * \param path The rom's path
  * \return Whether the operation succeeded
  */

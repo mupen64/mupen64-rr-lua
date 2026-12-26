@@ -48,6 +48,9 @@ the build system, or the command line options of your compiler.
 
 */
 #define SOL_SAFE_FUNCTION_CALLS 1
+// Convert arguments as luaL_checkinteger and luaL_checknumber do: integral floats and numeric strings are accepted,
+// non-integral numbers are rejected where an integer is expected.
+#define SOL_STRINGS_ARE_NUMBERS 1
 
 // end of sol/config.hpp
 

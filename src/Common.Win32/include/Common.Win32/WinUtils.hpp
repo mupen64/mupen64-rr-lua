@@ -20,8 +20,19 @@
 #include <Common.Win32/Common.hpp>
 #include <Common/IOUtils.hpp>
 #include <shobjidl.h>
-#include <wil/resource.h>
 #include <spdlog/spdlog.h>
+
+// NOTE: Fix for GCC
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__)
+#pragma push_macro("__annotation")
+#ifndef __annotation
+#define __annotation(...) ((void)0)
+#endif
+#endif
+#include <wil/resource.h>
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__)
+#pragma pop_macro("__annotation")
+#endif
 
 #define ComboBox_ResetContentKeepEdit(hwnd)                                                                            \
     do                                                                                                                 \
@@ -44,6 +55,9 @@ inline HRESULT hit_test_text_layout_point(IDWriteTextLayout *layout, UINT32 text
 
     result = {};
     result.is_inside = x >= 0 && y >= 0 && x <= layout_width && y <= layout_height;
+
+    if (text_length == 0) return S_OK;
+
     float best_distance = std::numeric_limits<float>::infinity();
     UINT32 position = 0;
     const auto distance_to_axis = [](float value, float start, float end) {

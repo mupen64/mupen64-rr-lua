@@ -37,12 +37,14 @@
     },
     {
       "name": "mingw-linux-x64-release",
-      "description": "Linux: cross-build for MinGW 64-bit (x86_64, release)",
+      "description": "Linux: cross-build for MinGW 64-bit (x86_64, release with DWARF symbols)",
 
       "inherits": "mingw-linux-x64",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS": "$penv{CFLAGS} -g",
+        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS} -g"
       }
     },
     {

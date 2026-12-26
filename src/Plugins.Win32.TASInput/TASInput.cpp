@@ -119,12 +119,12 @@ struct Status
 
     struct SetVisualsRequest
     {
-        CoreButtons input;
-        bool needs_processing;
+        std::optional<CoreButtons> input_override;
     };
 
     std::optional<SetVisualsRequest> pending_set_visuals_request{};
     std::mutex pending_visuals_mutex{};
+    bool updating_axis_edits{};
 
     std::optional<std::string> pending_status{};
     bool status_message_pending{};
@@ -176,12 +176,13 @@ struct Status
     /**
      * \brief Queues the UI to be updated at the next possible opportunity. Doesn't block the caller until the UI has
      * updated.
-     * \param input The values to be shown in the UI
-     * \param needs_processing Whether the UI values need per-frame processing.
+     * \param input_override Explicit input from SetKeys. Otherwise, draw the latest current input with processing.
      */
-    void set_visuals_lazy(CoreButtons input, bool needs_processing = true);
+    void set_visuals_lazy(std::optional<CoreButtons> input_override = std::nullopt);
 
     void set_visuals_if_needed();
+
+    void apply_current_inputs();
 
     /**
      * \brief Processes the input with steps such as autofire or combo overrides
@@ -201,6 +202,9 @@ struct Status
     void on_timer();
 
     void get_input(CoreButtons *keys);
+
+  private:
+    CoreButtons last_applied_inputs;
 };
 
 static std::atomic<int64_t> frame_counter{};
@@ -298,7 +302,7 @@ end:
         set_status(std::format("Recording... ({})", combos[active_combo_index].samples.size()));
     }
 
-    set_visuals_lazy(current_input, true);
+    set_visuals_lazy();
 }
 
 CoreButtons Status::get_processed_input(CoreButtons input, bool for_next_frame)
@@ -348,7 +352,7 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
         input = get_processed_input(input, true);
     }
 
-    // We don't want to mess with the user's selection
+    updating_axis_edits = true;
     if (GetFocus() != GetDlgItem(hwnd, IDC_EDITX))
     {
         SetDlgItemText(hwnd, IDC_EDITX, std::to_string(input.x).c_str());
@@ -358,6 +362,7 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
     {
         SetDlgItemText(hwnd, IDC_EDITY, std::to_string(input.y).c_str());
     }
+    updating_axis_edits = false;
 
     const auto set_button_visual = [this](int id, bool pressed, bool explicitly_pressed, bool autofire_pressed) {
         auto state = BST_UNCHECKED;
@@ -385,16 +390,15 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
     JoystickControl::set_position(joy_hwnd, input.x, input.y);
 }
 
-void Status::set_visuals_lazy(CoreButtons input, bool needs_processing)
+void Status::set_visuals_lazy(std::optional<CoreButtons> input_override)
 {
     if (!ready) return;
 
-    if (!needs_processing) current_input = input;
+    if (input_override) current_input = *input_override;
 
     std::lock_guard lock(pending_visuals_mutex);
-    if (needs_processing && pending_set_visuals_request.has_value() && !pending_set_visuals_request->needs_processing)
-        return;
-    pending_set_visuals_request = SetVisualsRequest{input, needs_processing};
+    if (!input_override && pending_set_visuals_request && pending_set_visuals_request->input_override) return;
+    pending_set_visuals_request = SetVisualsRequest{input_override};
 }
 
 void Status::set_visuals_if_needed()
@@ -407,7 +411,18 @@ void Status::set_visuals_if_needed()
         pending_set_visuals_request.reset();
     }
 
-    if (request.has_value()) set_visuals(request->input, request->needs_processing);
+    if (!request) return;
+    if (request->input_override)
+        set_visuals(*request->input_override, false);
+    else
+        set_visuals(current_input);
+}
+
+void Status::apply_current_inputs()
+{
+    if (current_input == last_applied_inputs) return;
+    last_applied_inputs = current_input;
+    g_plugin->apply_input(controller_index, current_input);
 }
 
 static int get_joystick_increment(const bool up)
@@ -503,6 +518,7 @@ void Status::on_timer()
 #undef JOY
 #undef BTN
         set_visuals(current_input);
+        apply_current_inputs();
     }
 
     if (new_config.approach_mode)
@@ -523,6 +539,7 @@ void Status::on_timer()
         current_input.x = std::clamp(x, -128, 127);
         current_input.y = std::clamp(y, -128, 127);
         set_visuals(current_input);
+        apply_current_inputs();
     }
     last_controller_input = controller_input;
 }
@@ -729,16 +746,17 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     break;
     case JoystickControl::wm_joystick_position_changed: {
+        if (wparam) break;
+
         int x{}, y{};
         JoystickControl::get_position(ctx->joy_hwnd, &x, &y);
 
         ctx->current_input.x = (int8_t)x;
         ctx->current_input.y = (int8_t)y;
 
-        if (!wparam)
-        {
-            ctx->set_visuals(ctx->current_input);
-        }
+        ctx->set_visuals(ctx->current_input);
+        ctx->apply_current_inputs();
+
         break;
     }
     case JoystickControl::wm_joystick_drag_begin:
@@ -881,7 +899,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         switch (LOWORD(wparam))
         {
         case IDC_EDITX: {
-            if (HIWORD(wparam) != EN_CHANGE)
+            if (HIWORD(wparam) != EN_CHANGE || ctx->updating_axis_edits)
             {
                 break;
             }
@@ -896,16 +914,16 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             {
             }
 
-            // We don't want an infinite loop, since set_visuals will send IDC_EDITX again
             if (ctx->current_input.x != last_input.x)
             {
                 ctx->set_visuals(ctx->current_input);
+                ctx->apply_current_inputs();
             }
         }
         break;
 
         case IDC_EDITY: {
-            if (HIWORD(wparam) != EN_CHANGE)
+            if (HIWORD(wparam) != EN_CHANGE || ctx->updating_axis_edits)
             {
                 break;
             }
@@ -920,10 +938,10 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             {
             }
 
-            // We don't want an infinite loop, since set_visuals will send IDC_EDITX again
             if (ctx->current_input.y != last_input.y)
             {
                 ctx->set_visuals(ctx->current_input);
+                ctx->apply_current_inputs();
             }
         }
         break;
@@ -932,6 +950,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             ctx->autofire_input_a = {0};
             ctx->autofire_input_b = {0};
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
             break;
         }
         case IDC_RESET_JOYSTICK:
@@ -939,6 +958,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             ctx->current_input.x = 0;
             ctx->current_input.y = 0;
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
             break;
         case IDC_X_DOWN:
         case IDC_X_UP: {
@@ -952,6 +972,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 ctx->current_input.x = std::clamp(ctx->current_input.x + increment, -128, 127);
             }
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
         }
         break;
         case IDC_Y_DOWN:
@@ -966,6 +987,7 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 ctx->current_input.y = std::clamp(ctx->current_input.y + increment, -128, 127);
             }
             ctx->set_visuals(ctx->current_input);
+            ctx->apply_current_inputs();
         }
         break;
         case IDC_EXPAND:
@@ -973,55 +995,29 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             save_config();
             ctx->on_config_changed();
             break;
-#define TOGGLE(field)                                                                                                  \
-    {                                                                                                                  \
+#define TOGGLE(id, field)                                                                                              \
+    case id: {                                                                                                         \
         const bool was_autofiring = ctx->autofire_input_a.field || ctx->autofire_input_b.field;                        \
         ctx->current_input.field = was_autofiring || IsDlgButtonChecked(ctx->hwnd, LOWORD(wparam)) == BST_CHECKED;     \
         ctx->autofire_input_a.field = ctx->autofire_input_b.field = 0;                                                 \
         ctx->set_visuals(ctx->current_input);                                                                          \
+        ctx->apply_current_inputs();                                                                                   \
+        break;                                                                                                         \
     }
-        case IDC_CHECK_A:
-            TOGGLE(a)
-            break;
-        case IDC_CHECK_B:
-            TOGGLE(b)
-            break;
-        case IDC_CHECK_START:
-            TOGGLE(start)
-            break;
-        case IDC_CHECK_Z:
-            TOGGLE(z)
-            break;
-        case IDC_CHECK_L:
-            TOGGLE(l)
-            break;
-        case IDC_CHECK_R:
-            TOGGLE(r)
-            break;
-        case IDC_CHECK_CLEFT:
-            TOGGLE(cl)
-            break;
-        case IDC_CHECK_CUP:
-            TOGGLE(cu)
-            break;
-        case IDC_CHECK_CRIGHT:
-            TOGGLE(cr)
-            break;
-        case IDC_CHECK_CDOWN:
-            TOGGLE(cd)
-            break;
-        case IDC_CHECK_DLEFT:
-            TOGGLE(dl)
-            break;
-        case IDC_CHECK_DUP:
-            TOGGLE(du)
-            break;
-        case IDC_CHECK_DRIGHT:
-            TOGGLE(dr)
-            break;
-        case IDC_CHECK_DDOWN:
-            TOGGLE(dd)
-            break;
+            TOGGLE(IDC_CHECK_A, a)
+            TOGGLE(IDC_CHECK_B, b)
+            TOGGLE(IDC_CHECK_START, start)
+            TOGGLE(IDC_CHECK_Z, z)
+            TOGGLE(IDC_CHECK_L, l)
+            TOGGLE(IDC_CHECK_R, r)
+            TOGGLE(IDC_CHECK_CLEFT, cl)
+            TOGGLE(IDC_CHECK_CUP, cu)
+            TOGGLE(IDC_CHECK_CRIGHT, cr)
+            TOGGLE(IDC_CHECK_CDOWN, cd)
+            TOGGLE(IDC_CHECK_DLEFT, dl)
+            TOGGLE(IDC_CHECK_DUP, du)
+            TOGGLE(IDC_CHECK_DRIGHT, dr)
+            TOGGLE(IDC_CHECK_DDOWN, dd)
 #undef TOGGLE
         default:
             break;
@@ -1040,7 +1036,7 @@ static void show_activated_windows()
     size_t i = 0;
     for (const auto &st : status)
     {
-        ShowWindow(st.hwnd, new_config.controller_active[i] ? SW_SHOW : SW_HIDE);
+        ShowWindow(st.hwnd, new_config.controller_active[i] ? SW_SHOWNA : SW_HIDE);
         i++;
     }
 }
@@ -1216,11 +1212,11 @@ void Status::on_config_changed()
 {
     if (new_config.always_on_top)
     {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     else
     {
-        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     set_style(hwnd, GWL_EXSTYLE, WS_EX_TOOLWINDOW, !new_config.float_from_parent);
     set_style(hwnd, GWL_STYLE, DS_SYSMODAL, !new_config.float_from_parent);
@@ -1234,7 +1230,7 @@ void Status::on_config_changed()
         rect.right += 8;
         rect.bottom += 5;
     }
-    SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE);
+    SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOACTIVATE);
 
     const bool expanded = new_config.dialog_expanded[controller_index];
 
@@ -1255,8 +1251,9 @@ void Status::on_config_changed()
         RECT rc{};
         GetWindowRect(hwnd, &rc);
         SetWindowPos(hwnd, nullptr, 0, 0, rc.right - rc.left,
-            rc.bottom - rc.top + (combos_dlg_rect.bottom - combos_dlg_rect.top), SWP_NOMOVE);
-        SetWindowPos(combos_hwnd, nullptr, 0, initial_client_rect.bottom, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+            rc.bottom - rc.top + (combos_dlg_rect.bottom - combos_dlg_rect.top), SWP_NOMOVE | SWP_NOACTIVATE);
+        SetWindowPos(
+            combos_hwnd, nullptr, 0, initial_client_rect.bottom, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
     }
 
     SetDlgItemText(hwnd, IDC_EXPAND, expanded ? "Less" : "More");
@@ -1414,6 +1411,6 @@ EXPORT void CALL M64RRGetKeys(int32_t index, CoreButtons *buttons)
 
 EXPORT void CALL M64RRSetKeys(int32_t index, CoreButtons buttons)
 {
-    status[index].set_visuals_lazy(buttons, false);
+    status[index].set_visuals_lazy(buttons);
 }
 } // namespace BuiltinTAS::TASInput

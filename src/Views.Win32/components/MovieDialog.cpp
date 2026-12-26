@@ -142,8 +142,7 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetDlgItemText(hwnd, IDC_INI_MOVIEFILE, g_ctx.user_result.path.string().c_str());
 
-        // workaround because initial selected button is "Start"
-        SetFocus(GetDlgItem(hwnd, IDC_INI_AUTHOR));
+        SetFocus(GetDlgItem(hwnd, IDC_MOVIE_BROWSE));
 
         WinDarkMode::attach(hwnd);
         return FALSE;
@@ -161,14 +160,11 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         switch (LOWORD(wparam))
         {
         case IDOK: {
-            g_config.last_movie_type = static_cast<Config::MovieStart>(g_ctx.user_result.start_flag);
-
             char author[sizeof(CoreVCRMovieHeader::author)] = {0};
             GetDlgItemText(hwnd, IDC_INI_AUTHOR, author, std::size(author));
 
             g_ctx.user_result.author = author;
             if (g_ctx.user_result.author.empty()) g_ctx.user_result.author = "(unspecified)";
-            g_config.last_movie_author = g_ctx.user_result.author;
 
             char description[sizeof(CoreVCRMovieHeader::description)] = {0};
             GetDlgItemText(hwnd, IDC_INI_DESCRIPTION, description, std::size(description));
@@ -180,6 +176,14 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (!should_close)
             {
                 break;
+            }
+
+            const auto movie_type = static_cast<Config::MovieStart>(g_ctx.user_result.start_flag);
+            if (g_config.last_movie_type != movie_type || g_config.last_movie_author != g_ctx.user_result.author)
+            {
+                g_config.last_movie_type = movie_type;
+                g_config.last_movie_author = g_ctx.user_result.author;
+                AppConfig::save();
             }
 
             EndDialog(hwnd, IDOK);

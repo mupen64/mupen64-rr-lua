@@ -34,6 +34,15 @@ target_precompile_headers(Mupen64RR_Common PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include/Common/CommonPCH.hpp"
 )
 
+# Qt builds with reduce_relocations (e.g. the official installer's) compile every Qt user with -fPIC. A PCH only loads
+# with matching PIC/PIE settings, so make Common and everything using its PCH (see mupen64rr_reuse_common_pch) match.
+if (TARGET Qt6::Core)
+    get_target_property(qt_core_options Qt6::Core INTERFACE_COMPILE_OPTIONS)
+    if (qt_core_options MATCHES "-fPIC")
+        target_compile_options(Mupen64RR_Common PUBLIC -fPIC)
+    endif()
+endif()
+
 target_link_libraries(Mupen64RR_Common PUBLIC
     libdeflate::libdeflate_$<IF:$<TARGET_EXISTS:libdeflate::libdeflate_static>,static,shared>
     PkgConfig::lz4

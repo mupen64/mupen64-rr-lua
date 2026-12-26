@@ -8,8 +8,6 @@
 
 #include <cstdint>
 
-extern int32_t use_flashram;
-
 void init_flashram();
 void flashram_command(uint32_t command);
 uint32_t flashram_status();

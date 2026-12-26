@@ -11,25 +11,41 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Core
     IMPORTS
         TARGET Mupen64RR_Views_Qt6_Utils
     SOURCES
-        "plugin/BuiltinTAS.hpp"
-        "plugin/Plugin.hpp"
-        "plugin/Windowing.hpp"
+        "Plugins/BuiltinTAS.hpp"
+        "Plugins/Plugin.hpp"
+        "Plugins/Windowing.hpp"
         "CoreEnums.hpp"
         "DefaultPaths.hpp"
         "EmuContext.hpp"
         "EmuDisplay.hpp"
+        "EmuDisplayRenderer.hpp"
+        "Painter/PaintCommandBuffer.hpp"
+        "Painter/PaintImageQueue.hpp"
+        "Painter/PaintImageStore.hpp"
+        "Painter/PaintSurface.hpp"
         "MovieMetadata.hpp"
+        "Painter/NineSlice.hpp"
+        "Painter/PaintTextLayout.hpp"
         "RomManager.hpp"
+        "VideoSource.hpp"
 
-        "plugin/BuiltinTAS.cpp"
-        "plugin/Plugin.cpp"
-        "plugin/Windowing.cpp"
+        "Plugins/BuiltinTAS.cpp"
+        "Plugins/Plugin.cpp"
+        "Plugins/Windowing.cpp"
         "CoreEnums.cpp"
         "DefaultPaths.cpp"
         "EmuContext.cpp"
         "EmuDisplay.cpp"
+        "EmuDisplayRenderer.cpp"
+        "Painter/PaintCommandBuffer.cpp"
+        "Painter/PaintImageQueue.cpp"
+        "Painter/PaintImageStore.cpp"
+        "Painter/PaintSurface.cpp"
         "MovieMetadata.cpp"
+        "Painter/NineSlice.cpp"
+        "Painter/PaintTextLayout.cpp"
         "RomManager.cpp"
+        "VideoSource.cpp"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Core PUBLIC cxx_std_26)
 target_include_directories(Mupen64RR_Views_Qt6_Core PUBLIC ".")
@@ -42,6 +58,7 @@ target_link_libraries(Mupen64RR_Views_Qt6_Core PUBLIC
 
     Qt6::Core
     Qt6::Quick
+    Qt6::CanvasPainter
 
     vendor::decan
     vendor::nontype_functional

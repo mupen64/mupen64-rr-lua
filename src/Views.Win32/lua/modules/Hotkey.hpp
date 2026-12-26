@@ -15,6 +15,7 @@
 #include "Main.hpp"
 
 #include <lua/LuaDialog.hpp>
+#include <lua/LuaThread.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <HotkeyUtils.hpp>
 
@@ -48,7 +49,7 @@ static void push_legacy_hotkey(lua_State *L, const ::Hotkey &hotkey)
 {
     lua_newtable(L);
 
-    const auto key = HotkeyUtils::trigger_to_vk(hotkey.trigger).value_or(0);
+    const auto key = LuaThread::on_ui([&] { return HotkeyUtils::trigger_to_vk(hotkey.trigger).value_or(0); });
     lua_pushinteger(L, key);
     lua_setfield(L, -2, "key");
 
@@ -136,7 +137,7 @@ static ::Hotkey check_hotkey(lua_State *L, int i)
     {
         lua_getfield(L, i, "key");
         const auto key = static_cast<uint32_t>(luaL_checkinteger(L, -1));
-        const auto trigger = HotkeyUtils::vk_to_trigger(key);
+        const auto trigger = LuaThread::on_ui([&] { return HotkeyUtils::vk_to_trigger(key); });
         lua_pop(L, 1);
 
         if (!trigger.has_value())
@@ -167,13 +168,14 @@ static ::Hotkey check_hotkey(lua_State *L, int i)
 
 static int prompt(lua_State *L)
 {
-    WindowDisabler disabler(LuaDialog::hwnd());
-
     const auto caption = luaL_checkstlstring(L, 1);
 
     ::Hotkey hotkey = ::Hotkey::make_empty();
 
-    const bool confirmed = HotkeyUtils::show_prompt(g_main_ctx.hwnd, caption, hotkey);
+    const bool confirmed = LuaThread::on_ui([&] {
+        WindowDisabler disabler(LuaDialog::hwnd());
+        return HotkeyUtils::show_prompt(g_main_ctx.hwnd, caption, hotkey);
+    });
 
     if (!confirmed)
     {

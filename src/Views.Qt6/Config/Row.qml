@@ -18,10 +18,15 @@ Item {
     default required property Item control
 
     property alias label: label
+    // the ListPage showing this row, if any
+    readonly property ListPage page: ListView.view as ListPage
+    readonly property bool collapsed: page?.isCollapsed(ListView.section) ?? false
 
     Layout.fillWidth: true
+    visible: !collapsed
 
-    implicitHeight: Math.max(label.height, control.height, 30)
+    // the gap is split above and below, so the vertically centred contents stay centred
+    implicitHeight: collapsed ? 0 : Math.max(label.height, control.height, 30) + (page?.rowSpacing ?? 0)
     implicitWidth: label.width + control.width
 
     ToolTipLabel {

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Core/API.hpp>
+#include <atomic>
 #include <components/Dispatcher.hpp>
 
 #define WM_FOCUS_MAIN_WINDOW (WM_USER + 17)
@@ -44,7 +45,7 @@ struct MainContext
     CoreCtx *core_ctx{};
     // PlatformService io_service{};
     bool frame_changed{};
-    int last_wheel_delta{};
+    std::atomic<int> last_wheel_delta{};
     HWND hwnd{};
     HINSTANCE hinst{};
     std::shared_ptr<Dispatcher> dispatcher{};
@@ -53,7 +54,7 @@ struct MainContext
     bool fast_forward{};
     bool exiting{};
     bool wine{};
-    CoreButtons last_controller_data[4]{};
+    std::atomic<CoreButtons> last_controller_data[4]{};
 };
 
 /**
@@ -132,6 +133,8 @@ namespace Main
  * \brief Initializes SDL on the GUI thread if necessary.
  */
 void init_sdl();
+
+UINT screen_refresh_rate();
 
 void request_size(uint32_t width, uint32_t height);
 } // namespace Main

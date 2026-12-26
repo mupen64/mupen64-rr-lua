@@ -20,14 +20,6 @@ Button {
 
     text: rapidFire? `[${label}]` : label
 
-    function doPollUpdate() {
-        if (rapidFire) {
-            // toggle() doesn't trigger the toggled() signal, we trigger it manually
-            toggle();
-            toggled();
-        }
-    }
-
     TapHandler {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
 

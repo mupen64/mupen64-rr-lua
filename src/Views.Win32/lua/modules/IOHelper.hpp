@@ -13,30 +13,22 @@
 #include "Main.hpp"
 #include <components/FilePicker.hpp>
 #include <lua/LuaDialog.hpp>
+#include <lua/LuaThread.hpp>
 
 namespace LuaCore::IOHelper
 {
 // IO
 static int LuaFileDialog(lua_State *L)
 {
-    auto lua = LuaRealmManager::instance().get_by_state(L);
-
-    BetterEmulationLock lock;
-    WindowDisabler disabler(LuaDialog::hwnd());
-
-    auto filter = std::string(luaL_checkstring(L, 1));
+    const auto filter = std::string(luaL_checkstring(L, 1));
     const int32_t type = luaL_checkinteger(L, 2);
 
-    std::filesystem::path path;
-
-    if (type == 0)
-    {
-        path = FilePicker::show_open_dialog("o_lua_api", g_main_ctx.hwnd, filter);
-    }
-    else
-    {
-        path = FilePicker::show_save_dialog("s_lua_api", g_main_ctx.hwnd, filter);
-    }
+    const auto path = LuaThread::on_ui([&] {
+        BetterEmulationLock lock;
+        WindowDisabler disabler(LuaDialog::hwnd());
+        if (type == 0) return FilePicker::show_open_dialog("o_lua_api", g_main_ctx.hwnd, filter);
+        return FilePicker::show_save_dialog("s_lua_api", g_main_ctx.hwnd, filter);
+    });
 
     lua_pushstring(L, path.string().c_str());
     return 1;

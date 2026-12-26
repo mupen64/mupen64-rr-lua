@@ -13,31 +13,39 @@
 #include <filesystem>
 
 #include "Disasm.hpp"
+#include "PureInterp.hpp"
 #include "R4300.hpp"
 #include "R4300/Recomp.hpp"
 
-bool enabled = false;
-bool use_binary = false;
+namespace
+{
+struct TracelogInternal
+{
+    bool enabled{};
+    bool use_binary{};
+    FILE *log_file{};
+    char buffer[0x10000]{};
+    char *cursor = buffer;
+};
 
-FILE *log_file;
-char traceLoggingBuf[0x10000];
-char *traceLoggingPointer = traceLoggingBuf;
+TracelogInternal g_tracelogi;
+} // namespace
 
 bool tl_active()
 {
-    return enabled;
+    return g_tracelogi.enabled;
 }
 
 void flush_buf()
 {
-    fwrite(traceLoggingBuf, 1, traceLoggingPointer - traceLoggingBuf, log_file);
-    traceLoggingPointer = traceLoggingBuf;
+    fwrite(g_tracelogi.buffer, 1, g_tracelogi.cursor - g_tracelogi.buffer, g_tracelogi.log_file);
+    g_tracelogi.cursor = g_tracelogi.buffer;
 }
 
 void write_buf()
 {
-    const char *const buflength = traceLoggingBuf + sizeof(traceLoggingBuf) - 512;
-    if (traceLoggingPointer >= buflength)
+    const char *const buflength = g_tracelogi.buffer + sizeof(g_tracelogi.buffer) - 512;
+    if (g_tracelogi.cursor >= buflength)
     {
         flush_buf();
     }
@@ -45,7 +53,7 @@ void write_buf()
 
 void log_bin(uint32_t pc, uint32_t w)
 {
-    char *&p = traceLoggingPointer;
+    char *&p = g_tracelogi.cursor;
     INSTDECODE decode;
     // little endian
 #define HEX8(n)                                                                                                        \
@@ -57,12 +65,12 @@ void log_bin(uint32_t pc, uint32_t w)
     HEX8(w);
     INSTOPERAND &o = decode.operand;
     // n�͌ォ��f�R�[�h����΂킩��
-#define REGCPU(n) HEX8(reg[n])
+#define REGCPU(n) HEX8(g_r4300.reg[n])
 #define REGCPU2(n, m)                                                                                                  \
     REGCPU(n);                                                                                                         \
     REGCPU(m);
     // 10�i��
-#define REGFPU(n) HEX8(*(uint32_t *)reg_cop1_simple[n])
+#define REGFPU(n) HEX8(*(uint32_t *)g_r4300.reg_cop1_simple[n])
 #define REGFPU2(n, m)                                                                                                  \
     REGFPU(n);                                                                                                         \
     REGFPU(m)
@@ -96,19 +104,19 @@ void log_bin(uint32_t pc, uint32_t w)
         REGCPU2(o.i.rs, o.i.rt);
         break;
     case INSTF_ADDRW:
-        HEX8(reg[o.i.rs] + (int16_t)o.i.immediate);
+        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
         REGCPU(o.i.rt);
         break;
     case INSTF_ADDRR:
-        HEX8(reg[o.i.rs] + (int16_t)o.i.immediate);
+        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
         NONE;
         break;
     case INSTF_LFW:
-        HEX8(reg[o.lf.base] + (int16_t)o.lf.offset);
+        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
         REGFPU(o.lf.ft);
         break;
     case INSTF_LFR:
-        HEX8(reg[o.lf.base] + (int16_t)o.lf.offset);
+        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
         NONE;
         break;
     case INSTF_R1:
@@ -155,7 +163,7 @@ void log_bin(uint32_t pc, uint32_t w)
 
 void log(uint32_t pc, uint32_t w)
 {
-    char *&p = traceLoggingPointer;
+    char *&p = g_tracelogi.cursor;
     INSTDECODE decode;
     const char *const x = "0123456789abcdef";
 #define HEX8(n)                                                                                                        \
@@ -205,7 +213,7 @@ void log(uint32_t pc, uint32_t w)
             *(p++) = *l;                                                                                               \
         }                                                                                                              \
         *(p++) = '=';                                                                                                  \
-        HEX8(reg[n]);                                                                                                  \
+        HEX8(g_r4300.reg[n]);                                                                                          \
     }
 #define REGCPU2(n, m)                                                                                                  \
     REGCPU(n);                                                                                                         \
@@ -220,7 +228,7 @@ void log(uint32_t pc, uint32_t w)
     *(p++) = x[(n) / 10];                                                                                              \
     *(p++) = x[(n) % 10];                                                                                              \
     *(p++) = '=';                                                                                                      \
-    p += snprintf(p, sizeof(traceLoggingBuf) - (p - traceLoggingBuf), "%f", *reg_cop1_simple[n])
+    p += snprintf(p, sizeof(g_tracelogi.buffer) - (p - g_tracelogi.buffer), "%f", *g_r4300.reg_cop1_simple[n])
 #define REGFPU2(n, m)                                                                                                  \
     REGFPU(n);                                                                                                         \
     if ((n) != (m))                                                                                                    \
@@ -230,7 +238,7 @@ void log(uint32_t pc, uint32_t w)
     }
 #define C *(p++) = ','
 
-    if (delay_slot)
+    if (g_r4300.delay_slot)
     {
         *(p++) = '#';
     }
@@ -261,7 +269,7 @@ void log(uint32_t pc, uint32_t w)
     case INSTF_ADDRR:
         *(p++) = '@';
         *(p++) = '=';
-        HEX8(reg[o.i.rs] + (int16_t)o.i.immediate);
+        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
         break;
     case INSTF_LFW:
         REGFPU(o.lf.ft);
@@ -269,7 +277,7 @@ void log(uint32_t pc, uint32_t w)
     case INSTF_LFR:
         *(p++) = '@';
         *(p++) = '=';
-        HEX8(reg[o.lf.base] + (int16_t)o.lf.offset);
+        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
         break;
     case INSTF_R1:
         REGCPU(o.r.rd);
@@ -313,39 +321,39 @@ void log(uint32_t pc, uint32_t w)
 
 void tracelog_log_pure()
 {
-    if (!use_binary)
+    if (!g_tracelogi.use_binary)
     {
-        log(interp_addr, vr_op);
+        log(g_pure_interpreter.address, g_r4300.vr_op);
     }
     else
     {
-        log_bin(interp_addr, vr_op);
+        log_bin(g_pure_interpreter.address, g_r4300.vr_op);
     }
 }
 
 void tracelog_log_interp_ops()
 {
-    if (enabled)
+    if (g_tracelogi.enabled)
     {
-        if (!use_binary)
+        if (!g_tracelogi.use_binary)
         {
-            log(PC->addr, PC->src);
+            log(g_r4300.PC->addr, g_r4300.PC->src);
         }
         else
         {
-            log_bin(PC->addr, PC->src);
+            log_bin(g_r4300.PC->addr, g_r4300.PC->src);
         }
     }
-    PC->s_ops();
+    g_r4300.PC->s_ops();
 }
 
 void tl_start(std::filesystem::path path, bool binary, bool append)
 {
-    use_binary = binary;
-    IOUtils::path_fopen_s(log_file, path, "wb");
+    g_tracelogi.use_binary = binary;
+    IOUtils::path_fopen_s(g_tracelogi.log_file, path, "wb");
 
-    enabled = true;
-    if (interpcore == 0)
+    g_tracelogi.enabled = true;
+    if (g_r4300.interpcore == 0)
     {
         vr_recompile(UINT32_MAX);
     }
@@ -353,7 +361,7 @@ void tl_start(std::filesystem::path path, bool binary, bool append)
 
 void tl_stop()
 {
-    enabled = false;
+    g_tracelogi.enabled = false;
     flush_buf();
-    fclose(log_file);
+    fclose(g_tracelogi.log_file);
 }

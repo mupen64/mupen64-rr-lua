@@ -22,7 +22,7 @@
 
 #include "Core/Types.hpp"
 
-// Read-only object encapsulating pre-loaded data for a single ROM.
+/** @brief Read-only object encapsulating pre-loaded data for a single ROM. */
 class RomData : public QObject
 {
     Q_OBJECT
@@ -53,6 +53,9 @@ class RomData : public QObject
     CoreROMHeader m_rawHeader;
 };
 
+/**
+ * @brief Manages a list of ROMs from the ROM directory. Doubles as a table model to display ROM info.
+ */
 class RomManager : public QAbstractTableModel
 {
     Q_OBJECT

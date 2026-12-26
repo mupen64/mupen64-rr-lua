@@ -249,7 +249,10 @@ show_prompt:
         goto show_prompt;
     }
     case 2:
-        g_config.ignored_version = version;
+        g_main_ctx.dispatcher->post([version] {
+            g_config.ignored_version = version;
+            AppConfig::save();
+        });
         break;
     default:
         break;

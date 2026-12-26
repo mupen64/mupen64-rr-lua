@@ -42,6 +42,12 @@
     "args": ["--build", "build"],
   },
   {
+    "label": "run with sampler (mingw x64)",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "command": "bash",
+    "args": [".zed/run-with-sampler.sh"],
+  },
+  {
     "label": "test",
     "reveal": "no_focus",
     "save": "all",

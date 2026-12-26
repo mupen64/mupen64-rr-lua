@@ -9,6 +9,9 @@
 #include <QUrl>
 #include <qqmlintegration.h>
 
+/**
+ * @brief Various default directories exposed for QML usage.
+ */
 class DefaultPaths : public QObject
 {
     Q_OBJECT

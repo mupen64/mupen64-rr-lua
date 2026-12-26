@@ -112,7 +112,7 @@ QVariant RomManager::data(const QModelIndex &index, int role) const
         const auto &item = m_rom_data[index.row()];
         if (role != Qt::DisplayRole) return {};
         //% "%1 MB"
-        return qtTrId("misc.units.MiB").arg(item->size() >> 20);
+        return qtTrId("misc.units.mib").arg(item->size() >> 20);
     }
     break;
     default:
@@ -130,13 +130,13 @@ QVariant RomManager::headerData(int section, Qt::Orientation orientation, int ro
         return u""_s;
     case 1:
         //% "ROM Name"
-        return qtTrId("romBrowser.headers.romName");
+        return qtTrId("rom-browser.headers.rom-name");
     case 2:
         //% "Filename"
-        return qtTrId("romBrowser.headers.filename");
+        return qtTrId("rom-browser.headers.filename");
     case 3:
         //% "Size"
-        return qtTrId("romBrowser.headers.size");
+        return qtTrId("rom-browser.headers.size");
     default:
         return {};
     }

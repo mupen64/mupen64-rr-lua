@@ -55,6 +55,7 @@ class TASGamepadManager : public QObject
         CL,
         CR,
     };
+    Q_ENUM(Button)
 
     TASGamepadManager(QObject *parent = nullptr);
     virtual ~TASGamepadManager();
@@ -83,7 +84,7 @@ class TASGamepadManager : public QObject
     bool btnCL() { return button(CL); }
     bool btnCR() { return button(CR); }
 
-    Q_INVOKABLE void poll();
+    void poll();
 
   signals:
     void enabledChanged();

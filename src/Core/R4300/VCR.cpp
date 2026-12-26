@@ -222,9 +222,9 @@ static void set_rom_info(CoreVCRMovieHeader *header)
     }
 
     std::memset(header->rom_name, 0, sizeof(header->rom_name));
-    std::memcpy(header->rom_name, ROM_HEADER.nom, sizeof(ROM_HEADER.nom));
-    header->rom_crc1 = ROM_HEADER.CRC1;
-    header->rom_country = ROM_HEADER.Country_code;
+    std::memcpy(header->rom_name, g_r4300.rom.header.nom, sizeof(g_r4300.rom.header.nom));
+    header->rom_crc1 = g_r4300.rom.header.CRC1;
+    header->rom_country = g_r4300.rom.header.Country_code;
 
     header->input_plugin_name[0] = '\0';
     header->video_plugin_name[0] = '\0';
@@ -411,7 +411,8 @@ bool vcr_freeze(vcr_freeze_info &freeze)
     // last frame is garbage data
     freeze.input_buffer = {};
     freeze.input_buffer.resize(vcr.hdr.length_samples + 1);
-    memcpy(freeze.input_buffer.data(), vcr.inputs.data(), sizeof(CoreButtons) * vcr.hdr.length_samples);
+    if (vcr.hdr.length_samples)
+        memcpy(freeze.input_buffer.data(), vcr.inputs.data(), sizeof(CoreButtons) * vcr.hdr.length_samples);
 
     // Also probably a good time to flush the movie
     write_movie();
@@ -435,15 +436,15 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         return CoreResult::VCR_InvalidFormat;
     }
 
-    const uint32_t space_needed = sizeof(CoreButtons) * (freeze.length_samples + 1);
+    const uint64_t space_needed = sizeof(CoreButtons) * (uint64_t{freeze.length_samples} + 1);
 
     if (freeze.uid != vcr.hdr.uid) return CoreResult::VCR_NotFromThisMovie;
 
-    // This means playback desync in read-only mode, but in read-write mode it's fine, as the input buffer will be
-    // copied and grown from st.
     if (freeze.current_sample > freeze.length_samples && g_core->cfg->vcr_readonly) return CoreResult::VCR_InvalidFrame;
 
-    if (space_needed > freeze.size) return CoreResult::VCR_InvalidFormat;
+    if (space_needed > freeze.size || freeze.current_sample > freeze.length_samples ||
+        freeze.current_sample > freeze.input_buffer.size() || freeze.current_vi > INT32_MAX)
+        return CoreResult::VCR_InvalidFormat;
 
     vcr.current_sample = (int32_t)freeze.current_sample;
     vcr.current_vi = (int32_t)freeze.current_vi;
@@ -484,7 +485,8 @@ CoreResult vcr_unfreeze(const vcr_freeze_info &freeze)
         {
             vcr.hdr.length_samples = freeze.current_sample;
             vcr.inputs.resize(freeze.current_sample);
-            memcpy(vcr.inputs.data(), freeze.input_buffer.data(), sizeof(CoreButtons) * freeze.current_sample);
+            if (freeze.current_sample)
+                memcpy(vcr.inputs.data(), freeze.input_buffer.data(), sizeof(CoreButtons) * freeze.current_sample);
 
             write_movie();
         }
@@ -558,16 +560,19 @@ void vcr_create_n_frame_savestate(size_t frame)
     // If our seek savestate map is getting too large, we'll start purging the oldest ones (but not the first one!!!)
     if (vcr.seek_savestates.size() > g_core->cfg->seek_savestate_max_count)
     {
-        for (int32_t i = 1; i < vcr.hdr.length_samples; ++i)
+        const size_t movie_end = vcr.hdr.length_samples;
+        size_t oldest_sample = movie_end;
+        for (const auto &[sample, _] : vcr.seek_savestates)
         {
-            if (vcr.seek_savestates.contains(i))
-            {
-                g_core->log_info(std::format("[VCR] Map too large! Purging seek savestate at frame {}...", i));
-                vcr.seek_savestates.erase(i);
-                vcr.post_controller_poll_callbacks.emplace(
-                    [=] { g_core->callbacks.seek_savestate_changed((size_t)i); });
-                break;
-            }
+            if (sample != 0 && sample < oldest_sample) oldest_sample = sample;
+        }
+
+        if (oldest_sample < movie_end)
+        {
+            g_core->log_info(std::format("[VCR] Map too large! Purging seek savestate at frame {}...", oldest_sample));
+            vcr.seek_savestates.erase(oldest_sample);
+            vcr.post_controller_poll_callbacks.emplace(
+                [oldest_sample] { g_core->callbacks.seek_savestate_changed(oldest_sample); });
         }
     }
 
@@ -733,7 +738,7 @@ void vcr_handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
         g_core->submit_task([] {
             CoreResult result;
             {
-                std::lock_guard lock(g_emu_cs);
+                std::lock_guard lock(g_r4300.emu_mutex);
                 result = vr_reset_rom_impl(false, false, true);
             }
 
@@ -855,27 +860,25 @@ void vcr_stop_seek_if_needed()
 
     assert(vcr.task != CoreVCRTask::Idle);
 
-    if (vcr.current_sample > vcr.seek_to_frame.value())
-    {
-        g_core->show_dialog("Seek frame exceeded without seek having been stopped!\nThis incident has been logged, "
-                            "please report this issue along with the log file.",
-            "VCR", CoreMessageTone::Error);
-    }
-
     if (vcr.current_sample >= vcr.seek_to_frame.value())
     {
-        g_core->log_info(
-            std::format("[VCR] Seek finished at frame {} (target: {})", vcr.current_sample, vcr.seek_to_frame.value()));
+        const auto target = vcr.seek_to_frame.value();
+        const auto current_sample = vcr.current_sample;
+        const auto pause_at_end = vcr.seek_pause_at_end;
+        g_core->log_info(std::format("[VCR] Seek finished at frame {} (target: {})", current_sample, target));
 
         {
             vcr_anti_lock bypass;
             g_ctx.vcr_stop_seek();
-        }
+            if (pause_at_end) g_ctx.vr_pause_emu();
 
-        if (vcr.seek_pause_at_end)
-        {
-            vcr_anti_lock bypass;
-            g_ctx.vr_pause_emu();
+            if (current_sample > target)
+            {
+                g_core->show_dialog(
+                    "Seek frame exceeded without seek having been stopped!\nThis incident has been logged, "
+                    "please report this issue along with the log file.",
+                    "VCR", CoreMessageTone::Error);
+            }
         }
     }
 }
@@ -1368,21 +1371,21 @@ static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &hea
         return std::nullopt;
     };
 
-    if (StrUtils::c_icmp(header.rom_name, (const char *)ROM_HEADER.nom) != 0)
+    if (StrUtils::c_icmp(header.rom_name, (const char *)g_r4300.rom.header.nom) != 0)
     {
-        const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)ROM_HEADER.nom);
+        const auto ask_message = std::format(rom_name_warning_message, header.rom_name, (char *)g_r4300.rom.header.nom);
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message);
     }
-    if (header.rom_country != ROM_HEADER.Country_code)
+    if (header.rom_country != g_r4300.rom.header.Country_code)
     {
         const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
-        const auto current_country_name = g_ctx.vr_country_code_to_country_name(ROM_HEADER.Country_code);
+        const auto current_country_name = g_ctx.vr_country_code_to_country_name(g_r4300.rom.header.Country_code);
         const auto ask_message = std::format(rom_country_warning_message, source_country_name, current_country_name);
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
     }
-    if (header.rom_crc1 != ROM_HEADER.CRC1)
+    if (header.rom_crc1 != g_r4300.rom.header.CRC1)
     {
-        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, ROM_HEADER.CRC1);
+        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, g_r4300.rom.header.CRC1);
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message);
     }
 
@@ -1498,7 +1501,7 @@ CoreResult vcr_start_playback(std::filesystem::path path)
         return CoreResult::VCR_BadFile;
     }
 
-    if (!core_executing)
+    if (!g_r4300.core_executing)
     {
         // NOTE: We need to unlock the VCR mutex during the vr_start_rom call, as it needs the core to continue
         // execution in order to exit. If we kept the lock, the core would become permanently stuck waiting for it to be
@@ -1523,8 +1526,9 @@ CoreResult vcr_start_playback(std::filesystem::path path)
 
     std::vector<CoreButtons> movie_inputs{};
     movie_inputs.resize(header.length_samples);
-    memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
-        sizeof(CoreButtons) * header.length_samples);
+    if (!movie_inputs.empty())
+        memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
+            sizeof(CoreButtons) * header.length_samples);
 
     if (!check_controller_compatibility(header))
     {
@@ -2089,6 +2093,39 @@ std::vector<CoreButtons> vcr_get_inputs()
     return vcr.inputs;
 }
 
+int32_t vcr_controller_index_for_sample(size_t sample)
+{
+    std::unique_lock lock(vcr_mtx);
+
+    if (vcr.task == CoreVCRTask::Idle) return -1;
+
+    size_t active_controller_count = 0;
+    for (int32_t controller = 0; controller < 4; controller++)
+    {
+        if (vcr.hdr.controller_flags & CONTROLLER_X_PRESENT(controller))
+        {
+            active_controller_count++;
+        }
+    }
+
+    if (active_controller_count == 0) return -1;
+
+    size_t controller_in_sample = sample % active_controller_count;
+    for (int32_t controller = 0; controller < 4; controller++)
+    {
+        if (vcr.hdr.controller_flags & CONTROLLER_X_PRESENT(controller))
+        {
+            if (controller_in_sample == 0)
+            {
+                return controller;
+            }
+            controller_in_sample--;
+        }
+    }
+
+    return -1;
+}
+
 /// Finds the first input difference between two input vectors. Returns SIZE_MAX if they are identical.
 size_t vcr_find_first_input_difference(const std::vector<CoreButtons> &first, const std::vector<CoreButtons> &second)
 {
@@ -2174,7 +2211,7 @@ CoreResult vcr_begin_warp_modify(const std::vector<CoreButtons> &inputs)
     const auto target_sample = std::min(inputs.size(), (size_t)vcr.current_sample);
 
     const auto result = vcr_begin_seek_impl(
-        std::to_string(target_sample), emu_paused || g_r4300.frame_advance_outstanding != 0, false, true);
+        std::to_string(target_sample), g_r4300.emu_paused || g_r4300.frame_advance_outstanding != 0, false, true);
 
     if (result != CoreResult::Res_Ok)
     {
@@ -2235,7 +2272,7 @@ void vcr_on_vi()
 {
     std::unique_lock lock(vcr_mtx);
 
-    vcr.current_vi++;
+    if (vcr.current_vi < INT32_MAX) vcr.current_vi++;
 
     if (vcr.task == CoreVCRTask::Recording && !vcr.warp_modify_active) vcr.hdr.length_vis = vcr.current_vi;
 }

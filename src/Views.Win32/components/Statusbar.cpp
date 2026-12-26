@@ -27,7 +27,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <wil/resource.h>
 #include <Common.Win32/BetterStatusbar.hpp>
 #include <atomic>
 #include <array>
@@ -42,7 +41,7 @@ bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
 {
-    const auto it = g_config.hotkeys.find(ActionManager::normalize_filter(path));
+    const auto it = g_config.hotkeys.find(path);
     return std::format("{}: {}", I18n::get().get(label_key),
         it == g_config.hotkeys.end() || it->second.is_empty() ? I18n::get().get("mupen64.statusbar.shortcut.unassigned")
                                                               : it->second.to_string());
@@ -211,7 +210,10 @@ void refresh()
                                               : "mupen64.statusbar.overwrite_in_place.disabled.tooltip",
             shortcut(AppActions::OVERWRITE_IN_PLACE, "mupen64.statusbar.shortcut.switch_mode")));
     parts[2].on_click = [] { ActionManager::invoke(AppActions::OVERWRITE_IN_PLACE); };
-    parts[10].on_click = [] { g_config.statusbar_show_movie_vis ^= 1; };
+    parts[10].on_click = [] {
+        g_config.statusbar_show_movie_vis ^= 1;
+        AppConfig::save();
+    };
     parts[3].reserve_icon = true;
     parts[3].padding = 5;
     parts[3].icon = icons[g_config.core.is_movie_loop_enabled ? 9 : 8].get();

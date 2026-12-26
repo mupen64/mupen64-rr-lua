@@ -7,6 +7,7 @@
 #pragma once
 
 #include <CaptureManager.hpp>
+#include <lua/LuaThread.hpp>
 #include <lua.hpp>
 
 namespace LuaCore::Avi
@@ -18,7 +19,8 @@ static int StartCapture(lua_State *L)
     if (!CaptureManager::is_capturing())
     {
         // FIXME: Lua side has no callback to check the operation status
-        CaptureManager::start_capture(fname, g_config.encoder_type, false);
+        const auto encoder = LuaThread::on_ui([] { return g_config.encoder_type; });
+        CaptureManager::start_capture(fname, encoder, false);
     }
     else
         luaL_error(L, "Tried to start AVI capture when one was already in progress");

@@ -43,7 +43,7 @@ std::atomic_uint64_t rerecords{};
 
 std::string get_input_text()
 {
-    const CoreButtons b = g_main_ctx.last_controller_data[0];
+    const CoreButtons b = g_main_ctx.last_controller_data[0].load();
 
     auto text = std::format("({}, {}) ", (int)b.x, (int)b.y);
     if (b.start) text += 'S';

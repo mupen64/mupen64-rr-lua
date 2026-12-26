@@ -34,7 +34,7 @@ sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate l
 yay -S --needed libsafec
 
 # Qt frontend
-sudo pacman -S --needed qt6-base qt6-declarative qt6-tools
+sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter
 ```
 
 Find equivalent packages for your distro as needed.
@@ -86,7 +86,7 @@ Compiling is as easy as using one of the provided configure presets. All platfor
 |Preset|Platform|
 |:--|:--|
 |`vcpkg-win64-x64`|**64-bit target** on **64-bit Windows** host, dependencies via `vcpkg`|
-|`vcpkg-win64-x86`|**32-bit** target on **64-bit Windows** host, dependencies via `vcpkg`|
+|`vcpkg-win64-x86`|**32-bit target** on **64-bit Windows** host, dependencies via `vcpkg`|
 |`sys-linux`|compile for **Linux** host, dependencies via system|
 |`vcpkg-linux`|compile for **Linux** host, dependencies via `vcpkg`|
 |`mingw-linux-x64`|**64-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|

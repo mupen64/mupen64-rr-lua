@@ -16,6 +16,9 @@
 
 #include <Core/API.hpp>
 
+/**
+ * @brief Loads metadata for .m64 models. Doubles as a table model to display miscellaneous metadata.
+ */
 class MovieMetadata : public QAbstractTableModel
 {
     Q_OBJECT
@@ -55,7 +58,7 @@ class MovieMetadata : public QAbstractTableModel
     using ExtraDataList = QList<std::pair<QString, QString>>;
 
     static ExtraDataList extractExtraData(
-        CoreCtx *core_ctx, const CoreVCRMovieHeader &header, std::span<CoreButtons> inputs);
+        CoreCtx *coreCtx, const CoreVCRMovieHeader &header, std::span<CoreButtons> inputs);
 
     // QML should never change this, only we do
     Q_INVOKABLE void setLoading(bool value)

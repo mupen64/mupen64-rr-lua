@@ -72,3 +72,14 @@ QString ActionHelpers::fromIntKeys(const QVariantList &keyList)
 
     return QKeySequence(combos[0], combos[1], combos[2], combos[3]).toString(QKeySequence::NativeText);
 }
+
+QStringList ActionHelpers::standardKeyCombos(QKeySequence::StandardKey key)
+{
+    QStringList combos;
+    for (const QKeySequence &sequence : QKeySequence::keyBindings(key))
+    {
+        if (sequence.count() != 1) continue;
+        combos.append(sequence.toString(QKeySequence::PortableText));
+    }
+    return combos;
+}

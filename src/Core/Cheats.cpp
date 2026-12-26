@@ -90,7 +90,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
                 // Madghostek: warning, assumes that serial codes are writing bytes, which seems to match pj64
                 // Madghostek: if not, change WB to WW
                 compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                    core_rdram_store<uint8_t>(rdramb, address + serial_offset * i, val + serial_diff * i);
+                    core_rdram_store<uint8_t>(g_r4300.rdramb, address + serial_offset * i, val + serial_diff * i);
                     return true;
                 }));
             }
@@ -102,7 +102,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         {
             // Write byte
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                core_rdram_store<uint8_t>(rdramb, address, val & 0xFF);
+                core_rdram_store<uint8_t>(g_r4300.rdramb, address, val & 0xFF);
                 return true;
             }));
         }
@@ -110,7 +110,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         {
             // Write word
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                core_rdram_store<uint16_t>(rdramb, address, val);
+                core_rdram_store<uint16_t>(g_r4300.rdramb, address, val);
                 return true;
             }));
         }
@@ -120,7 +120,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
                 if (g_ctx.vr_get_gs_button())
                 {
-                    core_rdram_store<uint8_t>(rdramb, address, val & 0xFF);
+                    core_rdram_store<uint8_t>(g_r4300.rdramb, address, val & 0xFF);
                 }
                 return true;
             }));
@@ -131,7 +131,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
                 if (g_ctx.vr_get_gs_button())
                 {
-                    core_rdram_store<uint16_t>(rdramb, address, val);
+                    core_rdram_store<uint16_t>(g_r4300.rdramb, address, val);
                 }
                 return true;
             }));
@@ -139,26 +139,26 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         else if (opcode == "D0")
         {
             // Byte equality comparison
-            compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return core_rdram_load<uint8_t>(rdramb, address) == (val & 0xFF); }));
+            compiled_cheat.instructions.emplace_back(std::make_tuple(
+                true, [=] { return core_rdram_load<uint8_t>(g_r4300.rdramb, address) == (val & 0xFF); }));
         }
         else if (opcode == "D1")
         {
             // Word equality comparison
             compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return core_rdram_load<uint16_t>(rdramb, address) == val; }));
+                std::make_tuple(true, [=] { return core_rdram_load<uint16_t>(g_r4300.rdramb, address) == val; }));
         }
         else if (opcode == "D2")
         {
             // Byte inequality comparison
-            compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return core_rdram_load<uint8_t>(rdramb, address) != (val & 0xFF); }));
+            compiled_cheat.instructions.emplace_back(std::make_tuple(
+                true, [=] { return core_rdram_load<uint8_t>(g_r4300.rdramb, address) != (val & 0xFF); }));
         }
         else if (opcode == "D3")
         {
             // Word inequality comparison
             compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return core_rdram_load<uint16_t>(rdramb, address) != val; }));
+                std::make_tuple(true, [=] { return core_rdram_load<uint16_t>(g_r4300.rdramb, address) != val; }));
         }
         else if (opcode == "50")
         {
@@ -226,17 +226,18 @@ bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat
     return true;
 }
 
-std::string cht_serialize()
+std::string cht_serialize(bool include_core_cheats)
 {
     std::scoped_lock lock(cheats_mutex);
 
-    if (host_cheats.empty())
+    const auto &cheats = include_core_cheats && !cheat_stack.empty() ? cheat_stack.top() : host_cheats;
+    if (cheats.empty())
     {
         return "";
     }
 
     std::string str;
-    for (const auto &cheat : host_cheats)
+    for (const auto &cheat : cheats)
     {
         constexpr auto cheat_format = "--{}\n"
                                       "{}\n";

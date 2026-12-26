@@ -8,17 +8,30 @@
 
 #include "Recomp.hpp"
 
-extern int32_t code_length;
-extern int32_t max_code_length;
-extern unsigned char **inst_pointer;
-extern precomp_block *dst_block;
-extern int32_t jump_marker;
-extern uintptr_t *return_address;
-extern int32_t fast_memory;
+struct DynarecState
+{
+    struct AssemblerState
+    {
+        int32_t code_length{};
+        int32_t max_code_length{};
+        unsigned char **inst_pointer{};
+    } assembler;
+
+    struct RuntimeState
+    {
+        uintptr_t *return_address{};
+#if defined(_M_IX86) || defined(__i386__)
+        int32_t branch_taken{};
+#endif
+    } runtime;
+};
+
+extern DynarecState g_dynarec;
 
 void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block);
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number);
 void free_assembler(void **block_jumps_table, int32_t *block_jumps_number);
+void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot = nullptr);
 
 void gencallinterp(uintptr_t addr, int32_t jump);
 
@@ -159,7 +172,11 @@ void gendmult();
 void gendsll();
 void genabs_s();
 void gensc();
+#if defined(_M_X64) || defined(__x86_64__)
+int32_t gen_not_compiled_stubs(precomp_instr *first, int32_t count);
+#else
 void gennotcompiled();
+#endif
 void genjal_idle();
 void genjal_out();
 void gendebug();

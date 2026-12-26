@@ -20,15 +20,15 @@
 #include <Memory/Savestates.hpp>
 #include <Memory/Summercart.hpp>
 #include <R4300/Interrupt.hpp>
+#include <R4300/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
 #include <algorithm>
 #include <bit>
-#include <cassert>
+#include <span>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -37,12 +37,6 @@
 #include <vector>
 
 constexpr auto rdram_device_manuf_new_fix_bit = (1U << 31);
-
-// st that comes from no delay fix mupen, it has some differences compared to new st:
-// - one frame of input is "embedded", that is the pif ram holds already fetched controller info.
-// - execution continues at exception handler (after input poll) at 0x80000180.
-bool g_st_old;
-bool g_st_skip_dma{};
 
 /// Represents a task to be performed by the savestate system.
 struct SavestateTask
@@ -73,81 +67,174 @@ std::recursive_mutex g_task_mutex;
 std::vector<SavestateTask> g_tasks;
 
 // Demarcator for new screenshot section
-char screen_section[] = "SCR";
+constexpr char screen_section[] = "SCR";
 
 // Buffer used for storing flashram data during loading
 char g_flashram_buf[1024]{};
 
-// Buffer used for storing event queue data during loading
-char g_event_queue_buf[1024]{};
-
 constexpr size_t first_block_size = 0xA02BB4 - 32;
+constexpr size_t max_state_size = 256 * 1024 * 1024; // Reasonable size
+constexpr size_t max_file_size = max_state_size + 2 * 1024 * 1024;
+
+struct SavestateTail
+{
+    std::vector<SavedInterrupt> events;
+    bool movie_active{};
+    vcr_freeze_info freeze{};
+    int32_t width{};
+    int32_t height{};
+    std::span<const uint8_t> pixels;
+};
+
+static CoreResult parse_tail(std::span<const uint8_t> bytes, SavestateTail &tail)
+{
+    const auto read = [&](auto &value) {
+        if (bytes.size() < sizeof(value)) return false;
+        std::memcpy(&value, bytes.data(), sizeof(value));
+        bytes = bytes.subspan(sizeof(value));
+        return true;
+    };
+
+    constexpr auto invalid = CoreResult::ST_DecompressionError;
+    bool has_vi = false;
+    for (;;)
+    {
+        SavedInterrupt event{};
+        if (!read(event.type)) return invalid;
+        if (event.type == -1) break;
+        // Leave space for the SI interrupt that saving may enqueue on resume.
+        if (tail.events.size() >= R4300State::InterruptState::pool_size - 1) return CoreResult::ST_EventQueueTooLong;
+        if (event.type < VI_INT || event.type > DP_INT || !std::has_single_bit(static_cast<uint32_t>(event.type)) ||
+            !read(event.count))
+            return invalid;
+        has_vi |= event.type == VI_INT;
+        tail.events.push_back(event);
+    }
+    // The scheduler needs a recurring VI event to keep the queue populated.
+    if (!has_vi) return invalid;
+
+    uint32_t movie_active;
+    if (!read(movie_active)) return invalid;
+    tail.movie_active = movie_active != 0;
+    if (tail.movie_active)
+    {
+        auto &freeze = tail.freeze;
+        if (!read(freeze.size) || !read(freeze.uid) || !read(freeze.current_sample) || !read(freeze.current_vi) ||
+            !read(freeze.length_samples))
+            return invalid;
+
+        // Historical freezes include one extra input, even for an empty movie.
+        if (freeze.length_samples >= bytes.size() / sizeof(CoreButtons) ||
+            freeze.current_sample > freeze.length_samples || freeze.current_vi > INT32_MAX)
+            return invalid;
+        const size_t count = static_cast<size_t>(freeze.length_samples) + 1;
+        const size_t input_size = count * sizeof(CoreButtons);
+        if (freeze.size != 4 * sizeof(uint32_t) + input_size) return invalid;
+        freeze.input_buffer.resize(count);
+        std::memcpy(freeze.input_buffer.data(), bytes.data(), input_size);
+        bytes = bytes.subspan(input_size);
+    }
+
+    if (bytes.empty()) return CoreResult::Res_Ok;
+    char tag[sizeof(screen_section)];
+    if (!read(tag)) return invalid;
+    // Older versions ignored unknown trailing sections.
+    if (std::memcmp(tag, screen_section, sizeof(tag))) return CoreResult::Res_Ok;
+    if (!read(tail.width) || !read(tail.height) || tail.width <= 0 || tail.height <= 0 ||
+        static_cast<size_t>(tail.width) > bytes.size() / 4 / tail.height)
+        return invalid;
+    tail.pixels = bytes.first(static_cast<size_t>(tail.width) * tail.height * 4);
+    return CoreResult::Res_Ok;
+}
+
+static bool valid_registers(std::span<const uint8_t> state)
+{
+    CoreSIReg si;
+    std::memcpy(&si, state.data() + 0xDC, sizeof(si));
+    if (!check_register_validity(&si) || !check_flashram_infos(state.data() + 0x8021F0)) return false;
+
+    const auto word = [&](size_t offset) {
+        uint32_t value;
+        std::memcpy(&value, state.data() + offset, sizeof(value));
+        return value;
+    };
+
+    if ((word(0xA0230C) & 0x3F) >= 32 || word(0xA0230C + 6 * 8) >= 32 || (word(0xA02BA4) & 3)) return false;
+
+    // Nonzero translations must resolve directly into a physical segment.
+    for (size_t offset = 0x802208; offset < 0xA02208; offset += sizeof(uint32_t))
+    {
+        const auto mapping = word(offset);
+        if (mapping && (mapping < 0x80000000 || mapping >= 0xC0000000)) return false;
+    }
+    return true;
+}
 
 // The undo savestate buffer.
 std::vector<uint8_t> g_undo_savestate;
 void get_paths_for_task(const SavestateTask &task, std::filesystem::path &st_path, std::filesystem::path &sd_path)
 {
-    sd_path = g_core->get_saves_directory() / IOUtils::rom_name_to_path_component((const char *)ROM_HEADER.nom);
+    sd_path = g_core->get_saves_directory() / IOUtils::rom_name_to_path_component((const char *)g_r4300.rom.header.nom);
     sd_path.replace_extension(".vhd");
 }
 
 void load_memory_from_buffer(const uint8_t *p)
 {
     sync_rdram_framebuffers();
-    MiscHelpers::memread(&p, &rdram_register, sizeof(CoreRDRAMReg));
-    if (rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
+    MiscHelpers::memread(&p, &g_r4300.rdram_register, sizeof(CoreRDRAMReg));
+    if (g_r4300.rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
     {
-        rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
-        g_st_skip_dma = true;                                                 // tell dma.c to skip it
+        g_r4300.rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
+        g_r4300.savestate_resume.skip_dma = true;                                     // tell dma.c to skip it
     }
-    MiscHelpers::memread(&p, &MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::memread(&p, &pi_register, sizeof(CorePIReg));
-    MiscHelpers::memread(&p, &sp_register, sizeof(CoreSPReg));
-    MiscHelpers::memread(&p, &rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::memread(&p, &si_register, sizeof(CoreSIReg));
-    MiscHelpers::memread(&p, &vi_register, sizeof(CoreVIReg));
-    MiscHelpers::memread(&p, &ri_register, sizeof(CoreRIReg));
-    MiscHelpers::memread(&p, &ai_register, sizeof(CoreAIReg));
-    MiscHelpers::memread(&p, &dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::memread(&p, &dps_register, sizeof(CoreDPSReg));
-    MiscHelpers::memread(&p, rdram, 0x800000);
-    MiscHelpers::memread(&p, SP_DMEM, 0x1000);
-    MiscHelpers::memread(&p, SP_IMEM, 0x1000);
-    MiscHelpers::memread(&p, PIF_RAM, 0x40);
+    MiscHelpers::memread(&p, &g_r4300.MI_register, sizeof(CoreMIPSReg));
+    MiscHelpers::memread(&p, &g_r4300.pi_register, sizeof(CorePIReg));
+    MiscHelpers::memread(&p, &g_r4300.sp_register, sizeof(CoreSPReg));
+    MiscHelpers::memread(&p, &g_r4300.rsp_register, sizeof(CoreRSPReg));
+    MiscHelpers::memread(&p, &g_r4300.si_register, sizeof(CoreSIReg));
+    MiscHelpers::memread(&p, &g_r4300.vi_register, sizeof(CoreVIReg));
+    MiscHelpers::memread(&p, &g_r4300.ri_register, sizeof(CoreRIReg));
+    MiscHelpers::memread(&p, &g_r4300.ai_register, sizeof(CoreAIReg));
+    MiscHelpers::memread(&p, &g_r4300.dpc_register, sizeof(CoreDPCReg));
+    MiscHelpers::memread(&p, &g_r4300.dps_register, sizeof(CoreDPSReg));
+    MiscHelpers::memread(&p, g_r4300.rdram, 0x800000);
+    MiscHelpers::memread(&p, g_r4300.SP_DMEM, 0x1000);
+    MiscHelpers::memread(&p, g_r4300.SP_IMEM, 0x1000);
+    MiscHelpers::memread(&p, g_r4300.PIF_RAM, 0x40);
 
     char buf[4 * 32];
     MiscHelpers::memread(&p, buf, 24);
     load_flashram_infos(buf);
 
-    MiscHelpers::memread(&p, tlb_LUT_r, 0x100000);
-    MiscHelpers::memread(&p, tlb_LUT_w, 0x100000);
+    MiscHelpers::memread(&p, g_r4300.tlb_lut_r, 0x100000);
+    MiscHelpers::memread(&p, g_r4300.tlb_lut_w, 0x100000);
 
-    MiscHelpers::memread(&p, &llbit, 4);
-    MiscHelpers::memread(&p, reg, 32 * 8);
+    MiscHelpers::memread(&p, &g_r4300.llbit, 4);
+    MiscHelpers::memread(&p, g_r4300.reg, 32 * 8);
     for (int32_t i = 0; i < 32; i++)
     {
-        MiscHelpers::memread(&p, reg_cop0 + i, 4);
+        MiscHelpers::memread(&p, g_r4300.reg_cop0 + i, 4);
         MiscHelpers::memread(&p, buf, 4); // for compatibility with old versions purpose
     }
-    MiscHelpers::memread(&p, &lo, 8);
-    MiscHelpers::memread(&p, &hi, 8);
-    MiscHelpers::memread(&p, reg_cop1_fgr_64, 32 * 8);
-    MiscHelpers::memread(&p, &FCR0, 4);
-    MiscHelpers::memread(&p, &FCR31, 4);
-    MiscHelpers::memread(&p, tlb_e, 32 * sizeof(tlb));
-    if (!dynacore && interpcore)
-        MiscHelpers::memread(&p, &interp_addr, 4);
+    MiscHelpers::memread(&p, &g_r4300.lo, 8);
+    MiscHelpers::memread(&p, &g_r4300.hi, 8);
+    MiscHelpers::memread(&p, g_r4300.reg_cop1_fgr_64, 32 * 8);
+    MiscHelpers::memread(&p, &g_r4300.FCR0, 4);
+    MiscHelpers::memread(&p, &g_r4300.FCR31, 4);
+    MiscHelpers::memread(&p, g_r4300.tlb_e, 32 * sizeof(tlb));
+    if (!g_r4300.dynacore && g_r4300.interpcore)
+        MiscHelpers::memread(&p, &g_pure_interpreter.address, 4);
     else
     {
         uint32_t target_addr;
         MiscHelpers::memread(&p, &target_addr, 4);
-        for (char &i : invalid_code) i = 1;
+        for (char &i : g_r4300.invalid_code) i = 1;
         jump_to(target_addr)
     }
 
-    MiscHelpers::memread(&p, &next_interrupt, 4);
-    MiscHelpers::memread(&p, &next_vi, 4);
-    MiscHelpers::memread(&p, &vi_field, 4);
+    MiscHelpers::memread(&p, &g_r4300.next_interrupt, 4);
+    MiscHelpers::memread(&p, &g_r4300.next_vi, 4);
+    MiscHelpers::memread(&p, &g_r4300.vi_field, 4);
 }
 
 /**
@@ -164,7 +251,6 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     b.reserve(0xB624F0);
 
     memset(g_flashram_buf, 0, sizeof(g_flashram_buf));
-    memset(g_event_queue_buf, 0, sizeof(g_event_queue_buf));
 
     vcr_freeze_info freeze{};
     uint32_t movie_active = pure ? 0 : vcr_freeze(freeze);
@@ -172,61 +258,61 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     // NOTE: Some savestates don't have an SI interrupt in the queue, which means that a dma_si_read call which should
     // have happened prior to the save didn't happen. In that case, we "finish up" the dma by performing its final part
     // manually.
-    if (!pure && get_event(SI_INT) == 0)
+    if (!pure && get_event(SI_INT) == 0 && check_register_validity(&g_r4300.si_register))
     {
         g_core->log_warn("[ST] Finishing up DMA...");
-        for (size_t i = 0; i < 64 / 4; i++) rdram[si_register.si_dram_addr / 4 + i] = std::byteswap(PIF_RAM[i]);
+        for (size_t i = 0; i < 64 / 4; i++)
+            g_r4300.rdram[g_r4300.si_register.si_dram_addr / 4 + i] = std::byteswap(g_r4300.PIF_RAM[i]);
         update_count();
         add_interrupt_event(SI_INT, 0x900);
-        g_st_skip_dma = true;
+        g_r4300.savestate_resume.skip_dma = true;
     }
 
     // NOTE: This saving needs to be done **after** the fixing block, as it is now. See previous regression in
     // f9d58f639c798cbc26bbb808b1c3dbd834ffe2d9.
     save_flashram_infos(g_flashram_buf);
-    const int32_t event_queue_len = save_eventqueue_infos(g_event_queue_buf);
 
-    MiscHelpers::vecwrite(b, rom_md5, 32);
-    MiscHelpers::vecwrite(b, &rdram_register, sizeof(CoreRDRAMReg));
-    MiscHelpers::vecwrite(b, &MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::vecwrite(b, &pi_register, sizeof(CorePIReg));
-    MiscHelpers::vecwrite(b, &sp_register, sizeof(CoreSPReg));
-    MiscHelpers::vecwrite(b, &rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::vecwrite(b, &si_register, sizeof(CoreSIReg));
-    MiscHelpers::vecwrite(b, &vi_register, sizeof(CoreVIReg));
-    MiscHelpers::vecwrite(b, &ri_register, sizeof(CoreRIReg));
-    MiscHelpers::vecwrite(b, &ai_register, sizeof(CoreAIReg));
-    MiscHelpers::vecwrite(b, &dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::vecwrite(b, &dps_register, sizeof(CoreDPSReg));
-    MiscHelpers::vecwrite(b, rdram, 0x800000);
-    MiscHelpers::vecwrite(b, SP_DMEM, 0x1000);
-    MiscHelpers::vecwrite(b, SP_IMEM, 0x1000);
-    MiscHelpers::vecwrite(b, PIF_RAM, 0x40);
+    MiscHelpers::vecwrite(b, g_r4300.rom.md5, 32);
+    MiscHelpers::vecwrite(b, &g_r4300.rdram_register, sizeof(CoreRDRAMReg));
+    MiscHelpers::vecwrite(b, &g_r4300.MI_register, sizeof(CoreMIPSReg));
+    MiscHelpers::vecwrite(b, &g_r4300.pi_register, sizeof(CorePIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.sp_register, sizeof(CoreSPReg));
+    MiscHelpers::vecwrite(b, &g_r4300.rsp_register, sizeof(CoreRSPReg));
+    MiscHelpers::vecwrite(b, &g_r4300.si_register, sizeof(CoreSIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.vi_register, sizeof(CoreVIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.ri_register, sizeof(CoreRIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.ai_register, sizeof(CoreAIReg));
+    MiscHelpers::vecwrite(b, &g_r4300.dpc_register, sizeof(CoreDPCReg));
+    MiscHelpers::vecwrite(b, &g_r4300.dps_register, sizeof(CoreDPSReg));
+    MiscHelpers::vecwrite(b, g_r4300.rdram, 0x800000);
+    MiscHelpers::vecwrite(b, g_r4300.SP_DMEM, 0x1000);
+    MiscHelpers::vecwrite(b, g_r4300.SP_IMEM, 0x1000);
+    MiscHelpers::vecwrite(b, g_r4300.PIF_RAM, 0x40);
     MiscHelpers::vecwrite(b, g_flashram_buf, 24);
-    MiscHelpers::vecwrite(b, tlb_LUT_r, 0x100000);
-    MiscHelpers::vecwrite(b, tlb_LUT_w, 0x100000);
-    MiscHelpers::vecwrite(b, &llbit, 4);
-    MiscHelpers::vecwrite(b, reg, 32 * 8);
+    MiscHelpers::vecwrite(b, g_r4300.tlb_lut_r, 0x100000);
+    MiscHelpers::vecwrite(b, g_r4300.tlb_lut_w, 0x100000);
+    MiscHelpers::vecwrite(b, &g_r4300.llbit, 4);
+    MiscHelpers::vecwrite(b, g_r4300.reg, 32 * 8);
     for (size_t i = 0; i < 32; i++)
     {
         // 8 bytes per register for compatibility with old versions
-        const uint64_t value = reg_cop0[i];
+        const uint64_t value = g_r4300.reg_cop0[i];
         MiscHelpers::vecwrite(b, &value, 8);
     }
-    MiscHelpers::vecwrite(b, &lo, 8);
-    MiscHelpers::vecwrite(b, &hi, 8);
-    MiscHelpers::vecwrite(b, reg_cop1_fgr_64, 32 * 8);
-    MiscHelpers::vecwrite(b, &FCR0, 4);
-    MiscHelpers::vecwrite(b, &FCR31, 4);
-    MiscHelpers::vecwrite(b, tlb_e, 32 * sizeof(tlb));
-    if (!dynacore && interpcore)
-        MiscHelpers::vecwrite(b, &interp_addr, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.lo, 8);
+    MiscHelpers::vecwrite(b, &g_r4300.hi, 8);
+    MiscHelpers::vecwrite(b, g_r4300.reg_cop1_fgr_64, 32 * 8);
+    MiscHelpers::vecwrite(b, &g_r4300.FCR0, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.FCR31, 4);
+    MiscHelpers::vecwrite(b, g_r4300.tlb_e, 32 * sizeof(tlb));
+    if (!g_r4300.dynacore && g_r4300.interpcore)
+        MiscHelpers::vecwrite(b, &g_pure_interpreter.address, 4);
     else
-        MiscHelpers::vecwrite(b, &PC->addr, 4);
-    MiscHelpers::vecwrite(b, &next_interrupt, 4);
-    MiscHelpers::vecwrite(b, &next_vi, 4);
-    MiscHelpers::vecwrite(b, &vi_field, 4);
-    MiscHelpers::vecwrite(b, g_event_queue_buf, event_queue_len);
+        MiscHelpers::vecwrite(b, &g_r4300.PC->addr, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.next_interrupt, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.next_vi, 4);
+    MiscHelpers::vecwrite(b, &g_r4300.vi_field, 4);
+    save_eventqueue_infos(b);
 
     if (!pure)
     {
@@ -248,15 +334,20 @@ static std::vector<uint8_t> generate_savestate(bool pure)
             g_core->video_get_video_size(&width, &height);
             g_core->log_trace(std::format("Writing screen buffer to savestate, width: {}, height: {}", width, height));
 
-            void *video = malloc(width * height * 4);
-            g_core->copy_video(video);
+            constexpr size_t header_size = sizeof(screen_section) + sizeof(width) + sizeof(height);
+            if (width <= 0 || height <= 0 || b.size() > max_state_size - header_size ||
+                static_cast<size_t>(width) > (max_state_size - header_size - b.size()) / 4 / height)
+            {
+                g_core->log_warn("[ST] Skipping invalid or oversized screenshot.");
+                return b;
+            }
 
             MiscHelpers::vecwrite(b, screen_section, sizeof(screen_section));
             MiscHelpers::vecwrite(b, &width, sizeof(width));
             MiscHelpers::vecwrite(b, &height, sizeof(height));
-            MiscHelpers::vecwrite(b, video, width * height * 4);
-
-            free(video);
+            const auto offset = b.size();
+            b.resize(offset + static_cast<size_t>(width) * height * 4);
+            g_core->copy_video(b.data() + offset);
         }
     }
 
@@ -268,6 +359,18 @@ void savestates_save_immediate_impl(const SavestateTask &task)
     // TODO: Reimplement timing
 
     auto st = generate_savestate(task.pure);
+    if (st.size() > max_state_size)
+    {
+        if (task.undo_point)
+            g_undo_savestate.clear();
+        else
+            task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_FileWriteError,
+                              .job = task.job,
+                              .medium = task.medium,
+                              .params = task.params},
+                {});
+        return;
+    }
     if (task.undo_point)
     {
         g_undo_savestate = std::move(st);
@@ -316,22 +419,8 @@ void savestates_save_immediate_impl(const SavestateTask &task)
 
 void savestates_load_immediate_impl(const SavestateTask &task)
 {
-    // This might have been set previously by a save operation. Keeping it breaks loading because we might skip DMA when
-    // it's not needed.
-    g_st_skip_dma = false;
-
-    // TODO: Reimplement timing
-
-    memset(g_event_queue_buf, 0, sizeof(g_event_queue_buf));
-
-    std::filesystem::path new_st_path = task.params.path;
-    std::filesystem::path new_sd_path = "";
-    get_paths_for_task(task, new_st_path, new_sd_path);
-
-    if (g_core->cfg->use_summercart) load_summercart(new_sd_path);
-
     std::vector<uint8_t> file_buf;
-    if (task.medium == CoreSTMedium::Path) file_buf = IOUtils::read_entire_file(new_st_path);
+    if (task.medium == CoreSTMedium::Path) file_buf = IOUtils::read_entire_file(task.params.path, max_file_size);
     const auto &st_buf = task.medium == CoreSTMedium::Path ? file_buf : task.params.buffer;
 
     if (st_buf.empty())
@@ -344,7 +433,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     }
 
     std::vector<uint8_t> decoded_storage;
-    const auto &decompressed_buf = MiscHelpers::auto_decompress(st_buf, 0xB624F0, decoded_storage);
+    const auto &decompressed_buf = MiscHelpers::auto_decompress(st_buf, 0xB624F0, decoded_storage, max_state_size);
 
     if (decompressed_buf.size() < 32 + first_block_size)
     {
@@ -356,13 +445,22 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         return;
     }
 
-    auto ptr = decompressed_buf.data();
+    const std::span<const uint8_t> state(decompressed_buf);
+    SavestateTail tail;
+    const auto status = valid_registers(state) ? parse_tail(state.subspan(32 + first_block_size), tail)
+                                               : CoreResult::ST_InvalidRegisters;
+    if (status != CoreResult::Res_Ok)
+    {
+        task.callback(
+            CoreSTCallbackInfo{.result = status, .job = task.job, .medium = task.medium, .params = task.params}, {});
+        return;
+    }
 
     // compare current rom hash with one stored in state
     char md5[33] = {0};
-    MiscHelpers::memread(&ptr, &md5, 32);
+    std::memcpy(md5, state.data(), 32);
 
-    if (!task.ignore_warnings && memcmp(md5, rom_md5, 32))
+    if (!task.ignore_warnings && memcmp(md5, g_r4300.rom.md5, 32))
     {
         auto result = g_core->show_ask_dialog(CORE_DLG_ST_HASH_MISMATCH,
             std::format("The savestate was created on a rom with hash {}, but is being loaded on another rom.\r\nThe "
@@ -381,64 +479,9 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         }
     }
 
-    const auto first_block = std::span(ptr, first_block_size);
-    ptr += first_block.size();
-
-    CoreSIReg si_reg;
-    std::memcpy(&si_reg, &first_block[0xDC - 0x20], sizeof(si_reg));
-    const bool si_register_valid = check_register_validity(&si_reg);
-    const bool flashram_infos_valid = check_flashram_infos(&first_block[0x8021F0 - 0x20]);
-    assert(si_register_valid && flashram_infos_valid && "Savestate contains invalid DMA register contents");
-    if (!si_register_valid || !flashram_infos_valid)
+    if (tail.movie_active)
     {
-        task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_InvalidRegisters,
-                          .job = task.job,
-                          .medium = task.medium,
-                          .params = task.params},
-            {});
-        return;
-    }
-
-    // now read interrupt queue into buf
-    int32_t len;
-    for (len = 0; len < sizeof(g_event_queue_buf); len += 8)
-    {
-        uint32_t event_type;
-        MiscHelpers::memread(&ptr, &event_type, sizeof(event_type));
-        std::memcpy(g_event_queue_buf + len, &event_type, sizeof(event_type));
-        if (event_type == 0xFFFFFFFF) break;
-        MiscHelpers::memread(&ptr, g_event_queue_buf + len + 4, 4);
-    }
-    if (len == sizeof(g_event_queue_buf))
-    {
-        // Exhausted the buffer and still no terminator. Prevents the buffer overflow "Queuecrush".
-        task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_EventQueueTooLong,
-                          .job = task.job,
-                          .medium = task.medium,
-                          .params = task.params},
-            {});
-        return;
-    }
-
-    uint32_t is_movie;
-    MiscHelpers::memread(&ptr, &is_movie, sizeof(is_movie));
-
-    if (is_movie)
-    {
-        // this .st is part of a movie, we need to overwrite our current movie buffer
-        // hash matches, load and verify rest of the data
-        vcr_freeze_info freeze{};
-
-        MiscHelpers::memread(&ptr, &freeze.size, sizeof(freeze.size));
-        MiscHelpers::memread(&ptr, &freeze.uid, sizeof(freeze.uid));
-        MiscHelpers::memread(&ptr, &freeze.current_sample, sizeof(freeze.current_sample));
-        MiscHelpers::memread(&ptr, &freeze.current_vi, sizeof(freeze.current_vi));
-        MiscHelpers::memread(&ptr, &freeze.length_samples, sizeof(freeze.length_samples));
-
-        freeze.input_buffer.resize(sizeof(CoreButtons) * (freeze.length_samples + 1));
-        MiscHelpers::memread(&ptr, freeze.input_buffer.data(), freeze.input_buffer.size());
-
-        const auto code = vcr_unfreeze(freeze);
+        const auto code = vcr_unfreeze(tail.freeze);
 
         if (!task.ignore_warnings && code != CoreResult::Res_Ok && vcr_get_task() != CoreVCRTask::Idle)
         {
@@ -469,7 +512,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
                                   .medium = task.medium,
                                   .params = task.params},
                     {});
-                goto failedLoad;
+                return;
             }
         }
     }
@@ -492,55 +535,28 @@ void savestates_load_immediate_impl(const SavestateTask &task)
                 return;
             }
         }
-
-        // at this point we know the savestate is safe to be loaded (done after else block)
     }
 
+    if (g_core->cfg->use_summercart)
     {
-        g_core->log_trace(
-            std::format("[Savestates] {} bytes remaining", decompressed_buf.size() - (ptr - decompressed_buf.data())));
-        int32_t video_width = 0;
-        int32_t video_height = 0;
-        void *video_buffer = nullptr;
-        if (decompressed_buf.size() - (ptr - decompressed_buf.data()) > 0)
+        auto path = task.params.path;
+        std::filesystem::path sd_path;
+        get_paths_for_task(task, path, sd_path);
+        load_summercart(sd_path);
+    }
+    g_r4300.savestate_resume.skip_dma = false;
+    load_eventqueue_infos(tail.events);
+    load_memory_from_buffer(state.data() + 32);
+    AudioStream::reset();
+
+    if (!tail.pixels.empty() && g_core->mge_available() && !vcr_is_seeking())
+    {
+        int32_t width, height;
+        g_core->video_get_video_size(&width, &height);
+        if (width == tail.width && height == tail.height)
         {
-            char scr_section[sizeof(screen_section)] = {0};
-            MiscHelpers::memread(&ptr, scr_section, sizeof(screen_section));
-
-            if (!memcmp(scr_section, screen_section, sizeof(screen_section)))
-            {
-                g_core->log_trace(std::format("[Savestates] Restoring screen buffer..."));
-                MiscHelpers::memread(&ptr, &video_width, sizeof(video_width));
-                MiscHelpers::memread(&ptr, &video_height, sizeof(video_height));
-
-                const auto remaining_space = decompressed_buf.size() - (ptr - decompressed_buf.data());
-                const auto has_enough_space = remaining_space >= video_width * video_height * 4;
-                if (has_enough_space)
-                {
-                    video_buffer = malloc(video_width * video_height * 4);
-                    MiscHelpers::memread(&ptr, video_buffer, video_width * video_height * 4);
-                }
-                else
-                    g_core->log_error(std::format("[Savestates] Not enough space left in buffer for screen buffer"));
-            }
-        }
-
-        // so far loading success! overwrite memory
-        load_eventqueue_infos(g_event_queue_buf);
-        load_memory_from_buffer(first_block.data());
-        AudioStream::reset();
-
-        // NOTE: We don't want to restore screen buffer while seeking, since it creates a int16_t ugly flicker when the
-        // movie restarts by loading state
-        if (g_core->mge_available() && video_buffer && !vcr_is_seeking())
-        {
-            int32_t current_width, current_height;
-            g_core->video_get_video_size(&current_width, &current_height);
-            if (current_width == video_width && current_height == video_height)
-            {
-                g_core->load_screen(video_buffer);
-                free(video_buffer);
-            }
+            std::vector<uint8_t> video(tail.pixels.begin(), tail.pixels.end());
+            g_core->load_screen(video.data());
         }
     }
 
@@ -549,23 +565,13 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         CoreSTCallbackInfo{.result = CoreResult::Res_Ok, .job = task.job, .medium = task.medium, .params = task.params},
         decompressed_buf);
 
-failedLoad:
     // legacy .st fix, makes BEQ instruction ignore jump, because .st writes new address explictly.
     // This should cause issues anyway but libultra seems to be flexible (this means there's a chance it fails).
     // For safety, load .sts in dynarec because it completely avoids this issue by being differently coded
-    g_st_old = (interp_addr == 0x80000180 || PC->addr == 0x80000180);
-    // doubled because can't just reuse this variable
-    if (interp_addr == 0x80000180 || (PC->addr == 0x80000180 && !dynacore)) g_vr_beq_ignore_jmp = true;
-    if (!dynacore && interpcore)
-    {
-        // g_core->log_info(".st jump: {:#06x}, stopped here:{:#06x}", interp_addr, last_addr);
-        last_addr = interp_addr;
-    }
-    else
-    {
-        // g_core->log_info(".st jump: {:#06x}, stopped here:{:#06x}", PC->addr, last_addr);
-        last_addr = PC->addr;
-    }
+    const auto address = !g_r4300.dynacore && g_r4300.interpcore ? g_pure_interpreter.address : g_r4300.PC->addr;
+    g_r4300.savestate_resume.legacy_input_pending = address == 0x80000180;
+    if (g_r4300.savestate_resume.legacy_input_pending && !g_r4300.dynacore) g_r4300.beq_ignore_jmp = true;
+    g_r4300.last_addr = address;
 }
 
 /**
@@ -741,7 +747,7 @@ void st_on_core_stop()
  */
 bool can_push_work()
 {
-    return core_executing;
+    return g_r4300.core_executing;
 }
 
 bool st_do_file(

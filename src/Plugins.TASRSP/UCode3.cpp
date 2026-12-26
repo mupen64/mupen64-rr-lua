@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
-#include <tmmintrin.h>
+#include <smmintrin.h>
 
 using namespace BuiltinTAS::TASRSP;
 
@@ -130,10 +130,14 @@ static void ENVMIXER3()
         const auto scaled = _mm_mulhrs_epi16(input, _mm_mulhrs_epi16(volume, gain));
         _mm_storeu_si128(buffer, _mm_adds_epi16(_mm_loadu_si128(buffer), scaled));
     };
-    const auto mix_wide = [](int16_t &output, int16_t input, int32_t volume, int16_t gain) {
-        const int32_t coefficient = (gain * volume + 0x4000) >> 15;
-        const int32_t sample = (input * coefficient + 0x4000) >> 15;
-        output = static_cast<int16_t>(std::clamp(output + sample, -32768, 32767));
+    const auto mix_wide = [](int16_t *output, __m128i input, __m128i volume, int16_t gain) {
+        const auto scale = [](__m128i a, __m128i b) {
+            return _mm_srai_epi32(_mm_add_epi32(_mm_mullo_epi32(a, b), _mm_set1_epi32(0x4000)), 15);
+        };
+        const auto coefficient = scale(volume, _mm_set1_epi32(gain));
+        const auto current = _mm_cvtepi16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(output)));
+        const auto sum = _mm_add_epi32(current, scale(input, coefficient));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(output), _mm_packs_epi32(sum, sum));
     };
     const auto dry = _mm_set1_epi16(Dry);
     const auto wet = _mm_set1_epi16(Wet);
@@ -166,12 +170,15 @@ static void ENVMIXER3()
         }
         else
         {
-            for (int32_t x = 0; x < 8; ++x)
+            for (int32_t x = 0; x < 8; x += 4)
             {
-                mix_wide(out[y + x], inp[y + x], left[x], Dry);
-                mix_wide(aux1[y + x], inp[y + x], right[x], Dry);
-                mix_wide(aux2[y + x], inp[y + x], left[x], Wet);
-                mix_wide(aux3[y + x], inp[y + x], right[x], Wet);
+                const auto input = _mm_cvtepi16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(inp + y + x)));
+                const auto left_volume = _mm_loadu_si128(reinterpret_cast<const __m128i *>(left + x));
+                const auto right_volume = _mm_loadu_si128(reinterpret_cast<const __m128i *>(right + x));
+                mix_wide(out + y + x, input, left_volume, Dry);
+                mix_wide(aux1 + y + x, input, right_volume, Dry);
+                mix_wide(aux2 + y + x, input, left_volume, Wet);
+                mix_wide(aux3 + y + x, input, right_volume, Wet);
             }
         }
     }

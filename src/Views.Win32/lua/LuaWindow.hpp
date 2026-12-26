@@ -15,6 +15,7 @@ class LuaWindow
 {
   public:
     LuaRealm *realm{};
+    std::weak_ptr<LuaRealm> owner;
     HWND hwnd{};
     std::string id;
     std::string anchor;
