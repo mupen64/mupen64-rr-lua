@@ -82,6 +82,28 @@ void EmuShortcutTracker::setSuspended(bool suspended)
     m_suspended = suspended;
 }
 
+void EmuShortcutTracker::lock(std::vector<std::unique_ptr<EmuShortcut>> only)
+{
+    m_locked = true;
+    m_lockedShortcuts = std::move(only);
+}
+
+void EmuShortcutTracker::unlock()
+{
+    m_locked = false;
+    m_lockedShortcuts.clear();
+}
+
+bool EmuShortcutTracker::isLocked() const
+{
+    return m_locked;
+}
+
+const std::vector<std::unique_ptr<EmuShortcut>> &EmuShortcutTracker::lockedShortcuts() const
+{
+    return m_lockedShortcuts;
+}
+
 void EmuShortcutTracker::releaseAll()
 {
     while (!m_held.isEmpty()) releaseHeld(m_held.size() - 1);
@@ -129,7 +151,8 @@ bool EmuShortcutTracker::handleKeyPress(QWindow *window, QKeyEvent *event)
     {
         bool hit = false;
         forEachShortcut(action, [&](const EmuShortcut &shortcut) {
-            hit = hit || (shortcut.appliesTo(scope) && shortcut.matches(candidates, keypad));
+            hit = hit ||
+                  (shortcut.appliesTo(scope) && shortcut.matches(candidates, keypad) && !isShortcutLocked(shortcut));
         });
         if (hit) matched.append(action);
     }
@@ -175,8 +198,9 @@ bool EmuShortcutTracker::handleMousePress(QWindow *window, QMouseEvent *event)
     for (EmuAction *action : m_manager->actions())
     {
         bool hit = false;
-        forEachShortcut(action,
-            [&](const EmuShortcut &shortcut) { hit = hit || (shortcut.appliesTo(scope) && shortcut.matches(*event)); });
+        forEachShortcut(action, [&](const EmuShortcut &shortcut) {
+            hit = hit || (shortcut.appliesTo(scope) && shortcut.matches(*event) && !isShortcutLocked(shortcut));
+        });
         if (!hit || !pressAction(action)) continue;
         triggered = true;
         if (hasParams(action)) continue;
@@ -196,6 +220,13 @@ bool EmuShortcutTracker::handleMouseRelease(QMouseEvent *event)
         released = true;
     }
     return released;
+}
+
+bool EmuShortcutTracker::isShortcutLocked(const EmuShortcut &shortcut) const
+{
+    if (!m_locked) return false;
+    if (m_lockedShortcuts.empty()) return true;
+    return std::ranges::any_of(m_lockedShortcuts, [&](const auto &locked) { return locked->conflictsWith(shortcut); });
 }
 
 bool EmuShortcutTracker::isSameKey(const HeldShortcut &held, const QKeyEvent &event)
