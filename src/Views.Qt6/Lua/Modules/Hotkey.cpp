@@ -3,15 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaRealm.hpp"
-
-#include <cstddef>
-#include <format>
-#include <cstdint>
 #include <optional>
 #include <utility>
-#include <stdexcept>
-#include <string>
 #include <string_view>
 
 #include <QAccessibilityHints>
@@ -29,8 +22,6 @@
 
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
-#include "Painter/LuaWindow.hpp"
-#include "EmuContext.hpp"
 
 namespace LuaInternal
 {
@@ -39,6 +30,7 @@ namespace
 std::pair<std::optional<sol::stack_table>, std::optional<sol::stack_table>> prompt(
     sol::this_state L, std::string_view caption)
 {
+    return {};
 }
 } // namespace
 
