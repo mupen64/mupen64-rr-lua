@@ -20,6 +20,7 @@
 
 #include <EmuContext.hpp>
 
+#include "LuaActionRegistry.hpp"
 #include "LuaRealm.hpp"
 
 /**
@@ -111,6 +112,8 @@ class LuaRealmManager : public QObject
 
     // In start order, which is also the order they receive events in, as on Windows.
     std::vector<LuaRealm *> m_realms;
+    // The actions added by every script. A child of this, so that it changes threads with it.
+    LuaActionRegistry m_actions;
     QPointer<EmuContext> m_context;
 
     // handlers registered for each event across all scripts

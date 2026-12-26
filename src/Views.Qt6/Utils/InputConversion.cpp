@@ -10,7 +10,9 @@
 #include <QChar>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QHash>
 #include <QLineF>
+#include <QMetaEnum>
 #include <QStyleHints>
 #include <QtGlobal>
 
@@ -338,6 +340,28 @@ std::optional<SDL_Keycode> specialKey(int key)
     }
 }
 
+/** @brief Inverts keypadKey() and specialKey(). */
+QHash<SDL_Keycode, QKeyCombination> invertKeyMaps()
+{
+    QHash<SDL_Keycode, QKeyCombination> result;
+    const auto keys = QMetaEnum::fromType<Qt::Key>();
+
+    // the last match wins, preferring the period to the comma for the decimal key
+    for (int i = 0; i < keys.keyCount(); ++i)
+    {
+        const auto key = static_cast<Qt::Key>(keys.value(i));
+        if (const auto sdl = keypadKey(key)) result.insert(*sdl, Qt::KeypadModifier | key);
+    }
+    // the first match wins, preferring Tab to Backtab
+    for (int i = 0; i < keys.keyCount(); ++i)
+    {
+        const auto key = static_cast<Qt::Key>(keys.value(i));
+        const auto sdl = specialKey(key);
+        if (sdl && !result.contains(*sdl)) result.insert(*sdl, key);
+    }
+    return result;
+}
+
 } // namespace
 
 std::optional<SDL_Keycode> qtKeyToSdl(const QKeyEvent &event)
@@ -364,6 +388,16 @@ std::optional<SDL_Keycode> qtKeyToSdl(const QKeyEvent &event)
     const char32_t lower = QChar::toLower(static_cast<char32_t>(key));
     if (lower < 0x20 || lower == 0x7F || QChar::isSurrogate(lower)) return std::nullopt;
     return static_cast<SDL_Keycode>(lower);
+}
+
+std::optional<QKeyCombination> sdlKeyToQt(SDL_Keycode key)
+{
+    static const auto mapped = invertKeyMaps();
+    if (const auto it = mapped.constFind(key); it != mapped.cend()) return *it;
+
+    // the rest are code points, lowercase in SDL and uppercase in Qt
+    if (key < 0x20 || key == 0x7F || key > QChar::LastValidCodePoint || QChar::isSurrogate(key)) return std::nullopt;
+    return static_cast<Qt::Key>(QChar::toUpper(static_cast<char32_t>(key)));
 }
 
 std::optional<LuaKeyEventArgs> keyEventArgs(const QKeyEvent &event)

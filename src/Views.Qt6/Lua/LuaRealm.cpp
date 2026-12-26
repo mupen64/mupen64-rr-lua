@@ -5,6 +5,7 @@
  */
 #include "LuaRealm.hpp"
 #include "EmuContext.hpp"
+#include "LuaActionRegistry.hpp"
 #include "LuaInternal.hpp"
 #include "Painter/LuaPainter.hpp"
 #include "Painter/LuaPainterImage.hpp"
@@ -35,10 +36,11 @@ LuaRealm *LuaRealm::fromState(lua_State *L)
 // Lifecycle
 // ============================================
 
-std::expected<void, QString> LuaRealm::start(const QString &path, bool trusted)
+std::expected<void, QString> LuaRealm::start(const QString &path, bool trusted, LuaActionRegistry *actions)
 {
     Q_ASSERT(!m_started);
     m_started = true;
+    m_actions = actions;
 
     const auto *ctx = EmuContext::instance();
     m_inputCountBase = ctx ? ctx->inputPollCount() : 0;
@@ -128,6 +130,9 @@ void LuaRealm::stop()
         window->releaseLua();
     }
     if (m_mainWindow) m_mainWindow->releaseLua();
+
+    // after the last handlers have run, as they can still add actions
+    if (m_actions) m_actions->removeOwnedBy(this);
 
     // free handlers and callbacks
     for (size_t i = 0; i < static_cast<size_t>(LuaEvent::NumKeys); ++i)
