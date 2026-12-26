@@ -30,6 +30,7 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
     lua_State *m_l;
     std::filesystem::path m_path;
     bool m_started{};
+    bool m_trusted{};
     std::unordered_map<std::string, std::string> m_hints;
 
     LuaRealm(const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print);
@@ -68,6 +69,7 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
 
     lua_State *l() const { return m_l; }
     std::filesystem::path path() const { return m_path; }
+    bool trusted() const { return m_trusted; }
 
     bool is_stopping{};
     LuaRenderer renderer;

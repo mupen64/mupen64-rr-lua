@@ -47,8 +47,8 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
         SetDlgItemText(hwnd, IDC_SEEKER_STATUS, "Idle");
         SetDlgItemText(hwnd, IDC_SEEKER_START, "Start");
-        SetDlgItemText(hwnd, IDC_SEEKER_HELP, I18n::get().get("seeker.help").c_str());
-        SetDlgItemText(hwnd, IDC_SEEKER_HELP_TEXT, I18n::get().get("seeker.help.text").c_str());
+        SetDlgItemText(hwnd, IDC_SEEKER_HELP, I18n::get().get("mupen64.seeker.help").c_str());
+        SetDlgItemText(hwnd, IDC_SEEKER_HELP_TEXT, I18n::get().get("mupen64.seeker.help.text").c_str());
         EnableWindow(GetDlgItem(hwnd, IDC_SEEKER_STOP), FALSE);
         SetDlgItemText(hwnd, IDC_SEEKER_FRAME, g_config.seeker_value.c_str());
 
@@ -156,7 +156,8 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
             ShowWindow(help_text, expand ? SW_SHOW : SW_HIDE);
             resize_dialog(hwnd, expand ? help_height.bottom : -help_height.bottom);
-            SetDlgItemText(hwnd, IDC_SEEKER_HELP, I18n::get().get(expand ? "seeker.hide_help" : "seeker.help").c_str());
+            SetDlgItemText(hwnd, IDC_SEEKER_HELP,
+                I18n::get().get(expand ? "mupen64.seeker.hide_help" : "mupen64.seeker.help").c_str());
             break;
         }
         case IDCANCEL:
@@ -175,9 +176,9 @@ static INT_PTR CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 void Seeker::init()
 {
     auto &i18n = I18n::get();
-    i18n.add("seeker.help", "Help", "en-us");
-    i18n.add("seeker.hide_help", "Hide Help", "en-us");
-    i18n.add("seeker.help.text",
+    i18n.add("mupen64.seeker.help", "Help", "en-us");
+    i18n.add("mupen64.seeker.hide_help", "Hide Help", "en-us");
+    i18n.add("mupen64.seeker.help.text",
         "Seek string format:\n\n490    Go to frame 490.\n+100  Go forward 100 frames.\n-100   Go back 100 frames.\n^80 "
         " "
         "  Go to 80 frames before the end.",

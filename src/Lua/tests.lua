@@ -18,6 +18,7 @@ package.cpath = testlib_path .. (is_windows and "?.dll;" or "lib?.so;") .. packa
 
 retest.attach_coverage(
     {
+        { "i18n",      i18n },
         { "emu",       emu },
         { "memory",    memory },
         { "wgui",      wgui },
@@ -34,6 +35,55 @@ retest.attach_coverage(
         { "dialogs",   dialogs },
     }
 )
+
+retest.describe('i18n', function()
+    retest.it('allows reads of built-in translations and rejects untrusted writes to reserved keys', function()
+        local keys = {
+            ['mupen64'] = 'Mupen64',
+            ['mupen64.statusbar.state.loading'] = 'Loading',
+            ['mupen64.seeker.help'] = 'Help',
+            ['mupen64.piano-roll.edit'] = 'Edit',
+        }
+        for key, text in pairs(keys) do
+            retest.expect(i18n.get(key, 'en-us')).to.equal(text)
+            retest.expect((pcall(i18n.add, key, 'Replaced', 'en-us'))).to.equal(false)
+            retest.expect(i18n.get(key, 'en-us')).to.equal(text)
+        end
+        retest.expect((pcall(i18n.add, 'mupen64.lua_test_new', 'New', 'lua_test_en'))).to.equal(false)
+    end)
+
+    retest.it('registers, looks up, and formats translations', function()
+        i18n.add('lua_test_greeting', 'Hello, {}!', 'en-us')
+        i18n.add('lua_test_greeting', 'Bonjour', 'lua_test_fr')
+        retest.expect(i18n.get('lua_test_greeting')).to.equal('Hello, {}!')
+        retest.expect(i18n.get('lua_test_greeting', 'lua_test_fr')).to.equal('Bonjour')
+        retest.expect(i18n.has('lua_test_greeting')).to.equal(true)
+        retest.expect(i18n.format('lua_test_greeting', 'Lua')).to.equal('Hello, Lua!')
+        retest.expect((pcall(i18n.format, 'lua_test_greeting', {}))).to.equal(false)
+        retest.expect((pcall(i18n.format, 'lua_test_greeting'))).to.equal(false)
+        retest.expect(i18n.get('lua_test_missing')).to.equal('lua_test_missing')
+        retest.expect(i18n.format('lua_test_missing', 'unused')).to.equal('lua_test_missing')
+        retest.expect(i18n.has('lua_test_missing')).to.equal(false)
+    end)
+
+    retest.it('uses registered names for action categories and default action labels', function()
+        retest.expect(action.get_display_name('mupen64.emulation.save-state')).to.equal('Save State')
+        retest.expect(action.get_display_name('mupen64.emulation.save-state.save-current-slot', true))
+            .to.equal('Save Current Slot')
+        retest.expect(action.get_display_name('mupen64.file.load-rom-direct')).to.equal('> Load ROM...')
+    end)
+
+    retest.it('looks up translations added after an action label was read', function()
+        local path = 'lua-i18n-test.action'
+        i18n.add(path, 'Before', 'en-us')
+        retest.expect(action.add({ path = path, get_display_name = function() return 'Override' end })).to.equal(true)
+        retest.expect(action.get_display_name(path, true)).to.equal('Before')
+        i18n.add(path, 'After', 'en-us')
+        retest.expect(action.get_display_name(path, true)).to.equal('After')
+        retest.expect(action.get_display_name(path)).to.equal('Override')
+        action.remove(path)
+    end)
+end)
 
 retest.describe('mupen64', function()
     retest.describe('printx', function()
