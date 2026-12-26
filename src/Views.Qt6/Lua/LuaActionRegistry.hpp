@@ -94,7 +94,8 @@ class LuaActionRegistry : public QObject
     bool add(std::shared_ptr<LuaAction> action, const LuaActionPlacement &placement);
 
     /**
-     * @brief Removes the actions matching a filter, including built-in ones, and script-created menus left empty.
+     * @brief Removes the script actions matching a filter, and script-created menus left empty.
+     * @note Built-in actions are skipped, unlike on Windows, as the app depends on them.
      * @return The keys of the removed actions, in the order they were added.
      */
     QStringList remove(const QString &filter);

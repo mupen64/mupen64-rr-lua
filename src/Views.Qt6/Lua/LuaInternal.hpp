@@ -26,7 +26,7 @@
 namespace LuaInternal
 {
 
-inline constexpr const char *REALM_KEY = "__lua_realm";
+inline constexpr const char *REALM_KEY = "__mupen_lua_realm";
 
 /**
  * @brief Retrieves the LuaRealm owning the given Lua state.
