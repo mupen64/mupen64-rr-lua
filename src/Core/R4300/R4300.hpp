@@ -10,7 +10,6 @@
 #define VR_PROFILE (1)
 #endif
 
-#include <R4300/Recomp.hpp>
 #include <Memory/Summercart.hpp>
 #include <Memory/TLB.hpp>
 #include <R4300/Rom.hpp>
@@ -23,6 +22,9 @@
 #include <filesystem>
 #include <mutex>
 #include <string_view>
+
+struct precomp_instr;
+struct precomp_block;
 
 struct R4300State
 {
@@ -57,7 +59,7 @@ struct R4300State
     uint64_t dword{};
     uint8_t dynacore{};
     bool llbit{};
-    bool dyna_interp{};
+    bool dynarec_interp{};
     bool fast_memory{};
 
     std::atomic<CoreSpeedMode> desired_speed_mode{CoreSpeedMode::Normal};
@@ -217,7 +219,6 @@ struct R4300State
 extern R4300State g_r4300;
 
 void jump_to_func();
-void init_blocks();
 void update_count();
 uint32_t peek_count();
 void raise_cop1_unusable();

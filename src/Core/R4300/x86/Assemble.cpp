@@ -8,7 +8,7 @@
 #include <cstring>
 
 #include <R4300/Macros.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 #include <Alloc.hpp>
@@ -31,7 +31,9 @@ struct AssemblerInternal
 AssemblerInternal g_assembleri;
 } // namespace
 
-void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
+static void put32(uint32_t dword);
+
+void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     if (block_jumps_table)
     {
@@ -47,7 +49,7 @@ void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
     }
 }
 
-void free_assembler(void **block_jumps_table, int32_t *block_jumps_number)
+void dynarec_finish_assembler(void **block_jumps_table, int32_t *block_jumps_number)
 {
     *block_jumps_table = g_assembleri.jumps_table;
     *block_jumps_number = g_assembleri.jumps_number;
@@ -66,7 +68,7 @@ static void add_jump(uint32_t pc_addr, uint32_t mi_addr)
     g_assembleri.jumps_number++;
 }
 
-void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
+void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
 {
     uint32_t i, real_code_length, addr_dest;
     build_wrappers(dest, start, end, block);
@@ -94,7 +96,7 @@ void debug()
 {
 }
 
-void put8(unsigned char octet)
+static void put8(unsigned char octet)
 {
     (*g_dynarec.assembler.inst_pointer)[g_dynarec.assembler.code_length] = octet;
     g_dynarec.assembler.code_length++;
@@ -106,7 +108,7 @@ void put8(unsigned char octet)
     }
 }
 
-void put32(uint32_t dword)
+static void put32(uint32_t dword)
 {
     if ((g_dynarec.assembler.code_length + 4) >= g_dynarec.assembler.max_code_length)
     {
@@ -118,7 +120,7 @@ void put32(uint32_t dword)
     g_dynarec.assembler.code_length += 4;
 }
 
-void put16(uint16_t word)
+static void put16(uint16_t word)
 {
     if ((g_dynarec.assembler.code_length + 2) >= g_dynarec.assembler.max_code_length)
     {
@@ -335,7 +337,7 @@ void rj_patch(int32_t disp_pos)
     (*g_dynarec.assembler.inst_pointer)[disp_pos] = static_cast<unsigned char>(rel);
 }
 
-void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
+void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
 {
     constexpr int32_t bytes_saved = 4;
     const int32_t body_start = disp_pos + bytes_saved;

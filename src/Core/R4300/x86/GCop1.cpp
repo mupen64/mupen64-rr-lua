@@ -13,8 +13,7 @@
 #include <R4300/Cop1Helpers.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86/Assemble.hpp>
 
 // COP1 emission helpers
@@ -26,7 +25,7 @@ static void patch_jump(uint32_t addr, uint32_t target)
     (*g_dynarec.assembler.inst_pointer)[addr - 1] = (unsigned char)(diff & 0xFF);
 }
 
-static void gencall_noret(void (*fn)())
+static void dynarec_emit_call_noret(void (*fn)())
 {
     mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(g_recomp.dst));
     mov_reg32_imm32(EAX, (uint32_t)fn);
@@ -42,7 +41,7 @@ static void gencall_noret(void (*fn)())
  *
  * If the assert fires, an additional 'stackBase' values are popped.
  */
-static void gencheck_float_input_valid(int32_t stackBase)
+static void dynarec_emit_check_float_input_valid(int32_t stackBase)
 {
     // if abs(x) > largest denormal, goto A
     fabs_();         // ST(0) = abs(ST(0))
@@ -58,7 +57,7 @@ static void gencheck_float_input_valid(int32_t stackBase)
     uint32_t jump2 = g_dynarec.assembler.code_length;
 
     for (int32_t i = 0; i < stackBase + 1; i++) fstp_fpreg(0); // pop
-    gencall_noret(fail_float_input);
+    dynarec_emit_call_noret(fail_float_input);
 
     // A:
     patch_jump(jump1, g_dynarec.assembler.code_length);
@@ -73,7 +72,7 @@ static void gencheck_float_input_valid(int32_t stackBase)
  * Assert that x is not nan, and flush denormal x to zero, leaving a
  * replacement value on the fp stack.
  */
-static void gencheck_float_output_valid()
+static void dynarec_emit_check_float_output_valid()
 {
     // if abs(x) > largest denormal, goto DONE
     fld_fpreg(1);     // duplicate ST(1)
@@ -107,7 +106,7 @@ static void gencheck_float_output_valid()
     // FAIL:
     patch_jump(jump2, g_dynarec.assembler.code_length);
     fstp_fpreg(0); // pop
-    gencall_noret(fail_float_output);
+    dynarec_emit_call_noret(fail_float_output);
 
     // NEGATIVE:
     patch_jump(jump4, g_dynarec.assembler.code_length);
@@ -127,7 +126,7 @@ static void gencheck_float_output_valid()
  *
  * Clobbers eax.
  */
-static void gencheck_float_conversion_valid()
+static void dynarec_emit_check_float_conversion_valid()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
@@ -136,28 +135,28 @@ static void gencheck_float_conversion_valid()
     je_rj(0);        // jump if not set (i.e. ZF = 1)
     uint32_t jump1 = g_dynarec.assembler.code_length;
 
-    gencall_noret(fail_float_convert);
+    dynarec_emit_call_noret(fail_float_convert);
 
     patch_jump(jump1, g_dynarec.assembler.code_length);
 }
 
-static void gencheck_result_valid_s()
+static void dynarec_emit_check_result_valid_s()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
     mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_float);
     fld_preg32_dword(EBX);
-    gencheck_float_output_valid();
+    dynarec_emit_check_float_output_valid();
 }
 
 // Register transfers
 
-void genmfc1()
+void dynarec_emit_mfc1()
 {
 #ifdef INTERPRET_MFC1
-    gencallinterp((uint32_t)MFC1, 0);
+    dynarec_emit_interpreter_call((uint32_t)MFC1, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd]));
     mov_reg32_preg32(EBX, EAX);
     mov_m32_reg32((uint32_t *)g_recomp.dst->f.r.rt, EBX);
@@ -166,12 +165,12 @@ void genmfc1()
 #endif
 }
 
-void gendmfc1()
+void dynarec_emit_dmfc1()
 {
 #ifdef INTERPRET_DMFC1
-    gencallinterp((uint32_t)DMFC1, 0);
+    dynarec_emit_interpreter_call((uint32_t)DMFC1, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd]));
     mov_reg32_preg32(EBX, EAX);
     mov_reg32_preg32pimm32(ECX, EAX, 4);
@@ -180,12 +179,12 @@ void gendmfc1()
 #endif
 }
 
-void gencfc1()
+void dynarec_emit_cfc1()
 {
 #ifdef INTERPRET_CFC1
-    gencallinterp((uint32_t)CFC1, 0);
+    dynarec_emit_interpreter_call((uint32_t)CFC1, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.nrd == 31)
         mov_eax_memoffs32((uint32_t *)&g_r4300.FCR31);
     else
@@ -196,24 +195,24 @@ void gencfc1()
 #endif
 }
 
-void genmtc1()
+void dynarec_emit_mtc1()
 {
 #ifdef INTERPRET_MTC1
-    gencallinterp((uint32_t)MTC1, 0);
+    dynarec_emit_interpreter_call((uint32_t)MTC1, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rt);
     mov_reg32_m32(EBX, (uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd]));
     mov_preg32_reg32(EBX, EAX);
 #endif
 }
 
-void gendmtc1()
+void dynarec_emit_dmtc1()
 {
 #ifdef INTERPRET_DMTC1
-    gencallinterp((uint32_t)DMTC1, 0);
+    dynarec_emit_interpreter_call((uint32_t)DMTC1, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rt);
     mov_reg32_m32(EBX, ((uint32_t *)g_recomp.dst->f.r.rt) + 1);
     mov_reg32_m32(EDX, (uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd]));
@@ -222,12 +221,12 @@ void gendmtc1()
 #endif
 }
 
-void genctc1()
+void dynarec_emit_ctc1()
 {
 #ifdef INTERPRET_CTC1
-    gencallinterp((uint32_t)CTC1, 0);
+    dynarec_emit_interpreter_call((uint32_t)CTC1, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
 
     if (g_recomp.dst->f.r.nrd != 31) return;
     mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rt);
@@ -257,112 +256,112 @@ void genctc1()
 
 // Single-precision operations
 
-static void gencheck_eax_valid_s(int32_t stackBase)
+static void dynarec_emit_check_eax_valid_s(int32_t stackBase)
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
     mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_float);
     fld_preg32_dword(EBX);
     fld_preg32_dword(EAX);
-    gencheck_float_input_valid(stackBase);
+    dynarec_emit_check_float_input_valid(stackBase);
 }
 
-void genadd_s()
+void dynarec_emit_add_s()
 {
 #ifdef INTERPRET_ADD_S
-    gencallinterp((uint32_t)ADD_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)ADD_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_s(1);
+    dynarec_emit_check_eax_valid_s(1);
     fadd_preg32_dword(EAX);
-    gencheck_result_valid_s();
+    dynarec_emit_check_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
 #endif
 }
 
-void gensub_s()
+void dynarec_emit_sub_s()
 {
 #ifdef INTERPRET_SUB_S
-    gencallinterp((uint32_t)SUB_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)SUB_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_s(1);
+    dynarec_emit_check_eax_valid_s(1);
     fsub_preg32_dword(EAX);
-    gencheck_result_valid_s();
+    dynarec_emit_check_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
 #endif
 }
 
-void genmul_s()
+void dynarec_emit_mul_s()
 {
 #ifdef INTERPRET_MUL_S
-    gencallinterp((uint32_t)MUL_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)MUL_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_s(1);
+    dynarec_emit_check_eax_valid_s(1);
     fmul_preg32_dword(EAX);
-    gencheck_result_valid_s();
+    dynarec_emit_check_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
 #endif
 }
 
-void gendiv_s()
+void dynarec_emit_div_s()
 {
 #ifdef INTERPRET_DIV_S
-    gencallinterp((uint32_t)DIV_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)DIV_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_s(1);
+    dynarec_emit_check_eax_valid_s(1);
     fdiv_preg32_dword(EAX);
-    gencheck_result_valid_s();
+    dynarec_emit_check_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
 #endif
 }
 
-void gensqrt_s()
+void dynarec_emit_sqrt_s()
 {
 #ifdef INTERPRET_SQRT_S
-    gencallinterp((uint32_t)SQRT_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)SQRT_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fld_preg32_dword(EAX);
     fsqrt();
-    gencheck_result_valid_s();
+    dynarec_emit_check_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
 #endif
 }
 
-void genabs_s()
+void dynarec_emit_abs_s()
 {
 #ifdef INTERPRET_ABS_S
-    gencallinterp((uint32_t)ABS_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)ABS_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(1);
+    dynarec_emit_check_eax_valid_s(1);
     fld_preg32_dword(EAX);
     fabs_();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
@@ -370,12 +369,12 @@ void genabs_s()
 #endif
 }
 
-void genmov_s()
+void dynarec_emit_mov_s()
 {
 #ifdef INTERPRET_MOV_S
-    gencallinterp((uint32_t)MOV_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)MOV_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     mov_reg32_preg32(EBX, EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
@@ -383,14 +382,14 @@ void genmov_s()
 #endif
 }
 
-void genneg_s()
+void dynarec_emit_neg_s()
 {
 #ifdef INTERPRET_NEG_S
-    gencallinterp((uint32_t)NEG_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)NEG_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     fchs();
@@ -399,212 +398,212 @@ void genneg_s()
 #endif
 }
 
-void genround_l_s()
+void dynarec_emit_round_l_s()
 {
 #ifdef INTERPRET_ROUND_L_S
-    gencallinterp((uint32_t)ROUND_L_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)ROUND_L_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.round_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gentrunc_l_s()
+void dynarec_emit_trunc_l_s()
 {
 #ifdef INTERPRET_TRUNC_L_S
-    gencallinterp((uint32_t)TRUNC_L_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)TRUNC_L_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genceil_l_s()
+void dynarec_emit_ceil_l_s()
 {
 #ifdef INTERPRET_CEIL_L_S
-    gencallinterp((uint32_t)CEIL_L_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)CEIL_L_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genfloor_l_s()
+void dynarec_emit_floor_l_s()
 {
 #ifdef INTERPRET_FLOOR_L_S
-    gencallinterp((uint32_t)FLOOR_L_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)FLOOR_L_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.floor_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genround_w_s()
+void dynarec_emit_round_w_s()
 {
 #ifdef INTERPRET_ROUND_W_S
-    gencallinterp((uint32_t)ROUND_W_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)ROUND_W_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.round_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gentrunc_w_s()
+void dynarec_emit_trunc_w_s()
 {
 #ifdef INTERPRET_TRUNC_W_S
-    gencallinterp((uint32_t)TRUNC_W_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)TRUNC_W_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genceil_w_s()
+void dynarec_emit_ceil_w_s()
 {
 #ifdef INTERPRET_CEIL_W_S
-    gencallinterp((uint32_t)CEIL_W_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)CEIL_W_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genfloor_w_s()
+void dynarec_emit_floor_w_s()
 {
 #ifdef INTERPRET_FLOOR_W_S
-    gencallinterp((uint32_t)FLOOR_W_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)FLOOR_W_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.floor_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gencvt_d_s()
+void dynarec_emit_cvt_d_s()
 {
 #ifdef INTERPRET_CVT_D_S
-    gencallinterp((uint32_t)CVT_D_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_D_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }
 
-void gencvt_w_s()
+void dynarec_emit_cvt_w_s()
 {
 #ifdef INTERPRET_CVT_W_S
-    gencallinterp((uint32_t)CVT_W_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_W_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gencvt_l_s()
+void dynarec_emit_cvt_l_s()
 {
 #ifdef INTERPRET_CVT_L_S
-    gencallinterp((uint32_t)CVT_L_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_L_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_s(0);
+    dynarec_emit_check_eax_valid_s(0);
     fclex();
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genc_f_s()
+void dynarec_emit_c_f_s()
 {
 #ifdef INTERPRET_C_F_S
-    gencallinterp((uint32_t)C_F_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_F_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000);
 #endif
 }
 
-void genc_un_s()
+void dynarec_emit_c_un_s()
 {
 #ifdef INTERPRET_C_UN_S
-    gencallinterp((uint32_t)C_UN_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_UN_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -618,12 +617,12 @@ void genc_un_s()
 #endif
 }
 
-void genc_eq_s()
+void dynarec_emit_c_eq_s()
 {
 #ifdef INTERPRET_C_EQ_S
-    gencallinterp((uint32_t)C_EQ_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_EQ_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -641,12 +640,12 @@ void genc_eq_s()
 #endif
 }
 
-void genc_ueq_s()
+void dynarec_emit_c_ueq_s()
 {
 #ifdef INTERPRET_C_UEQ_S
-    gencallinterp((uint32_t)C_UEQ_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_UEQ_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -661,12 +660,12 @@ void genc_ueq_s()
 #endif
 }
 
-void genc_olt_s()
+void dynarec_emit_c_olt_s()
 {
 #ifdef INTERPRET_C_OLT_S
-    gencallinterp((uint32_t)C_OLT_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_OLT_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -680,12 +679,12 @@ void genc_olt_s()
 #endif
 }
 
-void genc_ult_s()
+void dynarec_emit_c_ult_s()
 {
 #ifdef INTERPRET_C_ULT_S
-    gencallinterp((uint32_t)C_ULT_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_ULT_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -700,12 +699,12 @@ void genc_ult_s()
 #endif
 }
 
-void genc_ole_s()
+void dynarec_emit_c_ole_s()
 {
 #ifdef INTERPRET_C_OLE_S
-    gencallinterp((uint32_t)C_OLE_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_OLE_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -719,12 +718,12 @@ void genc_ole_s()
 #endif
 }
 
-void genc_ule_s()
+void dynarec_emit_c_ule_s()
 {
 #ifdef INTERPRET_C_ULE_S
-    gencallinterp((uint32_t)C_ULE_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_ULE_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -739,12 +738,12 @@ void genc_ule_s()
 #endif
 }
 
-void genc_sf_s()
+void dynarec_emit_c_sf_s()
 {
 #ifdef INTERPRET_C_SF_S
-    gencallinterp((uint32_t)C_SF_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_SF_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -755,12 +754,12 @@ void genc_sf_s()
 #endif
 }
 
-void genc_ngle_s()
+void dynarec_emit_c_ngle_s()
 {
 #ifdef INTERPRET_C_NGLE_S
-    gencallinterp((uint32_t)C_NGLE_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGLE_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -774,12 +773,12 @@ void genc_ngle_s()
 #endif
 }
 
-void genc_seq_s()
+void dynarec_emit_c_seq_s()
 {
 #ifdef INTERPRET_C_SEQ_S
-    gencallinterp((uint32_t)C_SEQ_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_SEQ_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -793,12 +792,12 @@ void genc_seq_s()
 #endif
 }
 
-void genc_ngl_s()
+void dynarec_emit_c_ngl_s()
 {
 #ifdef INTERPRET_C_NGL_S
-    gencallinterp((uint32_t)C_NGL_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGL_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -813,12 +812,12 @@ void genc_ngl_s()
 #endif
 }
 
-void genc_lt_s()
+void dynarec_emit_c_lt_s()
 {
 #ifdef INTERPRET_C_LT_S
-    gencallinterp((uint32_t)C_LT_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_LT_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -832,12 +831,12 @@ void genc_lt_s()
 #endif
 }
 
-void genc_nge_s()
+void dynarec_emit_c_nge_s()
 {
 #ifdef INTERPRET_C_NGE_S
-    gencallinterp((uint32_t)C_NGE_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGE_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -852,12 +851,12 @@ void genc_nge_s()
 #endif
 }
 
-void genc_le_s()
+void dynarec_emit_c_le_s()
 {
 #ifdef INTERPRET_C_LE_S
-    gencallinterp((uint32_t)C_LE_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_LE_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -871,12 +870,12 @@ void genc_le_s()
 #endif
 }
 
-void genc_ngt_s()
+void dynarec_emit_c_ngt_s()
 {
 #ifdef INTERPRET_C_NGT_S
-    gencallinterp((uint32_t)C_NGT_S, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGT_S, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
     fld_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
@@ -893,121 +892,121 @@ void genc_ngt_s()
 
 // Double-precision operations
 
-static void gencheck_eax_valid_d(int32_t stackBase)
+static void dynarec_emit_check_eax_valid_d(int32_t stackBase)
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
     mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_double);
     fld_preg32_qword(EBX);
     fld_preg32_qword(EAX);
-    gencheck_float_input_valid(stackBase);
+    dynarec_emit_check_float_input_valid(stackBase);
 }
 
-static void gencheck_result_valid_d()
+static void dynarec_emit_check_result_valid_d()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
     mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_double);
     fld_preg32_qword(EBX);
-    gencheck_float_output_valid();
+    dynarec_emit_check_float_output_valid();
 }
 
-void genadd_d()
+void dynarec_emit_add_d()
 {
 #ifdef INTERPRET_ADD_D
-    gencallinterp((uint32_t)ADD_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)ADD_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_d(1);
+    dynarec_emit_check_eax_valid_d(1);
     fadd_preg32_qword(EAX);
-    gencheck_result_valid_d();
+    dynarec_emit_check_result_valid_d();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }
 
-void gensub_d()
+void dynarec_emit_sub_d()
 {
 #ifdef INTERPRET_SUB_D
-    gencallinterp((uint32_t)SUB_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)SUB_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_d(1);
+    dynarec_emit_check_eax_valid_d(1);
     fsub_preg32_qword(EAX);
-    gencheck_result_valid_d();
+    dynarec_emit_check_result_valid_d();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }
 
-void genmul_d()
+void dynarec_emit_mul_d()
 {
 #ifdef INTERPRET_MUL_D
-    gencallinterp((uint32_t)MUL_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)MUL_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_d(1);
+    dynarec_emit_check_eax_valid_d(1);
     fmul_preg32_qword(EAX);
-    gencheck_result_valid_d();
+    dynarec_emit_check_result_valid_d();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }
 
-void gendiv_d()
+void dynarec_emit_div_d()
 {
 #ifdef INTERPRET_DIV_D
-    gencallinterp((uint32_t)DIV_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)DIV_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    gencheck_eax_valid_d(1);
+    dynarec_emit_check_eax_valid_d(1);
     fdiv_preg32_qword(EAX);
-    gencheck_result_valid_d();
+    dynarec_emit_check_result_valid_d();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }
 
-void gensqrt_d()
+void dynarec_emit_sqrt_d()
 {
 #ifdef INTERPRET_SQRT_D
-    gencallinterp((uint32_t)SQRT_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)SQRT_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     fsqrt();
-    gencheck_result_valid_d();
+    dynarec_emit_check_result_valid_d();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fstp_preg32_qword(EAX);
 #endif
 }
 
-void genabs_d()
+void dynarec_emit_abs_d()
 {
 #ifdef INTERPRET_ABS_D
-    gencallinterp((uint32_t)ABS_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)ABS_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     fabs_();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
@@ -1015,12 +1014,12 @@ void genabs_d()
 #endif
 }
 
-void genmov_d()
+void dynarec_emit_mov_d()
 {
 #ifdef INTERPRET_MOV_D
-    gencallinterp((uint32_t)MOV_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)MOV_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
     mov_reg32_preg32(EBX, EAX);
     mov_reg32_preg32pimm32(ECX, EAX, 4);
@@ -1030,14 +1029,14 @@ void genmov_d()
 #endif
 }
 
-void genneg_d()
+void dynarec_emit_neg_d()
 {
 #ifdef INTERPRET_NEG_D
-    gencallinterp((uint32_t)NEG_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)NEG_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
     fchs();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
@@ -1045,164 +1044,164 @@ void genneg_d()
 #endif
 }
 
-void genround_l_d()
+void dynarec_emit_round_l_d()
 {
 #ifdef INTERPRET_ROUND_L_D
-    gencallinterp((uint32_t)ROUND_L_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)ROUND_L_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.round_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gentrunc_l_d()
+void dynarec_emit_trunc_l_d()
 {
 #ifdef INTERPRET_TRUNC_L_D
-    gencallinterp((uint32_t)TRUNC_L_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)TRUNC_L_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genceil_l_d()
+void dynarec_emit_ceil_l_d()
 {
 #ifdef INTERPRET_CEIL_L_D
-    gencallinterp((uint32_t)CEIL_L_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)CEIL_L_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genfloor_l_d()
+void dynarec_emit_floor_l_d()
 {
 #ifdef INTERPRET_FLOOR_L_D
-    gencallinterp((uint32_t)FLOOR_L_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)FLOOR_L_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.floor_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genround_w_d()
+void dynarec_emit_round_w_d()
 {
 #ifdef INTERPRET_ROUND_W_D
-    gencallinterp((uint32_t)ROUND_W_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)ROUND_W_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.round_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gentrunc_w_d()
+void dynarec_emit_trunc_w_d()
 {
 #ifdef INTERPRET_TRUNC_W_D
-    gencallinterp((uint32_t)TRUNC_W_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)TRUNC_W_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genceil_w_d()
+void dynarec_emit_ceil_w_d()
 {
 #ifdef INTERPRET_CEIL_W_D
-    gencallinterp((uint32_t)CEIL_W_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)CEIL_W_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genfloor_w_d()
+void dynarec_emit_floor_w_d()
 {
 #ifdef INTERPRET_FLOOR_W_D
-    gencallinterp((uint32_t)FLOOR_W_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)FLOOR_W_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     fldcw_m16((uint16_t *)&g_r4300.floor_mode);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
     fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gencvt_s_d()
+void dynarec_emit_cvt_s_d()
 {
 #ifdef INTERPRET_CVT_S_D
-    gencallinterp((uint32_t)CVT_S_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_S_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     if (g_core->cfg->wii_vc_emulation)
     {
         fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
     }
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fld_preg32_qword(EAX);
-    gencheck_result_valid_s();
+    dynarec_emit_check_result_valid_s();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fstp_preg32_dword(EAX);
     if (g_core->cfg->wii_vc_emulation)
@@ -1212,54 +1211,54 @@ void gencvt_s_d()
 #endif
 }
 
-void gencvt_w_d()
+void dynarec_emit_cvt_w_d()
 {
 #ifdef INTERPRET_CVT_W_D
-    gencallinterp((uint32_t)CVT_W_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_W_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
     fistp_preg32_dword(EAX);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void gencvt_l_d()
+void dynarec_emit_cvt_l_d()
 {
 #ifdef INTERPRET_CVT_L_D
-    gencallinterp((uint32_t)CVT_L_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_L_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    gencheck_eax_valid_d(0);
+    dynarec_emit_check_eax_valid_d(0);
     fclex();
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
     fistp_preg32_qword(EAX);
-    gencheck_float_conversion_valid();
+    dynarec_emit_check_float_conversion_valid();
 #endif
 }
 
-void genc_f_d()
+void dynarec_emit_c_f_d()
 {
 #ifdef INTERPRET_C_F_D
-    gencallinterp((uint32_t)C_F_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_F_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000);
 #endif
 }
 
-void genc_un_d()
+void dynarec_emit_c_un_d()
 {
 #ifdef INTERPRET_C_UN_D
-    gencallinterp((uint32_t)C_UN_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_UN_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1273,12 +1272,12 @@ void genc_un_d()
 #endif
 }
 
-void genc_eq_d()
+void dynarec_emit_c_eq_d()
 {
 #ifdef INTERPRET_C_EQ_D
-    gencallinterp((uint32_t)C_EQ_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_EQ_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1292,12 +1291,12 @@ void genc_eq_d()
 #endif
 }
 
-void genc_ueq_d()
+void dynarec_emit_c_ueq_d()
 {
 #ifdef INTERPRET_C_UEQ_D
-    gencallinterp((uint32_t)C_UEQ_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_UEQ_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1312,12 +1311,12 @@ void genc_ueq_d()
 #endif
 }
 
-void genc_olt_d()
+void dynarec_emit_c_olt_d()
 {
 #ifdef INTERPRET_C_OLT_D
-    gencallinterp((uint32_t)C_OLT_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_OLT_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1331,12 +1330,12 @@ void genc_olt_d()
 #endif
 }
 
-void genc_ult_d()
+void dynarec_emit_c_ult_d()
 {
 #ifdef INTERPRET_C_ULT_D
-    gencallinterp((uint32_t)C_ULT_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_ULT_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1351,12 +1350,12 @@ void genc_ult_d()
 #endif
 }
 
-void genc_ole_d()
+void dynarec_emit_c_ole_d()
 {
 #ifdef INTERPRET_C_OLE_D
-    gencallinterp((uint32_t)C_OLE_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_OLE_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1370,12 +1369,12 @@ void genc_ole_d()
 #endif
 }
 
-void genc_ule_d()
+void dynarec_emit_c_ule_d()
 {
 #ifdef INTERPRET_C_ULE_D
-    gencallinterp((uint32_t)C_ULE_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_ULE_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1390,12 +1389,12 @@ void genc_ule_d()
 #endif
 }
 
-void genc_sf_d()
+void dynarec_emit_c_sf_d()
 {
 #ifdef INTERPRET_C_SF_D
-    gencallinterp((uint32_t)C_SF_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_SF_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1406,12 +1405,12 @@ void genc_sf_d()
 #endif
 }
 
-void genc_ngle_d()
+void dynarec_emit_c_ngle_d()
 {
 #ifdef INTERPRET_C_NGLE_D
-    gencallinterp((uint32_t)C_NGLE_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGLE_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1425,12 +1424,12 @@ void genc_ngle_d()
 #endif
 }
 
-void genc_seq_d()
+void dynarec_emit_c_seq_d()
 {
 #ifdef INTERPRET_C_SEQ_D
-    gencallinterp((uint32_t)C_SEQ_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_SEQ_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1444,12 +1443,12 @@ void genc_seq_d()
 #endif
 }
 
-void genc_ngl_d()
+void dynarec_emit_c_ngl_d()
 {
 #ifdef INTERPRET_C_NGL_D
-    gencallinterp((uint32_t)C_NGL_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGL_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1464,12 +1463,12 @@ void genc_ngl_d()
 #endif
 }
 
-void genc_lt_d()
+void dynarec_emit_c_lt_d()
 {
 #ifdef INTERPRET_C_LT_D
-    gencallinterp((uint32_t)C_LT_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_LT_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1483,12 +1482,12 @@ void genc_lt_d()
 #endif
 }
 
-void genc_nge_d()
+void dynarec_emit_c_nge_d()
 {
 #ifdef INTERPRET_C_NGE_D
-    gencallinterp((uint32_t)C_NGE_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGE_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1503,12 +1502,12 @@ void genc_nge_d()
 #endif
 }
 
-void genc_le_d()
+void dynarec_emit_c_le_d()
 {
 #ifdef INTERPRET_C_LE_D
-    gencallinterp((uint32_t)C_LE_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_LE_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1522,12 +1521,12 @@ void genc_le_d()
 #endif
 }
 
-void genc_ngt_d()
+void dynarec_emit_c_ngt_d()
 {
 #ifdef INTERPRET_C_NGT_D
-    gencallinterp((uint32_t)C_NGT_D, 0);
+    dynarec_emit_interpreter_call((uint32_t)C_NGT_D, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
     fld_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
@@ -1544,12 +1543,12 @@ void genc_ngt_d()
 
 // Word conversions
 
-void gencvt_s_w()
+void dynarec_emit_cvt_s_w()
 {
 #ifdef INTERPRET_CVT_S_W
-    gencallinterp((uint32_t)CVT_S_W, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_S_W, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     fild_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
@@ -1557,12 +1556,12 @@ void gencvt_s_w()
 #endif
 }
 
-void gencvt_d_w()
+void dynarec_emit_cvt_d_w()
 {
 #ifdef INTERPRET_CVT_D_W
-    gencallinterp((uint32_t)CVT_D_W, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_D_W, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
     fild_preg32_dword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
@@ -1572,12 +1571,12 @@ void gencvt_d_w()
 
 // Long conversions
 
-void gencvt_s_l()
+void dynarec_emit_cvt_s_l()
 {
 #ifdef INTERPRET_CVT_S_L
-    gencallinterp((uint32_t)CVT_S_L, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_S_L, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
     fild_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
@@ -1585,12 +1584,12 @@ void gencvt_s_l()
 #endif
 }
 
-void gencvt_d_l()
+void dynarec_emit_cvt_d_l()
 {
 #ifdef INTERPRET_CVT_D_L
-    gencallinterp((uint32_t)CVT_D_L, 0);
+    dynarec_emit_interpreter_call((uint32_t)CVT_D_L, 0);
 #else
-    gencheck_cop1_unusable();
+    dynarec_emit_check_cop1_unusable();
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
     fild_preg32_qword(EAX);
     mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));

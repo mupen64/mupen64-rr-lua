@@ -5,9 +5,9 @@
  */
 
 #include "RegCache.hpp"
+#include "Assemble.hpp"
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 
 namespace
 {
@@ -764,7 +764,7 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load)
 // 0x8B (reg<<3)|5 0xXXXXXXXX mov edi, [XXXXXXXX]
 // 0xC3 ret
 // total : 62 bytes
-void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
+static void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
 {
     int32_t i;
     int32_t j = 0;

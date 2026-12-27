@@ -22,6 +22,7 @@
 #include <R4300/Interrupt.hpp>
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
 #include <algorithm>

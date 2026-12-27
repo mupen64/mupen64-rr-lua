@@ -5,7 +5,7 @@
  */
 
 #include "Core/Types.hpp"
-#include "R4300/Recomp.hpp"
+#include "R4300/InstructionDecode.hpp"
 #include <Core.hpp>
 #include <Core/API.hpp>
 #include <Memory/Memory.hpp>
@@ -17,6 +17,7 @@
 #include <R4300/Macros.hpp>
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
 #include <algorithm>
@@ -2929,17 +2930,17 @@ void prefetch()
             /*if ((debug_count+Count) > 0xabaa20)
               g_core->log_info("count:%x, add:%x, op:%x, l{}\n", (int32_t)(Count+debug_count),
                  interp_addr, op, line);*/
-            prefetch_opcode(g_r4300.vr_op);
+            decode_instruction(*g_r4300.PC, g_r4300.vr_op);
         }
         else if ((g_pure_interpreter.address >= 0xa4000000) && (g_pure_interpreter.address < 0xa4001000))
         {
             g_r4300.vr_op = g_r4300.SP_DMEM[(g_pure_interpreter.address & 0xFFF) / 4];
-            prefetch_opcode(g_r4300.vr_op);
+            decode_instruction(*g_r4300.PC, g_r4300.vr_op);
         }
         else if ((g_pure_interpreter.address > 0xb0000000))
         {
             g_r4300.vr_op = ((uint32_t *)g_r4300.rom.data)[(g_pure_interpreter.address & 0xFFFFFFF) / 4];
-            prefetch_opcode(g_r4300.vr_op);
+            decode_instruction(*g_r4300.PC, g_r4300.vr_op);
         }
         else
         {

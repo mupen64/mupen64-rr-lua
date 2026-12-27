@@ -7,8 +7,7 @@
 #include "RegCache.hpp"
 #include "R4300/x86_64/Assemble.hpp"
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <cstddef>
 #include <cstdint>
 
@@ -434,6 +433,8 @@ int32_t allocate_register_w(uintptr_t addr)
     return allocate_register_for_write(addr, -1);
 }
 
+static void set_64_register_state(int32_t reg1, int32_t reg2, uintptr_t addr, int32_t d);
+
 void allocate_64_register_overwrite(uintptr_t addr, int32_t &low, int32_t &high)
 {
     for (const int32_t host : cache_registers)
@@ -575,7 +576,7 @@ void set_register_state(int32_t reg, uintptr_t addr, int32_t d)
     g_reg_cachei.dirty[reg] = d;
 }
 
-void set_64_register_state(int32_t reg1, int32_t reg2, uintptr_t addr, int32_t d)
+static void set_64_register_state(int32_t reg1, int32_t reg2, uintptr_t addr, int32_t d)
 {
     g_reg_cachei.last_access[reg1] = g_recomp.dst;
     g_reg_cachei.last_access[reg2] = g_recomp.dst;

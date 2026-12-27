@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <R4300/Precomp.hpp>
+
 #include <cstddef>
 #include <cstdint>
 
@@ -49,14 +51,12 @@ constexpr int32_t cache_register_slots = R14 + 1;
 #define DH 6
 #define BH 7
 
-struct reg_cache_struct
+static_assert(sizeof(cache_registers) / sizeof(*cache_registers) == reg_cache_struct::register_count);
+
+inline void *&reg_cache_struct::needed_register(int32_t host)
 {
-    void *needed_registers[10]; // Legacy register numbers, then R13 and R14
-    void *&needed_register(int32_t host) { return needed_registers[host < R13 ? host : 8 + host - R13]; }
-    unsigned char jump_wrapper[sizeof(cache_registers) / sizeof(*cache_registers) * 13 + 30];
-    bool need_map;
-    bool need_cop1_check;
-};
+    return needed_registers[host < R13 ? host : 8 + host - R13];
+}
 
 enum class X64Condition : uint8_t
 {
@@ -69,16 +69,14 @@ enum class X64Condition : uint8_t
     Greater = 0x9F,
 };
 
-// Base kept in r15 across recompiled code (see the dyna_start trampoline).
-uintptr_t get_dynarec_base();
+// Base kept in r15 across recompiled code (see the dynarec_start trampoline).
+uintptr_t dynarec_get_base();
 
 void debug();
 
 void reserve_code(size_t required);
 void put8(unsigned char octet);
 void put32(uint32_t dword);
-void put64(uint64_t qword);
-void put16(uint16_t word);
 
 void push_reg32(int32_t reg32);
 void mov_eax_memoffs32(void *_memoffs32);
@@ -95,7 +93,7 @@ void rj_patch(int32_t disp_pos);
 void rj_patch_near(int32_t disp_pos);
 void defer_slow_path(int32_t branch, int32_t continuation);
 void call_interrupt_delivery();
-void gen_interrupt_delivery();
+void dynarec_emit_interrupt_delivery();
 void mov_reg32_imm32(int32_t reg32, uint32_t imm32);
 void mov_reg64_imm64(int32_t reg32, uintptr_t imm64);
 void add_reg64_reg64(uint32_t reg1, uint32_t reg2);
@@ -132,7 +130,7 @@ void lea_reg64_rip_relative(int32_t dst, int32_t disp);
 void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void je_rj(unsigned char saut);
 void jmp(uint32_t mi_addr);
-void gen_register_jump();
+void dynarec_emit_register_jump();
 void cdq();
 void mov_m32_reg32(void *_m32, uint32_t reg32);
 void mov_m64_reg64(void *_m64, uint32_t reg64);      // x64: save full 64-bit register

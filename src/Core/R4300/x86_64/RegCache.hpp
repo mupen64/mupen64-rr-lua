@@ -6,7 +6,10 @@
 
 #pragma once
 
-#include <R4300/Recomp.hpp>
+#include <cstdint>
+
+struct precomp_instr;
+struct precomp_block;
 
 void init_cache(precomp_instr *start);
 void free_all_registers();
@@ -23,7 +26,6 @@ void allocate_64_register_overwrite(uintptr_t addr, int32_t &low, int32_t &high)
 int32_t allocate_64_register1_w(uintptr_t addr);
 int32_t allocate_64_register2_w(uintptr_t addr);
 void set_register_state(int32_t reg, uintptr_t addr, int32_t dirty);
-void set_64_register_state(int32_t reg1, int32_t reg2, uintptr_t addr, int32_t dirty);
 void lock_register(int32_t reg);
 void unlock_register(int32_t reg);
 void allocate_register_manually(int32_t reg, uintptr_t addr);

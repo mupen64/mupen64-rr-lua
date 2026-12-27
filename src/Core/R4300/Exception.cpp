@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "R4300/Recomp.hpp"
+#include "Dynarec.hpp"
 #include <R4300/Exception.hpp>
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Macros.hpp>
 #include <cstdint>
 
@@ -115,14 +116,14 @@ void TLB_refill_exception(uint32_t address, int32_t w)
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_r4300.dynacore)
     {
-        dyna_jump();
-        if (!g_r4300.dyna_interp) g_r4300.delay_slot = 0;
+        dynarec_jump();
+        if (!g_r4300.dynarec_interp) g_r4300.delay_slot = 0;
     }
 #endif
 
-    if (!g_r4300.dynacore || g_r4300.dyna_interp)
+    if (!g_r4300.dynacore || g_r4300.dynarec_interp)
     {
-        g_r4300.dyna_interp = 0;
+        g_r4300.dynarec_interp = 0;
         if (g_r4300.delay_slot)
         {
             if (g_pure_interpreter.address)
@@ -194,13 +195,13 @@ void exception_general()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_r4300.dynacore)
     {
-        dyna_jump();
-        if (!g_r4300.dyna_interp) g_r4300.delay_slot = 0;
+        dynarec_jump();
+        if (!g_r4300.dynarec_interp) g_r4300.delay_slot = 0;
     }
 #endif
-    if (!g_r4300.dynacore || g_r4300.dyna_interp)
+    if (!g_r4300.dynacore || g_r4300.dynarec_interp)
     {
-        g_r4300.dyna_interp = 0;
+        g_r4300.dynarec_interp = 0;
         if (g_r4300.delay_slot)
         {
             if (g_r4300.interpcore)

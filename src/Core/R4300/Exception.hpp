@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 void address_error_exception();
 void TLB_invalid_exception();
 void TLB_refill_exception(uint32_t addresse, int32_t w);

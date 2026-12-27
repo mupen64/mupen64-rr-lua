@@ -5,51 +5,51 @@
  */
 
 #include <R4300/Ops.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 
-void gentlbwi()
+void dynarec_emit_tlbwi()
 {
-    gencallinterp((uint32_t)TLBWI, 0);
+    dynarec_emit_interpreter_call((uint32_t)TLBWI, 0);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m32_imm32((void *)(&PC), (uint32_t)(g_recomp.dst));
     mov_reg32_imm32(EAX, (uint32_t)(TLBWI));
     call_reg32(EAX);
-    genupdate_system(0);*/
+    dynarec_emit_update_system(0);*/
 }
 
-void gentlbp()
+void dynarec_emit_tlbp()
 {
-    gencallinterp((uint32_t)TLBP, 0);
+    dynarec_emit_interpreter_call((uint32_t)TLBP, 0);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m32_imm32((void *)(&PC), (uint32_t)(g_recomp.dst));
     mov_reg32_imm32(EAX, (uint32_t)(TLBP));
     call_reg32(EAX);
-    genupdate_system(0);*/
+    dynarec_emit_update_system(0);*/
 }
 
-void gentlbr()
+void dynarec_emit_tlbr()
 {
-    gencallinterp((uint32_t)TLBR, 0);
+    dynarec_emit_interpreter_call((uint32_t)TLBR, 0);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m32_imm32((void *)(&PC), (uint32_t)(g_recomp.dst));
     mov_reg32_imm32(EAX, (uint32_t)(TLBR));
     call_reg32(EAX);
-    genupdate_system(0);*/
+    dynarec_emit_update_system(0);*/
 }
 
-void generet()
+void dynarec_emit_eret()
 {
-    gencallinterp((uint32_t)ERET, 1);
+    dynarec_emit_interpreter_call((uint32_t)ERET, 1);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m32_imm32((void *)(&PC), (uint32_t)(g_recomp.dst));
-    genupdate_system(0);
+    dynarec_emit_update_system(0);
     mov_reg32_imm32(EAX, (uint32_t)(ERET));
     call_reg32(EAX);
     mov_reg32_imm32(EAX, (uint32_t)(jump_code));
     jmp_reg32(EAX);*/
 }
 
-void gentlbwr()
+void dynarec_emit_tlbwr()
 {
-    gencallinterp((uint32_t)TLBWR, 0);
+    dynarec_emit_interpreter_call((uint32_t)TLBWR, 0);
 }

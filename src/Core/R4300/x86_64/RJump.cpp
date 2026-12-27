@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <R4300/Recomp.hpp>
 #include <cstddef>
 #include <cstdint>
 
@@ -16,7 +15,8 @@
 
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <Alloc.hpp>
 
@@ -50,7 +50,7 @@ struct RJumpInternal
 RJumpInternal g_rjumpi;
 } // namespace
 
-void dyna_jump()
+void dynarec_jump()
 {
     // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
     // whose ->local_addr/->need_map/->jump_wrapper describe the OLD layout. Pairing a stale
@@ -86,21 +86,21 @@ void dyna_jump()
     *g_dynarec.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
-// dyna_stop() jumps out of recompiled code back to dyna_start() over the intervening JIT/C frames.
+// dynarec_stop() jumps out of recompiled code back to dynarec_start() over the intervening JIT/C frames.
 // MSVC x64 longjmp can't be used: it unwinds via RtlUnwindEx, which walks SEH tables that
 // recompiled code / thunks don't register -> faults. RtlRestoreContext restores registers without
 // unwinding, which is what we want. Nothing is cleaned up, so dynarec callouts must not throw.
 
 // Saves the resume point. Like setjmp, this returns twice: false on the initial call and
-// true once dyna_restore_context() jumps back to it. Must be a macro for the same reason
+// true once dynarec_restore_context() jumps back to it. Must be a macro for the same reason
 // setjmp is one — the save has to happen in the caller's own frame.
 #ifdef _WIN32
-#define dyna_save_context() (RtlCaptureContext(&g_rjumpi.context), (bool)g_rjumpi.stopped)
+#define dynarec_save_context() (RtlCaptureContext(&g_rjumpi.context), (bool)g_rjumpi.stopped)
 #else
-#define dyna_save_context() (setjmp(g_rjumpi.context) != 0)
+#define dynarec_save_context() (setjmp(g_rjumpi.context) != 0)
 #endif
 
-[[noreturn]] static void dyna_restore_context() noexcept
+[[noreturn]] static void dynarec_restore_context() noexcept
 {
 #ifdef _WIN32
     RtlRestoreContext(&g_rjumpi.context, nullptr);
@@ -110,7 +110,7 @@ void dyna_jump()
 #endif
 }
 
-static void build_dynarec_enter()
+static void dynarec_build_enter()
 {
     unsigned char *p = (unsigned char *)malloc_exec(96);
     g_rjumpi.enter = (void (*)(void (*)()))p;
@@ -131,7 +131,7 @@ static void build_dynarec_enter()
     // mov r15, imm64(base)   (49 BF <8 bytes>)
     *p++ = 0x49;
     *p++ = 0xBF;
-    uintptr_t base = get_dynarec_base();
+    uintptr_t base = dynarec_get_base();
     for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((base >> (i * 8)) & 0xFF);
 
     // call <arg register>  — the code pointer arrives in the first integer-arg register.
@@ -195,23 +195,24 @@ static void build_dynarec_enter()
     for (const auto byte : resume) *p++ = byte;
 }
 
-void dyna_start(void (*code)())
+void dynarec_start()
 {
+    const auto code = reinterpret_cast<void (*)()>(g_r4300.actual->code + g_r4300.PC->local_addr);
     g_r4300.core_executing = true;
     g_core->callbacks.core_executing_changed(g_r4300.core_executing);
 
     g_rjumpi.stopped = false;
 
-    if (!g_rjumpi.enter) build_dynarec_enter();
+    if (!g_rjumpi.enter) dynarec_build_enter();
 
-    if (!dyna_save_context())
+    if (!dynarec_save_context())
     {
         g_rjumpi.enter(code);
     }
 }
 
-void dyna_stop()
+void dynarec_stop()
 {
     g_rjumpi.stopped = true;
-    dyna_restore_context();
+    dynarec_restore_context();
 }

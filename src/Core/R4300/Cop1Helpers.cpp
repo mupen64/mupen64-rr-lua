@@ -10,6 +10,7 @@
 #include <Core.hpp>
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Exception.hpp>
 #include <R4300/Cop1Helpers.hpp>
 #include <format>

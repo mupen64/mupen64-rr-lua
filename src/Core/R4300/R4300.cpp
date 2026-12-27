@@ -7,6 +7,7 @@
 #include "Interpreter/CachedInterp.hpp"
 #include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
+#include <R4300/Precomp.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -33,13 +34,13 @@
 
 #include <Memory/Memory.hpp>
 #include <Memory/Savestates.hpp>
+#include <R4300/Dynarec.hpp>
 #include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
-#include <R4300/Recomp.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/VCR.hpp>
-#include <Alloc.hpp>
 
 #ifdef _BIG_ENDIAN
 #error "Big Endian builds aren't supported"
@@ -269,7 +270,7 @@ void FIN_BLOCK()
         jump_to((g_r4300.PC - 1)->addr + 4);
         g_r4300.PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (g_r4300.dynacore) dyna_jump();
+        if (g_r4300.dynacore) dynarec_jump();
 #endif
     }
     else
@@ -288,7 +289,7 @@ void FIN_BLOCK()
             g_r4300.PC->ops();
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (g_r4300.dynacore) dyna_jump();
+        if (g_r4300.dynacore) dynarec_jump();
 #endif
     }
 }
@@ -1495,7 +1496,7 @@ void SD()
 void NOTCOMPILED()
 {
     if ((g_r4300.PC->addr >> 16) == 0xa400)
-        recompile_block((int32_t *)g_r4300.SP_DMEM, g_r4300.blocks[0xa4000000 >> 12], g_r4300.PC->addr);
+        prepare_block((int32_t *)g_r4300.SP_DMEM, g_r4300.blocks[0xa4000000 >> 12], g_r4300.PC->addr);
     else
     {
         uint32_t paddr = 0;
@@ -1506,7 +1507,7 @@ void NOTCOMPILED()
         {
             if ((paddr & 0x1FFFFFFF) >= 0x10000000)
             {
-                recompile_block(
+                prepare_block(
                     (int32_t *)g_r4300.rom.data +
                         ((((paddr - (g_r4300.PC->addr - g_r4300.blocks[g_r4300.PC->addr >> 12]->start)) & 0x1FFFFFFF) -
                              0x10000000) >>
@@ -1514,7 +1515,7 @@ void NOTCOMPILED()
                     g_r4300.blocks[g_r4300.PC->addr >> 12], g_r4300.PC->addr);
             }
             else
-                recompile_block(
+                prepare_block(
                     (int32_t *)(g_r4300.rdram +
                                 (((paddr - (g_r4300.PC->addr - g_r4300.blocks[g_r4300.PC->addr >> 12]->start)) &
                                      0x1FFFFFFF) >>
@@ -1526,26 +1527,13 @@ void NOTCOMPILED()
     }
     g_r4300.PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_r4300.dynacore) dyna_jump();
+    if (g_r4300.dynacore) dynarec_jump();
 #endif
 }
 
 void NOTCOMPILED2()
 {
     NOTCOMPILED();
-}
-
-// x64 self-modifying-code invalidation check, called from generated store code.
-// Replaces the old inline sequence that read 64-bit pointers (blocks[page],
-// ->block, [i].ops) as 32-bit and indexed blocks[] with the wrong (x4) scale,
-// truncating pointers to garbage/0 and crashing. `g_r4300.address` holds
-// the store target, published by the emitter (gen_check_invalidate) before the call.
-void dyna_mem_invalidate()
-{
-    uint32_t page = g_r4300.address >> 12;
-    if (!g_r4300.invalid_code[page] && g_r4300.blocks[page] && g_r4300.blocks[page]->block &&
-        g_r4300.blocks[page]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)
-        g_r4300.invalid_code[page] = 1;
 }
 
 static uint32_t update_invalid_addr(uint32_t addr)
@@ -1601,14 +1589,12 @@ void jump_to_func()
         }
         g_r4300.blocks[addr >> 12]->start = addr & ~0xFFF;
         g_r4300.blocks[addr >> 12]->end = (addr & ~0xFFF) + 0x1000;
-        init_block(
-            (int32_t *)(g_r4300.rdram + (((paddr - (addr - g_r4300.blocks[addr >> 12]->start)) & 0x1FFFFFFF) >> 2)),
-            g_r4300.blocks[addr >> 12]);
+        init_block(*g_r4300.actual);
     }
     g_r4300.PC = g_r4300.actual->block + ((addr - g_r4300.actual->start) >> 2);
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_r4300.dynacore) dyna_jump();
+    if (g_r4300.dynacore) dynarec_jump();
 #endif
 }
 
@@ -1632,26 +1618,6 @@ void update_count()
     }
     core_Count = peek_count();
     g_r4300.last_addr = g_r4300.interpcore ? g_pure_interpreter.address : g_r4300.PC->addr;
-}
-
-void init_blocks()
-{
-    int32_t i;
-    for (i = 0; i < 0x100000; i++)
-    {
-        g_r4300.invalid_code[i] = 1;
-        g_r4300.blocks[i] = NULL;
-    }
-    g_r4300.blocks[0xa4000000 >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
-    g_r4300.invalid_code[0xa4000000 >> 12] = 1;
-    g_r4300.blocks[0xa4000000 >> 12]->code = NULL;
-    g_r4300.blocks[0xa4000000 >> 12]->block = NULL;
-    g_r4300.blocks[0xa4000000 >> 12]->jumps_table = NULL;
-    g_r4300.blocks[0xa4000000 >> 12]->start = 0xa4000000;
-    g_r4300.blocks[0xa4000000 >> 12]->end = 0xa4001000;
-    g_r4300.actual = g_r4300.blocks[0xa4000000 >> 12];
-    init_block((int32_t *)g_r4300.SP_DMEM, g_r4300.blocks[0xa4000000 >> 12]);
-    g_r4300.PC = g_r4300.actual->block + (0x40 / 4);
 }
 
 void print_stop_debug()
@@ -1915,10 +1881,7 @@ void core_start()
         // dynamic recompiler
         g_core->log_info("dynamic recompiler");
         init_blocks();
-
-        auto code_addr = g_r4300.actual->code + (g_r4300.actual->block[0x40 / 4].local_addr);
-
-        dyna_start(reinterpret_cast<void (*)()>(code_addr));
+        dynarec_start();
     }
     break;
 #endif
@@ -1936,38 +1899,7 @@ void core_start()
 
     g_r4300.debug_count += core_Count;
     // print_stop_debug();
-    for (uint32_t i = 0; i < 0x100000; i++)
-    {
-        if (g_r4300.blocks[i] != NULL)
-        {
-            if (g_r4300.blocks[i]->block)
-            {
-                free_exec(g_r4300.blocks[i]->block);
-                g_r4300.blocks[i]->block = NULL;
-            }
-            free_dynarec_code(g_r4300.blocks[i]->code);
-            if (g_r4300.blocks[i]->jumps_table)
-            {
-                free(g_r4300.blocks[i]->jumps_table);
-                g_r4300.blocks[i]->jumps_table = NULL;
-            }
-            free(g_r4300.blocks[i]);
-            g_r4300.blocks[i] = NULL;
-        }
-    }
-
-    if (const auto arena = release_dynarec_code_arena(); arena.slabs)
-    {
-        g_core->log_trace(std::format("[Dynarec] arena slabs={} mapped_bytes={} block_buffers={} live_bytes={} "
-                                      "retired_bytes={} in_place_growths={} relocations={}",
-            arena.slabs, arena.mapped_bytes, arena.block_buffers, arena.live_bytes, arena.retired_bytes,
-            arena.in_place_growths, arena.relocations));
-    }
-
-    // Free any buffers that were superseded by realloc_exec but kept alive
-    // because emitted code might still reference them. Safe now that no
-    // dynarec code is executing.
-    free_all_deferred_exec_buffers();
+    free_blocks();
 
     g_r4300.core_executing = false;
     g_core->callbacks.core_executing_changed(g_r4300.core_executing);

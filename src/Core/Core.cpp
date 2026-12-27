@@ -6,7 +6,7 @@
 
 #include "Core/API.hpp"
 #include "Core/Types.hpp"
-#include "R4300/Recomp.hpp"
+#include "R4300/BlockCache.hpp"
 #include <Core.hpp>
 
 #include <Memory/Memory.hpp>

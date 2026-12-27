@@ -5,52 +5,52 @@
  */
 
 #include <R4300/Ops.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <cstdint>
 
-void gentlbwi()
+void dynarec_emit_tlbwi()
 {
-    gencallinterp((uintptr_t)TLBWI, 0);
+    dynarec_emit_interpreter_call((uintptr_t)TLBWI, 0);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)(TLBWI));
     call_reg64(EAX);
-    genupdate_system(0);*/
+    dynarec_emit_update_system(0);*/
 }
 
-void gentlbp()
+void dynarec_emit_tlbp()
 {
-    gencallinterp((uintptr_t)TLBP, 0);
+    dynarec_emit_interpreter_call((uintptr_t)TLBP, 0);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)(TLBP));
     call_reg64(EAX);
-    genupdate_system(0);*/
+    dynarec_emit_update_system(0);*/
 }
 
-void gentlbr()
+void dynarec_emit_tlbr()
 {
-    gencallinterp((uintptr_t)TLBR, 0);
+    dynarec_emit_interpreter_call((uintptr_t)TLBR, 0);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, (uintptr_t)(TLBR));
     call_reg64(EAX);
-    genupdate_system(0);*/
+    dynarec_emit_update_system(0);*/
 }
 
-void generet()
+void dynarec_emit_eret()
 {
-    gencallinterp((uintptr_t)ERET, 1);
+    dynarec_emit_interpreter_call((uintptr_t)ERET, 1);
     /*g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
     mov_m64_imm64((void *)(&PC), (uintptr_t)(g_recomp.dst));
-    genupdate_system(0);
+    dynarec_emit_update_system(0);
     mov_reg64_imm64(EAX, (uintptr_t)(ERET));
     call_reg64(EAX);
     mov_reg64_imm64(EAX, (uintptr_t)(jump_code));
     jmp_reg32(EAX);*/
 }
 
-void gentlbwr()
+void dynarec_emit_tlbwr()
 {
-    gencallinterp((uintptr_t)TLBWR, 0);
+    dynarec_emit_interpreter_call((uintptr_t)TLBWR, 0);
 }

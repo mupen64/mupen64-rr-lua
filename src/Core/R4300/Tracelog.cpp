@@ -15,7 +15,8 @@
 #include "Disasm.hpp"
 #include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
-#include "R4300/Recomp.hpp"
+#include <R4300/Precomp.hpp>
+#include "R4300/BlockCache.hpp"
 
 namespace
 {

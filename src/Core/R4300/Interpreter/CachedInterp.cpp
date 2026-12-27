@@ -7,7 +7,9 @@
 #include "CachedInterp.hpp"
 
 #include <Core.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 
 #include <format>
 

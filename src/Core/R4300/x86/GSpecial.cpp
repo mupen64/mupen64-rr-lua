@@ -9,15 +9,14 @@
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 
-void gensll()
+void dynarec_emit_sll()
 {
 #ifdef INTERPRET_SLL
-    gencallinterp((uint32_t)SLL, 0);
+    dynarec_emit_interpreter_call((uint32_t)SLL, 0);
 #else
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -27,10 +26,10 @@ void gensll()
 #endif
 }
 
-void gensrl()
+void dynarec_emit_srl()
 {
 #ifdef INTERPRET_SRL
-    gencallinterp((uint32_t)SRL, 0);
+    dynarec_emit_interpreter_call((uint32_t)SRL, 0);
 #else
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -40,10 +39,10 @@ void gensrl()
 #endif
 }
 
-void gensra()
+void dynarec_emit_sra()
 {
 #ifdef INTERPRET_SRA
-    gencallinterp((uint32_t)SRA, 0);
+    dynarec_emit_interpreter_call((uint32_t)SRA, 0);
 #else
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -53,10 +52,10 @@ void gensra()
 #endif
 }
 
-void gensllv()
+void dynarec_emit_sllv()
 {
 #ifdef INTERPRET_SLLV
-    gencallinterp((uint32_t)SLLV, 0);
+    dynarec_emit_interpreter_call((uint32_t)SLLV, 0);
 #else
     int32_t rt, rd;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -80,10 +79,10 @@ void gensllv()
 #endif
 }
 
-void gensrlv()
+void dynarec_emit_srlv()
 {
 #ifdef INTERPRET_SRLV
-    gencallinterp((uint32_t)SRLV, 0);
+    dynarec_emit_interpreter_call((uint32_t)SRLV, 0);
 #else
     int32_t rt, rd;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -107,10 +106,10 @@ void gensrlv()
 #endif
 }
 
-void gensrav()
+void dynarec_emit_srav()
 {
 #ifdef INTERPRET_SRAV
-    gencallinterp((uint32_t)SRAV, 0);
+    dynarec_emit_interpreter_call((uint32_t)SRAV, 0);
 #else
     int32_t rt, rd;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -134,10 +133,10 @@ void gensrav()
 #endif
 }
 
-void genjr()
+void dynarec_emit_jr()
 {
 #ifdef INTERPRET_JR
-    gencallinterp((uint32_t)JR, 1);
+    dynarec_emit_interpreter_call((uint32_t)JR, 1);
 #else
     static constexpr uint32_t precomp_instr_size = sizeof(precomp_instr);
     uint32_t diff = (uint32_t)(&g_recomp.dst->local_addr) - (uint32_t)(g_recomp.dst);
@@ -148,7 +147,7 @@ void genjr()
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)JR, 1);
+        dynarec_emit_interpreter_call((uint32_t)JR, 1);
         return;
     }
 
@@ -157,12 +156,12 @@ void genjr()
     mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.i.rs);
     mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
-    gendelayslot();
+    dynarec_emit_delay_slot();
 
     mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
     mov_memoffs32_eax((uint32_t *)&g_r4300.last_addr);
 
-    gencheck_interrupt_reg();
+    dynarec_emit_check_interrupt_reg();
 
     mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
     mov_reg32_reg32(EBX, EAX);
@@ -196,10 +195,10 @@ void genjr()
 #endif
 }
 
-void genjalr()
+void dynarec_emit_jalr()
 {
 #ifdef INTERPRET_JALR
-    gencallinterp((uint32_t)JALR, 0);
+    dynarec_emit_interpreter_call((uint32_t)JALR, 0);
 #else
     static constexpr uint32_t precomp_instr_size = sizeof(precomp_instr);
     uint32_t diff = (uint32_t)(&g_recomp.dst->local_addr) - (uint32_t)(g_recomp.dst);
@@ -210,7 +209,7 @@ void genjalr()
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)JALR, 1);
+        dynarec_emit_interpreter_call((uint32_t)JALR, 1);
         return;
     }
 
@@ -219,7 +218,7 @@ void genjalr()
     mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rs);
     mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
 
-    gendelayslot();
+    dynarec_emit_delay_slot();
 
     mov_m32_imm32((uint32_t *)(g_recomp.dst - 1)->f.r.rd, g_recomp.dst->addr + 4);
     if ((g_recomp.dst->addr + 4) & 0x80000000)
@@ -230,7 +229,7 @@ void genjalr()
     mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
     mov_memoffs32_eax((uint32_t *)&g_r4300.last_addr);
 
-    gencheck_interrupt_reg();
+    dynarec_emit_check_interrupt_reg();
 
     mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
     mov_reg32_reg32(EBX, EAX);
@@ -264,29 +263,29 @@ void genjalr()
 #endif
 }
 
-void gensyscall()
+void dynarec_emit_syscall()
 {
 #ifdef INTERPRET_SYSCALL
-    gencallinterp((uint32_t)SYSCALL, 0);
+    dynarec_emit_interpreter_call((uint32_t)SYSCALL, 0);
 #else
     free_all_registers();
     simplify_access();
     mov_m32_imm32(&core_Cause, 8 << 2);
-    gencallinterp((uint32_t)exception_general, 0);
+    dynarec_emit_interpreter_call((uint32_t)exception_general, 0);
 #endif
 }
 
-void gensync()
+void dynarec_emit_sync()
 {
 #ifdef LUA_BREAKPOINTSYNC_DYNA
 
 #endif
 }
 
-void genmfhi()
+void dynarec_emit_mfhi()
 {
 #ifdef INTERPRET_MFHI
-    gencallinterp((uint32_t)MFHI, 0);
+    dynarec_emit_interpreter_call((uint32_t)MFHI, 0);
 #else
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -298,10 +297,10 @@ void genmfhi()
 #endif
 }
 
-void genmthi()
+void dynarec_emit_mthi()
 {
 #ifdef INTERPRET_MTHI
-    gencallinterp((uint32_t)MTHI, 0);
+    dynarec_emit_interpreter_call((uint32_t)MTHI, 0);
 #else
     int32_t hi1 = allocate_64_register1_w((uint32_t *)&g_r4300.hi);
     int32_t hi2 = allocate_64_register2_w((uint32_t *)&g_r4300.hi);
@@ -313,10 +312,10 @@ void genmthi()
 #endif
 }
 
-void genmflo()
+void dynarec_emit_mflo()
 {
 #ifdef INTERPRET_MFLO
-    gencallinterp((uint32_t)MFLO, 0);
+    dynarec_emit_interpreter_call((uint32_t)MFLO, 0);
 #else
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -328,10 +327,10 @@ void genmflo()
 #endif
 }
 
-void genmtlo()
+void dynarec_emit_mtlo()
 {
 #ifdef INTERPRET_MTLO
-    gencallinterp((uint32_t)MTLO, 0);
+    dynarec_emit_interpreter_call((uint32_t)MTLO, 0);
 #else
     int32_t lo1 = allocate_64_register1_w((uint32_t *)&g_r4300.lo);
     int32_t lo2 = allocate_64_register2_w((uint32_t *)&g_r4300.lo);
@@ -343,10 +342,10 @@ void genmtlo()
 #endif
 }
 
-void gendsllv()
+void dynarec_emit_dsllv()
 {
 #ifdef INTERPRET_DSLLV
-    gencallinterp((uint32_t)DSLLV, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSLLV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -391,10 +390,10 @@ void gendsllv()
 #endif
 }
 
-void gendsrlv()
+void dynarec_emit_dsrlv()
 {
 #ifdef INTERPRET_DSRLV
-    gencallinterp((uint32_t)DSRLV, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSRLV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -439,10 +438,10 @@ void gendsrlv()
 #endif
 }
 
-void gendsrav()
+void dynarec_emit_dsrav()
 {
 #ifdef INTERPRET_DSRAV
-    gencallinterp((uint32_t)DSRAV, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSRAV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -487,10 +486,10 @@ void gendsrav()
 #endif
 }
 
-void genmult()
+void dynarec_emit_mult()
 {
 #ifdef INTERPRET_MULT
-    gencallinterp((uint32_t)MULT, 0);
+    dynarec_emit_interpreter_call((uint32_t)MULT, 0);
 #else
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
@@ -502,10 +501,10 @@ void genmult()
 #endif
 }
 
-void genmultu()
+void dynarec_emit_multu()
 {
 #ifdef INTERPRET_MULTU
-    gencallinterp((uint32_t)MULTU, 0);
+    dynarec_emit_interpreter_call((uint32_t)MULTU, 0);
 #else
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
@@ -517,10 +516,10 @@ void genmultu()
 #endif
 }
 
-void gendiv()
+void dynarec_emit_div()
 {
 #ifdef INTERPRET_DIV
-    gencallinterp((uint32_t)DIV, 0);
+    dynarec_emit_interpreter_call((uint32_t)DIV, 0);
 #else
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
@@ -535,10 +534,10 @@ void gendiv()
 #endif
 }
 
-void gendivu()
+void dynarec_emit_divu()
 {
 #ifdef INTERPRET_DIVU
-    gencallinterp((uint32_t)DIVU, 0);
+    dynarec_emit_interpreter_call((uint32_t)DIVU, 0);
 #else
     int32_t rs, rt;
     allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
@@ -553,15 +552,15 @@ void gendivu()
 #endif
 }
 
-void gendmult()
+void dynarec_emit_dmult()
 {
-    gencallinterp((uint32_t)DMULT, 0);
+    dynarec_emit_interpreter_call((uint32_t)DMULT, 0);
 }
 
-void gendmultu()
+void dynarec_emit_dmultu()
 {
 #ifdef INTERPRET_DMULTU
-    gencallinterp((uint32_t)DMULTU, 0);
+    dynarec_emit_interpreter_call((uint32_t)DMULTU, 0);
 #else
     free_all_registers();
     simplify_access();
@@ -597,20 +596,20 @@ void gendmultu()
 #endif
 }
 
-void genddiv()
+void dynarec_emit_ddiv()
 {
-    gencallinterp((uint32_t)DDIV, 0);
+    dynarec_emit_interpreter_call((uint32_t)DDIV, 0);
 }
 
-void genddivu()
+void dynarec_emit_ddivu()
 {
-    gencallinterp((uint32_t)DDIVU, 0);
+    dynarec_emit_interpreter_call((uint32_t)DDIVU, 0);
 }
 
-void genadd()
+void dynarec_emit_add()
 {
 #ifdef INTERPRET_ADD
-    gencallinterp((uint32_t)ADD, 0);
+    dynarec_emit_interpreter_call((uint32_t)ADD, 0);
 #else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
@@ -632,10 +631,10 @@ void genadd()
 #endif
 }
 
-void genaddu()
+void dynarec_emit_addu()
 {
 #ifdef INTERPRET_ADDU
-    gencallinterp((uint32_t)ADDU, 0);
+    dynarec_emit_interpreter_call((uint32_t)ADDU, 0);
 #else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
@@ -657,10 +656,10 @@ void genaddu()
 #endif
 }
 
-void gensub()
+void dynarec_emit_sub()
 {
 #ifdef INTERPRET_SUB
-    gencallinterp((uint32_t)SUB, 0);
+    dynarec_emit_interpreter_call((uint32_t)SUB, 0);
 #else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
@@ -682,10 +681,10 @@ void gensub()
 #endif
 }
 
-void gensubu()
+void dynarec_emit_subu()
 {
 #ifdef INTERPRET_SUBU
-    gencallinterp((uint32_t)SUBU, 0);
+    dynarec_emit_interpreter_call((uint32_t)SUBU, 0);
 #else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
@@ -707,10 +706,10 @@ void gensubu()
 #endif
 }
 
-void genand()
+void dynarec_emit_and()
 {
 #ifdef INTERPRET_AND
-    gencallinterp((uint32_t)AND, 0);
+    dynarec_emit_interpreter_call((uint32_t)AND, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -740,10 +739,10 @@ void genand()
 #endif
 }
 
-void genor()
+void dynarec_emit_or()
 {
 #ifdef INTERPRET_OR
-    gencallinterp((uint32_t)OR, 0);
+    dynarec_emit_interpreter_call((uint32_t)OR, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -773,10 +772,10 @@ void genor()
 #endif
 }
 
-void genxor()
+void dynarec_emit_xor()
 {
 #ifdef INTERPRET_XOR
-    gencallinterp((uint32_t)XOR, 0);
+    dynarec_emit_interpreter_call((uint32_t)XOR, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -806,10 +805,10 @@ void genxor()
 #endif
 }
 
-void gennor()
+void dynarec_emit_nor()
 {
 #ifdef INTERPRET_NOR
-    gencallinterp((uint32_t)NOR, 0);
+    dynarec_emit_interpreter_call((uint32_t)NOR, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -843,10 +842,10 @@ void gennor()
 #endif
 }
 
-void genslt()
+void dynarec_emit_slt()
 {
 #ifdef INTERPRET_SLT
-    gencallinterp((uint32_t)SLT, 0);
+    dynarec_emit_interpreter_call((uint32_t)SLT, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -865,10 +864,10 @@ void genslt()
 #endif
 }
 
-void gensltu()
+void dynarec_emit_sltu()
 {
 #ifdef INTERPRET_SLTU
-    gencallinterp((uint32_t)SLTU, 0);
+    dynarec_emit_interpreter_call((uint32_t)SLTU, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -887,10 +886,10 @@ void gensltu()
 #endif
 }
 
-void gendadd()
+void dynarec_emit_dadd()
 {
 #ifdef INTERPRET_DADD
-    gencallinterp((uint32_t)DADD, 0);
+    dynarec_emit_interpreter_call((uint32_t)DADD, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -920,10 +919,10 @@ void gendadd()
 #endif
 }
 
-void gendaddu()
+void dynarec_emit_daddu()
 {
 #ifdef INTERPRET_DADDU
-    gencallinterp((uint32_t)DADDU, 0);
+    dynarec_emit_interpreter_call((uint32_t)DADDU, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -953,10 +952,10 @@ void gendaddu()
 #endif
 }
 
-void gendsub()
+void dynarec_emit_dsub()
 {
 #ifdef INTERPRET_DSUB
-    gencallinterp((uint32_t)DSUB, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSUB, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -986,10 +985,10 @@ void gendsub()
 #endif
 }
 
-void gendsubu()
+void dynarec_emit_dsubu()
 {
 #ifdef INTERPRET_DSUBU
-    gencallinterp((uint32_t)DSUBU, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSUBU, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -1019,15 +1018,15 @@ void gendsubu()
 #endif
 }
 
-void genteq()
+void dynarec_emit_teq()
 {
-    gencallinterp((uint32_t)TEQ, 0);
+    dynarec_emit_interpreter_call((uint32_t)TEQ, 0);
 }
 
-void gendsll()
+void dynarec_emit_dsll()
 {
 #ifdef INTERPRET_DSLL
-    gencallinterp((uint32_t)DSLL, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSLL, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1046,10 +1045,10 @@ void gendsll()
 #endif
 }
 
-void gendsrl()
+void dynarec_emit_dsrl()
 {
 #ifdef INTERPRET_DSRL
-    gencallinterp((uint32_t)DSRL, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSRL, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1068,10 +1067,10 @@ void gendsrl()
 #endif
 }
 
-void gendsra()
+void dynarec_emit_dsra()
 {
 #ifdef INTERPRET_DSRA
-    gencallinterp((uint32_t)DSRA, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSRA, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1090,10 +1089,10 @@ void gendsra()
 #endif
 }
 
-void gendsll32()
+void dynarec_emit_dsll32()
 {
 #ifdef INTERPRET_DSLL32
-    gencallinterp((uint32_t)DSLL32, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSLL32, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -1105,10 +1104,10 @@ void gendsll32()
 #endif
 }
 
-void gendsrl32()
+void dynarec_emit_dsrl32()
 {
 #ifdef INTERPRET_DSRL32
-    gencallinterp((uint32_t)DSRL32, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSRL32, 0);
 #else
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -1120,10 +1119,10 @@ void gendsrl32()
 #endif
 }
 
-void gendsra32()
+void dynarec_emit_dsra32()
 {
 #ifdef INTERPRET_DSRA32
-    gencallinterp((uint32_t)DSRA32, 0);
+    dynarec_emit_interpreter_call((uint32_t)DSRA32, 0);
 #else
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);

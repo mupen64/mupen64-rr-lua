@@ -7,12 +7,11 @@
 #include <Core.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 
-void genbltz_test()
+void dynarec_emit_bltz_test()
 {
     int32_t rs_64bit = is64((uint32_t *)g_recomp.dst->f.i.rs);
 
@@ -46,64 +45,64 @@ void genbltz_test()
     }
 }
 
-void genbltz()
+void dynarec_emit_bltz()
 {
 #ifdef INTERPRET_BLTZ
-    gencallinterp((uint32_t)BLTZ, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZ, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZ, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZ, 1);
         return;
     }
 
-    genbltz_test();
-    gendelayslot();
-    gentest();
+    dynarec_emit_bltz_test();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test();
 #endif
 }
 
-void genbltz_out()
+void dynarec_emit_bltz_out()
 {
 #ifdef INTERPRET_BLTZ_OUT
-    gencallinterp((uint32_t)BLTZ_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZ_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZ_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZ_OUT, 1);
         return;
     }
 
-    genbltz_test();
-    gendelayslot();
-    gentest_out();
+    dynarec_emit_bltz_test();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test_out();
 #endif
 }
 
-void genbltz_idle()
+void dynarec_emit_bltz_idle()
 {
 #ifdef INTERPRET_BLTZ_IDLE
-    gencallinterp((uint32_t)BLTZ_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZ_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZ_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZ_IDLE, 1);
         return;
     }
 
-    genbltz_test();
-    gentest_idle();
-    genbltz();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bltz();
 #endif
 }
 
-void genbgez_test()
+void dynarec_emit_bgez_test()
 {
     int32_t rs_64bit = is64((uint32_t *)g_recomp.dst->f.i.rs);
 
@@ -137,178 +136,178 @@ void genbgez_test()
     }
 }
 
-void genbgez()
+void dynarec_emit_bgez()
 {
 #ifdef INTERPRET_BGEZ
-    gencallinterp((uint32_t)BGEZ, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZ, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZ, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZ, 1);
         return;
     }
 
-    genbgez_test();
-    gendelayslot();
-    gentest();
+    dynarec_emit_bgez_test();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test();
 #endif
 }
 
-void genbgez_out()
+void dynarec_emit_bgez_out()
 {
 #ifdef INTERPRET_BGEZ_OUT
-    gencallinterp((uint32_t)BGEZ_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZ_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZ_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZ_OUT, 1);
         return;
     }
 
-    genbgez_test();
-    gendelayslot();
-    gentest_out();
+    dynarec_emit_bgez_test();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test_out();
 #endif
 }
 
-void genbgez_idle()
+void dynarec_emit_bgez_idle()
 {
 #ifdef INTERPRET_BGEZ_IDLE
-    gencallinterp((uint32_t)BGEZ_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZ_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZ_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZ_IDLE, 1);
         return;
     }
 
-    genbgez_test();
-    gentest_idle();
-    genbgez();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bgez();
 #endif
 }
 
-void genbltzl()
+void dynarec_emit_bltzl()
 {
 #ifdef INTERPRET_BLTZL
-    gencallinterp((uint32_t)BLTZL, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZL, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZL, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZL, 1);
         return;
     }
 
-    genbltz_test();
+    dynarec_emit_bltz_test();
     free_all_registers();
-    gentestl();
+    dynarec_emit_likely_branch_test();
 #endif
 }
 
-void genbltzl_out()
+void dynarec_emit_bltzl_out()
 {
 #ifdef INTERPRET_BLTZL_OUT
-    gencallinterp((uint32_t)BLTZL_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZL_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZL_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZL_OUT, 1);
         return;
     }
 
-    genbltz_test();
+    dynarec_emit_bltz_test();
     free_all_registers();
-    gentestl_out();
+    dynarec_emit_likely_branch_test_out();
 #endif
 }
 
-void genbltzl_idle()
+void dynarec_emit_bltzl_idle()
 {
 #ifdef INTERPRET_BLTZL_IDLE
-    gencallinterp((uint32_t)BLTZL_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZL_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZL_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZL_IDLE, 1);
         return;
     }
 
-    genbltz_test();
-    gentest_idle();
-    genbltzl();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bltzl();
 #endif
 }
 
-void genbgezl()
+void dynarec_emit_bgezl()
 {
 #ifdef INTERPRET_BGEZL
-    gencallinterp((uint32_t)BGEZL, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZL, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZL, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZL, 1);
         return;
     }
 
-    genbgez_test();
+    dynarec_emit_bgez_test();
     free_all_registers();
-    gentestl();
+    dynarec_emit_likely_branch_test();
 #endif
 }
 
-void genbgezl_out()
+void dynarec_emit_bgezl_out()
 {
 #ifdef INTERPRET_BGEZL_OUT
-    gencallinterp((uint32_t)BGEZL_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZL_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZL_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZL_OUT, 1);
         return;
     }
 
-    genbgez_test();
+    dynarec_emit_bgez_test();
     free_all_registers();
-    gentestl_out();
+    dynarec_emit_likely_branch_test_out();
 #endif
 }
 
-void genbgezl_idle()
+void dynarec_emit_bgezl_idle()
 {
 #ifdef INTERPRET_BGEZL_IDLE
-    gencallinterp((uint32_t)BGEZL_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZL_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZL_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZL_IDLE, 1);
         return;
     }
 
-    genbgez_test();
-    gentest_idle();
-    genbgezl();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bgezl();
 #endif
 }
 
-void genbranchlink()
+void dynarec_emit_branchlink()
 {
     int32_t r31_64bit = is64((uint32_t *)&g_r4300.reg[31]);
 
@@ -339,242 +338,242 @@ void genbranchlink()
     }
 }
 
-void genbltzal()
+void dynarec_emit_bltzal()
 {
 #ifdef INTERPRET_BLTZAL
-    gencallinterp((uint32_t)BLTZAL, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZAL, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZAL, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZAL, 1);
         return;
     }
 
-    genbltz_test();
-    genbranchlink();
-    gendelayslot();
-    gentest();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test();
 #endif
 }
 
-void genbltzal_out()
+void dynarec_emit_bltzal_out()
 {
 #ifdef INTERPRET_BLTZAL_OUT
-    gencallinterp((uint32_t)BLTZAL_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZAL_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZAL_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZAL_OUT, 1);
         return;
     }
 
-    genbltz_test();
-    genbranchlink();
-    gendelayslot();
-    gentest_out();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test_out();
 #endif
 }
 
-void genbltzal_idle()
+void dynarec_emit_bltzal_idle()
 {
 #ifdef INTERPRET_BLTZAL_IDLE
-    gencallinterp((uint32_t)BLTZAL_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZAL_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZAL_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZAL_IDLE, 1);
         return;
     }
 
-    genbltz_test();
-    genbranchlink();
-    gentest_idle();
-    genbltzal();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bltzal();
 #endif
 }
 
-void genbgezal()
+void dynarec_emit_bgezal()
 {
 #ifdef INTERPRET_BGEZAL
-    gencallinterp((uint32_t)BGEZAL, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZAL, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZAL, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZAL, 1);
         return;
     }
 
-    genbgez_test();
-    genbranchlink();
-    gendelayslot();
-    gentest();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test();
 #endif
 }
 
-void genbgezal_out()
+void dynarec_emit_bgezal_out()
 {
 #ifdef INTERPRET_BGEZAL_OUT
-    gencallinterp((uint32_t)BGEZAL_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZAL_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZAL_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZAL_OUT, 1);
         return;
     }
 
-    genbgez_test();
-    genbranchlink();
-    gendelayslot();
-    gentest_out();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_delay_slot();
+    dynarec_emit_branch_test_out();
 #endif
 }
 
-void genbgezal_idle()
+void dynarec_emit_bgezal_idle()
 {
 #ifdef INTERPRET_BGEZAL_IDLE
-    gencallinterp((uint32_t)BGEZAL_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZAL_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZAL_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZAL_IDLE, 1);
         return;
     }
 
-    genbgez_test();
-    genbranchlink();
-    gentest_idle();
-    genbgezal();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bgezal();
 #endif
 }
 
-void genbltzall()
+void dynarec_emit_bltzall()
 {
 #ifdef INTERPRET_BLTZALL
-    gencallinterp((uint32_t)BLTZALL, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZALL, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZALL, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZALL, 1);
         return;
     }
 
-    genbltz_test();
-    genbranchlink();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branchlink();
     free_all_registers();
-    gentestl();
+    dynarec_emit_likely_branch_test();
 #endif
 }
 
-void genbltzall_out()
+void dynarec_emit_bltzall_out()
 {
 #ifdef INTERPRET_BLTZALL_OUT
-    gencallinterp((uint32_t)BLTZALL_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZALL_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZALL_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZALL_OUT, 1);
         return;
     }
 
-    genbltz_test();
-    genbranchlink();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branchlink();
     free_all_registers();
-    gentestl_out();
+    dynarec_emit_likely_branch_test_out();
 #endif
 }
 
-void genbltzall_idle()
+void dynarec_emit_bltzall_idle()
 {
 #ifdef INTERPRET_BLTZALL_IDLE
-    gencallinterp((uint32_t)BLTZALL_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BLTZALL_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BLTZALL_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BLTZALL_IDLE, 1);
         return;
     }
 
-    genbltz_test();
-    genbranchlink();
-    gentest_idle();
-    genbltzall();
+    dynarec_emit_bltz_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bltzall();
 #endif
 }
 
-void genbgezall()
+void dynarec_emit_bgezall()
 {
 #ifdef INTERPRET_BGEZALL
-    gencallinterp((uint32_t)BGEZALL, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZALL, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZALL, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZALL, 1);
         return;
     }
 
-    genbgez_test();
-    genbranchlink();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branchlink();
     free_all_registers();
-    gentestl();
+    dynarec_emit_likely_branch_test();
 #endif
 }
 
-void genbgezall_out()
+void dynarec_emit_bgezall_out()
 {
 #ifdef INTERPRET_BGEZALL_OUT
-    gencallinterp((uint32_t)BGEZALL_OUT, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZALL_OUT, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZALL_OUT, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZALL_OUT, 1);
         return;
     }
 
-    genbgez_test();
-    genbranchlink();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branchlink();
     free_all_registers();
-    gentestl_out();
+    dynarec_emit_likely_branch_test_out();
 #endif
 }
 
-void genbgezall_idle()
+void dynarec_emit_bgezall_idle()
 {
 #ifdef INTERPRET_BGEZALL_IDLE
-    gencallinterp((uint32_t)BGEZALL_IDLE, 1);
+    dynarec_emit_interpreter_call((uint32_t)BGEZALL_IDLE, 1);
 #else
     if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
             (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
         !g_core->cfg->is_compiled_jump_enabled)
     {
-        gencallinterp((uint32_t)BGEZALL_IDLE, 1);
+        dynarec_emit_interpreter_call((uint32_t)BGEZALL_IDLE, 1);
         return;
     }
 
-    genbgez_test();
-    genbranchlink();
-    gentest_idle();
-    genbgezall();
+    dynarec_emit_bgez_test();
+    dynarec_emit_branchlink();
+    dynarec_emit_branch_test_idle();
+    dynarec_emit_bgezall();
 #endif
 }

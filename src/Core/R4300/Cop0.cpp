@@ -5,6 +5,7 @@
  */
 
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/Interrupt.hpp>
@@ -12,7 +13,7 @@
 #include <format>
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
@@ -190,7 +191,7 @@ static uint32_t prepare_count_write()
     return count;
 }
 
-static void gen_cop0_set_pc(precomp_instr *instr)
+static void dynarec_emit_cop0_set_pc(precomp_instr *instr)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(instr));
@@ -199,7 +200,7 @@ static void gen_cop0_set_pc(precomp_instr *instr)
 #endif
 }
 
-static void gen_cop0_call(void (*helper)())
+static void dynarec_emit_cop0_call(void (*helper)())
 {
 #if defined(_M_X64) || defined(__x86_64__)
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(helper));
@@ -210,7 +211,7 @@ static void gen_cop0_call(void (*helper)())
 #endif
 }
 
-static void gen_cop0_patch_skip(int32_t displacement)
+static void dynarec_emit_cop0_patch_skip(int32_t displacement)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     rj_patch(displacement);
@@ -219,18 +220,18 @@ static void gen_cop0_patch_skip(int32_t displacement)
 #endif
 }
 
-void genmfc0()
+void dynarec_emit_mfc0()
 {
     if (g_recomp.dst->f.r.nrd == 1) // Random is unsupported.
     {
-        gencallinterp(reinterpret_cast<uintptr_t>(MFC0), 0);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MFC0), 0);
         return;
     }
     const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
     mov_reg32_m32(rt, &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd]);
 }
 
-static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
+static void dynarec_emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
     const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
     const int32_t value = allocate_register(0);
@@ -248,7 +249,7 @@ static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t pres
     free_register(value);
 }
 
-void genmtc0()
+void dynarec_emit_mtc0()
 {
     auto *const rt = reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rt);
     auto *const target = &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd];
@@ -263,9 +264,9 @@ void genmtc0()
         test_m32_imm32(target, 0x20);
         je_rj(0);
         const int32_t valid = g_dynarec.assembler.code_length - 1;
-        gen_cop0_set_pc(g_recomp.dst);
-        gen_cop0_call(MTC0);
-        gen_cop0_patch_skip(valid);
+        dynarec_emit_cop0_set_pc(g_recomp.dst);
+        dynarec_emit_cop0_call(MTC0);
+        dynarec_emit_cop0_patch_skip(valid);
         break;
     }
     case 1:  // Random
@@ -275,13 +276,13 @@ void genmtc0()
         break;
     case 2: // EntryLo0
     case 3: // EntryLo1
-        gen_masked_cop0_write(target, 0x3FFFFFFF);
+        dynarec_emit_masked_cop0_write(target, 0x3FFFFFFF);
         break;
     case 4: // Context
-        gen_masked_cop0_write(target, 0xFF800000, 0x007FFFF0);
+        dynarec_emit_masked_cop0_write(target, 0xFF800000, 0x007FFFF0);
         break;
     case 5: // PageMask
-        gen_masked_cop0_write(target, 0x01FFE000);
+        dynarec_emit_masked_cop0_write(target, 0x01FFE000);
         break;
     case 6:    // Wired
     case 14:   // EPC
@@ -294,14 +295,14 @@ void genmtc0()
         break;
     }
     case 9: // Count
-        gencallinterp(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
         mov_memoffs32_eax(target);
         break;
     case 10: // EntryHi
-        gen_masked_cop0_write(target, 0xFFFFE0FF);
+        dynarec_emit_masked_cop0_write(target, 0xFFFFE0FF);
         break;
     case 11: // Compare
-        gencallinterp(reinterpret_cast<uintptr_t>(schedule_compare), 0);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(schedule_compare), 0);
         mov_eax_memoffs32(rt);
         mov_memoffs32_eax(target);
         and_m32_imm32(&core_Cause, 0xFFFF7FFF);
@@ -314,13 +315,13 @@ void genmtc0()
         and_eax_imm32(status_fr);
         je_rj(0);
         const int32_t unchanged = g_dynarec.assembler.code_length - 1;
-        gen_cop0_set_pc(g_recomp.dst);
-        gen_cop0_call(update_fpr_mapping);
-        gen_cop0_patch_skip(unchanged);
+        dynarec_emit_cop0_set_pc(g_recomp.dst);
+        dynarec_emit_cop0_call(update_fpr_mapping);
+        dynarec_emit_cop0_patch_skip(unchanged);
         mov_eax_memoffs32(rt);
         mov_memoffs32_eax(target);
-        gen_cop0_set_pc(g_recomp.dst + 1);
-        gen_cop0_call(check_status_interrupts);
+        dynarec_emit_cop0_set_pc(g_recomp.dst + 1);
+        dynarec_emit_cop0_call(check_status_interrupts);
         break;
     }
     case 13: { // Cause checks the full GPR value.
@@ -333,20 +334,20 @@ void genmtc0()
         mov_m32_imm32(target, 0);
         jmp_imm_short(0);
         const int32_t done = g_dynarec.assembler.code_length - 1;
-        gen_cop0_patch_skip(invalid);
-        gen_cop0_set_pc(g_recomp.dst);
-        gen_cop0_call(MTC0);
-        gen_cop0_patch_skip(done);
+        dynarec_emit_cop0_patch_skip(invalid);
+        dynarec_emit_cop0_set_pc(g_recomp.dst);
+        dynarec_emit_cop0_call(MTC0);
+        dynarec_emit_cop0_patch_skip(done);
         break;
     }
     case 28: // TagLo
-        gen_masked_cop0_write(target, 0x0FFFFFC0);
+        dynarec_emit_masked_cop0_write(target, 0x0FFFFFC0);
         break;
     case 29: // TagHi
         mov_m32_imm32(target, 0);
         break;
     default:
-        gencallinterp(reinterpret_cast<uintptr_t>(MTC0), 0);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MTC0), 0);
         break;
     }
 }

@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "R4300/Recomp.hpp"
 #include <R4300/x86_64/Assemble.hpp>
 
 #include <algorithm>
@@ -15,7 +14,7 @@
 
 #include <Core.hpp>
 #include <R4300/Macros.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
@@ -54,7 +53,7 @@ AssemblerInternal g_assembleri;
 static void emit_slow_paths();
 static void finalize_interrupt_delivery(precomp_block *block);
 
-void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
+void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     g_assembleri.slow_paths.clear();
     g_assembleri.slow_path_code.clear();
@@ -73,7 +72,7 @@ void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
     }
 }
 
-void free_assembler(void **block_jumps_table, int32_t *block_jumps_number)
+void dynarec_finish_assembler(void **block_jumps_table, int32_t *block_jumps_number)
 {
     *block_jumps_table = g_assembleri.jumps_table;
     *block_jumps_number = g_assembleri.jumps_number;
@@ -94,7 +93,7 @@ static void add_jump(uint32_t pc_addr, uint32_t mi_addr)
 
 #define X64_JUMP_STUB_REG 2
 
-void passe2(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
+void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
 {
     uint32_t i, real_code_length;
     uintptr_t addr_dest;
@@ -179,12 +178,12 @@ void put32(uint32_t dword)
     emit_value(dword);
 }
 
-void put64(uint64_t qword)
+static void put64(uint64_t qword)
 {
     emit_value(qword);
 }
 
-void put16(uint16_t word)
+static void put16(uint16_t word)
 {
     emit_value(word);
 }
@@ -202,7 +201,7 @@ static void mov_r11_imm64(uintptr_t imm64)
     put64(imm64);
 }
 
-uintptr_t get_dynarec_base()
+uintptr_t dynarec_get_base()
 {
     return reinterpret_cast<uintptr_t>(&g_r4300.reg[16]);
 }
@@ -225,7 +224,7 @@ static bool try_r15_mem_idx(
     const void *addr, int32_t reg, int32_t index, uint8_t scale, bool rex_w, uint16_t opcode, bool p66 = false)
 {
     if (index == ESP) return false;
-    const auto disp = static_cast<int64_t>(reinterpret_cast<uintptr_t>(addr) - get_dynarec_base());
+    const auto disp = static_cast<int64_t>(reinterpret_cast<uintptr_t>(addr) - dynarec_get_base());
     if (disp < INT32_MIN || disp > INT32_MAX) return false;
 
     const bool indexed = index >= 0;
@@ -596,7 +595,7 @@ void rj_patch_near(int32_t disp_pos)
     patch_rel32(disp_pos, g_dynarec.assembler.code_length);
 }
 
-void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
+void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
 {
     constexpr int32_t bytes_saved = 4;
     const int32_t body_start = disp_pos + bytes_saved;
@@ -647,7 +646,7 @@ static void finalize_interrupt_delivery(precomp_block *block)
     {
         ud2();
         block->interrupt_delivery_offset = g_dynarec.assembler.code_length;
-        gen_interrupt_delivery();
+        dynarec_emit_interrupt_delivery();
     }
 
     for (const int32_t call : calls) patch_rel32(call, block->interrupt_delivery_offset);
@@ -1145,7 +1144,7 @@ void call_reg64(uint32_t reg32)
     // x64 ABI needs RSP%16==0 before CALL (callee then sees %16==8). This code runs at RSP%16==8
     // (from the NOTCOMPILED stub or prior dynarec code), so `push r11` both saves r11 and aligns.
     // We publish the address of the CALL return slot (RSP-8) so
-    // dyna_jump can repoint it; a normal return just pops r11. rcx is scratch (volatile, never the
+    // dynarec_jump can repoint it; a normal return just pops r11. rcx is scratch (volatile, never the
     // target reg); r10 is the reserved lookup-table base, untouched here.
     //
     // Stack layout (X := entry RSP, %16==8):
