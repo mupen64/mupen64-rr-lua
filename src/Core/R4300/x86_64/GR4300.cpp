@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <initializer_list>
 #include <optional>
 #include <utility>
@@ -75,6 +76,16 @@ static_assert(offsetof(JumpCacheEntry, target) == 8);
 
 constexpr uint32_t jump_cache_size = 4096;
 constexpr uint32_t jump_cache_offset_mask = (jump_cache_size - 1) << 4;
+
+struct alignas(16) InlineJumpCache
+{
+    uint32_t guest_addr;
+    uint32_t epoch;
+    const unsigned char *target;
+};
+static_assert(sizeof(InlineJumpCache) == 16);
+static_assert(offsetof(InlineJumpCache, epoch) == 4);
+static_assert(offsetof(InlineJumpCache, target) == 8);
 
 struct JumpCache
 {
@@ -134,6 +145,7 @@ struct CodegenInternal
     std::optional<JumpDispatcher> dispatcher;
     JumpLinkRequest link_request{};
     std::vector<PatchedJumpLink> patched_links;
+    std::deque<InlineJumpCache> inline_caches;
 };
 
 CodegenInternal g_codegeni;
@@ -565,6 +577,13 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
     emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), EAX, 4), x86::edx);
     emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8), x86::r10);
+    emit(Inst::kIdTest, x86::r8, x86::r8);
+    const auto skip_ic_fill = code_label();
+    emit_short(Inst::kIdJe, skip_ic_fill);
+    emit(Inst::kIdMov, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, guest_addr)), 4), x86::ebx);
+    emit(Inst::kIdMov, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, epoch)), 4), x86::edx);
+    emit(Inst::kIdMov, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, target)), 8), x86::r10);
+    bind(skip_ic_fill);
     emit(Inst::kIdJmp, x86::r10);
 
     dynarec::check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
@@ -650,6 +669,20 @@ void dynarec_emit_register_jump()
     dynarec_emit_jump_to_slot();
 
     bind(cross_page);
+    // 1-entry per-site inline cache: skips the JumpCache hash and dispatcher trampoline on hit.
+    auto &ic = g_codegeni.inline_caches.emplace_back();
+    const auto ic_miss = code_label();
+    mov_reg64_imm64(R8, reinterpret_cast<uintptr_t>(&ic));
+    emit(Inst::kIdCmp, state_mem(&g_r4300.skip_jump, 4), 0);
+    emit_short(Inst::kIdJne, ic_miss);
+    emit(Inst::kIdCmp, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, guest_addr)), 4), x86::ebx);
+    emit_short(Inst::kIdJne, ic_miss);
+    emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
+    emit(Inst::kIdCmp, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, epoch)), 4), x86::edx);
+    emit_short(Inst::kIdJne, ic_miss);
+    emit(Inst::kIdJmp, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, target)), 8));
+
+    bind(ic_miss);
     dynarec_emit_dispatch_jump(false);
 }
 
@@ -665,6 +698,7 @@ static void dynarec_emit_jump_out_to(uint32_t target)
     if (!fast_rdram_target || !dispatcher->link_out || !dispatcher->fallback)
     {
         emit(Inst::kIdMov, x86::ebx, target);
+        emit(Inst::kIdXor, x86::r8d, x86::r8d);
         dynarec_emit_dispatch_jump(true);
         return;
     }

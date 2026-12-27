@@ -25,6 +25,7 @@
 #include <format>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace x86 = asmjit::x86;
@@ -78,19 +79,62 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
     }
     finalize_interrupt_delivery(block);
 
+    std::unordered_map<uint32_t, int32_t> inline_wrappers;
     for (const auto &jump : dynarec_jumps())
     {
-        const auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
-        if (target.reg_cache_infos.need_map)
+        auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
+        if (!target.reg_cache_infos.need_map)
+        {
+            patch_rel32(jump.pc_addr, target.local_addr);
+            continue;
+        }
+        if (target.reg_cache_infos.need_cop1_check)
         {
             patch_rel32(jump.pc_addr, g_dynarec.assembler.code_length);
             mov_reg64_imm64(jump_stub_reg, reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper));
             emit(Inst::kIdJmp, gpq(jump_stub_reg));
+            continue;
         }
-        else
+
+        auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, g_dynarec.assembler.code_length);
+        if (inserted)
         {
-            patch_rel32(jump.pc_addr, target.local_addr);
+            // Emit the register reload stub inline in block->code and finish with a direct jmp rel32
+            // to target.local_addr, avoiding the cold jump_wrapper hop and both indirect jumps.
+            for (const auto host : cache_registers)
+            {
+                if (auto *source = target.reg_cache_infos.needed_register(host))
+                    emit(Inst::kIdMov, gpq(host), state_mem(source, 8));
+            }
+            for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+            {
+                const uint8_t encoded = target.reg_cache_infos.needed_xmm[slot];
+                if (!encoded) continue;
+                const int32_t xmm = xmm_cache_first + slot;
+                const bool is_double = encoded > 32;
+                const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
+                if (fpr == 0)
+                {
+                    if (is_double)
+                        emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 8));
+                    else
+                        emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 4));
+                }
+                else if (is_double)
+                {
+                    emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+                    emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
+                }
+                else
+                {
+                    emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+                    emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
+                }
+            }
+            const auto rel = static_cast<int32_t>(target.local_addr) - (g_dynarec.assembler.code_length + 5);
+            dynarec::append_code(dynarec::instruction_encoder().encode_relative(Inst::kIdJmp, rel));
         }
+        patch_rel32(jump.pc_addr, it->second);
     }
     dynarec_invalidate_jump_cache();
 }
