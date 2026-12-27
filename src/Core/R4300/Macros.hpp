@@ -117,8 +117,11 @@ inline void set_rounding(int32_t mode = g_r4300.rounding_mode)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     std::fesetround(mode);
-#else
+#elif defined(_MSC_VER)
     __asm { fldcw word ptr mode }
+#else
+    const auto cw = static_cast<uint16_t>(mode);
+    __asm__ volatile("fldcw %0" : : "m"(cw));
 #endif
 }
 
@@ -172,7 +175,7 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
             result = truncate ? _mm_cvttsd_si64(value) : _mm_cvtsd_si64(value);
     }
     std::memcpy(dest, &result, sizeof(result));
-#else
+#elif defined(_MSC_VER)
     // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
     if constexpr (Mode != use_current_rounding) set_rounding(Mode);
     if constexpr (single)
@@ -205,6 +208,24 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
             mov eax, dest
             fistp qword ptr [eax]
         }
+    }
+#else
+    // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
+    if constexpr (Mode != use_current_rounding) set_rounding(Mode);
+    if constexpr (single)
+    {
+        if constexpr (word)
+            __asm__ volatile("fclex\n\tflds %1\n\tfistpl %0" : "=m"(*static_cast<int32_t *>(dest)) : "m"(*src));
+        else
+            __asm__ volatile("fclex\n\tflds %1\n\tfistpll %0" : "=m"(*static_cast<int64_t *>(dest)) : "m"(*src));
+    }
+    else
+    {
+        // COMPAT: the original x86 double conversions swapped W and L store widths.
+        if constexpr (word)
+            __asm__ volatile("fclex\n\tfldl %1\n\tfistpll %0" : "=m"(*static_cast<int64_t *>(dest)) : "m"(*src));
+        else
+            __asm__ volatile("fclex\n\tfldl %1\n\tfistpl %0" : "=m"(*static_cast<int32_t *>(dest)) : "m"(*src));
     }
 #endif
     if constexpr (Mode != use_current_rounding) set_rounding();
