@@ -161,7 +161,6 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
         "${dynarec_dir}/RegCache.hpp"
 
         "${dynarec_dir}/Assemble.cpp"
-        "${dynarec_dir}/GBc.cpp"
         "${dynarec_dir}/GCop1.cpp"
         "${dynarec_dir}/GR4300.cpp"
         "${dynarec_dir}/GRegImm.cpp"

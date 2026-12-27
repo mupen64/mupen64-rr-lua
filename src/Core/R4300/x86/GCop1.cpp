@@ -263,6 +263,30 @@ void dynarec_emit_ctc1()
 #endif
 }
 
+// COP1 branch conditions
+
+void dynarec_emit_bc1f_test()
+{
+    emit(Inst::kIdTest, state_mem(&g_r4300.FCR31, 4), 0x800000);
+    const auto not_taken = jne_rj();
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
+    const auto done = jmp_imm_short();
+    rj_patch(not_taken);
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
+    rj_patch(done);
+}
+
+void dynarec_emit_bc1t_test()
+{
+    emit(Inst::kIdTest, state_mem(&g_r4300.FCR31, 4), 0x800000);
+    const auto not_taken = je_rj();
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
+    const auto done = jmp_imm_short();
+    rj_patch(not_taken);
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
+    rj_patch(done);
+}
+
 // Single-precision operations
 
 static void dynarec_emit_check_eax_valid_s(int32_t stackBase)
