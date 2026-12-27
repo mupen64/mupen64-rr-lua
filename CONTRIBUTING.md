@@ -123,6 +123,8 @@ ctest --test-dir build
 ## MinGW cross-compilation
 Compile and build using the provided `mingw-linux-*` presets. MinGW runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`) will be automatically copied to the output directory at build time.
 
+Use `mingw-linux-x64-release-with-symbols` or `mingw-linux-x86-release-with-symbols` for an optimized build with DWARF debug information.
+
 # Dependencies
 
 ## Major dependencies
