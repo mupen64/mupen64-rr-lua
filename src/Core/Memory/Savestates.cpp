@@ -209,7 +209,9 @@ void load_memory_from_buffer(const uint8_t *p)
     MiscHelpers::memread(&p, g_r4300.tlb_lut_r, 0x100000);
     MiscHelpers::memread(&p, g_r4300.tlb_lut_w, 0x100000);
 
-    MiscHelpers::memread(&p, &g_r4300.llbit, 4);
+    int32_t llbit;
+    MiscHelpers::memread(&p, &llbit, sizeof(llbit));
+    g_r4300.llbit = llbit != 0;
     MiscHelpers::memread(&p, g_r4300.reg, 32 * 8);
     for (int32_t i = 0; i < 32; i++)
     {
@@ -234,7 +236,9 @@ void load_memory_from_buffer(const uint8_t *p)
 
     MiscHelpers::memread(&p, &g_r4300.next_interrupt, 4);
     MiscHelpers::memread(&p, &g_r4300.next_vi, 4);
-    MiscHelpers::memread(&p, &g_r4300.vi_field, 4);
+    int32_t vi_field;
+    MiscHelpers::memread(&p, &vi_field, sizeof(vi_field));
+    g_r4300.vi_field = vi_field != 0;
 }
 
 /**
@@ -291,7 +295,8 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     MiscHelpers::vecwrite(b, g_flashram_buf, 24);
     MiscHelpers::vecwrite(b, g_r4300.tlb_lut_r, 0x100000);
     MiscHelpers::vecwrite(b, g_r4300.tlb_lut_w, 0x100000);
-    MiscHelpers::vecwrite(b, &g_r4300.llbit, 4);
+    const int32_t llbit = g_r4300.llbit;
+    MiscHelpers::vecwrite(b, &llbit, sizeof(llbit));
     MiscHelpers::vecwrite(b, g_r4300.reg, 32 * 8);
     for (size_t i = 0; i < 32; i++)
     {
@@ -311,7 +316,8 @@ static std::vector<uint8_t> generate_savestate(bool pure)
         MiscHelpers::vecwrite(b, &g_r4300.PC->addr, 4);
     MiscHelpers::vecwrite(b, &g_r4300.next_interrupt, 4);
     MiscHelpers::vecwrite(b, &g_r4300.next_vi, 4);
-    MiscHelpers::vecwrite(b, &g_r4300.vi_field, 4);
+    const int32_t vi_field = g_r4300.vi_field;
+    MiscHelpers::vecwrite(b, &vi_field, sizeof(vi_field));
     save_eventqueue_infos(b);
 
     if (!pure)

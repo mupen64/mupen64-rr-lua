@@ -27,8 +27,10 @@ typedef enum flashram_mode
 
 void save_flashram_infos(char *buf)
 {
-    memcpy(buf + 0, &g_r4300.flashram_state.use_flashram, 4);
-    memcpy(buf + 4, &g_r4300.flashram_state.mode, 4);
+    const int32_t use_flashram = g_r4300.flashram_state.use_flashram;
+    const int32_t mode = g_r4300.flashram_state.mode;
+    memcpy(buf + 0, &use_flashram, 4);
+    memcpy(buf + 4, &mode, 4);
     memcpy(buf + 8, &g_r4300.flashram_state.status, 8);
     memcpy(buf + 16, &g_r4300.flashram_state.erase_offset, 4);
     memcpy(buf + 20, &g_r4300.flashram_state.write_pointer, 4);
@@ -36,8 +38,12 @@ void save_flashram_infos(char *buf)
 
 void load_flashram_infos(char *buf)
 {
-    memcpy(&g_r4300.flashram_state.use_flashram, buf + 0, 4);
-    memcpy(&g_r4300.flashram_state.mode, buf + 4, 4);
+    int32_t use_flashram, mode;
+    memcpy(&use_flashram, buf + 0, 4);
+    memcpy(&mode, buf + 4, 4);
+    g_r4300.flashram_state.use_flashram =
+        use_flashram == -1 || use_flashram == 1 ? static_cast<int8_t>(use_flashram) : 0;
+    g_r4300.flashram_state.mode = mode >= NOPES_MODE && mode <= STATUS_MODE ? static_cast<uint8_t>(mode) : UINT8_MAX;
     memcpy(&g_r4300.flashram_state.status, buf + 8, 8);
     memcpy(&g_r4300.flashram_state.erase_offset, buf + 16, 4);
     memcpy(&g_r4300.flashram_state.write_pointer, buf + 20, 4);

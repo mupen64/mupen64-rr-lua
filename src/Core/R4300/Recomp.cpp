@@ -44,8 +44,8 @@ namespace
 struct RecompInternal
 {
     int32_t *source{};
-    int32_t check_nop{};
-    int32_t delay_slot_compiled{};
+    bool check_nop{};
+    uint8_t delay_slot_compiled{};
 #if !defined(MUPEN64RR_ENABLE_DYNAREC) || (!defined(_M_X64) && !defined(__x86_64__))
     int32_t init_length{};
 #endif

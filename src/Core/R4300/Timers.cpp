@@ -29,8 +29,8 @@ struct TimerInternal
     std::chrono::duration<double, std::nano> last_sleep_error;
     std::chrono::duration<double, std::milli> max_vi_s_ms;
 
-    size_t frame_deltas_ptr{};
-    size_t vi_deltas_ptr{};
+    uint8_t frame_deltas_ptr{};
+    uint8_t vi_deltas_ptr{};
 
     time_point last_vi_time{};
     time_point last_frame_time{};

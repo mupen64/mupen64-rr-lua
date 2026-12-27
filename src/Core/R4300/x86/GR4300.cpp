@@ -84,13 +84,13 @@ void gencallinterp(uint32_t addr, int32_t jump)
 {
     free_all_registers();
     simplify_access();
-    if (jump) mov_m32_imm32((uint32_t *)(&g_r4300.dyna_interp), 1);
+    if (jump) mov_m8_imm8(reinterpret_cast<unsigned char *>(&g_r4300.dyna_interp), 1);
     mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(g_recomp.dst));
     mov_reg32_imm32(EAX, addr);
     call_reg32(EAX);
     if (jump)
     {
-        mov_m32_imm32((uint32_t *)(&g_r4300.dyna_interp), 0);
+        mov_m8_imm8(reinterpret_cast<unsigned char *>(&g_r4300.dyna_interp), 0);
         mov_reg32_imm32(EAX, (uint32_t)dyna_jump);
         call_reg32(EAX);
     }
@@ -106,13 +106,13 @@ void genupdate_count(uint32_t addr)
 
 void gendelayslot()
 {
-    mov_m32_imm32((void *)(&g_r4300.delay_slot), 1);
+    mov_m8_imm8(reinterpret_cast<unsigned char *>(&g_r4300.delay_slot), 1);
     recompile_opcode();
 
     free_all_registers();
     genupdate_count(g_recomp.dst->addr + 4);
 
-    mov_m32_imm32((void *)(&g_r4300.delay_slot), 0);
+    mov_m8_imm8(reinterpret_cast<unsigned char *>(&g_r4300.delay_slot), 0);
 }
 
 void genni()

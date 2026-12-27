@@ -32,15 +32,17 @@
 #include <limits>
 #include <string>
 
-constexpr size_t pool_sentinel = SIZE_MAX - 1;
+constexpr uint8_t pool_empty = UINT8_MAX;
+constexpr uint8_t pool_in_use = pool_empty - 1;
+static_assert(R4300State::InterruptState::pool_size <= pool_in_use);
 
 static R4300State::InterruptEvent *pool_alloc()
 {
-    assert(g_r4300.interrupts.free_head != SIZE_MAX && "Interrupt pool exhausted!");
+    assert(g_r4300.interrupts.free_head != pool_empty && "Interrupt pool exhausted!");
 
-    const size_t unused_index = g_r4300.interrupts.free_head;
+    const uint8_t unused_index = g_r4300.interrupts.free_head;
     g_r4300.interrupts.free_head = g_r4300.interrupts.free_stack[unused_index];
-    g_r4300.interrupts.free_stack[unused_index] = pool_sentinel;
+    g_r4300.interrupts.free_stack[unused_index] = pool_in_use;
 
     return &g_r4300.interrupts.pool[unused_index];
 }
@@ -49,10 +51,10 @@ static void pool_free(const R4300State::InterruptEvent *ptr)
 {
     const size_t index_in_pool = ptr - g_r4300.interrupts.pool;
     assert(index_in_pool < std::size(g_r4300.interrupts.pool) && "Pointer outside of pool!");
-    assert(g_r4300.interrupts.free_stack[index_in_pool] == pool_sentinel && "Double free or invalid free detected!");
+    assert(g_r4300.interrupts.free_stack[index_in_pool] == pool_in_use && "Double free or invalid free detected!");
 
     g_r4300.interrupts.free_stack[index_in_pool] = g_r4300.interrupts.free_head;
-    g_r4300.interrupts.free_head = index_in_pool;
+    g_r4300.interrupts.free_head = static_cast<uint8_t>(index_in_pool);
 }
 
 static void pool_clear()
@@ -60,10 +62,10 @@ static void pool_clear()
     const size_t pool_capacity = std::size(g_r4300.interrupts.pool);
     for (size_t i = 0; i < pool_capacity - 1; ++i)
     {
-        g_r4300.interrupts.free_stack[i] = i + 1;
+        g_r4300.interrupts.free_stack[i] = static_cast<uint8_t>(i + 1);
     }
 
-    g_r4300.interrupts.free_stack[pool_capacity - 1] = SIZE_MAX;
+    g_r4300.interrupts.free_stack[pool_capacity - 1] = pool_empty;
     g_r4300.interrupts.free_head = 0;
 }
 
@@ -175,7 +177,7 @@ int32_t before_event(uint32_t evt1, uint32_t evt2, int32_t type2)
 /// <param name="delay">how much to wait</param>
 void add_interrupt_event(int32_t type, uint32_t delay)
 {
-    if (g_r4300.interrupts.free_head == SIZE_MAX)
+    if (g_r4300.interrupts.free_head == pool_empty)
     {
         critical_stop("Interrupt pool exhausted");
         return;
@@ -327,7 +329,8 @@ void save_eventqueue_infos(std::vector<uint8_t> &buffer)
 {
     for (auto event = g_r4300.interrupts.queue; event; event = event->next)
     {
-        MiscHelpers::vecwrite(buffer, &event->type, sizeof(event->type));
+        const int32_t type = event->type;
+        MiscHelpers::vecwrite(buffer, &type, sizeof(type));
         MiscHelpers::vecwrite(buffer, &event->count, sizeof(event->count));
     }
     constexpr uint32_t terminator = UINT32_MAX;
@@ -367,7 +370,7 @@ void check_interrupt()
     // (which does nothing itself but makes cpu jump to general exception vector)
     if (core_Status & core_Cause & 0xFF00)
     {
-        if (g_r4300.interrupts.free_head == SIZE_MAX)
+        if (g_r4300.interrupts.free_head == pool_empty)
         {
             critical_stop("Interrupt pool exhausted");
             return;
@@ -469,7 +472,7 @@ void gen_interrupt()
         // this is the place
         g_r4300.next_vi += g_r4300.vi_register.vi_delay;
         if (g_r4300.vi_register.vi_status & 0x40)
-            g_r4300.vi_field = 1 - g_r4300.vi_field;
+            g_r4300.vi_field = !g_r4300.vi_field;
         else
             g_r4300.vi_field = 0;
 

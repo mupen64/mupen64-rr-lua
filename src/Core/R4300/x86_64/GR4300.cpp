@@ -213,13 +213,13 @@ void gencallinterp(uintptr_t addr, int32_t jump)
 {
     free_all_registers();
     simplify_access();
-    if (jump) mov_m32_imm32((void *)(&g_r4300.dyna_interp), 1);
+    if (jump) mov_m8_imm8(&g_r4300.dyna_interp, 1);
     mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, addr);
     call_reg64(EAX);
     if (jump)
     {
-        mov_m32_imm32((void *)(&g_r4300.dyna_interp), 0);
+        mov_m8_imm8(&g_r4300.dyna_interp, 0);
         mov_reg64_imm64(EAX, (uintptr_t)dyna_jump);
         call_reg64(EAX);
     }
@@ -236,13 +236,13 @@ void genupdate_count(uint32_t addr)
 void gendelayslot()
 {
     const bool nop = delay_slot_is_nop();
-    if (!nop) mov_m32_imm32(&g_r4300.delay_slot, 1);
+    if (!nop) mov_m8_imm8(&g_r4300.delay_slot, 1);
     recompile_opcode();
 
     free_all_registers();
     genupdate_count(g_recomp.dst->addr + 4);
 
-    if (!nop) mov_m32_imm32(&g_r4300.delay_slot, 0);
+    if (!nop) mov_m8_imm8(&g_r4300.delay_slot, 0);
 }
 
 void genni()
@@ -296,8 +296,7 @@ void gen_interrupt_delivery()
 static void gen_jump_to_slot()
 {
     constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
-    mov_reg32_preg32pimm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, need_map));
-    test_reg32(EAX);
+    cmp_preg32pimm32_imm8(ECX, cache_offset + offsetof(reg_cache_struct, need_map), 0);
     je_rj(0);
     const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
     lea_reg64_reg64_imm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
@@ -305,7 +304,7 @@ static void gen_jump_to_slot()
 
     rj_patch(unmapped_entry);
     mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, code));
-    mov_reg64_preg64pimm32(EDX, ECX, offsetof(precomp_instr, local_addr));
+    mov_reg32_preg32pimm32(EDX, ECX, offsetof(precomp_instr, local_addr));
     add_reg64_reg64(EAX, EDX);
     jmp_reg64(EAX);
 }

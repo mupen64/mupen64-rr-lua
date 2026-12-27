@@ -326,9 +326,10 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
     constexpr int32_t wrapper_offset =
         offsetof(precomp_instr, reg_cache_infos) + offsetof(reg_cache_struct, jump_wrapper);
     constexpr int32_t local_addr_offset = offsetof(precomp_instr, local_addr);
-    put_bytes(0x4C, 0x03, 0x15); // add r10, [rip + disp32]
+    put_bytes(0x44, 0x8B, 0x1D); // mov r11d, [rip + disp32]
     const auto next_rip_offset = wrapper_offset + g_dynarec.assembler.code_length + int32_t{sizeof(int32_t)};
     put32(static_cast<uint32_t>(local_addr_offset - next_rip_offset));
+    add_reg64_reg64(R10, R11);
     jmp_reg64(R10);
 
     g_dynarec.assembler.inst_pointer = saved_pointer;
@@ -423,6 +424,12 @@ void set_reg32_cc(int32_t reg, X64Condition condition)
     set_reg8_cc(reg, condition);
     if (reg >= 4) put8(0x40 | ((reg & 8) >> 1) | ((reg & 8) >> 3));
     put_bytes(0x0F, 0xB6, 0xC0 | ((reg & 7) << 3) | (reg & 7)); // movzx reg32, reg8
+}
+
+void mov_m8_imm8(void *mem, uint8_t imm)
+{
+    emit_fixed_mem(mem, 0, false, 0xC6);
+    put8(imm);
 }
 
 void mov_m8_reg8(unsigned char *m8, int32_t reg8)
@@ -618,8 +625,8 @@ void patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
     auto &calls = g_assembleri.interrupt_delivery_calls;
     for (auto call = calls.rbegin(); call != calls.rend() && *call >= body_start; ++call) *call -= bytes_saved;
 
-    if (delay_slot && delay_slot->local_addr >= static_cast<uintptr_t>(body_start) &&
-        delay_slot->local_addr <= static_cast<uintptr_t>(g_dynarec.assembler.code_length))
+    if (delay_slot && delay_slot->local_addr >= static_cast<uint32_t>(body_start) &&
+        delay_slot->local_addr <= static_cast<uint32_t>(g_dynarec.assembler.code_length))
         delay_slot->local_addr -= bytes_saved;
     g_dynarec.assembler.code_length -= bytes_saved;
 }

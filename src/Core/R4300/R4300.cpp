@@ -1900,15 +1900,6 @@ void core_start()
     init_interrupt();
     g_r4300.interpcore = 0;
 
-// set a default mode if one wasn't set
-// cached interpreter if dynarec disabled
-// dynarec if enabled
-#if !defined(MUPEN64RR_ENABLE_DYNAREC)
-    if (g_r4300.dynacore > 2) g_r4300.dynacore = 0;
-#else
-    if (g_r4300.dynacore > 2) g_r4300.dynacore = 1;
-#endif
-
     switch (g_r4300.dynacore)
     {
 #if !defined(MUPEN64RR_ENABLE_DYNAREC)
@@ -2064,7 +2055,13 @@ void emu_thread(std::stop_token stop_token)
         init_memory();
         g_core->callbacks.emu_starting();
 
-        g_r4300.dynacore = g_core->cfg->core_type;
+        const uint32_t core_type = g_core->cfg->core_type;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+        constexpr uint8_t default_core_type = 1;
+#else
+        constexpr uint8_t default_core_type = 0;
+#endif
+        g_r4300.dynacore = core_type <= 2 ? static_cast<uint8_t>(core_type) : default_core_type;
 
         g_core->callbacks.emu_launched_changed(true);
         g_core->callbacks.emu_starting_changed(false);

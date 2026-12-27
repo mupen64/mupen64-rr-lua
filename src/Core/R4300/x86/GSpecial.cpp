@@ -183,8 +183,7 @@ void genjr()
     shr_reg32_imm8(EAX, 2);
     mul_m32((uint32_t *)(&precomp_instr_size));
 
-    mov_reg32_preg32pimm32(EBX, EAX, (uint32_t)(g_recomp.dst_block->block) + diff_need);
-    cmp_reg32_imm32(EBX, 1);
+    cmp_preg32pimm32_imm8(EAX, (uint32_t)(g_recomp.dst_block->block) + diff_need, 1);
     jne_rj(7);
 
     add_eax_imm32((uint32_t)(g_recomp.dst_block->block) + diff_wrap); // 5
@@ -252,8 +251,7 @@ void genjalr()
     shr_reg32_imm8(EAX, 2);
     mul_m32((uint32_t *)(&precomp_instr_size));
 
-    mov_reg32_preg32pimm32(EBX, EAX, (uint32_t)(g_recomp.dst_block->block) + diff_need);
-    cmp_reg32_imm32(EBX, 1);
+    cmp_preg32pimm32_imm8(EAX, (uint32_t)(g_recomp.dst_block->block) + diff_need, 1);
     jne_rj(7);
 
     add_eax_imm32((uint32_t)(g_recomp.dst_block->block) + diff_wrap); // 5

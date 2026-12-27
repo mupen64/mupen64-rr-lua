@@ -19,8 +19,8 @@ struct RegisterCacheInternal
     uintptr_t reg_content[cache_register_slots]{};
     precomp_instr *last_access[cache_register_slots]{};
     precomp_instr *free_since[cache_register_slots]{};
-    int32_t dirty[cache_register_slots]{};
-    int32_t r64[cache_register_slots]{};
+    bool dirty[cache_register_slots]{};
+    int8_t r64[cache_register_slots]{};
     uintptr_t r0{};
 };
 

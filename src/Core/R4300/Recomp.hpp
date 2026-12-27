@@ -19,7 +19,7 @@
 // need_map unconditionally, so the field has to exist.
 typedef struct
 {
-    int32_t need_map;
+    bool need_map;
 } reg_cache_struct;
 #endif
 
@@ -65,10 +65,10 @@ typedef struct _precomp_instr
     } f;
 
     uintptr_t addr;
-    uintptr_t local_addr;
+    uint32_t local_addr;
+    uint32_t src;
     reg_cache_struct reg_cache_infos;
     void (*s_ops)();
-    uintptr_t src;
 } precomp_instr;
 
 typedef struct _precomp_block

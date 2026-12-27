@@ -16,8 +16,8 @@ struct RegisterCacheInternal
     uint32_t *reg_content[8]{};
     precomp_instr *last_access[8]{};
     precomp_instr *free_since[8]{};
-    int32_t dirty[8]{};
-    int32_t r64[8]{};
+    bool dirty[8]{};
+    int8_t r64[8]{};
     uint32_t *r0{};
 };
 

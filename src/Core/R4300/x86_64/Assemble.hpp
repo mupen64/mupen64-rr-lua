@@ -51,11 +51,11 @@ constexpr int32_t cache_register_slots = R14 + 1;
 
 struct reg_cache_struct
 {
-    int32_t need_map;
     void *needed_registers[10]; // Legacy register numbers, then R13 and R14
     void *&needed_register(int32_t host) { return needed_registers[host < R13 ? host : 8 + host - R13]; }
     unsigned char jump_wrapper[sizeof(cache_registers) / sizeof(*cache_registers) * 13 + 30];
-    int32_t need_cop1_check;
+    bool need_map;
+    bool need_cop1_check;
 };
 
 enum class X64Condition : uint8_t
@@ -340,6 +340,7 @@ void cmp_al_imm8(unsigned char imm8);
 void movsx_reg32_8preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32);
 void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32);
 void mov_preg32pimm32_imm8(int32_t reg32, uint32_t imm32, unsigned char imm8);
+void mov_m8_imm8(void *mem, uint8_t imm);
 void mov_m8_reg8(unsigned char *m8, int32_t reg8);
 void shld_reg32_reg32_cl(uint32_t reg1, uint32_t reg2);
 void test_reg32_imm32(int32_t reg32, uint32_t imm32);

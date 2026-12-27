@@ -36,10 +36,10 @@
 
 typedef struct
 {
-    int32_t need_map;
     void *needed_registers[8];
     unsigned char jump_wrapper[62];
-    int32_t need_cop1_check;
+    bool need_map;
+    bool need_cop1_check;
 } reg_cache_struct;
 
 

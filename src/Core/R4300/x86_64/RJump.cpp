@@ -27,7 +27,7 @@ namespace
 struct ResumeTarget
 {
     uintptr_t base;
-    const uintptr_t *offset;
+    const uint32_t *offset;
 };
 static_assert(offsetof(ResumeTarget, offset) == 8);
 
@@ -178,13 +178,16 @@ static void build_dynarec_enter()
         0x85,
         0xD2, // test r10, r10
         0x74,
-        0x06, // jz jump
+        0x09, // jz jump
         0x4D,
         0x8B,
         0x1B, // mov r11, [r11]     (live code pointer)
+        0x45,
+        0x8B,
+        0x12, // mov r10d, [r10]    (live offset, zero extended)
         0x4D,
-        0x03,
-        0x1A, // add r11, [r10]     (live offset)
+        0x01,
+        0xD3, // add r11, r10
         0x41,
         0xFF,
         0xE3, // jump: jmp r11
