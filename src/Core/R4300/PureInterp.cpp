@@ -1237,10 +1237,8 @@ static void NEG_S()
 static void ROUND_L_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_round_to_nearest();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_NEAREST>(
+        g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1248,10 +1246,8 @@ static void ROUND_L_S()
 static void TRUNC_L_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_trunc();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_TRUNC>(
+        g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1259,10 +1255,7 @@ static void TRUNC_L_S()
 static void CEIL_L_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_ceil();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_CEIL>(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1270,10 +1263,8 @@ static void CEIL_L_S()
 static void FLOOR_L_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_floor();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_FLOOR>(
+        g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1281,10 +1272,8 @@ static void FLOOR_L_S()
 static void ROUND_W_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_round_to_nearest();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_NEAREST>(
+        g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1292,10 +1281,8 @@ static void ROUND_W_S()
 static void TRUNC_W_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_trunc();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_TRUNC>(
+        g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1303,10 +1290,7 @@ static void TRUNC_W_S()
 static void CEIL_W_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_ceil();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_CEIL>(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1314,10 +1298,8 @@ static void CEIL_W_S()
 static void FLOOR_W_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
-    set_floor();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_FLOOR>(
+        g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1333,8 +1315,7 @@ static void CVT_W_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
     set_rounding();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_simple[core_cffd]);
+    convert_to_integer<int32_t>(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_simple[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1343,8 +1324,7 @@ static void CVT_L_S()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_simple[core_cffs]);
     set_rounding();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_S(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_simple[core_cffd]);
+    convert_to_integer<int64_t>(g_r4300.reg_cop1_simple[core_cffs], g_r4300.reg_cop1_simple[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1609,10 +1589,8 @@ static void NEG_D()
 static void ROUND_L_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_round_to_nearest();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_NEAREST>(
+        g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1620,9 +1598,9 @@ static void ROUND_L_D()
 static void TRUNC_L_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_trunc();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
+    // COMPAT: TRUNC.L.D checks exceptions before restoring the rounding mode???
+    set_rounding(MUP_ROUND_TRUNC);
+    convert_to_integer<int64_t>(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     set_rounding();
     g_pure_interpreter.address += 4;
@@ -1631,10 +1609,7 @@ static void TRUNC_L_D()
 static void CEIL_L_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_ceil();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_CEIL>(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1642,10 +1617,8 @@ static void CEIL_L_D()
 static void FLOOR_L_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_floor();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int64_t, MUP_ROUND_FLOOR>(
+        g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1653,10 +1626,8 @@ static void FLOOR_L_D()
 static void ROUND_W_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_round_to_nearest();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_NEAREST>(
+        g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1664,10 +1635,8 @@ static void ROUND_W_D()
 static void TRUNC_W_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_trunc();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_TRUNC>(
+        g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1675,10 +1644,7 @@ static void TRUNC_W_D()
 static void CEIL_W_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_ceil();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_CEIL>(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1686,10 +1652,8 @@ static void CEIL_W_D()
 static void FLOOR_W_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
-    set_floor();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
-    set_rounding();
+    convert_to_integer<int32_t, MUP_ROUND_FLOOR>(
+        g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1699,7 +1663,7 @@ static void CVT_S_D()
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
     if (g_core->cfg->wii_vc_emulation)
     {
-        set_trunc();
+        set_rounding(MUP_ROUND_TRUNC);
     }
     else
     {
@@ -1715,8 +1679,7 @@ static void CVT_W_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
     set_rounding();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_W_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
+    convert_to_integer<int32_t>(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }
@@ -1725,8 +1688,7 @@ static void CVT_L_D()
 {
     CHECK_INPUT(*g_r4300.reg_cop1_double[core_cffs]);
     set_rounding();
-    clear_x87_exceptions();
-    FLOAT_CONVERT_L_D(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
+    convert_to_integer<int64_t>(g_r4300.reg_cop1_double[core_cffs], g_r4300.reg_cop1_double[core_cffd]);
     CHECK_CONVERT_EXCEPTIONS();
     g_pure_interpreter.address += 4;
 }

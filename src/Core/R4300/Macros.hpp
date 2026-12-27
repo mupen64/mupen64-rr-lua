@@ -9,19 +9,14 @@
 #include <R4300/R4300.hpp>
 
 #include <cstdint>
-
-#ifdef _MSC_VER
-#include <float.h>
-#endif
+#include <cstring>
+#include <type_traits>
 
 #if defined(_M_X64) || defined(__x86_64__)
-#include <immintrin.h>
-#include <fenv.h>
-
-#if _MSC_VER
-#include <intrin.h>
-#endif
-
+#include <cfenv>
+#include <emmintrin.h>
+#else
+#include <float.h>
 #endif
 
 #define sign_extended(a) a = (int64_t)((int32_t)a)
@@ -103,102 +98,114 @@ inline int32_t check_cop1_unusable()
 
 #if defined(_M_X64) || defined(__x86_64__)
 
-#define MUP_ROUND_TRUNC FE_TOWARDZERO
-#define MUP_ROUND_NEAREST FE_TONEAREST
-#define MUP_ROUND_CEIL FE_UPWARD
-#define MUP_ROUND_FLOOR FE_DOWNWARD
-
-#define set_rounding() fesetround(g_r4300.rounding_mode)
-#define set_trunc() fesetround(FE_TOWARDZERO)
-#define set_round_to_nearest() fesetround(FE_TONEAREST)
-#define set_ceil() fesetround(FE_UPWARD)
-#define set_floor() fesetround(FE_DOWNWARD)
-
-#define clear_x87_exceptions() feclearexcept(FE_ALL_EXCEPT)
-
-// #define read_x87_status_word() fegetexceptflag()
-
-inline int64_t convert_float_to_int64(float f)
-{
-    return _mm_cvtss_si64(_mm_set_ss(f));
-}
-
-inline int32_t convert_float_to_int32(float f)
-{
-    return _mm_cvtss_si32(_mm_set_ss(f));
-}
-
-inline int64_t convert_double_to_int64(double d)
-{
-    return _mm_cvtsd_si64(_mm_set_sd(d));
-}
-
-inline int32_t convert_double_to_int32(double d)
-{
-    return _mm_cvtsd_si32(_mm_set_sd(d));
-}
-
-inline uint16_t read_x87_status_word()
-{
-    return _mm_getcsr() & 0x3F;
-}
-
-#define FLOAT_CONVERT_L_S(s, d) (*(int64_t *)(d) = convert_float_to_int64(*(float *)(s)))
-#define FLOAT_CONVERT_W_S(s, d) (*(int32_t *)(d) = convert_float_to_int32(*(float *)(s)))
-#define FLOAT_CONVERT_L_D(s, d) (*(int64_t *)(d) = convert_double_to_int64(*(double *)(s)))
-#define FLOAT_CONVERT_W_D(s, d) (*(int32_t *)(d) = convert_double_to_int32(*(double *)(s)))
+constexpr int32_t MUP_ROUND_TRUNC = FE_TOWARDZERO;
+constexpr int32_t MUP_ROUND_NEAREST = FE_TONEAREST;
+constexpr int32_t MUP_ROUND_CEIL = FE_UPWARD;
+constexpr int32_t MUP_ROUND_FLOOR = FE_DOWNWARD;
 
 #else
 
-#define MUP_ROUND_TRUNC 0xE3F
-#define MUP_ROUND_NEAREST 0x23F
-#define MUP_ROUND_CEIL 0xA3F
-#define MUP_ROUND_FLOOR 0x63F
-
-#define set_rounding() __asm { fldcw g_r4300.rounding_mode }
-#define set_trunc() __asm { fldcw g_r4300.trunc_mode }
-#define set_round_to_nearest() __asm { fldcw g_r4300.round_mode }
-#define set_ceil() __asm { fldcw g_r4300.ceil_mode }
-#define set_floor() __asm { fldcw g_r4300.floor_mode }
-#define clear_x87_exceptions() __asm { fclex }
-// #define read_x87_status_word() __asm { fstsw x87_status_word }
-
-inline uint16_t read_x87_status_word()
-{
-    return _status87() & 0x3F;
-}
-
-// asm converter that respects rounding modes
-#define FLOAT_CONVERT(input_width, output_width)                                                                       \
-    __asm { \
-__asm mov eax, src \
-__asm fld input_width ptr [eax] \
-__asm mov eax, dest \
-__asm fistp output_width ptr [eax] }
-
-#define FLOAT_CONVERT_L_S(s, d)                                                                                        \
-    {                                                                                                                  \
-        float *src = s;                                                                                                \
-        int64_t *dest = (int64_t *)d;                                                                                  \
-        FLOAT_CONVERT(dword, qword);                                                                                   \
-    }
-#define FLOAT_CONVERT_W_S(s, d)                                                                                        \
-    {                                                                                                                  \
-        float *src = s;                                                                                                \
-        int32_t *dest = (int32_t *)d;                                                                                  \
-        FLOAT_CONVERT(dword, dword);                                                                                   \
-    }
-#define FLOAT_CONVERT_L_D(s, d)                                                                                        \
-    {                                                                                                                  \
-        double *src = s;                                                                                               \
-        int64_t *dest = (int64_t *)d;                                                                                  \
-        FLOAT_CONVERT(qword, dword);                                                                                   \
-    }
-#define FLOAT_CONVERT_W_D(s, d)                                                                                        \
-    {                                                                                                                  \
-        double *src = s;                                                                                               \
-        int32_t *dest = (int32_t *)d;                                                                                  \
-        FLOAT_CONVERT(qword, qword);                                                                                   \
-    }
+// The 32-bit recompiler loads these words directly with FLDCW.
+constexpr int32_t MUP_ROUND_TRUNC = 0xE3F;
+constexpr int32_t MUP_ROUND_NEAREST = 0x23F;
+constexpr int32_t MUP_ROUND_CEIL = 0xA3F;
+constexpr int32_t MUP_ROUND_FLOOR = 0x63F;
 
 #endif
+
+inline void set_rounding(int32_t mode = g_r4300.rounding_mode)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    std::fesetround(mode);
+#else
+    __asm { fldcw word ptr mode }
+#endif
+}
+
+inline bool conversion_failed()
+{
+#if defined(_M_X64)
+    return std::fetestexcept(FE_ALL_EXCEPT & ~FE_INEXACT) != 0;
+#elif defined(__x86_64__)
+    return (_mm_getcsr() & _MM_EXCEPT_INVALID) != 0;
+#else
+    return (_status87() & 1) != 0;
+#endif
+}
+
+constexpr int use_current_rounding = -1;
+
+// The two interpreters sometimes select different FPR slots for the same instruction.
+// The opcode determines the write width independently of the destination pointer type.
+// Reload the operand so optimizers cannot reuse a conversion across rounding mode changes.
+template <typename Integer, int Mode = use_current_rounding, typename Float>
+inline void convert_to_integer(const volatile Float *src, void *dest)
+{
+#ifdef __clang__
+#pragma STDC FENV_ACCESS ON
+#endif
+    static_assert(std::is_same_v<Integer, int32_t> || std::is_same_v<Integer, int64_t>);
+    static_assert(std::is_same_v<Float, float> || std::is_same_v<Float, double>);
+    constexpr bool single = std::is_same_v<Float, float>;
+    constexpr bool word = std::is_same_v<Integer, int32_t>;
+
+#if defined(_M_X64) || defined(__x86_64__)
+    // CVTT truncates independently of MXCSR, avoiding a temporary rounding mode change.
+    constexpr bool truncate = Mode == MUP_ROUND_TRUNC;
+    if constexpr (Mode != use_current_rounding && !truncate) set_rounding(Mode);
+    std::feclearexcept(FE_ALL_EXCEPT);
+    Integer result;
+    if constexpr (single)
+    {
+        const auto value = _mm_set_ss(*src);
+        if constexpr (word)
+            result = truncate ? _mm_cvttss_si32(value) : _mm_cvtss_si32(value);
+        else
+            result = truncate ? _mm_cvttss_si64(value) : _mm_cvtss_si64(value);
+    }
+    else
+    {
+        const auto value = _mm_set_sd(*src);
+        if constexpr (word)
+            result = truncate ? _mm_cvttsd_si32(value) : _mm_cvtsd_si32(value);
+        else
+            result = truncate ? _mm_cvttsd_si64(value) : _mm_cvtsd_si64(value);
+    }
+    std::memcpy(dest, &result, sizeof(result));
+#else
+    // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
+    if constexpr (Mode != use_current_rounding) set_rounding(Mode);
+    if constexpr (single)
+    {
+        __asm {
+            fclex
+            mov eax, src
+            fld dword ptr [eax]
+        }
+    }
+    else
+    {
+        __asm {
+            fclex
+            mov eax, src
+            fld qword ptr [eax]
+        }
+    }
+    // COMPAT: the original x86 double conversions swapped W and L store widths.
+    if constexpr (single == word)
+    {
+        __asm {
+            mov eax, dest
+            fistp dword ptr [eax]
+        }
+    }
+    else
+    {
+        __asm {
+            mov eax, dest
+            fistp qword ptr [eax]
+        }
+    }
+#endif
+    if constexpr (Mode != use_current_rounding) set_rounding();
+}
