@@ -137,6 +137,9 @@ void init_block(precomp_block &block)
 #endif
     // A block with stubs is valid even before its instructions have been compiled.
     g_r4300.invalid_code[block.start >> 12] = 0;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    if (g_r4300.dynacore) dynarec_protect_rdram_page(block.start);
+#endif
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     // Recursive initialization of aliases can replace the active assembler buffer.
@@ -364,6 +367,9 @@ void vr_recompile(uint32_t addr)
     {
         g_core->log_info("core_vr_recompile all blocks");
         memset(g_r4300.invalid_code, 1, 0x100000);
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+        dynarec_free_blocks();
+#endif
         return;
     }
 

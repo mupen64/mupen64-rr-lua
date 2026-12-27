@@ -20,6 +20,9 @@
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/Dynarec/Codegen.hpp>
+#endif
 #include <R4300/Timers.hpp>
 #include <bit>
 #include <cstddef>
@@ -64,6 +67,9 @@ int32_t init_memory()
     }
 
     // init RDRAM
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    dynarec_unprotect_all_rdram();
+#endif
     for (i = 0; i < (0x800000 / 4); i++) g_r4300.rdram[i] = 0;
     for (i = 0; i < /*0x40*/ 0x80; i++)
     {
@@ -1153,6 +1159,9 @@ void update_SP()
                             g_r4300.memory.first_framebuffer_setting = 0;
                             g_r4300.fast_memory = 0;
                             for (j = 0; j < 0x100000; j++) g_r4300.invalid_code[j] = 1;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+                            dynarec_free_blocks();
+#endif
                         }
                     }
                 }

@@ -20,6 +20,9 @@
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/Dynarec/Codegen.hpp>
+#endif
 #include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 #include <cstdint>
@@ -61,6 +64,9 @@ static void invalidate_dma_page(uint32_t page, uint32_t first_word, uint32_t las
         if (instructions[word].ops != NOTCOMPILED)
         {
             g_r4300.invalid_code[page] = 1;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+            dynarec_invalidate_rdram_page(page << 12);
+#endif
             return;
         }
     }

@@ -85,7 +85,7 @@ R4300Internal g_r4300i;
         if (g_r4300.blocks[g_r4300.address >> 12]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)            \
         {                                                                                                              \
             g_r4300.invalid_code[g_r4300.address >> 12] = 1;                                                           \
-            dynarec_free_blocks();                                                                                     \
+            dynarec_invalidate_rdram_page(g_r4300.address);                                                            \
         }
 #else
 #define check_memory()                                                                                                 \

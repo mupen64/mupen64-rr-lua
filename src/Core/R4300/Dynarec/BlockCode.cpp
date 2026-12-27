@@ -9,17 +9,119 @@
 #include <Alloc.hpp>
 #include <Core.hpp>
 #include <R4300/Macros.hpp>
+#include <R4300/R4300.hpp>
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <csignal>
+#include <sys/mman.h>
+#endif
 #elif defined(_M_IX86) || defined(__i386__)
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 #endif
 
+#include <array>
 #include <cstdlib>
 #include <format>
+
+#if defined(_M_X64) || defined(__x86_64__)
+namespace
+{
+constexpr size_t rdram_page_size = 0x1000;
+constexpr size_t rdram_page_count = sizeof(g_r4300.rdram) / rdram_page_size;
+
+std::array<bool, rdram_page_count> g_rdram_protected{};
+bool g_any_rdram_protected{};
+bool g_fault_handler_installed{};
+
+bool handle_rdram_write_fault(uintptr_t fault_addr)
+{
+    const auto rdram_base = reinterpret_cast<uintptr_t>(g_r4300.rdram);
+    if (fault_addr < rdram_base || fault_addr >= rdram_base + sizeof(g_r4300.rdram)) return false;
+
+    const auto page_idx = static_cast<size_t>((fault_addr - rdram_base) / rdram_page_size);
+    if (!g_rdram_protected[page_idx]) return false;
+
+    auto *page_ptr = g_r4300.rdramb + page_idx * rdram_page_size;
+#ifdef _WIN32
+    DWORD old_protect{};
+    if (!VirtualProtect(page_ptr, rdram_page_size, PAGE_READWRITE, &old_protect)) return false;
+#else
+    if (mprotect(page_ptr, rdram_page_size, PROT_READ | PROT_WRITE) != 0) return false;
+#endif
+
+    g_rdram_protected[page_idx] = false;
+    const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
+    g_r4300.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
+    g_r4300.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
+    dynarec_invalidate_jump_cache();
+    return true;
+}
+
+#ifdef _WIN32
+LONG CALLBACK rdram_vectored_handler(PEXCEPTION_POINTERS info)
+{
+    const auto *record = info->ExceptionRecord;
+    if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2 &&
+        record->ExceptionInformation[0] == 1 &&
+        handle_rdram_write_fault(static_cast<uintptr_t>(record->ExceptionInformation[1])))
+        return EXCEPTION_CONTINUE_EXECUTION;
+
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#else
+struct sigaction g_prev_sigsegv{};
+
+void rdram_sigsegv_handler(int sig, siginfo_t *info, void *context)
+{
+    if (info && handle_rdram_write_fault(reinterpret_cast<uintptr_t>(info->si_addr))) return;
+
+    if (g_prev_sigsegv.sa_flags & SA_SIGINFO)
+        g_prev_sigsegv.sa_sigaction(sig, info, context);
+    else if (g_prev_sigsegv.sa_handler == SIG_DFL)
+    {
+        signal(sig, SIG_DFL);
+        raise(sig);
+    }
+    else if (g_prev_sigsegv.sa_handler != SIG_IGN)
+        g_prev_sigsegv.sa_handler(sig);
+}
+#endif
+
+void ensure_rdram_fault_handler()
+{
+    if (g_fault_handler_installed) return;
+    if ((reinterpret_cast<uintptr_t>(g_r4300.rdram) & (rdram_page_size - 1)) != 0)
+    {
+        g_core->log_error("[Dynarec] RDRAM is not 4 KiB aligned; cannot enable write protection");
+        std::abort();
+    }
+#ifdef _WIN32
+    if (!AddVectoredExceptionHandler(1, rdram_vectored_handler))
+    {
+        g_core->log_error("[Dynarec] Failed to install RDRAM write-fault handler");
+        std::abort();
+    }
+#else
+    struct sigaction sa{};
+    sa.sa_sigaction = rdram_sigsegv_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(SIGSEGV, &sa, &g_prev_sigsegv) != 0)
+    {
+        g_core->log_error("[Dynarec] Failed to install RDRAM SIGSEGV handler");
+        std::abort();
+    }
+#endif
+    g_fault_handler_installed = true;
+}
+} // namespace
+#endif
 
 RecompState g_recomp;
 DynarecState g_dynarec;
@@ -159,9 +261,71 @@ void dynarec_flush_registers()
     free_all_registers();
 }
 
+void dynarec_protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    if ((guest_addr & 0xDF800000u) != 0x80000000u) return;
+
+    const auto page_idx = static_cast<size_t>((guest_addr & 0x7FF000u) >> 12);
+    if (g_rdram_protected[page_idx]) return;
+
+    ensure_rdram_fault_handler();
+    auto *page_ptr = g_r4300.rdramb + page_idx * rdram_page_size;
+#ifdef _WIN32
+    DWORD old_protect{};
+    if (!VirtualProtect(page_ptr, rdram_page_size, PAGE_READONLY, &old_protect)) std::abort();
+#else
+    if (mprotect(page_ptr, rdram_page_size, PROT_READ) != 0) std::abort();
+#endif
+    g_rdram_protected[page_idx] = true;
+    g_any_rdram_protected = true;
+#endif
+}
+
+void dynarec_invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    if ((guest_addr & 0xDF800000u) == 0x80000000u)
+    {
+        const auto page_idx = static_cast<size_t>((guest_addr & 0x7FF000u) >> 12);
+        if (g_rdram_protected[page_idx])
+        {
+            auto *page_ptr = g_r4300.rdramb + page_idx * rdram_page_size;
+#ifdef _WIN32
+            DWORD old_protect{};
+            if (!VirtualProtect(page_ptr, rdram_page_size, PAGE_READWRITE, &old_protect)) std::abort();
+#else
+            if (mprotect(page_ptr, rdram_page_size, PROT_READ | PROT_WRITE) != 0) std::abort();
+#endif
+            g_rdram_protected[page_idx] = false;
+        }
+        const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
+        g_r4300.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
+        g_r4300.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
+    }
+    dynarec_invalidate_jump_cache();
+#endif
+}
+
+void dynarec_unprotect_all_rdram()
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    if (!g_any_rdram_protected) return;
+#ifdef _WIN32
+    DWORD old_protect{};
+    if (!VirtualProtect(g_r4300.rdram, sizeof(g_r4300.rdram), PAGE_READWRITE, &old_protect)) std::abort();
+#else
+    if (mprotect(g_r4300.rdram, sizeof(g_r4300.rdram), PROT_READ | PROT_WRITE) != 0) std::abort();
+#endif
+    g_rdram_protected.fill(false);
+    g_any_rdram_protected = false;
+#endif
+}
+
 void dynarec_free_blocks()
 {
 #if defined(_M_X64) || defined(__x86_64__)
+    dynarec_unprotect_all_rdram();
     dynarec_invalidate_jump_cache();
 #endif
 }

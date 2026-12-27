@@ -126,7 +126,6 @@ struct MemoryHelpers
         {g_r4300.writemem, write_rdram},
         {g_r4300.writememd, write_rdramd},
     }};
-    const unsigned char *invalidate{};
     const unsigned char *call_r9{};
     const unsigned char *cop1_unusable{};
 };
@@ -150,22 +149,6 @@ struct CodegenInternal
 
 CodegenInternal g_codegeni;
 } // namespace
-
-// x64 self-modifying-code invalidation check, called from generated store code.
-// Replaces the old inline sequence that read 64-bit pointers (blocks[page],
-// ->block, [i].ops) as 32-bit and indexed blocks[] with the wrong (x4) scale,
-// truncating pointers to garbage/0 and crashing. `g_r4300.address` holds
-// the store target, published by the emitter (dynarec_emit_check_invalidate) before the call.
-static void dynarec_mem_invalidate()
-{
-    uint32_t page = g_r4300.address >> 12;
-    if (!g_r4300.invalid_code[page] && g_r4300.blocks[page] && g_r4300.blocks[page]->block &&
-        g_r4300.blocks[page]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)
-    {
-        g_r4300.invalid_code[page] = 1;
-        dynarec_invalidate_jump_cache();
-    }
-}
 
 static void dynarec_emit_memory_handler_lookup(MemoryHandler *table)
 {
@@ -195,8 +178,6 @@ static MemoryHelpers build_memory_helpers()
         }
     }
 
-    helpers.invalidate = code + g_dynarec.assembler.code_length;
-    mov_reg64_imm64(R9, reinterpret_cast<uintptr_t>(dynarec_mem_invalidate));
     helpers.call_r9 = code + g_dynarec.assembler.code_length;
     emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.return_address, 8), x86::rsp);
     emit(Inst::kIdJmp, x86::r9);
@@ -273,32 +254,6 @@ static void dynarec_resolve_and_link_out()
     std::memcpy(patch_addr, patched, sizeof(patched));
 
     g_codegeni.link_request.resolved_target = resolved;
-}
-
-static void dynarec_emit_check_invalidate(int32_t address_reg = EAX)
-{
-    // The helper has no work when this page is already invalid; defer publishing
-    // g_r4300.address so fast-path stores don't dirty that hot cache line.
-    const int32_t page_reg = address_reg == R9 ? R10 : R9;
-    mov_reg32_reg32(page_reg, address_reg);
-    emit(Inst::kIdShr, gpd(page_reg), 12);
-    emit(Inst::kIdCmp, indexed_mem((uintptr_t)g_r4300.invalid_code, page_reg, 1), 0);
-    const auto slow = code_label();
-    emit(Inst::kIdJe, slow);
-    const SlowPath path{slow};
-    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), gpd(address_reg));
-    write_back_registers_for_call();
-    const auto &entry = memory_helpers().invalidate;
-    if (entry)
-    {
-        call_shared_helper(&entry);
-    }
-    else
-    {
-        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(dynarec_mem_invalidate));
-        call_reg64(EAX);
-    }
-    reload_registers_after_call();
 }
 
 int32_t dynarec_emit_not_compiled_stubs(precomp_instr *first, int32_t count)
@@ -1376,10 +1331,7 @@ static void dynarec_emit_integer_store(MemorySize size)
         mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
         dynarec_emit_memory_handler_call(handlers);
         reload_registers_after_call();
-        emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
     }
-
-    dynarec_emit_check_invalidate(R8);
 }
 
 void dynarec_emit_lb()
@@ -1592,10 +1544,7 @@ static void dynarec_emit_fp_store(bool is_double)
         }
         dynarec_emit_memory_handler_call(handlers);
         reload_registers_after_call();
-        emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
     }
-
-    dynarec_emit_check_invalidate(R8);
 }
 
 void dynarec_emit_lwc1()
