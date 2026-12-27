@@ -28,6 +28,38 @@ struct R4300State
 {
     R4300State();
 
+    // NOTE: These are kept together for cache locality!
+    alignas(64) precomp_instr *PC{};
+    int64_t local_rs{};
+    int64_t local_rt{};
+    uint64_t *rdword{};
+    uint32_t last_addr{};
+    uint32_t next_interrupt{};
+    uint32_t delay_slot{};
+    uint32_t skip_jump{};
+    uint32_t address{};
+    uint32_t interpcore{};
+    int32_t stop{};
+    bool beq_ignore_jmp{};
+
+    alignas(64) int64_t reg[32]{};
+    uint32_t reg_cop0[32]{};
+    int64_t hi{};
+    int64_t lo{};
+    int32_t local_rs32{};
+    int32_t local_rt32{};
+    uint32_t jump_target{};
+    uint32_t jump_to_address{};
+    precomp_block *actual{};
+    uint32_t word{};
+    unsigned char byte{};
+    uint16_t hword{};
+    uint64_t dword{};
+    uint32_t dynacore{};
+    int32_t llbit{};
+    uint32_t dyna_interp{};
+    int32_t fast_memory{};
+
     std::atomic<CoreSpeedMode> desired_speed_mode{CoreSpeedMode::Normal};
     std::atomic<CoreSpeedMode> effective_speed_mode{CoreSpeedMode::Normal};
     std::atomic<size_t> frame_advance_outstanding{0};
@@ -38,9 +70,6 @@ struct R4300State
     bool frame_counted{false};
     size_t rcp_counter{0};
 
-    // Lock to prevent emu state change race conditions.
-    std::recursive_mutex emu_mutex;
-    bool beq_ignore_jmp{};
     volatile bool emu_launched{};
     volatile bool emu_paused{};
     volatile bool core_executing{};
@@ -48,18 +77,6 @@ struct R4300State
     std::atomic<int32_t> wait_counter{0};
     CoreSystemType sys_type{};
 
-    uint32_t dynacore{};
-    uint32_t interpcore{};
-    int32_t stop{};
-    int32_t llbit{};
-    int64_t reg[32]{};
-    int64_t hi{};
-    int64_t lo{};
-    int64_t local_rs{};
-    int64_t local_rt{};
-    int32_t local_rs32{};
-    int32_t local_rt32{};
-    uint32_t reg_cop0[32]{};
     float *reg_cop1_simple[32]{};
     double *reg_cop1_double[32]{};
     int32_t reg_cop1_fgr_32[32]{};
@@ -74,11 +91,6 @@ struct R4300State
     tlb tlb_e[32]{};
     uint32_t tlb_lut_r[0x100000]{};
     uint32_t tlb_lut_w[0x100000]{};
-    uint32_t jump_target{};
-    uint32_t delay_slot{};
-    uint32_t skip_jump{};
-    uint32_t dyna_interp{};
-    uint32_t last_addr{};
     uint64_t debug_count{};
 
     struct InterruptEvent
@@ -99,17 +111,13 @@ struct R4300State
         uint32_t last_vi_origin{};
     } interrupts;
 
-    uint32_t next_interrupt{};
     uint32_t CIC_Chip{};
     uint32_t next_vi{};
     int32_t vi_field{};
 
-    precomp_instr *PC{};
     uint32_t vr_op{};
     char invalid_code[0x100000]{};
     precomp_block *blocks[0x100000]{};
-    precomp_block *actual{};
-    uint32_t jump_to_address{};
 
     struct
     {
@@ -145,14 +153,6 @@ struct R4300State
     unsigned char *SP_IMEMb = reinterpret_cast<unsigned char *>(SP_IMEM);
     uint32_t PIF_RAM[0x40 / 4]{};
     unsigned char *PIF_RAMb = reinterpret_cast<unsigned char *>(PIF_RAM);
-
-    int32_t fast_memory{};
-    uint32_t address{};
-    uint32_t word{};
-    unsigned char byte{};
-    uint16_t hword{};
-    uint64_t dword{};
-    uint64_t *rdword{};
 
     void (*readmem[0x10000])(){};
     void (*readmemb[0x10000])(){};
@@ -210,6 +210,8 @@ struct R4300State
     std::FILE *sram_file{};
     std::FILE *fram_file{};
     std::FILE *mpak_file{};
+
+    std::recursive_mutex emu_mutex;
 };
 
 extern R4300State g_r4300;
