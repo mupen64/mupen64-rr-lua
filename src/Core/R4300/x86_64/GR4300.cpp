@@ -631,6 +631,20 @@ void dynarec_emit_j_out()
 #endif
 }
 
+static void dynarec_emit_idle_count_advance()
+{
+    // Use scratch R10 so any dirty guest GPR cached in EAX survives until register flush.
+    mov_reg32_m32(R10, &g_r4300.next_interrupt);
+    sub_reg32_m32(R10, &core_Count);
+    cmp_reg32_imm8(R10, 3);
+    jbe_rj(0);
+    const int32_t j = g_dynarec.assembler.code_length - 1;
+
+    and_reg32_imm32(R10, 0xFFFFFFFC);
+    add_m32_reg32(&core_Count, R10);
+    rj_patch(j);
+}
+
 void dynarec_emit_j_idle()
 {
 #ifdef INTERPRET_J_IDLE
@@ -642,16 +656,7 @@ void dynarec_emit_j_idle()
         return;
     }
 
-    mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
-    sub_reg32_m32(EAX, (void *)(&core_Count));
-    cmp_reg32_imm8(EAX, 3);
-    jbe_rj(0);
-    int32_t j = g_dynarec.assembler.code_length - 1;
-
-    and_eax_imm32(0xFFFFFFFC);
-    add_m32_reg32((void *)(&core_Count), EAX);
-    rj_patch(j);
-
+    dynarec_emit_idle_count_advance();
     dynarec_emit_j();
 #endif
 }
@@ -714,16 +719,7 @@ void dynarec_emit_jal_idle()
         return;
     }
 
-    mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
-    sub_reg32_m32(EAX, (void *)(&core_Count));
-    cmp_reg32_imm8(EAX, 3);
-    jbe_rj(0);
-    int32_t j = g_dynarec.assembler.code_length - 1;
-
-    and_eax_imm32(0xFFFFFFFC);
-    add_m32_reg32((void *)(&core_Count), EAX);
-    rj_patch(j);
-
+    dynarec_emit_idle_count_advance();
     dynarec_emit_jal();
 #endif
 }
@@ -845,24 +841,11 @@ void dynarec_emit_branch_test_out()
 
 void dynarec_emit_branch_test_idle()
 {
-    int32_t reg;
-
-    reg = lru_register();
-    free_register(reg);
-
     test_reg8(branch_result_reg);
     je_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
 
-    mov_reg32_m32(reg, (void *)(&g_r4300.next_interrupt));
-    sub_reg32_m32(reg, (void *)(&core_Count));
-    cmp_reg32_imm8(reg, 3);
-    jbe_rj(0);
-    int32_t j = g_dynarec.assembler.code_length - 1;
-
-    and_reg32_imm32(reg, 0xFFFFFFFC);
-    add_m32_reg32((void *)(&core_Count), reg);
-    rj_patch(j);
+    dynarec_emit_idle_count_advance();
 
     rj_patch(skip);
 }
