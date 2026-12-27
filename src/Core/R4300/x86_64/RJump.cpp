@@ -202,6 +202,7 @@ void dynarec_start()
     g_core->callbacks.core_executing_changed(g_r4300.core_executing);
 
     g_rjumpi.stopped = false;
+    dynarec_invalidate_jump_cache();
 
     if (!g_rjumpi.enter) dynarec_build_enter();
 

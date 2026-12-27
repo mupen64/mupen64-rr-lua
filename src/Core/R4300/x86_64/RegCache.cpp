@@ -78,13 +78,6 @@ void reload_registers_after_call(uintptr_t overwritten)
     }
 }
 
-void discard_clean_32bit_mappings()
-{
-    for (const int32_t host : cache_registers)
-        if (g_reg_cachei.last_access[host] && !g_reg_cachei.dirty[host] && g_reg_cachei.r64[host] == -1)
-            free_register(host);
-}
-
 // this function frees a specific X86 GPR
 void free_register(int32_t reg)
 {
@@ -228,7 +221,7 @@ int32_t allocate_register(uintptr_t addr)
         if (addr == g_reg_cachei.r0 || addr == g_reg_cachei.r0 + sizeof(uint32_t))
             xor_reg32_reg32(reg, reg);
         else
-            mov_reg64_m64(reg, (void *)addr);
+            mov_reg32_m32(reg, (void *)addr);
     }
 
     return reg;
@@ -312,17 +305,16 @@ int32_t allocate_64_register2(uintptr_t addr)
     return reg2;
 }
 
-// Returns 1 for a pair, 0 for a standalone entry, and -1 to consult memory.
+// Returns 1 for a pair, 0 for a known sign-extended 32-bit entry, and -1 to consult memory.
 int32_t is64(uintptr_t addr)
 {
     for (const int32_t i : cache_registers)
     {
         if (g_reg_cachei.last_access[i] != NULL && g_reg_cachei.reg_content[i] == addr)
         {
-            // COMPAT: Preserve legacy x86 behavior for movie compatibility.
-            // A clean standalone entry may hold only the low half of a 64-bit
-            // guest value, so treating it as 32-bit can give the wrong branch result.
-            if (g_reg_cachei.r64[i] == -1) return 0;
+            // A clean standalone entry may hold only the low half of a 64-bit guest value,
+            // so consult memory unless a 32-bit write in this block guaranteed sign extension.
+            if (g_reg_cachei.r64[i] == -1) return g_reg_cachei.dirty[i] ? 0 : -1;
             return 1;
         }
     }
@@ -692,7 +684,7 @@ void allocate_register_manually(int32_t reg, uintptr_t addr)
         if (addr == g_reg_cachei.r0 || addr == g_reg_cachei.r0 + sizeof(uint32_t))
             xor_reg32_reg32(reg, reg);
         else
-            mov_reg64_m64(reg, (void *)addr);
+            mov_reg32_m32(reg, (void *)addr);
     }
 }
 
@@ -787,7 +779,7 @@ void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
         if (addr == g_reg_cachei.r0 || addr == g_reg_cachei.r0 + sizeof(uint32_t))
             xor_reg32_reg32(reg, reg);
         else
-            mov_reg64_m64(reg, (void *)addr);
+            mov_reg32_m32(reg, (void *)addr);
     }
 }
 

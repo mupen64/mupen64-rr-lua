@@ -16,8 +16,10 @@
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <optional>
 #include <utility>
@@ -29,6 +31,27 @@ struct JumpDispatcher
     const unsigned char *immediate;
     const unsigned char *after_interrupt;
 };
+
+struct alignas(16) JumpCacheEntry
+{
+    uint32_t guest_addr;
+    uint32_t epoch;
+    const unsigned char *target;
+};
+static_assert(sizeof(JumpCacheEntry) == 16);
+static_assert(offsetof(JumpCacheEntry, epoch) == 4);
+static_assert(offsetof(JumpCacheEntry, target) == 8);
+
+constexpr uint32_t jump_cache_size = 4096;
+constexpr uint32_t jump_cache_offset_mask = (jump_cache_size - 1) << 4;
+
+struct JumpCache
+{
+    uint32_t epoch{1};
+    JumpCacheEntry entries[jump_cache_size]{};
+};
+
+JumpCache g_jump_cache;
 
 enum class MemorySize
 {
@@ -139,15 +162,27 @@ static const MemoryHelpers &memory_helpers()
     return helpers;
 }
 
+void dynarec_invalidate_jump_cache()
+{
+    if (++g_jump_cache.epoch == 0)
+    {
+        std::memset(g_jump_cache.entries, 0, sizeof(g_jump_cache.entries));
+        g_jump_cache.epoch = 1;
+    }
+}
+
 static void dynarec_emit_check_invalidate(int32_t address_reg = EAX)
 {
-    mov_m32_reg32(&g_r4300.address, address_reg);
-    // The helper has no work when this page is already invalid.
-    shr_reg32_imm8(address_reg, 12);
-    cmp_preg32pimm32_imm8_r11(address_reg, (uintptr_t)g_r4300.invalid_code, 0);
+    // The helper has no work when this page is already invalid; defer publishing
+    // g_r4300.address so fast-path stores don't dirty that hot cache line.
+    const int32_t page_reg = address_reg == R9 ? R10 : R9;
+    mov_reg32_reg32(page_reg, address_reg);
+    shr_reg32_imm8(page_reg, 12);
+    cmp_preg32pimm32_imm8_r11(page_reg, (uintptr_t)g_r4300.invalid_code, 0);
     je_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
     const int32_t continuation = g_dynarec.assembler.code_length;
+    mov_m32_reg32(&g_r4300.address, address_reg);
     write_back_registers_for_call();
     const auto &entry = memory_helpers().invalidate;
     if (entry)
@@ -227,6 +262,7 @@ void dynarec_emit_interpreter_call(uintptr_t addr, int32_t jump)
     free_all_registers();
     simplify_access();
     if (jump) mov_m8_imm8(&g_r4300.dynarec_interp, 1);
+    if (g_recomp.dst_block) mov_m64_imm64(&g_r4300.actual, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
     mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, addr);
     call_reg64(EAX);
@@ -243,7 +279,8 @@ void dynarec_emit_update_count(uint32_t addr)
     mov_reg32_imm32(EAX, addr);
     sub_reg32_m32(EAX, (void *)(&g_r4300.last_addr));
     shr_reg32_imm8(EAX, 1);
-    add_m32_reg32((void *)(&core_Count), EAX);
+    add_reg32_m32(EAX, (void *)(&core_Count));
+    mov_m32_reg32((void *)(&core_Count), EAX);
 }
 
 void dynarec_emit_delay_slot()
@@ -280,10 +317,10 @@ void dynarec_emit_check_interrupt(uintptr_t instr_structure)
 
 static void dynarec_emit_check_interrupt_out(uint32_t addr)
 {
+    // Callers run dynarec_emit_update_count right before this, leaving core_Count in EAX.
     mov_m32_imm32(&g_r4300.last_addr, addr);
-    mov_eax_memoffs32(&g_r4300.next_interrupt);
-    cmp_reg32_m32(EAX, &core_Count);
-    ja_rj(0);
+    cmp_reg32_m32(EAX, &g_r4300.next_interrupt);
+    jb_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
     call_interrupt_delivery();
     rj_patch(skip);
@@ -291,13 +328,14 @@ static void dynarec_emit_check_interrupt_out(uint32_t addr)
 
 void dynarec_emit_interrupt_delivery()
 {
-    pop_reg32(R12);
+    // Use R13 (callee-saved, free after register flush) so branch_result_reg (R12) survives.
+    pop_reg32(R13);
     mov_eax_memoffs32(&g_r4300.last_addr);
     mov_memoffs32_eax(&g_codegeni.fake_instr.addr);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
-    jmp_reg64(R12);
+    jmp_reg64(R13);
 }
 
 // RCX points to the instruction and RDX points to the block.
@@ -331,9 +369,20 @@ static void dynarec_emit_dispatch_interrupt_check()
     rj_patch(no_interrupt);
 }
 
+static void dynarec_emit_jump_cache_offset(int32_t dst_reg, int32_t scratch_reg)
+{
+    // Map aligned guest PC in EBX to byte offset ((EBX << 2) ^ (EBX >> 10)) & 0xFFF0.
+    mov_reg32_reg32(dst_reg, EBX);
+    shl_reg32_imm8(dst_reg, 2);
+    mov_reg32_reg32(scratch_reg, EBX);
+    shr_reg32_imm8(scratch_reg, 10);
+    xor_reg32_reg32(dst_reg, scratch_reg);
+    and_reg32_imm32(dst_reg, jump_cache_offset_mask);
+}
+
 static JumpDispatcher build_jump_dispatcher()
 {
-    constexpr int32_t initial_size = 512;
+    constexpr int32_t initial_size = 1024;
     auto *code = static_cast<unsigned char *>(malloc_exec(initial_size));
     if (!code) return {};
 
@@ -345,48 +394,68 @@ static JumpDispatcher build_jump_dispatcher()
     const auto after_interrupt = g_dynarec.assembler.code_length;
 
     constexpr uint32_t alias_bit = 0x20000000;
+    const auto entries_base = reinterpret_cast<uintptr_t>(g_jump_cache.entries);
+    const auto invalid_code_base = reinterpret_cast<uintptr_t>(g_r4300.invalid_code);
+
+    cmp_m32_imm8(&g_r4300.skip_jump, 0);
+    jne_near_rj(0);
+    const int32_t pending_exception = g_dynarec.assembler.code_length - 4;
+
+    // Fast path: probe the L2-resident direct-mapped jump cache.
+    // Only aligned, compiled RDRAM entries are cached, so a guest_addr + epoch match
+    // only needs to verify that neither the page nor its KSEG0/KSEG1 alias was invalidated.
+    dynarec_emit_jump_cache_offset(EAX, ECX);
+    cmp_m32_reg32_indexed(EAX, entries_base + offsetof(JumpCacheEntry, guest_addr), EBX);
+    jne_rj(0);
+    const int32_t miss_addr = g_dynarec.assembler.code_length - 1;
+    mov_reg32_m32(EDX, &g_jump_cache.epoch);
+    cmp_m32_reg32_indexed(EAX, entries_base + offsetof(JumpCacheEntry, epoch), EDX);
+    jne_rj(0);
+    const int32_t miss_epoch = g_dynarec.assembler.code_length - 1;
+
+    mov_reg32_reg32(ECX, EBX);
+    shr_reg32_imm8(ECX, 12);
+    mov_reg8_m8_indexed(EDX, ECX, invalid_code_base);
+    xor_reg32_imm32(ECX, alias_bit >> 12);
+    or_reg8_m8_indexed(EDX, ECX, invalid_code_base);
+    jne_rj(0);
+    const int32_t miss_invalid = g_dynarec.assembler.code_length - 1;
+
+    jmp_m64_indexed(EAX, entries_base + offsetof(JumpCacheEntry, target));
+
+    // Cache miss path: full lookup + populate JumpCache for subsequent hits.
+    rj_patch(miss_addr);
+    rj_patch(miss_epoch);
+    rj_patch(miss_invalid);
+
     mov_reg32_reg32(EAX, EBX);
     and_eax_imm32(~alias_bit);
     sub_eax_imm32(0x80000000);
     cmp_eax_imm32(sizeof(g_r4300.rdram));
-    jb_rj(0);
-    const int32_t rdram_target = g_dynarec.assembler.code_length - 1;
-    jmp_imm(0);
+    jae_near_rj(0);
     const int32_t outside_rdram = g_dynarec.assembler.code_length - 4;
-    rj_patch(rdram_target);
 
     test_reg32_imm32(EBX, 3);
     jne_near_rj(0);
     const int32_t unaligned = g_dynarec.assembler.code_length - 4;
 
-    mov_reg32_m32(EAX, &g_r4300.skip_jump);
-    cmp_reg32_imm8(EAX, 0);
-    jne_near_rj(0);
-    const int32_t pending_exception = g_dynarec.assembler.code_length - 4;
-
     mov_reg32_reg32(EAX, EBX);
     shr_reg32_imm8(EAX, 12);
-    cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)g_r4300.invalid_code, 0);
+    mov_reg8_m8_indexed(EDX, EAX, invalid_code_base);
+    mov_reg32_reg32(ECX, EAX);
+    xor_reg32_imm32(ECX, alias_bit >> 12);
+    or_reg8_m8_indexed(EDX, ECX, invalid_code_base);
     jne_near_rj(0);
     const int32_t invalid_page = g_dynarec.assembler.code_length - 4;
-    xor_reg32_imm32(EAX, alias_bit >> 12);
-    cmp_preg32pimm32_imm8_r11(EAX, (uintptr_t)g_r4300.invalid_code, 0);
-    jne_near_rj(0);
-    const int32_t invalid_alias = g_dynarec.assembler.code_length - 4;
-    xor_reg32_imm32(EAX, alias_bit >> 12);
 
-    shl_reg32_imm8(EAX, 3);
-    mov_reg64_imm64(EDX, (uintptr_t)g_r4300.blocks);
-    add_reg64_reg64(EDX, EAX);
-    mov_reg64_preg64(EDX, EDX);
-    xor_reg32_reg32(ECX, ECX);
-    cmp_reg64_reg64(EDX, ECX);
-    je_near_rj(0);
+    mov_reg32_preg32x4pimm64(EDX, EAX, reinterpret_cast<uintptr_t>(g_r4300.blocks));
+    test_reg64(EDX);
+    jz_near_rj(0);
     const int32_t missing_block = g_dynarec.assembler.code_length - 4;
 
     mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, block));
-    cmp_reg64_reg64(EAX, ECX);
-    je_near_rj(0);
+    test_reg64(EAX);
+    jz_near_rj(0);
     const int32_t missing_slots = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(ECX, EBX);
@@ -396,28 +465,45 @@ static JumpDispatcher build_jump_dispatcher()
     add_reg64_reg64(ECX, EAX);
     mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED));
-    je_rj(0);
-    const int32_t uncompiled = g_dynarec.assembler.code_length - 1;
+    je_near_rj(0);
+    const int32_t uncompiled = g_dynarec.assembler.code_length - 4;
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED2));
+    je_near_rj(0);
+    const int32_t uncompiled_alias = g_dynarec.assembler.code_length - 4;
+
+    constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
+    cmp_preg32pimm32_imm8(ECX, cache_offset + offsetof(reg_cache_struct, need_map), 0);
     je_rj(0);
-    const int32_t uncompiled_alias = g_dynarec.assembler.code_length - 1;
+    const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
+    lea_reg64_reg64_imm32(R10, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
+    jmp_imm_short(0);
+    const int32_t target_ready = g_dynarec.assembler.code_length - 1;
 
-    mov_m64_reg64(&g_r4300.actual, EDX);
-    mov_m64_reg64(&g_r4300.PC, ECX);
-    dynarec_emit_jump_to_slot();
+    rj_patch(unmapped_entry);
+    mov_reg64_preg64pimm32(R10, EDX, offsetof(precomp_block, code));
+    mov_reg32_preg32pimm32(EAX, ECX, offsetof(precomp_instr, local_addr));
+    add_reg64_reg64(R10, EAX);
 
-    rj_patch(uncompiled);
-    rj_patch(uncompiled_alias);
-    for (const auto guard :
-        {outside_rdram, unaligned, pending_exception, invalid_page, invalid_alias, missing_block, missing_slots})
+    rj_patch(target_ready);
+    dynarec_emit_jump_cache_offset(EAX, ECX);
+    mov_preg32pimm32_reg32_r11(EAX, entries_base + offsetof(JumpCacheEntry, guest_addr), EBX);
+    mov_reg32_m32(EDX, &g_jump_cache.epoch);
+    mov_preg32pimm32_reg32_r11(EAX, entries_base + offsetof(JumpCacheEntry, epoch), EDX);
+    mov_m64_reg64_indexed(EAX, entries_base + offsetof(JumpCacheEntry, target), R10);
+    jmp_reg64(R10);
+
+    for (const auto guard : {pending_exception, outside_rdram, unaligned, invalid_page, missing_block, missing_slots,
+             uncompiled, uncompiled_alias})
         rj_patch_near(guard);
 
     mov_m32_reg32(&g_r4300.jump_to_address, EBX);
     mov_m64_reg64(&g_r4300.PC, R14);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(jump_to_func));
     call_reg64(EAX);
+    mov_reg32_m32(EAX, &core_Count);
     jmp_reg64(R13);
 
+    assert(g_dynarec.assembler.code_length <= initial_size);
     g_dynarec.assembler.inst_pointer = saved_buffer;
     g_dynarec.assembler.code_length = saved_length;
     g_dynarec.assembler.max_code_length = saved_capacity;
@@ -449,10 +535,17 @@ static void dynarec_emit_dispatch_jump(bool check_interrupt)
 
 void dynarec_emit_register_jump()
 {
-    mov_reg32_m32(EAX, reinterpret_cast<uint32_t *>(&g_r4300.local_rs));
-    mov_m32_reg32(&g_r4300.last_addr, EAX);
-    dynarec_emit_check_interrupt_reg();
     mov_reg32_m32(EBX, reinterpret_cast<uint32_t *>(&g_r4300.local_rs));
+    mov_m32_reg32(&g_r4300.last_addr, EBX);
+    mov_reg32_m32(R10, &g_r4300.next_interrupt);
+    cmp_reg32_m32(R10, &core_Count);
+    ja_rj(0);
+    const int32_t no_interrupt = g_dynarec.assembler.code_length - 1;
+    mov_m32_reg32(&g_codegeni.fake_instr.addr, EBX);
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
+    call_reg64(EAX);
+    rj_patch(no_interrupt);
 
     mov_reg32_reg32(EAX, EBX);
     shr_reg32_imm8(EAX, 12);
@@ -647,9 +740,15 @@ static bool dynarec_emit_equality_with_zero(X64Condition condition)
     }
 
     const auto source = reinterpret_cast<uintptr_t>(rs == g_r4300.reg ? rt : rs);
-    if (is64(source) == 0 && is64(reinterpret_cast<uintptr_t>(g_r4300.reg)) == 0)
+    const auto width = is64(source);
+    if (width == 0)
     {
         test_reg32(allocate_register(source));
+    }
+    else if (width == -1)
+    {
+        mov_reg64_m64(R10, reinterpret_cast<void *>(source));
+        test_reg64(R10);
     }
     else
     {
@@ -662,103 +761,74 @@ static bool dynarec_emit_equality_with_zero(X64Condition condition)
     return true;
 }
 
-void dynarec_emit_beq_test()
+static void dynarec_emit_load_reg64_scratch(int32_t dst64, int32_t scratch64, uintptr_t addr, int32_t width)
 {
-    if (dynarec_emit_equality_with_zero(X64Condition::Equal)) return;
+    if (width == -1)
+        mov_reg64_m64(dst64, reinterpret_cast<void *>(addr));
+    else if (width == 0)
+        movsxd_reg64_reg32(dst64, allocate_register(addr));
+    else
+        combine_reg32_pair_to(dst64, scratch64, allocate_64_register1(addr), allocate_64_register2(addr));
+}
 
-    int32_t rs_64bit = is64((uintptr_t)g_recomp.dst->f.i.rs);
-    int32_t rt_64bit = is64((uintptr_t)g_recomp.dst->f.i.rt);
-
-    if (!rs_64bit && !rt_64bit)
+static void dynarec_emit_equality_test(X64Condition condition)
+{
+    const auto *rs = g_recomp.dst->f.i.rs;
+    const auto *rt = g_recomp.dst->f.i.rt;
+    if (rs == rt)
     {
-        int32_t rs = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
-        int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.i.rt);
-
-        cmp_reg32_reg32(rs, rt);
-        set_reg8_cc(branch_result_reg, X64Condition::Equal);
+        mov_reg8_imm8(branch_result_reg, condition == X64Condition::Equal);
+        return;
     }
-    else if (rs_64bit == -1)
-    {
-        int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
-        int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
+    if (dynarec_emit_equality_with_zero(condition)) return;
 
-        cmp_reg32_m32(rt1, (uint32_t *)g_recomp.dst->f.i.rs);
-        jne_rj(0);
-        int32_t j1 = g_dynarec.assembler.code_length - 1;
-        cmp_reg32_m32(rt2, ((uint32_t *)g_recomp.dst->f.i.rs) + 1);
-        jne_rj(0);
-        int32_t j2 = g_dynarec.assembler.code_length - 1;
-        mov_reg8_imm8(branch_result_reg, 1);
-        jmp_imm_short(0);
-        int32_t je = g_dynarec.assembler.code_length - 1;
-        rj_patch(j1);
-        rj_patch(j2);
-        xor_reg32_reg32(branch_result_reg, branch_result_reg);
-        rj_patch(je);
+    const auto rs_addr = reinterpret_cast<uintptr_t>(rs);
+    const auto rt_addr = reinterpret_cast<uintptr_t>(rt);
+    const int32_t rs_width = is64(rs_addr);
+    const int32_t rt_width = is64(rt_addr);
+
+    if (rs_width == 0 && rt_width == 0)
+    {
+        cmp_reg32_reg32(allocate_register(rs_addr), allocate_register(rt_addr));
+        set_reg8_cc(branch_result_reg, condition);
+        return;
     }
-    else if (rt_64bit == -1)
-    {
-        int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-        int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
 
-        cmp_reg32_m32(rs1, (uint32_t *)g_recomp.dst->f.i.rt);
-        jne_rj(0);
-        int32_t j1 = g_dynarec.assembler.code_length - 1;
-        cmp_reg32_m32(rs2, ((uint32_t *)g_recomp.dst->f.i.rt) + 1);
-        jne_rj(0);
-        int32_t j2 = g_dynarec.assembler.code_length - 1;
-        mov_reg8_imm8(branch_result_reg, 1);
-        jmp_imm_short(0);
-        int32_t je = g_dynarec.assembler.code_length - 1;
-        rj_patch(j1);
-        rj_patch(j2);
-        xor_reg32_reg32(branch_result_reg, branch_result_reg);
-        rj_patch(je);
+    dynarec_emit_load_reg64_scratch(R8, R10, rs_addr, rs_width);
+    if (rt_width == -1)
+    {
+        cmp_reg64_m64(R8, const_cast<int64_t *>(rt));
     }
     else
     {
-        int32_t rs1, rs2, rt1, rt2;
-        if (!rs_64bit)
-        {
-            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
-            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-        }
-        else
-        {
-            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
-        }
-        cmp_reg32_reg32(rs1, rt1);
-        jne_rj(0);
-        int32_t j1 = g_dynarec.assembler.code_length - 1;
-        cmp_reg32_reg32(rs2, rt2);
-        jne_rj(0);
-        int32_t j2 = g_dynarec.assembler.code_length - 1;
-        mov_reg8_imm8(branch_result_reg, 1);
-        jmp_imm_short(0);
-        int32_t je = g_dynarec.assembler.code_length - 1;
-        rj_patch(j1);
-        rj_patch(j2);
-        xor_reg32_reg32(branch_result_reg, branch_result_reg);
-        rj_patch(je);
+        dynarec_emit_load_reg64_scratch(R9, R10, rt_addr, rt_width);
+        cmp_reg64_reg64(R8, R9);
     }
+    set_reg8_cc(branch_result_reg, condition);
+}
+
+void dynarec_emit_beq_test()
+{
+    dynarec_emit_equality_test(X64Condition::Equal);
 }
 
 void dynarec_emit_branch_test()
 {
+    const uint32_t taken_addr = g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4;
+    const uint32_t fallthrough_addr = g_recomp.dst->addr + 4;
+    mov_reg32_imm32(ECX, fallthrough_addr);
+    mov_reg32_imm32(EDX, taken_addr);
     test_reg8(branch_result_reg);
-    je_rj(0);
+    cmovne_reg32_reg32(ECX, EDX);
+    mov_m32_reg32(&g_r4300.last_addr, ECX);
+    cmp_reg32_m32(EAX, &g_r4300.next_interrupt);
+    jb_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
-    dynarec_emit_check_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
-    jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
-
+    call_interrupt_delivery();
     rj_patch(skip);
-    dynarec_emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    jmp(g_recomp.dst->addr + 4);
+    test_reg8(branch_result_reg);
+    jne_near(taken_addr);
+    jmp(fallthrough_addr);
 }
 
 void dynarec_emit_branch_test_out()
@@ -799,88 +869,7 @@ void dynarec_emit_branch_test_idle()
 
 void dynarec_emit_bne_test()
 {
-    if (dynarec_emit_equality_with_zero(X64Condition::NotEqual)) return;
-
-    int32_t rs_64bit = is64((uintptr_t)g_recomp.dst->f.i.rs);
-    int32_t rt_64bit = is64((uintptr_t)g_recomp.dst->f.i.rt);
-
-    if (!rs_64bit && !rt_64bit)
-    {
-        int32_t rs = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
-        int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.i.rt);
-
-        cmp_reg32_reg32(rs, rt);
-        set_reg8_cc(branch_result_reg, X64Condition::NotEqual);
-    }
-    else if (rs_64bit == -1)
-    {
-        int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
-        int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
-
-        cmp_reg32_m32(rt1, (uint32_t *)g_recomp.dst->f.i.rs);
-        jne_rj(0);
-        int32_t j1 = g_dynarec.assembler.code_length - 1;
-        cmp_reg32_m32(rt2, ((uint32_t *)g_recomp.dst->f.i.rs) + 1);
-        jne_rj(0);
-        int32_t j2 = g_dynarec.assembler.code_length - 1;
-        xor_reg32_reg32(branch_result_reg, branch_result_reg);
-        jmp_imm_short(0);
-        int32_t je = g_dynarec.assembler.code_length - 1;
-        rj_patch(j1);
-        rj_patch(j2);
-        mov_reg8_imm8(branch_result_reg, 1);
-        rj_patch(je);
-    }
-    else if (rt_64bit == -1)
-    {
-        int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-        int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-
-        cmp_reg32_m32(rs1, (uint32_t *)g_recomp.dst->f.i.rt);
-        jne_rj(0);
-        int32_t j1 = g_dynarec.assembler.code_length - 1;
-        cmp_reg32_m32(rs2, ((uint32_t *)g_recomp.dst->f.i.rt) + 1);
-        jne_rj(0);
-        int32_t j2 = g_dynarec.assembler.code_length - 1;
-        xor_reg32_reg32(branch_result_reg, branch_result_reg);
-        jmp_imm_short(0);
-        int32_t je = g_dynarec.assembler.code_length - 1;
-        rj_patch(j1);
-        rj_patch(j2);
-        mov_reg8_imm8(branch_result_reg, 1);
-        rj_patch(je);
-    }
-    else
-    {
-        int32_t rs1, rs2, rt1, rt2;
-        if (!rs_64bit)
-        {
-            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
-            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-        }
-        else
-        {
-            rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-            rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-            rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rt);
-            rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rt);
-        }
-        cmp_reg32_reg32(rs1, rt1);
-        jne_rj(0);
-        int32_t j1 = g_dynarec.assembler.code_length - 1;
-        cmp_reg32_reg32(rs2, rt2);
-        jne_rj(0);
-        int32_t j2 = g_dynarec.assembler.code_length - 1;
-        xor_reg32_reg32(branch_result_reg, branch_result_reg);
-        jmp_imm_short(0);
-        int32_t je = g_dynarec.assembler.code_length - 1;
-        rj_patch(j1);
-        rj_patch(j2);
-        mov_reg8_imm8(branch_result_reg, 1);
-        rj_patch(je);
-    }
+    dynarec_emit_equality_test(X64Condition::NotEqual);
 }
 
 static void dynarec_emit_compare_zero(X64Condition condition)
@@ -957,22 +946,45 @@ void dynarec_emit_addiu()
 #endif
 }
 
+static void dynarec_emit_slt_imm(X64Condition condition)
+{
+    const auto *rs = g_recomp.dst->f.i.rs;
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    const int32_t imm = g_recomp.dst->f.i.immediate;
+    if (rs == g_r4300.reg)
+    {
+        const bool less = condition == X64Condition::Less ? (0 < imm) : (0u < static_cast<uint32_t>(imm));
+        const auto rt = allocate_register_w(result);
+        if (less)
+            mov_reg32_imm32(rt, 1);
+        else
+            xor_reg32_reg32(rt, rt);
+        return;
+    }
+
+    const auto source = reinterpret_cast<uintptr_t>(rs);
+    const int32_t width = is64(source);
+    if (width == 0)
+    {
+        const auto rs_reg = allocate_register(source);
+        const auto rt_reg = allocate_register_w(result);
+        cmp_reg32_imm32(rs_reg, static_cast<uint32_t>(imm));
+        set_reg32_cc(rt_reg, condition);
+        return;
+    }
+
+    dynarec_emit_load_reg64_scratch(R8, R10, source, width);
+    const auto rt_reg = allocate_register_w(result);
+    cmp_reg64_imm32(R8, imm);
+    set_reg32_cc(rt_reg, condition);
+}
+
 void dynarec_emit_slti()
 {
 #ifdef INTERPRET_SLTI
     dynarec_emit_interpreter_call((uintptr_t)SLTI, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-    int32_t rt = allocate_register_w((uintptr_t)g_recomp.dst->f.i.rt);
-    int64_t imm = (int64_t)g_recomp.dst->f.i.immediate;
-
-    cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
-    jne_rj(0);
-    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
-    cmp_reg32_imm32(rs1, (uint32_t)imm);
-    rj_patch(high_differs);
-    set_reg32_cc(rt, X64Condition::Less);
+    dynarec_emit_slt_imm(X64Condition::Less);
 #endif
 }
 
@@ -981,17 +993,7 @@ void dynarec_emit_sltiu()
 #ifdef INTERPRET_SLTIU
     dynarec_emit_interpreter_call((uintptr_t)SLTIU, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.i.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.i.rs);
-    int32_t rt = allocate_register_w((uintptr_t)g_recomp.dst->f.i.rt);
-    int64_t imm = (int64_t)g_recomp.dst->f.i.immediate;
-
-    cmp_reg32_imm32(rs2, (uint32_t)(imm >> 32));
-    jne_rj(0);
-    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
-    cmp_reg32_imm32(rs1, (uint32_t)imm);
-    rj_patch(high_differs);
-    set_reg32_cc(rt, X64Condition::Below);
+    dynarec_emit_slt_imm(X64Condition::Below);
 #endif
 }
 
@@ -1048,12 +1050,41 @@ static void dynarec_emit_alu_imm64(int32_t imm, auto emit, bool add = false)
     }
 }
 
+static void dynarec_emit_bitwise_imm(uint16_t imm, void (*emit)(int32_t, uint32_t))
+{
+    const auto *rs = g_recomp.dst->f.i.rs;
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    if (rs == g_r4300.reg)
+    {
+        const auto rt = allocate_register_w(result);
+        if (imm)
+            mov_reg32_imm32(rt, imm);
+        else
+            xor_reg32_reg32(rt, rt);
+        return;
+    }
+
+    const auto source = reinterpret_cast<uintptr_t>(rs);
+    // A 16-bit zero-extended immediate never alters bits 16..63, so sign-extended 32-bit
+    // inputs stay sign-extended 32-bit without promoting to a 64-bit register pair.
+    if (is64(source) == 0)
+    {
+        const auto src = allocate_register(source);
+        const auto rt = allocate_register_w(result);
+        mov_reg32_reg32(rt, src);
+        if (imm) emit(rt, imm);
+        return;
+    }
+
+    dynarec_emit_alu_imm64(imm, emit);
+}
+
 void dynarec_emit_ori()
 {
 #ifdef INTERPRET_ORI
     dynarec_emit_interpreter_call((uintptr_t)ORI, 0);
 #else
-    dynarec_emit_alu_imm64(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), or_reg32_imm32);
+    dynarec_emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), or_reg32_imm32);
 #endif
 }
 
@@ -1062,7 +1093,7 @@ void dynarec_emit_xori()
 #ifdef INTERPRET_XORI
     dynarec_emit_interpreter_call((uintptr_t)XORI, 0);
 #else
-    dynarec_emit_alu_imm64(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), xor_reg32_imm32);
+    dynarec_emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), xor_reg32_imm32);
 #endif
 }
 
@@ -1183,14 +1214,14 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     switch (size)
     {
     case MemorySize::Byte:
-        xor_reg8_imm8(R9, 3);
+        xor_reg32_imm32(R9, 3);
         if (sign_extend)
             movsx_reg32_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         else
             movzx_reg32_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         break;
     case MemorySize::Half:
-        xor_reg8_imm8(R9, 2);
+        xor_reg32_imm32(R9, 2);
         if (sign_extend)
             movsx_reg32_16preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         else
@@ -1240,7 +1271,6 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     }
     defer_slow_path(slow, continuation);
 
-    discard_clean_32bit_mappings();
     if (size == MemorySize::Doubleword || (size == MemorySize::Word && !sign_extend))
     {
         int32_t low, high;
@@ -1273,11 +1303,11 @@ static void dynarec_emit_integer_store(MemorySize size)
     switch (size)
     {
     case MemorySize::Byte:
-        xor_reg8_imm8(R9, 3);
+        xor_reg32_imm32(R9, 3);
         mov_preg32pimm32_reg8_r11(R9, (uintptr_t)g_r4300.rdram, low);
         break;
     case MemorySize::Half:
-        xor_reg8_imm8(R9, 2);
+        xor_reg32_imm32(R9, 2);
         mov_preg32pimm32_reg16_r11(R9, (uintptr_t)g_r4300.rdram, low);
         break;
     case MemorySize::Doubleword:
@@ -1314,7 +1344,6 @@ static void dynarec_emit_integer_store(MemorySize size)
     mov_reg32_m32(R8, &g_r4300.address);
     defer_slow_path(slow, continuation);
 
-    discard_clean_32bit_mappings();
     dynarec_emit_check_invalidate(R8);
 }
 
@@ -1401,18 +1430,110 @@ void dynarec_emit_sw()
 
 void dynarec_emit_check_cop1_unusable()
 {
-    free_all_registers();
-    simplify_access();
     // CU1 lives in the high byte of the little-endian Status register.
+    // Keep cached GPRs alive on the fast path; flush only if raising the exception.
     test_m8_imm8(reinterpret_cast<const unsigned char *>(&core_Status) + 3, cop1_usable_mask >> 24);
     je_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
     const int32_t continuation = g_dynarec.assembler.code_length;
 
+    write_back_registers_for_call();
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
     call_reg64(EAX);
+    reload_registers_after_call();
     defer_slow_path(slow, continuation);
+}
+
+static void dynarec_emit_fp_load(bool is_double)
+{
+    dynarec_emit_check_cop1_unusable();
+
+    const auto &handlers =
+        memory_helpers().reads[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
+    const auto base = allocate_register(reinterpret_cast<uintptr_t>(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
+    dynarec_emit_rdram_test(handlers);
+    jne_near_rj(0);
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
+
+    void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])
+                               : static_cast<void *>(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft]);
+    dynarec_emit_rdram_offset();
+    if (is_double)
+    {
+        mov_reg64_m64_indexed(R8, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
+        ror_reg64_imm8(R8, 32);
+        mov_reg64_m64(R9, fpr_slot);
+        mov_preg64_reg64(R9, R8);
+    }
+    else
+    {
+        mov_reg32_preg32pimm32_r11(R8, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
+        mov_reg64_m64(R9, fpr_slot);
+        mov_preg64_reg32(R9, R8);
+    }
+
+    const int32_t continuation = g_dynarec.assembler.code_length;
+    write_back_registers_for_call();
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+    mov_m32_reg32(&g_r4300.address, R8);
+    mov_reg64_m64(R10, fpr_slot);
+    mov_m64_reg64(&g_r4300.rdword, R10);
+    dynarec_emit_memory_handler_call(handlers);
+    reload_registers_after_call();
+    defer_slow_path(slow, continuation);
+}
+
+static void dynarec_emit_fp_store(bool is_double)
+{
+    dynarec_emit_check_cop1_unusable();
+
+    const auto &handlers =
+        memory_helpers().writes[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
+    const auto base = allocate_register(reinterpret_cast<uintptr_t>(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
+    dynarec_emit_rdram_test(handlers);
+    jne_near_rj(0);
+    const int32_t slow = g_dynarec.assembler.code_length - 4;
+
+    void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])
+                               : static_cast<void *>(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft]);
+    dynarec_emit_rdram_offset();
+    mov_reg64_m64(R10, fpr_slot);
+    if (is_double)
+    {
+        mov_reg64_preg64(R10, R10);
+        ror_reg64_imm8(R10, 32);
+        mov_m64_reg64_indexed(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), R10);
+    }
+    else
+    {
+        mov_reg32_preg64(R10, R10);
+        mov_preg32pimm32_reg32_r11(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), R10);
+    }
+
+    const int32_t continuation = g_dynarec.assembler.code_length;
+    write_back_registers_for_call();
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+    mov_m32_reg32(&g_r4300.address, R8);
+    mov_reg64_m64(R10, fpr_slot);
+    if (is_double)
+    {
+        mov_reg64_preg64(R10, R10);
+        mov_m64_reg64(&g_r4300.dword, R10);
+    }
+    else
+    {
+        mov_reg32_preg64(R10, R10);
+        mov_m32_reg32(&g_r4300.word, R10);
+    }
+    dynarec_emit_memory_handler_call(handlers);
+    reload_registers_after_call();
+    mov_reg32_m32(R8, &g_r4300.address);
+    defer_slow_path(slow, continuation);
+
+    dynarec_emit_check_invalidate(R8);
 }
 
 void dynarec_emit_lwc1()
@@ -1420,39 +1541,7 @@ void dynarec_emit_lwc1()
 #ifdef INTERPRET_LWC1
     dynarec_emit_interpreter_call((uintptr_t)LWC1, 0);
 #else
-    dynarec_emit_check_cop1_unusable();
-
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
-    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
-    mov_reg32_reg32(EBX, EAX);
-    if (g_r4300.fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)g_r4300.readmem);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdram);
-    }
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
-
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)g_r4300.rdram);
-    mov_reg64_m64(EBX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft])); // 64-bit: this is a float* pointer
-    mov_preg32_reg32(EBX, EAX);
-
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
-    mov_m32_reg32((void *)(&g_r4300.address), EBX);
-    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft])); // 64-bit: this is a float* pointer
-    mov_m64_reg64((void *)(&g_r4300.rdword), EDX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)g_r4300.readmem);
-    call_reg64(EBX);
-    defer_slow_path(slow, continuation);
+    dynarec_emit_fp_load(false);
 #endif
 }
 
@@ -1461,41 +1550,7 @@ void dynarec_emit_ldc1()
 #ifdef INTERPRET_LDC1
     dynarec_emit_interpreter_call((uintptr_t)LDC1, 0);
 #else
-    dynarec_emit_check_cop1_unusable();
-
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
-    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
-    mov_reg32_reg32(EBX, EAX);
-    if (g_r4300.fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)g_r4300.readmemd);
-        cmp_reg32_imm32(EAX, (uintptr_t)read_rdramd);
-    }
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
-
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_reg32_preg32pimm32_r11(EAX, EBX, (uintptr_t)g_r4300.rdram + 4);
-    mov_reg32_preg32pimm32_r11(ECX, EBX, (uintptr_t)g_r4300.rdram);
-    mov_reg64_m64(EBX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])); // 64-bit: this is a double* pointer
-    mov_preg32_reg32(EBX, EAX);
-    mov_preg32pimm32_reg32(EBX, 4, ECX);
-
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
-    mov_m32_reg32((void *)(&g_r4300.address), EBX);
-    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])); // 64-bit: this is a double* pointer
-    mov_m64_reg64((void *)(&g_r4300.rdword), EDX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)g_r4300.readmemd);
-    call_reg64(EBX);
-    defer_slow_path(slow, continuation);
+    dynarec_emit_fp_load(true);
 #endif
 }
 
@@ -1517,43 +1572,7 @@ void dynarec_emit_swc1()
 #ifdef INTERPRET_SWC1
     dynarec_emit_interpreter_call((uintptr_t)SWC1, 0);
 #else
-    dynarec_emit_check_cop1_unusable();
-
-    mov_reg64_m64(EDX, (void *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft])); // 64-bit: this is a float* pointer
-    mov_reg32_preg32(ECX, EDX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
-    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
-    mov_reg32_reg32(EBX, EAX);
-    if (g_r4300.fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)g_r4300.writemem);
-        cmp_reg32_imm32(EAX, (uintptr_t)write_rdram);
-    }
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
-
-    mov_reg32_reg32(EAX, EBX);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)g_r4300.rdram, ECX);
-
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
-    mov_m32_reg32((void *)(&g_r4300.address), EBX);
-    mov_m32_reg32((void *)(&g_r4300.word), ECX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uintptr_t)g_r4300.writemem);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));
-    defer_slow_path(slow, continuation);
-    // EAX holds the store's target address here. Do the self-modifying-code
-    // invalidation check in C (no 64-bit pointer truncation).
-    dynarec_emit_check_invalidate();
+    dynarec_emit_fp_store(false);
 #endif
 }
 
@@ -1562,46 +1581,7 @@ void dynarec_emit_sdc1()
 #ifdef INTERPRET_SDC1
     dynarec_emit_interpreter_call((uintptr_t)SDC1, 0);
 #else
-    dynarec_emit_check_cop1_unusable();
-
-    mov_reg64_m64(ESI, (void *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])); // 64-bit: this is a double* pointer
-    mov_reg32_preg32(ECX, ESI);
-    mov_reg32_preg32pimm32(EDX, ESI, 4);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg[g_recomp.dst->f.lf.base]));
-    add_eax_imm32((int32_t)g_recomp.dst->f.lf.offset);
-    mov_reg32_reg32(EBX, EAX);
-    if (g_r4300.fast_memory)
-    {
-        and_eax_imm32(0xDF800000);
-        cmp_eax_imm32(0x80000000);
-    }
-    else
-    {
-        shr_reg32_imm8(EAX, 16);
-        mov_reg32_preg32x4pimm64(EAX, EAX, (uintptr_t)g_r4300.writememd);
-        cmp_reg32_imm32(EAX, (uintptr_t)write_rdramd);
-    }
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
-
-    mov_reg32_reg32(EAX, EBX);
-    and_reg32_imm32(EBX, 0x7FFFFF);
-    mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)g_r4300.rdram + 4, ECX);
-    mov_preg32pimm32_reg32_r11(EBX, (uintptr_t)g_r4300.rdram, EDX);
-
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst + 1));
-    mov_m32_reg32((void *)(&g_r4300.address), EBX);
-    mov_m32_reg32((void *)(&g_r4300.dword), ECX);
-    mov_m32_reg32((uint32_t *)(&g_r4300.dword) + 1, EDX);
-    shr_reg32_imm8(EBX, 16);
-    mov_reg32_preg32x4pimm64(EBX, EBX, (uint64_t)g_r4300.writememd);
-    call_reg64(EBX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.address));
-    defer_slow_path(slow, continuation);
-    // EAX holds the store's target address here. Do the self-modifying-code
-    // invalidation check in C (no 64-bit pointer truncation).
-    dynarec_emit_check_invalidate();
+    dynarec_emit_fp_store(true);
 #endif
 }
 

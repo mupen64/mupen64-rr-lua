@@ -69,6 +69,26 @@ enum class X64Condition : uint8_t
     Greater = 0x9F,
 };
 
+void dynarec_invalidate_jump_cache();
+void cmp_m32_reg32_indexed(int32_t index_reg, uintptr_t addr64, int32_t reg32);
+void mov_m64_reg64_indexed(int32_t index_reg, uintptr_t addr64, int32_t reg64);
+void jmp_m64_indexed(int32_t index_reg, uintptr_t addr64);
+void mov_reg8_m8_indexed(int32_t reg8, int32_t index_reg, uintptr_t addr64);
+void or_reg8_m8_indexed(int32_t reg8, int32_t index_reg, uintptr_t addr64);
+void jae_near_rj(uint32_t saut);
+void jz_near_rj(uint32_t saut);
+void cmovne_reg32_reg32(int32_t dst, int32_t src);
+void cmp_reg64_m64(int32_t reg64, void *_m64);
+void cmp_reg64_imm32(int32_t reg64, int32_t imm32);
+void combine_reg32_pair_to(int32_t dst64, int32_t scratch64, int32_t low, int32_t high);
+void ucomiss_xmm_preg64(int32_t xmm, int32_t reg64);
+void ucomisd_xmm_preg64(int32_t xmm, int32_t reg64);
+void set_reg8_cc_np(int32_t reg);
+void set_reg8_cc_p(int32_t reg);
+void set_reg8_cc_be(int32_t reg);
+void ror_reg64_imm8(int32_t reg64, uint8_t imm8);
+void mov_reg64_m64_indexed(int32_t dst_reg, int32_t index_reg, uintptr_t addr64);
+
 // Base kept in r15 across recompiled code (see the dynarec_start trampoline).
 uintptr_t dynarec_get_base();
 

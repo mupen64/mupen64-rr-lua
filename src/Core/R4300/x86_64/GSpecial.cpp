@@ -15,16 +15,28 @@
 #include <cstdint>
 #include <utility>
 
+static void dynarec_emit_shift_imm32(void (*shift)(uint32_t, unsigned char))
+{
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd);
+    if (g_recomp.dst->f.r.rt == g_r4300.reg)
+    {
+        const auto rd = allocate_register_w(result);
+        xor_reg32_reg32(rd, rd);
+        return;
+    }
+
+    const int32_t rt = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
+    const int32_t rd = allocate_register_w(result);
+    mov_reg32_reg32(rd, rt);
+    if (const uint8_t sa = g_recomp.dst->f.r.sa & 31) shift(rd, sa);
+}
+
 void dynarec_emit_sll()
 {
 #ifdef INTERPRET_SLL
     dynarec_emit_interpreter_call((uintptr_t)SLL, 0);
 #else
-    int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
-
-    mov_reg32_reg32(rd, rt);
-    shl_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    dynarec_emit_shift_imm32(shl_reg32_imm8);
 #endif
 }
 
@@ -33,11 +45,7 @@ void dynarec_emit_srl()
 #ifdef INTERPRET_SRL
     dynarec_emit_interpreter_call((uintptr_t)SRL, 0);
 #else
-    int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
-
-    mov_reg32_reg32(rd, rt);
-    shr_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    dynarec_emit_shift_imm32(shr_reg32_imm8);
 #endif
 }
 
@@ -46,11 +54,7 @@ void dynarec_emit_sra()
 #ifdef INTERPRET_SRA
     dynarec_emit_interpreter_call((uintptr_t)SRA, 0);
 #else
-    int32_t rt = allocate_register((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
-
-    mov_reg32_reg32(rd, rt);
-    sar_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    dynarec_emit_shift_imm32(sar_reg32_imm8);
 #endif
 }
 
@@ -606,6 +610,7 @@ template <Alu64 op> static void gen_alu64(auto low_op, auto high_op)
     const auto *right = g_recomp.dst->f.r.rt;
     const auto *result = g_recomp.dst->f.r.rd;
     constexpr bool commutative = op != Alu64::Subtract;
+    constexpr bool bitwise = op == Alu64::And || op == Alu64::Or || op == Alu64::Xor || op == Alu64::Nor;
     if (commutative && (right == result || left == g_r4300.reg)) std::swap(left, right);
 
     const bool clear = (op == Alu64::And && (left == g_r4300.reg || right == g_r4300.reg)) ||
@@ -613,27 +618,52 @@ template <Alu64 op> static void gen_alu64(auto low_op, auto high_op)
                        (left == g_r4300.reg && right == g_r4300.reg);
     if (clear)
     {
-        int32_t low, high;
-        allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(result), low, high);
+        // Both 0 and -1 are sign-extended 32-bit values; keep them in a single host register.
+        const int32_t rd = allocate_register_w(reinterpret_cast<uintptr_t>(result));
         if constexpr (op == Alu64::Nor)
-        {
-            mov_reg32_imm32(low, UINT32_MAX);
-            mov_reg32_imm32(high, UINT32_MAX);
-        }
+            mov_reg32_imm32(rd, UINT32_MAX);
         else
-        {
-            xor_reg32_reg32(low, low);
-            xor_reg32_reg32(high, high);
-        }
+            xor_reg32_reg32(rd, rd);
         return;
     }
 
     const auto left_addr = reinterpret_cast<uintptr_t>(left);
-    const auto left_low = left == g_r4300.reg ? -1 : allocate_64_register1(left_addr);
-    const auto left_high = left == g_r4300.reg ? -1 : allocate_64_register2(left_addr);
+    const auto right_addr = reinterpret_cast<uintptr_t>(right);
     const bool use_right =
         right != g_r4300.reg && (left != right || (op != Alu64::And && op != Alu64::Or && op != Alu64::Nor));
-    const auto right_addr = reinterpret_cast<uintptr_t>(right);
+
+    // Bitwise ops preserve sign extension of 32-bit inputs, so avoid promoting to 64-bit pairs
+    // (especially common for MIPS `move` encoded as `or rd, rs, $zero`).
+    if constexpr (bitwise)
+    {
+        const bool left_sext32 = left == g_r4300.reg || is64(left_addr) == 0;
+        const bool right_sext32 = !use_right || is64(right_addr) == 0;
+        if (left_sext32 && right_sext32)
+        {
+            const int32_t l = left == g_r4300.reg ? -1 : allocate_register(left_addr);
+            const int32_t r = use_right ? allocate_register(right_addr) : -1;
+            const int32_t rd = allocate_register_w(reinterpret_cast<uintptr_t>(result));
+            if (left == g_r4300.reg)
+            {
+                xor_reg32_reg32(rd, rd);
+                if (use_right) low_op(rd, r);
+            }
+            else if (use_right && rd == r && rd != l)
+            {
+                low_op(rd, l);
+            }
+            else
+            {
+                mov_reg32_reg32(rd, l);
+                if (use_right) low_op(rd, r);
+            }
+            if constexpr (op == Alu64::Nor) not_reg32(rd);
+            return;
+        }
+    }
+
+    const auto left_low = left == g_r4300.reg ? -1 : allocate_64_register1(left_addr);
+    const auto left_high = left == g_r4300.reg ? -1 : allocate_64_register2(left_addr);
     const auto right_low = use_right ? allocate_64_register1(right_addr) : -1;
     const auto right_high = use_right ? allocate_64_register2(right_addr) : -1;
 
@@ -720,23 +750,80 @@ void dynarec_emit_nor()
 #endif
 }
 
+static void dynarec_emit_load_reg64_scratch(int32_t dst64, int32_t scratch64, const int64_t *reg_ptr, int32_t width)
+{
+    if (reg_ptr == g_r4300.reg)
+        xor_reg32_reg32(dst64, dst64);
+    else if (width == -1)
+        mov_reg64_m64(dst64, const_cast<int64_t *>(reg_ptr));
+    else if (width == 0)
+        movsxd_reg64_reg32(dst64, allocate_register(reinterpret_cast<uintptr_t>(reg_ptr)));
+    else
+        combine_reg32_pair_to(dst64, scratch64, allocate_64_register1(reinterpret_cast<uintptr_t>(reg_ptr)),
+            allocate_64_register2(reinterpret_cast<uintptr_t>(reg_ptr)));
+}
+
+static void dynarec_emit_slt_reg(X64Condition condition)
+{
+    const auto *rs = g_recomp.dst->f.r.rs;
+    const auto *rt = g_recomp.dst->f.r.rt;
+    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rd);
+    if (rs == rt)
+    {
+        const auto rd = allocate_register_w(result);
+        xor_reg32_reg32(rd, rd);
+        return;
+    }
+
+    const auto rs_addr = reinterpret_cast<uintptr_t>(rs);
+    const auto rt_addr = reinterpret_cast<uintptr_t>(rt);
+    const int32_t rs_width = rs == g_r4300.reg ? 0 : is64(rs_addr);
+    const int32_t rt_width = rt == g_r4300.reg ? 0 : is64(rt_addr);
+
+    if (rs_width == 0 && rt_width == 0)
+    {
+        if (rt == g_r4300.reg)
+        {
+            const auto rs_reg = allocate_register(rs_addr);
+            const auto rd_reg = allocate_register_w(result);
+            if (condition == X64Condition::Below)
+                xor_reg32_reg32(rd_reg, rd_reg); // unsigned x < 0 is always false
+            else
+            {
+                test_reg32(rs_reg);
+                set_reg32_cc(rd_reg, X64Condition::Less);
+            }
+            return;
+        }
+        if (rs == g_r4300.reg)
+        {
+            const auto rt_reg = allocate_register(rt_addr);
+            const auto rd_reg = allocate_register_w(result);
+            test_reg32(rt_reg);
+            set_reg32_cc(rd_reg, condition == X64Condition::Less ? X64Condition::Greater : X64Condition::NotEqual);
+            return;
+        }
+        const auto rs_reg = allocate_register(rs_addr);
+        const auto rt_reg = allocate_register(rt_addr);
+        const auto rd_reg = allocate_register_w(result);
+        cmp_reg32_reg32(rs_reg, rt_reg);
+        set_reg32_cc(rd_reg, condition);
+        return;
+    }
+
+    dynarec_emit_load_reg64_scratch(R8, R10, rs, rs_width);
+    dynarec_emit_load_reg64_scratch(R9, R10, rt, rt_width);
+    const auto rd_reg = allocate_register_w(result);
+    cmp_reg64_reg64(R8, R9);
+    set_reg32_cc(rd_reg, condition);
+}
+
 void dynarec_emit_slt()
 {
 #ifdef INTERPRET_SLT
     dynarec_emit_interpreter_call((uintptr_t)SLT, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
-
-    cmp_reg32_reg32(rs2, rt2);
-    jne_rj(0);
-    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
-    cmp_reg32_reg32(rs1, rt1);
-    rj_patch(high_differs);
-    set_reg32_cc(rd, X64Condition::Less);
+    dynarec_emit_slt_reg(X64Condition::Less);
 #endif
 }
 
@@ -745,18 +832,7 @@ void dynarec_emit_sltu()
 #ifdef INTERPRET_SLTU
     dynarec_emit_interpreter_call((uintptr_t)SLTU, 0);
 #else
-    int32_t rs1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)g_recomp.dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)g_recomp.dst->f.r.rd);
-
-    cmp_reg32_reg32(rs2, rt2);
-    jne_rj(0);
-    const int32_t high_differs = g_dynarec.assembler.code_length - 1;
-    cmp_reg32_reg32(rs1, rt1);
-    rj_patch(high_differs);
-    set_reg32_cc(rd, X64Condition::Below);
+    dynarec_emit_slt_reg(X64Condition::Below);
 #endif
 }
 

@@ -35,4 +35,3 @@ int32_t lru_register_exc1(int32_t exc1);
 void simplify_access();
 void write_back_registers_for_call();
 void reload_registers_after_call(uintptr_t overwritten = 0);
-void discard_clean_32bit_mappings();

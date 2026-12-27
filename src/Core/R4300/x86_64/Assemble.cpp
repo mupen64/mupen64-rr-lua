@@ -47,6 +47,7 @@ static void finalize_interrupt_delivery(precomp_block *block);
 
 void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
+    dynarec_invalidate_jump_cache();
     g_assembleri.slow_paths.clear();
     g_assembleri.slow_path_code.clear();
     g_assembleri.interrupt_delivery_calls.clear();
@@ -72,8 +73,7 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
 
         if (dest[(jump.mi_addr - dest[0].addr) / 4].reg_cache_infos.need_map)
         {
-            addr_dest = (uintptr_t)&dest[(jump.mi_addr - dest[0].addr) / 4]
-                            .reg_cache_infos.jump_wrapper[0];
+            addr_dest = (uintptr_t)&dest[(jump.mi_addr - dest[0].addr) / 4].reg_cache_infos.jump_wrapper[0];
             uintptr_t stub_addr = (uintptr_t)block->code + real_code_length;
             int32_t disp = (int32_t)(stub_addr - jmp_next);
             put32((uint32_t)disp);
@@ -84,13 +84,13 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
         }
         else
         {
-            uintptr_t target = (uintptr_t)block->code +
-                               (uintptr_t)dest[(jump.mi_addr - dest[0].addr) / 4].local_addr;
+            uintptr_t target = (uintptr_t)block->code + (uintptr_t)dest[(jump.mi_addr - dest[0].addr) / 4].local_addr;
             int32_t disp = (int32_t)(target - jmp_next);
             put32((uint32_t)disp);
         }
     }
     g_dynarec.assembler.code_length = real_code_length;
+    dynarec_invalidate_jump_cache();
 }
 
 void debug()
@@ -351,6 +351,123 @@ void btr_reg32_imm8(int32_t reg, uint8_t bit)
 {
     emit_reg32(0x0FBA, 6, reg);
     put8(bit);
+}
+
+void cmp_m32_reg32_indexed(int32_t index_reg, uintptr_t addr64, int32_t reg32)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), reg32, index_reg, 0, false, 0x39)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    put_bytes(0x41 | ((reg32 & 8) >> 1), 0x39, ((reg32 & 7) << 3) | 3);
+}
+
+void mov_m64_reg64_indexed(int32_t index_reg, uintptr_t addr64, int32_t reg64)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), reg64, index_reg, 0, true, 0x89)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    put_bytes(0x49 | ((reg64 & 8) >> 1), 0x89, ((reg64 & 7) << 3) | 3);
+}
+
+void jmp_m64_indexed(int32_t index_reg, uintptr_t addr64)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), 4, index_reg, 0, false, 0xFF)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    put_bytes(0x41, 0xFF, 0x23);
+}
+
+void mov_reg8_m8_indexed(int32_t reg8, int32_t index_reg, uintptr_t addr64)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), reg8, index_reg, 0, false, 0x8A)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    put_bytes(0x41 | ((reg8 & 8) >> 1), 0x8A, ((reg8 & 7) << 3) | 3);
+}
+
+void or_reg8_m8_indexed(int32_t reg8, int32_t index_reg, uintptr_t addr64)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), reg8, index_reg, 0, false, 0x0A)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    put_bytes(0x41 | ((reg8 & 8) >> 1), 0x0A, ((reg8 & 7) << 3) | 3);
+}
+
+void jae_near_rj(uint32_t saut)
+{
+    put_bytes(0x0F, 0x83);
+    put32(saut);
+}
+
+void jz_near_rj(uint32_t saut)
+{
+    je_near_rj(saut);
+}
+
+void cmovne_reg32_reg32(int32_t dst, int32_t src)
+{
+    emit_reg32(0x0F45, dst, src);
+}
+
+void cmp_reg64_m64(int32_t reg64, void *_m64)
+{
+    emit_fixed_mem(_m64, reg64, true, 0x3B);
+}
+
+void cmp_reg64_imm32(int32_t reg64, int32_t imm32)
+{
+    if (imm32 == 0)
+    {
+        test_reg64(reg64);
+        return;
+    }
+    if (imm32 >= INT8_MIN && imm32 <= INT8_MAX)
+    {
+        put_bytes(0x48 | ((reg64 & 8) >> 3), 0x83, 0xF8 | (reg64 & 7), static_cast<uint8_t>(imm32));
+        return;
+    }
+    put_bytes(0x48 | ((reg64 & 8) >> 3), 0x81, 0xF8 | (reg64 & 7));
+    put32(static_cast<uint32_t>(imm32));
+}
+
+void combine_reg32_pair_to(int32_t dst64, int32_t scratch64, int32_t low, int32_t high)
+{
+    mov_reg32_reg32(dst64, high);
+    put_bytes(0x48 | ((dst64 & 8) >> 3), 0xC1, 0xE0 | (dst64 & 7), 32); // shl dst64, 32
+    mov_reg32_reg32(scratch64, low);
+    put_bytes(0x48 | ((scratch64 & 8) >> 1) | ((dst64 & 8) >> 3), 0x09,
+        0xC0 | ((scratch64 & 7) << 3) | (dst64 & 7)); // or dst64, scratch64
+}
+
+void set_reg8_cc_np(int32_t reg)
+{
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 3));
+    put_bytes(0x0F, 0x9B, 0xC0 | (reg & 7));
+}
+
+void set_reg8_cc_p(int32_t reg)
+{
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 3));
+    put_bytes(0x0F, 0x9A, 0xC0 | (reg & 7));
+}
+
+void set_reg8_cc_be(int32_t reg)
+{
+    if (reg >= 4) put8(0x40 | ((reg & 8) >> 3));
+    put_bytes(0x0F, 0x96, 0xC0 | (reg & 7));
+}
+
+void ror_reg64_imm8(int32_t reg64, uint8_t imm8)
+{
+    put_bytes(0x48 | ((reg64 & 8) >> 3), 0xC1, 0xC8 | (reg64 & 7), imm8);
+}
+
+void mov_reg64_m64_indexed(int32_t dst_reg, int32_t index_reg, uintptr_t addr64)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), dst_reg, index_reg, 0, true, 0x8B)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    put_bytes(0x49 | ((dst_reg & 8) >> 1), 0x8B, ((dst_reg & 7) << 3) | 3);
 }
 
 void combine_reg32_pair(int32_t low, int32_t high)
@@ -1485,8 +1602,7 @@ void mov_preg32pimm32_reg16_r11(int32_t reg32, uintptr_t addr64, int32_t reg16)
 
 void mov_preg32pimm32_reg32(int32_t reg1, uint32_t imm32, int32_t reg2)
 {
-    put_bytes(0x89, 0x80 | reg1 | (reg2 << 3));
-    put32(imm32);
+    emit_base_mem(0x89, reg2, reg1, static_cast<int32_t>(imm32), false);
 }
 
 void mov_preg32pimm32_reg32_r11(int32_t reg1, uintptr_t addr64, int32_t reg2)
@@ -1700,19 +1816,21 @@ void fld_preg32_dword(int32_t reg32)
 
 // --- SSE single-precision emitters (FP JIT port) ---
 // Memory forms address through [reg64] with mod=00; reg64 must be a GPR whose low
-// 3 bits are not 4 (RSP) or 5 (RBP) — always pass EAX (rax). xmm/reg operands 0-7.
-static inline unsigned char sse_modrm_mem(int32_t xmm, int32_t reg64)
+// 3 bits are not 4 (RSP/R12) or 5 (RBP/R13).
+static void sse_mem(uint8_t prefix, uint8_t opcode, int32_t reg, int32_t base, bool rex_w = false)
 {
-    return (unsigned char)((xmm << 3) | reg64);
-}
-static inline unsigned char sse_modrm_reg(int32_t dst, int32_t src)
-{
-    return (unsigned char)(0xC0 | (dst << 3) | src);
+    if (prefix) put8(prefix);
+    const uint8_t rex = 0x40 | (rex_w ? 8 : 0) | ((reg & 8) >> 1) | ((base & 8) >> 3);
+    if (rex != 0x40) put8(rex);
+    put_bytes(0x0F, opcode, ((reg & 7) << 3) | (base & 7));
 }
 
-static void sse_scalar_reg(uint8_t prefix, uint8_t opcode, int32_t dst, int32_t src)
+static void sse_scalar_reg(uint8_t prefix, uint8_t opcode, int32_t dst, int32_t src, bool rex_w = false)
 {
-    put_bytes(prefix, 0x0F, opcode, sse_modrm_reg(dst, src));
+    if (prefix) put8(prefix);
+    const uint8_t rex = 0x40 | (rex_w ? 8 : 0) | ((dst & 8) >> 1) | ((src & 8) >> 3);
+    if (rex != 0x40) put8(rex);
+    put_bytes(0x0F, opcode, 0xC0 | ((dst & 7) << 3) | (src & 7));
 }
 
 void movaps_xmm_xmm(int32_t dst, int32_t src)
@@ -1737,11 +1855,11 @@ void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision)
 
 void movss_xmm_preg64(int32_t xmm, int32_t reg64) // movss xmm, [reg64]
 {
-    put_bytes(0xF3, 0x0F, 0x10, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x10, xmm, reg64);
 }
 void movss_preg64_xmm(int32_t reg64, int32_t xmm) // movss [reg64], xmm
 {
-    put_bytes(0xF3, 0x0F, 0x11, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x11, xmm, reg64);
 }
 void addss_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1749,7 +1867,7 @@ void addss_xmm_xmm(int32_t dst, int32_t src)
 }
 void addss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF3, 0x0F, 0x58, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x58, xmm, reg64);
 }
 void subss_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1757,7 +1875,7 @@ void subss_xmm_xmm(int32_t dst, int32_t src)
 }
 void subss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF3, 0x0F, 0x5C, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x5C, xmm, reg64);
 }
 void mulss_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1765,7 +1883,7 @@ void mulss_xmm_xmm(int32_t dst, int32_t src)
 }
 void mulss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF3, 0x0F, 0x59, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x59, xmm, reg64);
 }
 void divss_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1773,33 +1891,37 @@ void divss_xmm_xmm(int32_t dst, int32_t src)
 }
 void divss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF3, 0x0F, 0x5E, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x5E, xmm, reg64);
 }
 void sqrtss_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF3, 0x0F, 0x51, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x51, xmm, reg64);
 }
 void andps_xmm_xmm(int32_t dst, int32_t src) // andps dst, src (register form, no prefix)
 {
-    put_bytes(0x0F, 0x54, sse_modrm_reg(dst, src));
+    sse_scalar_reg(0, 0x54, dst, src);
 }
 void xorps_xmm_xmm(int32_t dst, int32_t src)
 {
-    put_bytes(0x0F, 0x57, sse_modrm_reg(dst, src));
+    sse_scalar_reg(0, 0x57, dst, src);
 }
 void ucomiss_xmm_xmm(int32_t a, int32_t b) // ucomiss a, b (sets ZF/PF/CF)
 {
-    put_bytes(0x0F, 0x2E, sse_modrm_reg(a, b));
+    sse_scalar_reg(0, 0x2E, a, b);
+}
+void ucomiss_xmm_preg64(int32_t xmm, int32_t reg64)
+{
+    sse_mem(0, 0x2E, xmm, reg64);
 }
 
 // --- SSE double-precision emitters (FP JIT port) ---
 void movsd_xmm_preg64(int32_t xmm, int32_t reg64) // movsd xmm, [reg64]
 {
-    put_bytes(0xF2, 0x0F, 0x10, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x10, xmm, reg64);
 }
 void movsd_preg64_xmm(int32_t reg64, int32_t xmm) // movsd [reg64], xmm
 {
-    put_bytes(0xF2, 0x0F, 0x11, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x11, xmm, reg64);
 }
 void addsd_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1807,7 +1929,7 @@ void addsd_xmm_xmm(int32_t dst, int32_t src)
 }
 void addsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF2, 0x0F, 0x58, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x58, xmm, reg64);
 }
 void subsd_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1815,7 +1937,7 @@ void subsd_xmm_xmm(int32_t dst, int32_t src)
 }
 void subsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF2, 0x0F, 0x5C, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x5C, xmm, reg64);
 }
 void mulsd_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1823,7 +1945,7 @@ void mulsd_xmm_xmm(int32_t dst, int32_t src)
 }
 void mulsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF2, 0x0F, 0x59, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x59, xmm, reg64);
 }
 void divsd_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1831,23 +1953,27 @@ void divsd_xmm_xmm(int32_t dst, int32_t src)
 }
 void divsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF2, 0x0F, 0x5E, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x5E, xmm, reg64);
 }
 void sqrtsd_xmm_preg64(int32_t xmm, int32_t reg64)
 {
-    put_bytes(0xF2, 0x0F, 0x51, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x51, xmm, reg64);
 }
 void andpd_xmm_xmm(int32_t dst, int32_t src)
 {
-    put_bytes(0x66, 0x0F, 0x54, sse_modrm_reg(dst, src));
+    sse_scalar_reg(0x66, 0x54, dst, src);
 }
 void xorpd_xmm_xmm(int32_t dst, int32_t src)
 {
-    put_bytes(0x66, 0x0F, 0x57, sse_modrm_reg(dst, src));
+    sse_scalar_reg(0x66, 0x57, dst, src);
 }
 void ucomisd_xmm_xmm(int32_t a, int32_t b)
 {
-    put_bytes(0x66, 0x0F, 0x2E, sse_modrm_reg(a, b));
+    sse_scalar_reg(0x66, 0x2E, a, b);
+}
+void ucomisd_xmm_preg64(int32_t xmm, int32_t reg64)
+{
+    sse_mem(0x66, 0x2E, xmm, reg64);
 }
 void sqrtsd_xmm_xmm(int32_t dst, int32_t src)
 {
@@ -1873,28 +1999,22 @@ void cvtss2sd_xmm_xmm(int32_t dst, int32_t src)
 }
 void cvtss2sd_xmm_preg64(int32_t xmm, int32_t reg64) // xmm(double) = (double)[reg64](float)
 {
-    put_bytes(0xF3, 0x0F, 0x5A, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF3, 0x5A, xmm, reg64);
 }
 void cvtsd2ss_xmm_preg64(int32_t xmm, int32_t reg64) // xmm(float) = (float)[reg64](double)
 {
-    put_bytes(0xF2, 0x0F, 0x5A, sse_modrm_mem(xmm, reg64));
+    sse_mem(0xF2, 0x5A, xmm, reg64);
 }
 
 // FP -> int conversions (result in a GP reg32). Match the interpreter, which does the
 // same _mm_cvtss_si32 / _mm_cvttss_si32. base must not be RSP/RBP.
 void cvttss2si_reg32_preg64(int32_t dst, int32_t base) // cvttss2si r32, dword [base] (truncate)
 {
-    put8(0xF3);
-    unsigned char rex = 0x40 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1);
-    if (rex != 0x40) put8(rex);
-    put_bytes(0x0F, 0x2C, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF3, 0x2C, dst, base);
 }
 void cvtss2si_reg32_preg64(int32_t dst, int32_t base) // cvtss2si r32, dword [base] (round per MXCSR)
 {
-    put8(0xF3);
-    unsigned char rex = 0x40 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1);
-    if (rex != 0x40) put8(rex);
-    put_bytes(0x0F, 0x2D, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF3, 0x2D, dst, base);
 }
 void mov_preg64_reg32(int32_t base, int32_t src) // mov dword [base], r32 (store). base != RSP/RBP.
 {
@@ -1905,11 +2025,11 @@ void mov_preg64_reg32(int32_t base, int32_t src) // mov dword [base], r32 (store
 // 64-bit-result variants (.L conversions): source is still a 32-bit float (dword), dest is r64.
 void cvttss2si_reg64_preg64(int32_t dst, int32_t base) // cvttss2si r64, dword [base]
 {
-    put_bytes(0xF3, (0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1)), 0x0F, 0x2C, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF3, 0x2C, dst, base, true);
 }
 void cvtss2si_reg64_preg64(int32_t dst, int32_t base) // cvtss2si r64, dword [base]
 {
-    put_bytes(0xF3, (0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1)), 0x0F, 0x2D, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF3, 0x2D, dst, base, true);
 }
 void mov_preg64_reg64(int32_t base, int32_t src) // mov qword [base], r64 (store). base != RSP/RBP.
 {
@@ -1922,14 +2042,11 @@ void cvttsd2si_reg32_xmm(int32_t dst, int32_t xmm)
 }
 void cvttsd2si_reg64_xmm(int32_t dst, int32_t xmm)
 {
-    put_bytes(0xF2, 0x48, 0x0F, 0x2C, sse_modrm_reg(dst, xmm));
+    sse_scalar_reg(0xF2, 0x2C, dst, xmm, true);
 }
 void cvttsd2si_reg32_preg64(int32_t dst, int32_t base) // cvttsd2si r32, qword [base]
 {
-    put8(0xF2);
-    unsigned char rex = 0x40 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1);
-    if (rex != 0x40) put8(rex);
-    put_bytes(0x0F, 0x2C, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF2, 0x2C, dst, base);
 }
 void cvtsd2si_reg32_xmm(int32_t dst, int32_t xmm)
 {
@@ -1937,45 +2054,36 @@ void cvtsd2si_reg32_xmm(int32_t dst, int32_t xmm)
 }
 void cvtsd2si_reg64_xmm(int32_t dst, int32_t xmm)
 {
-    put_bytes(0xF2, 0x48, 0x0F, 0x2D, sse_modrm_reg(dst, xmm));
+    sse_scalar_reg(0xF2, 0x2D, dst, xmm, true);
 }
 void cvtsd2si_reg32_preg64(int32_t dst, int32_t base) // cvtsd2si r32, qword [base]
 {
-    put8(0xF2);
-    unsigned char rex = 0x40 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1);
-    if (rex != 0x40) put8(rex);
-    put_bytes(0x0F, 0x2D, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF2, 0x2D, dst, base);
 }
 void cvttsd2si_reg64_preg64(int32_t dst, int32_t base) // cvttsd2si r64, qword [base]
 {
-    put_bytes(0xF2, (0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1)), 0x0F, 0x2C, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF2, 0x2C, dst, base, true);
 }
 void cvtsd2si_reg64_preg64(int32_t dst, int32_t base) // cvtsd2si r64, qword [base]
 {
-    put_bytes(0xF2, (0x48 | (((dst >> 3) & 1) << 2) | ((base >> 3) & 1)), 0x0F, 0x2D, (((dst & 7) << 3) | (base & 7)));
+    sse_mem(0xF2, 0x2D, dst, base, true);
 }
 // int -> FP (source is an int in [base]; result in xmm). Rounds per MXCSR = FCR31.
 void cvtsi2ss_xmm_preg64(int32_t xmm, int32_t base) // cvtsi2ss xmm, dword [base] (int32->float)
 {
-    put8(0xF3);
-    unsigned char rex = 0x40 | (((xmm >> 3) & 1) << 2) | ((base >> 3) & 1);
-    if (rex != 0x40) put8(rex);
-    put_bytes(0x0F, 0x2A, (((xmm & 7) << 3) | (base & 7)));
+    sse_mem(0xF3, 0x2A, xmm, base);
 }
 void cvtsi2ssq_xmm_preg64(int32_t xmm, int32_t base) // cvtsi2ss xmm, qword [base] (int64->float)
 {
-    put_bytes(0xF3, (0x48 | (((xmm >> 3) & 1) << 2) | ((base >> 3) & 1)), 0x0F, 0x2A, (((xmm & 7) << 3) | (base & 7)));
+    sse_mem(0xF3, 0x2A, xmm, base, true);
 }
 void cvtsi2sd_xmm_preg64(int32_t xmm, int32_t base) // cvtsi2sd xmm, dword [base] (int32->double)
 {
-    put8(0xF2);
-    unsigned char rex = 0x40 | (((xmm >> 3) & 1) << 2) | ((base >> 3) & 1);
-    if (rex != 0x40) put8(rex);
-    put_bytes(0x0F, 0x2A, (((xmm & 7) << 3) | (base & 7)));
+    sse_mem(0xF2, 0x2A, xmm, base);
 }
 void cvtsi2sdq_xmm_preg64(int32_t xmm, int32_t base) // cvtsi2sd xmm, qword [base] (int64->double)
 {
-    put_bytes(0xF2, (0x48 | (((xmm >> 3) & 1) << 2) | ((base >> 3) & 1)), 0x0F, 0x2A, (((xmm & 7) << 3) | (base & 7)));
+    sse_mem(0xF2, 0x2A, xmm, base, true);
 }
 
 void fdiv_preg32_dword(int32_t reg32)

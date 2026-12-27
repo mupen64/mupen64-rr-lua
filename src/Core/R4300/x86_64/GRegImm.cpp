@@ -60,31 +60,6 @@ void dynarec_emit_bgez_test()
 
 void dynarec_emit_branchlink()
 {
-    int32_t r31_64bit = is64((uintptr_t)&g_r4300.reg[31]);
-
-    if (!r31_64bit)
-    {
-        int32_t r31 = allocate_register_w((uintptr_t)&g_r4300.reg[31]);
-
-        mov_reg32_imm32(r31, g_recomp.dst->addr + 8);
-    }
-    else if (r31_64bit == -1)
-    {
-        mov_m32_imm32((uint32_t *)&g_r4300.reg[31], g_recomp.dst->addr + 8);
-        if (g_recomp.dst->addr & 0x80000000)
-            mov_m32_imm32(((uint32_t *)&g_r4300.reg[31]) + 1, 0xFFFFFFFF);
-        else
-            mov_m32_imm32(((uint32_t *)&g_r4300.reg[31]) + 1, 0);
-    }
-    else
-    {
-        int32_t r311 = allocate_64_register1_w((uintptr_t)&g_r4300.reg[31]);
-        int32_t r312 = allocate_64_register2_w((uintptr_t)&g_r4300.reg[31]);
-
-        mov_reg32_imm32(r311, g_recomp.dst->addr + 8);
-        if (g_recomp.dst->addr & 0x80000000)
-            mov_reg32_imm32(r312, 0xFFFFFFFF);
-        else
-            xor_reg32_reg32(r312, r312);
-    }
+    const int32_t r31 = allocate_register_w(reinterpret_cast<uintptr_t>(&g_r4300.reg[31]));
+    mov_reg32_imm32(r31, g_recomp.dst->addr + 8);
 }
