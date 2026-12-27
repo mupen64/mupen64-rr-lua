@@ -729,6 +729,7 @@ static void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_blo
 {
     DynarecAssemblerScope scope{true};
     g_dynarec.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
+    dynarec::AsmJitCode wrapper;
 
     emit(Inst::kIdMov, x86::eax, state_mem(&block->code, 4));
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>(instr->local_addr));
@@ -741,6 +742,7 @@ static void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_blo
     }
 
     emit(Inst::kIdRet);
+    wrapper.finish();
 }
 
 void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
@@ -765,6 +767,6 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 void simplify_access()
 {
     int32_t i;
-    g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    g_recomp.dst->local_addr = dynarec::current_code_length();
     for (i = 0; i < 8; i++) g_recomp.dst->reg_cache_infos.needed_registers[i] = NULL;
 }

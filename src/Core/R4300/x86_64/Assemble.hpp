@@ -95,7 +95,6 @@ uintptr_t dynarec_get_base();
 void debug();
 
 void reserve_code(size_t required);
-void put32(uint32_t dword);
 
 void call_interrupt_delivery();
 void dynarec_emit_interrupt_delivery();

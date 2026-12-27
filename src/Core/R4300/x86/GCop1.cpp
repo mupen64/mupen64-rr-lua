@@ -16,17 +16,13 @@
 
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+using dynarec::bind;
+using dynarec::code_label;
 using dynarec::emit;
+using dynarec::emit_short;
 using dynarec::state_mem;
 
 // COP1 emission helpers
-
-static void patch_jump(uint32_t addr, uint32_t target)
-{
-    int32_t diff = target - addr;
-    assert(-128 <= diff && diff < 128);
-    (*g_dynarec.assembler.inst_pointer)[addr - 1] = (unsigned char)(diff & 0xFF);
-}
 
 static void dynarec_emit_call_noret(void (*fn)())
 {
@@ -46,25 +42,22 @@ static void dynarec_emit_call_noret(void (*fn)())
  */
 static void dynarec_emit_check_float_input_valid(int32_t stackBase)
 {
-    // if abs(x) > largest denormal, goto A
+    const auto valid = code_label();
+    // if abs(x) > largest denormal, goto valid
     emit(Inst::kIdFabs);               // ST(0) = abs(ST(0))
     emit(Inst::kIdFucomi, x86::st(1)); // compare ST(0) <=> ST(1)
     emit(Inst::kIdFstp, x86::st(1));   // pop ST(1)
-    ja_rj(0);
-    uint32_t jump1 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJa, valid);
 
-    // if abs(x) == 0, goto A
+    // if abs(x) == 0, goto valid
     emit(Inst::kIdFldz);                // push zero
     emit(Inst::kIdFucomip, x86::st(1)); // compare ST(0) <=> ST(1), pop
-    je_rj(0);
-    uint32_t jump2 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJe, valid);
 
     for (int32_t i = 0; i < stackBase + 1; i++) emit(Inst::kIdFstp, x86::st(0)); // pop
     dynarec_emit_call_noret(fail_float_input);
 
-    // A:
-    patch_jump(jump1, g_dynarec.assembler.code_length);
-    patch_jump(jump2, g_dynarec.assembler.code_length);
+    bind(valid);
     emit(Inst::kIdFstp, x86::st(0)); // pop
 }
 
@@ -77,16 +70,17 @@ static void dynarec_emit_check_float_input_valid(int32_t stackBase)
  */
 static void dynarec_emit_check_float_output_valid()
 {
-    // if abs(x) > largest denormal, goto DONE
+    const auto done = code_label();
+    const auto fail = code_label();
+    const auto negative = code_label();
+    // if abs(x) > largest denormal, goto done
     emit(Inst::kIdFld, x86::st(1));     // duplicate ST(1)
     emit(Inst::kIdFabs);                // ST(0) = abs(ST(0))
     emit(Inst::kIdFucomip, x86::st(1)); // compare ST(0) <=> ST(1), pop
     emit(Inst::kIdFstp, x86::st(0));    // pop
-    ja_rj(0);
-    uint32_t jump1 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJa, done);
 
-    jp_rj(0); // if unordered (i.e. x is nan), goto FAIL
-    uint32_t jump2 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJp, fail); // if unordered (i.e. x is nan), goto fail
 
     // Replace the (denormal or zero) result by zero (see CHECK_OUTPUT in
     // cop1_helpers.hpp for reasoning)
@@ -94,33 +88,24 @@ static void dynarec_emit_check_float_output_valid()
     emit(Inst::kIdFldz);                // push zero
     emit(Inst::kIdFucomip, x86::st(1)); // compare ST(0) <=> ST(1), pop
 
-    je_rj(0); // if equal (x = 0 or -0), goto DONE
-    uint32_t jump3 = g_dynarec.assembler.code_length;
-
-    ja_rj(0); // if 0 > x, goto NEGATIVE
-    uint32_t jump4 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJe, done);     // if equal (x = 0 or -0), goto done
+    emit_short(Inst::kIdJa, negative); // if 0 > x, goto negative
 
     // POSITIVE:
     emit(Inst::kIdFstp, x86::st(0)); // pop
     emit(Inst::kIdFldz);             // push zero
-    jmp_imm_short(0);                // goto DONE
-    uint32_t jump5 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJmp, done);  // goto done
 
-    // FAIL:
-    patch_jump(jump2, g_dynarec.assembler.code_length);
+    bind(fail);
     emit(Inst::kIdFstp, x86::st(0)); // pop
     dynarec_emit_call_noret(fail_float_output);
 
-    // NEGATIVE:
-    patch_jump(jump4, g_dynarec.assembler.code_length);
+    bind(negative);
     emit(Inst::kIdFstp, x86::st(0)); // pop
     emit(Inst::kIdFldz);             // push zero
     emit(Inst::kIdFchs);             // negate it
 
-    // DONE:
-    patch_jump(jump1, g_dynarec.assembler.code_length);
-    patch_jump(jump3, g_dynarec.assembler.code_length);
-    patch_jump(jump5, g_dynarec.assembler.code_length);
+    bind(done);
 }
 
 /**
@@ -133,14 +118,14 @@ static void dynarec_emit_check_float_conversion_valid()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
+    const auto ok = code_label();
     emit(Inst::kIdFstsw, x86::ax);
     emit(Inst::kIdTest, x86::al, 1); // Invalid Operation bit
-    je_rj(0);                        // jump if not set (i.e. ZF = 1)
-    uint32_t jump1 = g_dynarec.assembler.code_length;
+    emit_short(Inst::kIdJe, ok);     // jump if not set (i.e. ZF = 1)
 
     dynarec_emit_call_noret(fail_float_convert);
 
-    patch_jump(jump1, g_dynarec.assembler.code_length);
+    bind(ok);
 }
 
 static void dynarec_emit_check_result_valid_s()

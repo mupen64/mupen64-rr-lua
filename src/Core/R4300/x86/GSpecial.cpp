@@ -171,15 +171,15 @@ void dynarec_emit_jr()
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFF000));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start & 0xFFFFF000));
-    je_rj(0);
-    const int32_t in_block = g_dynarec.assembler.code_length - 1;
+    const auto in_block = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, in_block);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
     emit(Inst::kIdCall, x86::eax);
 
-    rj_patch(in_block);
+    dynarec::bind(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
@@ -188,11 +188,12 @@ void dynarec_emit_jr()
 
     emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
         1);
-    const auto direct_jump = jne_rj();
+    const auto direct_jump = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, direct_jump);
 
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
     emit(Inst::kIdJmp, x86::eax);
-    rj_patch(direct_jump);
+    dynarec::bind(direct_jump);
 
     emit(Inst::kIdMov, x86::eax,
         x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));
@@ -240,15 +241,15 @@ void dynarec_emit_jalr()
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFF000));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start & 0xFFFFF000));
-    je_rj(0);
-    const int32_t in_block = g_dynarec.assembler.code_length - 1;
+    const auto in_block = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, in_block);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
     emit(Inst::kIdCall, x86::eax);
 
-    rj_patch(in_block);
+    dynarec::bind(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
@@ -257,11 +258,12 @@ void dynarec_emit_jalr()
 
     emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
         1);
-    const auto direct_jump = jne_rj();
+    const auto direct_jump = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, direct_jump);
 
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
     emit(Inst::kIdJmp, x86::eax);
-    rj_patch(direct_jump);
+    dynarec::bind(direct_jump);
 
     emit(Inst::kIdMov, x86::eax,
         x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));

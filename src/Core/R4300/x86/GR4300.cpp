@@ -408,13 +408,13 @@ void dynarec_emit_beq_test()
 void dynarec_emit_branch_test()
 {
     emit(Inst::kIdCmp, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    je_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, skip);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     dynarec_emit_check_interrupt((uint32_t)(g_recomp.dst + (g_recomp.dst - 1)->f.i.immediate));
     jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    rj_patch(skip);
+    dynarec::bind(skip);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + 4);
     dynarec_emit_check_interrupt((uint32_t)(g_recomp.dst + 1));
     jmp(g_recomp.dst->addr + 4);
@@ -423,8 +423,8 @@ void dynarec_emit_branch_test()
 void dynarec_emit_branch_test_out()
 {
     emit(Inst::kIdCmp, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    je_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, skip);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4),
@@ -433,7 +433,7 @@ void dynarec_emit_branch_test_out()
     emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
     emit(Inst::kIdCall, x86::eax);
 
-    rj_patch(skip);
+    dynarec::bind(skip);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + 4);
     dynarec_emit_check_interrupt((uint32_t)(g_recomp.dst + 1));
     jmp(g_recomp.dst->addr + 4);
@@ -447,19 +447,20 @@ void dynarec_emit_branch_test_idle()
     free_register(reg);
 
     emit(Inst::kIdCmp, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    je_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, skip);
 
     emit(Inst::kIdMov, gpd(reg), state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdSub, gpd(reg), state_mem(&core_Count, 4));
     emit(Inst::kIdCmp, gpd(reg), 3);
-    const auto skip_count_update = jbe_rj();
+    const auto skip_count_update = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJbe, skip_count_update);
 
     emit(Inst::kIdAnd, gpd(reg), static_cast<int32_t>(0xFFFFFFFC));
     emit(Inst::kIdAdd, state_mem(&core_Count, 4), gpd(reg));
-    rj_patch(skip_count_update);
+    dynarec::bind(skip_count_update);
 
-    rj_patch(skip);
+    dynarec::bind(skip);
 }
 
 void dynarec_emit_bne_test()
@@ -779,14 +780,14 @@ void dynarec_emit_lui()
 void dynarec_emit_likely_branch_test()
 {
     emit(Inst::kIdCmp, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    je_near_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 4;
+    const auto skip = dynarec::code_label();
+    emit(Inst::kIdJe, skip);
     dynarec_emit_delay_slot();
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     dynarec_emit_check_interrupt((uint32_t)(g_recomp.dst + (g_recomp.dst - 1)->f.i.immediate));
     jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    dynarec_patch_local_je(skip, g_recomp.dst);
+    dynarec::bind(skip);
     dynarec_emit_update_count(g_recomp.dst->addr - 4);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + 4);
     dynarec_emit_check_interrupt((uint32_t)(g_recomp.dst + 1));
@@ -796,8 +797,8 @@ void dynarec_emit_likely_branch_test()
 void dynarec_emit_likely_branch_test_out()
 {
     emit(Inst::kIdCmp, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    je_near_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 4;
+    const auto skip = dynarec::code_label();
+    emit(Inst::kIdJe, skip);
     dynarec_emit_delay_slot();
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
@@ -807,7 +808,7 @@ void dynarec_emit_likely_branch_test_out()
     emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
     emit(Inst::kIdCall, x86::eax);
 
-    dynarec_patch_local_je(skip, g_recomp.dst);
+    dynarec::bind(skip);
     dynarec_emit_update_count(g_recomp.dst->addr - 4);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), g_recomp.dst->addr + 4);
     dynarec_emit_check_interrupt((uint32_t)(g_recomp.dst + 1));

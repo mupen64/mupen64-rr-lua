@@ -41,6 +41,7 @@ namespace
 dynarec::AsmJitCode *g_active_code{};
 std::optional<dynarec::AsmJitCode> g_block_code;
 std::vector<int32_t> g_interrupt_delivery_calls;
+std::optional<asmjit::Label> g_interrupt_delivery_label;
 
 template <typename Assembler> asmjit::Section *current_section(const Assembler &assembler)
 {
@@ -229,6 +230,7 @@ void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     dynarec_invalidate_jump_cache();
     g_interrupt_delivery_calls.clear();
+    g_interrupt_delivery_label.reset();
     dynarec_init_jumps(block_jumps_table, block_jumps_number);
 }
 
@@ -237,6 +239,14 @@ constexpr auto jump_stub_reg = EDX;
 void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
 {
     build_wrappers(dest, start, end, block);
+    if (g_interrupt_delivery_label)
+    {
+        emit(Inst::kIdUd2);
+        block->interrupt_delivery_offset = dynarec::current_code_length();
+        dynarec::bind(*g_interrupt_delivery_label);
+        g_interrupt_delivery_label.reset();
+        dynarec_emit_interrupt_delivery();
+    }
     g_block_code->finish();
     g_block_code->deactivate();
     finalize_interrupt_delivery(block);
@@ -297,11 +307,6 @@ void dynarec::append_code(std::span<const unsigned char> bytes)
     reserve_code(static_cast<size_t>(pos) + bytes.size());
     std::memcpy(*g_dynarec.assembler.inst_pointer + pos, bytes.data(), bytes.size());
     g_dynarec.assembler.code_length = pos + static_cast<int32_t>(bytes.size());
-}
-
-void put32(uint32_t value)
-{
-    dynarec::append_code({reinterpret_cast<const unsigned char *>(&value), sizeof(value)});
 }
 
 uintptr_t dynarec_get_base()
@@ -538,6 +543,13 @@ static void patch_rel32(int32_t disp_pos, int32_t target)
 
 void call_interrupt_delivery()
 {
+    if (g_recomp.dst_block && !g_recomp.dst_block->interrupt_delivery_offset && dynarec::active_assembler())
+    {
+        if (!g_interrupt_delivery_label) g_interrupt_delivery_label = dynarec::code_label();
+        emit(Inst::kIdCall, *g_interrupt_delivery_label);
+        return;
+    }
+
     // This stub can live in an earlier fragment of the same executable block.
     // Patch these block-relative calls after placing the new fragment.
     call_near_rj(0);

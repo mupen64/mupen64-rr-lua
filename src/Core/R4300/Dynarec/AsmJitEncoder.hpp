@@ -51,6 +51,14 @@ template <typename Assembler> unsigned char *encoder_data(Assembler &assembler)
         return assembler.bufferData();
 }
 
+template <typename Assembler> void embed_u64(Assembler &assembler, uint64_t value)
+{
+    if constexpr (requires { assembler.embed_uint64(value); })
+        check_asmjit(assembler.embed_uint64(value));
+    else
+        check_asmjit(assembler.embedUInt64(value));
+}
+
 class AsmJitEncoder
 {
   public:
@@ -101,20 +109,16 @@ AsmJitEncoder &instruction_encoder();
 void append_code(std::span<const unsigned char> bytes);
 asmjit::x86::Mem state_mem(const void *addr, uint32_t size);
 
-#if defined(_M_X64) || defined(__x86_64__)
 asmjit::x86::Assembler *active_assembler();
 int32_t current_code_length();
-#endif
 
 template <typename... Operands> void emit(asmjit::InstId id, const Operands &...operands)
 {
-#if defined(_M_X64) || defined(__x86_64__)
     if (auto *assembler = active_assembler())
     {
         check_asmjit(assembler->emit(id, operands...));
         return;
     }
-#endif
     append_code(instruction_encoder().encode(id, operands...));
 }
 } // namespace dynarec

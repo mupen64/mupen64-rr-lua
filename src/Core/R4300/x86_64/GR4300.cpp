@@ -702,8 +702,7 @@ static void dynarec_emit_jump_out_to(uint32_t target)
     // The runtime linker fills in the pointer immediately following the indirect jump.
     bind(trampoline);
     emit(Inst::kIdJmp, x86::qword_ptr(x86::rip));
-    put32(0);
-    put32(0);
+    dynarec::embed_u64(*dynarec::active_assembler(), 0);
 }
 
 void dynarec_emit_check_interrupt_reg() // addr is in EAX

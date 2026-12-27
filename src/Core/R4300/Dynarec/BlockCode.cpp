@@ -14,6 +14,7 @@
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #elif defined(_M_IX86) || defined(__i386__)
+#include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 #endif
 
@@ -103,8 +104,8 @@ void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *sou
     g_dynarec.assembler.inst_pointer = &block.code;
     dynarec_init_assembler(block.jumps_table, block.jumps_number);
     init_cache(block.block + start);
-#if defined(_M_X64) || defined(__x86_64__)
     dynarec::begin_asmjit_block();
+#if defined(_M_X64) || defined(__x86_64__)
     analyze_block_liveness(source, block, start);
 #else
     (void)source;
@@ -115,11 +116,9 @@ void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word)
 {
     g_recomp.dst = &instruction;
     g_recomp.src = word;
-#if defined(_M_X64) || defined(__x86_64__)
     instruction.local_addr = dynarec::current_code_length();
+#if defined(_M_X64) || defined(__x86_64__)
     begin_instruction_cop1_state();
-#else
-    instruction.local_addr = g_dynarec.assembler.code_length;
 #endif
 }
 
@@ -133,11 +132,7 @@ void dynarec_begin_delay_slot_instruction()
 void dynarec_emit_block_end(precomp_instr &instruction)
 {
     g_recomp.dst = &instruction;
-#if defined(_M_X64) || defined(__x86_64__)
     instruction.local_addr = dynarec::current_code_length();
-#else
-    instruction.local_addr = g_dynarec.assembler.code_length;
-#endif
     dynarec_emit_fin_block();
 }
 
@@ -148,11 +143,7 @@ void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, in
 #endif
     free_all_registers();
     const auto previous_length = block.code_length;
-#if defined(_M_X64) || defined(__x86_64__)
     const auto body_end = dynarec::current_code_length();
-#else
-    const auto body_end = g_dynarec.assembler.code_length;
-#endif
     dynarec_finalize_code(block.block, start, end, &block);
     block.code_length = g_dynarec.assembler.code_length;
     block.max_code_length = g_dynarec.assembler.max_code_length;
