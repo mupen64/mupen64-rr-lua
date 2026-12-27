@@ -12,17 +12,23 @@
 #include <QList>
 #include <QMetaObject>
 #include <QQmlListProperty>
+#include <QSignalBlocker>
 #include <QVariant>
+#include <QVariantMap>
 
 #include <lua.hpp>
 
 #include <EmuContext.hpp>
+#include <EmuShortcutTracker.hpp>
 #include <Models/EmuActionManager.hpp>
 #include <Models/EmuActionParam.hpp>
 #include <Models/EmuMenu.hpp>
+#include <Models/EmuShortcut.hpp>
 
+#include "LuaHotkey.hpp"
 #include "LuaInternal.hpp"
 #include "LuaRealm.hpp"
+#include "LuaUtils.hpp"
 
 namespace
 {
@@ -33,6 +39,12 @@ bool queryBool(const sol::main_protected_function &func)
 {
     const sol::protected_function_result result = func();
     return result.valid() && result.get_type() == sol::type::boolean && result.get<bool>();
+}
+
+// Prints the error if a callback failed.
+void reportError(LuaRealm &realm, const sol::protected_function_result &result)
+{
+    if (!result.valid()) realm.logScriptError(result.get<sol::error>());
 }
 
 // The functions below run on the GUI thread.
@@ -177,6 +189,26 @@ bool LuaAction::queryActive() const
     return getActive.valid() && queryBool(getActive);
 }
 
+bool LuaAction::acceptsArgs(const LuaActionArgs &args) const
+{
+    if (params.empty()) return true;
+    if (args.size() != static_cast<qsizetype>(params.size())) return false;
+
+    for (const LuaActionParam &param : params)
+    {
+        const auto arg = args.constFind(param.key);
+        if (arg == args.cend()) return false;
+        if (!param.validator.valid()) continue;
+
+        // validators return an error message to refuse the argument
+        const sol::main_protected_function validator(owner->state(), param.validator, owner->messageHandler());
+        const sol::protected_function_result result = validator(*arg);
+        if (!result.valid()) continue;
+        if (const auto type = result.get_type(); type == sol::type::string || type == sol::type::number) return false;
+    }
+    return true;
+}
+
 // LuaActionRegistry
 // ============================================
 
@@ -190,7 +222,9 @@ bool LuaActionRegistry::add(std::shared_ptr<LuaAction> action, const LuaActionPl
 
     const bool added = LuaInternal::onGui([&] {
         action->action = createAction(*action, placement, text, enabled, active);
-        return !action->action.isNull();
+        if (!action->action) return false;
+        connectGui(action);
+        return true;
     });
     if (added) m_actions.insert(action->key, std::move(action));
     return added;
@@ -251,6 +285,114 @@ void LuaActionRegistry::refreshEnabled(const QString &filter)
 void LuaActionRegistry::refreshActive(const QString &filter)
 {
     pushValues(matching(filter), &LuaAction::queryActive, &EmuAction::setActive);
+}
+
+void LuaActionRegistry::invoke(
+    const std::shared_ptr<LuaAction> &action, bool up, bool releaseOnRepress, const LuaActionArgs &args)
+{
+    if (!action->acceptsArgs(args) || !action->queryEnabled()) return;
+    // the callbacks above can remove the action
+    if (find(action->key) != action) return;
+
+    if (up || (releaseOnRepress && action->pressed && action->onRelease.valid()))
+    {
+        dropMenuLatch(*action);
+        release(*action);
+        return;
+    }
+
+    if (action->onPress.valid())
+    {
+        LuaRealm &owner = *action->owner;
+        sol::table table(owner.state(), sol::new_table{0, static_cast<int>(args.size())});
+        for (const auto &[key, value] : args.asKeyValueRange()) table.raw_set(key, value);
+        reportError(owner, action->onPress(table));
+    }
+    action->pressed = true;
+}
+
+void LuaActionRegistry::setLockedHotkeys(std::optional<std::vector<Hotkey>> hotkeys)
+{
+    if (hotkeys == m_lockedHotkeys) return;
+
+    LuaInternal::onGui([&] {
+        const EmuActionManager *manager = EmuActionManager::instance();
+        EmuShortcutTracker *tracker = manager ? manager->tracker() : nullptr;
+        if (!tracker) return;
+        if (!hotkeys)
+        {
+            tracker->unlock();
+            return;
+        }
+        // keeps unset shortcuts, which lock nothing, as an empty list would lock everything
+        std::vector<std::unique_ptr<EmuShortcut>> shortcuts;
+        shortcuts.reserve(hotkeys->size());
+        for (const Hotkey &hotkey : *hotkeys) shortcuts.push_back(LuaInternal::toShortcut(hotkey));
+        tracker->lock(std::move(shortcuts));
+    });
+    m_lockedHotkeys = std::move(hotkeys);
+}
+
+const std::optional<std::vector<Hotkey>> &LuaActionRegistry::lockedHotkeys() const
+{
+    return m_lockedHotkeys;
+}
+
+void LuaActionRegistry::connectGui(const std::shared_ptr<LuaAction> &action)
+{
+    // weak, so that presses still queued when the action is removed do nothing
+    const std::weak_ptr<LuaAction> weak = action;
+    connect(
+        action->action, &EmuAction::pressed, this,
+        [this, weak](const QVariantMap &values) {
+            const auto action = weak.lock();
+            if (!action) return;
+            LuaActionArgs args;
+            for (const auto &[key, value] : values.asKeyValueRange()) args.insert(key, value.toString());
+            onGuiPressed(action, args);
+        },
+        Qt::QueuedConnection);
+    connect(
+        action->action, &EmuAction::released, this,
+        [this, weak] {
+            if (const auto action = weak.lock()) onGuiReleased(action);
+        },
+        Qt::QueuedConnection);
+}
+
+void LuaActionRegistry::onGuiPressed(const std::shared_ptr<LuaAction> &action, const LuaActionArgs &args)
+{
+    const bool wasPressed = action->pressed;
+    invoke(action, false, true, args);
+    // the press was refused, so a menu has nothing to hold
+    if (!wasPressed && !action->pressed) dropMenuLatch(*action);
+}
+
+void LuaActionRegistry::onGuiReleased(const std::shared_ptr<LuaAction> &action)
+{
+    if (action->pressed) release(*action);
+}
+
+void LuaActionRegistry::release(LuaAction &action)
+{
+    action.pressed = false;
+    if (action.onRelease.valid()) reportError(*action.owner, action.onRelease());
+}
+
+void LuaActionRegistry::dropMenuLatch(const LuaAction &action)
+{
+    // menus only hold actions that need a release
+    EmuContext *context = EmuContext::instance();
+    if (!context || !action.onRelease.valid()) return;
+
+    const auto drop = [guiAction = action.action] {
+        EmuActionManager *manager = EmuActionManager::instance();
+        if (!manager || !guiAction || !manager->takeLatch(guiAction)) return;
+        // the Lua side is already released, and may have been pressed again since
+        const QSignalBlocker blocker(guiAction);
+        guiAction->release();
+    };
+    QMetaObject::invokeMethod(context, drop, Qt::QueuedConnection);
 }
 
 std::vector<std::shared_ptr<LuaAction>> LuaActionRegistry::matching(const QString &filter) const

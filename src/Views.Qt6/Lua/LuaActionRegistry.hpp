@@ -6,10 +6,12 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <QHash>
+#include <QMap>
 #include <QObject>
 #include <QPointer>
 #include <QString>
@@ -18,10 +20,14 @@
 #include <sol/sol.hpp>
 
 #include <Common.Views/ActionManager.hpp>
+#include <Common.Views/Hotkey.hpp>
 
 #include <Models/EmuAction.hpp>
 
 class LuaRealm;
+
+/** @brief The arguments for an action's parameters, by key. */
+using LuaActionArgs = QMap<QString, QString>;
 
 /** @brief A parameter of a script's action. */
 struct LuaActionParam
@@ -67,12 +73,21 @@ struct LuaAction
     /** @brief The GUI side; only dereference it on the GUI thread. */
     QPointer<EmuAction> action;
 
+    /** @brief Whether the action was pressed and hasn't been released since; only used if `onRelease` is set. */
+    bool pressed{};
+
     /** @brief Calls `getDisplayName`; gives `fallbackName` if it is unset, fails, or returns no text. */
     QString queryDisplayName() const;
     /** @brief Calls `getEnabled`; true if it is unset, false if it fails or returns a non-boolean. */
     bool queryEnabled() const;
     /** @brief Calls `getActive`; false if it is unset, fails, or returns a non-boolean. */
     bool queryActive() const;
+
+    /**
+     * @brief Whether `args` has exactly the keys of `params`, and passes their validators.
+     * @note Always true without parameters. A validator that fails accepts its argument, as on Windows.
+     */
+    bool acceptsArgs(const LuaActionArgs &args) const;
 };
 
 /**
@@ -113,10 +128,44 @@ class LuaActionRegistry : public QObject
     /** @brief Updates the GUI with the current active states of the script actions matching a filter. */
     void refreshActive(const QString &filter);
 
+    /**
+     * @brief Presses or releases a script action, running its callbacks before returning; doesn't wait for the GUI.
+     *
+     * Does nothing if the arguments aren't accepted or `getEnabled` gives false. Callback errors go to the console.
+     * @param up Releases the action, even if it isn't pressed.
+     * @param releaseOnRepress Whether pressing an action that is already pressed releases it instead.
+     */
+    void invoke(const std::shared_ptr<LuaAction> &action, bool up, bool releaseOnRepress, const LuaActionArgs &args);
+
+    /**
+     * @brief Locks hotkeys for every script, replacing any previous lock; doesn't wait for the GUI if nothing changes.
+     * @param hotkeys Locks only shortcuts that conflict with these; if empty, locks all of them. Null unlocks.
+     */
+    void setLockedHotkeys(std::optional<std::vector<Hotkey>> hotkeys);
+    /** @brief The hotkeys last passed to setLockedHotkeys(); doesn't use the GUI. */
+    const std::optional<std::vector<Hotkey>> &lockedHotkeys() const;
+
   private:
+    /** @brief Queues presses and releases from the GUI to the Lua thread; call on the GUI thread. */
+    void connectGui(const std::shared_ptr<LuaAction> &action);
+
+    /** @brief Handles a press from the GUI, which releases the action if a script already pressed it. */
+    void onGuiPressed(const std::shared_ptr<LuaAction> &action, const LuaActionArgs &args);
+
+    /** @brief Handles a release from the GUI, even if the action was disabled since; ignored if it isn't pressed. */
+    void onGuiReleased(const std::shared_ptr<LuaAction> &action);
+
+    /** @brief Marks an action as released and calls `onRelease`. */
+    void release(LuaAction &action);
+
+    /** @brief Queues the end of a menu's hold on an action, after it was released without the menu. */
+    void dropMenuLatch(const LuaAction &action);
+
     /** @brief The script actions matching a filter, in the order they were added. */
     std::vector<std::shared_ptr<LuaAction>> matching(const QString &filter) const;
 
     // Shared, so that an action can be removed while one of its callbacks is running.
     QHash<QString, std::shared_ptr<LuaAction>> m_actions;
+    // Kept as scripts passed them, as some can't be converted to shortcuts and back.
+    std::optional<std::vector<Hotkey>> m_lockedHotkeys;
 };
