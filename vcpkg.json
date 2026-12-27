@@ -2,10 +2,11 @@
   "dependencies": [
     {
       "name": "ffmpeg",
-      "features": [
-        "avcodec",
-        "avformat"
-      ]
+      "features": ["avcodec", "avformat"]
+    },
+    {
+      "name": "asmjit",
+      "platform": "x64 | x86"
     },
     "catch2",
     "libdeflate",
@@ -13,9 +14,7 @@
     "nlohmann-json",
     {
       "name": "spdlog",
-      "features": [
-        "wchar"
-      ],
+      "features": ["wchar"],
       "platform": "windows"
     },
     {

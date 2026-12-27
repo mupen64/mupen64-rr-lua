@@ -25,6 +25,16 @@
 #include <utility>
 #include <vector>
 
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using dynarec::indexed_mem;
+using dynarec::state_mem;
+using x86::gpb;
+using x86::gpd;
+using x86::gpq;
+using x86::gpw;
+
 namespace
 {
 struct JumpDispatcher
@@ -141,8 +151,8 @@ static void dynarec_mem_invalidate()
 static void dynarec_emit_memory_handler_lookup(MemoryHandler *table)
 {
     mov_reg32_reg32(R9, R8);
-    shr_reg32_imm8(R9, 16);
-    mov_reg32_preg32x4pimm64(R9, R9, reinterpret_cast<uintptr_t>(table));
+    emit(Inst::kIdShr, x86::r9d, 16);
+    emit(Inst::kIdMov, x86::r9, indexed_mem(reinterpret_cast<uintptr_t>(table), R9, 8, 3, R10));
 }
 
 static MemoryHelpers build_memory_helpers()
@@ -160,22 +170,22 @@ static MemoryHelpers build_memory_helpers()
         for (auto &handlers : *group)
         {
             handlers.entry = code + g_dynarec.assembler.code_length;
-            mov_m64_reg64(&g_dynarec.runtime.return_address, ESP);
+            emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.return_address, 8), x86::rsp);
             dynarec_emit_memory_handler_lookup(handlers.table);
-            jmp_reg64(R9);
+            emit(Inst::kIdJmp, x86::r9);
         }
     }
 
     helpers.invalidate = code + g_dynarec.assembler.code_length;
     mov_reg64_imm64(R9, reinterpret_cast<uintptr_t>(dynarec_mem_invalidate));
     helpers.call_r9 = code + g_dynarec.assembler.code_length;
-    mov_m64_reg64(&g_dynarec.runtime.return_address, ESP);
-    jmp_reg64(R9);
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.return_address, 8), x86::rsp);
+    emit(Inst::kIdJmp, x86::r9);
 
     helpers.cop1_unusable = code + g_dynarec.assembler.code_length;
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
     call_reg64(EAX);
-    ud2();
+    emit(Inst::kIdUd2);
 
     assert(g_dynarec.assembler.code_length <= capacity);
     g_dynarec.assembler = saved_assembler;
@@ -252,12 +262,12 @@ static void dynarec_emit_check_invalidate(int32_t address_reg = EAX)
     // g_r4300.address so fast-path stores don't dirty that hot cache line.
     const int32_t page_reg = address_reg == R9 ? R10 : R9;
     mov_reg32_reg32(page_reg, address_reg);
-    shr_reg32_imm8(page_reg, 12);
-    cmp_preg32pimm32_imm8_r11(page_reg, (uintptr_t)g_r4300.invalid_code, 0);
+    emit(Inst::kIdShr, gpd(page_reg), 12);
+    emit(Inst::kIdCmp, indexed_mem((uintptr_t)g_r4300.invalid_code, page_reg, 1), 0);
     je_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
     const int32_t continuation = g_dynarec.assembler.code_length;
-    mov_m32_reg32(&g_r4300.address, address_reg);
+    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), gpd(address_reg));
     write_back_registers_for_call();
     const auto &entry = memory_helpers().invalidate;
     if (entry)
@@ -280,22 +290,19 @@ int32_t dynarec_emit_not_compiled_stubs(precomp_instr *first, int32_t count)
     constexpr int32_t stub_size = 5;
     const auto first_return = g_dynarec.assembler.code_length + stub_size;
     reserve_code(g_dynarec.assembler.code_length + static_cast<size_t>(count) * stub_size);
-    for (int32_t i = 0; i < count; ++i)
-    {
-        put8(0xE8);
-        put32((count - i - 1) * stub_size);
-    }
+    for (int32_t i = 0; i < count; ++i) call_near_rj((count - i - 1) * stub_size);
 
-    pop_reg32(EAX);
-    lea_reg64_rip_relative(ECX, first_return - (g_dynarec.assembler.code_length + 7));
-    sub_reg32_reg32(EAX, ECX);
-    imul_reg32_imm32(EAX, 0xCCCCCCCDu * static_cast<uint32_t>(sizeof(precomp_instr)));
+    emit(Inst::kIdPop, x86::rax);
+    emit(Inst::kIdLea, x86::rcx, x86::ptr(x86::rip, first_return - (g_dynarec.assembler.code_length + 7)));
+    emit(Inst::kIdSub, x86::eax, x86::ecx);
+    emit(Inst::kIdImul, x86::eax, x86::eax,
+        static_cast<int32_t>(0xCCCCCCCDu * static_cast<uint32_t>(sizeof(precomp_instr))));
     mov_reg64_imm64(ECX, reinterpret_cast<uintptr_t>(first));
-    add_reg64_reg64(EAX, ECX);
-    mov_m64_reg64(&g_r4300.PC, EAX);
+    emit(Inst::kIdAdd, x86::rax, x86::rcx);
+    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 8), x86::rax);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(NOTCOMPILED));
     call_reg64(EAX);
-    ud2();
+    emit(Inst::kIdUd2);
     return stub_size;
 }
 
@@ -308,42 +315,42 @@ void dynarec_emit_link_subblock()
 void dynarec_emit_debug()
 {
     // free_all_registers();
-    mov_m64_reg64((void *)&g_codegeni.eax, EAX);
-    mov_m64_reg64((void *)&g_codegeni.ebx, EBX);
-    mov_m64_reg64((void *)&g_codegeni.ecx, ECX);
-    mov_m64_reg64((void *)&g_codegeni.edx, EDX);
-    mov_m64_reg64((void *)&g_codegeni.esp, ESP);
-    mov_m64_reg64((void *)&g_codegeni.ebp, EBP);
-    mov_m64_reg64((void *)&g_codegeni.esi, ESI);
-    mov_m64_reg64((void *)&g_codegeni.edi, EDI);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.eax, 8), x86::rax);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.ebx, 8), x86::rbx);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.ecx, 8), x86::rcx);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.edx, 8), x86::rdx);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.esp, 8), x86::rsp);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.ebp, 8), x86::rbp);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.esi, 8), x86::rsi);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.edi, 8), x86::rdi);
 
     mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
-    mov_m32_imm32((void *)(&g_r4300.vr_op), (uintptr_t)(g_recomp.src));
+    emit(Inst::kIdMov, state_mem(&g_r4300.vr_op, 4), (uintptr_t)(g_recomp.src));
     mov_reg64_imm64(EAX, (uintptr_t)debug);
     call_reg64(EAX);
 
-    mov_reg64_m64(EAX, (void *)&g_codegeni.eax);
-    mov_reg64_m64(EBX, (void *)&g_codegeni.ebx);
-    mov_reg64_m64(ECX, (void *)&g_codegeni.ecx);
-    mov_reg64_m64(EDX, (void *)&g_codegeni.edx);
-    mov_reg64_m64(ESP, (void *)&g_codegeni.esp);
-    mov_reg64_m64(EBP, (void *)&g_codegeni.ebp);
-    mov_reg64_m64(ESI, (void *)&g_codegeni.esi);
-    mov_reg64_m64(EDI, (void *)&g_codegeni.edi);
+    emit(Inst::kIdMov, x86::rax, state_mem(&g_codegeni.eax, 8));
+    emit(Inst::kIdMov, x86::rbx, state_mem(&g_codegeni.ebx, 8));
+    emit(Inst::kIdMov, x86::rcx, state_mem(&g_codegeni.ecx, 8));
+    emit(Inst::kIdMov, x86::rdx, state_mem(&g_codegeni.edx, 8));
+    emit(Inst::kIdMov, x86::rsp, state_mem(&g_codegeni.esp, 8));
+    emit(Inst::kIdMov, x86::rbp, state_mem(&g_codegeni.ebp, 8));
+    emit(Inst::kIdMov, x86::rsi, state_mem(&g_codegeni.esi, 8));
+    emit(Inst::kIdMov, x86::rdi, state_mem(&g_codegeni.edi, 8));
 }
 
 void dynarec_emit_interpreter_call(uintptr_t addr, int32_t jump)
 {
     free_all_registers();
     simplify_access();
-    if (jump) mov_m8_imm8(&g_r4300.dynarec_interp, 1);
+    if (jump) emit(Inst::kIdMov, state_mem(&g_r4300.dynarec_interp, 1), 1);
     if (g_recomp.dst_block) mov_m64_imm64(&g_r4300.actual, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
     mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(g_recomp.dst));
     mov_reg64_imm64(EAX, addr);
     call_reg64(EAX);
     if (jump)
     {
-        mov_m8_imm8(&g_r4300.dynarec_interp, 0);
+        emit(Inst::kIdMov, state_mem(&g_r4300.dynarec_interp, 1), 0);
         mov_reg64_imm64(EAX, (uintptr_t)dynarec_jump);
         call_reg64(EAX);
     }
@@ -351,23 +358,23 @@ void dynarec_emit_interpreter_call(uintptr_t addr, int32_t jump)
 
 void dynarec_emit_update_count(uint32_t addr)
 {
-    mov_reg32_imm32(EAX, addr);
-    sub_reg32_m32(EAX, (void *)(&g_r4300.last_addr));
-    shr_reg32_imm8(EAX, 1);
-    add_reg32_m32(EAX, (void *)(&core_Count));
-    mov_m32_reg32((void *)(&core_Count), EAX);
+    emit(Inst::kIdMov, x86::eax, addr);
+    emit(Inst::kIdSub, x86::eax, state_mem(&g_r4300.last_addr, 4));
+    emit(Inst::kIdShr, x86::eax, 1);
+    emit(Inst::kIdAdd, x86::eax, state_mem(&core_Count, 4));
+    emit(Inst::kIdMov, state_mem(&core_Count, 4), x86::eax);
 }
 
 void dynarec_emit_delay_slot()
 {
     const bool nop = dynarec_delay_slot_is_nop();
-    if (!nop) mov_m8_imm8(&g_r4300.delay_slot, 1);
+    if (!nop) emit(Inst::kIdMov, state_mem(&g_r4300.delay_slot, 1), 1);
     dynarec_compile_delay_slot();
 
     free_all_registers();
     dynarec_emit_update_count(g_recomp.dst->addr + 4);
 
-    if (!nop) mov_m8_imm8(&g_r4300.delay_slot, 0);
+    if (!nop) emit(Inst::kIdMov, state_mem(&g_r4300.delay_slot, 1), 0);
 }
 
 void dynarec_emit_ni()
@@ -380,8 +387,8 @@ void dynarec_emit_reserved()
 
 void dynarec_emit_check_interrupt(uintptr_t instr_structure)
 {
-    mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
-    cmp_reg32_m32(EAX, (void *)&core_Count);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
+    emit(Inst::kIdCmp, x86::eax, state_mem(&core_Count, 4));
     ja_rj(0);
     int32_t skip = g_dynarec.assembler.code_length - 1;
     mov_m64_imm64((void *)(&g_r4300.PC), instr_structure);
@@ -393,8 +400,8 @@ void dynarec_emit_check_interrupt(uintptr_t instr_structure)
 static void dynarec_emit_check_interrupt_out(uint32_t addr)
 {
     // Callers run dynarec_emit_update_count right before this, leaving core_Count in EAX.
-    mov_m32_imm32(&g_r4300.last_addr, addr);
-    cmp_reg32_m32(EAX, &g_r4300.next_interrupt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), addr);
+    emit(Inst::kIdCmp, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     jb_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
     call_interrupt_delivery();
@@ -404,40 +411,41 @@ static void dynarec_emit_check_interrupt_out(uint32_t addr)
 void dynarec_emit_interrupt_delivery()
 {
     // Use R13 (callee-saved, free after register flush) so branch_result_reg (R12) survives.
-    pop_reg32(R13);
-    mov_eax_memoffs32(&g_r4300.last_addr);
-    mov_memoffs32_eax(&g_codegeni.fake_instr.addr);
+    emit(Inst::kIdPop, x86::r13);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.last_addr, 4));
+    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
-    jmp_reg64(R13);
+    emit(Inst::kIdJmp, x86::r13);
 }
 
 // RCX points to the instruction and RDX points to the block.
 static void dynarec_emit_jump_to_slot()
 {
     constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
-    cmp_preg32pimm32_imm8(ECX, cache_offset + offsetof(reg_cache_struct, need_map), 0);
+    emit(Inst::kIdCmp, x86::ptr(x86::rcx, static_cast<int32_t>(cache_offset + offsetof(reg_cache_struct, need_map)), 1),
+        0);
     je_rj(0);
     const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
-    lea_reg64_reg64_imm32(EAX, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
-    jmp_reg64(EAX);
+    emit(Inst::kIdLea, x86::rax, x86::ptr(x86::rcx, cache_offset + offsetof(reg_cache_struct, jump_wrapper), 0));
+    emit(Inst::kIdJmp, x86::rax);
 
     rj_patch(unmapped_entry);
-    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, code));
-    mov_reg32_preg32pimm32(EDX, ECX, offsetof(precomp_instr, local_addr));
-    add_reg64_reg64(EAX, EDX);
-    jmp_reg64(EAX);
+    emit(Inst::kIdMov, x86::rax, x86::ptr(x86::rdx, offsetof(precomp_block, code), 8));
+    emit(Inst::kIdMov, x86::edx, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(precomp_instr, local_addr)), 4));
+    emit(Inst::kIdAdd, x86::rax, x86::rdx);
+    emit(Inst::kIdJmp, x86::rax);
 }
 
 static void dynarec_emit_dispatch_interrupt_check()
 {
-    mov_m32_reg32(&g_r4300.last_addr, EBX);
-    mov_reg32_m32(R10, &g_r4300.next_interrupt);
-    cmp_reg32_m32(R10, &core_Count);
+    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
+    emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
+    emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
     ja_rj(0);
     const int32_t no_interrupt = g_dynarec.assembler.code_length - 1;
-    mov_m32_reg32(&g_codegeni.fake_instr.addr, EBX);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
@@ -448,11 +456,11 @@ static void dynarec_emit_jump_cache_offset(int32_t dst_reg, int32_t scratch_reg)
 {
     // Map aligned guest PC in EBX to byte offset ((EBX << 2) ^ (EBX >> 10)) & 0xFFF0.
     mov_reg32_reg32(dst_reg, EBX);
-    shl_reg32_imm8(dst_reg, 2);
+    emit(Inst::kIdShl, gpd(dst_reg), 2);
     mov_reg32_reg32(scratch_reg, EBX);
-    shr_reg32_imm8(scratch_reg, 10);
-    xor_reg32_reg32(dst_reg, scratch_reg);
-    and_reg32_imm32(dst_reg, jump_cache_offset_mask);
+    emit(Inst::kIdShr, gpd(scratch_reg), 10);
+    emit(Inst::kIdXor, gpd(dst_reg), gpd(scratch_reg));
+    emit(Inst::kIdAnd, gpd(dst_reg), static_cast<int32_t>(jump_cache_offset_mask));
 }
 
 static JumpDispatcher build_jump_dispatcher()
@@ -472,7 +480,7 @@ static JumpDispatcher build_jump_dispatcher()
     const auto entries_base = reinterpret_cast<uintptr_t>(g_jump_cache.entries);
     const auto invalid_code_base = reinterpret_cast<uintptr_t>(g_r4300.invalid_code);
 
-    cmp_m32_imm8(&g_r4300.skip_jump, 0);
+    emit(Inst::kIdCmp, state_mem(&g_r4300.skip_jump, 4), 0);
     jne_near_rj(0);
     const int32_t pending_exception = g_dynarec.assembler.code_length - 4;
 
@@ -480,23 +488,23 @@ static JumpDispatcher build_jump_dispatcher()
     // Only aligned, compiled RDRAM entries are cached, so a guest_addr + epoch match
     // only needs to verify that neither the page nor its KSEG0/KSEG1 alias was invalidated.
     dynarec_emit_jump_cache_offset(EAX, ECX);
-    cmp_m32_reg32_indexed(EAX, entries_base + offsetof(JumpCacheEntry, guest_addr), EBX);
+    emit(Inst::kIdCmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), EAX, 4), x86::ebx);
     jne_rj(0);
     const int32_t miss_addr = g_dynarec.assembler.code_length - 1;
-    mov_reg32_m32(EDX, &g_jump_cache.epoch);
-    cmp_m32_reg32_indexed(EAX, entries_base + offsetof(JumpCacheEntry, epoch), EDX);
+    emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
+    emit(Inst::kIdCmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), EAX, 4), x86::edx);
     jne_rj(0);
     const int32_t miss_epoch = g_dynarec.assembler.code_length - 1;
 
     mov_reg32_reg32(ECX, EBX);
-    shr_reg32_imm8(ECX, 12);
-    mov_reg8_m8_indexed(EDX, ECX, invalid_code_base);
-    xor_reg32_imm32(ECX, alias_bit >> 12);
-    or_reg8_m8_indexed(EDX, ECX, invalid_code_base);
+    emit(Inst::kIdShr, x86::ecx, 12);
+    emit(Inst::kIdMov, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
+    emit(Inst::kIdXor, x86::ecx, static_cast<int32_t>(alias_bit >> 12));
+    emit(Inst::kIdOr, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
     jne_rj(0);
     const int32_t miss_invalid = g_dynarec.assembler.code_length - 1;
 
-    jmp_m64_indexed(EAX, entries_base + offsetof(JumpCacheEntry, target));
+    emit(Inst::kIdJmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8));
 
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
     rj_patch(miss_addr);
@@ -504,8 +512,8 @@ static JumpDispatcher build_jump_dispatcher()
     rj_patch(miss_invalid);
 
     mov_reg32_reg32(EAX, EBX);
-    and_eax_imm32(~alias_bit);
-    sub_eax_imm32(0x80000000);
+    emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(~alias_bit));
+    emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(0x80000000));
     cmp_eax_imm32(sizeof(g_r4300.rdram));
     jae_near_rj(0);
     const int32_t outside_rdram = g_dynarec.assembler.code_length - 4;
@@ -515,30 +523,30 @@ static JumpDispatcher build_jump_dispatcher()
     const int32_t unaligned = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(EAX, EBX);
-    shr_reg32_imm8(EAX, 12);
-    mov_reg8_m8_indexed(EDX, EAX, invalid_code_base);
+    emit(Inst::kIdShr, x86::eax, 12);
+    emit(Inst::kIdMov, gpb(EDX), indexed_mem(invalid_code_base, EAX, 1));
     mov_reg32_reg32(ECX, EAX);
-    xor_reg32_imm32(ECX, alias_bit >> 12);
-    or_reg8_m8_indexed(EDX, ECX, invalid_code_base);
+    emit(Inst::kIdXor, x86::ecx, static_cast<int32_t>(alias_bit >> 12));
+    emit(Inst::kIdOr, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
     jne_near_rj(0);
     const int32_t invalid_page = g_dynarec.assembler.code_length - 4;
 
-    mov_reg32_preg32x4pimm64(EDX, EAX, reinterpret_cast<uintptr_t>(g_r4300.blocks));
-    test_reg64(EDX);
+    emit(Inst::kIdMov, x86::rdx, indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.blocks), EAX, 8, 3, R10));
+    emit(Inst::kIdTest, gpq(EDX), gpq(EDX));
     jz_near_rj(0);
     const int32_t missing_block = g_dynarec.assembler.code_length - 4;
 
-    mov_reg64_preg64pimm32(EAX, EDX, offsetof(precomp_block, block));
-    test_reg64(EAX);
+    emit(Inst::kIdMov, x86::rax, x86::ptr(x86::rdx, offsetof(precomp_block, block), 8));
+    emit(Inst::kIdTest, gpq(EAX), gpq(EAX));
     jz_near_rj(0);
     const int32_t missing_slots = g_dynarec.assembler.code_length - 4;
 
     mov_reg32_reg32(ECX, EBX);
-    and_reg32_imm32(ECX, 0xFFF);
-    shr_reg32_imm8(ECX, 2);
-    imul_reg32_imm32(ECX, sizeof(precomp_instr));
-    add_reg64_reg64(ECX, EAX);
-    mov_reg64_preg64pimm32(EAX, ECX, offsetof(precomp_instr, ops));
+    emit(Inst::kIdAnd, x86::ecx, static_cast<int32_t>(0xFFF));
+    emit(Inst::kIdShr, x86::ecx, 2);
+    emit(Inst::kIdImul, x86::ecx, x86::ecx, static_cast<int32_t>(sizeof(precomp_instr)));
+    emit(Inst::kIdAdd, x86::rcx, x86::rax);
+    emit(Inst::kIdMov, x86::rax, x86::ptr(x86::rcx, offsetof(precomp_instr, ops), 8));
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED));
     je_near_rj(0);
     const int32_t uncompiled = g_dynarec.assembler.code_length - 4;
@@ -547,37 +555,38 @@ static JumpDispatcher build_jump_dispatcher()
     const int32_t uncompiled_alias = g_dynarec.assembler.code_length - 4;
 
     constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
-    cmp_preg32pimm32_imm8(ECX, cache_offset + offsetof(reg_cache_struct, need_map), 0);
+    emit(Inst::kIdCmp, x86::ptr(x86::rcx, static_cast<int32_t>(cache_offset + offsetof(reg_cache_struct, need_map)), 1),
+        0);
     je_rj(0);
     const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
-    lea_reg64_reg64_imm32(R10, ECX, cache_offset + offsetof(reg_cache_struct, jump_wrapper));
+    emit(Inst::kIdLea, x86::r10, x86::ptr(x86::rcx, cache_offset + offsetof(reg_cache_struct, jump_wrapper), 0));
     jmp_imm_short(0);
     const int32_t target_ready = g_dynarec.assembler.code_length - 1;
 
     rj_patch(unmapped_entry);
-    mov_reg64_preg64pimm32(R10, EDX, offsetof(precomp_block, code));
-    mov_reg32_preg32pimm32(EAX, ECX, offsetof(precomp_instr, local_addr));
-    add_reg64_reg64(R10, EAX);
+    emit(Inst::kIdMov, x86::r10, x86::ptr(x86::rdx, offsetof(precomp_block, code), 8));
+    emit(Inst::kIdMov, x86::eax, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(precomp_instr, local_addr)), 4));
+    emit(Inst::kIdAdd, x86::r10, x86::rax);
 
     rj_patch(target_ready);
     dynarec_emit_jump_cache_offset(EAX, ECX);
-    mov_preg32pimm32_reg32_r11(EAX, entries_base + offsetof(JumpCacheEntry, guest_addr), EBX);
-    mov_reg32_m32(EDX, &g_jump_cache.epoch);
-    mov_preg32pimm32_reg32_r11(EAX, entries_base + offsetof(JumpCacheEntry, epoch), EDX);
-    mov_m64_reg64_indexed(EAX, entries_base + offsetof(JumpCacheEntry, target), R10);
-    jmp_reg64(R10);
+    emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), EAX, 4), x86::ebx);
+    emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
+    emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), EAX, 4), x86::edx);
+    emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8), x86::r10);
+    emit(Inst::kIdJmp, x86::r10);
 
     const auto link_out = g_dynarec.assembler.code_length;
-    mov_m32_reg32(&g_codegeni.link_request.target_addr, EBX);
-    mov_m64_reg64(&g_codegeni.link_request.patch_end, R13);
-    mov_m64_reg64(&g_codegeni.link_request.far_trampoline, R9);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.link_request.target_addr, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.link_request.patch_end, 8), x86::r13);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.link_request.far_trampoline, 8), x86::r9);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(dynarec_resolve_and_link_out));
     call_reg64(EAX);
-    mov_reg64_m64(EAX, &g_codegeni.link_request.resolved_target);
-    test_reg64(EAX);
+    emit(Inst::kIdMov, x86::rax, state_mem(&g_codegeni.link_request.resolved_target, 8));
+    emit(Inst::kIdTest, gpq(EAX), gpq(EAX));
     je_rj(0);
     const int32_t link_fallback = g_dynarec.assembler.code_length - 1;
-    jmp_reg64(EAX);
+    emit(Inst::kIdJmp, x86::rax);
 
     rj_patch(link_fallback);
     for (const auto guard : {pending_exception, outside_rdram, unaligned, invalid_page, missing_block, missing_slots,
@@ -585,12 +594,12 @@ static JumpDispatcher build_jump_dispatcher()
         rj_patch_near(guard);
 
     const auto fallback = g_dynarec.assembler.code_length;
-    mov_m32_reg32(&g_r4300.jump_to_address, EBX);
-    mov_m64_reg64(&g_r4300.PC, R14);
+    emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 8), x86::r14);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(jump_to_func));
     call_reg64(EAX);
-    mov_reg32_m32(EAX, &core_Count);
-    jmp_reg64(R13);
+    emit(Inst::kIdMov, x86::eax, state_mem(&core_Count, 4));
+    emit(Inst::kIdJmp, x86::r13);
 
     assert(g_dynarec.assembler.code_length <= initial_size);
     g_dynarec.assembler.inst_pointer = saved_buffer;
@@ -607,16 +616,16 @@ static void dynarec_emit_dispatch_jump(bool check_interrupt)
     if (entry)
     {
         mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-        lea_reg64_rip_relative(R13, 0);
+        emit(Inst::kIdLea, x86::r13, x86::ptr(x86::rip, 0));
         const int32_t continuation = g_dynarec.assembler.code_length - 4;
         mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(entry));
-        jmp_reg64(EAX);
+        emit(Inst::kIdJmp, x86::rax);
         rj_patch_near(continuation);
         return;
     }
 
     if (check_interrupt) dynarec_emit_dispatch_interrupt_check();
-    mov_m32_reg32(&g_r4300.jump_to_address, EBX);
+    emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(jump_to_func));
     call_reg64(EAX);
@@ -624,31 +633,31 @@ static void dynarec_emit_dispatch_jump(bool check_interrupt)
 
 void dynarec_emit_register_jump()
 {
-    mov_reg32_m32(EBX, reinterpret_cast<uint32_t *>(&g_r4300.local_rs));
-    mov_m32_reg32(&g_r4300.last_addr, EBX);
-    mov_reg32_m32(R10, &g_r4300.next_interrupt);
-    cmp_reg32_m32(R10, &core_Count);
+    emit(Inst::kIdMov, x86::ebx, state_mem(reinterpret_cast<uint32_t *>(&g_r4300.local_rs), 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
+    emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
+    emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
     ja_rj(0);
     const int32_t no_interrupt = g_dynarec.assembler.code_length - 1;
-    mov_m32_reg32(&g_codegeni.fake_instr.addr, EBX);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
     rj_patch(no_interrupt);
 
     mov_reg32_reg32(EAX, EBX);
-    shr_reg32_imm8(EAX, 12);
+    emit(Inst::kIdShr, x86::eax, 12);
     cmp_eax_imm32(g_recomp.dst_block->start >> 12);
     jne_rj(0);
     const int32_t cross_page = g_dynarec.assembler.code_length - 1;
 
     // Same-page jumps can index the originating block directly.
     mov_reg32_reg32(ECX, EBX);
-    and_reg32_imm32(ECX, 0xFFF);
-    shr_reg32_imm8(ECX, 2);
-    imul_reg32_imm32(ECX, sizeof(precomp_instr));
+    emit(Inst::kIdAnd, x86::ecx, static_cast<int32_t>(0xFFF));
+    emit(Inst::kIdShr, x86::ecx, 2);
+    emit(Inst::kIdImul, x86::ecx, x86::ecx, static_cast<int32_t>(sizeof(precomp_instr)));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(g_recomp.dst_block->block));
-    add_reg64_reg64(ECX, EAX);
+    emit(Inst::kIdAdd, x86::rcx, x86::rax);
     mov_reg64_imm64(EDX, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
     dynarec_emit_jump_to_slot();
 
@@ -667,7 +676,7 @@ static void dynarec_emit_jump_out_to(uint32_t target)
 
     if (!fast_rdram_target || !dispatcher->link_out || !dispatcher->fallback)
     {
-        mov_reg32_imm32(EBX, target);
+        emit(Inst::kIdMov, x86::ebx, target);
         dynarec_emit_dispatch_jump(true);
         return;
     }
@@ -676,8 +685,9 @@ static void dynarec_emit_jump_out_to(uint32_t target)
 
     const uint32_t page = target >> 12;
     const uint32_t alias_page = (target ^ alias_bit) >> 12;
-    mov_al_memoffs8(reinterpret_cast<unsigned char *>(&g_r4300.invalid_code[page]));
-    or_al_memoffs8(reinterpret_cast<const unsigned char *>(&g_r4300.invalid_code[alias_page]));
+    emit(Inst::kIdMov, x86::al, state_mem(reinterpret_cast<unsigned char *>(&g_r4300.invalid_code[page]), 1));
+    emit(
+        Inst::kIdOr, x86::al, state_mem(reinterpret_cast<const unsigned char *>(&g_r4300.invalid_code[alias_page]), 1));
     jne_near_rj(0);
     const int32_t invalid_branch = g_dynarec.assembler.code_length - 4;
     call_near_rj(0);
@@ -685,24 +695,24 @@ static void dynarec_emit_jump_out_to(uint32_t target)
     const int32_t continuation = g_dynarec.assembler.code_length;
 
     // Slow entry 1 (invalid page or KSEG0/KSEG1 alias): dispatch without linking.
-    mov_reg32_imm32(EBX, target);
+    emit(Inst::kIdMov, x86::ebx, target);
     mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    lea_reg64_rip_relative(R13, 0);
+    emit(Inst::kIdLea, x86::r13, x86::ptr(x86::rip, 0));
     const int32_t invalid_return = g_dynarec.assembler.code_length - 4;
-    jmp_m64(&dispatcher->fallback);
+    emit(Inst::kIdJmp, state_mem(&dispatcher->fallback, 8));
 
     // Slow entry 2 (unlinked site): resolve and patch the 5-byte call to a direct jmp.
     const int32_t link_entry_offset = g_dynarec.assembler.code_length - continuation;
-    pop_reg32(R13);
-    mov_reg32_imm32(EBX, target);
+    emit(Inst::kIdPop, x86::r13);
+    emit(Inst::kIdMov, x86::ebx, target);
     mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    lea_reg64_rip_relative(R9, 0);
+    emit(Inst::kIdLea, x86::r9, x86::ptr(x86::rip, 0));
     const int32_t trampoline_ref = g_dynarec.assembler.code_length - 4;
-    jmp_m64(&dispatcher->link_out);
+    emit(Inst::kIdJmp, state_mem(&dispatcher->link_out, 8));
 
     // Far-target trampoline used when the resolved target is beyond +/-2 GiB of the site.
     rj_patch_near(trampoline_ref);
-    jmp_rip_rel_indirect();
+    emit(Inst::kIdJmp, x86::qword_ptr(x86::rip));
     put32(0);
     put32(0);
 
@@ -712,11 +722,11 @@ static void dynarec_emit_jump_out_to(uint32_t target)
 
 void dynarec_emit_check_interrupt_reg() // addr is in EAX
 {
-    mov_reg32_m32(EBX, (void *)&g_r4300.next_interrupt);
-    cmp_reg32_m32(EBX, (void *)&core_Count);
+    emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.next_interrupt, 4));
+    emit(Inst::kIdCmp, x86::ebx, state_mem(&core_Count, 4));
     ja_rj(0);
     int32_t skip = g_dynarec.assembler.code_length - 1;
-    mov_memoffs32_eax((void *)(&g_codegeni.fake_instr.addr));
+    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
     mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
@@ -771,14 +781,14 @@ void dynarec_emit_j_out()
 static void dynarec_emit_idle_count_advance()
 {
     // Use scratch R10 so any dirty guest GPR cached in EAX survives until register flush.
-    mov_reg32_m32(R10, &g_r4300.next_interrupt);
-    sub_reg32_m32(R10, &core_Count);
+    emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
+    emit(Inst::kIdSub, x86::r10d, state_mem(&core_Count, 4));
     cmp_reg32_imm8(R10, 3);
     jbe_rj(0);
     const int32_t j = g_dynarec.assembler.code_length - 1;
 
-    and_reg32_imm32(R10, 0xFFFFFFFC);
-    add_m32_reg32(&core_Count, R10);
+    emit(Inst::kIdAnd, x86::r10d, static_cast<int32_t>(0xFFFFFFFC));
+    emit(Inst::kIdAdd, state_mem(&core_Count, 4), x86::r10d);
     rj_patch(j);
 }
 
@@ -868,12 +878,13 @@ static bool dynarec_emit_equality_with_zero(X64Condition condition)
     if (rs != g_r4300.reg && rt != g_r4300.reg) return false;
     if (rs == rt)
     {
-        mov_reg8_imm8(branch_result_reg, condition == X64Condition::Equal);
+        emit(Inst::kIdMov, gpb(branch_result_reg), static_cast<uint8_t>(condition == X64Condition::Equal));
         return true;
     }
 
     const auto source = rs == g_r4300.reg ? rt : rs;
-    test_reg64(allocate_register(source));
+    const auto host = allocate_register(source);
+    emit(Inst::kIdTest, gpq(host), gpq(host));
     set_reg8_cc(branch_result_reg, condition);
     return true;
 }
@@ -884,14 +895,14 @@ static void dynarec_emit_equality_test(X64Condition condition)
     auto *rt = g_recomp.dst->f.i.rt;
     if (rs == rt)
     {
-        mov_reg8_imm8(branch_result_reg, condition == X64Condition::Equal);
+        emit(Inst::kIdMov, gpb(branch_result_reg), static_cast<uint8_t>(condition == X64Condition::Equal));
         return;
     }
     if (dynarec_emit_equality_with_zero(condition)) return;
 
     const auto rs_reg = allocate_register(rs);
     const auto rt_reg = allocate_register(rt);
-    cmp_reg64_reg64(rs_reg, rt_reg);
+    emit(Inst::kIdCmp, gpq(rs_reg), gpq(rt_reg));
     set_reg8_cc(branch_result_reg, condition);
 }
 
@@ -904,24 +915,24 @@ void dynarec_emit_branch_test()
 {
     const uint32_t taken_addr = g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4;
     const uint32_t fallthrough_addr = g_recomp.dst->addr + 4;
-    mov_reg32_imm32(ECX, fallthrough_addr);
-    mov_reg32_imm32(EDX, taken_addr);
-    test_reg8(branch_result_reg);
-    cmovne_reg32_reg32(ECX, EDX);
-    mov_m32_reg32(&g_r4300.last_addr, ECX);
-    cmp_reg32_m32(EAX, &g_r4300.next_interrupt);
+    emit(Inst::kIdMov, x86::ecx, fallthrough_addr);
+    emit(Inst::kIdMov, x86::edx, taken_addr);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
+    emit(Inst::kIdCmovne, x86::ecx, x86::edx);
+    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ecx);
+    emit(Inst::kIdCmp, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     jb_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
     call_interrupt_delivery();
     rj_patch(skip);
-    test_reg8(branch_result_reg);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
     jne_near(taken_addr);
     jmp(fallthrough_addr);
 }
 
 void dynarec_emit_branch_test_out()
 {
-    test_reg8(branch_result_reg);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
     je_near_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 4;
     dynarec_emit_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
@@ -933,7 +944,7 @@ void dynarec_emit_branch_test_out()
 
 void dynarec_emit_branch_test_idle()
 {
-    test_reg8(branch_result_reg);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
     je_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 1;
 
@@ -949,7 +960,8 @@ void dynarec_emit_bne_test()
 
 static void dynarec_emit_compare_zero(X64Condition condition)
 {
-    test_reg64(allocate_register(g_recomp.dst->f.i.rs));
+    const auto host = allocate_register(g_recomp.dst->f.i.rs);
+    emit(Inst::kIdTest, gpq(host), gpq(host));
     set_reg8_cc(branch_result_reg, condition);
 }
 
@@ -977,14 +989,14 @@ static void dynarec_emit_add_imm32()
     const auto rt = allocate_register_w(result);
     if (!imm)
     {
-        movsxd_reg64_reg32(rt, rs);
+        emit(Inst::kIdMovsxd, gpq(rt), gpd(rs));
         return;
     }
     if (rt == rs)
-        add_reg32_imm32(rt, imm);
+        emit(Inst::kIdAdd, gpd(rt), static_cast<int32_t>(imm));
     else
         lea_reg32_reg32_imm32(rt, rs, imm);
-    movsxd_reg64_reg32(rt, rt);
+    emit(Inst::kIdMovsxd, gpq(rt), gpd(rt));
 }
 
 void dynarec_emit_addi()
@@ -1051,14 +1063,14 @@ void dynarec_emit_andi()
     if (g_recomp.dst->f.i.rs == g_r4300.reg || !imm)
     {
         const auto rt = allocate_register_w(result);
-        xor_reg32_reg32(rt, rt);
+        emit(Inst::kIdXor, gpd(rt), gpd(rt));
         return;
     }
 
     const auto rs = allocate_register(g_recomp.dst->f.i.rs);
     const auto rt = allocate_register_w(result);
     mov_reg32_reg32(rt, rs);
-    and_reg32_imm32(rt, imm);
+    emit(Inst::kIdAnd, gpd(rt), static_cast<int32_t>(imm));
 #endif
 }
 
@@ -1079,7 +1091,7 @@ static void dynarec_emit_add_imm64()
     else if (rt == src)
         add_reg64_imm32(rt, imm);
     else
-        lea_reg64_reg64_imm32(rt, src, imm);
+        emit(Inst::kIdLea, gpq(rt), x86::ptr(gpq(src), imm, 0));
 }
 
 static void dynarec_emit_bitwise_imm(uint16_t imm, void (*emit64)(int32_t, int32_t))
@@ -1128,7 +1140,7 @@ void dynarec_emit_lui()
 
 void dynarec_emit_likely_branch_test()
 {
-    test_reg8(branch_result_reg);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
     je_near_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 4;
     dynarec_emit_delay_slot();
@@ -1143,7 +1155,7 @@ void dynarec_emit_likely_branch_test()
 
 void dynarec_emit_likely_branch_test_out()
 {
-    test_reg8(branch_result_reg);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
     je_near_rj(0);
     const int32_t skip = g_dynarec.assembler.code_length - 4;
     dynarec_emit_delay_slot();
@@ -1185,7 +1197,7 @@ static void dynarec_emit_rdram_test(const MemoryHandlers &handlers)
     {
         dynarec_emit_memory_handler_lookup(handlers.table);
         mov_reg64_imm64(R10, reinterpret_cast<uintptr_t>(handlers.rdram));
-        cmp_reg64_reg64(R9, R10);
+        emit(Inst::kIdCmp, x86::r9, x86::r10);
     }
 }
 
@@ -1193,12 +1205,12 @@ static void dynarec_emit_rdram_offset()
 {
     if (g_r4300.fast_memory)
     {
-        btr_reg32_imm8(R9, 29);
+        emit(Inst::kIdBtr, x86::r9d, 29);
     }
     else
     {
         mov_reg32_reg32(R9, R8);
-        and_reg32_imm32(R9, 0x7FFFFF);
+        emit(Inst::kIdAnd, x86::r9d, static_cast<int32_t>(0x7FFFFF));
     }
 }
 
@@ -1230,35 +1242,35 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     switch (size)
     {
     case MemorySize::Byte:
-        xor_reg32_imm32(R9, 3);
+        emit(Inst::kIdXor, x86::r9d, 3);
         if (sign_extend)
-            movsx_reg64_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1));
         else
-            movzx_reg32_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1));
         break;
     case MemorySize::Half:
-        xor_reg32_imm32(R9, 2);
+        emit(Inst::kIdXor, x86::r9d, 2);
         if (sign_extend)
-            movsx_reg64_16preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2));
         else
-            movzx_reg32_16preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2));
         break;
     case MemorySize::Doubleword:
-        mov_reg64_m64_indexed(R8, R9, (uintptr_t)g_r4300.rdram);
-        ror_reg64_imm8(R8, 32);
+        emit(Inst::kIdMov, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 8));
+        emit(Inst::kIdRor, x86::r8, 32);
         break;
     case MemorySize::Word:
         if (sign_extend)
-            movsxd_reg64_32preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            emit(Inst::kIdMovsxd, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4));
         else
-            mov_reg32_preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            emit(Inst::kIdMov, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4));
         break;
     }
 
     const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
     mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
-    mov_m32_reg32(&g_r4300.address, R8);
+    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
     mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(target));
     dynarec_emit_memory_handler_call(handlers);
     reload_registers_after_call(target);
@@ -1267,24 +1279,24 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     {
     case MemorySize::Byte:
         if (sign_extend)
-            movsx_reg64_m8(R8, target);
+            emit(Inst::kIdMovsx, x86::r8, state_mem(target, 1));
         else
-            movzx_reg32_m8(R8, target);
+            emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 1));
         break;
     case MemorySize::Half:
         if (sign_extend)
-            movsx_reg64_m16(R8, target);
+            emit(Inst::kIdMovsx, x86::r8, state_mem(target, 2));
         else
-            movzx_reg32_m16(R8, target);
+            emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 2));
         break;
     case MemorySize::Doubleword:
-        mov_reg64_m64(R8, target);
+        emit(Inst::kIdMov, x86::r8, state_mem(target, 8));
         break;
     case MemorySize::Word:
         if (sign_extend)
-            movsxd_reg64_m32(R8, target);
+            emit(Inst::kIdMovsxd, gpq(R8), state_mem(target, 4));
         else
-            mov_reg32_m32(R8, target);
+            emit(Inst::kIdMov, x86::r8d, state_mem(target, 4));
         break;
     }
     defer_slow_path(slow, continuation);
@@ -1306,45 +1318,45 @@ static void dynarec_emit_integer_store(MemorySize size)
     switch (size)
     {
     case MemorySize::Byte:
-        xor_reg32_imm32(R9, 3);
-        mov_preg32pimm32_reg8_r11(R9, (uintptr_t)g_r4300.rdram, value);
+        emit(Inst::kIdXor, x86::r9d, 3);
+        emit(Inst::kIdMov, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1), gpb(value));
         break;
     case MemorySize::Half:
-        xor_reg32_imm32(R9, 2);
-        mov_preg32pimm32_reg16_r11(R9, (uintptr_t)g_r4300.rdram, value);
+        emit(Inst::kIdXor, x86::r9d, 2);
+        emit(Inst::kIdMov, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2), gpw(value));
         break;
     case MemorySize::Doubleword:
         mov_reg64_reg64(R10, value);
-        ror_reg64_imm8(R10, 32);
-        mov_m64_reg64_indexed(R9, (uintptr_t)g_r4300.rdram, R10);
+        emit(Inst::kIdRor, x86::r10, 32);
+        emit(Inst::kIdMov, indexed_mem((uintptr_t)g_r4300.rdram, R9, 8), x86::r10);
         break;
     case MemorySize::Word:
-        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)g_r4300.rdram, value);
+        emit(Inst::kIdMov, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4), gpd(value));
         break;
     }
 
     const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
-    mov_m32_reg32(&g_r4300.address, R8);
+    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
     switch (size)
     {
     case MemorySize::Byte:
-        mov_m8_reg8(&g_r4300.byte, value);
+        emit(Inst::kIdMov, state_mem(&g_r4300.byte, 1), gpb(value));
         break;
     case MemorySize::Half:
-        mov_m16_reg16(&g_r4300.hword, value);
+        emit(Inst::kIdMov, state_mem(&g_r4300.hword, 2), gpw(value));
         break;
     case MemorySize::Word:
-        mov_m32_reg32(&g_r4300.word, value);
+        emit(Inst::kIdMov, state_mem(&g_r4300.word, 4), gpd(value));
         break;
     case MemorySize::Doubleword:
-        mov_m64_reg64(&g_r4300.dword, value);
+        emit(Inst::kIdMov, state_mem(&g_r4300.dword, 8), gpq(value));
         break;
     }
     mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
     dynarec_emit_memory_handler_call(handlers);
     reload_registers_after_call();
-    mov_reg32_m32(R8, &g_r4300.address);
+    emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
     defer_slow_path(slow, continuation);
 
     dynarec_emit_check_invalidate(R8);
@@ -1436,12 +1448,12 @@ void dynarec_emit_jump_cop1_unusable()
     const auto &entry = memory_helpers().cop1_unusable;
     if (entry)
     {
-        jmp_m64(&entry);
+        emit(Inst::kIdJmp, state_mem(&entry, 8));
         return;
     }
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
     call_reg64(EAX);
-    ud2();
+    emit(Inst::kIdUd2);
 }
 
 void dynarec_emit_check_cop1_unusable()
@@ -1450,7 +1462,8 @@ void dynarec_emit_check_cop1_unusable()
 
     // CU1 lives in the high byte of the little-endian Status register.
     // Keep cached GPRs alive on the fast path; flush only if raising the exception.
-    test_m8_imm8(reinterpret_cast<const unsigned char *>(&core_Status) + 3, cop1_usable_mask >> 24);
+    emit(Inst::kIdTest, state_mem(reinterpret_cast<const unsigned char *>(&core_Status) + 3, 1),
+        static_cast<uint8_t>(cop1_usable_mask >> 24));
     je_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
     const int32_t continuation = g_dynarec.assembler.code_length;
@@ -1484,32 +1497,32 @@ static void dynarec_emit_fp_load(bool is_double)
     dynarec_emit_rdram_offset();
     if (is_double)
     {
-        mov_reg64_m64_indexed(R8, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
-        ror_reg64_imm8(R8, 32);
-        movq_xmm_reg64(0, R8);
+        emit(Inst::kIdMov, x86::r8, indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.rdram), R9, 8));
+        emit(Inst::kIdRor, x86::r8, 32);
+        emit(Inst::kIdMovq, x86::xmm(0), x86::r8);
     }
     else
     {
-        movss_xmm_m32_indexed(0, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
+        emit(Inst::kIdMovss, x86::xmm(0), indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.rdram), R9, 4));
     }
 
     const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    mov_m32_reg32(&g_r4300.address, R8);
-    mov_reg64_m64(R10, fpr_slot);
-    mov_m64_reg64(&g_r4300.rdword, R10);
+    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+    emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 8), x86::r10);
     dynarec_emit_memory_handler_call(handlers);
     reload_registers_after_call();
-    mov_reg64_m64(R10, fpr_slot);
+    emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
     if (is_double)
-        movsd_xmm_preg64(0, R10);
+        emit(Inst::kIdMovsd, x86::xmm(0), x86::qword_ptr(x86::r10));
     else
-        movss_xmm_preg64(0, R10);
+        emit(Inst::kIdMovss, x86::xmm(0), x86::dword_ptr(x86::r10));
     defer_slow_path(slow, continuation);
 
     const int32_t dst_xmm = allocate_fpr_w(ft, width);
-    movaps_xmm_xmm(dst_xmm, 0);
+    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
 }
 
 static void dynarec_emit_fp_store(bool is_double)
@@ -1532,33 +1545,33 @@ static void dynarec_emit_fp_store(bool is_double)
     dynarec_emit_rdram_offset();
     if (is_double)
     {
-        movq_reg64_xmm(R10, src_xmm);
-        ror_reg64_imm8(R10, 32);
-        mov_m64_reg64_indexed(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), R10);
+        emit(Inst::kIdMovq, x86::r10, x86::xmm(src_xmm));
+        emit(Inst::kIdRor, x86::r10, 32);
+        emit(Inst::kIdMov, indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.rdram), R9, 8), x86::r10);
     }
     else
     {
-        movss_m32_indexed_xmm(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), src_xmm);
+        emit(Inst::kIdMovss, indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.rdram), R9, 4), x86::xmm(src_xmm));
     }
 
     const int32_t continuation = g_dynarec.assembler.code_length;
     write_back_registers_for_call();
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    mov_m32_reg32(&g_r4300.address, R8);
-    mov_reg64_m64(R10, fpr_slot);
+    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+    emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
     if (is_double)
     {
-        mov_reg64_preg64(R10, R10);
-        mov_m64_reg64(&g_r4300.dword, R10);
+        emit(Inst::kIdMov, x86::r10, x86::qword_ptr(x86::r10));
+        emit(Inst::kIdMov, state_mem(&g_r4300.dword, 8), x86::r10);
     }
     else
     {
-        mov_reg32_preg64(R10, R10);
-        mov_m32_reg32(&g_r4300.word, R10);
+        emit(Inst::kIdMov, x86::r10d, x86::dword_ptr(x86::r10));
+        emit(Inst::kIdMov, state_mem(&g_r4300.word, 4), x86::r10d);
     }
     dynarec_emit_memory_handler_call(handlers);
     reload_registers_after_call();
-    mov_reg32_m32(R8, &g_r4300.address);
+    emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
     defer_slow_path(slow, continuation);
 
     dynarec_emit_check_invalidate(R8);

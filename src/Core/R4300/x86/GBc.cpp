@@ -4,27 +4,33 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <Core.hpp>
-#include <R4300/x86/Assemble.hpp>
-#include <R4300/Ops.hpp>
-#include <R4300/R4300.hpp>
+#include <R4300/Dynarec/AsmJitEncoder.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
-#include <R4300/x86/RegCache.hpp>
+#include <R4300/R4300.hpp>
+#include <R4300/x86/Assemble.hpp>
+
+namespace Inst = asmjit::x86::Inst;
+using dynarec::emit;
+using dynarec::state_mem;
 
 void dynarec_emit_bc1f_test()
 {
-    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
-    jne_rj(12);
-    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 1); // 10
-    jmp_imm_short(10);                             // 2
-    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 0); // 10
+    emit(Inst::kIdTest, state_mem(&g_r4300.FCR31, 4), 0x800000);
+    const auto not_taken = jne_rj();
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
+    const auto done = jmp_imm_short();
+    rj_patch(not_taken);
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
+    rj_patch(done);
 }
 
 void dynarec_emit_bc1t_test()
 {
-    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
-    je_rj(12);
-    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 1); // 10
-    jmp_imm_short(10);                             // 2
-    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 0); // 10
+    emit(Inst::kIdTest, state_mem(&g_r4300.FCR31, 4), 0x800000);
+    const auto not_taken = je_rj();
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
+    const auto done = jmp_imm_short();
+    rj_patch(not_taken);
+    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
+    rj_patch(done);
 }

@@ -13,6 +13,12 @@
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using dynarec::state_mem;
+using x86::gpd;
+
 void dynarec_emit_sll()
 {
 #ifdef INTERPRET_SLL
@@ -22,7 +28,7 @@ void dynarec_emit_sll()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt);
-    shl_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdShl, gpd(rd), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
 #endif
 }
 
@@ -35,7 +41,7 @@ void dynarec_emit_srl()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt);
-    shr_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdShr, gpd(rd), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
 #endif
 }
 
@@ -48,7 +54,7 @@ void dynarec_emit_sra()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt);
-    sar_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdSar, gpd(rd), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
 #endif
 }
 
@@ -66,14 +72,14 @@ void dynarec_emit_sllv()
     if (rd != ECX)
     {
         mov_reg32_reg32(rd, rt);
-        shl_reg32_cl(rd);
+        emit(Inst::kIdShl, gpd(rd), x86::cl);
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rt);
-        shl_reg32_cl(temp);
+        emit(Inst::kIdShl, gpd(temp), x86::cl);
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -93,14 +99,14 @@ void dynarec_emit_srlv()
     if (rd != ECX)
     {
         mov_reg32_reg32(rd, rt);
-        shr_reg32_cl(rd);
+        emit(Inst::kIdShr, gpd(rd), x86::cl);
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rt);
-        shr_reg32_cl(temp);
+        emit(Inst::kIdShr, gpd(temp), x86::cl);
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -120,14 +126,14 @@ void dynarec_emit_srav()
     if (rd != ECX)
     {
         mov_reg32_reg32(rd, rt);
-        sar_reg32_cl(rd);
+        emit(Inst::kIdSar, gpd(rd), x86::cl);
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rt);
-        sar_reg32_cl(temp);
+        emit(Inst::kIdSar, gpd(temp), x86::cl);
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -151,45 +157,48 @@ void dynarec_emit_jr()
 
     free_all_registers();
     simplify_access();
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.i.rs);
-    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.local_rs, 4), x86::eax);
 
     dynarec_emit_delay_slot();
 
-    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
-    mov_memoffs32_eax((uint32_t *)&g_r4300.last_addr);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::eax);
 
     dynarec_emit_check_interrupt_reg();
 
-    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
     mov_reg32_reg32(EBX, EAX);
-    and_eax_imm32(0xFFFFF000);
-    cmp_eax_imm32(g_recomp.dst_block->start & 0xFFFFF000);
+    emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFF000));
+    emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start & 0xFFFFF000));
     je_rj(0);
     const int32_t in_block = g_dynarec.assembler.code_length - 1;
 
-    mov_m32_reg32(&g_r4300.jump_to_address, EBX);
-    mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(g_recomp.dst + 1));
-    mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
-    call_reg32(EAX);
+    emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
+    emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
+    emit(Inst::kIdCall, x86::eax);
 
     rj_patch(in_block);
 
     mov_reg32_reg32(EAX, EBX);
-    sub_eax_imm32(g_recomp.dst_block->start);
-    shr_reg32_imm8(EAX, 2);
-    mul_m32((uint32_t *)(&precomp_instr_size));
+    emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
+    emit(Inst::kIdShr, x86::eax, 2);
+    emit(Inst::kIdMul, state_mem(&precomp_instr_size, 4));
 
-    cmp_preg32pimm32_imm8(EAX, (uint32_t)(g_recomp.dst_block->block) + diff_need, 1);
-    jne_rj(7);
+    emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
+        1);
+    const auto direct_jump = jne_rj();
 
-    add_eax_imm32((uint32_t)(g_recomp.dst_block->block) + diff_wrap); // 5
-    jmp_reg32(EAX);                                          // 2
+    emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
+    emit(Inst::kIdJmp, x86::eax);
+    rj_patch(direct_jump);
 
-    mov_reg32_preg32pimm32(EAX, EAX, (uint32_t)(g_recomp.dst_block->block) + diff);
-    add_reg32_m32(EAX, (uint32_t *)(&g_recomp.dst_block->code));
+    emit(Inst::kIdMov, x86::eax,
+        x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));
+    emit(Inst::kIdAdd, x86::eax, state_mem(&g_recomp.dst_block->code, 4));
 
-    jmp_reg32(EAX);
+    emit(Inst::kIdJmp, x86::eax);
 #endif
 }
 
@@ -211,51 +220,54 @@ void dynarec_emit_jalr()
 
     free_all_registers();
     simplify_access();
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rs);
-    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.local_rs, 4), x86::eax);
 
     dynarec_emit_delay_slot();
 
-    mov_m32_imm32((uint32_t *)(g_recomp.dst - 1)->f.r.rd, g_recomp.dst->addr + 4);
+    emit(Inst::kIdMov, state_mem((uint32_t *)(g_recomp.dst - 1)->f.r.rd, 4), g_recomp.dst->addr + 4);
     if ((g_recomp.dst->addr + 4) & 0x80000000)
-        mov_m32_imm32(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 0xFFFFFFFF);
+        emit(Inst::kIdMov, state_mem(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 4), 0xFFFFFFFF);
     else
-        mov_m32_imm32(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 0);
+        emit(Inst::kIdMov, state_mem(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 4), 0);
 
-    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
-    mov_memoffs32_eax((uint32_t *)&g_r4300.last_addr);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::eax);
 
     dynarec_emit_check_interrupt_reg();
 
-    mov_eax_memoffs32((uint32_t *)&g_r4300.local_rs);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
     mov_reg32_reg32(EBX, EAX);
-    and_eax_imm32(0xFFFFF000);
-    cmp_eax_imm32(g_recomp.dst_block->start & 0xFFFFF000);
+    emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFF000));
+    emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start & 0xFFFFF000));
     je_rj(0);
     const int32_t in_block = g_dynarec.assembler.code_length - 1;
 
-    mov_m32_reg32(&g_r4300.jump_to_address, EBX);
-    mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(g_recomp.dst + 1));
-    mov_reg32_imm32(EAX, (uint32_t)jump_to_func);
-    call_reg32(EAX);
+    emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
+    emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
+    emit(Inst::kIdCall, x86::eax);
 
     rj_patch(in_block);
 
     mov_reg32_reg32(EAX, EBX);
-    sub_eax_imm32(g_recomp.dst_block->start);
-    shr_reg32_imm8(EAX, 2);
-    mul_m32((uint32_t *)(&precomp_instr_size));
+    emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
+    emit(Inst::kIdShr, x86::eax, 2);
+    emit(Inst::kIdMul, state_mem(&precomp_instr_size, 4));
 
-    cmp_preg32pimm32_imm8(EAX, (uint32_t)(g_recomp.dst_block->block) + diff_need, 1);
-    jne_rj(7);
+    emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
+        1);
+    const auto direct_jump = jne_rj();
 
-    add_eax_imm32((uint32_t)(g_recomp.dst_block->block) + diff_wrap); // 5
-    jmp_reg32(EAX);                                          // 2
+    emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
+    emit(Inst::kIdJmp, x86::eax);
+    rj_patch(direct_jump);
 
-    mov_reg32_preg32pimm32(EAX, EAX, (uint32_t)(g_recomp.dst_block->block) + diff);
-    add_reg32_m32(EAX, (uint32_t *)(&g_recomp.dst_block->code));
+    emit(Inst::kIdMov, x86::eax,
+        x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));
+    emit(Inst::kIdAdd, x86::eax, state_mem(&g_recomp.dst_block->code, 4));
 
-    jmp_reg32(EAX);
+    emit(Inst::kIdJmp, x86::eax);
 #endif
 }
 
@@ -266,7 +278,7 @@ void dynarec_emit_syscall()
 #else
     free_all_registers();
     simplify_access();
-    mov_m32_imm32(&core_Cause, 8 << 2);
+    emit(Inst::kIdMov, state_mem(&core_Cause, 4), 8 << 2);
     dynarec_emit_interpreter_call((uint32_t)exception_general, 0);
 #endif
 }
@@ -355,12 +367,13 @@ void dynarec_emit_dsllv()
     {
         mov_reg32_reg32(rd1, rt1);
         mov_reg32_reg32(rd2, rt2);
-        shld_reg32_reg32_cl(rd2, rd1);
-        shl_reg32_cl(rd1);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd2, rd1); // 2
-        xor_reg32_reg32(rd1, rd1); // 2
+        emit(Inst::kIdShld, gpd(rd2), gpd(rd1), x86::cl);
+        emit(Inst::kIdShl, gpd(rd1), x86::cl);
+        emit(Inst::kIdTest, x86::ecx, 0x20);
+        const auto skip_upper_word = je_rj();
+        mov_reg32_reg32(rd2, rd1);
+        emit(Inst::kIdXor, gpd(rd1), gpd(rd1));
+        rj_patch(skip_upper_word);
     }
     else
     {
@@ -373,12 +386,13 @@ void dynarec_emit_dsllv()
 
         mov_reg32_reg32(temp1, rt1);
         mov_reg32_reg32(temp2, rt2);
-        shld_reg32_reg32_cl(temp2, temp1);
-        shl_reg32_cl(temp1);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp2, temp1); // 2
-        xor_reg32_reg32(temp1, temp1); // 2
+        emit(Inst::kIdShld, gpd(temp2), gpd(temp1), x86::cl);
+        emit(Inst::kIdShl, gpd(temp1), x86::cl);
+        emit(Inst::kIdTest, x86::ecx, 0x20);
+        const auto skip_upper_word = je_rj();
+        mov_reg32_reg32(temp2, temp1);
+        emit(Inst::kIdXor, gpd(temp1), gpd(temp1));
+        rj_patch(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -403,12 +417,13 @@ void dynarec_emit_dsrlv()
     {
         mov_reg32_reg32(rd1, rt1);
         mov_reg32_reg32(rd2, rt2);
-        shrd_reg32_reg32_cl(rd1, rd2);
-        shr_reg32_cl(rd2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd1, rd2); // 2
-        xor_reg32_reg32(rd2, rd2); // 2
+        emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), x86::cl);
+        emit(Inst::kIdShr, gpd(rd2), x86::cl);
+        emit(Inst::kIdTest, x86::ecx, 0x20);
+        const auto skip_upper_word = je_rj();
+        mov_reg32_reg32(rd1, rd2);
+        emit(Inst::kIdXor, gpd(rd2), gpd(rd2));
+        rj_patch(skip_upper_word);
     }
     else
     {
@@ -421,12 +436,13 @@ void dynarec_emit_dsrlv()
 
         mov_reg32_reg32(temp1, rt1);
         mov_reg32_reg32(temp2, rt2);
-        shrd_reg32_reg32_cl(temp1, temp2);
-        shr_reg32_cl(temp2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp1, temp2); // 2
-        xor_reg32_reg32(temp2, temp2); // 2
+        emit(Inst::kIdShrd, gpd(temp1), gpd(temp2), x86::cl);
+        emit(Inst::kIdShr, gpd(temp2), x86::cl);
+        emit(Inst::kIdTest, x86::ecx, 0x20);
+        const auto skip_upper_word = je_rj();
+        mov_reg32_reg32(temp1, temp2);
+        emit(Inst::kIdXor, gpd(temp2), gpd(temp2));
+        rj_patch(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -451,12 +467,13 @@ void dynarec_emit_dsrav()
     {
         mov_reg32_reg32(rd1, rt1);
         mov_reg32_reg32(rd2, rt2);
-        shrd_reg32_reg32_cl(rd1, rd2);
-        sar_reg32_cl(rd2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(rd1, rd2); // 2
-        sar_reg32_imm8(rd2, 31);   // 3
+        emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), x86::cl);
+        emit(Inst::kIdSar, gpd(rd2), x86::cl);
+        emit(Inst::kIdTest, x86::ecx, 0x20);
+        const auto skip_upper_word = je_rj();
+        mov_reg32_reg32(rd1, rd2);
+        emit(Inst::kIdSar, gpd(rd2), 31);
+        rj_patch(skip_upper_word);
     }
     else
     {
@@ -469,12 +486,13 @@ void dynarec_emit_dsrav()
 
         mov_reg32_reg32(temp1, rt1);
         mov_reg32_reg32(temp2, rt2);
-        shrd_reg32_reg32_cl(temp1, temp2);
-        sar_reg32_cl(temp2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(temp1, temp2); // 2
-        sar_reg32_imm8(temp2, 31);     // 3
+        emit(Inst::kIdShrd, gpd(temp1), gpd(temp2), x86::cl);
+        emit(Inst::kIdSar, gpd(temp2), x86::cl);
+        emit(Inst::kIdTest, x86::ecx, 0x20);
+        const auto skip_upper_word = je_rj();
+        mov_reg32_reg32(temp1, temp2);
+        emit(Inst::kIdSar, gpd(temp2), 31);
+        rj_patch(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -493,7 +511,7 @@ void dynarec_emit_mult()
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
-    imul_reg32(rt);
+    emit(Inst::kIdImul, gpd(rt));
 #endif
 }
 
@@ -508,7 +526,7 @@ void dynarec_emit_multu()
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
-    mul_reg32(rt);
+    emit(Inst::kIdMul, gpd(rt));
 #endif
 }
 
@@ -522,11 +540,11 @@ void dynarec_emit_div()
     allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
-    cmp_reg32_imm32(rt, 0);
+    emit(Inst::kIdCmp, gpd(rt), 0);
     je_rj((rs == EAX ? 0 : 2) + 1 + 2);
     mov_reg32_reg32(EAX, rs); // 0 or 2
-    cdq();                    // 1
-    idiv_reg32(rt);           // 2
+    emit(Inst::kIdCdq);
+    emit(Inst::kIdIdiv, gpd(rt));
 #endif
 }
 
@@ -540,11 +558,11 @@ void dynarec_emit_divu()
     allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
-    cmp_reg32_imm32(rt, 0);
+    emit(Inst::kIdCmp, gpd(rt), 0);
     je_rj((rs == EAX ? 0 : 2) + 2 + 2);
-    mov_reg32_reg32(EAX, rs);  // 0 or 2
-    xor_reg32_reg32(EDX, EDX); // 2
-    div_reg32(rt);             // 2
+    mov_reg32_reg32(EAX, rs); // 0 or 2
+    emit(Inst::kIdXor, x86::edx, x86::edx);
+    emit(Inst::kIdDiv, gpd(rt));
 #endif
 }
 
@@ -556,34 +574,34 @@ void dynarec_emit_dmultu()
     free_all_registers();
     simplify_access();
 
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rs);
-    mul_m32((uint32_t *)g_recomp.dst->f.r.rt); // EDX:EAX = temp1
-    mov_memoffs32_eax((uint32_t *)(&g_r4300.lo));
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
+    emit(Inst::kIdMul, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4)); // EDX:EAX = temp1
+    emit(Inst::kIdMov, state_mem(&g_r4300.lo, 4), x86::eax);
 
     mov_reg32_reg32(EBX, EDX); // EBX = temp1>>32
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rs);
-    mul_m32((uint32_t *)(g_recomp.dst->f.r.rt) + 1);
-    add_reg32_reg32(EBX, EAX);
-    adc_reg32_imm32(EDX, 0);
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
+    emit(Inst::kIdMul, state_mem((uint32_t *)(g_recomp.dst->f.r.rt) + 1, 4));
+    emit(Inst::kIdAdd, x86::ebx, x86::eax);
+    emit(Inst::kIdAdc, x86::edx, 0);
     mov_reg32_reg32(ECX, EDX); // ECX:EBX = temp2
 
-    mov_eax_memoffs32((uint32_t *)(g_recomp.dst->f.r.rs) + 1);
-    mul_m32((uint32_t *)g_recomp.dst->f.r.rt); // EDX:EAX = temp3
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.r.rs) + 1, 4));
+    emit(Inst::kIdMul, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4)); // EDX:EAX = temp3
 
-    add_reg32_reg32(EBX, EAX);
-    adc_reg32_imm32(ECX, 0); // ECX:EBX = result2
-    mov_m32_reg32((uint32_t *)(&g_r4300.lo) + 1, EBX);
+    emit(Inst::kIdAdd, x86::ebx, x86::eax);
+    emit(Inst::kIdAdc, x86::ecx, 0); // ECX:EBX = result2
+    emit(Inst::kIdMov, state_mem((uint32_t *)(&g_r4300.lo) + 1, 4), x86::ebx);
 
     mov_reg32_reg32(ESI, EDX); // ESI = temp3>>32
-    mov_eax_memoffs32((uint32_t *)(g_recomp.dst->f.r.rs) + 1);
-    mul_m32((uint32_t *)(g_recomp.dst->f.r.rt) + 1);
-    add_reg32_reg32(EAX, ESI);
-    adc_reg32_imm32(EDX, 0); // EDX:EAX = temp4
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.r.rs) + 1, 4));
+    emit(Inst::kIdMul, state_mem((uint32_t *)(g_recomp.dst->f.r.rt) + 1, 4));
+    emit(Inst::kIdAdd, x86::eax, x86::esi);
+    emit(Inst::kIdAdc, x86::edx, 0); // EDX:EAX = temp4
 
-    add_reg32_reg32(EAX, ECX);
-    adc_reg32_imm32(EDX, 0); // EDX:EAX = result3
-    mov_memoffs32_eax((uint32_t *)(&g_r4300.hi));
-    mov_m32_reg32((uint32_t *)(&g_r4300.hi) + 1, EDX);
+    emit(Inst::kIdAdd, x86::eax, x86::ecx);
+    emit(Inst::kIdAdc, x86::edx, 0); // EDX:EAX = result3
+    emit(Inst::kIdMov, state_mem(&g_r4300.hi, 4), x86::eax);
+    emit(Inst::kIdMov, state_mem((uint32_t *)(&g_r4300.hi) + 1, 4), x86::edx);
 #endif
 }
 
@@ -599,14 +617,14 @@ void dynarec_emit_add()
     if (rt != rd && rs != rd)
     {
         mov_reg32_reg32(rd, rs);
-        add_reg32_reg32(rd, rt);
+        emit(Inst::kIdAdd, gpd(rd), gpd(rt));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs);
-        add_reg32_reg32(temp, rt);
+        emit(Inst::kIdAdd, gpd(temp), gpd(rt));
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -624,14 +642,14 @@ void dynarec_emit_addu()
     if (rt != rd && rs != rd)
     {
         mov_reg32_reg32(rd, rs);
-        add_reg32_reg32(rd, rt);
+        emit(Inst::kIdAdd, gpd(rd), gpd(rt));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs);
-        add_reg32_reg32(temp, rt);
+        emit(Inst::kIdAdd, gpd(temp), gpd(rt));
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -649,14 +667,14 @@ void dynarec_emit_sub()
     if (rt != rd && rs != rd)
     {
         mov_reg32_reg32(rd, rs);
-        sub_reg32_reg32(rd, rt);
+        emit(Inst::kIdSub, gpd(rd), gpd(rt));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs);
-        sub_reg32_reg32(temp, rt);
+        emit(Inst::kIdSub, gpd(temp), gpd(rt));
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -674,14 +692,14 @@ void dynarec_emit_subu()
     if (rt != rd && rs != rd)
     {
         mov_reg32_reg32(rd, rs);
-        sub_reg32_reg32(rd, rt);
+        emit(Inst::kIdSub, gpd(rd), gpd(rt));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs);
-        sub_reg32_reg32(temp, rt);
+        emit(Inst::kIdSub, gpd(temp), gpd(rt));
         mov_reg32_reg32(rd, temp);
     }
 #endif
@@ -703,18 +721,18 @@ void dynarec_emit_and()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        and_reg32_reg32(rd1, rt1);
-        and_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdAnd, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdAnd, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        and_reg32_reg32(temp, rt1);
+        emit(Inst::kIdAnd, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        and_reg32_reg32(temp, rt2);
+        emit(Inst::kIdAnd, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -736,18 +754,18 @@ void dynarec_emit_or()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        or_reg32_reg32(rd1, rt1);
-        or_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdOr, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdOr, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        or_reg32_reg32(temp, rt1);
+        emit(Inst::kIdOr, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        or_reg32_reg32(temp, rt2);
+        emit(Inst::kIdOr, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -769,18 +787,18 @@ void dynarec_emit_xor()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        xor_reg32_reg32(rd1, rt1);
-        xor_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdXor, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdXor, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        xor_reg32_reg32(temp, rt1);
+        emit(Inst::kIdXor, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        xor_reg32_reg32(temp, rt2);
+        emit(Inst::kIdXor, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -802,23 +820,23 @@ void dynarec_emit_nor()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        or_reg32_reg32(rd1, rt1);
-        or_reg32_reg32(rd2, rt2);
-        not_reg32(rd1);
-        not_reg32(rd2);
+        emit(Inst::kIdOr, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdOr, gpd(rd2), gpd(rt2));
+        emit(Inst::kIdNot, gpd(rd1));
+        emit(Inst::kIdNot, gpd(rd2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        or_reg32_reg32(temp, rt1);
+        emit(Inst::kIdOr, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        or_reg32_reg32(temp, rt2);
+        emit(Inst::kIdOr, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
-        not_reg32(rd1);
-        not_reg32(rd2);
+        emit(Inst::kIdNot, gpd(rd1));
+        emit(Inst::kIdNot, gpd(rd2));
     }
 #endif
 }
@@ -834,14 +852,18 @@ void dynarec_emit_slt()
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
-    cmp_reg32_reg32(rs2, rt2);
-    jl_rj(10);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jl_rj(4);                  // 2
-    xor_reg32_reg32(rd, rd);   // 2
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
+    emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
+    const auto less = jl_rj();
+    const auto greater = jne_rj();
+    emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
+    const auto low_word_less = jl_rj();
+    rj_patch(greater);
+    emit(Inst::kIdXor, gpd(rd), gpd(rd));
+    const auto done = jmp_imm_short();
+    rj_patch(less);
+    rj_patch(low_word_less);
+    emit(Inst::kIdMov, gpd(rd), 1);
+    rj_patch(done);
 #endif
 }
 
@@ -856,14 +878,18 @@ void dynarec_emit_sltu()
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
-    cmp_reg32_reg32(rs2, rt2);
-    jb_rj(10);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jb_rj(4);                  // 2
-    xor_reg32_reg32(rd, rd);   // 2
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
+    emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
+    const auto less = jb_rj();
+    const auto greater = jne_rj();
+    emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
+    const auto low_word_less = jb_rj();
+    rj_patch(greater);
+    emit(Inst::kIdXor, gpd(rd), gpd(rd));
+    const auto done = jmp_imm_short();
+    rj_patch(less);
+    rj_patch(low_word_less);
+    emit(Inst::kIdMov, gpd(rd), 1);
+    rj_patch(done);
 #endif
 }
 
@@ -883,18 +909,18 @@ void dynarec_emit_dadd()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        add_reg32_reg32(rd1, rt1);
-        adc_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdAdd, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdAdc, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        add_reg32_reg32(temp, rt1);
+        emit(Inst::kIdAdd, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        adc_reg32_reg32(temp, rt2);
+        emit(Inst::kIdAdc, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -916,18 +942,18 @@ void dynarec_emit_daddu()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        add_reg32_reg32(rd1, rt1);
-        adc_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdAdd, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdAdc, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        add_reg32_reg32(temp, rt1);
+        emit(Inst::kIdAdd, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        adc_reg32_reg32(temp, rt2);
+        emit(Inst::kIdAdc, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -949,18 +975,18 @@ void dynarec_emit_dsub()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        sub_reg32_reg32(rd1, rt1);
-        sbb_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdSub, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdSbb, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        sub_reg32_reg32(temp, rt1);
+        emit(Inst::kIdSub, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        sbb_reg32_reg32(temp, rt2);
+        emit(Inst::kIdSbb, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -982,18 +1008,18 @@ void dynarec_emit_dsubu()
     {
         mov_reg32_reg32(rd1, rs1);
         mov_reg32_reg32(rd2, rs2);
-        sub_reg32_reg32(rd1, rt1);
-        sbb_reg32_reg32(rd2, rt2);
+        emit(Inst::kIdSub, gpd(rd1), gpd(rt1));
+        emit(Inst::kIdSbb, gpd(rd2), gpd(rt2));
     }
     else
     {
         int32_t temp = lru_register();
         free_register(temp);
         mov_reg32_reg32(temp, rs1);
-        sub_reg32_reg32(temp, rt1);
+        emit(Inst::kIdSub, gpd(temp), gpd(rt1));
         mov_reg32_reg32(rd1, temp);
         mov_reg32_reg32(temp, rs2);
-        sbb_reg32_reg32(temp, rt2);
+        emit(Inst::kIdSbb, gpd(temp), gpd(rt2));
         mov_reg32_reg32(rd2, temp);
     }
 #endif
@@ -1011,12 +1037,12 @@ void dynarec_emit_dsll()
 
     mov_reg32_reg32(rd1, rt1);
     mov_reg32_reg32(rd2, rt2);
-    shld_reg32_reg32_imm8(rd2, rd1, g_recomp.dst->f.r.sa);
-    shl_reg32_imm8(rd1, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdShld, gpd(rd2), gpd(rd1), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
+    emit(Inst::kIdShl, gpd(rd1), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
     if (g_recomp.dst->f.r.sa & 0x20)
     {
         mov_reg32_reg32(rd2, rd1);
-        xor_reg32_reg32(rd1, rd1);
+        emit(Inst::kIdXor, gpd(rd1), gpd(rd1));
     }
 #endif
 }
@@ -1033,12 +1059,12 @@ void dynarec_emit_dsrl()
 
     mov_reg32_reg32(rd1, rt1);
     mov_reg32_reg32(rd2, rt2);
-    shrd_reg32_reg32_imm8(rd1, rd2, g_recomp.dst->f.r.sa);
-    shr_reg32_imm8(rd2, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
+    emit(Inst::kIdShr, gpd(rd2), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
     if (g_recomp.dst->f.r.sa & 0x20)
     {
         mov_reg32_reg32(rd1, rd2);
-        xor_reg32_reg32(rd2, rd2);
+        emit(Inst::kIdXor, gpd(rd2), gpd(rd2));
     }
 #endif
 }
@@ -1055,12 +1081,12 @@ void dynarec_emit_dsra()
 
     mov_reg32_reg32(rd1, rt1);
     mov_reg32_reg32(rd2, rt2);
-    shrd_reg32_reg32_imm8(rd1, rd2, g_recomp.dst->f.r.sa);
-    sar_reg32_imm8(rd2, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
+    emit(Inst::kIdSar, gpd(rd2), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
     if (g_recomp.dst->f.r.sa & 0x20)
     {
         mov_reg32_reg32(rd1, rd2);
-        sar_reg32_imm8(rd2, 31);
+        emit(Inst::kIdSar, gpd(rd2), 31);
     }
 #endif
 }
@@ -1075,8 +1101,8 @@ void dynarec_emit_dsll32()
     int32_t rd2 = allocate_64_register2_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd2, rt1);
-    shl_reg32_imm8(rd2, g_recomp.dst->f.r.sa);
-    xor_reg32_reg32(rd1, rd1);
+    emit(Inst::kIdShl, gpd(rd2), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
+    emit(Inst::kIdXor, gpd(rd1), gpd(rd1));
 #endif
 }
 
@@ -1090,8 +1116,8 @@ void dynarec_emit_dsrl32()
     int32_t rd2 = allocate_64_register2_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd1, rt2);
-    shr_reg32_imm8(rd1, g_recomp.dst->f.r.sa);
-    xor_reg32_reg32(rd2, rd2);
+    emit(Inst::kIdShr, gpd(rd1), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
+    emit(Inst::kIdXor, gpd(rd2), gpd(rd2));
 #endif
 }
 
@@ -1104,6 +1130,6 @@ void dynarec_emit_dsra32()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     mov_reg32_reg32(rd, rt2);
-    sar_reg32_imm8(rd, g_recomp.dst->f.r.sa);
+    emit(Inst::kIdSar, gpd(rd), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
 #endif
 }

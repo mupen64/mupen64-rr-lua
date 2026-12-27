@@ -146,7 +146,11 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
     endif()
     message(STATUS "Compiling dynarec: ${dynarec_dir}")
 
+    find_package(asmjit CONFIG REQUIRED)
+    target_link_libraries(Mupen64RR_Core PRIVATE asmjit::asmjit)
+
     target_sources(Mupen64RR_Core PRIVATE
+        "R4300/Dynarec/AsmJitEncoder.hpp"
         "R4300/Dynarec/Assembler.hpp"
         "R4300/Dynarec/Assembler.cpp"
         "R4300/Dynarec/BlockCode.cpp"

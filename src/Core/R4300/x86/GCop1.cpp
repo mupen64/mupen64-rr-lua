@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-
 #include <cassert>
 #include <cstdint>
 
@@ -14,6 +13,11 @@
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86/Assemble.hpp>
+
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using dynarec::state_mem;
 
 // COP1 emission helpers
 
@@ -26,10 +30,10 @@ static void patch_jump(uint32_t addr, uint32_t target)
 
 static void dynarec_emit_call_noret(void (*fn)())
 {
-    mov_m32_imm32((uint32_t *)(&g_r4300.PC), (uint32_t)(g_recomp.dst));
-    mov_reg32_imm32(EAX, (uint32_t)fn);
-    call_reg32(EAX);
-    ud2();
+    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst));
+    emit(Inst::kIdMov, x86::eax, (uint32_t)fn);
+    emit(Inst::kIdCall, x86::eax);
+    emit(Inst::kIdUd2);
 }
 
 /**
@@ -43,25 +47,25 @@ static void dynarec_emit_call_noret(void (*fn)())
 static void dynarec_emit_check_float_input_valid(int32_t stackBase)
 {
     // if abs(x) > largest denormal, goto A
-    fabs_();         // ST(0) = abs(ST(0))
-    fucomi_fpreg(1); // compare ST(0) <=> ST(1)
-    fstp_fpreg(1);   // pop ST(1)
+    emit(Inst::kIdFabs);               // ST(0) = abs(ST(0))
+    emit(Inst::kIdFucomi, x86::st(1)); // compare ST(0) <=> ST(1)
+    emit(Inst::kIdFstp, x86::st(1));   // pop ST(1)
     ja_rj(0);
     uint32_t jump1 = g_dynarec.assembler.code_length;
 
     // if abs(x) == 0, goto A
-    fldz();           // push zero
-    fucomip_fpreg(1); // compare ST(0) <=> ST(1), pop
+    emit(Inst::kIdFldz);                // push zero
+    emit(Inst::kIdFucomip, x86::st(1)); // compare ST(0) <=> ST(1), pop
     je_rj(0);
     uint32_t jump2 = g_dynarec.assembler.code_length;
 
-    for (int32_t i = 0; i < stackBase + 1; i++) fstp_fpreg(0); // pop
+    for (int32_t i = 0; i < stackBase + 1; i++) emit(Inst::kIdFstp, x86::st(0)); // pop
     dynarec_emit_call_noret(fail_float_input);
 
     // A:
     patch_jump(jump1, g_dynarec.assembler.code_length);
     patch_jump(jump2, g_dynarec.assembler.code_length);
-    fstp_fpreg(0); // pop
+    emit(Inst::kIdFstp, x86::st(0)); // pop
 }
 
 /**
@@ -74,10 +78,10 @@ static void dynarec_emit_check_float_input_valid(int32_t stackBase)
 static void dynarec_emit_check_float_output_valid()
 {
     // if abs(x) > largest denormal, goto DONE
-    fld_fpreg(1);     // duplicate ST(1)
-    fabs_();          // ST(0) = abs(ST(0))
-    fucomip_fpreg(1); // compare ST(0) <=> ST(1), pop
-    fstp_fpreg(0);    // pop
+    emit(Inst::kIdFld, x86::st(1));     // duplicate ST(1)
+    emit(Inst::kIdFabs);                // ST(0) = abs(ST(0))
+    emit(Inst::kIdFucomip, x86::st(1)); // compare ST(0) <=> ST(1), pop
+    emit(Inst::kIdFstp, x86::st(0));    // pop
     ja_rj(0);
     uint32_t jump1 = g_dynarec.assembler.code_length;
 
@@ -87,8 +91,8 @@ static void dynarec_emit_check_float_output_valid()
     // Replace the (denormal or zero) result by zero (see CHECK_OUTPUT in
     // cop1_helpers.hpp for reasoning)
 
-    fldz();           // push zero
-    fucomip_fpreg(1); // compare ST(0) <=> ST(1), pop
+    emit(Inst::kIdFldz);                // push zero
+    emit(Inst::kIdFucomip, x86::st(1)); // compare ST(0) <=> ST(1), pop
 
     je_rj(0); // if equal (x = 0 or -0), goto DONE
     uint32_t jump3 = g_dynarec.assembler.code_length;
@@ -97,21 +101,21 @@ static void dynarec_emit_check_float_output_valid()
     uint32_t jump4 = g_dynarec.assembler.code_length;
 
     // POSITIVE:
-    fstp_fpreg(0);    // pop
-    fldz();           // push zero
-    jmp_imm_short(0); // goto DONE
+    emit(Inst::kIdFstp, x86::st(0)); // pop
+    emit(Inst::kIdFldz);             // push zero
+    jmp_imm_short(0);                // goto DONE
     uint32_t jump5 = g_dynarec.assembler.code_length;
 
     // FAIL:
     patch_jump(jump2, g_dynarec.assembler.code_length);
-    fstp_fpreg(0); // pop
+    emit(Inst::kIdFstp, x86::st(0)); // pop
     dynarec_emit_call_noret(fail_float_output);
 
     // NEGATIVE:
     patch_jump(jump4, g_dynarec.assembler.code_length);
-    fstp_fpreg(0); // pop
-    fldz();        // push zero
-    fchs();        // negate it
+    emit(Inst::kIdFstp, x86::st(0)); // pop
+    emit(Inst::kIdFldz);             // push zero
+    emit(Inst::kIdFchs);             // negate it
 
     // DONE:
     patch_jump(jump1, g_dynarec.assembler.code_length);
@@ -129,9 +133,9 @@ static void dynarec_emit_check_float_conversion_valid()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
-    fstsw_ax();
-    test_al_imm8(1); // Invalid Operation bit
-    je_rj(0);        // jump if not set (i.e. ZF = 1)
+    emit(Inst::kIdFstsw, x86::ax);
+    emit(Inst::kIdTest, x86::al, 1); // Invalid Operation bit
+    je_rj(0);                        // jump if not set (i.e. ZF = 1)
     uint32_t jump1 = g_dynarec.assembler.code_length;
 
     dynarec_emit_call_noret(fail_float_convert);
@@ -143,8 +147,8 @@ static void dynarec_emit_check_result_valid_s()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
-    mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_float);
-    fld_preg32_dword(EBX);
+    emit(Inst::kIdMov, x86::ebx, (uint32_t)&largest_denormal_float);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::ebx));
     dynarec_emit_check_float_output_valid();
 }
 
@@ -156,11 +160,11 @@ void dynarec_emit_mfc1()
     dynarec_emit_interpreter_call((uint32_t)MFC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd]));
-    mov_reg32_preg32(EBX, EAX);
-    mov_m32_reg32((uint32_t *)g_recomp.dst->f.r.rt, EBX);
-    sar_reg32_imm8(EBX, 31);
-    mov_m32_reg32(((uint32_t *)g_recomp.dst->f.r.rt) + 1, EBX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd], 4));
+    emit(Inst::kIdMov, x86::ebx, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4), x86::ebx);
+    emit(Inst::kIdSar, x86::ebx, 31);
+    emit(Inst::kIdMov, state_mem(((uint32_t *)g_recomp.dst->f.r.rt) + 1, 4), x86::ebx);
 #endif
 }
 
@@ -170,11 +174,11 @@ void dynarec_emit_dmfc1()
     dynarec_emit_interpreter_call((uint32_t)DMFC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd]));
-    mov_reg32_preg32(EBX, EAX);
-    mov_reg32_preg32pimm32(ECX, EAX, 4);
-    mov_m32_reg32((uint32_t *)g_recomp.dst->f.r.rt, EBX);
-    mov_m32_reg32(((uint32_t *)g_recomp.dst->f.r.rt) + 1, ECX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd], 4));
+    emit(Inst::kIdMov, x86::ebx, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::ecx, x86::ptr(x86::eax, 4, 4));
+    emit(Inst::kIdMov, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(((uint32_t *)g_recomp.dst->f.r.rt) + 1, 4), x86::ecx);
 #endif
 }
 
@@ -185,12 +189,12 @@ void dynarec_emit_cfc1()
 #else
     dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.nrd == 31)
-        mov_eax_memoffs32((uint32_t *)&g_r4300.FCR31);
+        emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.FCR31, 4));
     else
-        mov_eax_memoffs32((uint32_t *)&g_r4300.FCR0);
-    mov_memoffs32_eax((uint32_t *)g_recomp.dst->f.r.rt);
-    sar_reg32_imm8(EAX, 31);
-    mov_memoffs32_eax(((uint32_t *)g_recomp.dst->f.r.rt) + 1);
+        emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.FCR0, 4));
+    emit(Inst::kIdMov, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4), x86::eax);
+    emit(Inst::kIdSar, x86::eax, 31);
+    emit(Inst::kIdMov, state_mem(((uint32_t *)g_recomp.dst->f.r.rt) + 1, 4), x86::eax);
 #endif
 }
 
@@ -200,9 +204,9 @@ void dynarec_emit_mtc1()
     dynarec_emit_interpreter_call((uint32_t)MTC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rt);
-    mov_reg32_m32(EBX, (uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd]));
-    mov_preg32_reg32(EBX, EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4));
+    emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd], 4));
+    emit(Inst::kIdMov, x86::dword_ptr(x86::ebx), x86::eax);
 #endif
 }
 
@@ -212,11 +216,11 @@ void dynarec_emit_dmtc1()
     dynarec_emit_interpreter_call((uint32_t)DMTC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rt);
-    mov_reg32_m32(EBX, ((uint32_t *)g_recomp.dst->f.r.rt) + 1);
-    mov_reg32_m32(EDX, (uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd]));
-    mov_preg32_reg32(EDX, EAX);
-    mov_preg32pimm32_reg32(EDX, 4, EBX);
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4));
+    emit(Inst::kIdMov, x86::ebx, state_mem(((uint32_t *)g_recomp.dst->f.r.rt) + 1, 4));
+    emit(Inst::kIdMov, x86::edx, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd], 4));
+    emit(Inst::kIdMov, x86::dword_ptr(x86::edx), x86::eax);
+    emit(Inst::kIdMov, x86::ptr(x86::edx, 4, 4), x86::ebx);
 #endif
 }
 
@@ -228,28 +232,34 @@ void dynarec_emit_ctc1()
     dynarec_emit_check_cop1_unusable();
 
     if (g_recomp.dst->f.r.nrd != 31) return;
-    mov_eax_memoffs32((uint32_t *)g_recomp.dst->f.r.rt);
-    mov_memoffs32_eax((uint32_t *)&g_r4300.FCR31);
-    and_eax_imm32(3);
+    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.FCR31, 4), x86::eax);
+    emit(Inst::kIdAnd, x86::eax, 3);
 
-    cmp_eax_imm32(0);
-    jne_rj(12);
-    mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_NEAREST); // 10
-    jmp_imm_short(48);                                                    // 2
+    emit(Inst::kIdCmp, x86::eax, 0);
+    const auto next_rounding_mode = jne_rj();
+    emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_NEAREST);
+    const auto load_rounding_mode = jmp_imm_short();
+    rj_patch(next_rounding_mode);
 
-    cmp_eax_imm32(1);                                                   // 5
-    jne_rj(12);                                                         // 2
-    mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_TRUNC); // 10
-    jmp_imm_short(29);                                                  // 2
+    emit(Inst::kIdCmp, x86::eax, 1);
+    const auto next_rounding_mode_2 = jne_rj();
+    emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_TRUNC);
+    const auto load_rounding_mode_2 = jmp_imm_short();
+    rj_patch(next_rounding_mode_2);
 
-    cmp_eax_imm32(2);                                                  // 5
-    jne_rj(12);                                                        // 2
-    mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_CEIL); // 10
-    jmp_imm_short(10);                                                 // 2
+    emit(Inst::kIdCmp, x86::eax, 2);
+    const auto next_rounding_mode_3 = jne_rj();
+    emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_CEIL);
+    const auto load_rounding_mode_3 = jmp_imm_short();
+    rj_patch(next_rounding_mode_3);
 
-    mov_m32_imm32((uint32_t *)&g_r4300.rounding_mode, MUP_ROUND_FLOOR); // 10
+    emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_FLOOR);
+    rj_patch(load_rounding_mode);
+    rj_patch(load_rounding_mode_2);
+    rj_patch(load_rounding_mode_3);
 
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
 #endif
 }
 
@@ -259,9 +269,9 @@ static void dynarec_emit_check_eax_valid_s(int32_t stackBase)
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
-    mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_float);
-    fld_preg32_dword(EBX);
-    fld_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::ebx, (uint32_t)&largest_denormal_float);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::ebx));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     dynarec_emit_check_float_input_valid(stackBase);
 }
 
@@ -271,15 +281,15 @@ void dynarec_emit_add_s()
     dynarec_emit_interpreter_call((uint32_t)ADD_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_s(1);
-    fadd_preg32_dword(EAX);
+    emit(Inst::kIdFadd, x86::dword_ptr(x86::eax));
     dynarec_emit_check_result_valid_s();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -289,15 +299,15 @@ void dynarec_emit_sub_s()
     dynarec_emit_interpreter_call((uint32_t)SUB_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_s(1);
-    fsub_preg32_dword(EAX);
+    emit(Inst::kIdFsub, x86::dword_ptr(x86::eax));
     dynarec_emit_check_result_valid_s();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -307,15 +317,15 @@ void dynarec_emit_mul_s()
     dynarec_emit_interpreter_call((uint32_t)MUL_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_s(1);
-    fmul_preg32_dword(EAX);
+    emit(Inst::kIdFmul, x86::dword_ptr(x86::eax));
     dynarec_emit_check_result_valid_s();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -325,15 +335,15 @@ void dynarec_emit_div_s()
     dynarec_emit_interpreter_call((uint32_t)DIV_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_s(1);
-    fdiv_preg32_dword(EAX);
+    emit(Inst::kIdFdiv, x86::dword_ptr(x86::eax));
     dynarec_emit_check_result_valid_s();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -343,13 +353,13 @@ void dynarec_emit_sqrt_s()
     dynarec_emit_interpreter_call((uint32_t)SQRT_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fld_preg32_dword(EAX);
-    fsqrt();
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFsqrt);
     dynarec_emit_check_result_valid_s();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -359,12 +369,12 @@ void dynarec_emit_abs_s()
     dynarec_emit_interpreter_call((uint32_t)ABS_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(1);
-    fld_preg32_dword(EAX);
-    fabs_();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFabs);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -374,10 +384,10 @@ void dynarec_emit_mov_s()
     dynarec_emit_interpreter_call((uint32_t)MOV_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    mov_reg32_preg32(EBX, EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    mov_preg32_reg32(EAX, EBX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdMov, x86::ebx, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdMov, x86::dword_ptr(x86::eax), x86::ebx);
 #endif
 }
 
@@ -387,13 +397,13 @@ void dynarec_emit_neg_s()
     dynarec_emit_interpreter_call((uint32_t)NEG_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    fchs();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFchs);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -403,14 +413,14 @@ void dynarec_emit_round_l_s()
     dynarec_emit_interpreter_call((uint32_t)ROUND_L_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.round_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.round_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -421,14 +431,14 @@ void dynarec_emit_trunc_l_s()
     dynarec_emit_interpreter_call((uint32_t)TRUNC_L_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.trunc_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -439,14 +449,14 @@ void dynarec_emit_ceil_l_s()
     dynarec_emit_interpreter_call((uint32_t)CEIL_L_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.ceil_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -457,14 +467,14 @@ void dynarec_emit_floor_l_s()
     dynarec_emit_interpreter_call((uint32_t)FLOOR_L_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.floor_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.floor_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -475,14 +485,14 @@ void dynarec_emit_round_w_s()
     dynarec_emit_interpreter_call((uint32_t)ROUND_W_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.round_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.round_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -493,14 +503,14 @@ void dynarec_emit_trunc_w_s()
     dynarec_emit_interpreter_call((uint32_t)TRUNC_W_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.trunc_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -511,14 +521,14 @@ void dynarec_emit_ceil_w_s()
     dynarec_emit_interpreter_call((uint32_t)CEIL_W_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.ceil_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -529,14 +539,14 @@ void dynarec_emit_floor_w_s()
     dynarec_emit_interpreter_call((uint32_t)FLOOR_W_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.floor_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.floor_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -547,11 +557,11 @@ void dynarec_emit_cvt_d_s()
     dynarec_emit_interpreter_call((uint32_t)CVT_D_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -561,12 +571,12 @@ void dynarec_emit_cvt_w_s()
     dynarec_emit_interpreter_call((uint32_t)CVT_W_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -577,12 +587,12 @@ void dynarec_emit_cvt_l_s()
     dynarec_emit_interpreter_call((uint32_t)CVT_L_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_s(0);
-    fclex();
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -593,7 +603,7 @@ void dynarec_emit_c_f_s()
     dynarec_emit_interpreter_call((uint32_t)C_F_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
 #endif
 }
 
@@ -603,16 +613,18 @@ void dynarec_emit_c_un_s()
     dynarec_emit_interpreter_call((uint32_t)C_UN_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(12);
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
-    jmp_imm_short(10);                                    // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -622,20 +634,20 @@ void dynarec_emit_c_eq_s()
     dynarec_emit_interpreter_call((uint32_t)C_EQ_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    if (g_core->cfg->c_eq_s_nan_accurate)
-    {
-        jp_rj(12);
-    }
-    jne_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = g_core->cfg->c_eq_s_nan_accurate ? jp_rj() : -1;
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    if (unordered >= 0) rj_patch(unordered);
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -645,17 +657,20 @@ void dynarec_emit_c_ueq_s()
     dynarec_emit_interpreter_call((uint32_t)C_UEQ_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jne_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -665,16 +680,18 @@ void dynarec_emit_c_olt_s()
     dynarec_emit_interpreter_call((uint32_t)C_OLT_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jae_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -684,17 +701,20 @@ void dynarec_emit_c_ult_s()
     dynarec_emit_interpreter_call((uint32_t)C_ULT_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jae_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -704,16 +724,18 @@ void dynarec_emit_c_ole_s()
     dynarec_emit_interpreter_call((uint32_t)C_OLE_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    ja_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -723,17 +745,20 @@ void dynarec_emit_c_ule_s()
     dynarec_emit_interpreter_call((uint32_t)C_ULE_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    ja_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -743,13 +768,13 @@ void dynarec_emit_c_sf_s()
     dynarec_emit_interpreter_call((uint32_t)C_SF_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
 #endif
 }
 
@@ -759,16 +784,18 @@ void dynarec_emit_c_ngle_s()
     dynarec_emit_interpreter_call((uint32_t)C_NGLE_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(12);
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
-    jmp_imm_short(10);                                    // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -778,16 +805,18 @@ void dynarec_emit_c_seq_s()
     dynarec_emit_interpreter_call((uint32_t)C_SEQ_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jne_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -797,17 +826,20 @@ void dynarec_emit_c_ngl_s()
     dynarec_emit_interpreter_call((uint32_t)C_NGL_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jne_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -817,16 +849,18 @@ void dynarec_emit_c_lt_s()
     dynarec_emit_interpreter_call((uint32_t)C_LT_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jae_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -836,17 +870,20 @@ void dynarec_emit_c_nge_s()
     dynarec_emit_interpreter_call((uint32_t)C_NGE_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jae_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -856,16 +893,18 @@ void dynarec_emit_c_le_s()
     dynarec_emit_interpreter_call((uint32_t)C_LE_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    ja_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -875,17 +914,20 @@ void dynarec_emit_c_ngt_s()
     dynarec_emit_interpreter_call((uint32_t)C_NGT_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]));
-    fld_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fld_preg32_dword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    ja_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -895,9 +937,9 @@ static void dynarec_emit_check_eax_valid_d(int32_t stackBase)
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
-    mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_double);
-    fld_preg32_qword(EBX);
-    fld_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::ebx, (uint32_t)&largest_denormal_double);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::ebx));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     dynarec_emit_check_float_input_valid(stackBase);
 }
 
@@ -905,8 +947,8 @@ static void dynarec_emit_check_result_valid_d()
 {
     if (!g_core->cfg->float_exception_emulation) return;
 
-    mov_reg32_imm32(EBX, (uint32_t)&largest_denormal_double);
-    fld_preg32_qword(EBX);
+    emit(Inst::kIdMov, x86::ebx, (uint32_t)&largest_denormal_double);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::ebx));
     dynarec_emit_check_float_output_valid();
 }
 
@@ -916,15 +958,15 @@ void dynarec_emit_add_d()
     dynarec_emit_interpreter_call((uint32_t)ADD_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_d(1);
-    fadd_preg32_qword(EAX);
+    emit(Inst::kIdFadd, x86::qword_ptr(x86::eax));
     dynarec_emit_check_result_valid_d();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -934,15 +976,15 @@ void dynarec_emit_sub_d()
     dynarec_emit_interpreter_call((uint32_t)SUB_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_d(1);
-    fsub_preg32_qword(EAX);
+    emit(Inst::kIdFsub, x86::qword_ptr(x86::eax));
     dynarec_emit_check_result_valid_d();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -952,15 +994,15 @@ void dynarec_emit_mul_d()
     dynarec_emit_interpreter_call((uint32_t)MUL_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_d(1);
-    fmul_preg32_qword(EAX);
+    emit(Inst::kIdFmul, x86::qword_ptr(x86::eax));
     dynarec_emit_check_result_valid_d();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -970,15 +1012,15 @@ void dynarec_emit_div_d()
     dynarec_emit_interpreter_call((uint32_t)DIV_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
     dynarec_emit_check_eax_valid_d(1);
-    fdiv_preg32_qword(EAX);
+    emit(Inst::kIdFdiv, x86::qword_ptr(x86::eax));
     dynarec_emit_check_result_valid_d();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -988,13 +1030,13 @@ void dynarec_emit_sqrt_d()
     dynarec_emit_interpreter_call((uint32_t)SQRT_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    fsqrt();
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFsqrt);
     dynarec_emit_check_result_valid_d();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -1004,12 +1046,12 @@ void dynarec_emit_abs_d()
     dynarec_emit_interpreter_call((uint32_t)ABS_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    fabs_();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFabs);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -1019,12 +1061,12 @@ void dynarec_emit_mov_d()
     dynarec_emit_interpreter_call((uint32_t)MOV_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    mov_reg32_preg32(EBX, EAX);
-    mov_reg32_preg32pimm32(ECX, EAX, 4);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    mov_preg32_reg32(EAX, EBX);
-    mov_preg32pimm32_reg32(EAX, 4, ECX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdMov, x86::ebx, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::ecx, x86::ptr(x86::eax, 4, 4));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdMov, x86::dword_ptr(x86::eax), x86::ebx);
+    emit(Inst::kIdMov, x86::ptr(x86::eax, 4, 4), x86::ecx);
 #endif
 }
 
@@ -1034,12 +1076,12 @@ void dynarec_emit_neg_d()
     dynarec_emit_interpreter_call((uint32_t)NEG_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
-    fchs();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFchs);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -1049,14 +1091,14 @@ void dynarec_emit_round_l_d()
     dynarec_emit_interpreter_call((uint32_t)ROUND_L_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.round_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.round_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1067,14 +1109,14 @@ void dynarec_emit_trunc_l_d()
     dynarec_emit_interpreter_call((uint32_t)TRUNC_L_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.trunc_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1085,14 +1127,14 @@ void dynarec_emit_ceil_l_d()
     dynarec_emit_interpreter_call((uint32_t)CEIL_L_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.ceil_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1103,14 +1145,14 @@ void dynarec_emit_floor_l_d()
     dynarec_emit_interpreter_call((uint32_t)FLOOR_L_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.floor_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.floor_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1121,14 +1163,14 @@ void dynarec_emit_round_w_d()
     dynarec_emit_interpreter_call((uint32_t)ROUND_W_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.round_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.round_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1139,14 +1181,14 @@ void dynarec_emit_trunc_w_d()
     dynarec_emit_interpreter_call((uint32_t)TRUNC_W_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.trunc_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1157,14 +1199,14 @@ void dynarec_emit_ceil_w_d()
     dynarec_emit_interpreter_call((uint32_t)CEIL_W_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.ceil_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.ceil_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1175,14 +1217,14 @@ void dynarec_emit_floor_w_d()
     dynarec_emit_interpreter_call((uint32_t)FLOOR_W_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    fldcw_m16((uint16_t *)&g_r4300.floor_mode);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.floor_mode, 2));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
-    fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1195,17 +1237,17 @@ void dynarec_emit_cvt_s_d()
     dynarec_emit_check_cop1_unusable();
     if (g_core->cfg->wii_vc_emulation)
     {
-        fldcw_m16((uint16_t *)&g_r4300.trunc_mode);
+        emit(Inst::kIdFldcw, state_mem(&g_r4300.trunc_mode, 2));
     }
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fld_preg32_qword(EAX);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     dynarec_emit_check_result_valid_s();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
     if (g_core->cfg->wii_vc_emulation)
     {
-        fldcw_m16((uint16_t *)&g_r4300.rounding_mode);
+        emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
     }
 #endif
 }
@@ -1216,12 +1258,12 @@ void dynarec_emit_cvt_w_d()
     dynarec_emit_interpreter_call((uint32_t)CVT_W_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_dword(EAX);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::dword_ptr(x86::eax));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1232,12 +1274,12 @@ void dynarec_emit_cvt_l_d()
     dynarec_emit_interpreter_call((uint32_t)CVT_L_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
     dynarec_emit_check_eax_valid_d(0);
-    fclex();
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fistp_preg32_qword(EAX);
+    emit(Inst::kIdFclex);
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFistp, x86::qword_ptr(x86::eax));
     dynarec_emit_check_float_conversion_valid();
 #endif
 }
@@ -1248,7 +1290,7 @@ void dynarec_emit_c_f_d()
     dynarec_emit_interpreter_call((uint32_t)C_F_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
 #endif
 }
 
@@ -1258,16 +1300,18 @@ void dynarec_emit_c_un_d()
     dynarec_emit_interpreter_call((uint32_t)C_UN_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(12);
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
-    jmp_imm_short(10);                                    // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1277,16 +1321,18 @@ void dynarec_emit_c_eq_d()
     dynarec_emit_interpreter_call((uint32_t)C_EQ_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jne_rj(12);                                           // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1296,17 +1342,20 @@ void dynarec_emit_c_ueq_d()
     dynarec_emit_interpreter_call((uint32_t)C_UEQ_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jne_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1316,16 +1365,18 @@ void dynarec_emit_c_olt_d()
     dynarec_emit_interpreter_call((uint32_t)C_OLT_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jae_rj(12);                                           // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1335,17 +1386,20 @@ void dynarec_emit_c_ult_d()
     dynarec_emit_interpreter_call((uint32_t)C_ULT_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jae_rj(12);                                           // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1355,16 +1409,18 @@ void dynarec_emit_c_ole_d()
     dynarec_emit_interpreter_call((uint32_t)C_OLE_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    ja_rj(12);                                            // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1374,17 +1430,20 @@ void dynarec_emit_c_ule_d()
     dynarec_emit_interpreter_call((uint32_t)C_ULE_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fucomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    ja_rj(12);                                            // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFucomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1394,13 +1453,13 @@ void dynarec_emit_c_sf_d()
     dynarec_emit_interpreter_call((uint32_t)C_SF_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
 #endif
 }
 
@@ -1410,16 +1469,18 @@ void dynarec_emit_c_ngle_d()
     dynarec_emit_interpreter_call((uint32_t)C_NGLE_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(12);
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
-    jmp_imm_short(10);                                    // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1429,16 +1490,18 @@ void dynarec_emit_c_seq_d()
     dynarec_emit_interpreter_call((uint32_t)C_SEQ_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jne_rj(12);                                           // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1448,17 +1511,20 @@ void dynarec_emit_c_ngl_d()
     dynarec_emit_interpreter_call((uint32_t)C_NGL_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jne_rj(12);
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jne_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1468,16 +1534,18 @@ void dynarec_emit_c_lt_d()
     dynarec_emit_interpreter_call((uint32_t)C_LT_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jae_rj(12);                                           // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1487,17 +1555,20 @@ void dynarec_emit_c_nge_d()
     dynarec_emit_interpreter_call((uint32_t)C_NGE_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    jae_rj(12);                                           // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = jae_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1507,16 +1578,18 @@ void dynarec_emit_c_le_d()
     dynarec_emit_interpreter_call((uint32_t)C_LE_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    ja_rj(12);                                            // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1526,17 +1599,20 @@ void dynarec_emit_c_ngt_d()
     dynarec_emit_interpreter_call((uint32_t)C_NGT_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]));
-    fld_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fld_preg32_qword(EAX);
-    fcomip_fpreg(1);
-    ffree_fpreg(0);
-    jp_rj(14);
-    ja_rj(12);                                            // 2
-    or_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);   // 10
-    jmp_imm_short(10);                                    // 2
-    and_m32_imm32((uint32_t *)&g_r4300.FCR31, ~0x800000); // 10
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdFcomip, x86::st(1));
+    emit(Inst::kIdFfree, x86::st(0));
+    const auto unordered = jp_rj();
+    const auto condition_failed = ja_rj();
+    emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
+    const auto done = jmp_imm_short();
+    rj_patch(unordered);
+    rj_patch(condition_failed);
+    emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
+    rj_patch(done);
 #endif
 }
 
@@ -1548,10 +1624,10 @@ void dynarec_emit_cvt_s_w()
     dynarec_emit_interpreter_call((uint32_t)CVT_S_W, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fild_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFild, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -1561,10 +1637,10 @@ void dynarec_emit_cvt_d_w()
     dynarec_emit_interpreter_call((uint32_t)CVT_D_W, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]));
-    fild_preg32_dword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFild, x86::dword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
 
@@ -1576,10 +1652,10 @@ void dynarec_emit_cvt_s_l()
     dynarec_emit_interpreter_call((uint32_t)CVT_S_L, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fild_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_dword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFild, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::dword_ptr(x86::eax));
 #endif
 }
 
@@ -1589,9 +1665,9 @@ void dynarec_emit_cvt_d_l()
     dynarec_emit_interpreter_call((uint32_t)CVT_D_L, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]));
-    fild_preg32_qword(EAX);
-    mov_eax_memoffs32((uint32_t *)(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]));
-    fstp_preg32_qword(EAX);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 4));
+    emit(Inst::kIdFild, x86::qword_ptr(x86::eax));
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 4));
+    emit(Inst::kIdFstp, x86::qword_ptr(x86::eax));
 #endif
 }
