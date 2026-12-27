@@ -139,12 +139,15 @@ class AsmJitCode
     [[nodiscard]] static AsmJitCode *active();
     [[nodiscard]] asmjit::x86::Assembler &assembler() { return m_assembler; }
     [[nodiscard]] asmjit::Section *slow_section();
+    void activate();
+    void deactivate();
     void finish();
 
   private:
-    AsmJitCode *m_previous;
-    unsigned char **m_output;
-    int32_t m_start;
+    AsmJitCode *m_previous{};
+    bool m_active{};
+    unsigned char **m_output{};
+    int32_t m_start{};
     asmjit::CodeHolder m_code;
     asmjit::x86::Assembler m_assembler;
     asmjit::Section *m_slow_section{};

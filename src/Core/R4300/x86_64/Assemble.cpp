@@ -101,16 +101,36 @@ template <typename Code> void copy_code(Code &code, unsigned char *destination, 
 } // namespace
 
 dynarec::AsmJitCode::AsmJitCode()
-    : m_previous(g_active_code), m_output(g_dynarec.assembler.inst_pointer), m_start(g_dynarec.assembler.code_length)
 {
-    check_asmjit(m_code.init(asmjit::Environment(asmjit::Arch::kX64)));
-    check_asmjit(m_code.attach(&m_assembler));
-    g_active_code = this;
+    activate();
 }
 
 dynarec::AsmJitCode::~AsmJitCode()
 {
+    deactivate();
+}
+
+void dynarec::AsmJitCode::activate()
+{
+    assert(!m_active);
+    m_previous = g_active_code;
+    m_output = g_dynarec.assembler.inst_pointer;
+    m_start = g_dynarec.assembler.code_length;
+    m_slow_section = nullptr;
+    m_code.reset(asmjit::ResetPolicy::kSoft);
+    check_asmjit(m_code.init(asmjit::Environment(asmjit::Arch::kX64)));
+    check_asmjit(m_code.attach(&m_assembler));
+    g_active_code = this;
+    m_active = true;
+}
+
+void dynarec::AsmJitCode::deactivate()
+{
+    if (!m_active) return;
+    assert(g_active_code == this);
     g_active_code = m_previous;
+    m_previous = nullptr;
+    m_active = false;
 }
 
 dynarec::AsmJitCode *dynarec::AsmJitCode::active()
@@ -153,8 +173,10 @@ void dynarec::advance_code(size_t bytes)
 
 void dynarec::begin_asmjit_block()
 {
-    assert(!g_block_code);
-    g_block_code.emplace();
+    if (!g_block_code)
+        g_block_code.emplace();
+    else
+        g_block_code->activate();
 }
 
 asmjit::Label dynarec::code_label()
@@ -209,7 +231,7 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
 {
     build_wrappers(dest, start, end, block);
     g_block_code->finish();
-    g_block_code.reset();
+    g_block_code->deactivate();
     finalize_interrupt_delivery(block);
 
     for (const auto &jump : dynarec_jumps())
@@ -458,6 +480,13 @@ void sar_reg64_imm8(int32_t reg, uint8_t imm8)
 void set_reg8_cc(int32_t reg, X64Condition condition)
 {
     const auto cc = static_cast<x86::CondCode>(static_cast<uint8_t>(condition) & 0xF);
+    if (auto *assembler = dynarec::active_assembler())
+    {
+        const auto start = assembler->offset();
+        dynarec::check_asmjit(assembler->set(cc, gpb(reg)));
+        dynarec::advance_code(assembler->offset() - start);
+        return;
+    }
     auto &encoder = dynarec::instruction_encoder();
     dynarec::check_asmjit(encoder.begin().set(cc, gpb(reg)));
     dynarec::append_code(encoder.bytes());
