@@ -106,9 +106,8 @@ template <typename Float> static void genstore_checked(void *fpr_slot, int32_t x
     const auto nan = g_dynarec.assembler.code_length - 1;
 
     const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
-    movaps_xmm_xmm(2, xmm);
-    andps_xmm_m128(2, mask); // Flush denormals to zero and keep the sign bit.
-    store_fp<Float>(EAX, 2);
+    andps_xmm_m128(xmm, mask); // Flush denormals to zero and keep the sign bit.
+    store_fp<Float>(EAX, xmm);
     jmp_imm_short(0);
     const auto flushed = g_dynarec.assembler.code_length - 1;
 
@@ -121,19 +120,24 @@ template <typename Float> static void genstore_checked(void *fpr_slot, int32_t x
 template <typename Float> static void gen_sign(void *fs, void *fd, bool negate)
 {
     genload_checked<Float>(fs, 0);
+    int32_t result = 0;
     if (negate)
     {
         const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
-        movaps_xmm_xmm(2, 0);
-        xorps_xmm_m128(2, mask);
+        xorps_xmm_m128(0, mask);
     }
-    else if (!g_core->cfg->float_exception_emulation)
+    else if (g_core->cfg->float_exception_emulation)
     {
         // The input check already computed |fs| in xmm2 when enabled.
-        gen_abs<Float>(0);
+        result = 2;
+    }
+    else
+    {
+        const void *mask = single<Float> ? (const void *)&sse_abs_mask_s : (const void *)&sse_abs_mask_d;
+        andps_xmm_m128(0, mask);
     }
     mov_reg64_m64(EAX, fd);
-    store_fp<Float>(EAX, 2);
+    store_fp<Float>(EAX, result);
 }
 
 // fpr_slot points to a runtime FPR pointer. Values use xmm0 or xmm1. The checks use xmm2/xmm3

@@ -1071,9 +1071,11 @@ void dynarec_emit_lui()
 #ifdef INTERPRET_LUI
     dynarec_emit_interpreter_call((uintptr_t)LUI, 0);
 #else
-    int32_t rt = allocate_register_w((uintptr_t)g_recomp.dst->f.i.rt);
-
-    mov_reg32_imm32(rt, (uint32_t)g_recomp.dst->f.i.immediate << 16);
+    const auto rt = allocate_register_w(reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt));
+    if (const auto imm = static_cast<uint32_t>(g_recomp.dst->f.i.immediate) << 16)
+        mov_reg32_imm32(rt, imm);
+    else
+        xor_reg32_reg32(rt, rt);
 #endif
 }
 

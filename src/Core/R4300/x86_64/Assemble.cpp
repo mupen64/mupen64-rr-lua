@@ -425,6 +425,11 @@ void cmp_reg64_reg64(int32_t reg1, int32_t reg2)
 
 void cmp_reg32_imm8(int32_t reg32, unsigned char imm8)
 {
+    if (!imm8)
+    {
+        test_reg32(reg32);
+        return;
+    }
     emit_reg32(0x83, 7, reg32);
     put8(imm8);
 }
@@ -452,6 +457,11 @@ void cmp_preg32pimm32_imm8_r11(int32_t reg32, uintptr_t addr64, unsigned char im
 
 void cmp_reg32_imm32(int32_t reg32, uint32_t imm32)
 {
+    if (!imm32)
+    {
+        test_reg32(reg32);
+        return;
+    }
     emit_reg32_alu_imm(reg32, 7, imm32);
 }
 
@@ -940,6 +950,11 @@ void lea_reg32_reg32_reg32(int32_t dst, int32_t base, int32_t index)
 
 void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp)
 {
+    if (!disp)
+    {
+        mov_reg32_reg32(dst, base);
+        return;
+    }
     emit_base_mem(0x8D, dst, base, disp, false);
 }
 
