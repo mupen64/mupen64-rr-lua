@@ -222,14 +222,33 @@ static void dynarec_emit_cop0_call(void (*helper)())
 #endif
 }
 
-static void dynarec_emit_cop0_patch_skip(int32_t displacement)
+template <asmjit::InstId instruction> static auto dynarec_emit_cop0_jump()
 {
 #if defined(_M_X64) || defined(__x86_64__)
-    rj_patch(displacement);
+    const auto target = dynarec::code_label();
+    dynarec::emit_short(instruction, target);
+    return target;
 #else
-    (*g_dynarec.assembler.inst_pointer)[displacement] = g_dynarec.assembler.code_length - displacement - 1;
+    if constexpr (instruction == Inst::kIdJe)
+        return je_rj();
+    else if constexpr (instruction == Inst::kIdJne)
+        return jne_rj();
+    else
+    {
+        static_assert(instruction == Inst::kIdJmp);
+        return jmp_imm_short();
+    }
 #endif
 }
+
+#if defined(_M_X64) || defined(__x86_64__)
+using dynarec::bind;
+#else
+static void bind(int32_t displacement)
+{
+    rj_patch(displacement);
+}
+#endif
 
 void dynarec_emit_mfc0()
 {
@@ -277,11 +296,10 @@ void dynarec_emit_mtc0()
         emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0x8000003F));
         emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
         emit(Inst::kIdTest, state_mem(target, 4), 0x20);
-        je_rj(0);
-        const int32_t valid = g_dynarec.assembler.code_length - 1;
+        const auto valid = dynarec_emit_cop0_jump<Inst::kIdJe>();
         dynarec_emit_cop0_set_pc(g_recomp.dst);
         dynarec_emit_cop0_call(MTC0);
-        dynarec_emit_cop0_patch_skip(valid);
+        bind(valid);
         break;
     }
     case 1:  // Random
@@ -328,11 +346,10 @@ void dynarec_emit_mtc0()
         emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
         emit(Inst::kIdXor, x86::eax, state_mem(target, 4));
         emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(status_fr));
-        je_rj(0);
-        const int32_t unchanged = g_dynarec.assembler.code_length - 1;
+        const auto unchanged = dynarec_emit_cop0_jump<Inst::kIdJe>();
         dynarec_emit_cop0_set_pc(g_recomp.dst);
         dynarec_emit_cop0_call(update_fpr_mapping);
-        dynarec_emit_cop0_patch_skip(unchanged);
+        bind(unchanged);
         emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
         emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
         dynarec_emit_cop0_set_pc(g_recomp.dst + 1);
@@ -344,15 +361,13 @@ void dynarec_emit_mtc0()
         simplify_access();
         emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
         emit(Inst::kIdOr, x86::eax, state_mem(rt + 1, 4));
-        jne_rj(0);
-        const int32_t invalid = g_dynarec.assembler.code_length - 1;
+        const auto invalid = dynarec_emit_cop0_jump<Inst::kIdJne>();
         emit(Inst::kIdMov, state_mem(target, 4), 0);
-        jmp_imm_short(0);
-        const int32_t done = g_dynarec.assembler.code_length - 1;
-        dynarec_emit_cop0_patch_skip(invalid);
+        const auto done = dynarec_emit_cop0_jump<Inst::kIdJmp>();
+        bind(invalid);
         dynarec_emit_cop0_set_pc(g_recomp.dst);
         dynarec_emit_cop0_call(MTC0);
-        dynarec_emit_cop0_patch_skip(done);
+        bind(done);
         break;
     }
     case 28: // TagLo

@@ -19,8 +19,12 @@
 
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+using dynarec::bind;
+using dynarec::code_label;
 using dynarec::emit;
+using dynarec::emit_short;
 using dynarec::indexed_mem;
+using dynarec::SlowPath;
 using dynarec::state_mem;
 using x86::gpd;
 using x86::gpq;
@@ -76,24 +80,19 @@ template <typename Float> static void gen_compare_abs(int32_t xmm)
 template <typename Float> static void gencheck_input(int32_t xmm)
 {
     gen_compare_abs<Float>(xmm);
-    ja_rj(0); // Normal or infinity.
-    const auto normal = g_dynarec.assembler.code_length - 1;
+    const auto valid = code_label();
+    const auto invalid = code_label();
+    emit_short(Inst::kIdJa, valid); // Normal or infinity.
 
     emit(Inst::kIdXorps, x86::xmm(3), x86::xmm(3));
     emit(fp_compare<Float>, x86::xmm(2), x86::xmm(3));
-    jp_near_rj(0); // NaN.
-    const auto nan = g_dynarec.assembler.code_length - 4;
-    je_rj(0); // Either sign of zero.
-    const auto zero = g_dynarec.assembler.code_length - 1;
-    jmp_imm(0); // Denormal.
-    const auto denormal = g_dynarec.assembler.code_length - 4;
-    const auto continuation = g_dynarec.assembler.code_length;
+    emit(Inst::kIdJp, invalid);     // NaN.
+    emit_short(Inst::kIdJe, valid); // Either sign of zero.
+    emit(Inst::kIdJmp, invalid);    // Denormal.
+    bind(valid);
 
+    const SlowPath path{invalid};
     dynarec_emit_call_noret(fail_float_input);
-    defer_slow_path_with_entry(nan, denormal, 0, continuation);
-
-    rj_patch(normal);
-    rj_patch(zero);
 }
 
 // COMPAT: When float_exception_emulation raises fail_float_output on NaN, the raw result
@@ -104,18 +103,17 @@ template <typename Float> static void finish_checked_fp_store(int32_t dst_xmm)
     if (!g_core->cfg->float_exception_emulation) return;
 
     gen_compare_abs<Float>(dst_xmm);
-    ja_rj(0); // Normal or infinity.
-    const auto normal = g_dynarec.assembler.code_length - 1;
-    jp_near_rj(0); // NaN.
-    const auto nan = g_dynarec.assembler.code_length - 4;
+    const auto normal = code_label();
+    const auto nan = code_label();
+    emit_short(Inst::kIdJa, normal); // Normal or infinity.
+    emit(Inst::kIdJp, nan);
 
     const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
     emit(Inst::kIdAndps, x86::xmm(dst_xmm), state_mem(mask, 16)); // Flush denormals to zero and keep the sign bit.
-    rj_patch(normal);
+    bind(normal);
 
-    const auto continuation = g_dynarec.assembler.code_length;
+    const SlowPath path{nan};
     dynarec_emit_call_noret(fail_float_output);
-    defer_slow_path(nan, continuation);
 }
 
 template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool negate)

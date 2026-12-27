@@ -27,8 +27,12 @@
 
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+using dynarec::bind;
+using dynarec::code_label;
 using dynarec::emit;
+using dynarec::emit_short;
 using dynarec::indexed_mem;
+using dynarec::SlowPath;
 using dynarec::state_mem;
 using x86::gpb;
 using x86::gpd;
@@ -264,9 +268,9 @@ static void dynarec_emit_check_invalidate(int32_t address_reg = EAX)
     mov_reg32_reg32(page_reg, address_reg);
     emit(Inst::kIdShr, gpd(page_reg), 12);
     emit(Inst::kIdCmp, indexed_mem((uintptr_t)g_r4300.invalid_code, page_reg, 1), 0);
-    je_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
-    const int32_t continuation = g_dynarec.assembler.code_length;
+    const auto slow = code_label();
+    emit(Inst::kIdJe, slow);
+    const SlowPath path{slow};
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), gpd(address_reg));
     write_back_registers_for_call();
     const auto &entry = memory_helpers().invalidate;
@@ -280,7 +284,6 @@ static void dynarec_emit_check_invalidate(int32_t address_reg = EAX)
         call_reg64(EAX);
     }
     reload_registers_after_call();
-    defer_slow_path(slow, continuation);
 }
 
 int32_t dynarec_emit_not_compiled_stubs(precomp_instr *first, int32_t count)
@@ -389,12 +392,12 @@ void dynarec_emit_check_interrupt(uintptr_t instr_structure)
 {
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::eax, state_mem(&core_Count, 4));
-    ja_rj(0);
-    int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = code_label();
+    emit_short(Inst::kIdJa, skip);
     mov_m64_imm64((void *)(&g_r4300.PC), instr_structure);
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
-    rj_patch(skip);
+    bind(skip);
 }
 
 static void dynarec_emit_check_interrupt_out(uint32_t addr)
@@ -402,10 +405,10 @@ static void dynarec_emit_check_interrupt_out(uint32_t addr)
     // Callers run dynarec_emit_update_count right before this, leaving core_Count in EAX.
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), addr);
     emit(Inst::kIdCmp, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
-    jb_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = code_label();
+    emit_short(Inst::kIdJb, skip);
     call_interrupt_delivery();
-    rj_patch(skip);
+    bind(skip);
 }
 
 void dynarec_emit_interrupt_delivery()
@@ -426,12 +429,12 @@ static void dynarec_emit_jump_to_slot()
     constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
     emit(Inst::kIdCmp, x86::ptr(x86::rcx, static_cast<int32_t>(cache_offset + offsetof(reg_cache_struct, need_map)), 1),
         0);
-    je_rj(0);
-    const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
+    const auto unmapped_entry = code_label();
+    emit_short(Inst::kIdJe, unmapped_entry);
     emit(Inst::kIdLea, x86::rax, x86::ptr(x86::rcx, cache_offset + offsetof(reg_cache_struct, jump_wrapper), 0));
     emit(Inst::kIdJmp, x86::rax);
 
-    rj_patch(unmapped_entry);
+    bind(unmapped_entry);
     emit(Inst::kIdMov, x86::rax, x86::ptr(x86::rdx, offsetof(precomp_block, code), 8));
     emit(Inst::kIdMov, x86::edx, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(precomp_instr, local_addr)), 4));
     emit(Inst::kIdAdd, x86::rax, x86::rdx);
@@ -443,13 +446,13 @@ static void dynarec_emit_dispatch_interrupt_check()
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
     emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
-    ja_rj(0);
-    const int32_t no_interrupt = g_dynarec.assembler.code_length - 1;
+    const auto no_interrupt = code_label();
+    emit_short(Inst::kIdJa, no_interrupt);
     emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
-    rj_patch(no_interrupt);
+    bind(no_interrupt);
 }
 
 static void dynarec_emit_jump_cache_offset(int32_t dst_reg, int32_t scratch_reg)
@@ -469,9 +472,14 @@ static JumpDispatcher build_jump_dispatcher()
     auto *code = static_cast<unsigned char *>(malloc_exec(initial_size));
     if (!code) return {};
 
-    const auto saved_buffer = std::exchange(g_dynarec.assembler.inst_pointer, &code);
-    const auto saved_length = std::exchange(g_dynarec.assembler.code_length, 0);
-    const auto saved_capacity = std::exchange(g_dynarec.assembler.max_code_length, initial_size);
+    const DynarecAssemblerScope scope{true};
+    g_dynarec.assembler = {.max_code_length = initial_size, .inst_pointer = &code};
+
+    dynarec::AsmJitCode dispatcher_code;
+    const auto fallback_entry = code_label();
+    const auto cache_miss = code_label();
+    const auto unmapped_entry = code_label();
+    const auto target_ready = code_label();
 
     dynarec_emit_dispatch_interrupt_check();
     const auto after_interrupt = g_dynarec.assembler.code_length;
@@ -481,46 +489,38 @@ static JumpDispatcher build_jump_dispatcher()
     const auto invalid_code_base = reinterpret_cast<uintptr_t>(g_r4300.invalid_code);
 
     emit(Inst::kIdCmp, state_mem(&g_r4300.skip_jump, 4), 0);
-    jne_near_rj(0);
-    const int32_t pending_exception = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJne, fallback_entry);
 
     // Fast path: probe the L2-resident direct-mapped jump cache.
     // Only aligned, compiled RDRAM entries are cached, so a guest_addr + epoch match
     // only needs to verify that neither the page nor its KSEG0/KSEG1 alias was invalidated.
     dynarec_emit_jump_cache_offset(EAX, ECX);
     emit(Inst::kIdCmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), EAX, 4), x86::ebx);
-    jne_rj(0);
-    const int32_t miss_addr = g_dynarec.assembler.code_length - 1;
+    emit_short(Inst::kIdJne, cache_miss);
     emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
     emit(Inst::kIdCmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), EAX, 4), x86::edx);
-    jne_rj(0);
-    const int32_t miss_epoch = g_dynarec.assembler.code_length - 1;
+    emit_short(Inst::kIdJne, cache_miss);
 
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShr, x86::ecx, 12);
     emit(Inst::kIdMov, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
     emit(Inst::kIdXor, x86::ecx, static_cast<int32_t>(alias_bit >> 12));
     emit(Inst::kIdOr, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
-    jne_rj(0);
-    const int32_t miss_invalid = g_dynarec.assembler.code_length - 1;
+    emit_short(Inst::kIdJne, cache_miss);
 
     emit(Inst::kIdJmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8));
 
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
-    rj_patch(miss_addr);
-    rj_patch(miss_epoch);
-    rj_patch(miss_invalid);
+    bind(cache_miss);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(~alias_bit));
     emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(0x80000000));
     cmp_eax_imm32(sizeof(g_r4300.rdram));
-    jae_near_rj(0);
-    const int32_t outside_rdram = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJae, fallback_entry);
 
     test_reg32_imm32(EBX, 3);
-    jne_near_rj(0);
-    const int32_t unaligned = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJne, fallback_entry);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdShr, x86::eax, 12);
@@ -528,18 +528,15 @@ static JumpDispatcher build_jump_dispatcher()
     mov_reg32_reg32(ECX, EAX);
     emit(Inst::kIdXor, x86::ecx, static_cast<int32_t>(alias_bit >> 12));
     emit(Inst::kIdOr, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
-    jne_near_rj(0);
-    const int32_t invalid_page = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJne, fallback_entry);
 
     emit(Inst::kIdMov, x86::rdx, indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.blocks), EAX, 8, 3, R10));
     emit(Inst::kIdTest, gpq(EDX), gpq(EDX));
-    jz_near_rj(0);
-    const int32_t missing_block = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJe, fallback_entry);
 
     emit(Inst::kIdMov, x86::rax, x86::ptr(x86::rdx, offsetof(precomp_block, block), 8));
     emit(Inst::kIdTest, gpq(EAX), gpq(EAX));
-    jz_near_rj(0);
-    const int32_t missing_slots = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJe, fallback_entry);
 
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdAnd, x86::ecx, static_cast<int32_t>(0xFFF));
@@ -548,27 +545,23 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdAdd, x86::rcx, x86::rax);
     emit(Inst::kIdMov, x86::rax, x86::ptr(x86::rcx, offsetof(precomp_instr, ops), 8));
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED));
-    je_near_rj(0);
-    const int32_t uncompiled = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJe, fallback_entry);
     cmp_rax_imm64(reinterpret_cast<uintptr_t>(NOTCOMPILED2));
-    je_near_rj(0);
-    const int32_t uncompiled_alias = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdJe, fallback_entry);
 
     constexpr auto cache_offset = offsetof(precomp_instr, reg_cache_infos);
     emit(Inst::kIdCmp, x86::ptr(x86::rcx, static_cast<int32_t>(cache_offset + offsetof(reg_cache_struct, need_map)), 1),
         0);
-    je_rj(0);
-    const int32_t unmapped_entry = g_dynarec.assembler.code_length - 1;
+    emit_short(Inst::kIdJe, unmapped_entry);
     emit(Inst::kIdLea, x86::r10, x86::ptr(x86::rcx, cache_offset + offsetof(reg_cache_struct, jump_wrapper), 0));
-    jmp_imm_short(0);
-    const int32_t target_ready = g_dynarec.assembler.code_length - 1;
+    emit_short(Inst::kIdJmp, target_ready);
 
-    rj_patch(unmapped_entry);
+    bind(unmapped_entry);
     emit(Inst::kIdMov, x86::r10, x86::ptr(x86::rdx, offsetof(precomp_block, code), 8));
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(precomp_instr, local_addr)), 4));
     emit(Inst::kIdAdd, x86::r10, x86::rax);
 
-    rj_patch(target_ready);
+    bind(target_ready);
     dynarec_emit_jump_cache_offset(EAX, ECX);
     emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), EAX, 4), x86::ebx);
     emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
@@ -584,14 +577,10 @@ static JumpDispatcher build_jump_dispatcher()
     call_reg64(EAX);
     emit(Inst::kIdMov, x86::rax, state_mem(&g_codegeni.link_request.resolved_target, 8));
     emit(Inst::kIdTest, gpq(EAX), gpq(EAX));
-    je_rj(0);
-    const int32_t link_fallback = g_dynarec.assembler.code_length - 1;
+    emit_short(Inst::kIdJe, fallback_entry);
     emit(Inst::kIdJmp, x86::rax);
 
-    rj_patch(link_fallback);
-    for (const auto guard : {pending_exception, outside_rdram, unaligned, invalid_page, missing_block, missing_slots,
-             uncompiled, uncompiled_alias})
-        rj_patch_near(guard);
+    bind(fallback_entry);
 
     const auto fallback = g_dynarec.assembler.code_length;
     emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
@@ -601,10 +590,7 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdMov, x86::eax, state_mem(&core_Count, 4));
     emit(Inst::kIdJmp, x86::r13);
 
-    assert(g_dynarec.assembler.code_length <= initial_size);
-    g_dynarec.assembler.inst_pointer = saved_buffer;
-    g_dynarec.assembler.code_length = saved_length;
-    g_dynarec.assembler.max_code_length = saved_capacity;
+    dispatcher_code.finish();
     return {code, code + after_interrupt, code + link_out, code + fallback};
 }
 
@@ -616,11 +602,11 @@ static void dynarec_emit_dispatch_jump(bool check_interrupt)
     if (entry)
     {
         mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-        emit(Inst::kIdLea, x86::r13, x86::ptr(x86::rip, 0));
-        const int32_t continuation = g_dynarec.assembler.code_length - 4;
+        const auto continuation = code_label();
+        emit(Inst::kIdLea, x86::r13, x86::ptr(continuation));
         mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(entry));
         emit(Inst::kIdJmp, x86::rax);
-        rj_patch_near(continuation);
+        bind(continuation);
         return;
     }
 
@@ -637,19 +623,19 @@ void dynarec_emit_register_jump()
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
     emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
-    ja_rj(0);
-    const int32_t no_interrupt = g_dynarec.assembler.code_length - 1;
+    const auto no_interrupt = code_label();
+    emit_short(Inst::kIdJa, no_interrupt);
     emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
-    rj_patch(no_interrupt);
+    bind(no_interrupt);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdShr, x86::eax, 12);
     cmp_eax_imm32(g_recomp.dst_block->start >> 12);
-    jne_rj(0);
-    const int32_t cross_page = g_dynarec.assembler.code_length - 1;
+    const auto cross_page = code_label();
+    emit_short(Inst::kIdJne, cross_page);
 
     // Same-page jumps can index the originating block directly.
     mov_reg32_reg32(ECX, EBX);
@@ -661,7 +647,7 @@ void dynarec_emit_register_jump()
     mov_reg64_imm64(EDX, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
     dynarec_emit_jump_to_slot();
 
-    rj_patch(cross_page);
+    bind(cross_page);
     dynarec_emit_dispatch_jump(false);
 }
 
@@ -688,49 +674,46 @@ static void dynarec_emit_jump_out_to(uint32_t target)
     emit(Inst::kIdMov, x86::al, state_mem(reinterpret_cast<unsigned char *>(&g_r4300.invalid_code[page]), 1));
     emit(
         Inst::kIdOr, x86::al, state_mem(reinterpret_cast<const unsigned char *>(&g_r4300.invalid_code[alias_page]), 1));
-    jne_near_rj(0);
-    const int32_t invalid_branch = g_dynarec.assembler.code_length - 4;
-    call_near_rj(0);
-    const int32_t link_branch = g_dynarec.assembler.code_length - 4;
-    const int32_t continuation = g_dynarec.assembler.code_length;
+    const auto invalid = code_label();
+    const auto link = code_label();
+    emit(Inst::kIdJne, invalid);
+    emit(Inst::kIdCall, link);
 
-    // Slow entry 1 (invalid page or KSEG0/KSEG1 alias): dispatch without linking.
+    const SlowPath path{invalid};
+
+    // Invalid page or KSEG0/KSEG1 alias: dispatch without linking.
     emit(Inst::kIdMov, x86::ebx, target);
     mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    emit(Inst::kIdLea, x86::r13, x86::ptr(x86::rip, 0));
-    const int32_t invalid_return = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdLea, x86::r13, x86::ptr(path.continuation()));
     emit(Inst::kIdJmp, state_mem(&dispatcher->fallback, 8));
 
-    // Slow entry 2 (unlinked site): resolve and patch the 5-byte call to a direct jmp.
-    const int32_t link_entry_offset = g_dynarec.assembler.code_length - continuation;
+    // Unlinked site: resolve and patch the 5-byte call to a direct jmp.
+    bind(link);
+    const auto trampoline = code_label();
     emit(Inst::kIdPop, x86::r13);
     emit(Inst::kIdMov, x86::ebx, target);
     mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    emit(Inst::kIdLea, x86::r9, x86::ptr(x86::rip, 0));
-    const int32_t trampoline_ref = g_dynarec.assembler.code_length - 4;
+    emit(Inst::kIdLea, x86::r9, x86::ptr(trampoline));
     emit(Inst::kIdJmp, state_mem(&dispatcher->link_out, 8));
 
-    // Far-target trampoline used when the resolved target is beyond +/-2 GiB of the site.
-    rj_patch_near(trampoline_ref);
+    // The runtime linker fills in the pointer immediately following the indirect jump.
+    bind(trampoline);
     emit(Inst::kIdJmp, x86::qword_ptr(x86::rip));
     put32(0);
     put32(0);
-
-    rj_patch_near(invalid_return);
-    defer_slow_path_with_entry(invalid_branch, link_branch, link_entry_offset, continuation);
 }
 
 void dynarec_emit_check_interrupt_reg() // addr is in EAX
 {
     emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::ebx, state_mem(&core_Count, 4));
-    ja_rj(0);
-    int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = code_label();
+    emit_short(Inst::kIdJa, skip);
     emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
     mov_m64_imm64((void *)(&g_r4300.PC), (uintptr_t)(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
-    rj_patch(skip);
+    bind(skip);
 }
 
 void dynarec_emit_nop()
@@ -784,12 +767,12 @@ static void dynarec_emit_idle_count_advance()
     emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdSub, x86::r10d, state_mem(&core_Count, 4));
     cmp_reg32_imm8(R10, 3);
-    jbe_rj(0);
-    const int32_t j = g_dynarec.assembler.code_length - 1;
+    const auto j = code_label();
+    emit_short(Inst::kIdJbe, j);
 
     emit(Inst::kIdAnd, x86::r10d, static_cast<int32_t>(0xFFFFFFFC));
     emit(Inst::kIdAdd, state_mem(&core_Count, 4), x86::r10d);
-    rj_patch(j);
+    bind(j);
 }
 
 void dynarec_emit_j_idle()
@@ -921,10 +904,10 @@ void dynarec_emit_branch_test()
     emit(Inst::kIdCmovne, x86::ecx, x86::edx);
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ecx);
     emit(Inst::kIdCmp, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
-    jb_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = code_label();
+    emit_short(Inst::kIdJb, skip);
     call_interrupt_delivery();
-    rj_patch(skip);
+    bind(skip);
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
     jne_near(taken_addr);
     jmp(fallthrough_addr);
@@ -933,11 +916,11 @@ void dynarec_emit_branch_test()
 void dynarec_emit_branch_test_out()
 {
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-    je_near_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 4;
+    const auto skip = code_label();
+    emit(Inst::kIdJe, skip);
     dynarec_emit_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    dynarec_patch_local_je(skip);
+    bind(skip);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
 }
@@ -945,12 +928,12 @@ void dynarec_emit_branch_test_out()
 void dynarec_emit_branch_test_idle()
 {
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-    je_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = code_label();
+    emit_short(Inst::kIdJe, skip);
 
     dynarec_emit_idle_count_advance();
 
-    rj_patch(skip);
+    bind(skip);
 }
 
 void dynarec_emit_bne_test()
@@ -1141,13 +1124,13 @@ void dynarec_emit_lui()
 void dynarec_emit_likely_branch_test()
 {
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-    je_near_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 4;
+    const auto skip = code_label();
+    emit(Inst::kIdJe, skip);
     dynarec_emit_delay_slot();
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
     jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    dynarec_patch_local_je(skip, g_recomp.dst);
+    bind(skip);
     dynarec_emit_update_count(g_recomp.dst->addr - 4);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
@@ -1156,12 +1139,12 @@ void dynarec_emit_likely_branch_test()
 void dynarec_emit_likely_branch_test_out()
 {
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-    je_near_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 4;
+    const auto skip = code_label();
+    emit(Inst::kIdJe, skip);
     dynarec_emit_delay_slot();
     dynarec_emit_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
 
-    dynarec_patch_local_je(skip, g_recomp.dst);
+    bind(skip);
     dynarec_emit_update_count(g_recomp.dst->addr - 4);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
@@ -1235,8 +1218,8 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     dynarec_emit_rdram_test(handlers);
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
+    const auto slow = code_label();
+    emit(Inst::kIdJne, slow);
 
     dynarec_emit_rdram_offset();
     switch (size)
@@ -1267,39 +1250,40 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
         break;
     }
 
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    write_back_registers_for_call();
-    mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
-    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
-    mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(target));
-    dynarec_emit_memory_handler_call(handlers);
-    reload_registers_after_call(target);
-
-    switch (size)
     {
-    case MemorySize::Byte:
-        if (sign_extend)
-            emit(Inst::kIdMovsx, x86::r8, state_mem(target, 1));
-        else
-            emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 1));
-        break;
-    case MemorySize::Half:
-        if (sign_extend)
-            emit(Inst::kIdMovsx, x86::r8, state_mem(target, 2));
-        else
-            emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 2));
-        break;
-    case MemorySize::Doubleword:
-        emit(Inst::kIdMov, x86::r8, state_mem(target, 8));
-        break;
-    case MemorySize::Word:
-        if (sign_extend)
-            emit(Inst::kIdMovsxd, gpq(R8), state_mem(target, 4));
-        else
-            emit(Inst::kIdMov, x86::r8d, state_mem(target, 4));
-        break;
+        const SlowPath path{slow};
+        write_back_registers_for_call();
+        mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
+        emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+        mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(target));
+        dynarec_emit_memory_handler_call(handlers);
+        reload_registers_after_call(target);
+
+        switch (size)
+        {
+        case MemorySize::Byte:
+            if (sign_extend)
+                emit(Inst::kIdMovsx, x86::r8, state_mem(target, 1));
+            else
+                emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 1));
+            break;
+        case MemorySize::Half:
+            if (sign_extend)
+                emit(Inst::kIdMovsx, x86::r8, state_mem(target, 2));
+            else
+                emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 2));
+            break;
+        case MemorySize::Doubleword:
+            emit(Inst::kIdMov, x86::r8, state_mem(target, 8));
+            break;
+        case MemorySize::Word:
+            if (sign_extend)
+                emit(Inst::kIdMovsxd, gpq(R8), state_mem(target, 4));
+            else
+                emit(Inst::kIdMov, x86::r8d, state_mem(target, 4));
+            break;
+        }
     }
-    defer_slow_path(slow, continuation);
 
     mov_reg64_reg64(allocate_register_w(target), R8);
 }
@@ -1311,8 +1295,8 @@ static void dynarec_emit_integer_store(MemorySize size)
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     const auto value = allocate_register(g_recomp.dst->f.i.rt);
     dynarec_emit_rdram_test(handlers);
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
+    const auto slow = code_label();
+    emit(Inst::kIdJne, slow);
 
     dynarec_emit_rdram_offset();
     switch (size)
@@ -1335,29 +1319,30 @@ static void dynarec_emit_integer_store(MemorySize size)
         break;
     }
 
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    write_back_registers_for_call();
-    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
-    switch (size)
     {
-    case MemorySize::Byte:
-        emit(Inst::kIdMov, state_mem(&g_r4300.byte, 1), gpb(value));
-        break;
-    case MemorySize::Half:
-        emit(Inst::kIdMov, state_mem(&g_r4300.hword, 2), gpw(value));
-        break;
-    case MemorySize::Word:
-        emit(Inst::kIdMov, state_mem(&g_r4300.word, 4), gpd(value));
-        break;
-    case MemorySize::Doubleword:
-        emit(Inst::kIdMov, state_mem(&g_r4300.dword, 8), gpq(value));
-        break;
+        const SlowPath path{slow};
+        write_back_registers_for_call();
+        emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+        switch (size)
+        {
+        case MemorySize::Byte:
+            emit(Inst::kIdMov, state_mem(&g_r4300.byte, 1), gpb(value));
+            break;
+        case MemorySize::Half:
+            emit(Inst::kIdMov, state_mem(&g_r4300.hword, 2), gpw(value));
+            break;
+        case MemorySize::Word:
+            emit(Inst::kIdMov, state_mem(&g_r4300.word, 4), gpd(value));
+            break;
+        case MemorySize::Doubleword:
+            emit(Inst::kIdMov, state_mem(&g_r4300.dword, 8), gpq(value));
+            break;
+        }
+        mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
+        dynarec_emit_memory_handler_call(handlers);
+        reload_registers_after_call();
+        emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
     }
-    mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
-    dynarec_emit_memory_handler_call(handlers);
-    reload_registers_after_call();
-    emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
-    defer_slow_path(slow, continuation);
 
     dynarec_emit_check_invalidate(R8);
 }
@@ -1464,16 +1449,15 @@ void dynarec_emit_check_cop1_unusable()
     // Keep cached GPRs alive on the fast path; flush only if raising the exception.
     emit(Inst::kIdTest, state_mem(reinterpret_cast<const unsigned char *>(&core_Status) + 3, 1),
         static_cast<uint8_t>(cop1_usable_mask >> 24));
-    je_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
-    const int32_t continuation = g_dynarec.assembler.code_length;
+    const auto slow = code_label();
+    emit(Inst::kIdJe, slow);
+    const SlowPath path{slow};
 
     write_back_registers_for_call();
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
     call_reg64(EAX);
     reload_registers_after_call();
-    defer_slow_path(slow, continuation);
 }
 
 static void dynarec_emit_fp_load(bool is_double)
@@ -1489,8 +1473,8 @@ static void dynarec_emit_fp_load(bool is_double)
     const auto base = allocate_register(&g_r4300.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     dynarec_emit_rdram_test(handlers);
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
+    const auto slow = code_label();
+    emit(Inst::kIdJne, slow);
 
     void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[ft])
                                : static_cast<void *>(&g_r4300.reg_cop1_simple[ft]);
@@ -1506,20 +1490,21 @@ static void dynarec_emit_fp_load(bool is_double)
         emit(Inst::kIdMovss, x86::xmm(0), indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.rdram), R9, 4));
     }
 
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    write_back_registers_for_call();
-    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
-    emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 8), x86::r10);
-    dynarec_emit_memory_handler_call(handlers);
-    reload_registers_after_call();
-    emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
-    if (is_double)
-        emit(Inst::kIdMovsd, x86::xmm(0), x86::qword_ptr(x86::r10));
-    else
-        emit(Inst::kIdMovss, x86::xmm(0), x86::dword_ptr(x86::r10));
-    defer_slow_path(slow, continuation);
+    {
+        const SlowPath path{slow};
+        write_back_registers_for_call();
+        mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+        emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+        emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
+        emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 8), x86::r10);
+        dynarec_emit_memory_handler_call(handlers);
+        reload_registers_after_call();
+        emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
+        if (is_double)
+            emit(Inst::kIdMovsd, x86::xmm(0), x86::qword_ptr(x86::r10));
+        else
+            emit(Inst::kIdMovss, x86::xmm(0), x86::dword_ptr(x86::r10));
+    }
 
     const int32_t dst_xmm = allocate_fpr_w(ft, width);
     emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
@@ -1537,8 +1522,8 @@ static void dynarec_emit_fp_store(bool is_double)
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     const int32_t src_xmm = allocate_fpr(ft, width);
     dynarec_emit_rdram_test(handlers);
-    jne_near_rj(0);
-    const int32_t slow = g_dynarec.assembler.code_length - 4;
+    const auto slow = code_label();
+    emit(Inst::kIdJne, slow);
 
     void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[ft])
                                : static_cast<void *>(&g_r4300.reg_cop1_simple[ft]);
@@ -1554,25 +1539,26 @@ static void dynarec_emit_fp_store(bool is_double)
         emit(Inst::kIdMovss, indexed_mem(reinterpret_cast<uintptr_t>(g_r4300.rdram), R9, 4), x86::xmm(src_xmm));
     }
 
-    const int32_t continuation = g_dynarec.assembler.code_length;
-    write_back_registers_for_call();
-    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
-    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
-    emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
-    if (is_double)
     {
-        emit(Inst::kIdMov, x86::r10, x86::qword_ptr(x86::r10));
-        emit(Inst::kIdMov, state_mem(&g_r4300.dword, 8), x86::r10);
+        const SlowPath path{slow};
+        write_back_registers_for_call();
+        mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+        emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+        emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
+        if (is_double)
+        {
+            emit(Inst::kIdMov, x86::r10, x86::qword_ptr(x86::r10));
+            emit(Inst::kIdMov, state_mem(&g_r4300.dword, 8), x86::r10);
+        }
+        else
+        {
+            emit(Inst::kIdMov, x86::r10d, x86::dword_ptr(x86::r10));
+            emit(Inst::kIdMov, state_mem(&g_r4300.word, 4), x86::r10d);
+        }
+        dynarec_emit_memory_handler_call(handlers);
+        reload_registers_after_call();
+        emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
     }
-    else
-    {
-        emit(Inst::kIdMov, x86::r10d, x86::dword_ptr(x86::r10));
-        emit(Inst::kIdMov, state_mem(&g_r4300.word, 4), x86::r10d);
-    }
-    dynarec_emit_memory_handler_call(handlers);
-    reload_registers_after_call();
-    emit(Inst::kIdMov, x86::r8d, state_mem(&g_r4300.address, 4));
-    defer_slow_path(slow, continuation);
 
     dynarec_emit_check_invalidate(R8);
 }

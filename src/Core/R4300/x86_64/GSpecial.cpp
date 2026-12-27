@@ -17,7 +17,10 @@
 
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+using dynarec::bind;
+using dynarec::code_label;
 using dynarec::emit;
+using dynarec::emit_short;
 using dynarec::state_mem;
 using x86::gpd;
 using x86::gpq;
@@ -320,23 +323,23 @@ static void dynarec_emit_div32(bool is_signed)
     const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     emit(Inst::kIdTest, gpd(rt), gpd(rt));
-    je_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    const auto skip = code_label();
+    emit_short(Inst::kIdJe, skip);
     mov_reg32_reg32(EAX, rs);
     if (is_signed)
     {
         // IDIV faults for INT32_MIN / -1. NEG gives the wrapping word result.
         cmp_reg32_imm32(rt, -1);
-        jne_rj(0);
-        const int32_t divide = g_dynarec.assembler.code_length - 1;
+        const auto divide = code_label();
+        emit_short(Inst::kIdJne, divide);
         emit(Inst::kIdNeg, x86::eax);
         emit(Inst::kIdXor, x86::edx, x86::edx);
-        jmp_imm_short(0);
-        const int32_t extend = g_dynarec.assembler.code_length - 1;
-        rj_patch(divide);
+        const auto extend = code_label();
+        emit_short(Inst::kIdJmp, extend);
+        bind(divide);
         emit(Inst::kIdCdq);
         emit(Inst::kIdIdiv, gpd(rt));
-        rj_patch(extend);
+        bind(extend);
     }
     else
     {
@@ -345,7 +348,7 @@ static void dynarec_emit_div32(bool is_signed)
     }
     emit(Inst::kIdMovsxd, x86::rax, x86::eax);
     emit(Inst::kIdMovsxd, x86::rdx, x86::edx);
-    rj_patch(skip);
+    bind(skip);
 }
 
 void dynarec_emit_div()

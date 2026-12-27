@@ -66,7 +66,6 @@ void dynarec_free_blocks();
 void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block);
 void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number);
 void dynarec_finish_assembler(void **block_jumps_table, int32_t *block_jumps_number);
-void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot = nullptr);
 
 void dynarec_emit_interpreter_call(uintptr_t addr, int32_t jump);
 

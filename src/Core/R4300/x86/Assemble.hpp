@@ -40,6 +40,8 @@ void debug();
 
 int32_t jne_rj(unsigned char saut = 0);
 void rj_patch(int32_t disp_pos);
+struct precomp_instr;
+void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot);
 void jmp_imm(int32_t saut);
 int32_t je_rj(unsigned char saut = 0);
 void jmp(uint32_t mi_addr);

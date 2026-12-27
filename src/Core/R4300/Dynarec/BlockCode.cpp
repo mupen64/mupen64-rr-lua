@@ -104,6 +104,7 @@ void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *sou
     dynarec_init_assembler(block.jumps_table, block.jumps_number);
     init_cache(block.block + start);
 #if defined(_M_X64) || defined(__x86_64__)
+    dynarec::begin_asmjit_block();
     analyze_block_liveness(source, block, start);
 #else
     (void)source;
