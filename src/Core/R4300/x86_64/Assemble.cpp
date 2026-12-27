@@ -25,6 +25,8 @@
 struct SlowPath
 {
     int32_t branch;
+    int32_t branch2{-1};
+    int32_t entry2_offset{};
     int32_t continuation;
     int32_t start;
     int32_t return_branch;
@@ -250,6 +252,28 @@ void mov_memoffs16_ax(uint16_t *memoffs16)
 void mov_al_memoffs8(unsigned char *memoffs8)
 {
     emit_fixed_mem(memoffs8, EAX, false, 0x8A);
+}
+
+void or_al_memoffs8(const unsigned char *memoffs8)
+{
+    emit_fixed_mem(memoffs8, EAX, false, 0x0A);
+}
+
+void call_near_rj(uint32_t rel32)
+{
+    put8(0xE8);
+    put32(rel32);
+}
+
+void jmp_m64(const void *mem)
+{
+    emit_fixed_mem(mem, 4, false, 0xFF);
+}
+
+void jmp_rip_rel_indirect()
+{
+    put_bytes(0xFF, 0x25);
+    put32(0);
 }
 
 void mov_memoffs8_al(unsigned char *memoffs8)
@@ -705,6 +729,7 @@ void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
         path != g_assembleri.slow_paths.rend() && path->branch >= body_start; ++path)
     {
         path->branch -= bytes_saved;
+        if (path->branch2 >= body_start) path->branch2 -= bytes_saved;
         path->continuation -= bytes_saved;
     }
 
@@ -740,18 +765,23 @@ static void finalize_interrupt_delivery(precomp_block *block)
     calls.clear();
 }
 
-void defer_slow_path(int32_t branch, int32_t continuation)
+void defer_slow_path_with_entry(int32_t branch, int32_t branch2, int32_t entry2_offset, int32_t continuation)
 {
     // Emit with the current register cache and guest PC, then set the bytes aside.
     // All references in the body must be position independent when copied.
     jmp_imm(0);
     const auto start = static_cast<int32_t>(g_assembleri.slow_path_code.size());
     const auto return_branch = start + g_dynarec.assembler.code_length - continuation - 4;
-    g_assembleri.slow_paths.push_back({branch, continuation, start, return_branch});
+    g_assembleri.slow_paths.push_back({branch, branch2, entry2_offset, continuation, start, return_branch});
     g_assembleri.slow_path_code.insert(g_assembleri.slow_path_code.end(),
         *g_dynarec.assembler.inst_pointer + continuation,
         *g_dynarec.assembler.inst_pointer + g_dynarec.assembler.code_length);
     g_dynarec.assembler.code_length = continuation;
+}
+
+void defer_slow_path(int32_t branch, int32_t continuation)
+{
+    defer_slow_path_with_entry(branch, -1, 0, continuation);
 }
 
 static void emit_slow_paths()
@@ -770,6 +800,7 @@ static void emit_slow_paths()
     for (const auto &path : g_assembleri.slow_paths)
     {
         patch_rel32(path.branch, start + path.start);
+        if (path.branch2 >= 0) patch_rel32(path.branch2, start + path.start + path.entry2_offset);
         patch_rel32(start + path.return_branch, path.continuation);
     }
 

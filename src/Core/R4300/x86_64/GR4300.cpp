@@ -23,6 +23,7 @@
 #include <initializer_list>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -30,6 +31,22 @@ struct JumpDispatcher
 {
     const unsigned char *immediate;
     const unsigned char *after_interrupt;
+    const unsigned char *link_out;
+    const unsigned char *fallback;
+};
+
+struct JumpLinkRequest
+{
+    uint32_t target_addr{};
+    unsigned char *patch_end{};
+    unsigned char *far_trampoline{};
+    const unsigned char *resolved_target{};
+};
+
+struct PatchedJumpLink
+{
+    unsigned char *patch_addr;
+    std::array<unsigned char, 5> original_bytes;
 };
 
 struct alignas(16) JumpCacheEntry
@@ -100,6 +117,8 @@ struct CodegenInternal
     uint64_t esi{};
     uint64_t edi{};
     std::optional<JumpDispatcher> dispatcher;
+    JumpLinkRequest link_request{};
+    std::vector<PatchedJumpLink> patched_links;
 };
 
 CodegenInternal g_codegeni;
@@ -164,11 +183,60 @@ static const MemoryHelpers &memory_helpers()
 
 void dynarec_invalidate_jump_cache()
 {
+    for (const auto &link : g_codegeni.patched_links)
+        std::memcpy(link.patch_addr, link.original_bytes.data(), link.original_bytes.size());
+    g_codegeni.patched_links.clear();
     if (++g_jump_cache.epoch == 0)
     {
         std::memset(g_jump_cache.entries, 0, sizeof(g_jump_cache.entries));
         g_jump_cache.epoch = 1;
     }
+}
+
+static void dynarec_resolve_and_link_out()
+{
+    g_codegeni.link_request.resolved_target = nullptr;
+    if (g_r4300.skip_jump) return;
+
+    const uint32_t target = g_codegeni.link_request.target_addr;
+    const uint32_t page = target >> 12;
+    const uint32_t alias_page = (target ^ 0x20000000u) >> 12;
+    if (g_r4300.invalid_code[page] || g_r4300.invalid_code[alias_page]) return;
+
+    const precomp_block *block = g_r4300.blocks[page];
+    if (!block || !block->block || !block->code) return;
+
+    const precomp_instr &instr = block->block[(target & 0xFFF) >> 2];
+    if (instr.ops == NOTCOMPILED || instr.ops == NOTCOMPILED2) return;
+
+    const unsigned char *resolved =
+        instr.reg_cache_infos.need_map ? instr.reg_cache_infos.jump_wrapper : block->code + instr.local_addr;
+
+    unsigned char *patch_end = g_codegeni.link_request.patch_end;
+    unsigned char *patch_addr = patch_end - 5;
+    assert(patch_addr[0] == 0xE8);
+
+    const auto next_rip = reinterpret_cast<intptr_t>(patch_end);
+    int64_t disp = reinterpret_cast<intptr_t>(resolved) - next_rip;
+    if (disp < INT32_MIN || disp > INT32_MAX)
+    {
+        unsigned char *trampoline = g_codegeni.link_request.far_trampoline;
+        std::memcpy(trampoline + 6, &resolved, sizeof(resolved));
+        disp = reinterpret_cast<intptr_t>(trampoline) - next_rip;
+        assert(disp >= INT32_MIN && disp <= INT32_MAX);
+    }
+
+    PatchedJumpLink link{patch_addr, {}};
+    std::memcpy(link.original_bytes.data(), patch_addr, link.original_bytes.size());
+    g_codegeni.patched_links.push_back(link);
+
+    const auto rel32 = static_cast<int32_t>(disp);
+    unsigned char patched[5];
+    patched[0] = 0xE9;
+    std::memcpy(patched + 1, &rel32, sizeof(rel32));
+    std::memcpy(patch_addr, patched, sizeof(patched));
+
+    g_codegeni.link_request.resolved_target = resolved;
 }
 
 static void dynarec_emit_check_invalidate(int32_t address_reg = EAX)
@@ -492,10 +560,24 @@ static JumpDispatcher build_jump_dispatcher()
     mov_m64_reg64_indexed(EAX, entries_base + offsetof(JumpCacheEntry, target), R10);
     jmp_reg64(R10);
 
+    const auto link_out = g_dynarec.assembler.code_length;
+    mov_m32_reg32(&g_codegeni.link_request.target_addr, EBX);
+    mov_m64_reg64(&g_codegeni.link_request.patch_end, R13);
+    mov_m64_reg64(&g_codegeni.link_request.far_trampoline, R9);
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(dynarec_resolve_and_link_out));
+    call_reg64(EAX);
+    mov_reg64_m64(EAX, &g_codegeni.link_request.resolved_target);
+    test_reg64(EAX);
+    je_rj(0);
+    const int32_t link_fallback = g_dynarec.assembler.code_length - 1;
+    jmp_reg64(EAX);
+
+    rj_patch(link_fallback);
     for (const auto guard : {pending_exception, outside_rdram, unaligned, invalid_page, missing_block, missing_slots,
              uncompiled, uncompiled_alias})
         rj_patch_near(guard);
 
+    const auto fallback = g_dynarec.assembler.code_length;
     mov_m32_reg32(&g_r4300.jump_to_address, EBX);
     mov_m64_reg64(&g_r4300.PC, R14);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(jump_to_func));
@@ -507,7 +589,7 @@ static JumpDispatcher build_jump_dispatcher()
     g_dynarec.assembler.inst_pointer = saved_buffer;
     g_dynarec.assembler.code_length = saved_length;
     g_dynarec.assembler.max_code_length = saved_capacity;
-    return {code, code + after_interrupt};
+    return {code, code + after_interrupt, code + link_out, code + fallback};
 }
 
 static void dynarec_emit_dispatch_jump(bool check_interrupt)
@@ -569,8 +651,56 @@ void dynarec_emit_register_jump()
 
 static void dynarec_emit_jump_out_to(uint32_t target)
 {
+    constexpr uint32_t alias_bit = 0x20000000;
+    const uint32_t rdram_offset = (target & ~alias_bit) - 0x80000000u;
+    const bool fast_rdram_target = (target & 3) == 0 && rdram_offset < sizeof(g_r4300.rdram);
+
+    auto &dispatcher = g_codegeni.dispatcher;
+    if (!dispatcher) dispatcher = build_jump_dispatcher();
+
+    if (!fast_rdram_target || !dispatcher->link_out || !dispatcher->fallback)
+    {
+        mov_reg32_imm32(EBX, target);
+        dynarec_emit_dispatch_jump(true);
+        return;
+    }
+
+    dynarec_emit_check_interrupt_out(target);
+
+    const uint32_t page = target >> 12;
+    const uint32_t alias_page = (target ^ alias_bit) >> 12;
+    mov_al_memoffs8(reinterpret_cast<unsigned char *>(&g_r4300.invalid_code[page]));
+    or_al_memoffs8(reinterpret_cast<const unsigned char *>(&g_r4300.invalid_code[alias_page]));
+    jne_near_rj(0);
+    const int32_t invalid_branch = g_dynarec.assembler.code_length - 4;
+    call_near_rj(0);
+    const int32_t link_branch = g_dynarec.assembler.code_length - 4;
+    const int32_t continuation = g_dynarec.assembler.code_length;
+
+    // Slow entry 1 (invalid page or KSEG0/KSEG1 alias): dispatch without linking.
     mov_reg32_imm32(EBX, target);
-    dynarec_emit_dispatch_jump(true);
+    mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+    lea_reg64_rip_relative(R13, 0);
+    const int32_t invalid_return = g_dynarec.assembler.code_length - 4;
+    jmp_m64(&dispatcher->fallback);
+
+    // Slow entry 2 (unlinked site): resolve and patch the 5-byte call to a direct jmp.
+    const int32_t link_entry_offset = g_dynarec.assembler.code_length - continuation;
+    pop_reg32(R13);
+    mov_reg32_imm32(EBX, target);
+    mov_reg64_imm64(R14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+    lea_reg64_rip_relative(R9, 0);
+    const int32_t trampoline_ref = g_dynarec.assembler.code_length - 4;
+    jmp_m64(&dispatcher->link_out);
+
+    // Far-target trampoline used when the resolved target is beyond +/-2 GiB of the site.
+    rj_patch_near(trampoline_ref);
+    jmp_rip_rel_indirect();
+    put32(0);
+    put32(0);
+
+    rj_patch_near(invalid_return);
+    defer_slow_path_with_entry(invalid_branch, link_branch, link_entry_offset, continuation);
 }
 
 void dynarec_emit_check_interrupt_reg() // addr is in EAX

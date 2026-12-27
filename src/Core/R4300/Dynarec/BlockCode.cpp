@@ -11,6 +11,7 @@
 #include <R4300/Macros.hpp>
 
 #if defined(_M_X64) || defined(__x86_64__)
+#include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #elif defined(_M_IX86) || defined(__i386__)
 #include <R4300/x86/RegCache.hpp>
@@ -136,4 +137,11 @@ void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, in
 void dynarec_flush_registers()
 {
     free_all_registers();
+}
+
+void dynarec_free_blocks()
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    dynarec_invalidate_jump_cache();
+#endif
 }

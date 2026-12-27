@@ -295,6 +295,9 @@ void dynarec_compile_delay_slot()
 
 void free_blocks()
 {
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    dynarec_free_blocks();
+#endif
     for (uint32_t i = 0; i < 0x100000; i++)
     {
         if (g_r4300.blocks[i] != NULL)

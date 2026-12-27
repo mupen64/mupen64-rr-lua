@@ -70,6 +70,11 @@ enum class X64Condition : uint8_t
 };
 
 void dynarec_invalidate_jump_cache();
+void or_al_memoffs8(const unsigned char *memoffs8);
+void call_near_rj(uint32_t rel32);
+void jmp_m64(const void *mem);
+void jmp_rip_rel_indirect();
+void defer_slow_path_with_entry(int32_t branch, int32_t branch2, int32_t entry2_offset, int32_t continuation);
 void cmp_m32_reg32_indexed(int32_t index_reg, uintptr_t addr64, int32_t reg32);
 void mov_m64_reg64_indexed(int32_t index_reg, uintptr_t addr64, int32_t reg64);
 void jmp_m64_indexed(int32_t index_reg, uintptr_t addr64);
