@@ -5,8 +5,8 @@ SPDX-License-Identifier: GPL-2.0-or-later
 ]===]
 
 add_subdirectory(Utils)
-add_subdirectory(Actions)
 add_subdirectory(Components)
+add_subdirectory(Actions)
 add_subdirectory(Config)
 add_subdirectory(Core)
 add_subdirectory(Lua)

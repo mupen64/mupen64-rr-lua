@@ -3,9 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include <optional>
-#include <utility>
 #include <string_view>
+#include <utility>
 
 #include <QAccessibilityHints>
 #include <QColor>
@@ -27,9 +26,13 @@ namespace LuaInternal
 {
 namespace
 {
-std::pair<std::optional<sol::stack_table>, std::optional<sol::stack_table>> prompt(
-    sol::this_state L, std::string_view caption)
+/**
+ * @brief Asks the user for a hotkey and waits for the answer.
+ * @return The hotkey twice, as the first result is a legacy hotkey on Windows; nil twice if cancelled.
+ */
+std::pair<LuaOptional<sol::table>, LuaOptional<sol::table>> prompt(sol::this_state L, std::string_view caption)
 {
+    // TODO: implement
     return {};
 }
 } // namespace

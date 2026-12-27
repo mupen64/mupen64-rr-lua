@@ -171,6 +171,13 @@ ApplicationWindow {
         id: luaManager
         context: core
         mainDisplay: coreDisplay
+
+        onHotkeyPromptRequested: (script, caption) => {
+            // TODO: open diaHotkeyPrompt for the script
+        }
+        onHotkeyPromptCancelled: {
+            // TODO: close diaHotkeyPrompt
+        }
     }
 
     // Settings objects
@@ -218,5 +225,21 @@ ApplicationWindow {
     LuaScriptWindow {
         id: diaLuaManager
         instanceManager: luaManager
+    }
+
+    // Shown by Lua's hotkey.prompt().
+    HotkeyDialog {
+        id: diaHotkeyPrompt
+        manager: appActions
+
+        // the script waiting for the answer
+        property LuaScript script: null
+
+        onPromptAnswered: combo => {
+            // TODO: answer the script, closing the dialog if it accepts the combo
+        }
+        onPromptClosed: {
+            // TODO: cancel the script's prompt, if still unanswered
+        }
     }
 }

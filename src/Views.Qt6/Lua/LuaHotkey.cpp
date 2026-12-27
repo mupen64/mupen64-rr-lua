@@ -28,6 +28,7 @@ namespace
 /** @brief Maps an SDL button index (not a mask), as Windows hotkeys use, to a Qt button that can be a shortcut. */
 std::optional<Qt::MouseButton> sdlButtonToQt(SDL_MouseButtonFlags button)
 {
+    // TODO: api.lua only offers SDL button masks, whose X1 (8) and X2 (16) values are not accepted here.
     switch (button)
     {
     case SDL_BUTTON_MIDDLE:
@@ -189,6 +190,12 @@ Hotkey fromShortcut(const EmuShortcut &shortcut)
         hotkey.trigger = Hotkey::MouseButton(*index);
     }
     return hotkey;
+}
+
+std::optional<Hotkey> fromCombo(const QString &combo)
+{
+    // TODO: implement
+    return std::nullopt;
 }
 
 } // namespace LuaInternal

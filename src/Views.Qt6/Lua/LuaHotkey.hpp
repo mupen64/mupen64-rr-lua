@@ -9,6 +9,9 @@
 // Not part of the public interface of the Lua library.
 
 #include <memory>
+#include <optional>
+
+#include <QString>
 
 #include <lua.hpp>
 #include <sol/sol.hpp>
@@ -40,5 +43,12 @@ std::unique_ptr<EmuShortcut> toShortcut(const Hotkey &hotkey);
  * @note Drops the Meta modifier, which hotkeys can't represent.
  */
 Hotkey fromShortcut(const EmuShortcut &shortcut);
+
+/**
+ * @brief Converts a recorded combo to a hotkey for the main window, or an empty hotkey if the combo is empty.
+ * @param combo A combo in EmuShortcut's form.
+ * @return Nothing if a hotkey can't represent the combo, e.g. because it uses Meta.
+ */
+std::optional<Hotkey> fromCombo(const QString &combo);
 
 } // namespace LuaInternal

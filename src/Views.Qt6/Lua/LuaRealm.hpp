@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,6 +23,7 @@
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
+#include <Common.Views/Hotkey.hpp>
 #include <Common/StrUtils.hpp>
 
 #include <EmuDisplay.hpp>
@@ -51,6 +53,9 @@ enum class LuaEvent : uint8_t
     //
     NumKeys,
 };
+
+/** @brief Receives the answer to `hotkey.prompt`; nothing if it was cancelled. */
+using LuaHotkeyPromise = std::promise<std::optional<Hotkey>>;
 
 /**
  * @brief One run of a script: its Lua state and everything that lives and dies with it.
@@ -170,6 +175,11 @@ class LuaRealm : public QObject
   signals:
     /** @brief The script printed text, or one of its handlers failed. */
     void printed(const QString &text);
+    /**
+     * @brief The script called `hotkey.prompt` and is waiting for `answer`; emitted on the GUI thread.
+     * @note Dropping `answer` cancels the prompt.
+     */
+    void hotkeyPromptRequested(const QString &caption, const std::shared_ptr<LuaHotkeyPromise> &answer);
     /** @brief The script's top level finished; emitted by LuaRealmManager. */
     void started();
     /** @brief The script couldn't be started; emitted by LuaRealmManager, which then stops the realm. */

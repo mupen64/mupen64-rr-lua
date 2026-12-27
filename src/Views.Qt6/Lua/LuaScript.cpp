@@ -206,6 +206,22 @@ void LuaScript::onRealmStopped()
     endRun();
 }
 
+void LuaScript::onHotkeyPromptRequested(const QString &caption, const std::shared_ptr<LuaHotkeyPromise> &answer)
+{
+    // TODO: implement
+}
+
+bool LuaScript::answerHotkeyPrompt(const QString &combo)
+{
+    // TODO: implement
+    return true;
+}
+
+void LuaScript::cancelHotkeyPrompt()
+{
+    // TODO: implement
+}
+
 void LuaScript::restart()
 {
     stop();

@@ -181,6 +181,11 @@ void LuaScriptManager::stopLuaThreadAndQuit()
     stopLuaThread(false);
 }
 
+void LuaScriptManager::cancelHotkeyPrompts()
+{
+    // TODO: implement
+}
+
 void LuaScriptManager::followRefreshRate()
 {
     disconnect(m_screenConnection);

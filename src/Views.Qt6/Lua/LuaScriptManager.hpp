@@ -80,11 +80,18 @@ class LuaScriptManager : public QAbstractListModel
     void instancesChanged();
     void instanceAdded(LuaScript *instance);
     void instanceRemoved(LuaScript *instance);
+    /** @brief A script wants the user to enter a hotkey; only one can at a time, as they share a thread. */
+    void hotkeyPromptRequested(LuaScript *script, const QString &caption);
+    /** @brief The current hotkey prompt was cancelled, so its dialog should close. */
+    void hotkeyPromptCancelled();
 
   private:
     void connectInstance(LuaScript *inst, int row);
     /** @brief Restarts the scripts that stopped along with emulation. */
     void restoreStored();
+
+    /** @brief Cancels any script's hotkey prompt, so that the Lua thread can go on; used when quitting. */
+    void cancelHotkeyPrompts();
 
     /** @brief Tells the realm manager the refresh rate of the main display's screen, following it as it changes. */
     void followRefreshRate();
