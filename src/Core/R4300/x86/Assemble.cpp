@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <cassert>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <optional>
 #include <span>
 
 #include <R4300/Macros.hpp>
@@ -25,34 +23,6 @@ using x86::gpd;
 
 namespace
 {
-dynarec::AsmJitCode *g_active_code{};
-std::optional<dynarec::AsmJitCode> g_block_code;
-
-template <typename Code> size_t flatten_code(Code &code)
-{
-    dynarec::check_asmjit(code.flatten());
-    if constexpr (requires { code.resolve_cross_section_fixups(); })
-    {
-        dynarec::check_asmjit(code.resolve_cross_section_fixups());
-        if (code.has_unresolved_fixups()) std::abort();
-        return code.code_size();
-    }
-    else
-    {
-        dynarec::check_asmjit(code.resolveUnresolvedLinks());
-        if (code.hasUnresolvedLinks()) std::abort();
-        return code.codeSize();
-    }
-}
-
-template <typename Code> void copy_code(Code &code, unsigned char *destination, size_t size)
-{
-    if constexpr (requires { code.copy_flattened_data(destination, size); })
-        dynarec::check_asmjit(code.copy_flattened_data(destination, size));
-    else
-        dynarec::check_asmjit(code.copyFlattenedData(destination, size));
-}
-
 void ensure_capacity(int32_t required)
 {
     auto &state = g_dynarec.assembler;
@@ -65,91 +35,9 @@ void ensure_capacity(int32_t required)
 }
 } // namespace
 
-dynarec::AsmJitCode::AsmJitCode()
+void dynarec::reserve_code_buffer(size_t required)
 {
-    activate();
-}
-
-dynarec::AsmJitCode::~AsmJitCode()
-{
-    deactivate();
-}
-
-void dynarec::AsmJitCode::activate()
-{
-    assert(!m_active);
-    m_previous = g_active_code;
-    m_output = g_dynarec.assembler.inst_pointer;
-    m_start = g_dynarec.assembler.code_length;
-    m_code.reset(asmjit::ResetPolicy::kSoft);
-    check_asmjit(m_code.init(asmjit::Environment(asmjit::Arch::kX86)));
-    check_asmjit(m_code.attach(&m_assembler));
-    g_active_code = this;
-    m_active = true;
-}
-
-void dynarec::AsmJitCode::deactivate()
-{
-    if (!m_active) return;
-    assert(g_active_code == this);
-    g_active_code = m_previous;
-    m_previous = nullptr;
-    m_active = false;
-}
-
-dynarec::AsmJitCode *dynarec::AsmJitCode::active()
-{
-    return g_active_code && g_active_code->m_output == g_dynarec.assembler.inst_pointer ? g_active_code : nullptr;
-}
-
-int32_t dynarec::AsmJitCode::code_length() const
-{
-    return m_start + static_cast<int32_t>(m_assembler.offset());
-}
-
-void dynarec::AsmJitCode::finish()
-{
-    const auto size = static_cast<int32_t>(flatten_code(m_code));
-    const auto end = m_start + size;
-    ensure_capacity(end);
-    copy_code(m_code, *m_output + m_start, static_cast<size_t>(size));
-    g_dynarec.assembler.code_length = end;
-}
-
-asmjit::x86::Assembler *dynarec::active_assembler()
-{
-    auto *code = AsmJitCode::active();
-    return code ? &code->assembler() : nullptr;
-}
-
-int32_t dynarec::current_code_length()
-{
-    if (auto *code = AsmJitCode::active()) return code->code_length();
-    return g_dynarec.assembler.code_length;
-}
-
-void dynarec::begin_asmjit_block()
-{
-    if (!g_block_code)
-        g_block_code.emplace();
-    else
-        g_block_code->activate();
-}
-
-asmjit::Label dynarec::code_label()
-{
-    return new_label(*active_assembler());
-}
-
-void dynarec::bind(const asmjit::Label &label)
-{
-    check_asmjit(active_assembler()->bind(label));
-}
-
-void dynarec::emit_short(asmjit::InstId id, const asmjit::Label &target)
-{
-    active_assembler()->short_();
-    emit(id, target);
+    ensure_capacity(static_cast<int32_t>(required));
 }
 
 void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
@@ -160,8 +48,11 @@ void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
 {
     build_wrappers(dest, start, end, block);
-    g_block_code->finish();
-    g_block_code->deactivate();
+    if (auto *code = dynarec::AsmJitCode::active())
+    {
+        code->finish();
+        code->deactivate();
+    }
     for (const auto &jump : dynarec_jumps())
     {
         const auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
@@ -227,22 +118,6 @@ int32_t jne_rj(unsigned char saut)
 int32_t je_rj(unsigned char saut)
 {
     return emit_relative(Inst::kIdJe, saut);
-}
-
-void rj_patch(int32_t disp_pos)
-{
-    if (auto *assembler = dynarec::active_assembler())
-    {
-        const auto start = dynarec::current_code_length() - static_cast<int32_t>(assembler->offset());
-        const auto local_pos = disp_pos - start;
-        const int32_t rel = static_cast<int32_t>(assembler->offset()) - (local_pos + 1);
-        if (rel < INT8_MIN || rel > INT8_MAX) std::abort();
-        dynarec::encoder_data(*assembler)[local_pos] = static_cast<unsigned char>(rel);
-        return;
-    }
-    const int32_t rel = g_dynarec.assembler.code_length - (disp_pos + 1);
-    if (rel < INT8_MIN || rel > INT8_MAX) std::abort();
-    (*g_dynarec.assembler.inst_pointer)[disp_pos] = static_cast<unsigned char>(rel);
 }
 
 int32_t jb_rj(unsigned char saut)

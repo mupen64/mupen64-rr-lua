@@ -222,27 +222,29 @@ void dynarec_emit_ctc1()
     emit(Inst::kIdAnd, x86::eax, 3);
 
     emit(Inst::kIdCmp, x86::eax, 0);
-    const auto next_rounding_mode = jne_rj();
+    const auto next_rounding_mode = code_label();
+    const auto load_rounding_mode = code_label();
+    emit_short(Inst::kIdJne, next_rounding_mode);
     emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_NEAREST);
-    const auto load_rounding_mode = jmp_imm_short();
-    rj_patch(next_rounding_mode);
+    emit_short(Inst::kIdJmp, load_rounding_mode);
+    bind(next_rounding_mode);
 
     emit(Inst::kIdCmp, x86::eax, 1);
-    const auto next_rounding_mode_2 = jne_rj();
+    const auto next_rounding_mode_2 = code_label();
+    emit_short(Inst::kIdJne, next_rounding_mode_2);
     emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_TRUNC);
-    const auto load_rounding_mode_2 = jmp_imm_short();
-    rj_patch(next_rounding_mode_2);
+    emit_short(Inst::kIdJmp, load_rounding_mode);
+    bind(next_rounding_mode_2);
 
     emit(Inst::kIdCmp, x86::eax, 2);
-    const auto next_rounding_mode_3 = jne_rj();
+    const auto next_rounding_mode_3 = code_label();
+    emit_short(Inst::kIdJne, next_rounding_mode_3);
     emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_CEIL);
-    const auto load_rounding_mode_3 = jmp_imm_short();
-    rj_patch(next_rounding_mode_3);
+    emit_short(Inst::kIdJmp, load_rounding_mode);
+    bind(next_rounding_mode_3);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.rounding_mode, 4), MUP_ROUND_FLOOR);
-    rj_patch(load_rounding_mode);
-    rj_patch(load_rounding_mode_2);
-    rj_patch(load_rounding_mode_3);
+    bind(load_rounding_mode);
 
     emit(Inst::kIdFldcw, state_mem(&g_r4300.rounding_mode, 2));
 #endif
@@ -253,23 +255,27 @@ void dynarec_emit_ctc1()
 void dynarec_emit_bc1f_test()
 {
     emit(Inst::kIdTest, state_mem(&g_r4300.FCR31, 4), 0x800000);
-    const auto not_taken = jne_rj();
+    const auto not_taken = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJne, not_taken);
     emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-    const auto done = jmp_imm_short();
-    rj_patch(not_taken);
+    emit_short(Inst::kIdJmp, done);
+    bind(not_taken);
     emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    rj_patch(done);
+    bind(done);
 }
 
 void dynarec_emit_bc1t_test()
 {
     emit(Inst::kIdTest, state_mem(&g_r4300.FCR31, 4), 0x800000);
-    const auto not_taken = je_rj();
+    const auto not_taken = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJe, not_taken);
     emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-    const auto done = jmp_imm_short();
-    rj_patch(not_taken);
+    emit_short(Inst::kIdJmp, done);
+    bind(not_taken);
     emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-    rj_patch(done);
+    bind(done);
 }
 
 // Single-precision operations
@@ -628,12 +634,14 @@ void dynarec_emit_c_un_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
+    const auto unordered = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -649,14 +657,17 @@ void dynarec_emit_c_eq_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = g_core->cfg->c_eq_s_nan_accurate ? jp_rj() : -1;
-    const auto condition_failed = jne_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    if (g_core->cfg->c_eq_s_nan_accurate) emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    if (unordered >= 0) rj_patch(unordered);
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    if (g_core->cfg->c_eq_s_nan_accurate) bind(unordered);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -672,14 +683,17 @@ void dynarec_emit_c_ueq_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jne_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -695,12 +709,14 @@ void dynarec_emit_c_olt_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jae_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -716,14 +732,17 @@ void dynarec_emit_c_ult_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jae_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -739,12 +758,14 @@ void dynarec_emit_c_ole_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = ja_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -760,14 +781,17 @@ void dynarec_emit_c_ule_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = ja_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -799,12 +823,14 @@ void dynarec_emit_c_ngle_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
+    const auto unordered = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -820,12 +846,14 @@ void dynarec_emit_c_seq_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jne_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -841,14 +869,17 @@ void dynarec_emit_c_ngl_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jne_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -864,12 +895,14 @@ void dynarec_emit_c_lt_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jae_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -885,14 +918,17 @@ void dynarec_emit_c_nge_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jae_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -908,12 +944,14 @@ void dynarec_emit_c_le_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = ja_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -929,14 +967,17 @@ void dynarec_emit_c_ngt_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = ja_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1315,12 +1356,14 @@ void dynarec_emit_c_un_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
+    const auto unordered = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1336,12 +1379,14 @@ void dynarec_emit_c_eq_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jne_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1357,14 +1402,17 @@ void dynarec_emit_c_ueq_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jne_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1380,12 +1428,14 @@ void dynarec_emit_c_olt_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jae_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1401,14 +1451,17 @@ void dynarec_emit_c_ult_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jae_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1424,12 +1477,14 @@ void dynarec_emit_c_ole_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = ja_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1445,14 +1500,17 @@ void dynarec_emit_c_ule_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = ja_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1484,12 +1542,14 @@ void dynarec_emit_c_ngle_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
+    const auto unordered = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1505,12 +1565,14 @@ void dynarec_emit_c_seq_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jne_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1526,14 +1588,17 @@ void dynarec_emit_c_ngl_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jne_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1549,12 +1614,14 @@ void dynarec_emit_c_lt_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = jae_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1570,14 +1637,17 @@ void dynarec_emit_c_nge_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = jae_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJae, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1593,12 +1663,14 @@ void dynarec_emit_c_le_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto condition_failed = ja_rj();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 
@@ -1614,14 +1686,17 @@ void dynarec_emit_c_ngt_d()
     emit(Inst::kIdFld, x86::qword_ptr(x86::eax));
     emit(Inst::kIdFcomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = jp_rj();
-    const auto condition_failed = ja_rj();
+    const auto unordered = code_label();
+    const auto condition_failed = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJp, unordered);
+    emit_short(Inst::kIdJa, condition_failed);
     emit(Inst::kIdOr, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(0x800000));
-    const auto done = jmp_imm_short();
-    rj_patch(unordered);
-    rj_patch(condition_failed);
+    emit_short(Inst::kIdJmp, done);
+    bind(unordered);
+    bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&g_r4300.FCR31, 4), static_cast<int32_t>(~0x800000));
-    rj_patch(done);
+    bind(done);
 #endif
 }
 

@@ -9,6 +9,7 @@
 #include <R4300/Precomp.hpp>
 
 #include <cstddef>
+#include <R4300/Dynarec/AsmJitCode.hpp>
 #include <R4300/Dynarec/AsmJitEncoder.hpp>
 
 #include <cstdint>
@@ -124,56 +125,5 @@ void test_reg32_imm32(int32_t reg32, uint32_t imm32);
 
 namespace dynarec
 {
-// Stage one appended fragment or standalone helper. Published block offsets are
-// still relative to the executable allocation, including previously compiled fragments.
-class AsmJitCode
-{
-  public:
-    AsmJitCode();
-    ~AsmJitCode();
-
-    AsmJitCode(const AsmJitCode &) = delete;
-    AsmJitCode &operator=(const AsmJitCode &) = delete;
-
-    [[nodiscard]] static AsmJitCode *active();
-    [[nodiscard]] asmjit::x86::Assembler &assembler() { return m_assembler; }
-    [[nodiscard]] asmjit::Section *slow_section();
-    [[nodiscard]] int32_t code_length() const;
-    void activate();
-    void deactivate();
-    void finish();
-
-  private:
-    AsmJitCode *m_previous{};
-    bool m_active{};
-    unsigned char **m_output{};
-    int32_t m_start{};
-    asmjit::CodeHolder m_code;
-    asmjit::x86::Assembler m_assembler;
-    asmjit::Section *m_slow_section{};
-};
-
-void begin_asmjit_block();
-asmjit::Label code_label();
-void bind(const asmjit::Label &label);
-void emit_short(asmjit::InstId id, const asmjit::Label &target);
-
-class SlowPath
-{
-  public:
-    explicit SlowPath(const asmjit::Label &entry);
-    ~SlowPath();
-
-    SlowPath(const SlowPath &) = delete;
-    SlowPath &operator=(const SlowPath &) = delete;
-
-    [[nodiscard]] const asmjit::Label &continuation() const { return m_continuation; }
-
-  private:
-    asmjit::Section *m_hot_section;
-    int32_t m_hot_length;
-    asmjit::Label m_continuation;
-};
-
 asmjit::x86::Mem indexed_mem(uintptr_t addr, int32_t index, uint32_t size, uint32_t shift = 0, int32_t scratch = R11);
 } // namespace dynarec

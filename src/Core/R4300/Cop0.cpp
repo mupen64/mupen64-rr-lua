@@ -224,31 +224,12 @@ static void dynarec_emit_cop0_call(void (*helper)())
 
 template <asmjit::InstId instruction> static auto dynarec_emit_cop0_jump()
 {
-#if defined(_M_X64) || defined(__x86_64__)
     const auto target = dynarec::code_label();
     dynarec::emit_short(instruction, target);
     return target;
-#else
-    if constexpr (instruction == Inst::kIdJe)
-        return je_rj();
-    else if constexpr (instruction == Inst::kIdJne)
-        return jne_rj();
-    else
-    {
-        static_assert(instruction == Inst::kIdJmp);
-        return jmp_imm_short();
-    }
-#endif
 }
 
-#if defined(_M_X64) || defined(__x86_64__)
 using dynarec::bind;
-#else
-static void bind(int32_t displacement)
-{
-    rj_patch(displacement);
-}
-#endif
 
 void dynarec_emit_mfc0()
 {

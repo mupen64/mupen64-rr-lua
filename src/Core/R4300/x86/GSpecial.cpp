@@ -372,10 +372,11 @@ void dynarec_emit_dsllv()
         emit(Inst::kIdShld, gpd(rd2), gpd(rd1), x86::cl);
         emit(Inst::kIdShl, gpd(rd1), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = je_rj();
+        const auto skip_upper_word = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(rd2, rd1);
         emit(Inst::kIdXor, gpd(rd1), gpd(rd1));
-        rj_patch(skip_upper_word);
+        dynarec::bind(skip_upper_word);
     }
     else
     {
@@ -391,10 +392,11 @@ void dynarec_emit_dsllv()
         emit(Inst::kIdShld, gpd(temp2), gpd(temp1), x86::cl);
         emit(Inst::kIdShl, gpd(temp1), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = je_rj();
+        const auto skip_upper_word = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(temp2, temp1);
         emit(Inst::kIdXor, gpd(temp1), gpd(temp1));
-        rj_patch(skip_upper_word);
+        dynarec::bind(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -422,10 +424,11 @@ void dynarec_emit_dsrlv()
         emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), x86::cl);
         emit(Inst::kIdShr, gpd(rd2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = je_rj();
+        const auto skip_upper_word = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(rd1, rd2);
         emit(Inst::kIdXor, gpd(rd2), gpd(rd2));
-        rj_patch(skip_upper_word);
+        dynarec::bind(skip_upper_word);
     }
     else
     {
@@ -441,10 +444,11 @@ void dynarec_emit_dsrlv()
         emit(Inst::kIdShrd, gpd(temp1), gpd(temp2), x86::cl);
         emit(Inst::kIdShr, gpd(temp2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = je_rj();
+        const auto skip_upper_word = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(temp1, temp2);
         emit(Inst::kIdXor, gpd(temp2), gpd(temp2));
-        rj_patch(skip_upper_word);
+        dynarec::bind(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -472,10 +476,11 @@ void dynarec_emit_dsrav()
         emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), x86::cl);
         emit(Inst::kIdSar, gpd(rd2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = je_rj();
+        const auto skip_upper_word = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(rd1, rd2);
         emit(Inst::kIdSar, gpd(rd2), 31);
-        rj_patch(skip_upper_word);
+        dynarec::bind(skip_upper_word);
     }
     else
     {
@@ -491,10 +496,11 @@ void dynarec_emit_dsrav()
         emit(Inst::kIdShrd, gpd(temp1), gpd(temp2), x86::cl);
         emit(Inst::kIdSar, gpd(temp2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = je_rj();
+        const auto skip_upper_word = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(temp1, temp2);
         emit(Inst::kIdSar, gpd(temp2), 31);
-        rj_patch(skip_upper_word);
+        dynarec::bind(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -855,17 +861,21 @@ void dynarec_emit_slt()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
-    const auto less = jl_rj();
-    const auto greater = jne_rj();
+    const auto less = dynarec::code_label();
+    const auto greater = dynarec::code_label();
+    const auto low_word_less = dynarec::code_label();
+    const auto done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJl, less);
+    dynarec::emit_short(Inst::kIdJne, greater);
     emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
-    const auto low_word_less = jl_rj();
-    rj_patch(greater);
+    dynarec::emit_short(Inst::kIdJl, low_word_less);
+    dynarec::bind(greater);
     emit(Inst::kIdXor, gpd(rd), gpd(rd));
-    const auto done = jmp_imm_short();
-    rj_patch(less);
-    rj_patch(low_word_less);
+    dynarec::emit_short(Inst::kIdJmp, done);
+    dynarec::bind(less);
+    dynarec::bind(low_word_less);
     emit(Inst::kIdMov, gpd(rd), 1);
-    rj_patch(done);
+    dynarec::bind(done);
 #endif
 }
 
@@ -881,17 +891,21 @@ void dynarec_emit_sltu()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
-    const auto less = jb_rj();
-    const auto greater = jne_rj();
+    const auto less = dynarec::code_label();
+    const auto greater = dynarec::code_label();
+    const auto low_word_less = dynarec::code_label();
+    const auto done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJb, less);
+    dynarec::emit_short(Inst::kIdJne, greater);
     emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
-    const auto low_word_less = jb_rj();
-    rj_patch(greater);
+    dynarec::emit_short(Inst::kIdJb, low_word_less);
+    dynarec::bind(greater);
     emit(Inst::kIdXor, gpd(rd), gpd(rd));
-    const auto done = jmp_imm_short();
-    rj_patch(less);
-    rj_patch(low_word_less);
+    dynarec::emit_short(Inst::kIdJmp, done);
+    dynarec::bind(less);
+    dynarec::bind(low_word_less);
     emit(Inst::kIdMov, gpd(rd), 1);
-    rj_patch(done);
+    dynarec::bind(done);
 #endif
 }
 

@@ -5,6 +5,7 @@
  */
 
 #pragma once
+#include <R4300/Dynarec/AsmJitCode.hpp>
 #include <R4300/Dynarec/AsmJitEncoder.hpp>
 
 #include <cstdint>
@@ -39,7 +40,6 @@
 void debug();
 
 int32_t jne_rj(unsigned char saut = 0);
-void rj_patch(int32_t disp_pos);
 void jmp_imm(int32_t saut);
 int32_t je_rj(unsigned char saut = 0);
 void jmp(uint32_t mi_addr);
@@ -68,36 +68,6 @@ int32_t jae_rj(unsigned char saut = 0);
 
 namespace dynarec
 {
-class AsmJitCode
-{
-  public:
-    AsmJitCode();
-    ~AsmJitCode();
-
-    AsmJitCode(const AsmJitCode &) = delete;
-    AsmJitCode &operator=(const AsmJitCode &) = delete;
-
-    [[nodiscard]] static AsmJitCode *active();
-    [[nodiscard]] asmjit::x86::Assembler &assembler() { return m_assembler; }
-    [[nodiscard]] int32_t code_length() const;
-    void activate();
-    void deactivate();
-    void finish();
-
-  private:
-    AsmJitCode *m_previous{};
-    bool m_active{};
-    unsigned char **m_output{};
-    int32_t m_start{};
-    asmjit::CodeHolder m_code;
-    asmjit::x86::Assembler m_assembler;
-};
-
-void begin_asmjit_block();
-asmjit::Label code_label();
-void bind(const asmjit::Label &label);
-void emit_short(asmjit::InstId id, const asmjit::Label &target);
-
 inline asmjit::x86::Gpb byte_reg(int32_t id)
 {
     // IDs 4 through 7 select the legacy high-byte registers in this backend.

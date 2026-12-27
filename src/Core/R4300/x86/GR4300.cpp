@@ -134,35 +134,38 @@ void dynarec_emit_check_interrupt(uint32_t instr_structure)
 {
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::eax, state_mem(&core_Count, 4));
-    const auto skip_interrupt = ja_rj();
+    const auto skip_interrupt = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJa, skip_interrupt);
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), instr_structure);
     emit(Inst::kIdMov, x86::eax, (uint32_t)gen_interrupt);
     emit(Inst::kIdCall, x86::eax);
-    rj_patch(skip_interrupt);
+    dynarec::bind(skip_interrupt);
 }
 
 void dynarec_emit_check_interrupt_out(uint32_t addr)
 {
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::eax, state_mem(&core_Count, 4));
-    const auto skip_interrupt = ja_rj();
+    const auto skip_interrupt = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJa, skip_interrupt);
     emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), addr);
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(&g_codegeni.fake_instr));
     emit(Inst::kIdMov, x86::eax, (uint32_t)gen_interrupt);
     emit(Inst::kIdCall, x86::eax);
-    rj_patch(skip_interrupt);
+    dynarec::bind(skip_interrupt);
 }
 
 void dynarec_emit_check_interrupt_reg() // addr is in EAX
 {
     emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::ebx, state_mem(&core_Count, 4));
-    const auto skip_interrupt = ja_rj();
+    const auto skip_interrupt = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJa, skip_interrupt);
     emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(&g_codegeni.fake_instr));
     emit(Inst::kIdMov, x86::eax, (uint32_t)gen_interrupt);
     emit(Inst::kIdCall, x86::eax);
-    rj_patch(skip_interrupt);
+    dynarec::bind(skip_interrupt);
 }
 
 void dynarec_emit_nop()
@@ -230,11 +233,12 @@ void dynarec_emit_j_idle()
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdSub, x86::eax, state_mem(&core_Count, 4));
     emit(Inst::kIdCmp, x86::eax, 3);
-    const auto skip_count_update = jbe_rj();
+    const auto skip_count_update = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJbe, skip_count_update);
 
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFFFFC));
     emit(Inst::kIdAdd, state_mem(&core_Count, 4), x86::eax);
-    rj_patch(skip_count_update);
+    dynarec::bind(skip_count_update);
 
     dynarec_emit_j();
 #endif
@@ -315,11 +319,12 @@ void dynarec_emit_jal_idle()
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdSub, x86::eax, state_mem(&core_Count, 4));
     emit(Inst::kIdCmp, x86::eax, 3);
-    const auto skip_count_update = jbe_rj();
+    const auto skip_count_update = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJbe, skip_count_update);
 
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFFFFC));
     emit(Inst::kIdAdd, state_mem(&core_Count, 4), x86::eax);
-    rj_patch(skip_count_update);
+    dynarec::bind(skip_count_update);
 
     dynarec_emit_jal();
 #endif
@@ -336,12 +341,14 @@ void dynarec_emit_beq_test()
         int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.i.rt);
 
         emit(Inst::kIdCmp, gpd(rs), gpd(rt));
-        const auto not_taken = jne_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else if (rs_64bit == -1)
     {
@@ -349,15 +356,18 @@ void dynarec_emit_beq_test()
         int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rt);
 
         emit(Inst::kIdCmp, gpd(rt1), state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
-        const auto high_words_differ = jne_rj();
+        const auto high_words_differ = dynarec::code_label();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, high_words_differ);
         emit(Inst::kIdCmp, gpd(rt2), state_mem(((uint32_t *)g_recomp.dst->f.i.rs) + 1, 4));
-        const auto not_taken = jne_rj();
+        dynarec::emit_short(Inst::kIdJne, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(high_words_differ);
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_words_differ);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else if (rt_64bit == -1)
     {
@@ -365,15 +375,18 @@ void dynarec_emit_beq_test()
         int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs1), state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
-        const auto high_words_differ = jne_rj();
+        const auto high_words_differ = dynarec::code_label();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, high_words_differ);
         emit(Inst::kIdCmp, gpd(rs2), state_mem(((uint32_t *)g_recomp.dst->f.i.rt) + 1, 4));
-        const auto not_taken = jne_rj();
+        dynarec::emit_short(Inst::kIdJne, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(high_words_differ);
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_words_differ);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else
     {
@@ -393,15 +406,18 @@ void dynarec_emit_beq_test()
             rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rt);
         }
         emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
-        const auto high_words_differ = jne_rj();
+        const auto high_words_differ = dynarec::code_label();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, high_words_differ);
         emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
-        const auto not_taken = jne_rj();
+        dynarec::emit_short(Inst::kIdJne, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(high_words_differ);
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_words_differ);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
 }
 
@@ -474,12 +490,14 @@ void dynarec_emit_bne_test()
         int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.i.rt);
 
         emit(Inst::kIdCmp, gpd(rs), gpd(rt));
-        const auto not_taken = je_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJe, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else if (rs_64bit == -1)
     {
@@ -487,15 +505,18 @@ void dynarec_emit_bne_test()
         int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rt);
 
         emit(Inst::kIdCmp, gpd(rt1), state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
-        const auto high_words_differ = jne_rj();
+        const auto high_words_differ = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, high_words_differ);
         emit(Inst::kIdCmp, gpd(rt2), state_mem(((uint32_t *)g_recomp.dst->f.i.rs) + 1, 4));
-        const auto taken = jne_rj();
+        dynarec::emit_short(Inst::kIdJne, taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_words_differ);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_words_differ);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else if (rt_64bit == -1)
     {
@@ -503,15 +524,18 @@ void dynarec_emit_bne_test()
         int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs1), state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
-        const auto high_words_differ = jne_rj();
+        const auto high_words_differ = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, high_words_differ);
         emit(Inst::kIdCmp, gpd(rs2), state_mem(((uint32_t *)g_recomp.dst->f.i.rt) + 1, 4));
-        const auto taken = jne_rj();
+        dynarec::emit_short(Inst::kIdJne, taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_words_differ);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_words_differ);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else
     {
@@ -531,15 +555,18 @@ void dynarec_emit_bne_test()
             rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rt);
         }
         emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
-        const auto high_words_differ = jne_rj();
+        const auto high_words_differ = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJne, high_words_differ);
         emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
-        const auto taken = jne_rj();
+        dynarec::emit_short(Inst::kIdJne, taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_words_differ);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_words_differ);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
 }
 
@@ -552,27 +579,33 @@ void dynarec_emit_blez_test()
         int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs), 0);
-        const auto not_taken = jg_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJg, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else if (rs_64bit == -1)
     {
         emit(Inst::kIdCmp, state_mem(((uint32_t *)g_recomp.dst->f.i.rs) + 1, 4), 0);
-        const auto not_taken = jg_rj();
-        const auto high_word_nonzero = jne_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto high_word_nonzero = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJg, not_taken);
+        dynarec::emit_short(Inst::kIdJne, high_word_nonzero);
         emit(Inst::kIdCmp, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4), 0);
-        const auto taken = je_rj();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJe, taken);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_word_nonzero);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_word_nonzero);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else
     {
@@ -580,17 +613,21 @@ void dynarec_emit_blez_test()
         int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs2), 0);
-        const auto not_taken = jg_rj();
-        const auto high_word_nonzero = jne_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto high_word_nonzero = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJg, not_taken);
+        dynarec::emit_short(Inst::kIdJne, high_word_nonzero);
         emit(Inst::kIdCmp, gpd(rs1), 0);
-        const auto taken = je_rj();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJe, taken);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_word_nonzero);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_word_nonzero);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
 }
 
@@ -603,27 +640,33 @@ void dynarec_emit_bgtz_test()
         int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs), 0);
-        const auto not_taken = jle_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJle, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else if (rs_64bit == -1)
     {
         emit(Inst::kIdCmp, state_mem(((uint32_t *)g_recomp.dst->f.i.rs) + 1, 4), 0);
-        const auto not_taken = jl_rj();
-        const auto high_word_nonzero = jne_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto high_word_nonzero = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJl, not_taken);
+        dynarec::emit_short(Inst::kIdJne, high_word_nonzero);
         emit(Inst::kIdCmp, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4), 0);
-        const auto taken = jne_rj();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJne, taken);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_word_nonzero);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_word_nonzero);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
     else
     {
@@ -631,17 +674,21 @@ void dynarec_emit_bgtz_test()
         int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs2), 0);
-        const auto not_taken = jl_rj();
-        const auto high_word_nonzero = jne_rj();
+        const auto not_taken = dynarec::code_label();
+        const auto high_word_nonzero = dynarec::code_label();
+        const auto taken = dynarec::code_label();
+        const auto done = dynarec::code_label();
+        dynarec::emit_short(Inst::kIdJl, not_taken);
+        dynarec::emit_short(Inst::kIdJne, high_word_nonzero);
         emit(Inst::kIdCmp, gpd(rs1), 0);
-        const auto taken = jne_rj();
-        rj_patch(not_taken);
+        dynarec::emit_short(Inst::kIdJne, taken);
+        dynarec::bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        const auto done = jmp_imm_short();
-        rj_patch(high_word_nonzero);
-        rj_patch(taken);
+        dynarec::emit_short(Inst::kIdJmp, done);
+        dynarec::bind(high_word_nonzero);
+        dynarec::bind(taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        rj_patch(done);
+        dynarec::bind(done);
     }
 }
 
@@ -682,17 +729,21 @@ void dynarec_emit_slti()
     int64_t imm = (int64_t)g_recomp.dst->f.i.immediate;
 
     emit(Inst::kIdCmp, gpd(rs2), static_cast<int32_t>((uint32_t)(imm >> 32)));
-    const auto less = jl_rj();
-    const auto greater = jne_rj();
+    const auto less = dynarec::code_label();
+    const auto greater = dynarec::code_label();
+    const auto low_word_less = dynarec::code_label();
+    const auto done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJl, less);
+    dynarec::emit_short(Inst::kIdJne, greater);
     emit(Inst::kIdCmp, gpd(rs1), static_cast<int32_t>((uint32_t)imm));
-    const auto low_word_less = jl_rj();
-    rj_patch(greater);
+    dynarec::emit_short(Inst::kIdJl, low_word_less);
+    dynarec::bind(greater);
     emit(Inst::kIdXor, gpd(rt), gpd(rt));
-    const auto done = jmp_imm_short();
-    rj_patch(less);
-    rj_patch(low_word_less);
+    dynarec::emit_short(Inst::kIdJmp, done);
+    dynarec::bind(less);
+    dynarec::bind(low_word_less);
     emit(Inst::kIdMov, gpd(rt), 1);
-    rj_patch(done);
+    dynarec::bind(done);
 #endif
 }
 
@@ -707,17 +758,21 @@ void dynarec_emit_sltiu()
     int64_t imm = (int64_t)g_recomp.dst->f.i.immediate;
 
     emit(Inst::kIdCmp, gpd(rs2), static_cast<int32_t>((uint32_t)(imm >> 32)));
-    const auto less = jb_rj();
-    const auto greater = jne_rj();
+    const auto less = dynarec::code_label();
+    const auto greater = dynarec::code_label();
+    const auto low_word_less = dynarec::code_label();
+    const auto done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJb, less);
+    dynarec::emit_short(Inst::kIdJne, greater);
     emit(Inst::kIdCmp, gpd(rs1), static_cast<int32_t>((uint32_t)imm));
-    const auto low_word_less = jb_rj();
-    rj_patch(greater);
+    dynarec::emit_short(Inst::kIdJb, low_word_less);
+    dynarec::bind(greater);
     emit(Inst::kIdXor, gpd(rt), gpd(rt));
-    const auto done = jmp_imm_short();
-    rj_patch(less);
-    rj_patch(low_word_less);
+    dynarec::emit_short(Inst::kIdJmp, done);
+    dynarec::bind(less);
+    dynarec::bind(low_word_less);
     emit(Inst::kIdMov, gpd(rt), 1);
-    rj_patch(done);
+    dynarec::bind(done);
 #endif
 }
 
@@ -870,7 +925,9 @@ void dynarec_emit_lb()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmemb, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdramb));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -879,13 +936,13 @@ void dynarec_emit_lb()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemb, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMovsx, x86::eax, state_mem((unsigned char *)g_recomp.dst->f.i.rt, 1));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdXor, x86::bl, 3);
     emit(Inst::kIdMovsx, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 1));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
@@ -912,7 +969,9 @@ void dynarec_emit_lh()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmemh, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdramh));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -921,13 +980,13 @@ void dynarec_emit_lh()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemh, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMovsx, x86::eax, state_mem((uint16_t *)g_recomp.dst->f.i.rt, 2));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdXor, x86::bl, 2);
     emit(Inst::kIdMovsx, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 2));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
@@ -954,7 +1013,9 @@ void dynarec_emit_lw()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdram));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -963,12 +1024,12 @@ void dynarec_emit_lw()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
@@ -995,7 +1056,9 @@ void dynarec_emit_lbu()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmemb, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdramb));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1004,13 +1067,13 @@ void dynarec_emit_lbu()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemb, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdXor, x86::bl, 3);
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFF));
 
@@ -1039,7 +1102,9 @@ void dynarec_emit_lhu()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmemh, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdramh));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1048,13 +1113,13 @@ void dynarec_emit_lhu()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemh, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdXor, x86::bl, 2);
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFF));
 
@@ -1083,7 +1148,9 @@ void dynarec_emit_lwu()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdram));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1092,12 +1159,12 @@ void dynarec_emit_lwu()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     emit(Inst::kIdXor, x86::ebx, x86::ebx);
 
@@ -1127,7 +1194,9 @@ void dynarec_emit_sb()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.writememb, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)write_rdramb));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1136,19 +1205,20 @@ void dynarec_emit_sb()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.writememb, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.address, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdXor, x86::bl, 3);
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 1), x86::cl);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdShr, x86::ebx, 12);
     emit(Inst::kIdCmp, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 0);
-    const auto page_invalid = jne_rj();
+    const auto page_invalid = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, page_invalid);
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShl, x86::ebx, 2);
     emit(Inst::kIdMov, x86::ebx, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.blocks), 4));
@@ -1162,10 +1232,11 @@ void dynarec_emit_sb()
         x86::dword_ptr(
             x86::eax, x86::ebx, 0, static_cast<int32_t>((int32_t)&g_recomp.dst->ops - (int32_t)g_recomp.dst)));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)NOTCOMPILED));
-    const auto already_uncompiled = je_rj();
+    const auto already_uncompiled = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, already_uncompiled);
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 1);
-    rj_patch(page_invalid);
-    rj_patch(already_uncompiled);
+    dynarec::bind(page_invalid);
+    dynarec::bind(already_uncompiled);
 #endif
 }
 
@@ -1191,7 +1262,9 @@ void dynarec_emit_sh()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.writememh, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)write_rdramh));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1200,19 +1273,20 @@ void dynarec_emit_sh()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.writememh, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.address, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdXor, x86::bl, 2);
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 2), x86::cx);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdShr, x86::ebx, 12);
     emit(Inst::kIdCmp, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 0);
-    const auto page_invalid = jne_rj();
+    const auto page_invalid = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, page_invalid);
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShl, x86::ebx, 2);
     emit(Inst::kIdMov, x86::ebx, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.blocks), 4));
@@ -1226,10 +1300,11 @@ void dynarec_emit_sh()
         x86::dword_ptr(
             x86::eax, x86::ebx, 0, static_cast<int32_t>((int32_t)&g_recomp.dst->ops - (int32_t)g_recomp.dst)));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)NOTCOMPILED));
-    const auto already_uncompiled = je_rj();
+    const auto already_uncompiled = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, already_uncompiled);
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 1);
-    rj_patch(page_invalid);
-    rj_patch(already_uncompiled);
+    dynarec::bind(page_invalid);
+    dynarec::bind(already_uncompiled);
 #endif
 }
 
@@ -1255,7 +1330,9 @@ void dynarec_emit_sw()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.writemem, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)write_rdram));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1264,18 +1341,19 @@ void dynarec_emit_sw()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.writemem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.address, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4), x86::ecx);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdShr, x86::ebx, 12);
     emit(Inst::kIdCmp, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 0);
-    const auto page_invalid = jne_rj();
+    const auto page_invalid = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, page_invalid);
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShl, x86::ebx, 2);
     emit(Inst::kIdMov, x86::ebx, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.blocks), 4));
@@ -1289,10 +1367,11 @@ void dynarec_emit_sw()
         x86::dword_ptr(
             x86::eax, x86::ebx, 0, static_cast<int32_t>((int32_t)&g_recomp.dst->ops - (int32_t)g_recomp.dst)));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)NOTCOMPILED));
-    const auto already_uncompiled = je_rj();
+    const auto already_uncompiled = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, already_uncompiled);
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 1);
-    rj_patch(page_invalid);
-    rj_patch(already_uncompiled);
+    dynarec::bind(page_invalid);
+    dynarec::bind(already_uncompiled);
 #endif
 }
 
@@ -1301,11 +1380,12 @@ void dynarec_emit_check_cop1_unusable()
     free_all_registers();
     simplify_access();
     emit(Inst::kIdTest, state_mem(&core_Status, 4), 0x20000000);
-    const auto cop1_usable = jne_rj();
+    const auto cop1_usable = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, cop1_usable);
 
     dynarec_emit_interpreter_call((uint32_t)check_cop1_unusable, 0);
 
-    rj_patch(cop1_usable);
+    dynarec::bind(cop1_usable);
 }
 
 void dynarec_emit_lwc1()
@@ -1329,7 +1409,9 @@ void dynarec_emit_lwc1()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdram));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1338,14 +1420,14 @@ void dynarec_emit_lwc1()
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
     emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft], 4));
     emit(Inst::kIdMov, x86::dword_ptr(x86::ebx), x86::eax);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 #endif
 }
 
@@ -1370,7 +1452,9 @@ void dynarec_emit_ldc1()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmemd, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdramd));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1379,8 +1463,8 @@ void dynarec_emit_ldc1()
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemd, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 4), 4));
@@ -1388,7 +1472,7 @@ void dynarec_emit_ldc1()
     emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft], 4));
     emit(Inst::kIdMov, x86::dword_ptr(x86::ebx), x86::eax);
     emit(Inst::kIdMov, x86::ptr(x86::ebx, 4, 4), x86::ecx);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 #endif
 }
 
@@ -1417,7 +1501,9 @@ void dynarec_emit_ld()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.readmemd, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)read_rdramd));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1427,13 +1513,13 @@ void dynarec_emit_ld()
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
     emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)(g_recomp.dst->f.i.rt) + 1, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 4), 4));
     emit(Inst::kIdMov, x86::ecx, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram)), 4));
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     set_64_register_state(EAX, ECX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
@@ -1462,7 +1548,9 @@ void dynarec_emit_swc1()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.writemem, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)write_rdram));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1471,18 +1559,19 @@ void dynarec_emit_swc1()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.writemem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.address, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4), x86::ecx);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdShr, x86::ebx, 12);
     emit(Inst::kIdCmp, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 0);
-    const auto page_invalid = jne_rj();
+    const auto page_invalid = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, page_invalid);
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShl, x86::ebx, 2);
     emit(Inst::kIdMov, x86::ebx, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.blocks), 4));
@@ -1496,10 +1585,11 @@ void dynarec_emit_swc1()
         x86::dword_ptr(
             x86::eax, x86::ebx, 0, static_cast<int32_t>((int32_t)&g_recomp.dst->ops - (int32_t)g_recomp.dst)));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)NOTCOMPILED));
-    const auto already_uncompiled = je_rj();
+    const auto already_uncompiled = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, already_uncompiled);
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 1);
-    rj_patch(page_invalid);
-    rj_patch(already_uncompiled);
+    dynarec::bind(page_invalid);
+    dynarec::bind(already_uncompiled);
 #endif
 }
 
@@ -1527,7 +1617,9 @@ void dynarec_emit_sdc1()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.writememd, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)write_rdramd));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1537,19 +1629,20 @@ void dynarec_emit_sdc1()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.writememd, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.address, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 4), 4), x86::ecx);
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 0), 4), x86::edx);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdShr, x86::ebx, 12);
     emit(Inst::kIdCmp, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 0);
-    const auto page_invalid = jne_rj();
+    const auto page_invalid = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, page_invalid);
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShl, x86::ebx, 2);
     emit(Inst::kIdMov, x86::ebx, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.blocks), 4));
@@ -1563,10 +1656,11 @@ void dynarec_emit_sdc1()
         x86::dword_ptr(
             x86::eax, x86::ebx, 0, static_cast<int32_t>((int32_t)&g_recomp.dst->ops - (int32_t)g_recomp.dst)));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)NOTCOMPILED));
-    const auto already_uncompiled = je_rj();
+    const auto already_uncompiled = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, already_uncompiled);
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 1);
-    rj_patch(page_invalid);
-    rj_patch(already_uncompiled);
+    dynarec::bind(page_invalid);
+    dynarec::bind(already_uncompiled);
 #endif
 }
 
@@ -1594,7 +1688,9 @@ void dynarec_emit_sd()
         emit(Inst::kIdMov, x86::eax, x86::dword_ptr_abs((uint32_t)g_r4300.writememd, x86::eax, 2));
         emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)write_rdramd));
     }
-    const auto fast_memory = je_rj();
+    const auto fast_memory = dynarec::code_label();
+    const auto memory_done = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, fast_memory);
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
@@ -1604,19 +1700,20 @@ void dynarec_emit_sd()
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.writememd, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.address, 4));
-    const auto memory_done = jmp_imm_short();
-    rj_patch(fast_memory);
+    dynarec::emit_short(Inst::kIdJmp, memory_done);
+    dynarec::bind(fast_memory);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 4), 4), x86::ecx);
     emit(Inst::kIdMov, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 0), 4), x86::edx);
-    rj_patch(memory_done);
+    dynarec::bind(memory_done);
 
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdShr, x86::ebx, 12);
     emit(Inst::kIdCmp, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 0);
-    const auto page_invalid = jne_rj();
+    const auto page_invalid = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJne, page_invalid);
     mov_reg32_reg32(ECX, EBX);
     emit(Inst::kIdShl, x86::ebx, 2);
     emit(Inst::kIdMov, x86::ebx, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.blocks), 4));
@@ -1630,9 +1727,10 @@ void dynarec_emit_sd()
         x86::dword_ptr(
             x86::eax, x86::ebx, 0, static_cast<int32_t>((int32_t)&g_recomp.dst->ops - (int32_t)g_recomp.dst)));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>((uint32_t)NOTCOMPILED));
-    const auto already_uncompiled = je_rj();
+    const auto already_uncompiled = dynarec::code_label();
+    dynarec::emit_short(Inst::kIdJe, already_uncompiled);
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)g_r4300.invalid_code), 1), 1);
-    rj_patch(page_invalid);
-    rj_patch(already_uncompiled);
+    dynarec::bind(page_invalid);
+    dynarec::bind(already_uncompiled);
 #endif
 }

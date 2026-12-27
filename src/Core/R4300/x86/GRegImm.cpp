@@ -13,7 +13,10 @@
 
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+using dynarec::bind;
+using dynarec::code_label;
 using dynarec::emit;
+using dynarec::emit_short;
 using dynarec::state_mem;
 using x86::gpd;
 
@@ -26,34 +29,40 @@ void dynarec_emit_bltz_test()
         int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs), 0);
-        const auto not_taken = jge_rj();
+        const auto not_taken = code_label();
+        emit_short(Inst::kIdJge, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        const auto done = code_label();
+        emit_short(Inst::kIdJmp, done);
+        bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        bind(done);
     }
     else if (rs_64bit == -1)
     {
         emit(Inst::kIdCmp, state_mem(((uint32_t *)g_recomp.dst->f.i.rs) + 1, 4), 0);
-        const auto not_taken = jge_rj();
+        const auto not_taken = code_label();
+        emit_short(Inst::kIdJge, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        const auto done = code_label();
+        emit_short(Inst::kIdJmp, done);
+        bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        bind(done);
     }
     else
     {
         int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs2), 0);
-        const auto not_taken = jge_rj();
+        const auto not_taken = code_label();
+        emit_short(Inst::kIdJge, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        const auto done = code_label();
+        emit_short(Inst::kIdJmp, done);
+        bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        bind(done);
     }
 }
 
@@ -66,34 +75,40 @@ void dynarec_emit_bgez_test()
         int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs), 0);
-        const auto not_taken = jl_rj();
+        const auto not_taken = code_label();
+        emit_short(Inst::kIdJl, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        const auto done = code_label();
+        emit_short(Inst::kIdJmp, done);
+        bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        bind(done);
     }
     else if (rs_64bit == -1)
     {
         emit(Inst::kIdCmp, state_mem(((uint32_t *)g_recomp.dst->f.i.rs) + 1, 4), 0);
-        const auto not_taken = jl_rj();
+        const auto not_taken = code_label();
+        emit_short(Inst::kIdJl, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        const auto done = code_label();
+        emit_short(Inst::kIdJmp, done);
+        bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        bind(done);
     }
     else
     {
         int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
 
         emit(Inst::kIdCmp, gpd(rs2), 0);
-        const auto not_taken = jl_rj();
+        const auto not_taken = code_label();
+        emit_short(Inst::kIdJl, not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 1);
-        const auto done = jmp_imm_short();
-        rj_patch(not_taken);
+        const auto done = code_label();
+        emit_short(Inst::kIdJmp, done);
+        bind(not_taken);
         emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.branch_taken, 4), 0);
-        rj_patch(done);
+        bind(done);
     }
 }
 
