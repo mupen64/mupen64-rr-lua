@@ -15,6 +15,13 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using dynarec::state_mem;
+using x86::gpd;
+using x86::gpq;
+
 namespace
 {
 constexpr int32_t max_liveness_slots = 1280;
@@ -70,20 +77,20 @@ void emit_load_fpr_to_xmm(int32_t xmm, uint8_t fpr, FprWidth width)
     if (fpr == 0)
     {
         if (width == FprWidth::Double)
-            movsd_xmm_m64(xmm, &g_r4300.reg_cop1_fgr_64[0]);
+            emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 8));
         else
-            movss_xmm_m32(xmm, &g_r4300.reg_cop1_fgr_64[0]);
+            emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 4));
         return;
     }
     if (width == FprWidth::Double)
     {
-        mov_reg64_m64(R10, &g_r4300.reg_cop1_double[fpr]);
-        movsd_xmm_preg64(xmm, R10);
+        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+        emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
     }
     else
     {
-        mov_reg64_m64(R10, &g_r4300.reg_cop1_simple[fpr]);
-        movss_xmm_preg64(xmm, R10);
+        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+        emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
     }
 }
 
@@ -92,20 +99,20 @@ void emit_store_xmm_to_fpr(int32_t xmm, uint8_t fpr, FprWidth width)
     if (fpr == 0)
     {
         if (width == FprWidth::Double)
-            movsd_m64_xmm(&g_r4300.reg_cop1_fgr_64[0], xmm);
+            emit(Inst::kIdMovsd, state_mem(&g_r4300.reg_cop1_fgr_64[0], 8), x86::xmm(xmm));
         else
-            movss_m32_xmm(&g_r4300.reg_cop1_fgr_64[0], xmm);
+            emit(Inst::kIdMovss, state_mem(&g_r4300.reg_cop1_fgr_64[0], 4), x86::xmm(xmm));
         return;
     }
     if (width == FprWidth::Double)
     {
-        mov_reg64_m64(R10, &g_r4300.reg_cop1_double[fpr]);
-        movsd_preg64_xmm(R10, xmm);
+        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+        emit(Inst::kIdMovsd, x86::qword_ptr(x86::r10), x86::xmm(xmm));
     }
     else
     {
-        mov_reg64_m64(R10, &g_r4300.reg_cop1_simple[fpr]);
-        movss_preg64_xmm(R10, xmm);
+        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+        emit(Inst::kIdMovss, x86::dword_ptr(x86::r10), x86::xmm(xmm));
     }
 }
 
@@ -563,7 +570,7 @@ void write_back_registers_for_call()
 
         record_wrapper_input(host, g_reg_cachei.reg_content[host]);
         g_reg_cachei.last_access[host] = g_recomp.dst;
-        mov_m64_reg64(g_reg_cachei.reg_content[host], host);
+        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
     }
 
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
@@ -585,7 +592,7 @@ void reload_registers_after_call(const int64_t *overwritten)
         if (!g_reg_cachei.last_access[host]) continue;
         if (!g_reg_cachei.reg_content[host] || g_reg_cachei.reg_content[host] == overwritten) continue;
 
-        mov_reg64_m64(host, g_reg_cachei.reg_content[host]);
+        emit(Inst::kIdMov, gpq(host), state_mem(g_reg_cachei.reg_content[host], 8));
     }
 
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
@@ -600,7 +607,7 @@ static void free_register_impl(int32_t reg, bool allow_dead_drop)
     const bool spill = g_reg_cachei.last_access[reg] && g_reg_cachei.dirty[reg] &&
                        !(allow_dead_drop && is_reg_dead_before_current(reg));
     record_wrapper_input(reg, spill ? g_reg_cachei.reg_content[reg] : nullptr);
-    if (spill) mov_m64_reg64(g_reg_cachei.reg_content[reg], reg);
+    if (spill) emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[reg], 8), gpq(reg));
     g_reg_cachei.last_access[reg] = nullptr;
     g_reg_cachei.free_since[reg] = g_recomp.dst + 1;
 }
@@ -660,9 +667,9 @@ static int32_t acquire_register(int64_t *addr, Access access, int32_t fixed = -1
     if (load && addr)
     {
         if (addr == g_r4300.reg)
-            xor_reg32_reg32(host, host);
+            emit(Inst::kIdXor, gpd(host), gpd(host));
         else
-            mov_reg64_m64(host, addr);
+            emit(Inst::kIdMov, gpq(host), state_mem(addr, 8));
     }
     return host;
 }
@@ -721,7 +728,7 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 
 void simplify_access()
 {
-    g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    g_recomp.dst->local_addr = dynarec::current_code_length();
     for (const int32_t i : cache_registers) g_recomp.dst->reg_cache_infos.needed_register(i) = nullptr;
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot) g_recomp.dst->reg_cache_infos.needed_xmm[slot] = 0;
 }

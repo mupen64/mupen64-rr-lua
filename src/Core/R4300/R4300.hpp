@@ -143,7 +143,7 @@ struct R4300State
     CoreDPCReg dpc_register{};
     CoreDPSReg dps_register{};
 
-    alignas(16) uint32_t rdram[0x800000 / 4]{};
+    alignas(4096) uint32_t rdram[0x800000 / 4]{};
     uint8_t *rdramb = reinterpret_cast<uint8_t *>(rdram);
     uint8_t sram[0x8000]{};
     uint8_t flashram[0x20000]{};

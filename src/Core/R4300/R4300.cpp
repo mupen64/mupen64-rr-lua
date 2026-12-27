@@ -8,6 +8,9 @@
 #include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
 #include <R4300/Precomp.hpp>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/Dynarec/Codegen.hpp>
+#endif
 
 #include <chrono>
 #include <condition_variable>
@@ -76,10 +79,20 @@ struct R4300Internal
 R4300Internal g_r4300i;
 } // namespace
 
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#define check_memory()                                                                                                 \
+    if (!g_r4300.invalid_code[g_r4300.address >> 12])                                                                  \
+        if (g_r4300.blocks[g_r4300.address >> 12]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)            \
+        {                                                                                                              \
+            g_r4300.invalid_code[g_r4300.address >> 12] = 1;                                                           \
+            dynarec_invalidate_rdram_page(g_r4300.address);                                                            \
+        }
+#else
 #define check_memory()                                                                                                 \
     if (!g_r4300.invalid_code[g_r4300.address >> 12])                                                                  \
         if (g_r4300.blocks[g_r4300.address >> 12]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)            \
             g_r4300.invalid_code[g_r4300.address >> 12] = 1;
+#endif
 
 bool vr_is_ceqs_effectively_accurate()
 {

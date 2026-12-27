@@ -23,6 +23,9 @@
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/Dynarec/Codegen.hpp>
+#endif
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
 #include <algorithm>
@@ -198,6 +201,9 @@ void load_memory_from_buffer(const uint8_t *p)
     MiscHelpers::memread(&p, &g_r4300.ai_register, sizeof(CoreAIReg));
     MiscHelpers::memread(&p, &g_r4300.dpc_register, sizeof(CoreDPCReg));
     MiscHelpers::memread(&p, &g_r4300.dps_register, sizeof(CoreDPSReg));
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    dynarec_unprotect_all_rdram();
+#endif
     MiscHelpers::memread(&p, g_r4300.rdram, 0x800000);
     MiscHelpers::memread(&p, g_r4300.SP_DMEM, 0x1000);
     MiscHelpers::memread(&p, g_r4300.SP_IMEM, 0x1000);
@@ -232,6 +238,9 @@ void load_memory_from_buffer(const uint8_t *p)
         uint32_t target_addr;
         MiscHelpers::memread(&p, &target_addr, 4);
         for (char &i : g_r4300.invalid_code) i = 1;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+        dynarec_free_blocks();
+#endif
         jump_to(target_addr)
     }
 

@@ -62,11 +62,13 @@ void dynarec_emit_block_end(precomp_instr &instruction);
 void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots);
 void dynarec_flush_registers();
 void dynarec_free_blocks();
+void dynarec_protect_rdram_page(uint32_t guest_addr);
+void dynarec_invalidate_rdram_page(uint32_t guest_addr);
+void dynarec_unprotect_all_rdram();
 
 void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block);
 void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number);
 void dynarec_finish_assembler(void **block_jumps_table, int32_t *block_jumps_number);
-void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot = nullptr);
 
 void dynarec_emit_interpreter_call(uintptr_t addr, int32_t jump);
 

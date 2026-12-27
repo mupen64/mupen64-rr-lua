@@ -15,13 +15,23 @@
 #include <cstdint>
 #include <utility>
 
-static void dynarec_emit_shift_imm32(void (*shift)(uint32_t, unsigned char), bool always_non_negative = false)
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::bind;
+using dynarec::code_label;
+using dynarec::emit;
+using dynarec::emit_short;
+using dynarec::state_mem;
+using x86::gpd;
+using x86::gpq;
+
+static void dynarec_emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = false)
 {
     const auto result = g_recomp.dst->f.r.rd;
     if (g_recomp.dst->f.r.rt == g_r4300.reg)
     {
         const auto rd = allocate_register_w(result);
-        xor_reg32_reg32(rd, rd);
+        emit(Inst::kIdXor, gpd(rd), gpd(rd));
         return;
     }
 
@@ -30,12 +40,12 @@ static void dynarec_emit_shift_imm32(void (*shift)(uint32_t, unsigned char), boo
     const uint8_t sa = g_recomp.dst->f.r.sa & 31;
     if (!sa)
     {
-        movsxd_reg64_reg32(rd, rt);
+        emit(Inst::kIdMovsxd, gpq(rd), gpd(rt));
         return;
     }
     mov_reg32_reg32(rd, rt);
-    shift(rd, sa);
-    if (!always_non_negative) movsxd_reg64_reg32(rd, rd);
+    emit(shift, gpd(rd), sa);
+    if (!always_non_negative) emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
 }
 
 void dynarec_emit_sll()
@@ -43,7 +53,7 @@ void dynarec_emit_sll()
 #ifdef INTERPRET_SLL
     dynarec_emit_interpreter_call((uintptr_t)SLL, 0);
 #else
-    dynarec_emit_shift_imm32(shl_reg32_imm8);
+    dynarec_emit_shift_imm32(Inst::kIdShl);
 #endif
 }
 
@@ -52,7 +62,7 @@ void dynarec_emit_srl()
 #ifdef INTERPRET_SRL
     dynarec_emit_interpreter_call((uintptr_t)SRL, 0);
 #else
-    dynarec_emit_shift_imm32(shr_reg32_imm8, true);
+    dynarec_emit_shift_imm32(Inst::kIdShr, true);
 #endif
 }
 
@@ -61,11 +71,11 @@ void dynarec_emit_sra()
 #ifdef INTERPRET_SRA
     dynarec_emit_interpreter_call((uintptr_t)SRA, 0);
 #else
-    dynarec_emit_shift_imm32(sar_reg32_imm8);
+    dynarec_emit_shift_imm32(Inst::kIdSar);
 #endif
 }
 
-static void dynarec_emit_shift_var32(void (*shift)(uint32_t))
+static void dynarec_emit_shift_var32(asmjit::InstId shift)
 {
     allocate_register_manually(ECX, g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
@@ -74,14 +84,14 @@ static void dynarec_emit_shift_var32(void (*shift)(uint32_t))
     if (rd != ECX)
     {
         mov_reg32_reg32(rd, rt);
-        shift(rd);
-        movsxd_reg64_reg32(rd, rd);
+        emit(shift, gpd(rd), x86::cl);
+        emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
     }
     else
     {
         mov_reg32_reg32(R8, rt);
-        shift(R8);
-        movsxd_reg64_reg32(rd, R8);
+        emit(shift, x86::r8d, x86::cl);
+        emit(Inst::kIdMovsxd, gpq(rd), x86::r8d);
     }
 }
 
@@ -90,7 +100,7 @@ void dynarec_emit_sllv()
 #ifdef INTERPRET_SLLV
     dynarec_emit_interpreter_call((uintptr_t)SLLV, 0);
 #else
-    dynarec_emit_shift_var32(shl_reg32_cl);
+    dynarec_emit_shift_var32(Inst::kIdShl);
 #endif
 }
 
@@ -99,7 +109,7 @@ void dynarec_emit_srlv()
 #ifdef INTERPRET_SRLV
     dynarec_emit_interpreter_call((uintptr_t)SRLV, 0);
 #else
-    dynarec_emit_shift_var32(shr_reg32_cl);
+    dynarec_emit_shift_var32(Inst::kIdShr);
 #endif
 }
 
@@ -108,7 +118,7 @@ void dynarec_emit_srav()
 #ifdef INTERPRET_SRAV
     dynarec_emit_interpreter_call((uintptr_t)SRAV, 0);
 #else
-    dynarec_emit_shift_var32(sar_reg32_cl);
+    dynarec_emit_shift_var32(Inst::kIdSar);
 #endif
 }
 
@@ -126,10 +136,10 @@ void dynarec_emit_jr()
     free_all_registers();
     simplify_access();
     if (g_recomp.dst->f.r.rs == g_r4300.reg)
-        xor_reg32_reg32(EAX, EAX);
+        emit(Inst::kIdXor, x86::eax, x86::eax);
     else
-        mov_eax_memoffs32(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs));
-    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
+        emit(Inst::kIdMov, x86::eax, state_mem(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs), 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.local_rs, 4), x86::eax);
 
     dynarec_emit_delay_slot();
 
@@ -151,10 +161,10 @@ void dynarec_emit_jalr()
     free_all_registers();
     simplify_access();
     if (g_recomp.dst->f.r.rs == g_r4300.reg)
-        xor_reg32_reg32(EAX, EAX);
+        emit(Inst::kIdXor, x86::eax, x86::eax);
     else
-        mov_eax_memoffs32(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs));
-    mov_memoffs32_eax((uint32_t *)&g_r4300.local_rs);
+        emit(Inst::kIdMov, x86::eax, state_mem(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs), 4));
+    emit(Inst::kIdMov, state_mem(&g_r4300.local_rs, 4), x86::eax);
 
     dynarec_emit_delay_slot();
 
@@ -172,7 +182,7 @@ void dynarec_emit_syscall()
 #else
     free_all_registers();
     simplify_access();
-    mov_m32_imm32(&core_Cause, 8 << 2);
+    emit(Inst::kIdMov, state_mem(&core_Cause, 4), 8 << 2);
     dynarec_emit_interpreter_call((uintptr_t)exception_general, 0);
 #endif
 }
@@ -228,7 +238,7 @@ void dynarec_emit_mtlo()
 #endif
 }
 
-static void dynarec_emit_shift_var64(void (*shift)(int32_t))
+static void dynarec_emit_shift_var64(asmjit::InstId shift)
 {
     allocate_register_manually(ECX, g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
@@ -237,12 +247,12 @@ static void dynarec_emit_shift_var64(void (*shift)(int32_t))
     if (rd != ECX)
     {
         mov_reg64_reg64(rd, rt);
-        shift(rd);
+        emit(shift, gpq(rd), x86::cl);
     }
     else
     {
         mov_reg64_reg64(R8, rt);
-        shift(R8);
+        emit(shift, x86::r8, x86::cl);
         mov_reg64_reg64(rd, R8);
     }
 }
@@ -252,7 +262,7 @@ void dynarec_emit_dsllv()
 #ifdef INTERPRET_DSLLV
     dynarec_emit_interpreter_call((uintptr_t)DSLLV, 0);
 #else
-    dynarec_emit_shift_var64(shl_reg64_cl);
+    dynarec_emit_shift_var64(Inst::kIdShl);
 #endif
 }
 
@@ -261,7 +271,7 @@ void dynarec_emit_dsrlv()
 #ifdef INTERPRET_DSRLV
     dynarec_emit_interpreter_call((uintptr_t)DSRLV, 0);
 #else
-    dynarec_emit_shift_var64(shr_reg64_cl);
+    dynarec_emit_shift_var64(Inst::kIdShr);
 #endif
 }
 
@@ -270,20 +280,20 @@ void dynarec_emit_dsrav()
 #ifdef INTERPRET_DSRAV
     dynarec_emit_interpreter_call((uintptr_t)DSRAV, 0);
 #else
-    dynarec_emit_shift_var64(sar_reg64_cl);
+    dynarec_emit_shift_var64(Inst::kIdSar);
 #endif
 }
 
-static void dynarec_emit_mult32(void (*multiply)(uint32_t))
+static void dynarec_emit_mult32(asmjit::InstId multiply)
 {
     allocate_register_manually_w(EAX, &g_r4300.lo, false);
     allocate_register_manually_w(EDX, &g_r4300.hi, false);
     const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
-    multiply(rt);
-    movsxd_reg64_reg32(EAX, EAX);
-    movsxd_reg64_reg32(EDX, EDX);
+    emit(multiply, gpd(rt));
+    emit(Inst::kIdMovsxd, x86::rax, x86::eax);
+    emit(Inst::kIdMovsxd, x86::rdx, x86::edx);
 }
 
 void dynarec_emit_mult()
@@ -291,7 +301,7 @@ void dynarec_emit_mult()
 #ifdef INTERPRET_MULT
     dynarec_emit_interpreter_call((uintptr_t)MULT, 0);
 #else
-    dynarec_emit_mult32(imul_reg32);
+    dynarec_emit_mult32(Inst::kIdImul);
 #endif
 }
 
@@ -300,7 +310,7 @@ void dynarec_emit_multu()
 #ifdef INTERPRET_MULTU
     dynarec_emit_interpreter_call((uintptr_t)MULTU, 0);
 #else
-    dynarec_emit_mult32(mul_reg32);
+    dynarec_emit_mult32(Inst::kIdMul);
 #endif
 }
 
@@ -312,33 +322,33 @@ static void dynarec_emit_div32(bool is_signed)
     allocate_register_manually_w(EDX, &g_r4300.hi, true);
     const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    test_reg32(rt);
-    je_rj(0);
-    const int32_t skip = g_dynarec.assembler.code_length - 1;
+    emit(Inst::kIdTest, gpd(rt), gpd(rt));
+    const auto skip = code_label();
+    emit_short(Inst::kIdJe, skip);
     mov_reg32_reg32(EAX, rs);
     if (is_signed)
     {
         // IDIV faults for INT32_MIN / -1. NEG gives the wrapping word result.
         cmp_reg32_imm32(rt, -1);
-        jne_rj(0);
-        const int32_t divide = g_dynarec.assembler.code_length - 1;
-        neg_reg32(EAX);
-        xor_reg32_reg32(EDX, EDX);
-        jmp_imm_short(0);
-        const int32_t extend = g_dynarec.assembler.code_length - 1;
-        rj_patch(divide);
-        cdq();
-        idiv_reg32(rt);
-        rj_patch(extend);
+        const auto divide = code_label();
+        emit_short(Inst::kIdJne, divide);
+        emit(Inst::kIdNeg, x86::eax);
+        emit(Inst::kIdXor, x86::edx, x86::edx);
+        const auto extend = code_label();
+        emit_short(Inst::kIdJmp, extend);
+        bind(divide);
+        emit(Inst::kIdCdq);
+        emit(Inst::kIdIdiv, gpd(rt));
+        bind(extend);
     }
     else
     {
-        xor_reg32_reg32(EDX, EDX);
-        div_reg32(rt);
+        emit(Inst::kIdXor, x86::edx, x86::edx);
+        emit(Inst::kIdDiv, gpd(rt));
     }
-    movsxd_reg64_reg32(EAX, EAX);
-    movsxd_reg64_reg32(EDX, EDX);
-    rj_patch(skip);
+    emit(Inst::kIdMovsxd, x86::rax, x86::eax);
+    emit(Inst::kIdMovsxd, x86::rdx, x86::edx);
+    bind(skip);
 }
 
 void dynarec_emit_div()
@@ -369,7 +379,7 @@ void dynarec_emit_dmultu()
     const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     mov_reg64_reg64(EAX, rs);
-    mul_reg64(rt);
+    emit(Inst::kIdMul, gpq(rt));
 #endif
 }
 
@@ -384,12 +394,12 @@ static void dynarec_emit_add32()
         if (source == g_r4300.reg)
         {
             const auto rd = allocate_register_w(result);
-            xor_reg32_reg32(rd, rd);
+            emit(Inst::kIdXor, gpd(rd), gpd(rd));
         }
         else
         {
             const auto input = allocate_register(source);
-            movsxd_reg64_reg32(allocate_register_w(result), input);
+            emit(Inst::kIdMovsxd, gpq(allocate_register_w(result)), gpd(input));
         }
         return;
     }
@@ -398,12 +408,12 @@ static void dynarec_emit_add32()
     const auto right = allocate_register(rt);
     const auto rd = allocate_register_w(result);
     if (rd == left)
-        add_reg32_reg32(rd, right);
+        emit(Inst::kIdAdd, gpd(rd), gpd(right));
     else if (rd == right)
-        add_reg32_reg32(rd, left);
+        emit(Inst::kIdAdd, gpd(rd), gpd(left));
     else
-        lea_reg32_reg32_reg32(rd, left, right);
-    movsxd_reg64_reg32(rd, rd);
+        emit(Inst::kIdLea, gpd(rd), x86::ptr(gpq(left), gpq(right)));
+    emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
 }
 
 void dynarec_emit_add()
@@ -432,14 +442,14 @@ static void dynarec_emit_sub32()
     if (rs == rt)
     {
         const auto rd = allocate_register_w(result);
-        xor_reg32_reg32(rd, rd);
+        emit(Inst::kIdXor, gpd(rd), gpd(rd));
         return;
     }
 
     if (rt == g_r4300.reg)
     {
         const auto left = allocate_register(rs);
-        movsxd_reg64_reg32(allocate_register_w(result), left);
+        emit(Inst::kIdMovsxd, gpq(allocate_register_w(result)), gpd(left));
         return;
     }
 
@@ -448,8 +458,8 @@ static void dynarec_emit_sub32()
     {
         const auto rd = allocate_register_w(result);
         mov_reg32_reg32(rd, right);
-        neg_reg32(rd);
-        movsxd_reg64_reg32(rd, rd);
+        emit(Inst::kIdNeg, gpd(rd));
+        emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
         return;
     }
 
@@ -457,8 +467,8 @@ static void dynarec_emit_sub32()
     const auto rd = allocate_register_w(result);
     const auto output = rd == right ? R10 : rd;
     mov_reg32_reg32(output, left);
-    sub_reg32_reg32(output, right);
-    movsxd_reg64_reg32(rd, output);
+    emit(Inst::kIdSub, gpd(output), gpd(right));
+    emit(Inst::kIdMovsxd, gpq(rd), gpd(output));
 }
 
 enum class Alu64
@@ -471,7 +481,7 @@ enum class Alu64
     Nor,
 };
 
-template <Alu64 op> static void gen_alu64(auto emit)
+template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
 {
     auto *left = g_recomp.dst->f.r.rs;
     auto *right = g_recomp.dst->f.r.rt;
@@ -495,7 +505,7 @@ template <Alu64 op> static void gen_alu64(auto emit)
         const auto rt = allocate_register(right);
         const auto rd = allocate_register_w(result);
         mov_reg64_reg64(rd, rt);
-        neg_reg64(rd);
+        emit(Inst::kIdNeg, gpq(rd));
         return;
     }
 
@@ -504,25 +514,25 @@ template <Alu64 op> static void gen_alu64(auto emit)
     {
         const auto rd = allocate_register_w(result);
         mov_reg64_reg64(rd, rs);
-        if constexpr (op == Alu64::Nor) not_reg64(rd);
+        if constexpr (op == Alu64::Nor) emit(Inst::kIdNot, gpq(rd));
         return;
     }
 
     const auto rt = allocate_register(right);
     const auto rd = allocate_register_w(result);
     if (op == Alu64::Add && rd != rs)
-        lea_reg64_reg64_reg64(rd, rs, rt);
+        emit(Inst::kIdLea, gpq(rd), x86::ptr(gpq(rs), gpq(rt)));
     else if (op == Alu64::Subtract && rd == rt)
     {
-        neg_reg64(rd);
-        add_reg64_reg64(rd, rs);
+        emit(Inst::kIdNeg, gpq(rd));
+        emit(Inst::kIdAdd, gpq(rd), gpq(rs));
     }
     else
     {
         mov_reg64_reg64(rd, rs);
-        emit(rd, rt);
+        emit(instruction, gpq(rd), gpq(rt));
     }
-    if constexpr (op == Alu64::Nor) not_reg64(rd);
+    if constexpr (op == Alu64::Nor) emit(Inst::kIdNot, gpq(rd));
 }
 
 void dynarec_emit_sub()
@@ -548,7 +558,7 @@ void dynarec_emit_and()
 #ifdef INTERPRET_AND
     dynarec_emit_interpreter_call((uintptr_t)AND, 0);
 #else
-    gen_alu64<Alu64::And>(and_reg64_reg64);
+    gen_alu64<Alu64::And>(Inst::kIdAnd);
 #endif
 }
 
@@ -557,7 +567,7 @@ void dynarec_emit_or()
 #ifdef INTERPRET_OR
     dynarec_emit_interpreter_call((uintptr_t)OR, 0);
 #else
-    gen_alu64<Alu64::Or>(or_reg64_reg64);
+    gen_alu64<Alu64::Or>(Inst::kIdOr);
 #endif
 }
 
@@ -566,7 +576,7 @@ void dynarec_emit_xor()
 #ifdef INTERPRET_XOR
     dynarec_emit_interpreter_call((uintptr_t)XOR, 0);
 #else
-    gen_alu64<Alu64::Xor>(xor_reg64_reg64);
+    gen_alu64<Alu64::Xor>(Inst::kIdXor);
 #endif
 }
 
@@ -575,7 +585,7 @@ void dynarec_emit_nor()
 #ifdef INTERPRET_NOR
     dynarec_emit_interpreter_call((uintptr_t)NOR, 0);
 #else
-    gen_alu64<Alu64::Nor>(or_reg64_reg64);
+    gen_alu64<Alu64::Nor>(Inst::kIdOr);
 #endif
 }
 
@@ -587,7 +597,7 @@ static void dynarec_emit_slt_reg(X64Condition condition)
     if (rs == rt)
     {
         const auto rd = allocate_register_w(result);
-        xor_reg32_reg32(rd, rd);
+        emit(Inst::kIdXor, gpd(rd), gpd(rd));
         return;
     }
 
@@ -596,12 +606,12 @@ static void dynarec_emit_slt_reg(X64Condition condition)
         if (condition == X64Condition::Below)
         {
             const auto rd_reg = allocate_register_w(result);
-            xor_reg32_reg32(rd_reg, rd_reg); // unsigned x < 0 is always false
+            emit(Inst::kIdXor, gpd(rd_reg), gpd(rd_reg)); // unsigned x < 0 is always false
             return;
         }
         const auto rs_reg = allocate_register(rs);
         const auto rd_reg = allocate_register_w(result);
-        test_reg64(rs_reg);
+        emit(Inst::kIdTest, gpq(rs_reg), gpq(rs_reg));
         set_reg32_cc(rd_reg, X64Condition::Less);
         return;
     }
@@ -609,7 +619,7 @@ static void dynarec_emit_slt_reg(X64Condition condition)
     {
         const auto rt_reg = allocate_register(rt);
         const auto rd_reg = allocate_register_w(result);
-        test_reg64(rt_reg);
+        emit(Inst::kIdTest, gpq(rt_reg), gpq(rt_reg));
         set_reg32_cc(rd_reg, condition == X64Condition::Less ? X64Condition::Greater : X64Condition::NotEqual);
         return;
     }
@@ -617,7 +627,7 @@ static void dynarec_emit_slt_reg(X64Condition condition)
     const auto rs_reg = allocate_register(rs);
     const auto rt_reg = allocate_register(rt);
     const auto rd_reg = allocate_register_w(result);
-    cmp_reg64_reg64(rs_reg, rt_reg);
+    emit(Inst::kIdCmp, gpq(rs_reg), gpq(rt_reg));
     set_reg32_cc(rd_reg, condition);
 }
 
@@ -644,7 +654,7 @@ void dynarec_emit_dadd()
 #ifdef INTERPRET_DADD
     dynarec_emit_interpreter_call((uintptr_t)DADD, 0);
 #else
-    gen_alu64<Alu64::Add>(add_reg64_reg64);
+    gen_alu64<Alu64::Add>(Inst::kIdAdd);
 #endif
 }
 
@@ -653,7 +663,7 @@ void dynarec_emit_daddu()
 #ifdef INTERPRET_DADDU
     dynarec_emit_interpreter_call((uintptr_t)DADDU, 0);
 #else
-    gen_alu64<Alu64::Add>(add_reg64_reg64);
+    gen_alu64<Alu64::Add>(Inst::kIdAdd);
 #endif
 }
 
@@ -662,7 +672,7 @@ void dynarec_emit_dsub()
 #ifdef INTERPRET_DSUB
     dynarec_emit_interpreter_call((uintptr_t)DSUB, 0);
 #else
-    gen_alu64<Alu64::Subtract>(sub_reg64_reg64);
+    gen_alu64<Alu64::Subtract>(Inst::kIdSub);
 #endif
 }
 
@@ -671,7 +681,7 @@ void dynarec_emit_dsubu()
 #ifdef INTERPRET_DSUBU
     dynarec_emit_interpreter_call((uintptr_t)DSUBU, 0);
 #else
-    gen_alu64<Alu64::Subtract>(sub_reg64_reg64);
+    gen_alu64<Alu64::Subtract>(Inst::kIdSub);
 #endif
 }
 
@@ -681,7 +691,7 @@ static void dynarec_emit_shift_imm64(void (*shift)(int32_t, uint8_t), uint8_t ex
     if (g_recomp.dst->f.r.rt == g_r4300.reg)
     {
         const int32_t rd = allocate_register_w(result);
-        xor_reg32_reg32(rd, rd);
+        emit(Inst::kIdXor, gpd(rd), gpd(rd));
         return;
     }
 

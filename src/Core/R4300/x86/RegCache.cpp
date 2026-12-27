@@ -10,6 +10,12 @@
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/Dynarec/RegCache.hpp>
 
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using dynarec::state_mem;
+using x86::gpd;
+
 namespace
 {
 constexpr int32_t all_registers[] = {EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI};
@@ -82,14 +88,15 @@ void free_register(int32_t reg)
 
     if (g_reg_cachei.dirty[reg])
     {
-        mov_m32_reg32(g_reg_cachei.reg_content[reg], reg);
+        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[reg], 4), gpd(reg));
         if (g_reg_cachei.r64[reg] == -1)
         {
-            sar_reg32_imm8(reg, 31);
-            mov_m32_reg32((uint32_t *)g_reg_cachei.reg_content[reg] + 1, reg);
+            emit(Inst::kIdSar, gpd(reg), 31);
+            emit(Inst::kIdMov, state_mem((uint32_t *)g_reg_cachei.reg_content[reg] + 1, 4), gpd(reg));
         }
         else
-            mov_m32_reg32(g_reg_cachei.reg_content[g_reg_cachei.r64[reg]], g_reg_cachei.r64[reg]);
+            emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[g_reg_cachei.r64[reg]], 4),
+                gpd(g_reg_cachei.r64[reg]));
     }
     g_reg_cachei.last_access[reg] = NULL;
     g_reg_cachei.free_since[reg] = g_recomp.dst + 1;
@@ -181,9 +188,9 @@ int32_t allocate_register(uint32_t *addr)
     if (addr != NULL)
     {
         if (addr == g_reg_cachei.r0 || addr == g_reg_cachei.r0 + 1)
-            xor_reg32_reg32(reg, reg);
+            emit(Inst::kIdXor, gpd(reg), gpd(reg));
         else
-            mov_reg32_m32(reg, addr);
+            emit(Inst::kIdMov, gpd(reg), state_mem(addr, 4));
     }
 
     return reg;
@@ -212,7 +219,7 @@ int32_t allocate_64_register1(uint32_t *addr)
                     g_reg_cachei.reg_content[reg2] = addr + 1;
                     g_reg_cachei.dirty[reg2] = 1;
                     mov_reg32_reg32(reg2, i);
-                    sar_reg32_imm8(reg2, 31);
+                    emit(Inst::kIdSar, gpd(reg2), 31);
                 }
 
                 return i;
@@ -251,7 +258,7 @@ int32_t allocate_64_register2(uint32_t *addr)
                     g_reg_cachei.reg_content[reg2] = addr + 1;
                     g_reg_cachei.dirty[reg2] = 1;
                     mov_reg32_reg32(reg2, i);
-                    sar_reg32_imm8(reg2, 31);
+                    emit(Inst::kIdSar, gpd(reg2), 31);
                 }
 
                 return reg2;
@@ -371,7 +378,7 @@ int32_t allocate_64_register1_w(uint32_t *addr)
                 g_reg_cachei.reg_content[reg2] = addr + 1;
                 g_reg_cachei.dirty[reg2] = 1;
                 mov_reg32_reg32(reg2, i);
-                sar_reg32_imm8(reg2, 31);
+                emit(Inst::kIdSar, gpd(reg2), 31);
 
                 return i;
             }
@@ -427,7 +434,7 @@ int32_t allocate_64_register2_w(uint32_t *addr)
                 g_reg_cachei.reg_content[reg2] = addr + 1;
                 g_reg_cachei.dirty[reg2] = 1;
                 mov_reg32_reg32(reg2, i);
-                sar_reg32_imm8(reg2, 31);
+                emit(Inst::kIdSar, gpd(reg2), 31);
 
                 return reg2;
             }
@@ -518,8 +525,9 @@ void force_32(int32_t reg)
 
         if (g_reg_cachei.dirty[reg])
         {
-            mov_m32_reg32(g_reg_cachei.reg_content[reg], reg);
-            mov_m32_reg32(g_reg_cachei.reg_content[g_reg_cachei.r64[reg]], g_reg_cachei.r64[reg]);
+            emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[reg], 4), gpd(reg));
+            emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[g_reg_cachei.r64[reg]], 4),
+                gpd(g_reg_cachei.r64[reg]));
             g_reg_cachei.dirty[reg] = 0;
         }
         g_reg_cachei.last_access[g_reg_cachei.r64[reg]] = NULL;
@@ -615,9 +623,9 @@ void allocate_register_manually(int32_t reg, uint32_t *addr)
     if (addr != NULL)
     {
         if (addr == g_reg_cachei.r0 || addr == g_reg_cachei.r0 + 1)
-            xor_reg32_reg32(reg, reg);
+            emit(Inst::kIdXor, gpd(reg), gpd(reg));
         else
-            mov_reg32_m32(reg, addr);
+            emit(Inst::kIdMov, gpd(reg), state_mem(addr, 4));
     }
 }
 
@@ -711,69 +719,30 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load)
     if (addr != NULL && load)
     {
         if (addr == g_reg_cachei.r0 || addr == g_reg_cachei.r0 + 1)
-            xor_reg32_reg32(reg, reg);
+            emit(Inst::kIdXor, gpd(reg), gpd(reg));
         else
-            mov_reg32_m32(reg, addr);
+            emit(Inst::kIdMov, gpd(reg), state_mem(addr, 4));
     }
 }
 
-// 0x81 0xEC 0x4 0x0 0x0 0x0  sub esp, 4
-// 0xA1            0xXXXXXXXX mov eax, XXXXXXXX (&code start)
-// 0x05            0xXXXXXXXX add eax, XXXXXXXX (local_addr)
-// 0x89 0x04 0x24             mov [esp], eax
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov eax, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ebx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ecx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov edx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ebp, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov esi, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov edi, [XXXXXXXX]
-// 0xC3 ret
-// total : 62 bytes
 static void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
 {
-    int32_t i;
-    int32_t j = 0;
+    DynarecAssemblerScope scope{true};
+    g_dynarec.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
+    dynarec::AsmJitCode wrapper;
 
-    //--
-    /*code[j++] = 0xB8;
-    *((uint32_t*)&code[j]) = (uint32_t)(fake);
-    j+=4;
-    code[j++] = 0xFF;
-    code[j++] = 0xD0;*/
-    //--
+    emit(Inst::kIdMov, x86::eax, state_mem(&block->code, 4));
+    emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>(instr->local_addr));
+    emit(Inst::kIdPush, x86::eax);
 
-    code[j++] = 0x81;
-    code[j++] = 0xEC;
-    code[j++] = 0x04;
-    code[j++] = 0x00;
-    code[j++] = 0x00;
-    code[j++] = 0x00;
-
-    code[j++] = 0xA1;
-    *((uint32_t *)&code[j]) = (uint32_t)(&block->code);
-    j += 4;
-
-    code[j++] = 0x05;
-    *((uint32_t *)&code[j]) = (uint32_t)instr->local_addr;
-    j += 4;
-
-    code[j++] = 0x89;
-    code[j++] = 0x04;
-    code[j++] = 0x24;
-
-    for (i = 0; i < 8; i++)
+    for (const auto reg : all_registers)
     {
-        if (instr->reg_cache_infos.needed_registers[i] != NULL)
-        {
-            code[j++] = 0x8B;
-            code[j++] = (i << 3) | 5;
-            *((uint32_t *)&code[j]) = (uint32_t)instr->reg_cache_infos.needed_registers[i];
-            j += 4;
-        }
+        if (auto *source = instr->reg_cache_infos.needed_registers[reg])
+            emit(Inst::kIdMov, gpd(reg), state_mem(source, 4));
     }
 
-    code[j++] = 0xC3;
+    emit(Inst::kIdRet);
+    wrapper.finish();
 }
 
 void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
@@ -798,6 +767,6 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 void simplify_access()
 {
     int32_t i;
-    g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    g_recomp.dst->local_addr = dynarec::current_code_length();
     for (i = 0; i < 8; i++) g_recomp.dst->reg_cache_infos.needed_registers[i] = NULL;
 }

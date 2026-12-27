@@ -12,9 +12,15 @@
 #include <R4300/x86_64/RegCache.hpp>
 #include <cstdint>
 
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using x86::gpq;
+
 static void dynarec_emit_sign_test(X64Condition condition)
 {
-    test_reg64(allocate_register(g_recomp.dst->f.i.rs));
+    const auto host = allocate_register(g_recomp.dst->f.i.rs);
+    emit(Inst::kIdTest, gpq(host), gpq(host));
     set_reg8_cc(branch_result_reg, condition);
 }
 

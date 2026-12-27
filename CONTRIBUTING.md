@@ -5,6 +5,7 @@ Only Windows supports compiling the full emulator. However, the core and VCR tes
 ## Windows dependencies
 
 Install Visual Studio 2026 with:
+
 - MSVC
 - Windows SDK
 - LLVM tools
@@ -14,8 +15,10 @@ Install Visual Studio 2026 with:
 
 Most of these are included by default on the **Desktop Development with C++** workload.
 
-### Qt frontend 
+### Qt frontend
+
 Install Qt via the official installer. When prompted, select the **MSVC** libraries and the following modules:
+
 - Qt Canvas Painter
 - Qt Task Tree
 
@@ -24,10 +27,13 @@ Add `C:\Qt\[version]\msvc2022_64` to your `CMAKE_PREFIX_PATH` (it's a semicolon-
 If you want to save space, you can skip installing Qt Creator, CMake, and Ninja; the only thing needed from the Qt install is the prebuilt libraries.
 
 ## Linux dependencies
+
 There are two ways you can provide dependencies for Linux: from your system, or from vcpkg.
 
 ### System packages
+
 For distros where dependencies are reasonably up-to-date (e.g. latest Ubuntu, latest Fedora, Arch). On Arch, these are the necessary packages:
+
 ```sh
 # core dependencies
 sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua glew
@@ -39,8 +45,12 @@ sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter
 
 Find equivalent packages for your distro as needed.
 
+With the dynarec enabled, CMake also needs the AsmJit development package (`libasmjit-dev` on Ubuntu or `asmjit-devel` on Fedora). For a local AsmJit installation, add its prefix to `CMAKE_PREFIX_PATH`.
+
 ### vcpkg + manual Qt install
+
 For distros tracking LTS releases (e.g. Debian stable, Linux Mint). You will still need some newer tooling and libraries, some from external repositories:
+
 ```sh
 packages=(
     # Build tools (project + vcpkg ports)
@@ -58,11 +68,13 @@ sudo apt-get install "${packages[@]}"
 ```
 
 The presets expect `clang`/`clang++` to be at their default paths, which is not true for the Ubuntu packages listed above. You can get around this by manually specifying `CMAKE_C_COMPILER`/`CMAKE_CXX_COMPILER`:
+
 ```
 cmake --preset vcpkg-linux -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
 ```
 
 Install Qt via the official installer. When prompted, add the following modules:
+
 - Qt Canvas Painter
 - Qt Task Tree
 
@@ -71,7 +83,9 @@ Add `/opt/Qt/[version]/gcc_64` to your `CMAKE_PREFIX_PATH` (it's a colon-separat
 Install vcpkg to a folder of your choice. Ensure the vcpkg binary is available on your `PATH`.
 
 ### Cross-compiling from Linux to Windows via MinGW
+
 It is possible to cross-compile the Windows frontend from Linux. On Arch, these are the necessary packages:
+
 ```sh
 # only for cross-compiling to Windows via MinGW
 sudo pacman -S mingw-w64-gcc vcpkg
@@ -81,25 +95,29 @@ source /etc/profile.d/vcpkg.sh
 Note that this is not entirely supported.
 
 ## CMake Presets and Options
+
 Compiling is as easy as using one of the provided configure presets. All platforms generally use `clang` as the compiler and `Ninja` as the generator. All presets have release-build counterparts bearing a `-release` suffix (`vcpkg-win64-x64-release`, `sys-linux-release`, etc.).
 
-|Preset|Platform|
-|:--|:--|
-|`vcpkg-win64-x64`|**64-bit target** on **64-bit Windows** host, dependencies via `vcpkg`|
-|`vcpkg-win64-x86`|**32-bit target** on **64-bit Windows** host, dependencies via `vcpkg`|
-|`sys-linux`|compile for **Linux** host, dependencies via system|
-|`vcpkg-linux`|compile for **Linux** host, dependencies via `vcpkg`|
-|`mingw-linux-x64`|**64-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|
-|`mingw-linux-x86`|**32-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|
+| Preset            | Platform                                                                                                  |
+| :---------------- | :-------------------------------------------------------------------------------------------------------- |
+| `vcpkg-win64-x64` | **64-bit target** on **64-bit Windows** host, dependencies via `vcpkg`                                    |
+| `vcpkg-win64-x86` | **32-bit target** on **64-bit Windows** host, dependencies via `vcpkg`                                    |
+| `sys-linux`       | compile for **Linux** host, dependencies via system                                                       |
+| `vcpkg-linux`     | compile for **Linux** host, dependencies via `vcpkg`                                                      |
+| `mingw-linux-x64` | **64-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg` |
+| `mingw-linux-x86` | **32-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg` |
 
 The two available GUI frontends are:
+
 - Win32 (option `MUPEN64RR_BUILD_WIN32`): enabled by default on Windows, disabled elsewhere
-- Qt (***experimental***, option `MUPEN64RR_BUILD_QT6`): enabled by default on Linux, disabled elsewhere
+- Qt (_**experimental**_, option `MUPEN64RR_BUILD_QT6`): enabled by default on Linux, disabled elsewhere
 
 Additional options are described at the top of the root `CMakeLists.txt` file; see there or use `ccmake` for more information.
 
 ### Command line
-This should be familiar to CMake users. *(Windows)* Ensure this is run in a Visual Studio developer console.
+
+This should be familiar to CMake users. _(Windows)_ Ensure this is run in a Visual Studio developer console.
+
 ```sh
 # building
 cmake --preset "<preset-name>"
@@ -109,18 +127,22 @@ ctest --test-dir build
 ```
 
 ### Visual Studio Code + CMake Tools
+
 - Configure presets should be made available via CMake Tools, see above.
-- *(Windows)* Add `"cmake.useVsDeveloperEnvironment": "always"` in your workspace settings to ensure CMake Tools sets up a Visual Studio environment.
+- _(Windows)_ Add `"cmake.useVsDeveloperEnvironment": "always"` in your workspace settings to ensure CMake Tools sets up a Visual Studio environment.
 
 ### CLion
+
 - Make sure to set the CMake profile to use the desired preset (`vcpkg-win64-x86` or `vcpkg-win64-x64`), enabling it if needed.
 - If you aren't presented with a CMake profile selection dialog on startup, you can change the active profile by going to `File -> Settings -> Build, Execution, Deployment -> CMake`.
 
 ### Zed
+
 - All tasks required for development are available in the task panel.
 - Visual Studio 2026 must be installed on the `C:` drive.
 
 ## MinGW cross-compilation
+
 Compile and build using the provided `mingw-linux-*` presets. MinGW runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`) will be automatically copied to the output directory at build time.
 
 Use `mingw-linux-x64-release-with-symbols` or `mingw-linux-x86-release-with-symbols` for an optimized build with DWARF debug information.
@@ -129,9 +151,9 @@ Use `mingw-linux-x64-release-with-symbols` or `mingw-linux-x86-release-with-symb
 
 ## Major dependencies
 
-If you need to include a large cross-platform library, it should be found via `find_package`. 
+If you need to include a large cross-platform library, it should be found via `find_package`.
 
-- Add it to `vcpkg.json`; be sure to specify platform restrictions if they are necessary. 
+- Add it to `vcpkg.json`; be sure to specify platform restrictions if they are necessary.
 - Restrict versions to those available in the **latest Ubuntu** and **latest Fedora**.
   - These are updated every 6 months; it should be a decent baseline for not requiring bundled packages.
 
@@ -142,8 +164,8 @@ Ensure that dependencies specific to a frontend and/or certain plugins are wrapp
 ```cmake
 # example: GLEW and SDL3 are specifically for the windows
 if (MUPEN64RR_BUILD_WIN32)
-  find_package(glew CONFIG REQUIRED) 
-  find_package(SDL3 CONFIG REQUIRED) 
+  find_package(glew CONFIG REQUIRED)
+  find_package(SDL3 CONFIG REQUIRED)
 endif()
 ```
 
@@ -155,7 +177,6 @@ Smaller libraries may be directly vendored in the `vendor/` subdirectory. Make s
 add_subdirectory(argh)
 add_library(vendor::argh ALIAS argh)
 ```
-
 
 # Branching and Pull Requests
 
@@ -191,7 +212,7 @@ add_library(vendor::argh ALIAS argh)
 
 ### For maintainers
 
-Release branches are named `release/<version>` and created from `main`. 
+Release branches are named `release/<version>` and created from `main`.
 
 All development happens on `main`. We cherry-pick from `main` into release branches as needed and are free to rewrite history in release branches if necessary.
 
@@ -248,13 +269,13 @@ Before merging a pull request into main or pushing out a release, verify that:
 
 # Shipping releases
 
-*Nightly releases*
+_Nightly releases_
 
 No work is necessary to ship a nightly release.
 
 It's automated in the [repack](https://github.com/mupen64/repack) repository.
 
-*Stable releases*
+_Stable releases_
 
 To create a stable release:
 
