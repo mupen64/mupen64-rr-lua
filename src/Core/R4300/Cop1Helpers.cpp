@@ -8,7 +8,7 @@
 #include "Core/Types.hpp"
 #include "R4300/Macros.hpp"
 #include <Core.hpp>
-#include <R4300/PureInterp.hpp>
+#include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Exception.hpp>
 #include <R4300/Cop1Helpers.hpp>

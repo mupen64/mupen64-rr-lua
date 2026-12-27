@@ -20,7 +20,7 @@
 #include <R4300/Interrupt.hpp>
 #include <Memory/AudioStream.hpp>
 #include <Memory/Memory.hpp>
-#include <R4300/PureInterp.hpp>
+#include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Exception.hpp>

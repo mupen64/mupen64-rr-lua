@@ -217,6 +217,7 @@ struct R4300State
 extern R4300State g_r4300;
 
 void jump_to_func();
+void init_blocks();
 void update_count();
 uint32_t peek_count();
 void raise_cop1_unusable();

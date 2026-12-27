@@ -13,7 +13,7 @@
 #include <filesystem>
 
 #include "Disasm.hpp"
-#include "PureInterp.hpp"
+#include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
 #include "R4300/Recomp.hpp"
 

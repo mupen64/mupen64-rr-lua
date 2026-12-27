@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "PureInterp.hpp"
+#include "Interpreter/CachedInterp.hpp"
+#include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
 
 #include <chrono>
@@ -1906,21 +1907,9 @@ void core_start()
     case 1:
         g_core->log_info("dynarec is disabled, switching to cached interpreter");
 #endif
-    case 0: {
-        // cached interpreter
-        g_core->log_info("interpreter");
-        init_blocks();
-        g_r4300.last_addr = g_r4300.PC->addr;
-        g_r4300.core_executing = true;
-        g_core->callbacks.core_executing_changed(g_r4300.core_executing);
-        g_core->log_info(std::format("core_executing: {}", (bool)g_r4300.core_executing));
-        while (!g_r4300.stop)
-        {
-            g_r4300.PC->ops();
-            g_r4300.beq_ignore_jmp = false;
-        }
-    }
-    break;
+    case 0:
+        cached_interpreter();
+        break;
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
     case 1: {
         // dynamic recompiler
