@@ -1584,6 +1584,10 @@ static void dynarec_emit_fp_load(bool is_double)
 {
     dynarec_emit_check_cop1_unusable();
 
+    const uint8_t ft = g_recomp.dst->f.lf.ft;
+    const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
+    flush_aliasing_fprs(ft, width);
+
     const auto &handlers =
         memory_helpers().reads[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
     const auto base = allocate_register(reinterpret_cast<uintptr_t>(&g_r4300.reg[g_recomp.dst->f.lf.base]));
@@ -1592,21 +1596,18 @@ static void dynarec_emit_fp_load(bool is_double)
     jne_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
 
-    void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])
-                               : static_cast<void *>(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft]);
+    void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[ft])
+                               : static_cast<void *>(&g_r4300.reg_cop1_simple[ft]);
     dynarec_emit_rdram_offset();
     if (is_double)
     {
         mov_reg64_m64_indexed(R8, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
         ror_reg64_imm8(R8, 32);
-        mov_reg64_m64(R9, fpr_slot);
-        mov_preg64_reg64(R9, R8);
+        movq_xmm_reg64(0, R8);
     }
     else
     {
-        mov_reg32_preg32pimm32_r11(R8, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
-        mov_reg64_m64(R9, fpr_slot);
-        mov_preg64_reg32(R9, R8);
+        movss_xmm_m32_indexed(0, R9, reinterpret_cast<uintptr_t>(g_r4300.rdram));
     }
 
     const int32_t continuation = g_dynarec.assembler.code_length;
@@ -1617,35 +1618,44 @@ static void dynarec_emit_fp_load(bool is_double)
     mov_m64_reg64(&g_r4300.rdword, R10);
     dynarec_emit_memory_handler_call(handlers);
     reload_registers_after_call();
+    mov_reg64_m64(R10, fpr_slot);
+    if (is_double)
+        movsd_xmm_preg64(0, R10);
+    else
+        movss_xmm_preg64(0, R10);
     defer_slow_path(slow, continuation);
+
+    const int32_t dst_xmm = allocate_fpr_w(ft, width);
+    movaps_xmm_xmm(dst_xmm, 0);
 }
 
 static void dynarec_emit_fp_store(bool is_double)
 {
     dynarec_emit_check_cop1_unusable();
 
+    const uint8_t ft = g_recomp.dst->f.lf.ft;
+    const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
     const auto &handlers =
         memory_helpers().writes[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
     const auto base = allocate_register(reinterpret_cast<uintptr_t>(&g_r4300.reg[g_recomp.dst->f.lf.base]));
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
+    const int32_t src_xmm = allocate_fpr(ft, width);
     dynarec_emit_rdram_test(handlers);
     jne_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
 
-    void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[g_recomp.dst->f.lf.ft])
-                               : static_cast<void *>(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft]);
+    void *fpr_slot = is_double ? static_cast<void *>(&g_r4300.reg_cop1_double[ft])
+                               : static_cast<void *>(&g_r4300.reg_cop1_simple[ft]);
     dynarec_emit_rdram_offset();
-    mov_reg64_m64(R10, fpr_slot);
     if (is_double)
     {
-        mov_reg64_preg64(R10, R10);
+        movq_reg64_xmm(R10, src_xmm);
         ror_reg64_imm8(R10, 32);
         mov_m64_reg64_indexed(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), R10);
     }
     else
     {
-        mov_reg32_preg64(R10, R10);
-        mov_preg32pimm32_reg32_r11(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), R10);
+        movss_m32_indexed_xmm(R9, reinterpret_cast<uintptr_t>(g_r4300.rdram), src_xmm);
     }
 
     const int32_t continuation = g_dynarec.assembler.code_length;

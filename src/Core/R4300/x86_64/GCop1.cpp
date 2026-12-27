@@ -45,9 +45,7 @@ alignas(16) static constexpr uint64_t sse_sign_mask_d[16 / sizeof(uint64_t)] = {
 
 template <typename Float> static constexpr bool single = std::is_same_v<Float, float>;
 
-template <typename Float> static constexpr auto load_fp = single<Float> ? movss_xmm_preg64 : movsd_xmm_preg64;
-
-template <typename Float> static constexpr auto store_fp = single<Float> ? movss_preg64_xmm : movsd_preg64_xmm;
+template <typename Float> static constexpr FprWidth fpr_width = single<Float> ? FprWidth::Single : FprWidth::Double;
 
 template <typename Float> static constexpr auto compare_fp = single<Float> ? ucomiss_xmm_xmm : ucomisd_xmm_xmm;
 
@@ -75,56 +73,65 @@ template <typename Float> static void gencheck_input(int32_t xmm)
 
     xorps_xmm_xmm(3, 3);
     compare_fp<Float>(2, 3);
-    jp_rj(0); // NaN.
-    const auto nan = g_dynarec.assembler.code_length - 1;
+    jp_near_rj(0); // NaN.
+    const auto nan = g_dynarec.assembler.code_length - 4;
     je_rj(0); // Either sign of zero.
     const auto zero = g_dynarec.assembler.code_length - 1;
+    jmp_imm(0); // Denormal.
+    const auto denormal = g_dynarec.assembler.code_length - 4;
+    const auto continuation = g_dynarec.assembler.code_length;
 
-    rj_patch(nan); // Denormals fall through here too.
     dynarec_emit_call_noret(fail_float_input);
+    defer_slow_path_with_entry(nan, denormal, 0, continuation);
+
     rj_patch(normal);
     rj_patch(zero);
 }
 
-template <typename Float> static void genload_checked(void *fpr_slot, int32_t xmm)
+// COMPAT: When float_exception_emulation raises fail_float_output on NaN, the raw result
+// is already in the dirty cached dst_xmm, so dynarec_emit_call_noret's write-back makes
+// the raw result visible in fd before raising the exception.
+template <typename Float> static void finish_checked_fp_store(int32_t dst_xmm)
 {
-    mov_reg64_m64(R8, fpr_slot);
-    load_fp<Float>(xmm, R8);
-    if (g_core->cfg->float_exception_emulation) gencheck_input<Float>(xmm);
-}
-
-template <typename Float> static void genstore_checked(void *fpr_slot, int32_t xmm)
-{
-    mov_reg64_m64(R8, fpr_slot);
-    // COMPAT: The raw result is visible in fd before the output check can raise an exception.
-    store_fp<Float>(R8, xmm);
     if (!g_core->cfg->float_exception_emulation) return;
 
-    gen_compare_abs<Float>(xmm);
+    gen_compare_abs<Float>(dst_xmm);
     ja_rj(0); // Normal or infinity.
     const auto normal = g_dynarec.assembler.code_length - 1;
-    jp_rj(0); // NaN.
-    const auto nan = g_dynarec.assembler.code_length - 1;
+    jp_near_rj(0); // NaN.
+    const auto nan = g_dynarec.assembler.code_length - 4;
 
     const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
-    andps_xmm_m128(xmm, mask); // Flush denormals to zero and keep the sign bit.
-    store_fp<Float>(R8, xmm);
-    jmp_imm_short(0);
-    const auto flushed = g_dynarec.assembler.code_length - 1;
-
-    rj_patch(nan);
-    dynarec_emit_call_noret(fail_float_output);
+    andps_xmm_m128(dst_xmm, mask); // Flush denormals to zero and keep the sign bit.
     rj_patch(normal);
-    rj_patch(flushed);
+
+    const auto continuation = g_dynarec.assembler.code_length;
+    dynarec_emit_call_noret(fail_float_output);
+    defer_slow_path(nan, continuation);
 }
 
-template <typename Float> static void gen_sign(void *fs, void *fd, bool negate)
+template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool negate)
 {
-    genload_checked<Float>(fs, 0);
+    const int32_t fs_xmm = allocate_fpr(fs, fpr_width<Float>);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<Float>(fs_xmm);
+
+    const void *mask = negate ? (single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d)
+                              : (single<Float> ? (const void *)&sse_abs_mask_s : (const void *)&sse_abs_mask_d);
+
+    if (fd == fs && (negate || !g_core->cfg->float_exception_emulation))
+    {
+        if (negate)
+            xorps_xmm_m128(fs_xmm, mask);
+        else
+            andps_xmm_m128(fs_xmm, mask);
+        mark_fpr_dirty(fs_xmm);
+        return;
+    }
+
     int32_t result = 0;
     if (negate)
     {
-        const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
+        movaps_xmm_xmm(0, fs_xmm);
         xorps_xmm_m128(0, mask);
     }
     else if (g_core->cfg->float_exception_emulation)
@@ -134,44 +141,12 @@ template <typename Float> static void gen_sign(void *fs, void *fd, bool negate)
     }
     else
     {
-        const void *mask = single<Float> ? (const void *)&sse_abs_mask_s : (const void *)&sse_abs_mask_d;
+        movaps_xmm_xmm(0, fs_xmm);
         andps_xmm_m128(0, mask);
     }
-    mov_reg64_m64(R8, fd);
-    store_fp<Float>(R8, result);
-}
 
-// fpr_slot points to a runtime FPR pointer. Values use xmm0 or xmm1. The checks use xmm2/xmm3
-// and RAX/RBX as scratch. Callers load all operands before writing any result to an FPR slot.
-// COMPAT: Use the existing runtime slot mapping, including its legacy FR=0 odd double slots.
-static void dynarec_emit_load_checked_s(void *fpr_slot, int32_t xmm)
-{
-    genload_checked<float>(fpr_slot, xmm);
-}
-
-static void dynarec_emit_store_checked_s(void *fpr_slot, int32_t xmm)
-{
-    genstore_checked<float>(fpr_slot, xmm);
-}
-
-static void dynarec_emit_load_checked_d(void *fpr_slot, int32_t xmm)
-{
-    genload_checked<double>(fpr_slot, xmm);
-}
-
-static void dynarec_emit_store_checked_d(void *fpr_slot, int32_t xmm)
-{
-    genstore_checked<double>(fpr_slot, xmm);
-}
-
-static void dynarec_emit_sign_s(void *fs, void *fd, bool negate)
-{
-    gen_sign<float>(fs, fd, negate);
-}
-
-static void dynarec_emit_sign_d(void *fs, void *fd, bool negate)
-{
-    gen_sign<double>(fs, fd, negate);
+    const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+    movaps_xmm_xmm(dst_xmm, result);
 }
 
 // ROUND/CEIL/FLOOR: temporarily force the SSE rounding mode (MXCSR RC bits 13-14), then a
@@ -221,10 +196,9 @@ void dynarec_emit_mfc1()
 #else
     dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd]);
-    mov_reg32_preg64(R9, R8);
+    const int32_t src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Single);
     const int32_t rt = allocate_register_w(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
-    mov_reg32_reg32(rt, R9);
+    movd_reg32_xmm(rt, src_xmm);
 #endif
 }
 
@@ -235,13 +209,13 @@ void dynarec_emit_dmfc1()
 #else
     dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd]);
-    mov_reg32_preg64(R9, R8);
-    mov_reg32_preg32pimm32(R10, R8, 4);
+    const int32_t src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Double);
+    movq_reg64_xmm(R8, src_xmm);
     int32_t low, high;
     allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt), low, high);
-    mov_reg32_reg32(low, R9);
-    mov_reg32_reg32(high, R10);
+    mov_reg32_reg32(low, R8);
+    ror_reg64_imm8(R8, 32);
+    mov_reg32_reg32(high, R8);
 #endif
 }
 
@@ -265,8 +239,8 @@ void dynarec_emit_mtc1()
 #else
     dynarec_emit_check_cop1_unusable();
     const int32_t rt = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd]);
-    mov_preg64_reg32(R8, rt);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Single);
+    movd_xmm_reg32(dst_xmm, rt);
 #endif
 }
 
@@ -279,9 +253,9 @@ void dynarec_emit_dmtc1()
     const auto rt_addr = reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt);
     const int32_t low = allocate_64_register1(rt_addr);
     const int32_t high = allocate_64_register2(rt_addr);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd]);
-    mov_preg64_reg32(R8, low);
-    mov_preg32pimm32_reg32(R8, 4, high);
+    combine_reg32_pair_to(R8, R9, low, high);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Double);
+    movq_xmm_reg64(dst_xmm, R8);
 #endif
 }
 
@@ -350,27 +324,14 @@ template <typename Float> static void dynarec_emit_ccond_branchless(FpComparePre
 {
     dynarec_emit_check_cop1_unusable();
 
-    if constexpr (single<Float>)
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-        movss_xmm_preg64(0, R8);
-        mov_reg64_m64(R10, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-        movsd_xmm_preg64(0, R8);
-        mov_reg64_m64(R10, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]);
-    }
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, fpr_width<Float>);
+    const int32_t ft_xmm = allocate_fpr(g_recomp.dst->f.cf.ft, fpr_width<Float>);
 
     // Zero R8 (and R9 if ordered) before ucomis* so setcc writes bit 0 without clobbering flags.
     xor_reg32_reg32(R8, R8);
     if (require_ordered) xor_reg32_reg32(R9, R9);
 
-    if constexpr (single<Float>)
-        ucomiss_xmm_preg64(0, R10);
-    else
-        ucomisd_xmm_preg64(0, R10);
+    compare_fp<Float>(fs_xmm, ft_xmm);
 
     switch (pred)
     {
@@ -407,21 +368,34 @@ static void dynarec_emit_ccond_sig_clear_s()
     dynarec_emit_fcr31_clear_c();
 }
 
-static void dynarec_emit_binary_s(void (*op_xmm)(int32_t, int32_t), void (*op_mem)(int32_t, int32_t))
+template <typename Float> static void dynarec_emit_binary(void (*op_xmm)(int32_t, int32_t))
 {
     dynarec_emit_check_cop1_unusable();
-    dynarec_emit_load_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 0);
+    const uint8_t fs = g_recomp.dst->f.cf.fs;
+    const uint8_t ft = g_recomp.dst->f.cf.ft;
+    const uint8_t fd = g_recomp.dst->f.cf.fd;
+
+    const int32_t fs_xmm = allocate_fpr(fs, fpr_width<Float>);
+    const int32_t ft_xmm = allocate_fpr(ft, fpr_width<Float>);
     if (g_core->cfg->float_exception_emulation)
     {
-        dynarec_emit_load_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft], 1);
-        op_xmm(0, 1);
+        gencheck_input<Float>(fs_xmm);
+        gencheck_input<Float>(ft_xmm);
     }
-    else
+
+    if (fd == fs)
     {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.ft]);
-        op_mem(0, R8);
+        op_xmm(fs_xmm, ft_xmm);
+        mark_fpr_dirty(fs_xmm);
+        finish_checked_fp_store<Float>(fs_xmm);
+        return;
     }
-    dynarec_emit_store_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 0);
+
+    movaps_xmm_xmm(0, fs_xmm);
+    op_xmm(0, ft_xmm);
+    const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+    movaps_xmm_xmm(dst_xmm, 0);
+    finish_checked_fp_store<Float>(dst_xmm);
 }
 
 void dynarec_emit_add_s()
@@ -429,7 +403,7 @@ void dynarec_emit_add_s()
 #ifdef INTERPRET_ADD_S
     dynarec_emit_interpreter_call((uintptr_t)ADD_S, 0);
 #else
-    dynarec_emit_binary_s(addss_xmm_xmm, addss_xmm_preg64);
+    dynarec_emit_binary<float>(addss_xmm_xmm);
 #endif
 }
 
@@ -438,7 +412,7 @@ void dynarec_emit_sub_s()
 #ifdef INTERPRET_SUB_S
     dynarec_emit_interpreter_call((uintptr_t)SUB_S, 0);
 #else
-    dynarec_emit_binary_s(subss_xmm_xmm, subss_xmm_preg64);
+    dynarec_emit_binary<float>(subss_xmm_xmm);
 #endif
 }
 
@@ -447,7 +421,7 @@ void dynarec_emit_mul_s()
 #ifdef INTERPRET_MUL_S
     dynarec_emit_interpreter_call((uintptr_t)MUL_S, 0);
 #else
-    dynarec_emit_binary_s(mulss_xmm_xmm, mulss_xmm_preg64);
+    dynarec_emit_binary<float>(mulss_xmm_xmm);
 #endif
 }
 
@@ -456,7 +430,7 @@ void dynarec_emit_div_s()
 #ifdef INTERPRET_DIV_S
     dynarec_emit_interpreter_call((uintptr_t)DIV_S, 0);
 #else
-    dynarec_emit_binary_s(divss_xmm_xmm, divss_xmm_preg64);
+    dynarec_emit_binary<float>(divss_xmm_xmm);
 #endif
 }
 
@@ -467,19 +441,14 @@ void dynarec_emit_sqrt_s()
 #else
     // sqrt in DOUBLE then narrow: interpreter does (float)sqrt((double)fs), not sqrtf.
     dynarec_emit_check_cop1_unusable();
-    if (g_core->cfg->float_exception_emulation)
-    {
-        dynarec_emit_load_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 0);
-        cvtss2sd_xmm_xmm(0, 0);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-        cvtss2sd_xmm_preg64(0, R8);
-    }
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<float>(fs_xmm);
+    cvtss2sd_xmm_xmm(0, fs_xmm);
     sqrtsd_xmm_xmm(0, 0);   // xmm0 = sqrt(xmm0)
     cvtsd2ss_xmm_xmm(0, 0); // xmm0 = (float)xmm0
-    dynarec_emit_store_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 0);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    movaps_xmm_xmm(dst_xmm, 0);
+    finish_checked_fp_store<float>(dst_xmm);
 #endif
 }
 
@@ -489,8 +458,7 @@ void dynarec_emit_abs_s()
     dynarec_emit_interpreter_call((uintptr_t)ABS_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    dynarec_emit_sign_s(
-        &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], false);
+    gen_sign<float>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, false);
 #endif
 }
 
@@ -500,10 +468,12 @@ void dynarec_emit_mov_s()
     dynarec_emit_interpreter_call((uintptr_t)MOV_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    mov_reg32_preg64(R9, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg32(R8, R9);
+    const uint8_t fs = g_recomp.dst->f.cf.fs;
+    const uint8_t fd = g_recomp.dst->f.cf.fd;
+    if (fd == fs) return;
+    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Single);
+    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
+    movaps_xmm_xmm(dst_xmm, fs_xmm);
 #endif
 }
 
@@ -513,9 +483,23 @@ void dynarec_emit_neg_s()
     dynarec_emit_interpreter_call((uintptr_t)NEG_S, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    dynarec_emit_sign_s(
-        &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], true);
+    gen_sign<float>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, true);
 #endif
+}
+
+static void dynarec_emit_convert_s_to_int(
+    void (*convert_xmm)(int32_t, int32_t), bool word, std::optional<uint32_t> rounding = std::nullopt)
+{
+    dynarec_emit_check_cop1_unusable();
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    if (rounding) dynarec_emit_mxcsr_set_round(*rounding);
+    convert_xmm(R9, fs_xmm);
+    if (rounding) dynarec_emit_mxcsr_restore();
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, word ? FprWidth::Single : FprWidth::Double);
+    if (word)
+        movd_xmm_reg32(dst_xmm, R9);
+    else
+        movq_xmm_reg64(dst_xmm, R9);
 }
 
 void dynarec_emit_round_l_s()
@@ -524,13 +508,7 @@ void dynarec_emit_round_l_s()
     dynarec_emit_interpreter_call((uintptr_t)ROUND_L_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(ROUND_L_S);
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_mxcsr_set_round(0x0000); // nearest
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg64_preg64(R9, R8);
-    dynarec_emit_mxcsr_restore();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg64(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg64_xmm, false, 0x0000);
 #endif
 }
 
@@ -540,11 +518,7 @@ void dynarec_emit_trunc_l_s()
     dynarec_emit_interpreter_call((uintptr_t)TRUNC_L_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(TRUNC_L_S);
-    dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvttss2si_reg64_preg64(R9, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg64(R8, R9);
+    dynarec_emit_convert_s_to_int(cvttss2si_reg64_xmm, false);
 #endif
 }
 
@@ -554,13 +528,7 @@ void dynarec_emit_ceil_l_s()
     dynarec_emit_interpreter_call((uintptr_t)CEIL_L_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CEIL_L_S);
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_mxcsr_set_round(0x4000); // up (+inf)
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg64_preg64(R9, R8);
-    dynarec_emit_mxcsr_restore();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg64(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg64_xmm, false, 0x4000);
 #endif
 }
 
@@ -570,13 +538,7 @@ void dynarec_emit_floor_l_s()
     dynarec_emit_interpreter_call((uintptr_t)FLOOR_L_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(FLOOR_L_S);
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_mxcsr_set_round(0x2000); // down (-inf)
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg64_preg64(R9, R8);
-    dynarec_emit_mxcsr_restore();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg64(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg64_xmm, false, 0x2000);
 #endif
 }
 
@@ -586,13 +548,7 @@ void dynarec_emit_round_w_s()
     dynarec_emit_interpreter_call((uintptr_t)ROUND_W_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(ROUND_W_S);
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_mxcsr_set_round(0x0000); // nearest
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg32_preg64(R9, R8);
-    dynarec_emit_mxcsr_restore();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg32(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg32_xmm, true, 0x0000);
 #endif
 }
 
@@ -602,11 +558,7 @@ void dynarec_emit_trunc_w_s()
     dynarec_emit_interpreter_call((uintptr_t)TRUNC_W_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(TRUNC_W_S);
-    dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvttss2si_reg32_preg64(R9, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg32(R8, R9);
+    dynarec_emit_convert_s_to_int(cvttss2si_reg32_xmm, true);
 #endif
 }
 
@@ -616,13 +568,7 @@ void dynarec_emit_ceil_w_s()
     dynarec_emit_interpreter_call((uintptr_t)CEIL_W_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CEIL_W_S);
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_mxcsr_set_round(0x4000); // up (+inf)
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg32_preg64(R9, R8);
-    dynarec_emit_mxcsr_restore();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg32(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg32_xmm, true, 0x4000);
 #endif
 }
 
@@ -632,13 +578,7 @@ void dynarec_emit_floor_w_s()
     dynarec_emit_interpreter_call((uintptr_t)FLOOR_W_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(FLOOR_W_S);
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_mxcsr_set_round(0x2000); // down (-inf)
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg32_preg64(R9, R8);
-    dynarec_emit_mxcsr_restore();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg32(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg32_xmm, true, 0x2000);
 #endif
 }
 
@@ -649,18 +589,11 @@ void dynarec_emit_cvt_d_s()
 #else
     // float -> double widening (cvtss2sd). No output check (widening is exact).
     dynarec_emit_check_cop1_unusable();
-    if (g_core->cfg->float_exception_emulation)
-    {
-        dynarec_emit_load_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs], 0);
-        cvtss2sd_xmm_xmm(0, 0);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-        cvtss2sd_xmm_preg64(0, R8);
-    }
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    movsd_preg64_xmm(R8, 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<float>(fs_xmm);
+    cvtss2sd_xmm_xmm(0, fs_xmm);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    movaps_xmm_xmm(dst_xmm, 0);
 #endif
 }
 
@@ -670,11 +603,7 @@ void dynarec_emit_cvt_w_s()
     dynarec_emit_interpreter_call((uintptr_t)CVT_W_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CVT_W_S);
-    dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg32_preg64(R9, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg32(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg32_xmm, true);
 #endif
 }
 
@@ -684,11 +613,7 @@ void dynarec_emit_cvt_l_s()
     dynarec_emit_interpreter_call((uintptr_t)CVT_L_S, 0);
 #else
     GEN_FALLBACK_IF_FLOAT_EXC(CVT_L_S);
-    dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtss2si_reg64_preg64(R9, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg64(R8, R9);
+    dynarec_emit_convert_s_to_int(cvtss2si_reg64_xmm, false);
 #endif
 }
 
@@ -868,29 +793,12 @@ static void dynarec_emit_ccond_sig_clear_d()
     dynarec_emit_fcr31_clear_c();
 }
 
-static void dynarec_emit_binary_d(void (*op_xmm)(int32_t, int32_t), void (*op_mem)(int32_t, int32_t))
-{
-    dynarec_emit_check_cop1_unusable();
-    dynarec_emit_load_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 0);
-    if (g_core->cfg->float_exception_emulation)
-    {
-        dynarec_emit_load_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft], 1);
-        op_xmm(0, 1);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.ft]);
-        op_mem(0, R8);
-    }
-    dynarec_emit_store_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 0);
-}
-
 void dynarec_emit_add_d()
 {
 #ifdef INTERPRET_ADD_D
     dynarec_emit_interpreter_call((uintptr_t)ADD_D, 0);
 #else
-    dynarec_emit_binary_d(addsd_xmm_xmm, addsd_xmm_preg64);
+    dynarec_emit_binary<double>(addsd_xmm_xmm);
 #endif
 }
 
@@ -899,7 +807,7 @@ void dynarec_emit_sub_d()
 #ifdef INTERPRET_SUB_D
     dynarec_emit_interpreter_call((uintptr_t)SUB_D, 0);
 #else
-    dynarec_emit_binary_d(subsd_xmm_xmm, subsd_xmm_preg64);
+    dynarec_emit_binary<double>(subsd_xmm_xmm);
 #endif
 }
 
@@ -908,7 +816,7 @@ void dynarec_emit_mul_d()
 #ifdef INTERPRET_MUL_D
     dynarec_emit_interpreter_call((uintptr_t)MUL_D, 0);
 #else
-    dynarec_emit_binary_d(mulsd_xmm_xmm, mulsd_xmm_preg64);
+    dynarec_emit_binary<double>(mulsd_xmm_xmm);
 #endif
 }
 
@@ -917,7 +825,7 @@ void dynarec_emit_div_d()
 #ifdef INTERPRET_DIV_D
     dynarec_emit_interpreter_call((uintptr_t)DIV_D, 0);
 #else
-    dynarec_emit_binary_d(divsd_xmm_xmm, divsd_xmm_preg64);
+    dynarec_emit_binary<double>(divsd_xmm_xmm);
 #endif
 }
 
@@ -928,17 +836,12 @@ void dynarec_emit_sqrt_d()
 #else
     // sqrt(double) is unambiguously double precision -> sqrtsd (bit-exact).
     dynarec_emit_check_cop1_unusable();
-    if (g_core->cfg->float_exception_emulation)
-    {
-        dynarec_emit_load_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 0);
-        sqrtsd_xmm_xmm(0, 0);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-        sqrtsd_xmm_preg64(0, R8);
-    }
-    dynarec_emit_store_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
+    sqrtsd_xmm_xmm(0, fs_xmm);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    movaps_xmm_xmm(dst_xmm, 0);
+    finish_checked_fp_store<double>(dst_xmm);
 #endif
 }
 
@@ -948,8 +851,7 @@ void dynarec_emit_abs_d()
     dynarec_emit_interpreter_call((uintptr_t)ABS_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    dynarec_emit_sign_d(
-        &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], false);
+    gen_sign<double>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, false);
 #endif
 }
 
@@ -959,10 +861,12 @@ void dynarec_emit_mov_d()
     dynarec_emit_interpreter_call((uintptr_t)MOV_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-    mov_reg64_preg64(R9, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    mov_preg64_reg64(R8, R9);
+    const uint8_t fs = g_recomp.dst->f.cf.fs;
+    const uint8_t fd = g_recomp.dst->f.cf.fd;
+    if (fd == fs) return;
+    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Double);
+    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
+    movaps_xmm_xmm(dst_xmm, fs_xmm);
 #endif
 }
 
@@ -972,42 +876,28 @@ void dynarec_emit_neg_d()
     dynarec_emit_interpreter_call((uintptr_t)NEG_D, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    dynarec_emit_sign_d(
-        &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd], true);
+    gen_sign<double>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, true);
 #endif
 }
 
-static void dynarec_emit_convert_d_to_int(void (*convert_xmm)(int32_t, int32_t), void (*convert_mem)(int32_t, int32_t),
-    bool word, std::optional<uint32_t> rounding = std::nullopt)
+static void dynarec_emit_convert_d_to_int(
+    void (*convert_xmm)(int32_t, int32_t), bool word, std::optional<uint32_t> rounding = std::nullopt)
 {
     dynarec_emit_check_cop1_unusable();
-    const bool checked = g_core->cfg->float_exception_emulation;
-    if (checked) dynarec_emit_load_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
     if (rounding) dynarec_emit_mxcsr_set_round(*rounding);
 
     // COMPAT: Native .D-to-integer conversions keep SSE's indefinite value on overflow,
     // even with float exception emulation enabled.
-    if (checked)
-    {
-        convert_xmm(R9, 0);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-        convert_mem(R9, R8);
-    }
+    convert_xmm(R9, fs_xmm);
 
     if (rounding) dynarec_emit_mxcsr_restore();
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, word ? FprWidth::Single : FprWidth::Double);
     if (word)
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-        mov_preg64_reg32(R8, R9);
-    }
+        movd_xmm_reg32(dst_xmm, R9);
     else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-        mov_preg64_reg64(R8, R9);
-    }
+        movq_xmm_reg64(dst_xmm, R9);
 }
 
 void dynarec_emit_round_l_d()
@@ -1015,7 +905,7 @@ void dynarec_emit_round_l_d()
 #ifdef INTERPRET_ROUND_L_D
     dynarec_emit_interpreter_call((uintptr_t)ROUND_L_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, cvtsd2si_reg64_preg64, false, 0x0000);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, false, 0x0000);
 #endif
 }
 
@@ -1024,7 +914,7 @@ void dynarec_emit_trunc_l_d()
 #ifdef INTERPRET_TRUNC_L_D
     dynarec_emit_interpreter_call((uintptr_t)TRUNC_L_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvttsd2si_reg64_xmm, cvttsd2si_reg64_preg64, false);
+    dynarec_emit_convert_d_to_int(cvttsd2si_reg64_xmm, false);
 #endif
 }
 
@@ -1033,7 +923,7 @@ void dynarec_emit_ceil_l_d()
 #ifdef INTERPRET_CEIL_L_D
     dynarec_emit_interpreter_call((uintptr_t)CEIL_L_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, cvtsd2si_reg64_preg64, false, 0x4000);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, false, 0x4000);
 #endif
 }
 
@@ -1042,7 +932,7 @@ void dynarec_emit_floor_l_d()
 #ifdef INTERPRET_FLOOR_L_D
     dynarec_emit_interpreter_call((uintptr_t)FLOOR_L_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, cvtsd2si_reg64_preg64, false, 0x2000);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, false, 0x2000);
 #endif
 }
 
@@ -1051,7 +941,7 @@ void dynarec_emit_round_w_d()
 #ifdef INTERPRET_ROUND_W_D
     dynarec_emit_interpreter_call((uintptr_t)ROUND_W_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, cvtsd2si_reg32_preg64, true, 0x0000);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, true, 0x0000);
 #endif
 }
 
@@ -1060,7 +950,7 @@ void dynarec_emit_trunc_w_d()
 #ifdef INTERPRET_TRUNC_W_D
     dynarec_emit_interpreter_call((uintptr_t)TRUNC_W_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvttsd2si_reg32_xmm, cvttsd2si_reg32_preg64, true);
+    dynarec_emit_convert_d_to_int(cvttsd2si_reg32_xmm, true);
 #endif
 }
 
@@ -1069,7 +959,7 @@ void dynarec_emit_ceil_w_d()
 #ifdef INTERPRET_CEIL_W_D
     dynarec_emit_interpreter_call((uintptr_t)CEIL_W_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, cvtsd2si_reg32_preg64, true, 0x4000);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, true, 0x4000);
 #endif
 }
 
@@ -1078,7 +968,7 @@ void dynarec_emit_floor_w_d()
 #ifdef INTERPRET_FLOOR_W_D
     dynarec_emit_interpreter_call((uintptr_t)FLOOR_W_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, cvtsd2si_reg32_preg64, true, 0x2000);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, true, 0x2000);
 #endif
 }
 
@@ -1095,17 +985,12 @@ void dynarec_emit_cvt_s_d()
     }
     // double -> float narrowing (cvtsd2ss, rounds per MXCSR = the game's FCR31 mode).
     dynarec_emit_check_cop1_unusable();
-    if (g_core->cfg->float_exception_emulation)
-    {
-        dynarec_emit_load_checked_d(&g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs], 0);
-        cvtsd2ss_xmm_xmm(0, 0);
-    }
-    else
-    {
-        mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-        cvtsd2ss_xmm_preg64(0, R8);
-    }
-    dynarec_emit_store_checked_s(&g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd], 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    if (g_core->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
+    cvtsd2ss_xmm_xmm(0, fs_xmm);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    movaps_xmm_xmm(dst_xmm, 0);
+    finish_checked_fp_store<float>(dst_xmm);
 #endif
 }
 
@@ -1114,7 +999,7 @@ void dynarec_emit_cvt_w_d()
 #ifdef INTERPRET_CVT_W_D
     dynarec_emit_interpreter_call((uintptr_t)CVT_W_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, cvtsd2si_reg32_preg64, true);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg32_xmm, true);
 #endif
 }
 
@@ -1123,7 +1008,7 @@ void dynarec_emit_cvt_l_d()
 #ifdef INTERPRET_CVT_L_D
     dynarec_emit_interpreter_call((uintptr_t)CVT_L_D, 0);
 #else
-    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, cvtsd2si_reg64_preg64, false);
+    dynarec_emit_convert_d_to_int(cvtsd2si_reg64_xmm, false);
 #endif
 }
 
@@ -1292,10 +1177,11 @@ void dynarec_emit_cvt_s_w()
     dynarec_emit_interpreter_call((uintptr_t)CVT_S_W, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtsi2ss_xmm_preg64(0, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    movss_preg64_xmm(R8, 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    movd_reg32_xmm(R8, fs_xmm);
+    cvtsi2ss_xmm_reg32(0, R8);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    movaps_xmm_xmm(dst_xmm, 0);
 #endif
 }
 
@@ -1305,10 +1191,11 @@ void dynarec_emit_cvt_d_w()
     dynarec_emit_interpreter_call((uintptr_t)CVT_D_W, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fs]);
-    cvtsi2sd_xmm_preg64(0, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    movsd_preg64_xmm(R8, 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    movd_reg32_xmm(R8, fs_xmm);
+    cvtsi2sd_xmm_reg32(0, R8);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    movaps_xmm_xmm(dst_xmm, 0);
 #endif
 }
 
@@ -1324,10 +1211,11 @@ void dynarec_emit_cvt_s_l()
     dynarec_emit_interpreter_call((uintptr_t)CVT_S_L, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-    cvtsi2ssq_xmm_preg64(0, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_simple[g_recomp.dst->f.cf.fd]);
-    movss_preg64_xmm(R8, 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    movq_reg64_xmm(R8, fs_xmm);
+    cvtsi2ssq_xmm_reg64(0, R8);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    movaps_xmm_xmm(dst_xmm, 0);
 #endif
 }
 
@@ -1337,10 +1225,11 @@ void dynarec_emit_cvt_d_l()
     dynarec_emit_interpreter_call((uintptr_t)CVT_D_L, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fs]);
-    cvtsi2sdq_xmm_preg64(0, R8);
-    mov_reg64_m64(R8, &g_r4300.reg_cop1_double[g_recomp.dst->f.cf.fd]);
-    movsd_preg64_xmm(R8, 0);
+    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    movq_reg64_xmm(R8, fs_xmm);
+    cvtsi2sdq_xmm_reg64(0, R8);
+    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    movaps_xmm_xmm(dst_xmm, 0);
 #endif
 }
 

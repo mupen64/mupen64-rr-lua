@@ -112,7 +112,7 @@ void dynarec_jump()
 
 static void dynarec_build_enter()
 {
-    unsigned char *p = (unsigned char *)malloc_exec(96);
+    unsigned char *p = (unsigned char *)malloc_exec(384);
     g_rjumpi.enter = (void (*)(void (*)()))p;
 
     constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
@@ -122,11 +122,42 @@ static void dynarec_build_enter()
         *p++ = 0x50 + (host & 7);
     }
 
+#ifdef _WIN32
+    // Win64 ABI: XMM6-XMM15 are callee-saved (10 * 16 = 160 bytes) + 8 bytes stack alignment = 168.
+    // sub rsp, 168 (48 81 EC A8 00 00 00)
+    for (const unsigned char byte : {0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00}) *p++ = byte;
+    for (int32_t xmm = 6; xmm <= 15; ++xmm)
+    {
+        const uint32_t offset = static_cast<uint32_t>((xmm - 6) * 16);
+        *p++ = 0xF3;
+        if (xmm >= 8) *p++ = 0x44;
+        *p++ = 0x0F;
+        *p++ = 0x7F;
+        if (offset == 0)
+        {
+            *p++ = static_cast<unsigned char>(((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+        }
+        else if (offset <= 127)
+        {
+            *p++ = static_cast<unsigned char>(0x40 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            *p++ = static_cast<unsigned char>(offset);
+        }
+        else
+        {
+            *p++ = static_cast<unsigned char>(0x80 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            for (int b = 0; b < 4; ++b) *p++ = static_cast<unsigned char>((offset >> (b * 8)) & 0xFF);
+        }
+    }
+#else
     // sub rsp, 8
     *p++ = 0x48;
     *p++ = 0x83;
     *p++ = 0xEC;
     *p++ = 0x08;
+#endif
 
     // mov r15, imm64(base)   (49 BF <8 bytes>)
     *p++ = 0x49;
@@ -143,11 +174,41 @@ static void dynarec_build_enter()
     *p++ = 0xD7; // call rdi (System V first arg)
 #endif
 
+#ifdef _WIN32
+    for (int32_t xmm = 6; xmm <= 15; ++xmm)
+    {
+        const uint32_t offset = static_cast<uint32_t>((xmm - 6) * 16);
+        *p++ = 0xF3;
+        if (xmm >= 8) *p++ = 0x44;
+        *p++ = 0x0F;
+        *p++ = 0x6F;
+        if (offset == 0)
+        {
+            *p++ = static_cast<unsigned char>(((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+        }
+        else if (offset <= 127)
+        {
+            *p++ = static_cast<unsigned char>(0x40 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            *p++ = static_cast<unsigned char>(offset);
+        }
+        else
+        {
+            *p++ = static_cast<unsigned char>(0x80 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            for (int b = 0; b < 4; ++b) *p++ = static_cast<unsigned char>((offset >> (b * 8)) & 0xFF);
+        }
+    }
+    // add rsp, 168 (48 81 C4 A8 00 00 00)
+    for (const unsigned char byte : {0x48, 0x81, 0xC4, 0xA8, 0x00, 0x00, 0x00}) *p++ = byte;
+#else
     // add rsp, 8
     *p++ = 0x48;
     *p++ = 0x83;
     *p++ = 0xC4;
     *p++ = 0x08;
+#endif
     for (size_t i = sizeof(saved) / sizeof(saved[0]); i > 0; --i)
     {
         const int32_t host = saved[i - 1];

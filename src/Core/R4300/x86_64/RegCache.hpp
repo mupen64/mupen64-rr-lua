@@ -11,11 +11,21 @@
 struct precomp_instr;
 struct precomp_block;
 
+enum class FprWidth : uint8_t
+{
+    Single,
+    Double,
+};
+
 void init_cache(precomp_instr *start);
 void analyze_block_liveness(const int32_t *source, const precomp_block &block, int32_t start);
 void clear_block_liveness();
 void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
+int32_t allocate_fpr(uint8_t fpr, FprWidth width);
+int32_t allocate_fpr_w(uint8_t fpr, FprWidth width);
+void mark_fpr_dirty(int32_t xmm);
+void flush_aliasing_fprs(uint8_t fpr, FprWidth width);
 void free_all_registers();
 void free_register(int32_t reg);
 int32_t allocate_register(uintptr_t addr);

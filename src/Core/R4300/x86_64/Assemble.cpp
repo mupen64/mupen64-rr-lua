@@ -186,7 +186,7 @@ static void emit_displacement(uint8_t mode, int32_t disp)
 }
 
 static bool try_r15_mem_idx(
-    const void *addr, int32_t reg, int32_t index, uint8_t scale, bool rex_w, uint16_t opcode, bool p66 = false)
+    const void *addr, int32_t reg, int32_t index, uint8_t scale, bool rex_w, uint16_t opcode, uint8_t prefix = 0)
 {
     if (index == ESP) return false;
     const auto disp = static_cast<int64_t>(reinterpret_cast<uintptr_t>(addr) - dynarec_get_base());
@@ -194,7 +194,7 @@ static bool try_r15_mem_idx(
 
     const bool indexed = index >= 0;
     const auto mode = displacement_mode(static_cast<int32_t>(disp), R15);
-    if (p66) put8(0x66);
+    if (prefix) put8(prefix);
     put8(0x41 | (rex_w ? 8 : 0) | ((reg & 8) >> 1) | (indexed ? (index & 8) >> 2 : 0));
     if (opcode > UINT8_MAX) put8(opcode >> 8);
     put_bytes(opcode, mode | ((reg & 7) << 3) | (indexed ? 4 : 7));
@@ -203,16 +203,16 @@ static bool try_r15_mem_idx(
     return true;
 }
 
-static bool try_r15_mem(const void *addr, int32_t reg, bool rex_w, uint16_t opcode, bool p66 = false)
+static bool try_r15_mem(const void *addr, int32_t reg, bool rex_w, uint16_t opcode, uint8_t prefix = 0)
 {
-    return try_r15_mem_idx(addr, reg, -1, 0, rex_w, opcode, p66);
+    return try_r15_mem_idx(addr, reg, -1, 0, rex_w, opcode, prefix);
 }
 
-static void emit_fixed_mem(const void *addr, int32_t reg, bool rex_w, uint16_t opcode, bool p66 = false)
+static void emit_fixed_mem(const void *addr, int32_t reg, bool rex_w, uint16_t opcode, uint8_t prefix = 0)
 {
-    if (try_r15_mem(addr, reg, rex_w, opcode, p66)) return;
+    if (try_r15_mem(addr, reg, rex_w, opcode, prefix)) return;
     mov_r11_imm64(reinterpret_cast<uintptr_t>(addr));
-    if (p66) put8(0x66);
+    if (prefix) put8(prefix);
     put8(0x41 | (rex_w ? 8 : 0) | ((reg & 8) >> 1));
     if (opcode > UINT8_MAX) put8(opcode >> 8);
     put_bytes(opcode, ((reg & 7) << 3) | 3);
@@ -242,12 +242,12 @@ void mov_memoffs32_eax(void *_memoffs32)
 
 void mov_ax_memoffs16(uint16_t *memoffs16)
 {
-    emit_fixed_mem(memoffs16, EAX, false, 0x8B, true);
+    emit_fixed_mem(memoffs16, EAX, false, 0x8B, 0x66);
 }
 
 void mov_memoffs16_ax(uint16_t *memoffs16)
 {
-    emit_fixed_mem(memoffs16, EAX, false, 0x89, true);
+    emit_fixed_mem(memoffs16, EAX, false, 0x89, 0x66);
 }
 
 void mov_al_memoffs8(unsigned char *memoffs8)
@@ -320,6 +320,32 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
     for (const auto host : cache_registers)
     {
         if (auto *source = instr->reg_cache_infos.needed_register(host)) mov_reg32_m32(host, source);
+    }
+
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        const uint8_t encoded = instr->reg_cache_infos.needed_xmm[slot];
+        if (!encoded) continue;
+        const int32_t xmm = xmm_cache_first + slot;
+        const bool is_double = encoded > 32;
+        const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
+        if (fpr == 0)
+        {
+            if (is_double)
+                movsd_xmm_m64(xmm, &g_r4300.reg_cop1_fgr_64[0]);
+            else
+                movss_xmm_m32(xmm, &g_r4300.reg_cop1_fgr_64[0]);
+        }
+        else if (is_double)
+        {
+            mov_reg64_m64(R10, &g_r4300.reg_cop1_double[fpr]);
+            movsd_xmm_preg64(xmm, R10);
+        }
+        else
+        {
+            mov_reg64_m64(R10, &g_r4300.reg_cop1_simple[fpr]);
+            movss_xmm_preg64(xmm, R10);
+        }
     }
 
     mov_reg64_m64(R10, &block->code);
@@ -443,6 +469,12 @@ void jz_near_rj(uint32_t saut)
     je_near_rj(saut);
 }
 
+void jp_near_rj(uint32_t saut)
+{
+    put_bytes(0x0F, 0x8A);
+    put32(saut);
+}
+
 void cmovne_reg32_reg32(int32_t dst, int32_t src)
 {
     emit_reg32(0x0F45, dst, src);
@@ -556,12 +588,12 @@ void mov_m8_reg8(unsigned char *m8, int32_t reg8)
 
 void mov_reg16_m16(int32_t reg16, uint16_t *m16)
 {
-    emit_fixed_mem(m16, reg16, false, 0x8B, true);
+    emit_fixed_mem(m16, reg16, false, 0x8B, 0x66);
 }
 
 void mov_m16_reg16(uint16_t *m16, int32_t reg16)
 {
-    emit_fixed_mem(m16, reg16, false, 0x89, true);
+    emit_fixed_mem(m16, reg16, false, 0x89, 0x66);
 }
 
 void cmp_reg32_m32(int32_t reg32, void *_m32)
@@ -1638,7 +1670,7 @@ void mov_preg32pimm32_reg16(int32_t reg32, uint32_t imm32, int32_t reg16)
 
 void mov_preg32pimm32_reg16_r11(int32_t reg32, uintptr_t addr64, int32_t reg16)
 {
-    if (try_r15_mem_idx((const void *)addr64, reg16, reg32, 0, false, 0x89, true)) return;
+    if (try_r15_mem_idx((const void *)addr64, reg16, reg32, 0, false, 0x89, 0x66)) return;
     mov_r11_imm64(addr64);
     // add r11, reg32 (64-bit)
     put_bytes(0x49 | (((reg32 >> 3) & 1) << 2), 0x01, 0xC0 | ((reg32 & 7) << 3) | 3);
@@ -1896,7 +1928,7 @@ void xorps_xmm_m128(int32_t dst, const void *mask)
 
 void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision)
 {
-    emit_fixed_mem(value, xmm, false, 0x0F2E, !single_precision);
+    emit_fixed_mem(value, xmm, false, 0x0F2E, single_precision ? 0 : 0x66);
 }
 
 void movss_xmm_preg64(int32_t xmm, int32_t reg64) // movss xmm, [reg64]
@@ -1906,6 +1938,84 @@ void movss_xmm_preg64(int32_t xmm, int32_t reg64) // movss xmm, [reg64]
 void movss_preg64_xmm(int32_t reg64, int32_t xmm) // movss [reg64], xmm
 {
     sse_mem(0xF3, 0x11, xmm, reg64);
+}
+void movss_xmm_m32(int32_t xmm, const void *mem)
+{
+    emit_fixed_mem(mem, xmm, false, 0x0F10, 0xF3);
+}
+void movss_m32_xmm(void *mem, int32_t xmm)
+{
+    emit_fixed_mem(mem, xmm, false, 0x0F11, 0xF3);
+}
+void movss_xmm_m32_indexed(int32_t xmm, int32_t index_reg, uintptr_t addr64)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), xmm, index_reg, 0, false, 0x0F10, 0xF3)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    sse_mem(0xF3, 0x10, xmm, R11);
+}
+void movss_m32_indexed_xmm(int32_t index_reg, uintptr_t addr64, int32_t xmm)
+{
+    if (try_r15_mem_idx(reinterpret_cast<const void *>(addr64), xmm, index_reg, 0, false, 0x0F11, 0xF3)) return;
+    mov_r11_imm64(addr64);
+    put_bytes(0x49 | (((index_reg >> 3) & 1) << 2), 0x01, 0xC0 | ((index_reg & 7) << 3) | 3);
+    sse_mem(0xF3, 0x11, xmm, R11);
+}
+void movsd_xmm_m64(int32_t xmm, const void *mem)
+{
+    emit_fixed_mem(mem, xmm, false, 0x0F10, 0xF2);
+}
+void movsd_m64_xmm(void *mem, int32_t xmm)
+{
+    emit_fixed_mem(mem, xmm, false, 0x0F11, 0xF2);
+}
+void movd_reg32_xmm(int32_t dst_gpr, int32_t src_xmm)
+{
+    sse_scalar_reg(0x66, 0x7E, src_xmm, dst_gpr, false);
+}
+void movd_xmm_reg32(int32_t dst_xmm, int32_t src_gpr)
+{
+    sse_scalar_reg(0x66, 0x6E, dst_xmm, src_gpr, false);
+}
+void movq_reg64_xmm(int32_t dst_gpr, int32_t src_xmm)
+{
+    sse_scalar_reg(0x66, 0x7E, src_xmm, dst_gpr, true);
+}
+void movq_xmm_reg64(int32_t dst_xmm, int32_t src_gpr)
+{
+    sse_scalar_reg(0x66, 0x6E, dst_xmm, src_gpr, true);
+}
+void cvttss2si_reg32_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF3, 0x2C, dst, xmm, false);
+}
+void cvtss2si_reg32_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF3, 0x2D, dst, xmm, false);
+}
+void cvttss2si_reg64_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF3, 0x2C, dst, xmm, true);
+}
+void cvtss2si_reg64_xmm(int32_t dst, int32_t xmm)
+{
+    sse_scalar_reg(0xF3, 0x2D, dst, xmm, true);
+}
+void cvtsi2ss_xmm_reg32(int32_t dst_xmm, int32_t src_gpr)
+{
+    sse_scalar_reg(0xF3, 0x2A, dst_xmm, src_gpr, false);
+}
+void cvtsi2ssq_xmm_reg64(int32_t dst_xmm, int32_t src_gpr)
+{
+    sse_scalar_reg(0xF3, 0x2A, dst_xmm, src_gpr, true);
+}
+void cvtsi2sd_xmm_reg32(int32_t dst_xmm, int32_t src_gpr)
+{
+    sse_scalar_reg(0xF2, 0x2A, dst_xmm, src_gpr, false);
+}
+void cvtsi2sdq_xmm_reg64(int32_t dst_xmm, int32_t src_gpr)
+{
+    sse_scalar_reg(0xF2, 0x2A, dst_xmm, src_gpr, true);
 }
 void addss_xmm_xmm(int32_t dst, int32_t src)
 {
