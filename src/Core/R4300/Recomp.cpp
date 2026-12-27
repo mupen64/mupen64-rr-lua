@@ -21,8 +21,14 @@
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
 #if defined(_M_X64) || defined(__x86_64__)
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/x86_64/GCop1.hpp>
+#endif
 #include <R4300/x86_64/RegCache.hpp>
 #elif defined(_M_IX86) || defined(__i386__)
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/x86/GCop1.hpp>
+#endif
 #include <R4300/x86/RegCache.hpp>
 #elif defined(MUPEN64RR_ENABLE_DYNAREC)
 #error "No dynarec backend exists for this architecture; build with MUPEN64RR_ENABLE_DYNAREC=OFF."

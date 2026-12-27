@@ -140,17 +140,12 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
 
     target_sources(Mupen64RR_Core PRIVATE
         "${dynarec_dir}/Assemble.hpp"
-        "${dynarec_dir}/Gcop1Helpers.hpp"
+        "${dynarec_dir}/GCop1.hpp"
         "${dynarec_dir}/RegCache.hpp"
 
         "${dynarec_dir}/Assemble.cpp"
         "${dynarec_dir}/GBc.cpp"
         "${dynarec_dir}/GCop1.cpp"
-        "${dynarec_dir}/GCop1D.cpp"
-        "${dynarec_dir}/GCop1Helpers.cpp"
-        "${dynarec_dir}/GCop1L.cpp"
-        "${dynarec_dir}/GCop1S.cpp"
-        "${dynarec_dir}/GCop1W.cpp"
         "${dynarec_dir}/GR4300.cpp"
         "${dynarec_dir}/GRegImm.cpp"
         "${dynarec_dir}/GSpecial.cpp"
