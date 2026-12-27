@@ -70,6 +70,7 @@ enum class X64Condition : uint8_t
 };
 
 void dynarec_invalidate_jump_cache();
+void dynarec_emit_jump_cop1_unusable();
 void or_al_memoffs8(const unsigned char *memoffs8);
 void call_near_rj(uint32_t rel32);
 void jmp_m64(const void *mem);

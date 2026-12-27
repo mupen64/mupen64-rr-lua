@@ -6,14 +6,19 @@
 
 #include "RegCache.hpp"
 #include "R4300/x86_64/Assemble.hpp"
+#include <R4300/InstructionDecode.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/Dynarec/RegCache.hpp>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
 namespace
 {
+constexpr int32_t max_liveness_slots = 1280;
+constexpr uint32_t all_gpr_mask = 0xFFFFFFFEu;
+
 struct RegisterCacheInternal
 {
     uintptr_t reg_content[cache_register_slots]{};
@@ -22,21 +27,306 @@ struct RegisterCacheInternal
     bool dirty[cache_register_slots]{};
     int8_t r64[cache_register_slots]{};
     uintptr_t r0{};
+    bool cop1_checked{};
+    bool cop1_checked_this_instr{};
+    const precomp_instr *liveness_block_base{};
+    int32_t liveness_start{};
+    int32_t liveness_end{};
+    std::array<uint32_t, max_liveness_slots> live_before{};
 };
 
 RegisterCacheInternal g_reg_cachei;
+
+bool is_branch_or_jump(InstructionOpcode op)
+{
+    using enum InstructionOpcode;
+    switch (op)
+    {
+    case JR:
+    case JALR:
+    case BLTZ:
+    case BGEZ:
+    case BLTZL:
+    case BGEZL:
+    case BLTZAL:
+    case BGEZAL:
+    case BLTZALL:
+    case BGEZALL:
+    case BC1F:
+    case BC1T:
+    case BC1FL:
+    case BC1TL:
+    case J:
+    case JAL:
+    case BEQ:
+    case BNE:
+    case BLEZ:
+    case BGTZ:
+    case BEQL:
+    case BNEL:
+    case BLEZL:
+    case BGTZL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+int32_t gpr_index_from_addr(uintptr_t addr)
+{
+    const auto base = reinterpret_cast<uintptr_t>(g_r4300.reg);
+    if (addr < base || addr >= base + sizeof(g_r4300.reg)) return -1;
+    const auto index = static_cast<int32_t>((addr - base) / sizeof(g_r4300.reg[0]));
+    return index > 0 && index < 32 ? index : -1;
+}
+
+uint32_t current_live_before_mask()
+{
+    if (!g_reg_cachei.liveness_block_base || !g_recomp.dst) return all_gpr_mask;
+    const auto index = static_cast<int32_t>(g_recomp.dst - g_reg_cachei.liveness_block_base);
+    if (index < g_reg_cachei.liveness_start || index >= g_reg_cachei.liveness_end) return all_gpr_mask;
+    return g_reg_cachei.live_before[static_cast<size_t>(index)];
+}
+
+bool is_reg_dead_before_current(int32_t host)
+{
+    const auto *access = g_reg_cachei.last_access[host];
+    if (!access || access >= g_recomp.dst) return false;
+    const int32_t gpr = gpr_index_from_addr(g_reg_cachei.reg_content[host]);
+    if (gpr <= 0) return false;
+    return (current_live_before_mask() & (uint32_t{1} << gpr)) == 0;
+}
+
+int32_t pick_victim_register(int32_t exclude = -1)
+{
+    const auto *locked = reinterpret_cast<precomp_instr *>(UINTPTR_MAX);
+    int32_t best = -1;
+    int32_t best_tier = 5;
+    uintptr_t best_access = UINTPTR_MAX;
+
+    for (const int32_t host : cache_registers)
+    {
+        if (host == exclude) continue;
+        const auto *access = g_reg_cachei.last_access[host];
+        if (access == locked) continue;
+
+        const int8_t partner = g_reg_cachei.r64[host];
+        if (access && partner != -1)
+        {
+            if (partner == exclude || g_reg_cachei.last_access[partner] == locked) continue;
+        }
+
+        int32_t tier;
+        if (!access)
+        {
+            tier = 0; // Free slot.
+        }
+        else if (access < g_recomp.dst && (partner == -1 || g_reg_cachei.last_access[partner] < g_recomp.dst))
+        {
+            const bool is_dirty = g_reg_cachei.dirty[host] || (partner != -1 && g_reg_cachei.dirty[partner]);
+            if (is_reg_dead_before_current(host) && (partner == -1 || is_reg_dead_before_current(partner)))
+                tier = 1; // Dead guest register (no write-back needed even if dirty).
+            else if (!is_dirty)
+                tier = 2; // Clean cached register (no write-back needed).
+            else
+                tier = 3; // Dirty live register.
+        }
+        else
+        {
+            tier = 4; // Touched by current instruction.
+        }
+
+        const auto access_key = reinterpret_cast<uintptr_t>(access);
+        if (tier < best_tier || (tier == best_tier && access_key < best_access))
+        {
+            best_tier = tier;
+            best_access = access_key;
+            best = host;
+        }
+    }
+
+    return best >= 0 ? best : cache_registers[0];
+}
 } // namespace
+
+void clear_block_liveness()
+{
+    g_reg_cachei.liveness_block_base = nullptr;
+    g_reg_cachei.liveness_start = 0;
+    g_reg_cachei.liveness_end = 0;
+}
+
+void analyze_block_liveness(const int32_t *source, const precomp_block &block, int32_t start)
+{
+    clear_block_liveness();
+    if (!source || !block.block || start < 0 || start >= max_liveness_slots) return;
+
+    const auto length = static_cast<int32_t>((block.end - block.start) / 4);
+    const bool restricted = block.start == 0xa4000000 || block.start >= 0xc0000000 || block.end < 0x80000000;
+    const bool mapped = block.start >= 0xc0000000 || block.end < 0x80000000;
+
+    std::array<InstructionOpcode, max_liveness_slots> opcodes{};
+    int32_t i = start;
+    int32_t finished = 0;
+    for (; finished != 2 && i < max_liveness_slots; ++i)
+    {
+        const auto op = identify_opcode(static_cast<uint32_t>(source[i]));
+        opcodes[static_cast<size_t>(i)] = op;
+
+        if (i >= length - 2 + (length >> 2)) finished = 2;
+        if (i >= (length - 1) && restricted) finished = 2;
+        if (op == InstructionOpcode::ERET || finished == 1) finished = 2;
+        if ((op == InstructionOpcode::J || op == InstructionOpcode::JR) && !(i >= (length - 1) && mapped)) finished = 1;
+    }
+
+    const int32_t end = i;
+    uint32_t live = all_gpr_mask;
+    auto gpr_bit = [](uint32_t reg) -> uint32_t { return reg ? (uint32_t{1} << reg) : 0u; };
+
+    for (int32_t idx = end - 1; idx >= start; --idx)
+    {
+        // Delay slots exit via the preceding branch/jump, so all registers are live after them.
+        if (idx > start && is_branch_or_jump(opcodes[static_cast<size_t>(idx - 1)])) live = all_gpr_mask;
+
+        const uint32_t word = static_cast<uint32_t>(source[idx]);
+        const uint32_t rs = (word >> 21) & 0x1Fu;
+        const uint32_t rt = (word >> 16) & 0x1Fu;
+        const uint32_t rd = (word >> 11) & 0x1Fu;
+
+        using enum InstructionOpcode;
+        uint32_t uses = 0;
+        uint32_t defs = 0;
+        bool barrier = false;
+
+        switch (opcodes[static_cast<size_t>(idx)])
+        {
+        case NOP:
+        case SYNC:
+        case CACHE:
+            break;
+        case ADD:
+        case ADDU:
+        case SUB:
+        case SUBU:
+        case AND:
+        case OR:
+        case XOR:
+        case NOR:
+        case SLT:
+        case SLTU:
+        case DADD:
+        case DADDU:
+        case DSUB:
+        case DSUBU:
+        case SLLV:
+        case SRLV:
+        case SRAV:
+        case DSLLV:
+        case DSRLV:
+        case DSRAV:
+            uses = gpr_bit(rs) | gpr_bit(rt);
+            defs = gpr_bit(rd);
+            break;
+        case SLL:
+        case SRL:
+        case SRA:
+        case DSLL:
+        case DSRL:
+        case DSRA:
+        case DSLL32:
+        case DSRL32:
+        case DSRA32:
+            uses = gpr_bit(rt);
+            defs = gpr_bit(rd);
+            break;
+        case MFHI:
+        case MFLO:
+            defs = gpr_bit(rd);
+            break;
+        case MTHI:
+        case MTLO:
+            uses = gpr_bit(rs);
+            break;
+        case MULT:
+        case MULTU:
+        case DIV:
+        case DIVU:
+        case DMULT:
+        case DMULTU:
+        case DDIV:
+        case DDIVU:
+            uses = gpr_bit(rs) | gpr_bit(rt);
+            break;
+        case ADDI:
+        case ADDIU:
+        case SLTI:
+        case SLTIU:
+        case ANDI:
+        case ORI:
+        case XORI:
+        case DADDI:
+        case DADDIU:
+            uses = gpr_bit(rs);
+            defs = gpr_bit(rt);
+            break;
+        case LUI:
+            defs = gpr_bit(rt);
+            break;
+        default:
+            barrier = true;
+            break;
+        }
+
+        live = barrier ? all_gpr_mask : ((live & ~defs) | uses);
+        g_reg_cachei.live_before[static_cast<size_t>(idx)] = live;
+    }
+
+    g_reg_cachei.liveness_block_base = block.block;
+    g_reg_cachei.liveness_start = start;
+    g_reg_cachei.liveness_end = end;
+}
+
+void begin_instruction_cop1_state()
+{
+    if (!g_reg_cachei.cop1_checked_this_instr) g_reg_cachei.cop1_checked = false;
+    g_reg_cachei.cop1_checked_this_instr = false;
+}
+
+bool try_skip_cop1_check()
+{
+    if (g_reg_cachei.cop1_checked)
+    {
+        if (!g_reg_cachei.cop1_checked_this_instr) g_recomp.dst->reg_cache_infos.need_cop1_check = true;
+        g_reg_cachei.cop1_checked_this_instr = true;
+        return true;
+    }
+    g_reg_cachei.cop1_checked = true;
+    g_reg_cachei.cop1_checked_this_instr = true;
+    return false;
+}
 
 void init_cache(precomp_instr *start)
 {
     dynarec_init_register_cache(cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
     g_reg_cachei.r0 = (uintptr_t)g_r4300.reg;
+    g_reg_cachei.cop1_checked = false;
+    g_reg_cachei.cop1_checked_this_instr = false;
+    clear_block_liveness();
+}
+
+static void free_register_impl(int32_t reg, bool allow_dead_drop);
+
+static void free_register_no_drop(int32_t reg)
+{
+    free_register_impl(reg, false);
 }
 
 void free_all_registers()
 {
     dynarec_flush_register_cache(
-        cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register);
+        cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register_no_drop);
+    g_reg_cachei.cop1_checked = false;
+    g_reg_cachei.cop1_checked_this_instr = false;
 }
 
 static void write_back_register(int32_t host)
@@ -79,16 +369,19 @@ void reload_registers_after_call(uintptr_t overwritten)
 }
 
 // this function frees a specific X86 GPR
-void free_register(int32_t reg)
+static void free_register_impl(int32_t reg, bool allow_dead_drop)
 {
     precomp_instr *last;
 
     if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.r64[reg] != -1 &&
         (uintptr_t)g_reg_cachei.reg_content[reg] != (uintptr_t)g_reg_cachei.reg_content[g_reg_cachei.r64[reg]] - 4)
     {
-        free_register(g_reg_cachei.r64[reg]);
+        free_register_impl(g_reg_cachei.r64[reg], allow_dead_drop);
         return;
     }
+
+    const bool dead = allow_dead_drop && is_reg_dead_before_current(reg) &&
+                      (g_reg_cachei.r64[reg] == -1 || is_reg_dead_before_current(g_reg_cachei.r64[reg]));
 
     if (g_reg_cachei.last_access[reg] != NULL)
         last = g_reg_cachei.last_access[reg] + 1;
@@ -97,14 +390,14 @@ void free_register(int32_t reg)
 
     while (last <= g_recomp.dst)
     {
-        if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.dirty[reg])
+        if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.dirty[reg] && !dead)
             last->reg_cache_infos.needed_register(reg) = (void *)g_reg_cachei.reg_content[reg];
         else
             last->reg_cache_infos.needed_register(reg) = NULL;
 
         if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.r64[reg] != -1)
         {
-            if (g_reg_cachei.dirty[g_reg_cachei.r64[reg]])
+            if (g_reg_cachei.dirty[g_reg_cachei.r64[reg]] && !dead)
                 last->reg_cache_infos.needed_register(g_reg_cachei.r64[reg]) =
                     (void *)g_reg_cachei.reg_content[g_reg_cachei.r64[reg]];
             else
@@ -121,12 +414,12 @@ void free_register(int32_t reg)
 
     if (g_reg_cachei.dirty[reg])
     {
-        write_back_register(reg);
-        if (g_reg_cachei.r64[reg] != -1)
+        if (!dead)
         {
-            write_back_register(g_reg_cachei.r64[reg]);
-            g_reg_cachei.dirty[g_reg_cachei.r64[reg]] = 0;
+            write_back_register(reg);
+            if (g_reg_cachei.r64[reg] != -1) write_back_register(g_reg_cachei.r64[reg]);
         }
+        if (g_reg_cachei.r64[reg] != -1) g_reg_cachei.dirty[g_reg_cachei.r64[reg]] = 0;
         g_reg_cachei.dirty[reg] = 0;
     }
     g_reg_cachei.last_access[reg] = NULL;
@@ -138,14 +431,19 @@ void free_register(int32_t reg)
     }
 }
 
+void free_register(int32_t reg)
+{
+    free_register_impl(reg, true);
+}
+
 int32_t lru_register()
 {
-    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access);
+    return pick_victim_register();
 }
 
 int32_t lru_register_exc1(int32_t exc1)
 {
-    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access, exc1);
+    return pick_victim_register(exc1);
 }
 
 // this function finds a register to put the data contained in addr,
@@ -154,9 +452,6 @@ int32_t lru_register_exc1(int32_t exc1)
 // If data are already cached, the function only returns the register number
 int32_t allocate_register(uintptr_t addr)
 {
-    uintptr_t oldest_access = UINTPTR_MAX;
-    int32_t reg = EAX;
-
     // is it already cached ?
     if (addr != 0)
     {
@@ -190,15 +485,7 @@ int32_t allocate_register(uintptr_t addr)
         }
     }
 
-    // if it's not cached, we take the least recently used register
-    for (const int32_t i : cache_registers)
-    {
-        if ((uintptr_t)g_reg_cachei.last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)g_reg_cachei.last_access[i];
-            reg = i;
-        }
-    }
+    const int32_t reg = pick_victim_register();
 
     if (g_reg_cachei.last_access[reg])
         free_register(reg);
@@ -323,9 +610,6 @@ int32_t is64(uintptr_t addr)
 
 static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
 {
-    uintptr_t oldest_access = UINTPTR_MAX;
-    int32_t reg = EAX;
-
     // is it already cached ?
     for (const int32_t i : cache_registers)
     {
@@ -357,15 +641,7 @@ static int32_t allocate_register_for_write(uintptr_t addr, int32_t exclude)
         }
     }
 
-    // if it's not cached, we take the least recently used register
-    for (const int32_t i : cache_registers)
-    {
-        if (i != exclude && (uintptr_t)g_reg_cachei.last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)g_reg_cachei.last_access[i];
-            reg = i;
-        }
-    }
+    const int32_t reg = pick_victim_register(exclude);
 
     if (g_reg_cachei.last_access[reg])
         free_register(reg);
@@ -787,16 +1063,20 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 {
     for (int32_t i = start; i < end; i++)
     {
-        instr[i].reg_cache_infos.need_map = 0;
-        for (const int32_t reg : cache_registers)
+        bool need_wrapper = instr[i].reg_cache_infos.need_cop1_check;
+        if (!need_wrapper)
         {
-            if (instr[i].reg_cache_infos.needed_register(reg) != NULL)
+            for (const int32_t reg : cache_registers)
             {
-                instr[i].reg_cache_infos.need_map = 1;
-                build_wrapper(&instr[i], block);
-                break;
+                if (instr[i].reg_cache_infos.needed_register(reg) != NULL)
+                {
+                    need_wrapper = true;
+                    break;
+                }
             }
         }
+        instr[i].reg_cache_infos.need_map = need_wrapper;
+        if (need_wrapper) build_wrapper(&instr[i], block);
     }
 }
 

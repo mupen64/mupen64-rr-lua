@@ -20,4 +20,5 @@ enum class InstructionOpcode : uint8_t
     Count,
 };
 
+InstructionOpcode identify_opcode(uint32_t word);
 InstructionOpcode decode_instruction(precomp_instr &instruction, uint32_t word);

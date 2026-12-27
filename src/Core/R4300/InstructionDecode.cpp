@@ -99,50 +99,6 @@ constexpr OpcodeSelector ops_table[64] = {SELECT_SPECIAL, SELECT_REGIMM, J, JAL,
     SDR, SWR, CACHE, LL, LWC1, RESERVED, RESERVED, NI_IMMEDIATE, LDC1, RESERVED, LD, SC, SWC1, RESERVED, RESERVED,
     NI_IMMEDIATE, SDC1, RESERVED, SD};
 
-InstructionOpcode identify_opcode(uint32_t word)
-{
-    auto opcode = ops_table[word >> 26];
-    switch (opcode)
-    {
-    case SELECT_SPECIAL:
-        opcode = special_table[word & 0x3f];
-        break;
-    case SELECT_REGIMM:
-        opcode = regimm_table[(word >> 16) & 0x1f];
-        break;
-    case SELECT_COP0:
-        opcode = cop0_table[(word >> 21) & 0x1f];
-        if (opcode == SELECT_TLB) opcode = tlb_table[word & 0x3f];
-        break;
-    case SELECT_COP1:
-        opcode = cop1_table[(word >> 21) & 0x1f];
-        switch (opcode)
-        {
-        case SELECT_BC:
-            opcode = bc_table[(word >> 16) & 3];
-            break;
-        case SELECT_S:
-            opcode = s_table[word & 0x3f];
-            break;
-        case SELECT_D:
-            opcode = d_table[word & 0x3f];
-            break;
-        case SELECT_W:
-            opcode = w_table[word & 0x3f];
-            break;
-        case SELECT_L:
-            opcode = l_table[word & 0x3f];
-            break;
-        default:
-            break;
-        }
-        break;
-    default:
-        break;
-    }
-    return static_cast<InstructionOpcode>(opcode);
-}
-
 enum class OperandFormat : uint8_t
 {
     None,
@@ -224,6 +180,50 @@ void decode_operands(precomp_instr &instruction, uint32_t word, OperandFormat fo
     }
 }
 } // namespace
+
+InstructionOpcode identify_opcode(uint32_t word)
+{
+    auto opcode = ops_table[word >> 26];
+    switch (opcode)
+    {
+    case SELECT_SPECIAL:
+        opcode = special_table[word & 0x3f];
+        break;
+    case SELECT_REGIMM:
+        opcode = regimm_table[(word >> 16) & 0x1f];
+        break;
+    case SELECT_COP0:
+        opcode = cop0_table[(word >> 21) & 0x1f];
+        if (opcode == SELECT_TLB) opcode = tlb_table[word & 0x3f];
+        break;
+    case SELECT_COP1:
+        opcode = cop1_table[(word >> 21) & 0x1f];
+        switch (opcode)
+        {
+        case SELECT_BC:
+            opcode = bc_table[(word >> 16) & 3];
+            break;
+        case SELECT_S:
+            opcode = s_table[word & 0x3f];
+            break;
+        case SELECT_D:
+            opcode = d_table[word & 0x3f];
+            break;
+        case SELECT_W:
+            opcode = w_table[word & 0x3f];
+            break;
+        case SELECT_L:
+            opcode = l_table[word & 0x3f];
+            break;
+        default:
+            break;
+        }
+        break;
+    default:
+        break;
+    }
+    return static_cast<InstructionOpcode>(opcode);
+}
 
 InstructionOpcode decode_instruction(precomp_instr &instruction, uint32_t word)
 {

@@ -95,7 +95,7 @@ void dynarec_init_block_code(precomp_block &block, int32_t length, [[maybe_unuse
         block.start, length, block.code_length, block.max_code_length));
 }
 
-void dynarec_begin_block(precomp_block &block, int32_t start)
+void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *source)
 {
     g_recomp.dst_block = &block;
     g_dynarec.assembler.code_length = block.code_length;
@@ -103,6 +103,11 @@ void dynarec_begin_block(precomp_block &block, int32_t start)
     g_dynarec.assembler.inst_pointer = &block.code;
     dynarec_init_assembler(block.jumps_table, block.jumps_number);
     init_cache(block.block + start);
+#if defined(_M_X64) || defined(__x86_64__)
+    analyze_block_liveness(source, block, start);
+#else
+    (void)source;
+#endif
 }
 
 void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word)
@@ -110,6 +115,16 @@ void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word)
     g_recomp.dst = &instruction;
     g_recomp.src = word;
     instruction.local_addr = g_dynarec.assembler.code_length;
+#if defined(_M_X64) || defined(__x86_64__)
+    begin_instruction_cop1_state();
+#endif
+}
+
+void dynarec_begin_delay_slot_instruction()
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    begin_instruction_cop1_state();
+#endif
 }
 
 void dynarec_emit_block_end(precomp_instr &instruction)
@@ -121,6 +136,9 @@ void dynarec_emit_block_end(precomp_instr &instruction)
 
 void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots)
 {
+#if defined(_M_X64) || defined(__x86_64__)
+    clear_block_liveness();
+#endif
     free_all_registers();
     const auto previous_length = block.code_length;
     const auto body_end = g_dynarec.assembler.code_length;

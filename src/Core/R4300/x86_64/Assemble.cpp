@@ -7,6 +7,7 @@
 #include <R4300/x86_64/Assemble.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -301,6 +302,21 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
     g_dynarec.assembler.code_length = 0;
     g_dynarec.assembler.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper);
 
+    constexpr int32_t wrapper_offset =
+        offsetof(precomp_instr, reg_cache_infos) + offsetof(reg_cache_struct, jump_wrapper);
+
+    if (instr->reg_cache_infos.need_cop1_check)
+    {
+        test_m8_imm8(reinterpret_cast<const unsigned char *>(&core_Status) + 3, cop1_usable_mask >> 24);
+        jne_rj(0);
+        const int32_t cop1_ok = g_dynarec.assembler.code_length - 1;
+        const auto instr_rip_offset = wrapper_offset + g_dynarec.assembler.code_length + 7;
+        lea_reg64_rip_relative(R10, -instr_rip_offset);
+        mov_m64_reg64(&g_r4300.PC, R10);
+        dynarec_emit_jump_cop1_unusable();
+        rj_patch(cop1_ok);
+    }
+
     for (const auto host : cache_registers)
     {
         if (auto *source = instr->reg_cache_infos.needed_register(host)) mov_reg32_m32(host, source);
@@ -308,8 +324,6 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
 
     mov_reg64_m64(R10, &block->code);
 
-    constexpr int32_t wrapper_offset =
-        offsetof(precomp_instr, reg_cache_infos) + offsetof(reg_cache_struct, jump_wrapper);
     constexpr int32_t local_addr_offset = offsetof(precomp_instr, local_addr);
     put_bytes(0x44, 0x8B, 0x1D); // mov r11d, [rip + disp32]
     const auto next_rip_offset = wrapper_offset + g_dynarec.assembler.code_length + int32_t{sizeof(int32_t)};
@@ -317,6 +331,7 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
     add_reg64_reg64(R10, R11);
     jmp_reg64(R10);
 
+    assert(g_dynarec.assembler.code_length <= g_dynarec.assembler.max_code_length);
     g_dynarec.assembler.inst_pointer = saved_pointer;
     g_dynarec.assembler.code_length = saved_length;
     g_dynarec.assembler.max_code_length = saved_capacity;

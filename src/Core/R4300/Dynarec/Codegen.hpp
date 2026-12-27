@@ -54,8 +54,9 @@ class DynarecAssemblerScope
 };
 
 void dynarec_init_block_code(precomp_block &block, int32_t length, bool new_block);
-void dynarec_begin_block(precomp_block &block, int32_t start);
+void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *source);
 void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word);
+void dynarec_begin_delay_slot_instruction();
 void dynarec_emit_instruction(InstructionOpcode opcode);
 void dynarec_emit_block_end(precomp_instr &instruction);
 void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots);

@@ -103,6 +103,7 @@ struct MemoryHelpers
     }};
     const unsigned char *invalidate{};
     const unsigned char *call_r9{};
+    const unsigned char *cop1_unusable{};
 };
 
 struct CodegenInternal
@@ -171,6 +172,12 @@ static MemoryHelpers build_memory_helpers()
     mov_m64_reg64(&g_dynarec.runtime.return_address, ESP);
     jmp_reg64(R9);
 
+    helpers.cop1_unusable = code + g_dynarec.assembler.code_length;
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
+    call_reg64(EAX);
+    ud2();
+
+    assert(g_dynarec.assembler.code_length <= capacity);
     g_dynarec.assembler = saved_assembler;
     return helpers;
 }
@@ -1541,8 +1548,23 @@ void dynarec_emit_sw()
 #endif
 }
 
+void dynarec_emit_jump_cop1_unusable()
+{
+    const auto &entry = memory_helpers().cop1_unusable;
+    if (entry)
+    {
+        jmp_m64(&entry);
+        return;
+    }
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_cop1_unusable));
+    call_reg64(EAX);
+    ud2();
+}
+
 void dynarec_emit_check_cop1_unusable()
 {
+    if (try_skip_cop1_check()) return;
+
     // CU1 lives in the high byte of the little-endian Status register.
     // Keep cached GPRs alive on the fast path; flush only if raising the exception.
     test_m8_imm8(reinterpret_cast<const unsigned char *>(&core_Status) + 3, cop1_usable_mask >> 24);

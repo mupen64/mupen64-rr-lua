@@ -15,7 +15,7 @@ struct reg_cache_struct
 #if defined(_M_X64) || defined(__x86_64__)
     static constexpr int32_t register_count = 9;
     void *needed_registers[10]; // Legacy register numbers, then R13 and R14
-    unsigned char jump_wrapper[register_count * 13 + 30];
+    unsigned char jump_wrapper[register_count * 13 + 64];
     inline void *&needed_register(int32_t host);
 #elif defined(_M_IX86) || defined(__i386__)
     void *needed_registers[8];

@@ -125,6 +125,9 @@ void init_block(precomp_block &block)
         auto &instruction = block.block[i];
         if (new_block) instruction.addr = block.start + i * 4;
         instruction.reg_cache_infos.need_map = false;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+        instruction.reg_cache_infos.need_cop1_check = false;
+#endif
         instruction.ops = NOTCOMPILED;
         instruction.local_addr = 0;
     }
@@ -183,7 +186,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     const bool emit_code = g_r4300.dynacore != 0;
-    if (emit_code) dynarec_begin_block(*block, start);
+    if (emit_code) dynarec_begin_block(*block, start, source);
 #endif
 
     int32_t i = start;
@@ -201,6 +204,9 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
         const bool delay_slot_nop = source[i + 1] == 0;
         instruction.addr = block->start + i * 4;
         instruction.reg_cache_infos.need_map = false;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+        instruction.reg_cache_infos.need_cop1_check = false;
+#endif
         const auto opcode = prepare_instruction(instruction, source[i], *block, delay_slot_nop);
         auto *trace_instruction = &instruction;
         uint32_t trace_word = source[i];
@@ -255,6 +261,9 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
             auto &instruction = block->block[index];
             instruction.addr = block->start + index * 4;
             instruction.reg_cache_infos.need_map = false;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+            instruction.reg_cache_infos.need_cop1_check = false;
+#endif
             instruction.ops = FIN_BLOCK;
 #ifdef MUPEN64RR_ENABLE_DYNAREC
             if (emit_code) dynarec_emit_block_end(instruction);
@@ -282,12 +291,16 @@ void dynarec_compile_delay_slot()
     auto &instruction = *++g_recomp.dst;
     instruction.addr = (g_recomp.dst - 1)->addr + 4;
     instruction.reg_cache_infos.need_map = false;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+    instruction.reg_cache_infos.need_cop1_check = false;
+#endif
     auto opcode = decode_instruction(instruction, g_recomp.src);
     if (get_direct_branch(opcode) || opcode == InstructionOpcode::JR || opcode == InstructionOpcode::JALR)
     {
         instruction.ops = NOP;
         opcode = InstructionOpcode::NOP;
     }
+    dynarec_begin_delay_slot_instruction();
     dynarec_emit_instruction(opcode);
     g_delay_slot.instructions_until_flush = 2;
 }

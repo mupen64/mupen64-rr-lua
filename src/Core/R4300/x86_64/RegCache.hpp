@@ -12,6 +12,10 @@ struct precomp_instr;
 struct precomp_block;
 
 void init_cache(precomp_instr *start);
+void analyze_block_liveness(const int32_t *source, const precomp_block &block, int32_t start);
+void clear_block_liveness();
+void begin_instruction_cop1_state();
+bool try_skip_cop1_check();
 void free_all_registers();
 void free_register(int32_t reg);
 int32_t allocate_register(uintptr_t addr);
