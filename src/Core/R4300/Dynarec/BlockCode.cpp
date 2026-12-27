@@ -209,6 +209,7 @@ void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *sou
     dynarec::begin_asmjit_block();
 #if defined(_M_X64) || defined(__x86_64__)
     analyze_block_liveness(source, block, start);
+    analyze_block_coalesced_counts(source, block, start);
 #else
     (void)source;
 #endif
@@ -221,6 +222,7 @@ void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word)
     instruction.local_addr = dynarec::current_code_length();
 #if defined(_M_X64) || defined(__x86_64__)
     begin_instruction_cop1_state();
+    begin_coalesced_instruction(instruction);
 #endif
 }
 
@@ -247,6 +249,9 @@ void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, in
     const auto previous_length = block.code_length;
     const auto body_end = dynarec::current_code_length();
     dynarec_finalize_code(block.block, start, end, &block);
+#if defined(_M_X64) || defined(__x86_64__)
+    clear_block_coalesced_counts();
+#endif
     block.code_length = g_dynarec.assembler.code_length;
     block.max_code_length = g_dynarec.assembler.max_code_length;
     dynarec_finish_assembler(&block.jumps_table, &block.jumps_number);

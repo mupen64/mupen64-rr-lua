@@ -78,12 +78,13 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
         code->deactivate();
     }
     finalize_interrupt_delivery(block);
+    emit_coalesced_entry_stubs(dest, block);
 
     std::unordered_map<uint32_t, int32_t> inline_wrappers;
     for (const auto &jump : dynarec_jumps())
     {
         auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
-        if (!target.reg_cache_infos.need_map)
+        if (!target.reg_cache_infos.need_map || is_coalesced_interior_instruction(jump.mi_addr))
         {
             patch_rel32(jump.pc_addr, target.local_addr);
             continue;

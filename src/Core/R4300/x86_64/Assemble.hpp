@@ -123,6 +123,12 @@ void cmp_reg32_imm32(int32_t reg32, uint32_t imm32);
 void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision);
 void test_reg32_imm32(int32_t reg32, uint32_t imm32);
 
+void analyze_block_coalesced_counts(const int32_t *source, const precomp_block &block, int32_t start);
+void clear_block_coalesced_counts();
+void begin_coalesced_instruction(precomp_instr &instruction);
+void emit_coalesced_entry_stubs(precomp_instr *dest, precomp_block *block);
+bool is_coalesced_interior_instruction(uint32_t addr);
+
 namespace dynarec
 {
 asmjit::x86::Mem indexed_mem(uintptr_t addr, int32_t index, uint32_t size, uint32_t shift = 0, int32_t scratch = R11);

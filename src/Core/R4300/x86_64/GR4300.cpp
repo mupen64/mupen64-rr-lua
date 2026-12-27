@@ -12,6 +12,7 @@
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
+#include <R4300/InstructionDecode.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
@@ -130,6 +131,13 @@ struct MemoryHelpers
     const unsigned char *cop1_unusable{};
 };
 
+struct CoalescedCountRun
+{
+    uint32_t start_addr{};
+    uint32_t end_addr{};
+    uint32_t last_branch_delay_addr{};
+};
+
 struct CodegenInternal
 {
     precomp_instr fake_instr{};
@@ -145,9 +153,104 @@ struct CodegenInternal
     JumpLinkRequest link_request{};
     std::vector<PatchedJumpLink> patched_links;
     std::deque<InlineJumpCache> inline_caches;
+    std::vector<CoalescedCountRun> coalesced_runs;
+    const CoalescedCountRun *active_run{};
+    uint32_t coalesced_run_start{};
+    uint32_t coalesced_run_end{};
 };
 
 CodegenInternal g_codegeni;
+
+bool is_coalesce_safe_alu(InstructionOpcode op)
+{
+    using enum InstructionOpcode;
+    switch (op)
+    {
+    case NOP:
+    case ADD:
+    case ADDU:
+    case SUB:
+    case SUBU:
+    case ADDI:
+    case ADDIU:
+    case DADD:
+    case DADDU:
+    case DSUB:
+    case DSUBU:
+    case DADDI:
+    case DADDIU:
+    case AND:
+    case OR:
+    case XOR:
+    case NOR:
+    case ANDI:
+    case ORI:
+    case XORI:
+    case LUI:
+    case SLL:
+    case SRL:
+    case SRA:
+    case SLLV:
+    case SRLV:
+    case SRAV:
+    case DSLL:
+    case DSRL:
+    case DSRA:
+    case DSLL32:
+    case DSRL32:
+    case DSRA32:
+    case DSLLV:
+    case DSRLV:
+    case DSRAV:
+    case SLT:
+    case SLTU:
+    case SLTI:
+    case SLTIU:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool is_coalesce_safe_branch(InstructionOpcode op)
+{
+    using enum InstructionOpcode;
+    switch (op)
+    {
+    case BEQ:
+    case BNE:
+    case BLEZ:
+    case BGTZ:
+    case BLTZ:
+    case BGEZ:
+        return true;
+    default:
+        return false;
+    }
+}
+
+const CoalescedCountRun *find_coalesced_run(uint32_t addr)
+{
+    for (const auto &run : g_codegeni.coalesced_runs)
+    {
+        if (addr >= run.start_addr && addr < run.end_addr) return &run;
+    }
+    return nullptr;
+}
+
+void run_coalesced_slow_path()
+{
+    const uint32_t start = g_codegeni.coalesced_run_start;
+    const uint32_t end = g_codegeni.coalesced_run_end;
+    while (!g_r4300.stop && g_r4300.PC->addr >= start && g_r4300.PC->addr < end)
+    {
+        g_r4300.PC->ops();
+    }
+    if (g_r4300.stop)
+        dynarec_stop();
+    else
+        dynarec_jump();
+}
 } // namespace
 
 static void dynarec_emit_memory_handler_lookup(MemoryHandler *table)
@@ -338,6 +441,185 @@ void dynarec_emit_update_count(uint32_t addr)
     emit(Inst::kIdMov, state_mem(&core_Count, 4), x86::eax);
 }
 
+void clear_block_coalesced_counts()
+{
+    g_codegeni.coalesced_runs.clear();
+    g_codegeni.active_run = nullptr;
+}
+
+void analyze_block_coalesced_counts(const int32_t *source, const precomp_block &block, int32_t start)
+{
+    clear_block_coalesced_counts();
+    if (!g_core->cfg->is_compiled_jump_enabled || !source || !block.block) return;
+
+    const auto length = static_cast<int32_t>((block.end - block.start) / 4);
+    const bool restricted = block.start == 0xa4000000 || block.start >= 0xc0000000 || block.end < 0x80000000;
+    const bool mapped = block.start >= 0xc0000000 || block.end < 0x80000000;
+    if (restricted) return;
+
+    constexpr int32_t max_slots = 1280;
+    int32_t end = start;
+    int32_t finished = 0;
+    for (; finished != 2 && end < max_slots; ++end)
+    {
+        const auto op = identify_opcode(static_cast<uint32_t>(source[end]));
+        if (end >= length - 2 + (length >> 2)) finished = 2;
+        if (op == InstructionOpcode::ERET || finished == 1) finished = 2;
+        if ((op == InstructionOpcode::J || op == InstructionOpcode::JR) && !(end >= (length - 1) && mapped))
+            finished = 1;
+    }
+
+    int32_t i = start;
+    // Start runs only after a safe branch's delay slot so last_addr == run.start_addr is guaranteed
+    // (entering block.start via FIN_BLOCK fallthrough or start > 0 can leave last_addr stale).
+    bool at_leader = false;
+    while (i < end)
+    {
+        if (!at_leader)
+        {
+            const auto op = identify_opcode(static_cast<uint32_t>(source[i]));
+            if (is_coalesce_safe_branch(op) && i + 1 < end)
+            {
+                i += 2;
+                at_leader = true;
+                continue;
+            }
+            ++i;
+            continue;
+        }
+
+        const int32_t run_start_idx = i;
+        int32_t branch_count = 0;
+        int32_t last_branch_delay_idx = -1;
+        std::vector<uint32_t> taken_targets;
+
+        while (i < end)
+        {
+            const auto word = static_cast<uint32_t>(source[i]);
+            const auto op = identify_opcode(word);
+            if (is_coalesce_safe_alu(op))
+            {
+                ++i;
+                continue;
+            }
+            if (is_coalesce_safe_branch(op) && i + 1 < end &&
+                is_coalesce_safe_alu(identify_opcode(static_cast<uint32_t>(source[i + 1]))))
+            {
+                const int16_t imm = static_cast<int16_t>(word & 0xFFFFu);
+                const uint32_t branch_addr = block.start + static_cast<uint32_t>(i * 4);
+                const uint32_t taken_addr = branch_addr + 4 + static_cast<uint32_t>(static_cast<int32_t>(imm) * 4);
+                // prepare_block converts branches at block.end - 4 into *_OUT regardless of target.
+                if (branch_addr == block.end - 4 || taken_addr < block.start || taken_addr >= block.end) break;
+                taken_targets.push_back(taken_addr);
+                last_branch_delay_idx = i + 1;
+                ++branch_count;
+                i += 2;
+                continue;
+            }
+            break;
+        }
+
+        if (branch_count >= 2 && last_branch_delay_idx >= 0)
+        {
+            const uint32_t run_start = block.start + static_cast<uint32_t>(run_start_idx * 4);
+            const uint32_t run_end = block.start + static_cast<uint32_t>((last_branch_delay_idx + 1) * 4);
+            bool self_targeted = false;
+            for (const uint32_t target : taken_targets)
+            {
+                if (target >= run_start && target < run_end)
+                {
+                    self_targeted = true;
+                    break;
+                }
+            }
+            if (!self_targeted)
+            {
+                g_codegeni.coalesced_runs.push_back({
+                    run_start,
+                    run_end,
+                    static_cast<uint32_t>(block.start + static_cast<uint32_t>(last_branch_delay_idx * 4)),
+                });
+            }
+            i = last_branch_delay_idx + 1;
+            at_leader = true;
+            continue;
+        }
+
+        if (i == run_start_idx)
+        {
+            const auto op = identify_opcode(static_cast<uint32_t>(source[i]));
+            if (is_coalesce_safe_branch(op) && i + 1 < end)
+            {
+                i += 2;
+                at_leader = true;
+                continue;
+            }
+            ++i;
+        }
+        at_leader = false;
+    }
+}
+
+void begin_coalesced_instruction(precomp_instr &instruction)
+{
+    g_codegeni.active_run = find_coalesced_run(instruction.addr);
+    if (!g_codegeni.active_run || instruction.addr != g_codegeni.active_run->start_addr) return;
+
+    const auto &run = *g_codegeni.active_run;
+    const uint32_t total_delta = (run.end_addr - run.start_addr) >> 1;
+    // Use R8/R9 (scratch registers never allocated to the GPR cache or state_mem).
+    // Fast path is only safe when core_Count < next_interrupt (unsigned) and
+    // next_interrupt - core_Count > total_delta (unsigned), avoiding uint32_t wraparound.
+    emit(Inst::kIdMov, x86::r8d, state_mem(&core_Count, 4));
+    emit(Inst::kIdMov, x86::r9d, state_mem(&g_r4300.next_interrupt, 4));
+    emit(Inst::kIdCmp, x86::r9d, x86::r8d);
+    const auto slow = code_label();
+    emit(Inst::kIdJbe, slow);
+    emit(Inst::kIdSub, x86::r9d, x86::r8d);
+    emit(Inst::kIdCmp, x86::r9d, static_cast<int32_t>(total_delta));
+    emit(Inst::kIdJbe, slow);
+    {
+        const SlowPath path{slow};
+        write_back_registers_for_call();
+        mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&instruction));
+        emit(Inst::kIdMov, state_mem(&g_codegeni.coalesced_run_start, 4), run.start_addr);
+        emit(Inst::kIdMov, state_mem(&g_codegeni.coalesced_run_end, 4), run.end_addr);
+        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(run_coalesced_slow_path));
+        call_reg64(EAX);
+        emit(Inst::kIdUd2);
+    }
+}
+
+bool is_coalesced_interior_instruction(uint32_t addr)
+{
+    for (const auto &run : g_codegeni.coalesced_runs)
+    {
+        if (addr > run.start_addr && addr < run.end_addr) return true;
+    }
+    return false;
+}
+
+void emit_coalesced_entry_stubs(precomp_instr *dest, precomp_block *block)
+{
+    for (const auto &run : g_codegeni.coalesced_runs)
+    {
+        const auto start_idx = static_cast<int32_t>((run.start_addr - block->start) / 4);
+        const auto end_idx = static_cast<int32_t>((run.end_addr - block->start) / 4);
+        for (int32_t idx = start_idx + 1; idx < end_idx; ++idx)
+        {
+            auto &instr = dest[idx];
+            instr.reg_cache_infos.need_map = false;
+            instr.local_addr = g_dynarec.assembler.code_length;
+            mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&instr));
+            emit(Inst::kIdMov, state_mem(&g_codegeni.coalesced_run_start, 4), run.start_addr);
+            emit(Inst::kIdMov, state_mem(&g_codegeni.coalesced_run_end, 4), run.end_addr);
+            mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(run_coalesced_slow_path));
+            call_reg64(EAX);
+            emit(Inst::kIdUd2);
+        }
+    }
+}
+
 void dynarec_emit_delay_slot()
 {
     const bool nop = dynarec_delay_slot_is_nop();
@@ -345,7 +627,7 @@ void dynarec_emit_delay_slot()
     dynarec_compile_delay_slot();
 
     free_all_registers();
-    dynarec_emit_update_count(g_recomp.dst->addr + 4);
+    if (!g_codegeni.active_run) dynarec_emit_update_count(g_recomp.dst->addr + 4);
 
     if (!nop) emit(Inst::kIdMov, state_mem(&g_r4300.delay_slot, 1), 0);
 }
@@ -888,6 +1170,28 @@ void dynarec_emit_branch_test()
 {
     const uint32_t taken_addr = g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4;
     const uint32_t fallthrough_addr = g_recomp.dst->addr + 4;
+    if (g_codegeni.active_run)
+    {
+        const auto &run = *g_codegeni.active_run;
+        const uint32_t delta = (fallthrough_addr - run.start_addr) >> 1;
+        const auto not_taken = code_label();
+        emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
+        emit_short(Inst::kIdJe, not_taken);
+        emit(Inst::kIdAdd, state_mem(&core_Count, 4), static_cast<int32_t>(delta));
+        emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), taken_addr);
+        jmp(taken_addr);
+
+        bind(not_taken);
+        if (g_recomp.dst->addr == run.last_branch_delay_addr)
+        {
+            emit(Inst::kIdAdd, state_mem(&core_Count, 4), static_cast<int32_t>(delta));
+            emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), fallthrough_addr);
+        }
+        // Always skip BlockCache.cpp's standalone re-emission of the delay slot at i + 1.
+        jmp(fallthrough_addr);
+        return;
+    }
+
     emit(Inst::kIdMov, x86::ecx, fallthrough_addr);
     emit(Inst::kIdMov, x86::edx, taken_addr);
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
