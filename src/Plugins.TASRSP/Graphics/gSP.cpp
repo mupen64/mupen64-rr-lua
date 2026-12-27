@@ -36,32 +36,30 @@ struct PendingMtxOp
     MatrixOpKind kind;
     u8 param;
     u16 index_or_count;
-    u32 data;
-    bool has_vtx_before;
+    u32 data; // RDRAM address for Matrix/DMAMatrix/ForceMatrix, value for InsertMatrix
 };
 
-enum class EmuSlotState : u8
+enum class EmuVtxFormat : u8
 {
-    Materialized = 0,
-    PendingOp = 1,
-    SavedCombined = 2,
+    Standard = 0,
+    CI = 1,
+    DMA = 2,
 };
 
-struct EmuVertexSlot
+struct EmuVtxBatch
 {
-    s16 x, y, z;
-    u8 depth_enabled;
-    EmuSlotState state;
-    u32 mtx_ref;
+    u32 rdram_addr;
+    u32 mtx_op_end;
+    u8 v0, count, depth_enabled;
+    EmuVtxFormat format;
 };
 
 std::vector<PendingMtxOp> pending_mtx_ops;
-std::vector<u8> pending_mtx_bytes;
-std::vector<std::array<f32, 16>> saved_combined;
+std::vector<EmuVtxBatch> emu_vtx_batches;
+f32 task_initial_projection[4][4];
+u32 task_initial_billboard = 0;
 u32 applied_mtx_ops = 0;
-bool vtx_loaded_at_current_op = false;
 bool projection_pending = false;
-EmuVertexSlot emu_slots[80];
 } // namespace
 
 static void apply_insert_matrix(f32 combined[4][4], u32 where, u32 num)
@@ -242,122 +240,144 @@ static void transform_emu_position(
     _mm_storeu_ps(&vertex.x, position);
 }
 
-static void save_dependent_slots(u32 boundary_op)
+static void reset_emu_matrix_to_task_start()
 {
-    bool any = false;
-    for (u32 s = 0; s < 80; ++s)
-    {
-        if (emu_slots[s].state == EmuSlotState::PendingOp && emu_slots[s].mtx_ref == boundary_op)
-        {
-            any = true;
-            break;
-        }
-    }
-    if (!any) return;
-
-    if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
-    const u32 saved_id = static_cast<u32>(saved_combined.size());
-    auto &dst = saved_combined.emplace_back();
-    std::memcpy(dst.data(), gSP.matrix.combined, sizeof(dst));
-
-    for (u32 s = 0; s < 80; ++s)
-    {
-        if (emu_slots[s].state == EmuSlotState::PendingOp && emu_slots[s].mtx_ref == boundary_op)
-        {
-            emu_slots[s].state = EmuSlotState::SavedCombined;
-            emu_slots[s].mtx_ref = saved_id;
-        }
-    }
+    gSP.matrix.modelViewi = 0;
+    gSP.matrix.billboard = task_initial_billboard;
+    gSP.changed |= CHANGED_MATRIX;
+    mat_cpy(gSP.matrix.modelView[0], identityMatrix);
+    mat_cpy(gSP.matrix.projection, task_initial_projection);
+    applied_mtx_ops = 0;
 }
 
 static void materialize_mtx_up_to(u32 target_op)
 {
+    if (target_op < applied_mtx_ops) reset_emu_matrix_to_task_start();
     while (applied_mtx_ops < target_op)
     {
-        const auto &op = pending_mtx_ops[applied_mtx_ops];
-        if (op.has_vtx_before) save_dependent_slots(applied_mtx_ops);
+        const auto &op = pending_mtx_ops[applied_mtx_ops++];
         gSP_ApplyMatrixOp(gSP.matrix.modelView, gSP.matrix.projection, gSP.matrix.combined, gSP.matrix.modelViewi,
             gSP.matrix.stackSize, gSP.changed, gSP.matrix.billboard, op.kind, op.param, op.index_or_count, op.data,
-            pending_mtx_bytes.data());
-        ++applied_mtx_ops;
+            RDRAM);
+    }
+}
+
+static void read_batch_xyz(const EmuVtxBatch &batch, u32 idx, s16 &x, s16 &y, s16 &z)
+{
+    if (batch.format == EmuVtxFormat::Standard)
+    {
+        const auto &v = reinterpret_cast<const Vertex *>(RDRAM + batch.rdram_addr)[idx];
+        x = v.x;
+        y = v.y;
+        z = v.z;
+    }
+    else if (batch.format == EmuVtxFormat::CI)
+    {
+        const auto &v = reinterpret_cast<const PDVertex *>(RDRAM + batch.rdram_addr)[idx];
+        x = v.x;
+        y = v.y;
+        z = v.z;
+    }
+    else
+    {
+        const u32 src = batch.rdram_addr + 10 * idx;
+        x = *reinterpret_cast<const s16 *>(&RDRAM[src ^ 2]);
+        y = *reinterpret_cast<const s16 *>(&RDRAM[(src + 2) ^ 2]);
+        z = *reinterpret_cast<const s16 *>(&RDRAM[(src + 4) ^ 2]);
     }
 }
 
 static void materialize_slot_range(u32 first, u32 last_inclusive)
 {
-    u32 max_op = applied_mtx_ops;
-    bool need_any = false;
-    for (u32 i = first; i <= last_inclusive; ++i)
+    if (emu_vtx_batches.empty()) return;
+
+    // Fast path: the most recent batch covers the entire queried range (true for ~99.9% of CULLDL / BRANCH_Z).
+    const auto &last_batch = emu_vtx_batches.back();
+    if (last_batch.v0 <= first && u32(last_batch.v0) + last_batch.count > last_inclusive)
     {
-        if (emu_slots[i].state != EmuSlotState::Materialized)
+        materialize_mtx_up_to(last_batch.mtx_op_end);
+        if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
+        const bool billboard = gSP.matrix.billboard != 0;
+        if (billboard && first != 0) [[unlikely]]
+            materialize_slot_range(0, 0);
+        for (u32 i = first; i <= last_inclusive; ++i)
         {
-            need_any = true;
-            if (emu_slots[i].state == EmuSlotState::PendingOp && emu_slots[i].mtx_ref > max_op)
-                max_op = emu_slots[i].mtx_ref;
+            s16 x, y, z;
+            read_batch_xyz(last_batch, i - last_batch.v0, x, y, z);
+            transform_emu_position(
+                gSP.vertices[i], x, y, z, last_batch.depth_enabled != 0, gSP.matrix.combined, billboard);
+        }
+        return;
+    }
+
+    // General path: find the latest batch that wrote each slot in [first, last_inclusive].
+    struct SlotRef
+    {
+        u32 batch_idx;
+        u8 slot;
+    };
+    SlotRef refs[80];
+    u32 ref_count = 0;
+    u64 found_lo = 0, found_hi = 0;
+    const u32 needed = last_inclusive - first + 1;
+    for (size_t b = emu_vtx_batches.size(); b-- > 0 && ref_count < needed;)
+    {
+        const auto &batch = emu_vtx_batches[b];
+        const u32 lo = std::max<u32>(first, batch.v0);
+        const u32 hi = std::min<u32>(last_inclusive, u32(batch.v0) + batch.count - 1);
+        for (u32 s = lo; s <= hi; ++s)
+        {
+            u64 &mask = s < 64 ? found_lo : found_hi;
+            const u64 bit = 1ull << (s & 63);
+            if (!(mask & bit))
+            {
+                mask |= bit;
+                refs[ref_count++] = {u32(b), u8(s)};
+            }
         }
     }
-    if (!need_any) return;
+    if (!ref_count) return;
 
-    materialize_mtx_up_to(max_op);
+    std::sort(refs, refs + ref_count, [](const SlotRef &a, const SlotRef &b) {
+        return emu_vtx_batches[a.batch_idx].mtx_op_end < emu_vtx_batches[b.batch_idx].mtx_op_end;
+    });
 
-    bool combined_ready = (gSP.changed & CHANGED_MATRIX) == 0;
-    for (u32 i = first; i <= last_inclusive; ++i)
+    for (u32 r = 0; r < ref_count; ++r)
     {
-        auto &slot = emu_slots[i];
-        if (slot.state == EmuSlotState::Materialized) continue;
-
-        const f32(*mtx)[4];
-        if (slot.state == EmuSlotState::SavedCombined)
-        {
-            mtx = reinterpret_cast<const f32(*)[4]>(saved_combined[slot.mtx_ref].data());
-        }
-        else
-        {
-            if (!combined_ready)
-            {
-                gSPCombineMatrices();
-                combined_ready = true;
-            }
-            mtx = gSP.matrix.combined;
-        }
-
-        transform_emu_position(gSP.vertices[i], slot.x, slot.y, slot.z, slot.depth_enabled != 0, mtx, false);
-        slot.state = EmuSlotState::Materialized;
+        const auto &batch = emu_vtx_batches[refs[r].batch_idx];
+        const u32 slot = refs[r].slot;
+        materialize_mtx_up_to(batch.mtx_op_end);
+        if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
+        s16 x, y, z;
+        read_batch_xyz(batch, slot - batch.v0, x, y, z);
+        transform_emu_position(
+            gSP.vertices[slot], x, y, z, batch.depth_enabled != 0, gSP.matrix.combined, gSP.matrix.billboard != 0);
     }
 }
 
-static void enqueue_mtx_op(MatrixOpKind kind, u8 param, u16 index_or_count, u32 data, const u8 *raw64 = nullptr)
+static inline void enqueue_mtx_op(MatrixOpKind kind, u8 param, u16 index_or_count, u32 data)
 {
-    u32 op_data = data;
-    if (raw64)
-    {
-        op_data = static_cast<u32>(pending_mtx_bytes.size());
-        pending_mtx_bytes.insert(pending_mtx_bytes.end(), raw64, raw64 + 64);
-    }
-    pending_mtx_ops.push_back({kind, param, index_or_count, op_data, vtx_loaded_at_current_op});
-    vtx_loaded_at_current_op = false;
+    pending_mtx_ops.push_back({kind, param, index_or_count, data});
 }
 
 void gSP_ResetLazy()
 {
     pending_mtx_ops.clear();
-    pending_mtx_bytes.clear();
-    saved_combined.clear();
+    emu_vtx_batches.clear();
     applied_mtx_ops = 0;
-    vtx_loaded_at_current_op = false;
     projection_pending = false;
-    std::memset(emu_slots, 0, sizeof(emu_slots));
+    task_initial_billboard = 0;
+    std::memset(task_initial_projection, 0, sizeof(task_initial_projection));
 }
 
 void gSP_BeginTask()
 {
     pending_mtx_ops.clear();
-    pending_mtx_bytes.clear();
-    saved_combined.clear();
+    emu_vtx_batches.clear();
     applied_mtx_ops = 0;
-    vtx_loaded_at_current_op = false;
     projection_pending = false;
-    std::memset(emu_slots, 0, sizeof(emu_slots));
+    task_initial_billboard = gSP.matrix.billboard;
+    mat_cpy(task_initial_projection, gSP.matrix.projection);
 
     gSP.matrix.modelViewi = 0;
     gSP.changed |= CHANGED_MATRIX;
@@ -375,7 +395,7 @@ void gSP_EndTask()
             {
                 gSP_ApplyMatrixOp(gSP.matrix.modelView, gSP.matrix.projection, gSP.matrix.combined,
                     gSP.matrix.modelViewi, gSP.matrix.stackSize, gSP.changed, gSP.matrix.billboard, op.kind, op.param,
-                    op.index_or_count, op.data, pending_mtx_bytes.data());
+                    op.index_or_count, op.data, RDRAM);
             }
             else if (op.kind == MatrixOpKind::DMAMatrix)
             {
@@ -389,10 +409,8 @@ void gSP_EndTask()
         }
     }
     pending_mtx_ops.clear();
-    pending_mtx_bytes.clear();
-    saved_combined.clear();
+    emu_vtx_batches.clear();
     applied_mtx_ops = 0;
-    vtx_loaded_at_current_op = false;
     projection_pending = false;
 }
 
@@ -431,9 +449,8 @@ void gSPMatrix(u32 matrix, u8 param)
                      ((param & G_MTX_LOAD) ? CANON_MTX_LOAD : 0) | ((param & G_MTX_PUSH) ? CANON_MTX_PUSH : 0);
     if (canon & CANON_MTX_PROJECTION) projection_pending = true;
 
-    const u8 *raw64 = RDRAM + address;
-    enqueue_mtx_op(MatrixOpKind::Matrix, canon, 0, 0, raw64);
-    Draw_MatrixBytes(MatrixOpKind::Matrix, canon, 0, raw64);
+    enqueue_mtx_op(MatrixOpKind::Matrix, canon, 0, address);
+    if (DrawList_IsRecording()) Draw_MatrixBytes(MatrixOpKind::Matrix, canon, 0, RDRAM + address);
 }
 
 void gSPDMAMatrix(u32 matrix, u8 index, u8 multiply)
@@ -442,9 +459,8 @@ void gSPDMAMatrix(u32 matrix, u8 index, u8 multiply)
     if (address + 64 > RDRAMSize) return;
 
     projection_pending = true;
-    const u8 *raw64 = RDRAM + address;
-    enqueue_mtx_op(MatrixOpKind::DMAMatrix, multiply, index, 0, raw64);
-    Draw_MatrixBytes(MatrixOpKind::DMAMatrix, multiply, index, raw64);
+    enqueue_mtx_op(MatrixOpKind::DMAMatrix, multiply, index, address);
+    if (DrawList_IsRecording()) Draw_MatrixBytes(MatrixOpKind::DMAMatrix, multiply, index, RDRAM + address);
 }
 
 void gSPViewport(u32 v, bool f3dex3)
@@ -484,9 +500,8 @@ void gSPForceMatrix(u32 mptr)
     const u32 address = RSP_SegmentToPhysical(mptr);
     if (address + 64 > RDRAMSize) return;
 
-    const u8 *raw64 = RDRAM + address;
-    enqueue_mtx_op(MatrixOpKind::ForceMatrix, 0, 0, 0, raw64);
-    Draw_MatrixBytes(MatrixOpKind::ForceMatrix, 0, 0, raw64);
+    enqueue_mtx_op(MatrixOpKind::ForceMatrix, 0, 0, address);
+    if (DrawList_IsRecording()) Draw_MatrixBytes(MatrixOpKind::ForceMatrix, 0, 0, RDRAM + address);
 }
 
 void gSPSetBillboard(u32 billboard)
@@ -521,44 +536,6 @@ void gSPLookAt(u32 l)
 {
 }
 
-static bool is_billboard_active()
-{
-    // If SetBillboard ops are pending, materialize to observe exact billboard flag (only used by DKR).
-    if (gSP.matrix.billboard) return true;
-    for (u32 i = applied_mtx_ops; i < pending_mtx_ops.size(); ++i)
-        if (pending_mtx_ops[i].kind == MatrixOpKind::SetBillboard) return true;
-    return false;
-}
-
-static void record_emu_vertex_positions(u32 v0, u32 n, const Vertex *vertices)
-{
-    const u8 depth_enabled = (gSP.geometryMode & G_ZBUFFER) ? 1 : 0;
-    if (is_billboard_active()) [[unlikely]]
-    {
-        materialize_mtx_up_to(static_cast<u32>(pending_mtx_ops.size()));
-        if (gSP.matrix.billboard)
-        {
-            if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
-            if (v0 != 0 && emu_slots[0].state != EmuSlotState::Materialized) materialize_slot_range(0, 0);
-            for (u32 i = 0; i < n; ++i)
-            {
-                transform_emu_position(gSP.vertices[v0 + i], vertices[i].x, vertices[i].y, vertices[i].z,
-                    depth_enabled != 0, gSP.matrix.combined, true);
-                emu_slots[v0 + i].state = EmuSlotState::Materialized;
-            }
-            return;
-        }
-    }
-
-    const u32 op_index = static_cast<u32>(pending_mtx_ops.size());
-    for (u32 i = 0; i < n; ++i)
-    {
-        emu_slots[v0 + i] = {
-            vertices[i].x, vertices[i].y, vertices[i].z, depth_enabled, EmuSlotState::PendingOp, op_index};
-    }
-    vtx_loaded_at_current_op = true;
-}
-
 void gSPVertex(u32 v, u32 n, u32 v0)
 {
     const u32 address = RSP_SegmentToPhysical(v);
@@ -567,9 +544,11 @@ void gSPVertex(u32 v, u32 n, u32 v0)
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        const auto *vertices = reinterpret_cast<const Vertex *>(&RDRAM[address]);
-        Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), vertices);
-        record_emu_vertex_positions(v0, n, vertices);
+        if (DrawList_IsRecording())
+            Draw_LoadVertices(
+                static_cast<u8>(v0), static_cast<u8>(n), reinterpret_cast<const Vertex *>(&RDRAM[address]));
+        emu_vtx_batches.push_back({address, static_cast<u32>(pending_mtx_ops.size()), static_cast<u8>(v0),
+            static_cast<u8>(n), static_cast<u8>((gSP.geometryMode & G_ZBUFFER) != 0), EmuVtxFormat::Standard});
     }
 }
 
@@ -581,22 +560,26 @@ void gSPCIVertex(u32 v, u32 n, u32 v0)
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        const auto *vertices = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
-        Vertex packed[80];
-        for (u32 i = 0; i < n; ++i)
+        if (DrawList_IsRecording())
         {
-            const auto &src = vertices[i];
-            auto &dst = packed[i];
-            dst.y = src.y;
-            dst.x = src.x;
-            dst.flag = 0;
-            dst.z = src.z;
-            dst.t = src.t;
-            dst.s = src.s;
-            std::memcpy(&dst.color, &RDRAM[gSP.vertexColorBase + (src.ci & 0xff)], 4);
+            const auto *vertices = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
+            Vertex packed[80];
+            for (u32 i = 0; i < n; ++i)
+            {
+                const auto &src = vertices[i];
+                auto &dst = packed[i];
+                dst.y = src.y;
+                dst.x = src.x;
+                dst.flag = 0;
+                dst.z = src.z;
+                dst.t = src.t;
+                dst.s = src.s;
+                std::memcpy(&dst.color, &RDRAM[gSP.vertexColorBase + (src.ci & 0xff)], 4);
+            }
+            Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), packed);
         }
-        Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), packed);
-        record_emu_vertex_positions(v0, n, packed);
+        emu_vtx_batches.push_back({address, static_cast<u32>(pending_mtx_ops.size()), static_cast<u8>(v0),
+            static_cast<u8>(n), static_cast<u8>((gSP.geometryMode & G_ZBUFFER) != 0), EmuVtxFormat::CI});
     }
 }
 
@@ -608,24 +591,28 @@ void gSPDMAVertex(u32 v, u32 n, u32 v0)
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        Vertex packed[80];
-        for (u32 i = 0; i < n; ++i)
+        if (DrawList_IsRecording())
         {
-            const u32 src = address + 10 * i;
-            auto &dst = packed[i];
-            dst.x = *reinterpret_cast<const s16 *>(&RDRAM[src ^ 2]);
-            dst.y = *reinterpret_cast<const s16 *>(&RDRAM[(src + 2) ^ 2]);
-            dst.z = *reinterpret_cast<const s16 *>(&RDRAM[(src + 4) ^ 2]);
-            dst.flag = 0;
-            dst.s = 0;
-            dst.t = 0;
-            dst.color.r = RDRAM[(src + 6) ^ 3];
-            dst.color.g = RDRAM[(src + 7) ^ 3];
-            dst.color.b = RDRAM[(src + 8) ^ 3];
-            dst.color.a = RDRAM[(src + 9) ^ 3];
+            Vertex packed[80];
+            for (u32 i = 0; i < n; ++i)
+            {
+                const u32 src = address + 10 * i;
+                auto &dst = packed[i];
+                dst.x = *reinterpret_cast<const s16 *>(&RDRAM[src ^ 2]);
+                dst.y = *reinterpret_cast<const s16 *>(&RDRAM[(src + 2) ^ 2]);
+                dst.z = *reinterpret_cast<const s16 *>(&RDRAM[(src + 4) ^ 2]);
+                dst.flag = 0;
+                dst.s = 0;
+                dst.t = 0;
+                dst.color.r = RDRAM[(src + 6) ^ 3];
+                dst.color.g = RDRAM[(src + 7) ^ 3];
+                dst.color.b = RDRAM[(src + 8) ^ 3];
+                dst.color.a = RDRAM[(src + 9) ^ 3];
+            }
+            Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), packed);
         }
-        Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), packed);
-        record_emu_vertex_positions(v0, n, packed);
+        emu_vtx_batches.push_back({address, static_cast<u32>(pending_mtx_ops.size()), static_cast<u8>(v0),
+            static_cast<u8>(n), static_cast<u8>((gSP.geometryMode & G_ZBUFFER) != 0), EmuVtxFormat::DMA});
     }
 }
 
@@ -656,7 +643,7 @@ void gSPDMADisplayList(u32 dl, u32 n)
         const u32 w0 = *reinterpret_cast<const u32 *>(&RDRAM[RSP.PC[RSP.PCi]]);
         const u32 w1 = *reinterpret_cast<const u32 *>(&RDRAM[RSP.PC[RSP.PCi] + 4]);
         RSP.PC[RSP.PCi] += 8;
-        cmds[_SHIFTR(w0, 24, 8)](w0, w1);
+        if (const auto fn = cmds[_SHIFTR(w0, 24, 8)]) fn(w0, w1);
     }
 
     RSP.PC[RSP.PCi] = curDL;

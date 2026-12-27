@@ -46,8 +46,29 @@ struct TaskTmemEntry
 };
 
 static std::vector<CarryoverTmemOp> carryover_ops;
+static std::vector<std::vector<u8>> carryover_buf_pool;
 static bool has_folded_tmem;
 static std::array<u64, TMEM_WORDS> folded_tmem;
+
+static void recycle_carryover_buf(std::vector<u8> &&buf)
+{
+    if (carryover_buf_pool.size() < MAX_CARRYOVER_OPS * 2)
+    {
+        buf.clear();
+        carryover_buf_pool.push_back(std::move(buf));
+    }
+}
+
+static std::vector<u8> acquire_carryover_buf()
+{
+    if (!carryover_buf_pool.empty())
+    {
+        auto buf = std::move(carryover_buf_pool.back());
+        carryover_buf_pool.pop_back();
+        return buf;
+    }
+    return {};
+}
 
 static std::vector<TaskTmemEntry> task_tmem_tail;
 static u8 carryover_live_mask;
@@ -56,9 +77,13 @@ static bool baseline_emitted;
 
 static u32 append_aligned_bytes(std::vector<u8> &dst, const void *src, u32 size)
 {
-    const u32 aligned = (u32(dst.size()) + 3u) & ~3u;
-    dst.resize(aligned + size);
-    if (size) std::memcpy(dst.data() + aligned, src, size);
+    while (dst.size() & 3u) dst.push_back(0);
+    const u32 aligned = u32(dst.size());
+    if (size)
+    {
+        const auto *bytes = static_cast<const u8 *>(src);
+        dst.insert(dst.end(), bytes, bytes + size);
+    }
     return aligned;
 }
 
@@ -196,6 +221,7 @@ void DrawList_Reset()
     recording = false;
     last_background.reset();
     carryover_ops.clear();
+    carryover_buf_pool.clear();
     has_folded_tmem = false;
     folded_tmem.fill(0);
     task_tmem_tail.clear();
@@ -249,8 +275,16 @@ void DrawList_End(u32 width, u32 height)
     // Persist only the non-subsumed tail TMEM loads for subsequent tasks in case frames are dropped.
     for (const auto &entry : task_tmem_tail)
     {
-        std::erase_if(carryover_ops,
-            [&entry](const CarryoverTmemOp &old) { return entry.begin <= old.begin && entry.end >= old.end; });
+        for (size_t i = 0; i < carryover_ops.size();)
+        {
+            if (entry.begin <= carryover_ops[i].begin && entry.end >= carryover_ops[i].end)
+            {
+                recycle_carryover_buf(std::move(carryover_ops[i].raw));
+                carryover_ops.erase(carryover_ops.begin() + ptrdiff_t(i));
+            }
+            else
+                ++i;
+        }
         if (entry.begin == 0 && entry.end >= TMEM_WORDS) has_folded_tmem = false;
 
         while (carryover_ops.size() >= MAX_CARRYOVER_OPS)
@@ -261,6 +295,7 @@ void DrawList_End(u32 width, u32 height)
                 has_folded_tmem = true;
             }
             Draw_ReplayTmemOp(carryover_ops.front().op, carryover_ops.front().raw.data(), folded_tmem.data());
+            recycle_carryover_buf(std::move(carryover_ops.front().raw));
             carryover_ops.erase(carryover_ops.begin());
         }
 
@@ -284,8 +319,12 @@ void DrawList_End(u32 width, u32 height)
         saved.begin = entry.begin;
         saved.end = entry.end;
         saved.op = op;
-        saved.raw.resize(entry.raw_len);
-        if (entry.raw_len) std::memcpy(saved.raw.data(), list.bytes.data() + entry.raw_offset, entry.raw_len);
+        saved.raw = acquire_carryover_buf();
+        if (entry.raw_len)
+        {
+            const u8 *src = list.bytes.data() + entry.raw_offset;
+            saved.raw.insert(saved.raw.end(), src, src + entry.raw_len);
+        }
         carryover_ops.push_back(std::move(saved));
     }
 

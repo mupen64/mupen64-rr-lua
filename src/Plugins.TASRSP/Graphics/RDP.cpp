@@ -261,14 +261,11 @@ void RDP_TexRect(u32 w0, u32 w1)
 
 void RDP_Init()
 {
-    // Initialize RDP commands to RDP_UNKNOWN
-    for (int i = 0xC8; i <= 0xCF; i++) GBI.cmd[i] = RDP_Unknown;
+    // Initialize RDP commands to no-op (nullptr)
+    for (int i = 0xC8; i <= 0xCF; i++) GBI.cmd[i] = nullptr;
+    for (int i = 0xE4; i <= 0xFF; i++) GBI.cmd[i] = nullptr;
 
-    // Initialize RDP commands to RDP_UNKNOWN
-    for (int i = 0xE4; i <= 0xFF; i++) GBI.cmd[i] = RDP_Unknown;
-
-    // Set known GBI commands
-    GBI.cmd[G_NOOP] = RDP_NoOp;
+    // Set known GBI commands (pure no-op syncs remain nullptr to skip indirect calls)
     GBI.cmd[G_SETCIMG] = RDP_SetCImg;
     GBI.cmd[G_SETZIMG] = RDP_SetZImg;
     GBI.cmd[G_SETTIMG] = RDP_SetTImg;
@@ -291,9 +288,6 @@ void RDP_Init()
     GBI.cmd[G_SETKEYR] = RDP_SetKeyR;
     GBI.cmd[G_SETKEYGB] = RDP_SetKeyGB;
     GBI.cmd[G_RDPFULLSYNC] = RDP_FullSync;
-    GBI.cmd[G_RDPTILESYNC] = RDP_TileSync;
-    GBI.cmd[G_RDPPIPESYNC] = RDP_PipeSync;
-    GBI.cmd[G_RDPLOADSYNC] = RDP_LoadSync;
     GBI.cmd[G_TEXRECTFLIP] = RDP_TexRectFlip;
     GBI.cmd[G_TEXRECT] = RDP_TexRect;
 }

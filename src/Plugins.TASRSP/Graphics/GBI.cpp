@@ -130,8 +130,8 @@ void GBI_Init()
 
     for (u32 i = 0; i <= 0xFF; i++)
     {
-        GBI.cmd[i] = GBI_Unknown;
-        GBI.cmd_headless[i] = GBI_Unknown;
+        GBI.cmd[i] = nullptr;
+        GBI.cmd_headless[i] = nullptr;
     }
 }
 
@@ -274,7 +274,7 @@ MicrocodeInfo *GBI_DetectMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
 
 static void GBI_BuildHeadless(u32 type)
 {
-    for (int i = 0; i <= 0xFF; i++) GBI.cmd_headless[i] = GBI_Unknown;
+    for (int i = 0; i <= 0xFF; i++) GBI.cmd_headless[i] = nullptr;
 
     GBI.cmd_headless[G_RDPFULLSYNC] = RDP_FullSync;
     GBI.cmd_headless[G_TEXRECT] = RDP_TexRect_Headless;
@@ -402,7 +402,7 @@ void GBI_MakeCurrent(MicrocodeInfo *current)
 
     if (!GBI.current || (GBI.current->type != current->type))
     {
-        for (int i = 0; i <= 0xFF; i++) GBI.cmd[i] = GBI_Unknown;
+        for (int i = 0; i <= 0xFF; i++) GBI.cmd[i] = nullptr;
 
         RDP_Init();
 
