@@ -706,9 +706,6 @@ static void show_ram_start()
 
     const auto ram_start_str = std::format("{:#018x}", reinterpret_cast<std::uintptr_t>(g_main_ctx.core_ctx->rdram));
 
-    char proc_name[MAX_PATH] = {0};
-    GetModuleFileName(NULL, proc_name, MAX_PATH);
-
     const auto str = std::format("The RAM start is {}.\r\nHow would you like to proceed?", ram_start_str);
 
     const auto result = DialogService::show_multiple_choice_dialog(
@@ -727,7 +724,7 @@ static void show_ram_start()
 
         const auto stroop_line = std::format("<Emulator name=\"Mupen 5.0 RR\" processName=\"{}\" ramStart=\"{}\"{} "
                                              "endianness=\"little\" autoDetect=\"true\"/>",
-            exe_path.string(), ram_start_str, dll_attribute);
+            exe_path.stem().string(), ram_start, dll_attribute);
         copy_to_clipboard(g_main_ctx.hwnd, stroop_line, *g_view_logger);
     }
 }
