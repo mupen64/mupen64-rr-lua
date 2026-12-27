@@ -287,6 +287,20 @@ void dynarec_emit_ctc1()
 #endif
 }
 
+// COP1 branch conditions
+
+void dynarec_emit_bc1f_test()
+{
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
+    set_reg8_cc(branch_result_reg, X64Condition::Equal);
+}
+
+void dynarec_emit_bc1t_test()
+{
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
+    set_reg8_cc(branch_result_reg, X64Condition::NotEqual);
+}
+
 // Single-precision operations
 
 // SSE emitters for COP1 .S — ADD/SUB/MUL/DIV,

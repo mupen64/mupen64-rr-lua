@@ -253,6 +253,26 @@ void dynarec_emit_ctc1()
 #endif
 }
 
+// COP1 branch conditions
+
+void dynarec_emit_bc1f_test()
+{
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
+    jne_rj(12);
+    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 1); // 10
+    jmp_imm_short(10);                                               // 2
+    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 0); // 10
+}
+
+void dynarec_emit_bc1t_test()
+{
+    test_m32_imm32((uint32_t *)&g_r4300.FCR31, 0x800000);
+    je_rj(12);
+    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 1); // 10
+    jmp_imm_short(10);                                               // 2
+    mov_m32_imm32((uint32_t *)(&g_dynarec.runtime.branch_taken), 0); // 10
+}
+
 // Single-precision operations
 
 static void dynarec_emit_check_eax_valid_s(int32_t stackBase)
