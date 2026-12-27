@@ -19,4 +19,5 @@ extern RSPInfo RSP;
 
 #define RSP_SegmentToPhysical(segaddr) ((gSP.segment[(segaddr >> 24) & 0x0F] + (segaddr & 0x00FFFFFF)) & 0x00FFFFFF)
 
+void RSP_DecodeMatrix(f32 mtx[4][4], const u8 *base);
 void RSP_LoadMatrix(f32 mtx[4][4], u32 address);

@@ -32,6 +32,10 @@ struct RenderMessage
 
 struct DPDrawState : DPPipelineState
 {
+    u32 paletteCRC16[16];
+    u32 paletteCRC256;
+    u32 colorImageAddress;
+    u32 depthImageAddress;
     gDPTile *loadTile;
     u32 changed;
 };
@@ -51,6 +55,7 @@ struct Renderer
     std::unique_ptr<std::jthread> thread;
     std::deque<RenderMessage> messages;
     u32 list_number{}, cull_both{}, cull_back{};
+    std::vector<u8> background_buf;
     std::span<const u8> background;
     ~Renderer();
 };

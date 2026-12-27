@@ -211,9 +211,6 @@ struct DPPipelineState
         u32 width, height;
     } texRect;
 
-    // u16 palette[256];
-    u32 paletteCRC16[16];
-    u32 paletteCRC256;
     u32 textureMode;
     u32 loadType;
 };

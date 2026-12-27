@@ -73,11 +73,13 @@
 
 void F3DEX2_Mtx(u32 w0, u32 w1);
 void F3DEX2_MoveMem(u32 w0, u32 w1);
+void F3DEX2_MoveMem_Headless(u32 w0, u32 w1);
 void F3DEX2_Vtx(u32 w0, u32 w1);
 void F3DEX2_Reserved1(u32 w0, u32 w1);
 void F3DEX2_Tri1(u32 w0, u32 w1);
 void F3DEX2_PopMtx(u32 w0, u32 w1);
 void F3DEX2_MoveWord(u32 w0, u32 w1);
+void F3DEX2_MoveWord_Headless(u32 w0, u32 w1);
 void F3DEX2_Texture(u32 w0, u32 w1);
 void F3DEX2_SetOtherMode_H(u32 w0, u32 w1);
 void F3DEX2_SetOtherMode_L(u32 w0, u32 w1);

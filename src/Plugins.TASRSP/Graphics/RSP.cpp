@@ -7,43 +7,45 @@
 #include "Common.hpp"
 #include "RSP.hpp"
 #include "DrawList.hpp"
-#include "DepthBuffer.hpp"
 #include "CRC.hpp"
 #include "VI.hpp"
 
 #include <cstring>
+#include <smmintrin.h>
 
 RSPInfo RSP;
 M64RRSpec::PluginInit *graphics_plugin;
+
+void RSP_DecodeMatrix(f32 mtx[4][4], const u8 *base)
+{
+    const auto vrecip = _mm_set1_ps(1.0f / 65536.0f);
+    const auto swap16 = _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+
+    const auto decode_two_rows = [&](int row, int offset) {
+        const auto lo = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(base + offset)), swap16);
+        const auto hi =
+            _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(base + offset + 0x20)), swap16);
+
+        const auto lo0 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(lo));
+        const auto hi0 = _mm_cvtepi32_ps(_mm_cvtepu16_epi32(hi));
+        _mm_storeu_ps(mtx[row], _mm_add_ps(lo0, _mm_mul_ps(hi0, vrecip)));
+
+        const auto lo1 = _mm_cvtepi32_ps(_mm_cvtepi16_epi32(_mm_srli_si128(lo, 8)));
+        const auto hi1 = _mm_cvtepi32_ps(_mm_cvtepu16_epi32(_mm_srli_si128(hi, 8)));
+        _mm_storeu_ps(mtx[row + 1], _mm_add_ps(lo1, _mm_mul_ps(hi1, vrecip)));
+    };
+
+    decode_two_rows(0, 0);
+    decode_two_rows(2, 16);
+}
+
 void RSP_LoadMatrix(f32 mtx[4][4], u32 address)
 {
-    constexpr float recip = 1.0 / 65536.0;
-    constexpr int offset_lo[] = {2, 0, 6, 4};
-    constexpr int offset_hi[] = {0x22, 0x20, 0x26, 0x24};
-
-    uint8_t *base = RDRAM + address;
-
-    for (uint8_t row = 0; row < 4; ++row)
-    {
-        for (uint8_t col = 0; col < 4; ++col)
-        {
-            int16_t lo;
-            uint16_t hi;
-            std::memcpy(&lo, base + offset_lo[col], sizeof(lo));
-            std::memcpy(&hi, base + offset_hi[col], sizeof(hi));
-            const float result = static_cast<float>(lo) + static_cast<float>(hi) * recip;
-
-            mtx[row][col] = result;
-        }
-
-        base += 8;
-    }
+    RSP_DecodeMatrix(mtx, RDRAM + address);
 }
 
 void Graphics_Reset()
 {
-    DepthBuffer_Destroy();
-    DepthBuffer_Init();
     GBI_Destroy();
     GBI_Init();
     CRC_BuildTable();
@@ -54,6 +56,7 @@ void Graphics_Reset()
     gDP.loadTile = &gDP.tiles[7];
     gSP.textureTile[0] = &gDP.tiles[0];
     gSP.textureTile[1] = &gDP.tiles[1];
+    gSP_ResetLazy();
     DrawList_Reset();
 }
 
@@ -61,49 +64,44 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
 {
     if (!gDP.loadTile) Graphics_Reset();
     graphics_plugin = plugin;
-    VI_UpdateSize();
     const bool ultra_fast_forward = plugin->get_effective_speed_mode() == CoreSpeedMode::UltraFastForward;
-    DrawList_Begin(draw_sink != nullptr && !ultra_fast_forward);
+    const bool record = draw_sink != nullptr && !ultra_fast_forward;
+    if (record) VI_UpdateSize();
+
     RSP.PC[0] = *(u32 *)&DMEM[0x0FF0];
     RSP.PCi = 0;
-
     RSP.halt = FALSE;
     RSP.frameHas3D = false;
 
     gSP.matrix.stackSize = std::min(32u, *(u32 *)&DMEM[0x0FE4] >> 6);
-    gSP.matrix.modelViewi = 0;
-    gSP.changed |= CHANGED_MATRIX;
+    gSP_BeginTask();
 
-    for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++) gSP.matrix.modelView[0][i][j] = 0.0f;
-
-    gSP.matrix.modelView[0][0][0] = 1.0f;
-    gSP.matrix.modelView[0][1][1] = 1.0f;
-    gSP.matrix.modelView[0][2][2] = 1.0f;
-    gSP.matrix.modelView[0][3][3] = 1.0f;
-
-    u32 uc_start = *(u32 *)&DMEM[0x0FD0];
-    u32 uc_dstart = *(u32 *)&DMEM[0x0FD8];
-    u32 uc_dsize = *(u32 *)&DMEM[0x0FDC];
+    const u32 uc_start = *(u32 *)&DMEM[0x0FD0];
+    const u32 uc_dstart = *(u32 *)&DMEM[0x0FD8];
+    const u32 uc_dsize = *(u32 *)&DMEM[0x0FDC];
 
     gSPLoadUcodeEx(uc_start, uc_dstart, uc_dsize);
 
-    gDPSetAlphaCompare(G_AC_NONE);
-    gDPSetDepthSource(G_ZS_PIXEL);
-    gDPSetRenderMode(0, 0);
-    gDPSetAlphaDither(G_AD_DISABLE);
-    gDPSetColorDither(G_CD_DISABLE);
-    gDPSetCombineKey(G_CK_NONE);
-    gDPSetTextureConvert(G_TC_FILT);
-    gDPSetTextureFilter(G_TF_POINT);
-    gDPSetTextureLUT(G_TT_NONE);
-    gDPSetTextureLOD(G_TL_TILE);
-    gDPSetTextureDetail(G_TD_CLAMP);
-    gDPSetTexturePersp(G_TP_PERSP);
-    gDPSetCycleType(G_CYC_1CYCLE);
-    gDPPipelineMode(G_PM_NPRIMITIVE);
+    if (record)
+    {
+        gDP.otherMode.l = 0;
+        gDP.otherMode.alphaDither = G_AD_DISABLE;
+        gDP.otherMode.colorDither = G_CD_DISABLE;
+        gDP.otherMode.combineKey = G_CK_NONE;
+        gDP.otherMode.textureConvert = G_TC_FILT;
+        gDP.otherMode.textureFilter = G_TF_POINT;
+        gDP.otherMode.textureLUT = G_TT_NONE;
+        gDP.otherMode.textureLOD = G_TL_TILE;
+        gDP.otherMode.textureDetail = G_TD_CLAMP;
+        gDP.otherMode.texturePersp = G_TP_PERSP;
+        gDP.otherMode.cycleType = G_CYC_1CYCLE;
+        gDP.otherMode.pipelineMode = G_PM_NPRIMITIVE;
+    }
+
+    DrawList_Begin(record);
 
     const auto *rdram = plugin->rdram;
+    const auto *cmds = record ? GBI.cmd : GBI.cmd_headless;
     size_t command_count = 0;
     while (!RSP.halt)
     {
@@ -118,7 +116,7 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
         const u32 w1 = *reinterpret_cast<const u32 *>(rdram + pc + 4);
         pc += 8;
         const u32 opcode = w0 >> 24;
-        GBI.cmd[opcode](w0, w1);
+        cmds[opcode](w0, w1);
         ++command_count;
 
         // COMPAT: The old headless loop counted the two texture rectangle parameters as separate commands.
@@ -127,6 +125,7 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
         if (ultra_fast_forward && (opcode == G_TEXRECT || opcode == G_TEXRECTFLIP)) command_count += 2;
     }
 
+    gSP_EndTask();
     if (command_count) *plugin->rcp_counter += command_count;
     DrawList_End(VI.width, VI.height);
 }

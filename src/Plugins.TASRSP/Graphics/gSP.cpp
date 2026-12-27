@@ -8,8 +8,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstring>
 #include <smmintrin.h>
+#include <vector>
 
 #include "Common.hpp"
 #include "N64.hpp"
@@ -20,124 +23,174 @@
 #include "3DMath.hpp"
 #include "DrawList.hpp"
 #include "S2DEX.hpp"
-#include "DepthBuffer.hpp"
 
 gSPInfo gSP;
 
 f32 identityMatrix[4][4] = {
     {1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
 
-void gSPLoadUcodeEx(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
+namespace
 {
-    RSP.PCi = 0;
-    gSP.matrix.modelViewi = 0;
-    gSP.changed |= CHANGED_MATRIX;
-    gSP.status[0] = gSP.status[1] = gSP.status[2] = gSP.status[3] = 0;
+struct PendingMtxOp
+{
+    MatrixOpKind kind;
+    u8 param;
+    u16 index_or_count;
+    u32 data;
+    bool has_vtx_before;
+};
 
-    if ((((uc_start & 0x1FFFFFFF) + 4096) > RDRAMSize) ||
-        (((uc_dstart & 0x1FFFFFFF) + std::max<u32>(2048, uc_dsize)) > RDRAMSize))
+enum class EmuSlotState : u8
+{
+    Materialized = 0,
+    PendingOp = 1,
+    SavedCombined = 2,
+};
+
+struct EmuVertexSlot
+{
+    s16 x, y, z;
+    u8 depth_enabled;
+    EmuSlotState state;
+    u32 mtx_ref;
+};
+
+std::vector<PendingMtxOp> pending_mtx_ops;
+std::vector<u8> pending_mtx_bytes;
+std::vector<std::array<f32, 16>> saved_combined;
+u32 applied_mtx_ops = 0;
+bool vtx_loaded_at_current_op = false;
+bool projection_pending = false;
+EmuVertexSlot emu_slots[80];
+} // namespace
+
+static void apply_insert_matrix(f32 combined[4][4], u32 where, u32 num)
+{
+    if ((where & 0x3) || (where > 0x3C)) return;
+
+    f32 fraction, integer;
+    if (where < 0x20)
     {
-        RSP.halt = TRUE;
-        DebugMsg(L"// Attempting to load ucode out of invalid address\n");
-        DebugMsg(L"gSPLoadUcodeEx( 0x%08X, 0x%08X, %i );\n", uc_start, uc_dstart, uc_dsize);
-        return;
+        fraction = modff(combined[0][where >> 1], &integer);
+        combined[0][where >> 1] = static_cast<s16>(_SHIFTR(num, 16, 16)) + fabsf(fraction);
+
+        fraction = modff(combined[0][(where >> 1) + 1], &integer);
+        combined[0][(where >> 1) + 1] = static_cast<s16>(_SHIFTR(num, 0, 16)) + fabsf(fraction);
     }
-
-    MicrocodeInfo *ucode = GBI_DetectMicrocode(uc_start, uc_dstart, uc_dsize);
-
-    if (ucode->type != NONE)
-        GBI_MakeCurrent(ucode);
     else
-        RSP.halt = TRUE;
+    {
+        f32 newValue;
 
-    DebugMsg(L"gSPLoadUcodeEx( 0x%08X, 0x%08X, %i );\n", uc_start, uc_dstart, uc_dsize);
+        fraction = modff(combined[0][(where - 0x20) >> 1], &integer);
+        newValue = integer + _FIXED2FLOAT(_SHIFTR(num, 16, 16), 16);
+        if ((integer == 0.0f) && (fraction != 0.0f)) newValue = newValue * (fraction / fabsf(fraction));
+        combined[0][(where - 0x20) >> 1] = newValue;
+
+        fraction = modff(combined[0][((where - 0x20) >> 1) + 1], &integer);
+        newValue = integer + _FIXED2FLOAT(_SHIFTR(num, 0, 16), 16);
+        if ((integer == 0.0f) && (fraction != 0.0f)) newValue = newValue * (fraction / fabsf(fraction));
+        combined[0][((where - 0x20) >> 1) + 1] = newValue;
+    }
+}
+
+void gSP_ApplyMatrixOp(f32 modelView[32][4][4], f32 projection[4][4], f32 combined[4][4], u32 &modelViewi,
+    u32 stackSize, u32 &changed, u32 &billboard, MatrixOpKind kind, u8 param, u16 index_or_count, u32 data,
+    const u8 *bytes)
+{
+    switch (kind)
+    {
+    case MatrixOpKind::Matrix: {
+        if (param & CANON_MTX_PROJECTION)
+        {
+            if (param & CANON_MTX_LOAD)
+                RSP_DecodeMatrix(projection, bytes + data);
+            else
+            {
+                f32 mtx[4][4];
+                RSP_DecodeMatrix(mtx, bytes + data);
+                mat_mul(projection, mtx);
+            }
+        }
+        else
+        {
+            const bool push = (param & CANON_MTX_PUSH) && (modelViewi < (stackSize - 1));
+            if (push)
+            {
+                if (!(param & CANON_MTX_LOAD)) mat_cpy(modelView[modelViewi + 1], modelView[modelViewi]);
+                modelViewi++;
+            }
+
+            if (param & CANON_MTX_LOAD)
+                RSP_DecodeMatrix(modelView[modelViewi], bytes + data);
+            else
+            {
+                f32 mtx[4][4];
+                RSP_DecodeMatrix(mtx, bytes + data);
+                mat_mul(modelView[modelViewi], mtx);
+            }
+        }
+        changed |= CHANGED_MATRIX;
+        break;
+    }
+    case MatrixOpKind::DMAMatrix: {
+        modelViewi = index_or_count;
+        if (param)
+        {
+            f32 mtx[4][4];
+            RSP_DecodeMatrix(mtx, bytes + data);
+            mat_mul(modelView[modelViewi], modelView[0], mtx);
+        }
+        else
+            RSP_DecodeMatrix(modelView[modelViewi], bytes + data);
+
+        mat_cpy(projection, identityMatrix);
+        changed |= CHANGED_MATRIX;
+        break;
+    }
+    case MatrixOpKind::PopMatrix:
+        if (modelViewi > index_or_count - 1)
+        {
+            modelViewi -= index_or_count;
+            changed |= CHANGED_MATRIX;
+        }
+        break;
+    case MatrixOpKind::ForceMatrix:
+        RSP_DecodeMatrix(combined, bytes + data);
+        changed &= ~CHANGED_MATRIX;
+        break;
+    case MatrixOpKind::SetModelViewIndex:
+        modelViewi = index_or_count;
+        changed |= CHANGED_MATRIX;
+        break;
+    case MatrixOpKind::SetBillboard:
+        billboard = param;
+        break;
+    case MatrixOpKind::ResetModelView0:
+        modelViewi = 0;
+        changed |= CHANGED_MATRIX;
+        break;
+    case MatrixOpKind::InsertMatrix:
+        if (changed & CHANGED_MATRIX)
+        {
+            mat_mul(combined, projection, modelView[modelViewi]);
+            changed &= ~CHANGED_MATRIX;
+        }
+        apply_insert_matrix(combined, param, data);
+        break;
+    }
 }
 
 void gSPCombineMatrices()
 {
-    mat_cpy(gSP.matrix.combined, gSP.matrix.projection);
-    mat_mul(gSP.matrix.combined, gSP.matrix.modelView[gSP.matrix.modelViewi]);
-
+    mat_mul(gSP.matrix.combined, gSP.matrix.projection, gSP.matrix.modelView[gSP.matrix.modelViewi]);
     gSP.changed &= ~CHANGED_MATRIX;
 }
 
-struct VertexBatch
+static void transform_emu_position(
+    SPVertex &vertex, s16 x, s16 y, s16 z, bool depth_enabled, const f32 mtx[4][4], bool billboard)
 {
-    bool billboard;
-    bool depthEnabled;
-    bool background;
-    bool widescreenAdjusted2D;
-    bool lightingEnabled;
-    bool applyLighting;
-};
-
-static VertexBatch begin_vertex_batch(u32 first, u32 count)
-{
-    const bool recording = DrawList_IsRecording();
-    if (recording) DrawList_VerticesChanged(first, count);
-    if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
-
-    const auto &m = gSP.matrix.combined;
-    const bool orthographic = m[0][3] == 0.0f && m[1][3] == 0.0f && m[2][3] == 0.0f && m[3][3] == 1.0f;
-    if (!orthographic) RSP.frameHas3D = true;
-
-    const bool billboard = gSP.matrix.billboard;
-    const bool depth_enabled = gSP.geometryMode & G_ZBUFFER;
-    const bool lighting_enabled = gSP.geometryMode & G_LIGHTING;
-    return {billboard, depth_enabled, orthographic && !depth_enabled && !RSP.frameHas3D,
-        orthographic && !depth_enabled && !billboard, lighting_enabled, lighting_enabled && recording};
-}
-
-static void light_vertex(SPVertex &vertex, f32 x, f32 y, f32 z)
-{
-    const auto num_lights = gSP.numLights;
-    const bool texgen = gSP.geometryMode & G_TEXTURE_GEN;
-    const auto &ambient = gSP.lights[num_lights];
-    if (num_lights == 0 && !texgen)
-    {
-        vertex.r = ambient.color[0];
-        vertex.g = ambient.color[1];
-        vertex.b = ambient.color[2];
-        return;
-    }
-
-    auto normal = vec_normalize(vec_transform(_mm_set_ps(0.0f, z, y, x), gSP.matrix.modelView[gSP.matrix.modelViewi]));
-    auto color = _mm_load_ps(ambient.color);
-    for (int i = 0; i < num_lights; ++i)
-    {
-        const auto &light = gSP.lights[i];
-        const auto intensity = _mm_max_ss(_mm_setzero_ps(), dot_product(normal, _mm_load_ps(light.direction)));
-        color = _mm_add_ps(color, _mm_mul_ps(_mm_load_ps(light.color), broadcast_lane<0>(intensity)));
-    }
-    store_vec3(&vertex.r, color);
-
-    if (texgen)
-    {
-        normal = vec_normalize(vec_transform(normal, gSP.matrix.projection));
-        const auto nx = _mm_cvtss_f32(normal);
-        const auto ny = _mm_cvtss_f32(broadcast_lane<1>(normal));
-
-        if (gSP.geometryMode & G_TEXTURE_GEN_LINEAR)
-        {
-            vertex.s = acosf(nx) * 325.94931f;
-            vertex.t = acosf(ny) * 325.94931f;
-        }
-        else
-        {
-            vertex.s = (nx + 1.0f) * 512.0f;
-            vertex.t = (ny + 1.0f) * 512.0f;
-        }
-    }
-}
-
-template <bool DepthEnabled>
-static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const VertexBatch &batch)
-{
-    position = vert_transform(position, gSP.matrix.combined);
-
-    vertex.background = batch.background;
-    vertex.widescreenAdjusted2D = batch.widescreenAdjusted2D;
-    if (batch.billboard)
+    auto position = vert_transform(_mm_set_ps(0.0f, z, y, x), mtx);
+    if (billboard)
     {
         const auto offset = &vertex == &gSP.vertices[0] ? position : _mm_loadu_ps(&gSP.vertices[0].x);
         position = _mm_add_ps(position, offset);
@@ -145,7 +198,7 @@ static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const Ver
 
     const auto w_lane = broadcast_lane<3>(position);
     const f32 w = _mm_cvtss_f32(w_lane);
-    if constexpr (DepthEnabled)
+    if (depth_enabled)
     {
         static constexpr auto clip_flags = [] {
             std::array<u8, 64> flags{};
@@ -169,7 +222,6 @@ static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const Ver
 
         const auto neg_w_lane = _mm_xor_ps(w_lane, _mm_set1_ps(-0.0f));
         const auto below = _mm_movemask_ps(_mm_cmplt_ps(position, neg_w_lane)) & 7;
-        // The w lane is compared with itself here and can never be greater.
         const auto above = _mm_movemask_ps(_mm_cmpgt_ps(position, w_lane));
         auto clip = clip_flags[below | (above << 3)];
         if (w <= 0.0f) clip = (clip & (CLIP_LEFT | CLIP_RIGHT | CLIP_BOTTOM | CLIP_TOP)) | CLIP_NEAR | CLIP_BEHIND_EYE;
@@ -178,10 +230,10 @@ static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const Ver
     else
     {
         const f32 neg_w = -w;
-        const f32 x = _mm_cvtss_f32(position);
-        const f32 y = _mm_cvtss_f32(broadcast_lane<1>(position));
-        const u8 x_clip = x < neg_w ? CLIP_LEFT : x > w ? CLIP_RIGHT : 0;
-        const u8 y_clip = y < neg_w ? CLIP_BOTTOM : y > w ? CLIP_TOP : 0;
+        const f32 px = _mm_cvtss_f32(position);
+        const f32 py = _mm_cvtss_f32(broadcast_lane<1>(position));
+        const u8 x_clip = px < neg_w ? CLIP_LEFT : px > w ? CLIP_RIGHT : 0;
+        const u8 y_clip = py < neg_w ? CLIP_BOTTOM : py > w ? CLIP_TOP : 0;
         vertex.clip = x_clip | y_clip | (w <= 0.0f ? CLIP_NEAR | CLIP_BEHIND_EYE : 0);
 
         const auto zw = _mm_unpacklo_ps(_mm_set_ss(neg_w), w_lane);
@@ -190,578 +242,527 @@ static inline void gSPProcessVertex(SPVertex &vertex, __m128 position, const Ver
     _mm_storeu_ps(&vertex.x, position);
 }
 
-static void load_vertex_batch(u32 first, u32 count, const auto &load_vertex)
+static void save_dependent_slots(u32 boundary_op)
 {
-    const auto batch = begin_vertex_batch(first, count);
-    const auto load = [&]<bool DepthEnabled>() {
-        for (u32 i = 0; i < count; ++i)
+    bool any = false;
+    for (u32 s = 0; s < 80; ++s)
+    {
+        if (emu_slots[s].state == EmuSlotState::PendingOp && emu_slots[s].mtx_ref == boundary_op)
         {
-            auto &dst = gSP.vertices[first + i];
-            const auto position = load_vertex(dst, i, batch);
-            gSPProcessVertex<DepthEnabled>(dst, position, batch);
+            any = true;
+            break;
         }
-    };
+    }
+    if (!any) return;
 
-    if (batch.depthEnabled)
-        load.template operator()<true>();
+    if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
+    const u32 saved_id = static_cast<u32>(saved_combined.size());
+    auto &dst = saved_combined.emplace_back();
+    std::memcpy(dst.data(), gSP.matrix.combined, sizeof(dst));
+
+    for (u32 s = 0; s < 80; ++s)
+    {
+        if (emu_slots[s].state == EmuSlotState::PendingOp && emu_slots[s].mtx_ref == boundary_op)
+        {
+            emu_slots[s].state = EmuSlotState::SavedCombined;
+            emu_slots[s].mtx_ref = saved_id;
+        }
+    }
+}
+
+static void materialize_mtx_up_to(u32 target_op)
+{
+    while (applied_mtx_ops < target_op)
+    {
+        const auto &op = pending_mtx_ops[applied_mtx_ops];
+        if (op.has_vtx_before) save_dependent_slots(applied_mtx_ops);
+        gSP_ApplyMatrixOp(gSP.matrix.modelView, gSP.matrix.projection, gSP.matrix.combined, gSP.matrix.modelViewi,
+            gSP.matrix.stackSize, gSP.changed, gSP.matrix.billboard, op.kind, op.param, op.index_or_count, op.data,
+            pending_mtx_bytes.data());
+        ++applied_mtx_ops;
+    }
+}
+
+static void materialize_slot_range(u32 first, u32 last_inclusive)
+{
+    u32 max_op = applied_mtx_ops;
+    bool need_any = false;
+    for (u32 i = first; i <= last_inclusive; ++i)
+    {
+        if (emu_slots[i].state != EmuSlotState::Materialized)
+        {
+            need_any = true;
+            if (emu_slots[i].state == EmuSlotState::PendingOp && emu_slots[i].mtx_ref > max_op)
+                max_op = emu_slots[i].mtx_ref;
+        }
+    }
+    if (!need_any) return;
+
+    materialize_mtx_up_to(max_op);
+
+    bool combined_ready = (gSP.changed & CHANGED_MATRIX) == 0;
+    for (u32 i = first; i <= last_inclusive; ++i)
+    {
+        auto &slot = emu_slots[i];
+        if (slot.state == EmuSlotState::Materialized) continue;
+
+        const f32(*mtx)[4];
+        if (slot.state == EmuSlotState::SavedCombined)
+        {
+            mtx = reinterpret_cast<const f32(*)[4]>(saved_combined[slot.mtx_ref].data());
+        }
+        else
+        {
+            if (!combined_ready)
+            {
+                gSPCombineMatrices();
+                combined_ready = true;
+            }
+            mtx = gSP.matrix.combined;
+        }
+
+        transform_emu_position(gSP.vertices[i], slot.x, slot.y, slot.z, slot.depth_enabled != 0, mtx, false);
+        slot.state = EmuSlotState::Materialized;
+    }
+}
+
+static void enqueue_mtx_op(MatrixOpKind kind, u8 param, u16 index_or_count, u32 data, const u8 *raw64 = nullptr)
+{
+    u32 op_data = data;
+    if (raw64)
+    {
+        op_data = static_cast<u32>(pending_mtx_bytes.size());
+        pending_mtx_bytes.insert(pending_mtx_bytes.end(), raw64, raw64 + 64);
+    }
+    pending_mtx_ops.push_back({kind, param, index_or_count, op_data, vtx_loaded_at_current_op});
+    vtx_loaded_at_current_op = false;
+}
+
+void gSP_ResetLazy()
+{
+    pending_mtx_ops.clear();
+    pending_mtx_bytes.clear();
+    saved_combined.clear();
+    applied_mtx_ops = 0;
+    vtx_loaded_at_current_op = false;
+    projection_pending = false;
+    std::memset(emu_slots, 0, sizeof(emu_slots));
+}
+
+void gSP_BeginTask()
+{
+    pending_mtx_ops.clear();
+    pending_mtx_bytes.clear();
+    saved_combined.clear();
+    applied_mtx_ops = 0;
+    vtx_loaded_at_current_op = false;
+    projection_pending = false;
+    std::memset(emu_slots, 0, sizeof(emu_slots));
+
+    gSP.matrix.modelViewi = 0;
+    gSP.changed |= CHANGED_MATRIX;
+    mat_cpy(gSP.matrix.modelView[0], identityMatrix);
+}
+
+void gSP_EndTask()
+{
+    if (projection_pending)
+    {
+        while (applied_mtx_ops < pending_mtx_ops.size())
+        {
+            const auto &op = pending_mtx_ops[applied_mtx_ops++];
+            if (op.kind == MatrixOpKind::Matrix && (op.param & CANON_MTX_PROJECTION))
+            {
+                gSP_ApplyMatrixOp(gSP.matrix.modelView, gSP.matrix.projection, gSP.matrix.combined,
+                    gSP.matrix.modelViewi, gSP.matrix.stackSize, gSP.changed, gSP.matrix.billboard, op.kind, op.param,
+                    op.index_or_count, op.data, pending_mtx_bytes.data());
+            }
+            else if (op.kind == MatrixOpKind::DMAMatrix)
+            {
+                mat_cpy(gSP.matrix.projection, identityMatrix);
+                gSP.changed |= CHANGED_MATRIX;
+            }
+            else if (op.kind == MatrixOpKind::SetBillboard)
+            {
+                gSP.matrix.billboard = op.param;
+            }
+        }
+    }
+    pending_mtx_ops.clear();
+    pending_mtx_bytes.clear();
+    saved_combined.clear();
+    applied_mtx_ops = 0;
+    vtx_loaded_at_current_op = false;
+    projection_pending = false;
+}
+
+void gSPLoadUcodeEx(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
+{
+    RSP.PCi = 0;
+    enqueue_mtx_op(MatrixOpKind::ResetModelView0, 0, 0, 0);
+    Draw_MatrixOp(MatrixOpKind::ResetModelView0);
+    gSP.status[0] = gSP.status[1] = gSP.status[2] = gSP.status[3] = 0;
+
+    if ((((uc_start & 0x1FFFFFFF) + 4096) > RDRAMSize) ||
+        (((uc_dstart & 0x1FFFFFFF) + std::max<u32>(2048, uc_dsize)) > RDRAMSize))
+    {
+        RSP.halt = TRUE;
+        return;
+    }
+
+    MicrocodeInfo *ucode = GBI_DetectMicrocode(uc_start, uc_dstart, uc_dsize);
+
+    if (ucode->type != NONE)
+        GBI_MakeCurrent(ucode);
     else
-        load.template operator()<false>();
+        RSP.halt = TRUE;
 }
 
 void gSPNoOp()
 {
-    DebugMsg(L"gSPNoOp();\n");
 }
 
 void gSPMatrix(u32 matrix, u8 param)
 {
-    f32 mtx[4][4];
-    u32 address = RSP_SegmentToPhysical(matrix);
+    const u32 address = RSP_SegmentToPhysical(matrix);
+    if (address + 64 > RDRAMSize) return;
 
-    if (address + 64 > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load matrix from invalid address\n");
-        DebugMsg(L"gSPMatrix( 0x%08X, %s | %s | %s );\n", matrix,
-            (param & G_MTX_PROJECTION) ? "G_MTX_PROJECTION" : "G_MTX_MODELVIEW",
-            (param & G_MTX_LOAD) ? "G_MTX_LOAD" : "G_MTX_MUL", (param & G_MTX_PUSH) ? "G_MTX_PUSH" : "G_MTX_NOPUSH");
-        return;
-    }
+    const u8 canon = ((param & G_MTX_PROJECTION) ? CANON_MTX_PROJECTION : 0) |
+                     ((param & G_MTX_LOAD) ? CANON_MTX_LOAD : 0) | ((param & G_MTX_PUSH) ? CANON_MTX_PUSH : 0);
+    if (canon & CANON_MTX_PROJECTION) projection_pending = true;
 
-    RSP_LoadMatrix(mtx, address);
-
-    if (param & G_MTX_PROJECTION)
-    {
-        if (param & G_MTX_LOAD)
-            mat_cpy(gSP.matrix.projection, mtx);
-        else
-            mat_mul(gSP.matrix.projection, mtx);
-    }
-    else
-    {
-        if ((param & G_MTX_PUSH) && (gSP.matrix.modelViewi < (gSP.matrix.stackSize - 1)))
-        {
-            mat_cpy(gSP.matrix.modelView[gSP.matrix.modelViewi + 1], gSP.matrix.modelView[gSP.matrix.modelViewi]);
-            gSP.matrix.modelViewi++;
-        }
-        else
-        {
-            DebugMsg(L"// Modelview stack overflow\n");
-        }
-
-        if (param & G_MTX_LOAD)
-            mat_cpy(gSP.matrix.modelView[gSP.matrix.modelViewi], mtx);
-        else
-            mat_mul(gSP.matrix.modelView[gSP.matrix.modelViewi], mtx);
-    }
-
-    gSP.changed |= CHANGED_MATRIX;
-
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[0][0], mtx[0][1], mtx[0][2], mtx[0][3]);
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[1][0], mtx[1][1], mtx[1][2], mtx[1][3]);
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[2][0], mtx[2][1], mtx[2][2], mtx[2][3]);
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[3][0], mtx[3][1], mtx[3][2], mtx[3][3]);
-    DebugMsg(L"gSPMatrix( 0x%08X, %s | %s | %s );\n", matrix,
-        (param & G_MTX_PROJECTION) ? "G_MTX_PROJECTION" : "G_MTX_MODELVIEW",
-        (param & G_MTX_LOAD) ? "G_MTX_LOAD" : "G_MTX_MUL", (param & G_MTX_PUSH) ? "G_MTX_PUSH" : "G_MTX_NOPUSH");
+    const u8 *raw64 = RDRAM + address;
+    enqueue_mtx_op(MatrixOpKind::Matrix, canon, 0, 0, raw64);
+    Draw_MatrixBytes(MatrixOpKind::Matrix, canon, 0, raw64);
 }
 
 void gSPDMAMatrix(u32 matrix, u8 index, u8 multiply)
 {
-    f32 mtx[4][4];
-    u32 address = gSP.DMAOffsets.mtx + RSP_SegmentToPhysical(matrix);
+    const u32 address = gSP.DMAOffsets.mtx + RSP_SegmentToPhysical(matrix);
+    if (address + 64 > RDRAMSize) return;
 
-    if (address + 64 > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load matrix from invalid address\n");
-        DebugMsg(L"gSPDMAMatrix( 0x%08X, %i, %s );\n", matrix, index, multiply ? "TRUE" : "FALSE");
-        return;
-    }
-
-    RSP_LoadMatrix(mtx, address);
-
-    gSP.matrix.modelViewi = index;
-
-    if (multiply)
-    {
-        mat_cpy(gSP.matrix.modelView[gSP.matrix.modelViewi], gSP.matrix.modelView[0]);
-        mat_mul(gSP.matrix.modelView[gSP.matrix.modelViewi], mtx);
-    }
-    else
-        mat_cpy(gSP.matrix.modelView[gSP.matrix.modelViewi], mtx);
-
-    mat_cpy(gSP.matrix.projection, identityMatrix);
-
-    gSP.changed |= CHANGED_MATRIX;
-
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[0][0], mtx[0][1], mtx[0][2], mtx[0][3]);
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[1][0], mtx[1][1], mtx[1][2], mtx[1][3]);
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[2][0], mtx[2][1], mtx[2][2], mtx[2][3]);
-    DebugMsg(L"// %12.6f %12.6f %12.6f %12.6f\n", mtx[3][0], mtx[3][1], mtx[3][2], mtx[3][3]);
-    DebugMsg(L"gSPDMAMatrix( 0x%08X, %i, %s );\n", matrix, index, multiply ? "TRUE" : "FALSE");
+    projection_pending = true;
+    const u8 *raw64 = RDRAM + address;
+    enqueue_mtx_op(MatrixOpKind::DMAMatrix, multiply, index, 0, raw64);
+    Draw_MatrixBytes(MatrixOpKind::DMAMatrix, multiply, index, raw64);
 }
 
-void gSPViewport(u32 v)
+void gSPViewport(u32 v, bool f3dex3)
 {
-    DrawList_StateChanged();
-    u32 address = RSP_SegmentToPhysical(v);
-
-    if ((address + 16) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load viewport from invalid address\n");
-        DebugMsg(L"gSPViewport( 0x%08X );\n", v);
-        return;
-    }
+    const u32 address = RSP_SegmentToPhysical(v);
+    if ((address + 16) > RDRAMSize) return;
 
     gSP.viewport.vscale[0] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 2], 2);
     gSP.viewport.vscale[1] = _FIXED2FLOAT(*(s16 *)&RDRAM[address], 2);
-    gSP.viewport.vscale[2] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 6], 10); // * 0.00097847357f;
+    gSP.viewport.vscale[2] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 6], 10);
     gSP.viewport.vscale[3] = *(s16 *)&RDRAM[address + 4];
     gSP.viewport.vtrans[0] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 10], 2);
     gSP.viewport.vtrans[1] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 8], 2);
-    gSP.viewport.vtrans[2] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 14], 10); // * 0.00097847357f;
+    gSP.viewport.vtrans[2] = _FIXED2FLOAT(*(s16 *)&RDRAM[address + 14], 10);
     gSP.viewport.vtrans[3] = *(s16 *)&RDRAM[address + 12];
+
+    if (f3dex3)
+    {
+        gSP.viewport.vscale[1] = -gSP.viewport.vscale[1];
+        gSP.viewport.vscale[2] /= 32.0f;
+        gSP.viewport.vtrans[2] /= 32.0f;
+    }
 
     gSP.viewport.x = gSP.viewport.vtrans[0] - gSP.viewport.vscale[0];
     gSP.viewport.y = gSP.viewport.vtrans[1] - gSP.viewport.vscale[1];
     gSP.viewport.width = gSP.viewport.vscale[0] * 2;
     gSP.viewport.height = gSP.viewport.vscale[1] * 2;
     gSP.viewport.nearz = gSP.viewport.vtrans[2] - gSP.viewport.vscale[2];
-    gSP.viewport.farz = (gSP.viewport.vtrans[2] + gSP.viewport.vscale[2]);
+    gSP.viewport.farz = gSP.viewport.vtrans[2] + gSP.viewport.vscale[2];
 
     gSP.changed |= CHANGED_VIEWPORT;
-
-    DebugMsg(L"gSPViewport( 0x%08X );\n", v);
+    Draw_StateBlob(StateDeltaKind::Viewport, &gSP.viewport, sizeof(gSP.viewport));
 }
 
 void gSPForceMatrix(u32 mptr)
 {
-    u32 address = RSP_SegmentToPhysical(mptr);
+    const u32 address = RSP_SegmentToPhysical(mptr);
+    if (address + 64 > RDRAMSize) return;
 
-    if (address + 64 > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load from invalid address");
-        DebugMsg(L"gSPForceMatrix( 0x%08X );\n", mptr);
-        return;
-    }
+    const u8 *raw64 = RDRAM + address;
+    enqueue_mtx_op(MatrixOpKind::ForceMatrix, 0, 0, 0, raw64);
+    Draw_MatrixBytes(MatrixOpKind::ForceMatrix, 0, 0, raw64);
+}
 
-    RSP_LoadMatrix(gSP.matrix.combined, RSP_SegmentToPhysical(mptr));
+void gSPSetBillboard(u32 billboard)
+{
+    projection_pending = true;
+    enqueue_mtx_op(MatrixOpKind::SetBillboard, static_cast<u8>(billboard), 0, 0);
+    Draw_MatrixOp(MatrixOpKind::SetBillboard, static_cast<u8>(billboard));
+}
 
-    gSP.changed &= ~CHANGED_MATRIX;
-
-    DebugMsg(L"gSPForceMatrix( 0x%08X );\n", mptr);
+void gSPSetModelViewIndex(u32 index)
+{
+    enqueue_mtx_op(MatrixOpKind::SetModelViewIndex, 0, static_cast<u16>(index), 0);
+    Draw_MatrixOp(MatrixOpKind::SetModelViewIndex, 0, static_cast<u16>(index));
 }
 
 void gSPLight(u32 l, s32 n)
 {
     n--;
-    u32 address = RSP_SegmentToPhysical(l);
-
-    if ((address + sizeof(Light)) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load light from invalid address\n");
-        DebugMsg(L"gSPLight( 0x%08X, LIGHT_%i );\n", l, n);
-        return;
-    }
-
-    auto light = (Light *)&RDRAM[address];
+    const u32 address = RSP_SegmentToPhysical(l);
+    if ((address + sizeof(Light)) > RDRAMSize) return;
 
     if (n >= 0 && n < LIGHT_8)
     {
-        auto &dst = gSP.lights[n];
-        dst.color[0] = light->r * 0.0039215689f;
-        dst.color[1] = light->g * 0.0039215689f;
-        dst.color[2] = light->b * 0.0039215689f;
-
-        const auto direction = _mm_set_ps(0.0f, light->z, light->y, light->x);
-        _mm_store_ps(dst.direction, vec_normalize(direction));
+        const auto *light = reinterpret_cast<const Light *>(&RDRAM[address]);
+        g_raw_lights[n] = {light->r, light->g, light->b, light->x, light->y, light->z};
+        Draw_LightOp(
+            LightOpKind::Light, static_cast<u8>(n), light->r, light->g, light->b, light->x, light->y, light->z);
     }
-
-    DebugMsg(L"// x = %2.6f    y = %2.6f    z = %2.6f\n", _FIXED2FLOAT(light->x, 7), _FIXED2FLOAT(light->y, 7),
-        _FIXED2FLOAT(light->z, 7));
-    DebugMsg(L"// r = %3i    g = %3i   b = %3i\n", light->r, light->g, light->b);
-    DebugMsg(L"gSPLight( 0x%08X, LIGHT_%i );\n", l, n);
 }
 
 void gSPLookAt(u32 l)
 {
 }
 
-static __m128 decode_vertex(SPVertex &dst, const auto *vertex, const u8 *abgr, const VertexBatch &batch)
+static bool is_billboard_active()
 {
-    dst.s = _FIXED2FLOAT(vertex->s, 5);
-    dst.t = _FIXED2FLOAT(vertex->t, 5);
+    // If SetBillboard ops are pending, materialize to observe exact billboard flag (only used by DKR).
+    if (gSP.matrix.billboard) return true;
+    for (u32 i = applied_mtx_ops; i < pending_mtx_ops.size(); ++i)
+        if (pending_mtx_ops[i].kind == MatrixOpKind::SetBillboard) return true;
+    return false;
+}
 
-    if (!batch.lightingEnabled)
+static void record_emu_vertex_positions(u32 v0, u32 n, const Vertex *vertices)
+{
+    const u8 depth_enabled = (gSP.geometryMode & G_ZBUFFER) ? 1 : 0;
+    if (is_billboard_active()) [[unlikely]]
     {
-        const auto color = _mm_cvtepu8_epi32(_mm_loadu_si32(abgr));
-        const auto rgba = _mm_shuffle_epi32(color, _MM_SHUFFLE(0, 1, 2, 3));
-        _mm_storeu_ps(&dst.r, _mm_mul_ps(_mm_cvtepi32_ps(rgba), _mm_set1_ps(0.0039215689f)));
-    }
-    else
-    {
-        dst.a = abgr[0] * 0.0039215689f;
-        if (batch.applyLighting)
-            light_vertex(dst, static_cast<s8>(abgr[3]), static_cast<s8>(abgr[2]), static_cast<s8>(abgr[1]));
+        materialize_mtx_up_to(static_cast<u32>(pending_mtx_ops.size()));
+        if (gSP.matrix.billboard)
+        {
+            if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
+            if (v0 != 0 && emu_slots[0].state != EmuSlotState::Materialized) materialize_slot_range(0, 0);
+            for (u32 i = 0; i < n; ++i)
+            {
+                transform_emu_position(gSP.vertices[v0 + i], vertices[i].x, vertices[i].y, vertices[i].z,
+                    depth_enabled != 0, gSP.matrix.combined, true);
+                emu_slots[v0 + i].state = EmuSlotState::Materialized;
+            }
+            return;
+        }
     }
 
-    // Both vertex formats start with y, x, flag/index, z. The transform consumes only xyz.
-    const auto packed = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(vertex));
-    const auto xyz = _mm_shufflelo_epi16(packed, _MM_SHUFFLE(2, 3, 0, 1));
-    return _mm_cvtepi32_ps(_mm_cvtepi16_epi32(xyz));
+    const u32 op_index = static_cast<u32>(pending_mtx_ops.size());
+    for (u32 i = 0; i < n; ++i)
+    {
+        emu_slots[v0 + i] = {
+            vertices[i].x, vertices[i].y, vertices[i].z, depth_enabled, EmuSlotState::PendingOp, op_index};
+    }
+    vtx_loaded_at_current_op = true;
 }
 
 void gSPVertex(u32 v, u32 n, u32 v0)
 {
-    u32 address = RSP_SegmentToPhysical(v);
-
-    if ((address + sizeof(Vertex) * n) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load vertices from invalid address\n");
-        DebugMsg(L"gSPVertex( 0x%08X, %i, %i );\n", v, n, v0);
-        return;
-    }
-
-    const auto *vertices = reinterpret_cast<const Vertex *>(&RDRAM[address]);
+    const u32 address = RSP_SegmentToPhysical(v);
+    if ((address + sizeof(Vertex) * n) > RDRAMSize) return;
 
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        load_vertex_batch(v0, n, [vertices](SPVertex &dst, u32 i, const VertexBatch &batch) {
-            const auto *vertex = &vertices[i];
-            dst.flag = vertex->flag;
-
-            DebugMsg(L"// x = %6i    y = %6i    z = %6i \n", vertex->x, vertex->y, vertex->z);
-            DebugMsg(L"// s = %5.5f    t = %5.5f    flag = %i \n", vertex->s, vertex->t, vertex->flag);
-
-            if (batch.lightingEnabled)
-            {
-                DebugMsg(L"// nx = %2.6f    ny = %2.6f    nz = %2.6f\n", _FIXED2FLOAT(vertex->normal.x, 7),
-                    _FIXED2FLOAT(vertex->normal.y, 7), _FIXED2FLOAT(vertex->normal.z, 7));
-            }
-            else
-            {
-                DebugMsg(L"// r = %3u    g = %3u    b = %3u    a = %3u\n", vertex->color.r, vertex->color.g,
-                    vertex->color.b, vertex->color.a);
-            }
-
-            return decode_vertex(dst, vertex, reinterpret_cast<const u8 *>(&vertex->color), batch);
-        });
+        const auto *vertices = reinterpret_cast<const Vertex *>(&RDRAM[address]);
+        Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), vertices);
+        record_emu_vertex_positions(v0, n, vertices);
     }
-    else
-        DebugMsg(L"// Attempting to load vertices past vertex buffer size\n");
-
-    DebugMsg(L"gSPVertex( 0x%08X, %i, %i );\n", v, n, v0);
 }
 
 void gSPCIVertex(u32 v, u32 n, u32 v0)
 {
-    u32 address = RSP_SegmentToPhysical(v);
-
-    if ((address + sizeof(PDVertex) * n) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load vertices from invalid address\n");
-        DebugMsg(L"gSPCIVertex( 0x%08X, %i, %i );\n", v, n, v0);
-        return;
-    }
-
-    const auto *vertices = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
+    const u32 address = RSP_SegmentToPhysical(v);
+    if ((address + sizeof(PDVertex) * n) > RDRAMSize) return;
 
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        load_vertex_batch(v0, n, [vertices](SPVertex &dst, u32 i, const VertexBatch &batch) {
-            const auto *vertex = &vertices[i];
+        const auto *vertices = reinterpret_cast<const PDVertex *>(&RDRAM[address]);
+        Vertex packed[80];
+        for (u32 i = 0; i < n; ++i)
+        {
+            const auto &src = vertices[i];
+            auto &dst = packed[i];
+            dst.y = src.y;
+            dst.x = src.x;
             dst.flag = 0;
-            const u8 *color = &RDRAM[gSP.vertexColorBase + (vertex->ci & 0xff)];
-            return decode_vertex(dst, vertex, color, batch);
-        });
+            dst.z = src.z;
+            dst.t = src.t;
+            dst.s = src.s;
+            std::memcpy(&dst.color, &RDRAM[gSP.vertexColorBase + (src.ci & 0xff)], 4);
+        }
+        Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), packed);
+        record_emu_vertex_positions(v0, n, packed);
     }
-    else
-        DebugMsg(L"// Attempting to load vertices past vertex buffer size\n");
-
-    DebugMsg(L"gSPCIVertex( 0x%08X, %i, %i );\n", v, n, v0);
 }
 
 void gSPDMAVertex(u32 v, u32 n, u32 v0)
 {
-    u32 address = gSP.DMAOffsets.vtx + RSP_SegmentToPhysical(v);
-
-    if ((address + 10 * n) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load vertices from invalid address\n");
-        DebugMsg(L"gSPDMAVertex( 0x%08X, %i, %i );\n", v, n, v0);
-        return;
-    }
+    const u32 address = gSP.DMAOffsets.vtx + RSP_SegmentToPhysical(v);
+    if ((address + 10 * n) > RDRAMSize) return;
 
     if (v0 < 80 && n < 80 - v0)
     {
         if (!n) return;
-        load_vertex_batch(v0, n, [address](SPVertex &dst, u32 i, const VertexBatch &batch) {
+        Vertex packed[80];
+        for (u32 i = 0; i < n; ++i)
+        {
             const u32 src = address + 10 * i;
-
-            dst.a = RDRAM[(src + 9) ^ 3] * 0.0039215689f;
-
-            if (!batch.lightingEnabled)
-            {
-                dst.r = RDRAM[(src + 6) ^ 3] * 0.0039215689f;
-                dst.g = RDRAM[(src + 7) ^ 3] * 0.0039215689f;
-                dst.b = RDRAM[(src + 8) ^ 3] * 0.0039215689f;
-            }
-            else if (batch.applyLighting)
-                light_vertex(
-                    dst, *(s8 *)&RDRAM[(src + 6) ^ 3], *(s8 *)&RDRAM[(src + 7) ^ 3], *(s8 *)&RDRAM[(src + 8) ^ 3]);
-
-            return _mm_set_ps(
-                0.0f, *(s16 *)&RDRAM[(src + 4) ^ 2], *(s16 *)&RDRAM[(src + 2) ^ 2], *(s16 *)&RDRAM[src ^ 2]);
-        });
+            auto &dst = packed[i];
+            dst.x = *reinterpret_cast<const s16 *>(&RDRAM[src ^ 2]);
+            dst.y = *reinterpret_cast<const s16 *>(&RDRAM[(src + 2) ^ 2]);
+            dst.z = *reinterpret_cast<const s16 *>(&RDRAM[(src + 4) ^ 2]);
+            dst.flag = 0;
+            dst.s = 0;
+            dst.t = 0;
+            dst.color.r = RDRAM[(src + 6) ^ 3];
+            dst.color.g = RDRAM[(src + 7) ^ 3];
+            dst.color.b = RDRAM[(src + 8) ^ 3];
+            dst.color.a = RDRAM[(src + 9) ^ 3];
+        }
+        Draw_LoadVertices(static_cast<u8>(v0), static_cast<u8>(n), packed);
+        record_emu_vertex_positions(v0, n, packed);
     }
-    else
-        DebugMsg(L"// Attempting to load vertices past vertex buffer size\n");
-
-    DebugMsg(L"gSPDMAVertex( 0x%08X, %i, %i );\n", v, n, v0);
 }
 
 void gSPDisplayList(u32 dl)
 {
-    u32 address = RSP_SegmentToPhysical(dl);
-
-    if ((address + 8) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load display list from invalid address\n");
-        DebugMsg(L"gSPDisplayList( 0x%08X );\n", dl);
-        return;
-    }
+    const u32 address = RSP_SegmentToPhysical(dl);
+    if ((address + 8) > RDRAMSize) return;
 
     if (RSP.PCi < (GBI.PCStackSize - 1))
     {
-        DebugMsg(L"\n");
-        DebugMsg(L"gSPDisplayList( 0x%08X );\n", dl);
         RSP.PCi++;
         RSP.PC[RSP.PCi] = address;
-    }
-    else
-    {
-        DebugMsg(L"// PC stack overflow\n");
-        DebugMsg(L"gSPDisplayList( 0x%08X );\n", dl);
     }
 }
 
 void gSPDMADisplayList(u32 dl, u32 n)
 {
-    if ((dl + (n << 3)) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load display list from invalid address\n");
-        DebugMsg(L"gSPDMADisplayList( 0x%08X, %i );\n", dl, n);
-        return;
-    }
+    if ((dl + (n << 3)) > RDRAMSize) return;
 
-    u32 curDL = RSP.PC[RSP.PCi];
-
+    const u32 curDL = RSP.PC[RSP.PCi];
     RSP.PC[RSP.PCi] = RSP_SegmentToPhysical(dl);
+    const auto *cmds = DrawList_IsRecording() ? GBI.cmd : GBI.cmd_headless;
 
     while ((RSP.PC[RSP.PCi] - dl) < (n << 3))
     {
-        if ((RSP.PC[RSP.PCi] + 8) > RDRAMSize)
-        {
-            DebugMsg(L"ATTEMPTING TO EXECUTE RSP COMMAND AT INVALID RDRAM LOCATION\n");
-            break;
-        }
+        if ((RSP.PC[RSP.PCi] + 8) > RDRAMSize) break;
 
-        u32 w0 = *(u32 *)&RDRAM[RSP.PC[RSP.PCi]];
-        u32 w1 = *(u32 *)&RDRAM[RSP.PC[RSP.PCi] + 4];
-
-        DebugMsg(L"0x%08lX: CMD=0x%02lX W0=0x%08lX W1=0x%08lX\n", RSP.PC[RSP.PCi], _SHIFTR(w0, 24, 8), w0, w1);
-
+        const u32 w0 = *reinterpret_cast<const u32 *>(&RDRAM[RSP.PC[RSP.PCi]]);
+        const u32 w1 = *reinterpret_cast<const u32 *>(&RDRAM[RSP.PC[RSP.PCi] + 4]);
         RSP.PC[RSP.PCi] += 8;
-
-        GBI.cmd[_SHIFTR(w0, 24, 8)](w0, w1);
+        cmds[_SHIFTR(w0, 24, 8)](w0, w1);
     }
 
     RSP.PC[RSP.PCi] = curDL;
-
-    DebugMsg(L"gSPDMADisplayList( 0x%08X, %i );\n", dl, n);
 }
 
 void gSPBranchList(u32 dl)
 {
-    u32 address = RSP_SegmentToPhysical(dl);
-
-    if ((address + 8) > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to branch to display list at invalid address\n");
-        DebugMsg(L"gSPBranchList( 0x%08X );\n", dl);
-        return;
-    }
-
-    DebugMsg(L"gSPBranchList( 0x%08X );\n", dl);
+    const u32 address = RSP_SegmentToPhysical(dl);
+    if ((address + 8) > RDRAMSize) return;
 
     RSP.PC[RSP.PCi] = address;
 }
 
 void gSPBranchLessZ(u32 branchdl, u32 vtx, f32 zval)
 {
-    u32 address = RSP_SegmentToPhysical(branchdl);
+    const u32 address = RSP_SegmentToPhysical(branchdl);
+    if ((address + 8) > RDRAMSize) return;
 
-    if ((address + 8) > RDRAMSize)
-    {
-        DebugMsg(L"// Specified display list at invalid address\n");
-        DebugMsg(L"gSPBranchLessZ( 0x%08X, %i, %i );\n", branchdl, vtx, zval);
-        return;
-    }
-
+    if (vtx < 80) materialize_slot_range(vtx, vtx);
     if (gSP.vertices[vtx].z <= zval) RSP.PC[RSP.PCi] = address;
-
-    DebugMsg(L"gSPBranchLessZ( 0x%08X, %i, %i );\n", branchdl, vtx, zval);
 }
 
 void gSPSetDMAOffsets(u32 mtxoffset, u32 vtxoffset)
 {
     gSP.DMAOffsets.mtx = mtxoffset;
     gSP.DMAOffsets.vtx = vtxoffset;
-
-    DebugMsg(L"gSPSetDMAOffsets( 0x%08X, 0x%08X );\n", mtxoffset, vtxoffset);
 }
 
 void gSPSetVertexColorBase(u32 base)
 {
     gSP.vertexColorBase = RSP_SegmentToPhysical(base);
-
-    DebugMsg(L"gSPSetVertexColorBase( 0x%08X );\n", base);
 }
 
 void gSPSprite2DBase(u32 base)
 {
 }
 
-template <bool Recording> static void submit_triangle(s32 v0, s32 v1, s32 v2)
+static inline void submit_triangle_record(s32 v0, s32 v1, s32 v2)
 {
-    auto *const depth = depthBuffer.current;
-    if constexpr (!Recording)
-    {
-        if (!depth || !depth->cleared) return;
-    }
-
     if (u32(v0) < 80 && u32(v1) < 80 && u32(v2) < 80)
     {
-        const auto clip = gSP.vertices[v0].clip & gSP.vertices[v1].clip & gSP.vertices[v2].clip;
-        if (clip & (CLIP_BOTTOM | CLIP_TOP | CLIP_FAR | CLIP_BEHIND_EYE)) return;
-
-        if constexpr (Recording)
-        {
-            const auto mode = GBI.current->NoN ? DrawTriangleMode::ClampNearPlane : DrawTriangleMode::Normal;
-            Draw_RecordTriangle(v0, v1, v2, mode);
-        }
-
-        if (clip & (CLIP_LEFT | CLIP_RIGHT)) return;
+        const auto mode = GBI.current->NoN ? DrawTriangleMode::ClampNearPlane : DrawTriangleMode::Normal;
+        Draw_RecordTriangle(static_cast<u8>(v0), static_cast<u8>(v1), static_cast<u8>(v2), mode);
     }
-    else
-        DebugMsg(L"// Vertex index out of range\n");
+}
 
-    if (depth) depth->cleared = FALSE;
+static void submit_triangle_noop(s32, s32, s32)
+{
 }
 
 SPTriangleHandler gSPSelectTriangleHandler()
 {
-    return DrawList_IsRecording() ? submit_triangle<true> : submit_triangle<false>;
-}
-
-template <size_t Count> static void submit_triangles(const s32 (&triangles)[Count][3])
-{
-    const auto submit = [&]<bool Recording>() {
-        for (const auto &v : triangles) submit_triangle<Recording>(v[0], v[1], v[2]);
-    };
-
-    if (DrawList_IsRecording())
-        submit.template operator()<true>();
-    else
-        submit.template operator()<false>();
+    return DrawList_IsRecording() ? submit_triangle_record : submit_triangle_noop;
 }
 
 void gSP1Triangle(s32 v0, s32 v1, s32 v2, s32 flag)
 {
-    submit_triangles({{v0, v1, v2}});
-
-    DebugMsg(L"gSP1Triangle( %i, %i, %i, %i );\n", v0, v1, v2, flag);
+    if (!DrawList_IsRecording()) return;
+    submit_triangle_record(v0, v1, v2);
 }
 
 void gSP2Triangles(s32 v00, s32 v01, s32 v02, s32 flag0, s32 v10, s32 v11, s32 v12, s32 flag1)
 {
-    submit_triangles({{v00, v01, v02}, {v10, v11, v12}});
-
-    DebugMsg(L"gSP2Triangles( %i, %i, %i, %i,\n", v00, v01, v02, flag0);
-    DebugMsg(L"               %i, %i, %i, %i );\n", v10, v11, v12, flag1);
+    if (!DrawList_IsRecording()) return;
+    submit_triangle_record(v00, v01, v02);
+    submit_triangle_record(v10, v11, v12);
 }
 
 void gSP4Triangles(
     s32 v00, s32 v01, s32 v02, s32 v10, s32 v11, s32 v12, s32 v20, s32 v21, s32 v22, s32 v30, s32 v31, s32 v32)
 {
-    submit_triangles({{v00, v01, v02}, {v10, v11, v12}, {v20, v21, v22}, {v30, v31, v32}});
-
-    DebugMsg(L"gSP4Triangles( %i, %i, %i,\n", v00, v01, v02);
-    DebugMsg(L"               %i, %i, %i,\n", v10, v11, v12);
-    DebugMsg(L"               %i, %i, %i,\n", v20, v21, v22);
-    DebugMsg(L"               %i, %i, %i );\n", v30, v31, v32);
+    if (!DrawList_IsRecording()) return;
+    submit_triangle_record(v00, v01, v02);
+    submit_triangle_record(v10, v11, v12);
+    submit_triangle_record(v20, v21, v22);
+    submit_triangle_record(v30, v31, v32);
 }
 
 void gSPDMATriangles(u32 tris, u32 n)
 {
-    u32 address = RSP_SegmentToPhysical(tris);
+    if (!DrawList_IsRecording() || n == 0) return;
 
-    if (address + sizeof(DKRTriangle) * n > RDRAMSize)
-    {
-        DebugMsg(L"// Attempting to load triangles from invalid address\n");
-        DebugMsg(L"gSPDMATriangles( 0x%08X, %i );\n");
-        return;
-    }
+    const u32 address = RSP_SegmentToPhysical(tris);
+    if (address + sizeof(DKRTriangle) * n > RDRAMSize) return;
 
-    auto triangles = (DKRTriangle *)&RDRAM[address];
-    const auto submit = gSPSelectTriangleHandler();
+    const auto *triangles = reinterpret_cast<const DKRTriangle *>(&RDRAM[address]);
+    Draw_DMATriangles(triangles, static_cast<u16>(n));
 
-    for (u32 i = 0; i < n; i++)
-    {
-        DrawList_StateChanged();
-        gSP.geometryMode &= ~G_CULL_BOTH;
-
-        if (!(triangles->flag & 0x40))
-        {
-            if (gSP.viewport.vscale[0] > 0)
-                gSP.geometryMode |= G_CULL_BACK;
-            else
-                gSP.geometryMode |= G_CULL_FRONT;
-        }
-        gSP.changed |= CHANGED_GEOMETRYMODE;
-
-        DrawList_VerticesChanged(triangles->v0);
-        gSP.vertices[triangles->v0].s = _FIXED2FLOAT(triangles->s0, 5);
-        gSP.vertices[triangles->v0].t = _FIXED2FLOAT(triangles->t0, 5);
-
-        DrawList_VerticesChanged(triangles->v1);
-        gSP.vertices[triangles->v1].s = _FIXED2FLOAT(triangles->s1, 5);
-        gSP.vertices[triangles->v1].t = _FIXED2FLOAT(triangles->t1, 5);
-
-        DrawList_VerticesChanged(triangles->v2);
-        gSP.vertices[triangles->v2].s = _FIXED2FLOAT(triangles->s2, 5);
-        gSP.vertices[triangles->v2].t = _FIXED2FLOAT(triangles->t2, 5);
-
-        submit(triangles->v0, triangles->v1, triangles->v2);
-
-        triangles++;
-    }
-
-    DebugMsg(L"gSPDMATriangles( 0x%08X, %i );\n", tris, n);
+    // Keep emu-side geometryMode consistent with the last triangle in case the task ends right after.
+    gSP.geometryMode &= ~G_CULL_BOTH;
+    if (!(triangles[n - 1].flag & 0x40)) gSP.geometryMode |= (gSP.viewport.vscale[0] > 0) ? G_CULL_BACK : G_CULL_FRONT;
 }
 
 void gSP1Quadrangle(s32 v0, s32 v1, s32 v2, s32 v3)
 {
-    submit_triangles({{v0, v1, v2}, {v0, v2, v3}});
-
-    DebugMsg(L"gSP1Quadrangle( %i, %i, %i, %i );\n", v0, v1, v2, v3);
+    if (!DrawList_IsRecording()) return;
+    submit_triangle_record(v0, v1, v2);
+    submit_triangle_record(v0, v2, v3);
 }
 
 bool gSPCullVertices(u32 v0, u32 vn)
 {
     const u32 vertex_count = sizeof(gSP.vertices) / sizeof(gSP.vertices[0]);
     if (v0 >= vertex_count || vn >= vertex_count || v0 > vn) return FALSE;
+
+    materialize_slot_range(v0, vn);
 
     u8 common_clip = CLIP_LEFT | CLIP_RIGHT | CLIP_BOTTOM | CLIP_TOP | CLIP_NEAR | CLIP_FAR;
     for (u32 i = v0; i <= vn; ++i)
@@ -781,73 +782,25 @@ void gSPCullDisplayList(u32 v0, u32 vn)
         if (RSP.PCi > 0)
             RSP.PCi--;
         else
-        {
-            DebugMsg(L"// End of display list, halting execution\n");
             RSP.halt = TRUE;
-        }
-        DebugMsg(L"// Culling display list\n");
-        DebugMsg(L"gSPCullDisplayList( %i, %i );\n\n", v0, vn);
-    }
-    else
-    {
-        DebugMsg(L"// Not culling display list\n");
-        DebugMsg(L"gSPCullDisplayList( %i, %i );\n", v0, vn);
     }
 }
 
 void gSPPopMatrixN(u32 param, u32 num)
 {
-    if (gSP.matrix.modelViewi > num - 1)
-    {
-        gSP.matrix.modelViewi -= num;
-
-        gSP.changed |= CHANGED_MATRIX;
-    }
-    else
-        DebugMsg(L"// Attempting to pop matrix stack below 0\n");
-
-    DebugMsg(L"gSPPopMatrixN( %s, %i );\n",
-        (param == G_MTX_MODELVIEW)    ? "G_MTX_MODELVIEW"
-        : (param == G_MTX_PROJECTION) ? "G_MTX_PROJECTION"
-                                      : "G_MTX_INVALID",
-        num);
+    enqueue_mtx_op(MatrixOpKind::PopMatrix, 0, static_cast<u16>(num), 0);
+    Draw_MatrixOp(MatrixOpKind::PopMatrix, 0, static_cast<u16>(num));
 }
 
 void gSPPopMatrix(u32 param)
 {
-    if (gSP.matrix.modelViewi > 0)
-    {
-        gSP.matrix.modelViewi--;
-
-        gSP.changed |= CHANGED_MATRIX;
-    }
-    else
-        DebugMsg(L"// Attempting to pop matrix stack below 0\n");
-
-    DebugMsg(L"gSPPopMatrix( %s );\n", (param == G_MTX_MODELVIEW)    ? "G_MTX_MODELVIEW"
-                                       : (param == G_MTX_PROJECTION) ? "G_MTX_PROJECTION"
-                                                                     : "G_MTX_INVALID");
+    gSPPopMatrixN(param, 1);
 }
 
 void gSPSegment(s32 seg, s32 base)
 {
-    if (seg > 0xF)
-    {
-        DebugMsg(L"// Attempting to load address into invalid segment\n", SegmentText[seg], base);
-        DebugMsg(L"gSPSegment( %s, 0x%08X );\n", SegmentText[seg], base);
-        return;
-    }
-
-    if (base > RDRAMSize - 1)
-    {
-        DebugMsg(L"// Attempting to load invalid address into segment array\n", SegmentText[seg], base);
-        DebugMsg(L"gSPSegment( %s, 0x%08X );\n", SegmentText[seg], base);
-        return;
-    }
-
+    if (seg > 0xF || base > RDRAMSize - 1) return;
     gSP.segment[seg] = base;
-
-    DebugMsg(L"gSPSegment( %s, 0x%08X );\n", SegmentText[seg], base);
 }
 
 void gSPClipRatio(u32 r)
@@ -856,134 +809,77 @@ void gSPClipRatio(u32 r)
 
 void gSPInsertMatrix(u32 where, u32 num)
 {
-    f32 fraction, integer;
-
-    if (gSP.changed & CHANGED_MATRIX) gSPCombineMatrices();
-
-    if ((where & 0x3) || (where > 0x3C))
-    {
-        DebugMsg(L"// Invalid matrix elements\n");
-        DebugMsg(L"gSPInsertMatrix( 0x%02X, %i );\n", where, num);
-        return;
-    }
-
-    if (where < 0x20)
-    {
-        fraction = modff(gSP.matrix.combined[0][where >> 1], &integer);
-        gSP.matrix.combined[0][where >> 1] = (s16)_SHIFTR(num, 16, 16) + fabs(fraction);
-
-        fraction = modff(gSP.matrix.combined[0][(where >> 1) + 1], &integer);
-        gSP.matrix.combined[0][(where >> 1) + 1] = (s16)_SHIFTR(num, 0, 16) + fabs(fraction);
-    }
-    else
-    {
-        f32 newValue;
-
-        fraction = modff(gSP.matrix.combined[0][(where - 0x20) >> 1], &integer);
-        newValue = integer + _FIXED2FLOAT(_SHIFTR(num, 16, 16), 16);
-
-        // Make sure the sign isn't lost
-        if ((integer == 0.0f) && (fraction != 0.0f)) newValue = newValue * (fraction / fabs(fraction));
-
-        gSP.matrix.combined[0][(where - 0x20) >> 1] = newValue;
-
-        fraction = modff(gSP.matrix.combined[0][((where - 0x20) >> 1) + 1], &integer);
-        newValue = integer + _FIXED2FLOAT(_SHIFTR(num, 0, 16), 16);
-
-        // Make sure the sign isn't lost
-        if ((integer == 0.0f) && (fraction != 0.0f)) newValue = newValue * (fraction / fabs(fraction));
-
-        gSP.matrix.combined[0][((where - 0x20) >> 1) + 1] = newValue;
-    }
-
-    DebugMsg(L"gSPInsertMatrix( %s, %i );\n", MWOMatrixText[where >> 2], num);
+    if ((where & 0x3) || (where > 0x3C)) return;
+    enqueue_mtx_op(MatrixOpKind::InsertMatrix, static_cast<u8>(where), 0, num);
+    Draw_MatrixOp(MatrixOpKind::InsertMatrix, static_cast<u8>(where), 0, num);
 }
 
 void gSPModifyVertex(u32 vtx, u32 where, u32 val)
 {
-    switch (where)
-    {
-    case G_MWO_POINT_RGBA:
-        DrawList_VerticesChanged(vtx);
-        gSP.vertices[vtx].r = _SHIFTR(val, 24, 8) * 0.0039215689f;
-        gSP.vertices[vtx].g = _SHIFTR(val, 16, 8) * 0.0039215689f;
-        gSP.vertices[vtx].b = _SHIFTR(val, 8, 8) * 0.0039215689f;
-        gSP.vertices[vtx].a = _SHIFTR(val, 0, 8) * 0.0039215689f;
-        DebugMsg(L"gSPModifyVertex( %i, %s, 0x%08X );\n", vtx, MWOPointText[(where - 0x10) >> 2], val);
-        break;
-    case G_MWO_POINT_ST:
-        DrawList_VerticesChanged(vtx);
-        gSP.vertices[vtx].s = _FIXED2FLOAT((s16)_SHIFTR(val, 16, 16), 5);
-        gSP.vertices[vtx].t = _FIXED2FLOAT((s16)_SHIFTR(val, 0, 16), 5);
-        DebugMsg(L"gSPModifyVertex( %i, %s, 0x%08X );\n", vtx, MWOPointText[(where - 0x10) >> 2], val);
-        break;
-    case G_MWO_POINT_XYSCREEN:
-        DebugMsg(L"gSPModifyVertex( %i, %s, 0x%08X );\n", vtx, MWOPointText[(where - 0x10) >> 2], val);
-        break;
-    case G_MWO_POINT_ZSCREEN:
-        DebugMsg(L"gSPModifyVertex( %i, %s, 0x%08X );\n", vtx, MWOPointText[(where - 0x10) >> 2], val);
-        break;
-    }
+    if (!DrawList_IsRecording() || vtx >= 80) return;
+    if (where == G_MWO_POINT_RGBA || where == G_MWO_POINT_ST)
+        Draw_ModifyVertex(static_cast<u8>(vtx), static_cast<u8>(where), val);
 }
 
 void gSPNumLights(s32 n)
 {
     if (n >= 0 && n <= LIGHT_8)
+    {
+        if (gSP.numLights == n) return;
         gSP.numLights = n;
-    else
-        DebugMsg(L"// Setting an invalid number of lights\n");
-
-    DebugMsg(L"gSPNumLights( %i );\n", n);
+        Draw_LightOp(LightOpKind::NumLights, static_cast<u8>(n));
+    }
 }
 
 void gSPLightColor(u32 lightNum, u32 packedColor)
 {
     lightNum--;
-
     if (lightNum < LIGHT_8)
     {
-        auto &color = gSP.lights[lightNum].color;
-        color[0] = _SHIFTR(packedColor, 24, 8) * 0.0039215689f;
-        color[1] = _SHIFTR(packedColor, 16, 8) * 0.0039215689f;
-        color[2] = _SHIFTR(packedColor, 8, 8) * 0.0039215689f;
+        const u8 r = static_cast<u8>(_SHIFTR(packedColor, 24, 8));
+        const u8 g = static_cast<u8>(_SHIFTR(packedColor, 16, 8));
+        const u8 b = static_cast<u8>(_SHIFTR(packedColor, 8, 8));
+        g_raw_lights[lightNum].r = r;
+        g_raw_lights[lightNum].g = g;
+        g_raw_lights[lightNum].b = b;
+        Draw_LightOp(LightOpKind::LightColor, static_cast<u8>(lightNum), r, g, b);
     }
-    DebugMsg(L"gSPLightColor( %i, 0x%08X );\n", lightNum, packedColor);
 }
 
 void gSPFogFactor(s16 fm, s16 fo)
 {
-    DrawList_StateChanged();
+    if (gSP.fog.multiplier == fm && gSP.fog.offset == fo) return;
     gSP.fog.multiplier = fm;
     gSP.fog.offset = fo;
-
     gSP.changed |= CHANGED_FOGPOSITION;
-    DebugMsg(L"gSPFogFactor( %i, %i );\n", fm, fo);
+    Draw_StateDelta(
+        StateDeltaKind::FogFactor, 0, 0, (static_cast<u32>(static_cast<u16>(fm)) << 16) | static_cast<u16>(fo));
 }
 
 void gSPPerspNormalize(u16 scale)
 {
-    DebugMsg(L"gSPPerspNormalize( %i );\n", scale);
 }
 
 void gSPTexture(f32 sc, f32 tc, s32 level, s32 tile, s32 on)
 {
-    DrawList_StateChanged();
+    if (sc == 0.0f) sc = 1.0f;
+    if (tc == 0.0f) tc = 1.0f;
+
+    if (gSP.texture.scales == sc && gSP.texture.scalet == tc && gSP.texture.level == level &&
+        gSP.texture.tile == tile && gSP.texture.on == on)
+        return;
+
     gSP.texture.scales = sc;
     gSP.texture.scalet = tc;
-
-    if (gSP.texture.scales == 0.0f) gSP.texture.scales = 1.0f;
-    if (gSP.texture.scalet == 0.0f) gSP.texture.scalet = 1.0f;
-
     gSP.texture.level = level;
     gSP.texture.on = on;
-
     gSP.texture.tile = tile;
     gSP.textureTile[0] = &gDP.tiles[tile];
     gSP.textureTile[1] = &gDP.tiles[(tile < 7) ? (tile + 1) : tile];
-
     gSP.changed |= CHANGED_TEXTURE;
 
-    DebugMsg(L"gSPTexture( %f, %f, %i, %i, %i );\n", sc, tc, level, tile, on);
+    Draw_StateDelta(StateDeltaKind::Texture, static_cast<u8>(tile),
+        static_cast<u16>(((level & 0xFF) << 8) | (on & 0xFF)), std::bit_cast<u32>(sc), std::bit_cast<u32>(tc));
 }
 
 void gSPEndDisplayList()
@@ -991,81 +887,55 @@ void gSPEndDisplayList()
     if (RSP.PCi > 0)
         RSP.PCi--;
     else
-    {
-        DebugMsg(L"// End of display list, halting execution\n");
         RSP.halt = TRUE;
-    }
-
-    DebugMsg(L"gSPEndDisplayList();\n\n");
 }
 
 void gSPGeometryMode(u32 clear, u32 set)
 {
-    DrawList_StateChanged();
-    gSP.geometryMode = (gSP.geometryMode & ~clear) | set;
-
+    const u32 next = (gSP.geometryMode & ~clear) | set;
+    if (next == gSP.geometryMode) return;
+    gSP.geometryMode = next;
     gSP.changed |= CHANGED_GEOMETRYMODE;
-
-    DebugMsg(L"gSPGeometryMode( %s%s%s%s%s%s%s%s%s%s, %s%s%s%s%s%s%s%s%s%s );\n", clear & G_SHADE ? "G_SHADE | " : "",
-        clear & G_LIGHTING ? "G_LIGHTING | " : "", clear & G_SHADING_SMOOTH ? "G_SHADING_SMOOTH | " : "",
-        clear & G_ZBUFFER ? "G_ZBUFFER | " : "", clear & G_TEXTURE_GEN ? "G_TEXTURE_GEN | " : "",
-        clear & G_TEXTURE_GEN_LINEAR ? "G_TEXTURE_GEN_LINEAR | " : "", clear & G_CULL_FRONT ? "G_CULL_FRONT | " : "",
-        clear & G_CULL_BACK ? "G_CULL_BACK | " : "", clear & G_FOG ? "G_FOG | " : "",
-        clear & G_CLIPPING ? "G_CLIPPING" : "", set & G_SHADE ? "G_SHADE | " : "",
-        set & G_LIGHTING ? "G_LIGHTING | " : "", set & G_SHADING_SMOOTH ? "G_SHADING_SMOOTH | " : "",
-        set & G_ZBUFFER ? "G_ZBUFFER | " : "", set & G_TEXTURE_GEN ? "G_TEXTURE_GEN | " : "",
-        set & G_TEXTURE_GEN_LINEAR ? "G_TEXTURE_GEN_LINEAR | " : "", set & G_CULL_FRONT ? "G_CULL_FRONT | " : "",
-        set & G_CULL_BACK ? "G_CULL_BACK | " : "", set & G_FOG ? "G_FOG | " : "", set & G_CLIPPING ? "G_CLIPPING" : "");
+    Draw_StateDelta(StateDeltaKind::GeometryMode, 0, 0, next);
 }
 
 void gSPSetGeometryMode(u32 mode)
 {
-    DrawList_StateChanged();
-    gSP.geometryMode |= mode;
-
+    const u32 next = gSP.geometryMode | mode;
+    if (next == gSP.geometryMode) return;
+    gSP.geometryMode = next;
     gSP.changed |= CHANGED_GEOMETRYMODE;
-    DebugMsg(L"gSPSetGeometryMode( %s%s%s%s%s%s%s%s%s%s );\n", mode & G_SHADE ? "G_SHADE | " : "",
-        mode & G_LIGHTING ? "G_LIGHTING | " : "", mode & G_SHADING_SMOOTH ? "G_SHADING_SMOOTH | " : "",
-        mode & G_ZBUFFER ? "G_ZBUFFER | " : "", mode & G_TEXTURE_GEN ? "G_TEXTURE_GEN | " : "",
-        mode & G_TEXTURE_GEN_LINEAR ? "G_TEXTURE_GEN_LINEAR | " : "", mode & G_CULL_FRONT ? "G_CULL_FRONT | " : "",
-        mode & G_CULL_BACK ? "G_CULL_BACK | " : "", mode & G_FOG ? "G_FOG | " : "",
-        mode & G_CLIPPING ? "G_CLIPPING" : "");
+    Draw_StateDelta(StateDeltaKind::GeometryMode, 0, 0, next);
 }
 
 void gSPClearGeometryMode(u32 mode)
 {
-    DrawList_StateChanged();
-    gSP.geometryMode &= ~mode;
-
+    const u32 next = gSP.geometryMode & ~mode;
+    if (next == gSP.geometryMode) return;
+    gSP.geometryMode = next;
     gSP.changed |= CHANGED_GEOMETRYMODE;
-
-    DebugMsg(L"gSPClearGeometryMode( %s%s%s%s%s%s%s%s%s%s );\n", mode & G_SHADE ? "G_SHADE | " : "",
-        mode & G_LIGHTING ? "G_LIGHTING | " : "", mode & G_SHADING_SMOOTH ? "G_SHADING_SMOOTH | " : "",
-        mode & G_ZBUFFER ? "G_ZBUFFER | " : "", mode & G_TEXTURE_GEN ? "G_TEXTURE_GEN | " : "",
-        mode & G_TEXTURE_GEN_LINEAR ? "G_TEXTURE_GEN_LINEAR | " : "", mode & G_CULL_FRONT ? "G_CULL_FRONT | " : "",
-        mode & G_CULL_BACK ? "G_CULL_BACK | " : "", mode & G_FOG ? "G_FOG | " : "",
-        mode & G_CLIPPING ? "G_CLIPPING" : "");
+    Draw_StateDelta(StateDeltaKind::GeometryMode, 0, 0, next);
 }
 
 void gSPLine3D(s32 v0, s32 v1, s32 flag)
 {
-    Draw_Line(v0, v1, 1.5f);
-
-    DebugMsg(L"gSPLine3D( %i, %i, %i );\n", v0, v1, flag);
+    if (!DrawList_IsRecording() || u32(v0) >= 80 || u32(v1) >= 80) return;
+    Draw_Line(static_cast<u8>(v0), static_cast<u8>(v1), 1.5f);
 }
 
 void gSPLineW3D(s32 v0, s32 v1, s32 wd, s32 flag)
 {
-    Draw_Line(v0, v1, 1.5f + wd * 0.5f);
-    DebugMsg(L"gSPLineW3D( %i, %i, %i, %i );\n", v0, v1, wd, flag);
+    if (!DrawList_IsRecording() || u32(v0) >= 80 || u32(v1) >= 80) return;
+    Draw_Line(static_cast<u8>(v0), static_cast<u8>(v1), 1.5f + wd * 0.5f);
 }
 
 void gSPBgRect1Cyc(u32 bg)
 {
-    u32 address = RSP_SegmentToPhysical(bg);
-    auto objScaleBg = (uObjScaleBg *)&RDRAM[address];
+    if (!DrawList_IsRecording()) return;
 
-    DrawList_StateChanged();
+    const u32 address = RSP_SegmentToPhysical(bg);
+    const auto *objScaleBg = reinterpret_cast<const uObjScaleBg *>(&RDRAM[address]);
+
     gSP.bgImage.address = RSP_SegmentToPhysical(objScaleBg->imagePtr);
     gSP.bgImage.width = objScaleBg->imageW >> 2;
     gSP.bgImage.height = objScaleBg->imageH >> 2;
@@ -1073,83 +943,56 @@ void gSPBgRect1Cyc(u32 bg)
     gSP.bgImage.size = objScaleBg->imageSiz;
     gSP.bgImage.palette = objScaleBg->imagePal;
     gDP.textureMode = TEXTUREMODE_BGIMAGE;
+    Draw_StateBlob(StateDeltaKind::BgImage, &gSP.bgImage, sizeof(gSP.bgImage));
+    Draw_StateDelta(StateDeltaKind::TextureMode, 0, 0, TEXTUREMODE_BGIMAGE);
+    Draw_CaptureBackground();
 
-    f32 imageX = _FIXED2FLOAT(objScaleBg->imageX, 5);
-    f32 imageY = _FIXED2FLOAT(objScaleBg->imageY, 5);
-    f32 imageW = objScaleBg->imageW >> 2;
-    f32 imageH = objScaleBg->imageH >> 2;
+    const f32 imageX = _FIXED2FLOAT(objScaleBg->imageX, 5);
+    const f32 imageY = _FIXED2FLOAT(objScaleBg->imageY, 5);
+    const f32 imageW = objScaleBg->imageW >> 2;
+    const f32 imageH = objScaleBg->imageH >> 2;
 
-    f32 frameX = _FIXED2FLOAT(objScaleBg->frameX, 2);
-    f32 frameY = _FIXED2FLOAT(objScaleBg->frameY, 2);
-    f32 frameW = _FIXED2FLOAT(objScaleBg->frameW, 2);
-    f32 frameH = _FIXED2FLOAT(objScaleBg->frameH, 2);
-    f32 scaleW = _FIXED2FLOAT(objScaleBg->scaleW, 10);
-    f32 scaleH = _FIXED2FLOAT(objScaleBg->scaleH, 10);
+    const f32 frameX = _FIXED2FLOAT(objScaleBg->frameX, 2);
+    const f32 frameY = _FIXED2FLOAT(objScaleBg->frameY, 2);
+    const f32 frameW = _FIXED2FLOAT(objScaleBg->frameW, 2);
+    const f32 frameH = _FIXED2FLOAT(objScaleBg->frameH, 2);
+    const f32 scaleW = _FIXED2FLOAT(objScaleBg->scaleW, 10);
+    const f32 scaleH = _FIXED2FLOAT(objScaleBg->scaleH, 10);
 
-    f32 frameX0 = frameX;
-    f32 frameY0 = frameY;
-    f32 frameS0 = imageX;
-    f32 frameT0 = imageY;
+    const f32 frameX0 = frameX;
+    const f32 frameY0 = frameY;
+    const f32 frameS0 = imageX;
+    const f32 frameT0 = imageY;
 
-    f32 frameX1 = frameX + std::min((imageW - imageX) / scaleW, frameW);
-    f32 frameY1 = frameY + std::min((imageH - imageY) / scaleH, frameH);
-    f32 frameS1 = imageX + std::min((imageW - imageX) * scaleW, frameW * scaleW);
-    f32 frameT1 = imageY + std::min((imageH - imageY) * scaleH, frameH * scaleH);
+    const f32 frameX1 = frameX + std::min((imageW - imageX) / scaleW, frameW);
+    const f32 frameY1 = frameY + std::min((imageH - imageY) / scaleH, frameH);
 
-    gDP.otherMode.cycleType = G_CYC_1CYCLE;
+    gDPSetCycleType(G_CYC_1CYCLE);
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
     gDPTextureRectangle(frameX0, frameY0, frameX1 - 1, frameY1 - 1, 0, frameS0 - 1, frameT0 - 1, scaleW, scaleH);
 
     if ((frameX1 - frameX0) < frameW)
     {
-        f32 frameX2 = frameW - (frameX1 - frameX0) + frameX1;
+        const f32 frameX2 = frameW - (frameX1 - frameX0) + frameX1;
         gDPTextureRectangle(frameX1, frameY0, frameX2 - 1, frameY1 - 1, 0, 0, frameT0, scaleW, scaleH);
     }
 
     if ((frameY1 - frameY0) < frameH)
     {
-        f32 frameY2 = frameH - (frameY1 - frameY0) + frameY1;
+        const f32 frameY2 = frameH - (frameY1 - frameY0) + frameY1;
         gDPTextureRectangle(frameX0, frameY1, frameX1 - 1, frameY2 - 1, 0, frameS0, 0, scaleW, scaleH);
     }
 
     gDPTextureRectangle(0, 0, 319, 239, 0, 0, 0, scaleW, scaleH);
-    /*	u32 line = (u32)(frameS1 - frameS0 + 1) << objScaleBg->imageSiz >> 4;
-        u16 loadHeight;
-        if (objScaleBg->imageFmt == G_IM_FMT_CI)
-            loadHeight = 256 / line;
-        else
-            loadHeight = 512 / line;
-
-        gDPSetTile( objScaleBg->imageFmt, objScaleBg->imageSiz, line, 0, 7, objScaleBg->imagePal, G_TX_CLAMP,
-    G_TX_CLAMP, 0, 0, 0, 0 ); gDPSetTile( objScaleBg->imageFmt, objScaleBg->imageSiz, line, 0, 0, objScaleBg->imagePal,
-    G_TX_CLAMP, G_TX_CLAMP, 0, 0, 0, 0 ); gDPSetTileSize( 0, 0, 0, frameS1 * 4, frameT1 * 4 ); gDPSetTextureImage(
-    objScaleBg->imageFmt, objScaleBg->imageSiz, imageW, objScaleBg->imagePtr );
-
-        gSPTexture( 1.0f, 1.0f, 0, 0, TRUE );
-
-        for (u32 i = 0; i < frameT1 / loadHeight; i++)
-        {
-            //if (objScaleBg->imageLoad == G_BGLT_LOADTILE)
-                gDPLoadTile( 7, frameS0 * 4, (frameT0 + loadHeight * i) * 4, frameS1 * 4, (frameT1 + loadHeight * (i +
-    1) * 4 );
-            //else
-            //{
-    //			gDPSetTextureImage( objScaleBg->imageFmt, objScaleBg->imageSiz, imageW, objScaleBg->imagePtr + (i +
-    imageY) * (imageW << objScaleBg->imageSiz >> 1) + (imageX << objScaleBg->imageSiz >> 1) );
-    //			gDPLoadBlock( 7, 0, 0, (loadHeight * frameW << objScaleBg->imageSiz >> 1) - 1, 0 );
-    // 		}
-
-            gDPTextureRectangle( frameX0, frameY0 + loadHeight * i,
-                frameX1, frameY0 + loadHeight * (i + 1) - 1, 0, 0, 0, 4, 1 );
-        }*/
 }
 
 void gSPBgRectCopy(u32 bg)
 {
-    u32 address = RSP_SegmentToPhysical(bg);
-    auto objBg = (uObjBg *)&RDRAM[address];
+    if (!DrawList_IsRecording()) return;
 
-    DrawList_StateChanged();
+    const u32 address = RSP_SegmentToPhysical(bg);
+    const auto *objBg = reinterpret_cast<const uObjBg *>(&RDRAM[address]);
+
     gSP.bgImage.address = RSP_SegmentToPhysical(objBg->imagePtr);
     gSP.bgImage.width = objBg->imageW >> 2;
     gSP.bgImage.height = objBg->imageH >> 2;
@@ -1157,31 +1000,35 @@ void gSPBgRectCopy(u32 bg)
     gSP.bgImage.size = objBg->imageSiz;
     gSP.bgImage.palette = objBg->imagePal;
     gDP.textureMode = TEXTUREMODE_BGIMAGE;
+    Draw_StateBlob(StateDeltaKind::BgImage, &gSP.bgImage, sizeof(gSP.bgImage));
+    Draw_StateDelta(StateDeltaKind::TextureMode, 0, 0, TEXTUREMODE_BGIMAGE);
+    Draw_CaptureBackground();
 
-    u16 imageX = objBg->imageX >> 5;
-    u16 imageY = objBg->imageY >> 5;
+    const u16 imageX = objBg->imageX >> 5;
+    const u16 imageY = objBg->imageY >> 5;
 
-    s16 frameX = objBg->frameX / 4;
-    s16 frameY = objBg->frameY / 4;
-    u16 frameW = objBg->frameW >> 2;
-    u16 frameH = objBg->frameH >> 2;
+    const s16 frameX = objBg->frameX / 4;
+    const s16 frameY = objBg->frameY / 4;
+    const u16 frameW = objBg->frameW >> 2;
+    const u16 frameH = objBg->frameH >> 2;
 
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
-
     gDPTextureRectangle(frameX, frameY, frameX + frameW - 1, frameY + frameH - 1, 0, imageX, imageY, 4, 1);
 }
 
 void gSPObjRectangle(u32 sp)
 {
-    u32 address = RSP_SegmentToPhysical(sp);
-    auto objSprite = (uObjSprite *)&RDRAM[address];
+    if (!DrawList_IsRecording()) return;
 
-    f32 scaleW = _FIXED2FLOAT(objSprite->scaleW, 10);
-    f32 scaleH = _FIXED2FLOAT(objSprite->scaleH, 10);
-    f32 objX = _FIXED2FLOAT(objSprite->objX, 2);
-    f32 objY = _FIXED2FLOAT(objSprite->objY, 2);
-    u32 imageW = objSprite->imageW >> 2;
-    u32 imageH = objSprite->imageH >> 2;
+    const u32 address = RSP_SegmentToPhysical(sp);
+    const auto *objSprite = reinterpret_cast<const uObjSprite *>(&RDRAM[address]);
+
+    const f32 scaleW = _FIXED2FLOAT(objSprite->scaleW, 10);
+    const f32 scaleH = _FIXED2FLOAT(objSprite->scaleH, 10);
+    const f32 objX = _FIXED2FLOAT(objSprite->objX, 2);
+    const f32 objY = _FIXED2FLOAT(objSprite->objY, 2);
+    const u32 imageW = objSprite->imageW >> 2;
+    const u32 imageH = objSprite->imageH >> 2;
 
     gDPTextureRectangle(objX, objY, objX + imageW / scaleW - 1, objY + imageH / scaleH - 1, 0, 0.0f, 0.0f,
         scaleW * (gDP.otherMode.cycleType == G_CYC_COPY ? 4.0f : 1.0f), scaleH);
@@ -1189,8 +1036,10 @@ void gSPObjRectangle(u32 sp)
 
 void gSPObjLoadTxtr(u32 tx)
 {
-    u32 address = RSP_SegmentToPhysical(tx);
-    auto objTxtr = (uObjTxtr *)&RDRAM[address];
+    if (!DrawList_IsRecording()) return;
+
+    const u32 address = RSP_SegmentToPhysical(tx);
+    const auto *objTxtr = reinterpret_cast<const uObjTxtr *>(&RDRAM[address]);
 
     if ((gSP.status[objTxtr->block.sid >> 2] & objTxtr->block.mask) != objTxtr->block.flag)
     {
@@ -1220,64 +1069,50 @@ void gSPObjLoadTxtr(u32 tx)
 
 void gSPObjSprite(u32 sp)
 {
-    u32 address = RSP_SegmentToPhysical(sp);
-    auto objSprite = (uObjSprite *)&RDRAM[address];
+    if (!DrawList_IsRecording()) return;
 
-    f32 scaleW = _FIXED2FLOAT(objSprite->scaleW, 10);
-    f32 scaleH = _FIXED2FLOAT(objSprite->scaleH, 10);
-    f32 objX = _FIXED2FLOAT(objSprite->objX, 2);
-    f32 objY = _FIXED2FLOAT(objSprite->objY, 2);
-    u32 imageW = objSprite->imageW >> 5;
-    u32 imageH = objSprite->imageH >> 5;
+    const u32 address = RSP_SegmentToPhysical(sp);
+    const auto *objSprite = reinterpret_cast<const uObjSprite *>(&RDRAM[address]);
 
-    f32 x0 = objX;
-    f32 y0 = objY;
-    f32 x1 = objX + imageW / scaleW - 1;
-    f32 y1 = objY + imageH / scaleH - 1;
+    const f32 scaleW = _FIXED2FLOAT(objSprite->scaleW, 10);
+    const f32 scaleH = _FIXED2FLOAT(objSprite->scaleH, 10);
+    const f32 objX = _FIXED2FLOAT(objSprite->objX, 2);
+    const f32 objY = _FIXED2FLOAT(objSprite->objY, 2);
+    const u32 imageW = objSprite->imageW >> 5;
+    const u32 imageH = objSprite->imageH >> 5;
 
-    DrawList_VerticesChanged(0, 4);
-    gSP.vertices[0].x = gSP.objMatrix.A * x0 + gSP.objMatrix.B * y0 + gSP.objMatrix.X;
-    gSP.vertices[0].y = gSP.objMatrix.C * x0 + gSP.objMatrix.D * y0 + gSP.objMatrix.Y;
-    gSP.vertices[0].z = 0.0f;
-    gSP.vertices[0].w = 1.0f;
-    gSP.vertices[0].s = 0.0f;
-    gSP.vertices[0].t = 0.0f;
+    const f32 x0 = objX;
+    const f32 y0 = objY;
+    const f32 x1 = objX + imageW / scaleW - 1;
+    const f32 y1 = objY + imageH / scaleH - 1;
 
-    gSP.vertices[1].x = gSP.objMatrix.A * x1 + gSP.objMatrix.B * y0 + gSP.objMatrix.X;
-    gSP.vertices[1].y = gSP.objMatrix.C * x1 + gSP.objMatrix.D * y0 + gSP.objMatrix.Y;
-    gSP.vertices[1].z = 0.0f;
-    gSP.vertices[1].w = 1.0f;
-    gSP.vertices[1].s = imageW - 1;
-    gSP.vertices[1].t = 0.0f;
+    DrawVertex quad[4]{};
+    quad[0].x = gSP.objMatrix.A * x0 + gSP.objMatrix.B * y0 + gSP.objMatrix.X;
+    quad[0].y = gSP.objMatrix.C * x0 + gSP.objMatrix.D * y0 + gSP.objMatrix.Y;
+    quad[0].w = 1.0f;
 
-    gSP.vertices[2].x = gSP.objMatrix.A * x1 + gSP.objMatrix.B * y1 + gSP.objMatrix.X;
-    gSP.vertices[2].y = gSP.objMatrix.C * x1 + gSP.objMatrix.D * y1 + gSP.objMatrix.Y;
-    gSP.vertices[2].z = 0.0f;
-    gSP.vertices[2].w = 1.0f;
-    gSP.vertices[2].s = imageW - 1;
-    gSP.vertices[2].t = imageH - 1;
+    quad[1].x = gSP.objMatrix.A * x1 + gSP.objMatrix.B * y0 + gSP.objMatrix.X;
+    quad[1].y = gSP.objMatrix.C * x1 + gSP.objMatrix.D * y0 + gSP.objMatrix.Y;
+    quad[1].w = 1.0f;
+    quad[1].s = static_cast<f32>(imageW - 1);
 
-    gSP.vertices[3].x = gSP.objMatrix.A * x0 + gSP.objMatrix.B * y1 + gSP.objMatrix.X;
-    gSP.vertices[3].y = gSP.objMatrix.C * x0 + gSP.objMatrix.D * y1 + gSP.objMatrix.Y;
-    gSP.vertices[3].z = 0.0f;
-    gSP.vertices[3].w = 1.0f;
-    gSP.vertices[3].s = 0;
-    gSP.vertices[3].t = imageH - 1;
+    quad[2].x = gSP.objMatrix.A * x1 + gSP.objMatrix.B * y1 + gSP.objMatrix.X;
+    quad[2].y = gSP.objMatrix.C * x1 + gSP.objMatrix.D * y1 + gSP.objMatrix.Y;
+    quad[2].w = 1.0f;
+    quad[2].s = static_cast<f32>(imageW - 1);
+    quad[2].t = static_cast<f32>(imageH - 1);
+
+    quad[3].x = gSP.objMatrix.A * x0 + gSP.objMatrix.B * y1 + gSP.objMatrix.X;
+    quad[3].y = gSP.objMatrix.C * x0 + gSP.objMatrix.D * y1 + gSP.objMatrix.Y;
+    quad[3].w = 1.0f;
+    quad[3].t = static_cast<f32>(imageH - 1);
 
     gDPSetTile(objSprite->imageFmt, objSprite->imageSiz, objSprite->imageStride, objSprite->imageAdrs, 0,
         objSprite->imagePal, G_TX_CLAMP, G_TX_CLAMP, 0, 0, 0, 0);
     gDPSetTileSize(0, 0, 0, (imageW - 1) << 2, (imageH - 1) << 2);
     gSPTexture(1.0f, 1.0f, 0, 0, TRUE);
 
-    if (DrawList_IsRecording())
-    {
-        Draw_Control(DrawControl::SpriteProjection);
-        Draw_RecordTriangle(0, 1, 2, DrawTriangleMode::Sprite);
-        Draw_RecordTriangle(0, 2, 3, DrawTriangleMode::Sprite);
-        Draw_Control(DrawControl::IdentityProjection);
-    }
-
-    if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
+    Draw_SpriteQuad(quad);
 }
 
 void gSPObjLoadTxSprite(u32 txsp)
@@ -1289,13 +1124,12 @@ void gSPObjLoadTxSprite(u32 txsp)
 void gSPObjLoadTxRectR(u32 txsp)
 {
     gSPObjLoadTxtr(txsp);
-    //	gSPObjRectangleR( txsp + sizeof( uObjTxtr ) );
 }
 
 void gSPObjMatrix(u32 mtx)
 {
-    u32 address = RSP_SegmentToPhysical(mtx);
-    auto objMtx = (uObjMtx *)&RDRAM[address];
+    const u32 address = RSP_SegmentToPhysical(mtx);
+    const auto *objMtx = reinterpret_cast<const uObjMtx *>(&RDRAM[address]);
 
     gSP.objMatrix.A = _FIXED2FLOAT(objMtx->A, 16);
     gSP.objMatrix.B = _FIXED2FLOAT(objMtx->B, 16);

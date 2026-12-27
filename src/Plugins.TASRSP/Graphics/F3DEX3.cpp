@@ -24,16 +24,7 @@ void F3DEX3_MoveMem(u32 w0, u32 w1)
     switch (_SHIFTR(w0, 0, 8))
     {
     case F3DEX3_MV_VIEWPORT:
-        gSPViewport(w1);
-
-        DrawList_StateChanged();
-        gSP.viewport.vscale[1] = -gSP.viewport.vscale[1];
-        gSP.viewport.vscale[2] /= 32.0f;
-        gSP.viewport.vtrans[2] /= 32.0f;
-        gSP.viewport.y = gSP.viewport.vtrans[1] - gSP.viewport.vscale[1];
-        gSP.viewport.height = gSP.viewport.vscale[1] * 2;
-        gSP.viewport.nearz = gSP.viewport.vtrans[2] - gSP.viewport.vscale[2];
-        gSP.viewport.farz = gSP.viewport.vtrans[2] + gSP.viewport.vscale[2];
+        gSPViewport(w1, true);
         break;
     case F3DEX3_MV_LIGHT: {
         const u32 offset = _SHIFTR(w0, 8, 8) << 3;
@@ -98,6 +89,31 @@ void F3DEX3_TriSnake(u32 w0, u32 w1)
         a = _SHIFTR(byte, 1, 6);
 
         submit(a, b, c);
+
+        if (byte & 0x80) break;
+    }
+}
+
+void F3DEX3_TriSnake_Headless(u32 w0, u32 w1)
+{
+    u32 words[2] = {w0, w1};
+    u32 pos = 3;
+
+    for (u32 n = 0; n < 1024; n++)
+    {
+        if (pos == 8)
+        {
+            if (RSP.PC[RSP.PCi] + 8 > RDRAMSize) break;
+
+            words[0] = *(u32 *)&RDRAM[RSP.PC[RSP.PCi]];
+            words[1] = *(u32 *)&RDRAM[RSP.PC[RSP.PCi] + 4];
+            RSP.PC[RSP.PCi] += 8;
+            pos = 0;
+        }
+
+        const u32 shift = 24 - 8 * (pos & 3);
+        const u32 byte = _SHIFTR(words[pos >> 2], shift, 8);
+        pos++;
 
         if (byte & 0x80) break;
     }

@@ -70,10 +70,11 @@ int32_t VolRamp_Right;   // m_RightVolTarget
 int16_t Env_Dry;         // 0x001C(T8)
 int16_t Env_Wet;         // 0x001E(T8)
 
-uint8_t BufferSpace[0x10000];
+uint8_t BufferSpace[0x10008];
 
 int16_t hleMixerWorkArea[256];
-uint16_t adpcmtable[0x88];
+uint16_t adpcmtable[0x100];
+AdpcmBook adpcm_books[16];
 
 uint16_t ResampleLUT[0x200] = {0x0C39, 0x66AD, 0x0D46, 0xFFDF, 0x0B39, 0x6696, 0x0E5F, 0xFFD8, 0x0A44, 0x6669, 0x0F83,
     0xFFD0, 0x095A, 0x6626, 0x10B4, 0xFFC8, 0x087D, 0x65CD, 0x11F0, 0xFFBF, 0x07AB, 0x655E, 0x1338, 0xFFB6, 0x06E4,
@@ -197,47 +198,56 @@ static void ENVMIXER()
         return _mm_packs_epi32(_mm_srai_epi32(first, 16), _mm_srai_epi32(second, 16));
     };
 
-    uint32_t ptr = 0;
-    for (int32_t y = 0; y < AudioCount; y += 0x10)
-    {
-        const auto vlv = advance(LAdderStart, LAdderEnd, LTrg, LRamp);
-        const auto vrv = advance(RAdderStart, RAdderEnd, RTrg, RRamp);
+    const auto mix_loop = [&]<bool HasAux>() {
+        const auto mix_vec = [](int16_t *dst, __m128i vinp, __m128i vgain) {
+            auto *ptr_vec = reinterpret_cast<__m128i *>(dst);
+            _mm_storeu_si128(ptr_vec, _mm_adds_epi16(_mm_loadu_si128(ptr_vec), _mm_mulhrs_epi16(vinp, vgain)));
+        };
 
-        // Volume coefficients for the dry (main) path.
-        __m128i vmainL = _mm_mulhrs_epi16(vDry, vlv); // → aux1
-        __m128i vmainR = _mm_mulhrs_epi16(vDry, vrv); // → out
-
-        __m128i vinp = _mm_loadu_si128((const __m128i *)(inp + ptr));
-
-        // out[y] = saturate16(out[y] + (inp[y] * mainR[y] + 0x4000) >> 15)
+        uint32_t ptr = 0;
+        int32_t y = 0;
+        for (; y < AudioCount && (LAdderStart != LTrg || RAdderStart != RTrg); y += 0x10, ptr += 8)
         {
-            __m128i v = _mm_loadu_si128((const __m128i *)(out + ptr));
-            _mm_storeu_si128((__m128i *)(out + ptr), _mm_adds_epi16(v, _mm_mulhrs_epi16(vinp, vmainR)));
-        }
-
-        // aux1[y] = saturate16(aux1[y] + (inp[y] * mainL[y] + 0x4000) >> 15)
-        {
-            __m128i v = _mm_loadu_si128((const __m128i *)(aux1 + ptr));
-            _mm_storeu_si128((__m128i *)(aux1 + ptr), _mm_adds_epi16(v, _mm_mulhrs_epi16(vinp, vmainL)));
-        }
-
-        if (flags & A_AUX)
-        {
-            __m128i vauxL = _mm_mulhrs_epi16(vWet, vlv); // → aux3
-            __m128i vauxR = _mm_mulhrs_epi16(vWet, vrv); // → aux2
-
+            const auto vlv = advance(LAdderStart, LAdderEnd, LTrg, LRamp);
+            const auto vrv = advance(RAdderStart, RAdderEnd, RTrg, RRamp);
+            const auto vmainL = _mm_mulhrs_epi16(vDry, vlv);
+            const auto vmainR = _mm_mulhrs_epi16(vDry, vrv);
+            const auto vinp = _mm_loadu_si128(reinterpret_cast<const __m128i *>(inp + ptr));
+            mix_vec(out + ptr, vinp, vmainR);
+            mix_vec(aux1 + ptr, vinp, vmainL);
+            if constexpr (HasAux)
             {
-                __m128i v = _mm_loadu_si128((const __m128i *)(aux2 + ptr));
-                _mm_storeu_si128((__m128i *)(aux2 + ptr), _mm_adds_epi16(v, _mm_mulhrs_epi16(vinp, vauxR)));
-            }
-            {
-                __m128i v = _mm_loadu_si128((const __m128i *)(aux3 + ptr));
-                _mm_storeu_si128((__m128i *)(aux3 + ptr), _mm_adds_epi16(v, _mm_mulhrs_epi16(vinp, vauxL)));
+                mix_vec(aux2 + ptr, vinp, _mm_mulhrs_epi16(vWet, vrv));
+                mix_vec(aux3 + ptr, vinp, _mm_mulhrs_epi16(vWet, vlv));
             }
         }
 
-        ptr += 8;
-    }
+        if (y < AudioCount)
+        {
+            const auto vlv = _mm_set1_epi16(static_cast<int16_t>(LTrg >> 16));
+            const auto vrv = _mm_set1_epi16(static_cast<int16_t>(RTrg >> 16));
+            const auto vmainL = _mm_mulhrs_epi16(vDry, vlv);
+            const auto vmainR = _mm_mulhrs_epi16(vDry, vrv);
+            const auto vauxL = _mm_mulhrs_epi16(vWet, vlv);
+            const auto vauxR = _mm_mulhrs_epi16(vWet, vrv);
+            for (; y < AudioCount; y += 0x10, ptr += 8)
+            {
+                const auto vinp = _mm_loadu_si128(reinterpret_cast<const __m128i *>(inp + ptr));
+                mix_vec(out + ptr, vinp, vmainR);
+                mix_vec(aux1 + ptr, vinp, vmainL);
+                if constexpr (HasAux)
+                {
+                    mix_vec(aux2 + ptr, vinp, vauxR);
+                    mix_vec(aux3 + ptr, vinp, vauxL);
+                }
+            }
+        }
+    };
+
+    if (flags & A_AUX)
+        mix_loop.template operator()<true>();
+    else
+        mix_loop.template operator()<false>();
 
     *(int16_t *)(hleMixerWorkArea + 0) = Wet;
     *(int16_t *)(hleMixerWorkArea + 2) = Dry;
@@ -365,41 +375,116 @@ static void resample_audio(
 
     uint32_t position = (source << 16) | fraction;
 
-    const __m128i sample_order[2] = {
-        _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, -1, -1, -1, -1, -1, -1, -1, -1),
-        _mm_setr_epi8(0, 1, 6, 7, 4, 5, 8, 9, -1, -1, -1, -1, -1, -1, -1, -1),
-    };
-
-    for (int i = 0; i < output_samples; i++)
-    {
-        source = position >> 16;
-        const uint32_t odd = source & 1;
-        const auto *base = buffer + (source - odd);
-        auto samples = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(base));
-        samples = _mm_insert_epi16(samples, base[3 + 2 * odd], 4);
-        samples = _mm_shuffle_epi8(samples, sample_order[odd]);
-
-        const auto *coefficients = ResampleLUT + (((position >> 10) & 0x3f) * 4);
-        const auto coeffs = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(coefficients));
-        __m128i sum;
+    const auto eval_pair = [](__m128i samples, __m128i coeffs) {
         if constexpr (shift_per_tap)
         {
             const auto high = _mm_mulhi_epi16(samples, coeffs);
             const auto low = _mm_mullo_epi16(samples, coeffs);
             const auto scaled = _mm_add_epi16(_mm_slli_epi16(high, 1), _mm_srli_epi16(low, 15));
-            sum = _mm_madd_epi16(scaled, _mm_set1_epi16(1));
-            sum = _mm_add_epi32(sum, _mm_srli_si128(sum, 4));
+            const auto sum = _mm_madd_epi16(scaled, _mm_set1_epi16(1));
+            return _mm_packs_epi32(_mm_hadd_epi32(sum, sum), _mm_setzero_si128());
         }
         else
         {
-            sum = _mm_madd_epi16(samples, coeffs);
-            sum = _mm_srai_epi32(_mm_add_epi32(sum, _mm_srli_si128(sum, 4)), 15);
+            const auto sum = _mm_madd_epi16(samples, coeffs);
+            return _mm_packs_epi32(_mm_srai_epi32(_mm_hadd_epi32(sum, sum), 15), _mm_setzero_si128());
+        }
+    };
+
+    const uint32_t first_src = source;
+    const uint64_t end_pos =
+        output_samples > 0 ? uint64_t{position} + static_cast<uint64_t>(output_samples - 1) * pitch : position;
+    const uint32_t last_src = static_cast<uint32_t>(end_pos >> 16);
+    const bool valid_span = output_samples > 0 && end_pos <= 0xFFFFFFFFull && last_src >= first_src &&
+                            (last_src - first_src + 4) <= 2048 && (last_src + 4) < 0x8000;
+    const uint32_t src_span = valid_span ? (last_src - first_src + 4) : 0;
+    const bool overlaps =
+        destination < last_src + 4 && (destination + static_cast<uint32_t>(output_samples)) > first_src;
+
+    if (valid_span && !overlaps && (destination & 1) == 0)
+    {
+        int16_t linear_in[2064];
+        const uint32_t aligned_start = first_src & ~1u;
+        const uint32_t aligned_count = ((first_src - aligned_start) + src_span + 7) & ~7u;
+        const auto swap16 = _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+        for (uint32_t j = 0; j < aligned_count; j += 8)
+        {
+            const auto v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(buffer + aligned_start + j));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(linear_in + j), _mm_shuffle_epi8(v, swap16));
+        }
+        const int16_t *const src_linear = linear_in + (first_src - aligned_start);
+
+        int i = 0;
+        if (pitch == 0x10000)
+        {
+            const auto *coefficients = ResampleLUT + (((position >> 10) & 0x3f) * 4);
+            const auto c = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(coefficients));
+            const auto coeffs = _mm_unpacklo_epi64(c, c);
+            uint32_t idx = 0;
+            for (; i + 1 < output_samples; i += 2, idx += 2, destination += 2, position += 2 * pitch)
+            {
+                const auto s0 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src_linear + idx));
+                const auto s1 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src_linear + idx + 1));
+                const auto packed = eval_pair(_mm_unpacklo_epi64(s0, s1), coeffs);
+                const uint32_t swapped =
+                    static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_shufflelo_epi16(packed, _MM_SHUFFLE(3, 2, 0, 1))));
+                std::memcpy(buffer + destination, &swapped, sizeof(swapped));
+            }
+        }
+        else
+        {
+            for (; i + 1 < output_samples; i += 2, destination += 2)
+            {
+                const uint32_t pos0 = position;
+                const uint32_t pos1 = pos0 + pitch;
+                position = pos1 + pitch;
+                const auto s0 =
+                    _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src_linear + ((pos0 >> 16) - first_src)));
+                const auto s1 =
+                    _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src_linear + ((pos1 >> 16) - first_src)));
+                const auto c0 =
+                    _mm_loadl_epi64(reinterpret_cast<const __m128i *>(ResampleLUT + (((pos0 >> 10) & 0x3f) * 4)));
+                const auto c1 =
+                    _mm_loadl_epi64(reinterpret_cast<const __m128i *>(ResampleLUT + (((pos1 >> 10) & 0x3f) * 4)));
+                const auto packed = eval_pair(_mm_unpacklo_epi64(s0, s1), _mm_unpacklo_epi64(c0, c1));
+                const uint32_t swapped =
+                    static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_shufflelo_epi16(packed, _MM_SHUFFLE(3, 2, 0, 1))));
+                std::memcpy(buffer + destination, &swapped, sizeof(swapped));
+            }
         }
 
-        buffer[destination ^ 1] = static_cast<int16_t>(_mm_cvtsi128_si32(_mm_packs_epi32(sum, sum)));
-        destination++;
+        if (i < output_samples)
+        {
+            const auto s0 =
+                _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src_linear + ((position >> 16) - first_src)));
+            const auto c0 =
+                _mm_loadl_epi64(reinterpret_cast<const __m128i *>(ResampleLUT + (((position >> 10) & 0x3f) * 4)));
+            buffer[destination ^ 1] = static_cast<int16_t>(_mm_cvtsi128_si32(eval_pair(s0, c0)));
+            destination++;
+            position += pitch;
+        }
+    }
+    else
+    {
+        const __m128i sample_order[2] = {
+            _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, -1, -1, -1, -1, -1, -1, -1, -1),
+            _mm_setr_epi8(0, 1, 6, 7, 4, 5, 10, 11, -1, -1, -1, -1, -1, -1, -1, -1),
+        };
 
-        position += pitch;
+        for (int i = 0; i < output_samples; i++)
+        {
+            source = position >> 16;
+            const uint32_t odd = source & 1;
+            const auto *base = buffer + (source - odd);
+            const auto samples =
+                _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(base)), sample_order[odd]);
+
+            const auto *coefficients = ResampleLUT + (((position >> 10) & 0x3f) * 4);
+            const auto coeffs = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(coefficients));
+            buffer[destination ^ 1] = static_cast<int16_t>(_mm_cvtsi128_si32(eval_pair(samples, coeffs)));
+            destination++;
+            position += pitch;
+        }
     }
 
     source = position >> 16;
@@ -529,99 +614,117 @@ static void SETBUFF()
     }
 }
 
+void dmem_move_buffer(uint8_t *buffer, uint32_t dst, uint32_t src, uint32_t count)
+{
+    if (((dst | src) & 3) == 0 && (dst <= src || dst >= src + count))
+    {
+        std::memmove(buffer + dst, buffer + src, count);
+        return;
+    }
+    for (uint32_t cnt = 0; cnt < count; cnt++)
+    {
+        buffer[(cnt + dst) ^ 3] = buffer[(cnt + src) ^ 3];
+    }
+}
+
+void interleave_audio_buffer(uint16_t *dst, const uint16_t *src_l, const uint16_t *src_r, uint32_t byte_count)
+{
+    uint32_t pairs = byte_count / 4;
+    while (pairs >= 4)
+    {
+        const auto l = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src_l));
+        const auto r = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src_r));
+        const auto lo = _mm_shuffle_epi32(_mm_unpacklo_epi16(r, l), _MM_SHUFFLE(2, 3, 0, 1));
+        const auto hi = _mm_shuffle_epi32(_mm_unpackhi_epi16(r, l), _MM_SHUFFLE(2, 3, 0, 1));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), lo);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 8), hi);
+        src_l += 8;
+        src_r += 8;
+        dst += 16;
+        pairs -= 4;
+    }
+    for (uint32_t x = 0; x < pairs; x++)
+    {
+        const uint16_t left = *(src_l++);
+        const uint16_t right = *(src_r++);
+        *(dst++) = *(src_r++);
+        *(dst++) = *(src_l++);
+        *(dst++) = right;
+        *(dst++) = left;
+    }
+}
+
+void mix_audio_buffer(int16_t *dst, const int16_t *src, int32_t byte_count, int16_t gain)
+{
+    int32_t samples = byte_count / 2;
+    int32_t i = 0;
+    if (gain != -32768)
+    {
+        const auto vgain = _mm_set1_epi16(gain);
+        for (; i + 8 <= samples; i += 8)
+        {
+            const auto vin = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + i));
+            const auto vout = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + i));
+            const auto hi = _mm_mulhi_epi16(vin, vgain);
+            const auto lo = _mm_mullo_epi16(vin, vgain);
+            const auto scaled = _mm_or_si128(_mm_slli_epi16(hi, 1), _mm_srli_epi16(lo, 15));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + i), _mm_adds_epi16(vout, scaled));
+        }
+    }
+    else
+    {
+        const auto vgain = _mm_set1_epi32(gain);
+        for (; i + 4 <= samples; i += 4)
+        {
+            const auto vin = _mm_cvtepi16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + i)));
+            const auto vout = _mm_cvtepi16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(dst + i)));
+            const auto scaled = _mm_srai_epi32(_mm_mullo_epi32(vin, vgain), 15);
+            const auto sum = _mm_add_epi32(vout, scaled);
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + i), _mm_packs_epi32(sum, sum));
+        }
+    }
+    const int32_t gain32 = gain;
+    for (; i < samples; ++i)
+    {
+        int32_t temp = ((static_cast<int32_t>(src[i]) * gain32) >> 15) + dst[i];
+        if (temp > 32767) temp = 32767;
+        if (temp < -32768) temp = -32768;
+        dst[i] = static_cast<int16_t>(temp);
+    }
+}
+
 static void DMEMMOVE()
 {
-    // Doesn't sound just right?... will fix when HLE is ready - 03-11-01
-    uint32_t v0, v1;
-    uint32_t cnt;
     if ((inst2 & 0xffff) == 0) return;
-    v0 = (inst1 & 0xFFFF);
-    v1 = (inst2 >> 0x10);
-    // assert ((v1 & 0x3) == 0);
-    // assert ((v0 & 0x3) == 0);
-    uint32_t count = ((inst2 + 3) & 0xfffc);
-    // v0 = (v0) & 0xfffc;
-    // v1 = (v1) & 0xfffc;
-
-    // memcpy (BufferSpace+v1, BufferSpace+v0, count-1);
-    for (cnt = 0; cnt < count; cnt++)
-    {
-        *(uint8_t *)(BufferSpace + ((cnt + v1) ^ 3)) = *(uint8_t *)(BufferSpace + ((cnt + v0) ^ 3));
-    }
+    const uint32_t v0 = inst1 & 0xFFFF;
+    const uint32_t v1 = inst2 >> 0x10;
+    const uint32_t count = (inst2 + 3) & 0xfffc;
+    dmem_move_buffer(BufferSpace, v1, v0, count);
 }
 
 static void LOADADPCM()
 {
-    // Loads an ADPCM table - Works 100% Now 03-13-01
-    uint32_t v0;
-    v0 = (inst2 & 0xffffff); // + SEGMENTS[(inst2>>24)&0xf];
-    uint16_t *table = (uint16_t *)(g_plugin->rdram + v0);
-    for (uint32_t x = 0; x < ((inst1 & 0xffff) >> 0x4); x++)
-    {
-        adpcmtable[0x1 + (x << 3)] = table[0];
-        adpcmtable[0x0 + (x << 3)] = table[1];
-
-        adpcmtable[0x3 + (x << 3)] = table[2];
-        adpcmtable[0x2 + (x << 3)] = table[3];
-
-        adpcmtable[0x5 + (x << 3)] = table[4];
-        adpcmtable[0x4 + (x << 3)] = table[5];
-
-        adpcmtable[0x7 + (x << 3)] = table[6];
-        adpcmtable[0x6 + (x << 3)] = table[7];
-        table += 8;
-    }
+    const uint32_t v0 = inst2 & 0xffffff;
+    load_adpcm_table(reinterpret_cast<const uint16_t *>(g_plugin->rdram + v0), inst1 & 0xffff);
 }
 
 static void INTERLEAVE()
 {
-    // Works... - 3-11-01
-    uint32_t inL, inR;
-    uint16_t *outbuff = (uint16_t *)(AudioOutBuffer + BufferSpace);
-    uint16_t *inSrcR;
-    uint16_t *inSrcL;
-    uint16_t Left, Right;
-
-    inL = inst2 & 0xFFFF;
-    inR = (inst2 >> 16) & 0xFFFF;
-
-    inSrcR = (uint16_t *)(BufferSpace + inR);
-    inSrcL = (uint16_t *)(BufferSpace + inL);
-
-    for (int32_t x = 0; x < (AudioCount / 4); x++)
-    {
-        Left = *(inSrcL++);
-        Right = *(inSrcR++);
-
-        *(outbuff++) = *(inSrcR++);
-        *(outbuff++) = *(inSrcL++);
-        *(outbuff++) = (uint16_t)Right;
-        *(outbuff++) = (uint16_t)Left;
-    }
+    const uint32_t inL = inst2 & 0xFFFF;
+    const uint32_t inR = (inst2 >> 16) & 0xFFFF;
+    interleave_audio_buffer(reinterpret_cast<uint16_t *>(BufferSpace + AudioOutBuffer),
+        reinterpret_cast<const uint16_t *>(BufferSpace + inL), reinterpret_cast<const uint16_t *>(BufferSpace + inR),
+        AudioCount);
 }
 
 static void MIXER()
 {
-    // Fixed a sign issue... 03-14-01
-    uint32_t dmemin = (uint16_t)(inst2 >> 0x10);
-    uint32_t dmemout = (uint16_t)(inst2 & 0xFFFF);
-    uint8_t flags = (uint8_t)((inst1 >> 16) & 0xff);
-    int32_t gain = (int16_t)(inst1 & 0xFFFF);
-    int32_t temp;
-
     if (AudioCount == 0) return;
-
-    for (int32_t x = 0; x < AudioCount; x += 2)
-    {
-        // I think I can do this a lot easier
-        temp = (*(int16_t *)(BufferSpace + dmemin + x) * gain) >> 15;
-        temp += *(int16_t *)(BufferSpace + dmemout + x);
-
-        if ((int32_t)temp > 32767) temp = 32767;
-        if ((int32_t)temp < -32768) temp = -32768;
-
-        *(uint16_t *)(BufferSpace + dmemout + x) = (uint16_t)(temp & 0xFFFF);
-    }
+    const uint32_t dmemin = static_cast<uint16_t>(inst2 >> 0x10);
+    const uint32_t dmemout = static_cast<uint16_t>(inst2 & 0xFFFF);
+    const int16_t gain = static_cast<int16_t>(inst1 & 0xFFFF);
+    mix_audio_buffer(reinterpret_cast<int16_t *>(BufferSpace + dmemout),
+        reinterpret_cast<const int16_t *>(BufferSpace + dmemin), AudioCount, gain);
 }
 
 // TOP Performance Hogs:
@@ -635,7 +738,7 @@ static void MIXER()
 // Command: LOADBUFF - Calls:  58 - Total Time:  29945 - Avg Time:   516.29 - Percent:  2.49%
 // Command: RESAMPLE - Calls:  48 - Total Time: 276354 - Avg Time:  5757.38 - Percent: 22.95%
 
-void (*ABI1[0x20])() = { // TOP Performace Hogs: MIXER, RESAMPLE, ENVMIXER
+void (*ABI1[0x20])() = {// TOP Performace Hogs: MIXER, RESAMPLE, ENVMIXER
     SPNOOP, ADPCM, CLEARBUFF, ENVMIXER, LOADBUFF, RESAMPLE, SAVEBUFF, UNKNOWN, SETBUFF, SETVOL, DMEMMOVE, LOADADPCM,
     MIXER, INTERLEAVE, UNKNOWN, SETLOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP,
     SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP, SPNOOP};

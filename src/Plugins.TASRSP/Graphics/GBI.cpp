@@ -128,7 +128,11 @@ void GBI_Init()
     GBI.bottom = NULL;
     GBI.current = NULL;
 
-    for (u32 i = 0; i <= 0xFF; i++) GBI.cmd[i] = GBI_Unknown;
+    for (u32 i = 0; i <= 0xFF; i++)
+    {
+        GBI.cmd[i] = GBI_Unknown;
+        GBI.cmd_headless[i] = GBI_Unknown;
+    }
 }
 
 void GBI_Destroy()
@@ -268,6 +272,113 @@ MicrocodeInfo *GBI_DetectMicrocode(u32 uc_start, u32 uc_dstart, u16 uc_dsize)
     return current;
 }
 
+static void GBI_BuildHeadless(u32 type)
+{
+    for (int i = 0; i <= 0xFF; i++) GBI.cmd_headless[i] = GBI_Unknown;
+
+    GBI.cmd_headless[G_RDPFULLSYNC] = RDP_FullSync;
+    GBI.cmd_headless[G_TEXRECT] = RDP_TexRect_Headless;
+    GBI.cmd_headless[G_TEXRECTFLIP] = RDP_TexRect_Headless;
+
+    auto keep = [](u32 op) { GBI.cmd_headless[op] = GBI.cmd[op]; };
+
+    switch (type)
+    {
+    case F3D:
+    case L3D:
+    case F3DPD:
+    case F3DWRUS:
+        keep(F3D_MTX);
+        keep(F3D_VTX);
+        keep(F3D_DL);
+        keep(F3D_SPRITE2D_BASE);
+        keep(F3D_CULLDL);
+        keep(F3D_POPMTX);
+        keep(F3D_ENDDL);
+        keep(F3D_SETGEOMETRYMODE);
+        keep(F3D_CLEARGEOMETRYMODE);
+        keep(F3D_RDPHALF_1);
+        GBI.cmd_headless[F3D_MOVEMEM] = F3D_MoveMem_Headless;
+        GBI.cmd_headless[F3D_MOVEWORD] = F3D_MoveWord_Headless;
+        break;
+    case F3DEX:
+    case L3DEX:
+        keep(F3D_MTX);
+        keep(F3D_VTX);
+        keep(F3D_DL);
+        keep(F3D_SPRITE2D_BASE);
+        keep(F3D_CULLDL);
+        keep(F3D_POPMTX);
+        keep(F3D_ENDDL);
+        keep(F3D_SETGEOMETRYMODE);
+        keep(F3D_CLEARGEOMETRYMODE);
+        keep(F3D_RDPHALF_1);
+        keep(F3DEX_BRANCH_Z);
+        keep(F3DEX_LOAD_UCODE);
+        GBI.cmd_headless[F3D_MOVEMEM] = F3D_MoveMem_Headless;
+        GBI.cmd_headless[F3D_MOVEWORD] = F3D_MoveWord_Headless;
+        break;
+    case F3DEX2:
+    case L3DEX2:
+        keep(F3DEX2_MTX);
+        keep(F3DEX2_VTX);
+        keep(F3DEX2_DL);
+        keep(F3DEX2_ENDDL);
+        keep(F3DEX2_LOAD_UCODE);
+        keep(F3DEX2_GEOMETRYMODE);
+        keep(F3DEX2_POPMTX);
+        keep(F3DEX2_RDPHALF_1);
+        keep(F3DEX2_CULLDL);
+        keep(F3DEX2_BRANCH_Z);
+        GBI.cmd_headless[F3DEX2_MOVEMEM] = F3DEX2_MoveMem_Headless;
+        GBI.cmd_headless[F3DEX2_MOVEWORD] = F3DEX2_MoveWord_Headless;
+        break;
+    case F3DEX3:
+        keep(F3DEX2_MTX);
+        keep(F3DEX2_VTX);
+        keep(F3DEX2_DL);
+        keep(F3DEX2_ENDDL);
+        keep(F3DEX2_LOAD_UCODE);
+        keep(F3DEX2_GEOMETRYMODE);
+        keep(F3DEX2_POPMTX);
+        keep(F3DEX2_RDPHALF_1);
+        keep(F3DEX2_CULLDL);
+        keep(F3DEX2_BRANCH_Z);
+        keep(F3DEX3_RELSEGMENT);
+        GBI.cmd_headless[F3DEX3_TRISNAKE] = F3DEX3_TriSnake_Headless;
+        GBI.cmd_headless[F3DEX2_MOVEWORD] = F3DEX2_MoveWord_Headless;
+        break;
+    case F3DDKR:
+        keep(F3DDKR_DMA_MTX);
+        keep(F3DDKR_DMA_VTX);
+        keep(F3DDKR_DMA_DL);
+        keep(F3DDKR_DMA_OFFSETS);
+        keep(F3D_DL);
+        keep(F3D_CULLDL);
+        keep(F3D_ENDDL);
+        keep(F3D_SETGEOMETRYMODE);
+        keep(F3D_CLEARGEOMETRYMODE);
+        keep(F3D_RDPHALF_1);
+        GBI.cmd_headless[F3D_MOVEMEM] = F3D_MoveMem_Headless;
+        GBI.cmd_headless[F3D_MOVEWORD] = F3DDKR_MoveWord_Headless;
+        break;
+    case S2DEX:
+        keep(F3D_DL);
+        keep(F3D_ENDDL);
+        keep(F3D_RDPHALF_1);
+        keep(S2DEX_LOAD_UCODE);
+        GBI.cmd_headless[F3D_MOVEWORD] = F3D_MoveWord_Headless;
+        break;
+    case S2DEX2:
+        keep(F3DEX2_DL);
+        keep(F3DEX2_ENDDL);
+        keep(F3DEX2_RDPHALF_1);
+        keep(F3DEX2_LOAD_UCODE);
+        GBI.cmd_headless[F3DEX2_MOVEWORD] = F3DEX2_MoveWord_Headless;
+        break;
+    }
+}
+
 void GBI_MakeCurrent(MicrocodeInfo *current)
 {
     if (current != GBI.top)
@@ -293,7 +404,6 @@ void GBI_MakeCurrent(MicrocodeInfo *current)
     {
         for (int i = 0; i <= 0xFF; i++) GBI.cmd[i] = GBI_Unknown;
 
-        DrawList_StateChanged();
         RDP_Init();
 
         switch (current->type)
@@ -335,6 +445,9 @@ void GBI_MakeCurrent(MicrocodeInfo *current)
             F3DEX3_Init();
             break;
         }
+
+        Draw_StateDelta(StateDeltaKind::CullFlags, 0, 0, G_CULL_BOTH, G_CULL_BACK);
+        GBI_BuildHeadless(current->type);
     }
 
     GBI.current = current;

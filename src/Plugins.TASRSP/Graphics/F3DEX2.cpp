@@ -48,6 +48,15 @@ void F3DEX2_MoveMem(u32 w0, u32 w1)
     }
 }
 
+void F3DEX2_MoveMem_Headless(u32 w0, u32 w1)
+{
+    if (_SHIFTR(w0, 0, 8) == G_MV_MATRIX)
+    {
+        gSPForceMatrix(w1);
+        RSP.PC[RSP.PCi] += 8;
+    }
+}
+
 void F3DEX2_Vtx(u32 w0, u32 w1)
 {
     u32 n = _SHIFTR(w0, 12, 8);
@@ -134,6 +143,19 @@ void F3DEX2_MoveWord(u32 w0, u32 w1)
     }
 }
 
+void F3DEX2_MoveWord_Headless(u32 w0, u32 w1)
+{
+    switch (_SHIFTR(w0, 16, 8))
+    {
+    case G_MW_MATRIX:
+        gSPInsertMatrix(_SHIFTR(w0, 0, 16), w1);
+        break;
+    case G_MW_SEGMENT:
+        gSPSegment(_SHIFTR(w0, 0, 16) >> 2, w1 & 0x00FFFFFF);
+        break;
+    }
+}
+
 void F3DEX2_Texture(u32 w0, u32 w1)
 {
     gSPTexture(_FIXED2FLOAT(_SHIFTR(w1, 16, 16), 16), _FIXED2FLOAT(_SHIFTR(w1, 0, 16), 16), _SHIFTR(w0, 11, 3),
@@ -177,15 +199,17 @@ void F3DEX2_SetOtherMode_H(u32 w0, u32 w1)
     case G_MDSFT_ALPHADITHER:
         gDPSetAlphaDither(w1 >> G_MDSFT_ALPHADITHER);
         break;
-    default:
-        u32 length = _SHIFTR(w0, 0, 8) + 1;
-        u32 shift = 32 - _SHIFTR(w0, 8, 8) - length;
-        u32 mask = ((1 << length) - 1) << shift;
-
-        DrawList_StateChanged();
+    default: {
+        const u32 length = _SHIFTR(w0, 0, 8) + 1;
+        const u32 shift = 32 - _SHIFTR(w0, 8, 8) - length;
+        const u32 mask = ((1 << length) - 1) << shift;
+        const u64 prev = gDP.otherMode._u64;
         gDP.otherMode.h &= ~mask;
         gDP.otherMode.h |= w1 & mask;
+        if (gDP.otherMode._u64 != prev)
+            Draw_StateDelta(StateDeltaKind::OtherMode, 0, 0, gDP.otherMode.h, gDP.otherMode.l);
         break;
+    }
     }
 }
 
@@ -202,15 +226,17 @@ void F3DEX2_SetOtherMode_L(u32 w0, u32 w1)
     case G_MDSFT_RENDERMODE:
         gDPSetRenderMode(w1 & 0xCCCCFFFF, w1 & 0x3333FFFF);
         break;
-    default:
-        u32 length = _SHIFTR(w0, 0, 8) + 1;
-        u32 shift = 32 - _SHIFTR(w0, 8, 8) - length;
-        u32 mask = ((1 << length) - 1) << shift;
-
-        DrawList_StateChanged();
+    default: {
+        const u32 length = _SHIFTR(w0, 0, 8) + 1;
+        const u32 shift = 32 - _SHIFTR(w0, 8, 8) - length;
+        const u32 mask = ((1 << length) - 1) << shift;
+        const u64 prev = gDP.otherMode._u64;
         gDP.otherMode.l &= ~mask;
         gDP.otherMode.l |= w1 & mask;
+        if (gDP.otherMode._u64 != prev)
+            Draw_StateDelta(StateDeltaKind::OtherMode, 0, 0, gDP.otherMode.h, gDP.otherMode.l);
         break;
+    }
     }
 }
 

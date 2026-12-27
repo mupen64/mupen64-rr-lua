@@ -235,6 +235,11 @@ void RDP_TexRectFlip(u32 w0, u32 w1)
         _FIXED2FLOAT((s16)_SHIFTR(w3, 0, 16), 10), true);     // dtdx
 }
 
+void RDP_TexRect_Headless(u32 w0, u32 w1)
+{
+    RSP.PC[RSP.PCi] += 16;
+}
+
 void RDP_TexRect(u32 w0, u32 w1)
 {
     u32 w2 = *(u32 *)&RDRAM[RSP.PC[RSP.PCi] + 4];
