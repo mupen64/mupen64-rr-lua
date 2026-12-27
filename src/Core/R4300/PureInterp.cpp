@@ -2921,26 +2921,6 @@ void (*const interp_ops[64])() = {SPECIAL, REGIMM, J, JAL, BEQ, BNE, BLEZ, BGTZ,
 // Get opcode from address (interp_address)
 void prefetch()
 {
-    // static FILE *f = NULL;
-    // static int32_t line=1;
-    // static int32_t tlb_used = 0;
-    // uint32_t comp;
-    // if (!tlb_used)
-    //{
-    /*if (f==NULL) f = fopen("/mnt/windows/pcdeb.txt", "rb");
-    fscanf(f, "%x", &comp);
-    if (comp != interp_addr)
-      {
-         g_core->log_info("diff@%x, line:{}", interp_addr, line);
-         stop=1;
-      }*/
-    // line++;
-    // if ((debug_count+Count) > 0x50fe000) g_core->log_info("line:{}", line);
-    /*if ((debug_count+Count) > 0xb70000)
-      g_core->log_info("count:%x, add:%x, op:%x, l{}\n", (int32_t)(Count+debug_count),
-         interp_addr, op, line);*/
-    //}
-    // g_core->log_info("addr:%x", interp_addr);
     if ((g_pure_interpreter.address >= 0x80000000) && (g_pure_interpreter.address < 0xc0000000))
     {
         if (/*(interp_addr >= 0x80000000) && */ (g_pure_interpreter.address < 0x80800000))
@@ -2976,12 +2956,9 @@ void prefetch()
         else
         {
             prefetch();
-            // tlb_used = 0;
             return;
         }
-        // tlb_used = 1;
         prefetch();
-        // tlb_used = 0;
         g_pure_interpreter.address = addr;
         return;
     }

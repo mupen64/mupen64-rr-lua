@@ -26,7 +26,6 @@ static QVariant sequenceToKeyImpl(const QKeySequence &seq)
 
 QVariant ActionHelpers::sequenceToKey(const QVariant &variant)
 {
-    // bool converted = false;
     auto type = variant.metaType();
     if (type.id() == QMetaType::Int)
     {

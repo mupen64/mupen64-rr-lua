@@ -50,12 +50,7 @@ static inline void loadCoreFunction(Plugin &plugin, const char *symbol, std::fun
     auto pointer = (T)plugin.loadSymbol(symbol);
     if (pointer != nullptr)
     {
-        // std::println("found symbol {}", symbol);
         func = pointer;
-    }
-    else
-    {
-        // std::println("missing symbol {}", symbol);
     }
 }
 
@@ -74,20 +69,6 @@ static size_t getConfigPath(char *data, size_t size)
     memcpy(data, s_configPath.c_str(), s_configPath.size() + 1);
     return size + 1;
 }
-
-// namespace
-// {
-// struct PluginSet
-// {
-//     Plugin video;
-//     Plugin audio;
-//     Plugin input;
-//     Plugin rsp;
-// };
-// } // namespace
-
-// static std::optional<PluginSet> g_plugins = std::nullopt;
-// static std::mutex g_plugin_lock;
 
 Plugin::Plugin(const std::filesystem::path &path) : m_lib(std::in_place_type<decan::library>, path), m_path(path)
 {

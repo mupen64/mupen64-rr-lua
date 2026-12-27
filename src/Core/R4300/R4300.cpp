@@ -1499,14 +1499,12 @@ void NOTCOMPILED()
     {
         uint32_t paddr = 0;
         if (g_r4300.PC->addr >= 0x80000000 && g_r4300.PC->addr < 0xc0000000) paddr = g_r4300.PC->addr;
-        // else paddr = (tlb_LUT_r[PC->addr>>12]&0xFFFFF000)|(PC->addr&0xFFF);
         else
             paddr = virtual_to_physical_address(g_r4300.PC->addr, 2);
         if (paddr)
         {
             if ((paddr & 0x1FFFFFFF) >= 0x10000000)
             {
-                // g_core->log_info("not compiled rom:{:#06x}", paddr);
                 recompile_block(
                     (int32_t *)g_r4300.rom.data +
                         ((((paddr - (g_r4300.PC->addr - g_r4300.blocks[g_r4300.PC->addr >> 12]->start)) & 0x1FFFFFFF) -
@@ -1529,9 +1527,6 @@ void NOTCOMPILED()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_r4300.dynacore) dyna_jump();
 #endif
-    //*return_address = (uint32_t)(blocks[PC->addr>>12]->code + PC->local_addr);
-    // else
-    // PC->ops();
 }
 
 void NOTCOMPILED2()

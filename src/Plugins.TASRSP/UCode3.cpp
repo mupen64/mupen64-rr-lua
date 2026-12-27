@@ -510,32 +510,6 @@ static void INTERLEAVE3()
     }
 }
 
-// static void UNKNOWN ();
-/*
-typedef struct {
-    uint8_t sync;
-
-    uint8_t error_protection	: 1;	//  0=yes, 1=no
-    uint8_t lay				: 2;	// 4-lay = layerI, II or III
-    uint8_t version			: 1;	// 3=mpeg 1.0, 2=mpeg 2.5 0=mpeg 2.0
-    uint8_t sync2				: 4;
-
-    uint8_t extension			: 1;    // Unknown
-    uint8_t padding			: 1;    // padding
-    uint8_t sampling_freq		: 2;	// see table below
-    uint8_t bitrate_index		: 4;	//     see table below
-
-    uint8_t emphasis			: 2;	//see table below
-    uint8_t original			: 1;	// 0=no 1=yes
-    uint8_t copyright			: 1;	// 0=no 1=yes
-    uint8_t mode_ext			: 2;    // used with "joint stereo" mode
-    uint8_t mode				: 2;    // Channel Mode
-} mp3struct;
-
-mp3struct mp3;
-FILE *mp3dat;
-*/
-
 static void WHATISTHIS()
 {
 }
@@ -563,32 +537,6 @@ extern "C"
     extern char *pDMEM;
 }
 
-/*
- {
-//	return;
-    // Setup Registers...
-    mp3setup (inst1, inst2, 0xFA0);
-
-    // Setup Memory Locations...
-    //uint32_t base = ((uint32_t*)dmem)[0xFD0/4]; // Should be 000291A0
-    memcpy (BufferSpace, dmembase+rsp.rdram, 0x10);
-    ((uint32_t*)BufferSpace)[0x0] = base;
-    ((uint32_t*)BufferSpace)[0x008/4] += base;
-    ((uint32_t*)BufferSpace)[0xFFC/4] = loopval;
-    ((uint32_t*)BufferSpace)[0xFF8/4] = dmembase;
-    //__asm int32_t 3;
-    memcpy (imem+0x238, rsp.rdram+((uint32_t*)BufferSpace)[0x008/4], 0x9C0);
-    ((uint32_t*)BufferSpace)[0xFF4/4] = setaddr;
-    pDMEM = (char *)BufferSpace;
-    rsp_run ();
-    dmembase = ((uint32_t*)BufferSpace)[0xFF8/4];
-    loopval  = ((uint32_t*)BufferSpace)[0xFFC/4];
-//0x1A98  SW       S1, 0x0FF4 (R0)
-//0x1A9C  SW       S0, 0x0FF8 (R0)
-//0x1AA0  SW       T7, 0x0FFC (R0)
-//0x1AA4  SW       T3, 0x0FF0 (R0)
-    //fprintf (fp, "mp3: inst1: %08X, inst2: %08X\n", inst1, inst2);
-}*/
 /*
 FFT = Fast Fourier Transform
 DCT = Discrete Cosine Transform

@@ -193,12 +193,6 @@ void add_interrupt_event(int32_t type, uint32_t delay)
     }
     R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
 
-    // if (type == PI_INT)
-    //{
-    // delay = 0;
-    // count = Count + delay/**2*/;
-    // }
-
     if (g_r4300.interrupts.queue == NULL)
     {
         g_r4300.interrupts.queue = pool_alloc();
