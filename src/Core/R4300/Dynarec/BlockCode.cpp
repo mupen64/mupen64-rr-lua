@@ -115,9 +115,11 @@ void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word)
 {
     g_recomp.dst = &instruction;
     g_recomp.src = word;
-    instruction.local_addr = g_dynarec.assembler.code_length;
 #if defined(_M_X64) || defined(__x86_64__)
+    instruction.local_addr = dynarec::current_code_length();
     begin_instruction_cop1_state();
+#else
+    instruction.local_addr = g_dynarec.assembler.code_length;
 #endif
 }
 
@@ -131,7 +133,11 @@ void dynarec_begin_delay_slot_instruction()
 void dynarec_emit_block_end(precomp_instr &instruction)
 {
     g_recomp.dst = &instruction;
+#if defined(_M_X64) || defined(__x86_64__)
+    instruction.local_addr = dynarec::current_code_length();
+#else
     instruction.local_addr = g_dynarec.assembler.code_length;
+#endif
     dynarec_emit_fin_block();
 }
 
@@ -142,7 +148,11 @@ void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, in
 #endif
     free_all_registers();
     const auto previous_length = block.code_length;
+#if defined(_M_X64) || defined(__x86_64__)
+    const auto body_end = dynarec::current_code_length();
+#else
     const auto body_end = g_dynarec.assembler.code_length;
+#endif
     dynarec_finalize_code(block.block, start, end, &block);
     block.code_length = g_dynarec.assembler.code_length;
     block.max_code_length = g_dynarec.assembler.max_code_length;

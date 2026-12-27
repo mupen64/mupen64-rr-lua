@@ -42,7 +42,7 @@ dynarec::AsmJitCode *g_active_code{};
 std::optional<dynarec::AsmJitCode> g_block_code;
 std::vector<int32_t> g_interrupt_delivery_calls;
 
-template <typename Assembler> asmjit::Section *current_section(Assembler &assembler)
+template <typename Assembler> asmjit::Section *current_section(const Assembler &assembler)
 {
     if constexpr (requires { assembler.current_section(); })
         return assembler.current_section();
@@ -144,6 +144,12 @@ asmjit::Section *dynarec::AsmJitCode::slow_section()
     return m_slow_section;
 }
 
+int32_t dynarec::AsmJitCode::code_length() const
+{
+    const auto base = m_slow_section && current_section(m_assembler) == m_slow_section ? 0 : m_start;
+    return static_cast<int32_t>(base + m_assembler.offset());
+}
+
 void dynarec::AsmJitCode::finish()
 {
     assert(current_section(m_assembler) == text_section(m_code));
@@ -166,9 +172,10 @@ asmjit::x86::Assembler *dynarec::active_assembler()
     return code ? &code->assembler() : nullptr;
 }
 
-void dynarec::advance_code(size_t bytes)
+int32_t dynarec::current_code_length()
 {
-    g_dynarec.assembler.code_length += static_cast<int32_t>(bytes);
+    if (auto *code = AsmJitCode::active()) return code->code_length();
+    return g_dynarec.assembler.code_length;
 }
 
 void dynarec::begin_asmjit_block()
@@ -196,7 +203,7 @@ void dynarec::emit_short(asmjit::InstId id, const asmjit::Label &target)
 }
 
 dynarec::SlowPath::SlowPath(const asmjit::Label &entry)
-    : m_hot_section(current_section(*active_assembler())), m_hot_length(g_dynarec.assembler.code_length),
+    : m_hot_section(current_section(*active_assembler())), m_hot_length(current_code_length()),
       m_continuation(code_label())
 {
     bind(m_continuation);
@@ -204,7 +211,7 @@ dynarec::SlowPath::SlowPath(const asmjit::Label &entry)
     auto *section = code.slow_section();
     assert(m_hot_section != section);
     check_asmjit(code.assembler().section(section));
-    g_dynarec.assembler.code_length = static_cast<int32_t>(code.assembler().offset());
+    if (code.assembler().offset() == 0) check_asmjit(code.assembler().align(asmjit::AlignMode::kCode, 16));
     bind(entry);
 }
 
@@ -283,7 +290,6 @@ void dynarec::append_code(std::span<const unsigned char> bytes)
     if (auto *assembler = active_assembler())
     {
         check_asmjit(assembler->embed(bytes.data(), bytes.size()));
-        advance_code(bytes.size());
         return;
     }
 
@@ -319,7 +325,7 @@ template <typename Displacement> void emit_relative(asmjit::InstId id, Displacem
 void emit_guest_jump(asmjit::InstId id, uint32_t guest_addr)
 {
     emit_relative(id, int32_t{0});
-    dynarec_add_jump(g_dynarec.assembler.code_length - sizeof(int32_t), guest_addr);
+    dynarec_add_jump(dynarec::current_code_length() - sizeof(int32_t), guest_addr);
 }
 
 int64_t base_displacement(uintptr_t addr)
@@ -482,9 +488,7 @@ void set_reg8_cc(int32_t reg, X64Condition condition)
     const auto cc = static_cast<x86::CondCode>(static_cast<uint8_t>(condition) & 0xF);
     if (auto *assembler = dynarec::active_assembler())
     {
-        const auto start = assembler->offset();
         dynarec::check_asmjit(assembler->set(cc, gpb(reg)));
-        dynarec::advance_code(assembler->offset() - start);
         return;
     }
     auto &encoder = dynarec::instruction_encoder();
@@ -537,7 +541,7 @@ void call_interrupt_delivery()
     // This stub can live in an earlier fragment of the same executable block.
     // Patch these block-relative calls after placing the new fragment.
     call_near_rj(0);
-    g_interrupt_delivery_calls.push_back(g_dynarec.assembler.code_length - sizeof(int32_t));
+    g_interrupt_delivery_calls.push_back(dynarec::current_code_length() - sizeof(int32_t));
 }
 
 static void finalize_interrupt_delivery(precomp_block *block)

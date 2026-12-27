@@ -728,7 +728,7 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 
 void simplify_access()
 {
-    g_recomp.dst->local_addr = g_dynarec.assembler.code_length;
+    g_recomp.dst->local_addr = dynarec::current_code_length();
     for (const int32_t i : cache_registers) g_recomp.dst->reg_cache_infos.needed_register(i) = nullptr;
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot) g_recomp.dst->reg_cache_infos.needed_xmm[slot] = 0;
 }

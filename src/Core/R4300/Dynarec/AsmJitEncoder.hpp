@@ -103,7 +103,7 @@ asmjit::x86::Mem state_mem(const void *addr, uint32_t size);
 
 #if defined(_M_X64) || defined(__x86_64__)
 asmjit::x86::Assembler *active_assembler();
-void advance_code(size_t bytes);
+int32_t current_code_length();
 #endif
 
 template <typename... Operands> void emit(asmjit::InstId id, const Operands &...operands)
@@ -111,9 +111,7 @@ template <typename... Operands> void emit(asmjit::InstId id, const Operands &...
 #if defined(_M_X64) || defined(__x86_64__)
     if (auto *assembler = active_assembler())
     {
-        const auto start = assembler->offset();
         check_asmjit(assembler->emit(id, operands...));
-        advance_code(assembler->offset() - start);
         return;
     }
 #endif

@@ -139,6 +139,7 @@ class AsmJitCode
     [[nodiscard]] static AsmJitCode *active();
     [[nodiscard]] asmjit::x86::Assembler &assembler() { return m_assembler; }
     [[nodiscard]] asmjit::Section *slow_section();
+    [[nodiscard]] int32_t code_length() const;
     void activate();
     void deactivate();
     void finish();

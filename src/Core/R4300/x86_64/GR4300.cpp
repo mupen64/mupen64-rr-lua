@@ -482,7 +482,7 @@ static JumpDispatcher build_jump_dispatcher()
     const auto target_ready = code_label();
 
     dynarec_emit_dispatch_interrupt_check();
-    const auto after_interrupt = g_dynarec.assembler.code_length;
+    const auto after_interrupt = dynarec::current_code_length();
 
     constexpr uint32_t alias_bit = 0x20000000;
     const auto entries_base = reinterpret_cast<uintptr_t>(g_jump_cache.entries);
@@ -511,6 +511,7 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdJmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8));
 
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
+    dynarec::check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
     bind(cache_miss);
 
     mov_reg32_reg32(EAX, EBX);
@@ -569,7 +570,8 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8), x86::r10);
     emit(Inst::kIdJmp, x86::r10);
 
-    const auto link_out = g_dynarec.assembler.code_length;
+    dynarec::check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
+    const auto link_out = dynarec::current_code_length();
     emit(Inst::kIdMov, state_mem(&g_codegeni.link_request.target_addr, 4), x86::ebx);
     emit(Inst::kIdMov, state_mem(&g_codegeni.link_request.patch_end, 8), x86::r13);
     emit(Inst::kIdMov, state_mem(&g_codegeni.link_request.far_trampoline, 8), x86::r9);
@@ -580,9 +582,10 @@ static JumpDispatcher build_jump_dispatcher()
     emit_short(Inst::kIdJe, fallback_entry);
     emit(Inst::kIdJmp, x86::rax);
 
+    dynarec::check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
     bind(fallback_entry);
 
-    const auto fallback = g_dynarec.assembler.code_length;
+    const auto fallback = dynarec::current_code_length();
     emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 8), x86::r14);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(jump_to_func));
