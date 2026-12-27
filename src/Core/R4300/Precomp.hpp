@@ -19,6 +19,7 @@ struct reg_cache_struct
     inline void *&needed_register(int32_t host);
 #elif defined(_M_IX86) || defined(__i386__)
     void *needed_registers[8];
+    void *&needed_register(int32_t host) { return needed_registers[host]; }
     unsigned char jump_wrapper[62];
 #endif
     bool need_map;

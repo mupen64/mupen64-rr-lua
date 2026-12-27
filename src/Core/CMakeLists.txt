@@ -147,10 +147,13 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
     message(STATUS "Compiling dynarec: ${dynarec_dir}")
 
     target_sources(Mupen64RR_Core PRIVATE
+        "R4300/Dynarec/Assembler.hpp"
+        "R4300/Dynarec/Assembler.cpp"
         "R4300/Dynarec/BlockCode.cpp"
+        "R4300/Dynarec/Branch.cpp"
         "R4300/Dynarec/EmitInstruction.cpp"
+        "R4300/Dynarec/RegCache.hpp"
         "${dynarec_dir}/Assemble.hpp"
-        "${dynarec_dir}/GCop1.hpp"
         "${dynarec_dir}/RegCache.hpp"
 
         "${dynarec_dir}/Assemble.cpp"
@@ -159,7 +162,6 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
         "${dynarec_dir}/GR4300.cpp"
         "${dynarec_dir}/GRegImm.cpp"
         "${dynarec_dir}/GSpecial.cpp"
-        "${dynarec_dir}/GTLB.cpp"
         "${dynarec_dir}/RegCache.cpp"
         "${dynarec_dir}/RJump.cpp"
     )

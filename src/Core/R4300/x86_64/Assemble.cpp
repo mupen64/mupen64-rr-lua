@@ -14,18 +14,13 @@
 
 #include <Core.hpp>
 #include <R4300/Macros.hpp>
+#include <R4300/Dynarec/Assembler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <format>
 #include <vector>
-
-typedef struct _jump_table
-{
-    uint32_t mi_addr;
-    uint32_t pc_addr;
-} jump_table;
 
 struct SlowPath
 {
@@ -39,9 +34,6 @@ namespace
 {
 struct AssemblerInternal
 {
-    jump_table *jumps_table{};
-    int32_t jumps_number{};
-    int32_t max_jumps_number{};
     std::vector<SlowPath> slow_paths;
     std::vector<unsigned char> slow_path_code;
     std::vector<int32_t> interrupt_delivery_calls;
@@ -58,59 +50,29 @@ void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
     g_assembleri.slow_paths.clear();
     g_assembleri.slow_path_code.clear();
     g_assembleri.interrupt_delivery_calls.clear();
-    if (block_jumps_table)
-    {
-        g_assembleri.jumps_table = (jump_table *)block_jumps_table;
-        g_assembleri.jumps_number = block_jumps_number;
-        g_assembleri.max_jumps_number = g_assembleri.jumps_number;
-    }
-    else
-    {
-        g_assembleri.jumps_table = (jump_table *)malloc(JUMP_TABLE_SIZE * sizeof(jump_table));
-        g_assembleri.jumps_number = 0;
-        g_assembleri.max_jumps_number = JUMP_TABLE_SIZE;
-    }
-}
-
-void dynarec_finish_assembler(void **block_jumps_table, int32_t *block_jumps_number)
-{
-    *block_jumps_table = g_assembleri.jumps_table;
-    *block_jumps_number = g_assembleri.jumps_number;
-}
-
-static void add_jump(uint32_t pc_addr, uint32_t mi_addr)
-{
-    if (g_assembleri.jumps_number == g_assembleri.max_jumps_number)
-    {
-        g_assembleri.max_jumps_number += JUMP_TABLE_SIZE;
-        g_assembleri.jumps_table =
-            (jump_table *)realloc(g_assembleri.jumps_table, g_assembleri.max_jumps_number * sizeof(jump_table));
-    }
-    g_assembleri.jumps_table[g_assembleri.jumps_number].pc_addr = pc_addr;
-    g_assembleri.jumps_table[g_assembleri.jumps_number].mi_addr = mi_addr;
-    g_assembleri.jumps_number++;
+    dynarec_init_jumps(block_jumps_table, block_jumps_number);
 }
 
 #define X64_JUMP_STUB_REG 2
 
 void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
 {
-    uint32_t i, real_code_length;
+    uint32_t real_code_length;
     uintptr_t addr_dest;
     build_wrappers(dest, start, end, block);
     emit_slow_paths();
     finalize_interrupt_delivery(block);
     real_code_length = g_dynarec.assembler.code_length;
 
-    for (i = 0; i < g_assembleri.jumps_number; i++)
+    for (const auto &jump : dynarec_jumps())
     {
-        g_dynarec.assembler.code_length = g_assembleri.jumps_table[i].pc_addr;
+        g_dynarec.assembler.code_length = jump.pc_addr;
         uintptr_t jmp_pc = (uintptr_t)block->code + g_dynarec.assembler.code_length;
         uintptr_t jmp_next = jmp_pc + 4;
 
-        if (dest[(g_assembleri.jumps_table[i].mi_addr - dest[0].addr) / 4].reg_cache_infos.need_map)
+        if (dest[(jump.mi_addr - dest[0].addr) / 4].reg_cache_infos.need_map)
         {
-            addr_dest = (uintptr_t)&dest[(g_assembleri.jumps_table[i].mi_addr - dest[0].addr) / 4]
+            addr_dest = (uintptr_t)&dest[(jump.mi_addr - dest[0].addr) / 4]
                             .reg_cache_infos.jump_wrapper[0];
             uintptr_t stub_addr = (uintptr_t)block->code + real_code_length;
             int32_t disp = (int32_t)(stub_addr - jmp_next);
@@ -123,7 +85,7 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
         else
         {
             uintptr_t target = (uintptr_t)block->code +
-                               (uintptr_t)dest[(g_assembleri.jumps_table[i].mi_addr - dest[0].addr) / 4].local_addr;
+                               (uintptr_t)dest[(jump.mi_addr - dest[0].addr) / 4].local_addr;
             int32_t disp = (int32_t)(target - jmp_next);
             put32((uint32_t)disp);
         }
@@ -610,9 +572,7 @@ void dynarec_patch_local_je(int32_t disp_pos, precomp_instr *delay_slot)
     code[disp_pos - 2] = 0x74;
     code[disp_pos - 1] = static_cast<unsigned char>(rel);
     std::memmove(code + disp_pos, code + body_start, rel);
-    for (int32_t i = g_assembleri.jumps_number - 1;
-        i >= 0 && g_assembleri.jumps_table[i].pc_addr >= static_cast<uint32_t>(body_start); --i)
-        g_assembleri.jumps_table[i].pc_addr -= bytes_saved;
+    dynarec_adjust_jump_offsets(body_start, bytes_saved);
 
     for (auto path = g_assembleri.slow_paths.rbegin();
         path != g_assembleri.slow_paths.rend() && path->branch >= body_start; ++path)
@@ -744,7 +704,7 @@ void je_near(uint32_t mi_addr)
 {
     put_bytes(0x0F, 0x84);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void je_near_rj(uint32_t saut)
@@ -757,7 +717,7 @@ void jl_near(uint32_t mi_addr)
 {
     put_bytes(0x0F, 0x8C);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jl_near_rj(uint32_t saut)
@@ -770,7 +730,7 @@ void jne_near(uint32_t mi_addr)
 {
     put_bytes(0x0F, 0x85);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jne_near_rj(uint32_t saut)
@@ -783,7 +743,7 @@ void jge_near(uint32_t mi_addr)
 {
     put_bytes(0x0F, 0x8D);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jge_near_rj(uint32_t saut)
@@ -796,14 +756,14 @@ void jg_near(uint32_t mi_addr)
 {
     put_bytes(0x0F, 0x8F);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jle_near(uint32_t mi_addr)
 {
     put_bytes(0x0F, 0x8E);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void jle_near_rj(uint32_t saut)
@@ -1083,7 +1043,7 @@ void jmp(uint32_t mi_addr)
 {
     put8(0xE9);
     put32(0);
-    add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
+    dynarec_add_jump(g_dynarec.assembler.code_length - 4, mi_addr);
 }
 
 void cdq()

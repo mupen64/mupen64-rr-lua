@@ -140,9 +140,7 @@ void dynarec_emit_jr()
 #ifdef INTERPRET_JR
     dynarec_emit_interpreter_call((uintptr_t)JR, 1);
 #else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)JR, 1);
         return;
@@ -167,9 +165,7 @@ void dynarec_emit_jalr()
 #ifdef INTERPRET_JALR
     dynarec_emit_interpreter_call((uintptr_t)JALR, 0);
 #else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)JALR, 1);
         return;
@@ -493,11 +489,6 @@ void dynarec_emit_divu()
 #endif
 }
 
-void dynarec_emit_dmult()
-{
-    dynarec_emit_interpreter_call((uintptr_t)DMULT, 0);
-}
-
 void dynarec_emit_dmultu()
 {
 #ifdef INTERPRET_DMULTU
@@ -511,16 +502,6 @@ void dynarec_emit_dmultu()
     mov_m64_reg64(&g_r4300.lo, EAX);
     mov_m64_reg64(&g_r4300.hi, EDX);
 #endif
-}
-
-void dynarec_emit_ddiv()
-{
-    dynarec_emit_interpreter_call((uintptr_t)DDIV, 0);
-}
-
-void dynarec_emit_ddivu()
-{
-    dynarec_emit_interpreter_call((uintptr_t)DDIVU, 0);
 }
 
 static void dynarec_emit_add32()
@@ -813,11 +794,6 @@ void dynarec_emit_dsubu()
 #else
     gen_alu64<Alu64::Subtract>(sub_reg32_reg32, sbb_reg32_reg32);
 #endif
-}
-
-void dynarec_emit_teq()
-{
-    dynarec_emit_interpreter_call((uintptr_t)TEQ, 0);
 }
 
 void dynarec_emit_dsll()

@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "GCop1.hpp"
 
 #include <cstdint>
 #include <optional>

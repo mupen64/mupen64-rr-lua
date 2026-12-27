@@ -143,9 +143,7 @@ void dynarec_emit_jr()
     uint32_t diff_need = (uint32_t)(&g_recomp.dst->reg_cache_infos.need_map) - (uint32_t)(g_recomp.dst);
     uint32_t diff_wrap = (uint32_t)(&g_recomp.dst->reg_cache_infos.jump_wrapper) - (uint32_t)(g_recomp.dst);
 
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uint32_t)JR, 1);
         return;
@@ -205,9 +203,7 @@ void dynarec_emit_jalr()
     uint32_t diff_need = (uint32_t)(&g_recomp.dst->reg_cache_infos.need_map) - (uint32_t)(g_recomp.dst);
     uint32_t diff_wrap = (uint32_t)(&g_recomp.dst->reg_cache_infos.jump_wrapper) - (uint32_t)(g_recomp.dst);
 
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uint32_t)JALR, 1);
         return;
@@ -552,11 +548,6 @@ void dynarec_emit_divu()
 #endif
 }
 
-void dynarec_emit_dmult()
-{
-    dynarec_emit_interpreter_call((uint32_t)DMULT, 0);
-}
-
 void dynarec_emit_dmultu()
 {
 #ifdef INTERPRET_DMULTU
@@ -594,16 +585,6 @@ void dynarec_emit_dmultu()
     mov_memoffs32_eax((uint32_t *)(&g_r4300.hi));
     mov_m32_reg32((uint32_t *)(&g_r4300.hi) + 1, EDX);
 #endif
-}
-
-void dynarec_emit_ddiv()
-{
-    dynarec_emit_interpreter_call((uint32_t)DDIV, 0);
-}
-
-void dynarec_emit_ddivu()
-{
-    dynarec_emit_interpreter_call((uint32_t)DDIVU, 0);
 }
 
 void dynarec_emit_add()
@@ -1016,11 +997,6 @@ void dynarec_emit_dsubu()
         mov_reg32_reg32(rd2, temp);
     }
 #endif
-}
-
-void dynarec_emit_teq()
-{
-    dynarec_emit_interpreter_call((uint32_t)TEQ, 0);
 }
 
 void dynarec_emit_dsll()

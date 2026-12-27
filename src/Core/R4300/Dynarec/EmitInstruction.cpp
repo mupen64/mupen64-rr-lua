@@ -8,11 +8,17 @@
 
 #include <R4300/InstructionDecode.hpp>
 
-#if defined(_M_X64) || defined(__x86_64__)
-#include <R4300/x86_64/GCop1.hpp>
-#elif defined(_M_IX86) || defined(__i386__)
-#include <R4300/x86/GCop1.hpp>
-#endif
+#include <R4300/Ops.hpp>
+
+template <void (*Handler)(), int32_t Jump = 0> static void dynarec_emit_fallback()
+{
+    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(Handler), Jump);
+}
+
+void dynarec_emit_fin_block()
+{
+    dynarec_emit_fallback<FIN_BLOCK>();
+}
 
 static void dynarec_emit_sub_zero()
 {

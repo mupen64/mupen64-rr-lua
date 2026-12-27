@@ -8,6 +8,7 @@
 #include "R4300/x86_64/Assemble.hpp"
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
+#include <R4300/Dynarec/RegCache.hpp>
 #include <cstddef>
 #include <cstdint>
 
@@ -28,29 +29,14 @@ RegisterCacheInternal g_reg_cachei;
 
 void init_cache(precomp_instr *start)
 {
-    for (const int32_t i : cache_registers)
-    {
-        g_reg_cachei.last_access[i] = NULL;
-        g_reg_cachei.free_since[i] = start;
-    }
+    dynarec_init_register_cache(cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
     g_reg_cachei.r0 = (uintptr_t)g_r4300.reg;
 }
 
 void free_all_registers()
 {
-    for (const int32_t i : cache_registers)
-    {
-        if (g_reg_cachei.last_access[i])
-            free_register(i);
-        else
-        {
-            while (g_reg_cachei.free_since[i] <= g_recomp.dst)
-            {
-                g_reg_cachei.free_since[i]->reg_cache_infos.needed_register(i) = NULL;
-                g_reg_cachei.free_since[i]++;
-            }
-        }
-    }
+    dynarec_flush_register_cache(
+        cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register);
 }
 
 static void write_back_register(int32_t host)
@@ -161,32 +147,12 @@ void free_register(int32_t reg)
 
 int32_t lru_register()
 {
-    uintptr_t oldest_access = static_cast<uintptr_t>(-1);
-    int32_t reg = EAX;
-    for (const int32_t i : cache_registers)
-    {
-        if ((uintptr_t)g_reg_cachei.last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)g_reg_cachei.last_access[i];
-            reg = i;
-        }
-    }
-    return reg;
+    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access);
 }
 
 int32_t lru_register_exc1(int32_t exc1)
 {
-    uintptr_t oldest_access = static_cast<uintptr_t>(-1);
-    int32_t reg = EAX;
-    for (const int32_t i : cache_registers)
-    {
-        if (i != exc1 && (uintptr_t)g_reg_cachei.last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)g_reg_cachei.last_access[i];
-            reg = i;
-        }
-    }
-    return reg;
+    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access, exc1);
 }
 
 // this function finds a register to put the data contained in addr,

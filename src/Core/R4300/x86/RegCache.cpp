@@ -8,9 +8,12 @@
 #include "Assemble.hpp"
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
+#include <R4300/Dynarec/RegCache.hpp>
 
 namespace
 {
+constexpr int32_t all_registers[] = {EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI};
+constexpr int32_t cache_registers[] = {EAX, ECX, EDX, EBX, EBP, ESI, EDI};
 struct RegisterCacheInternal
 {
     uint32_t *reg_content[8]{};
@@ -26,31 +29,14 @@ RegisterCacheInternal g_reg_cachei;
 
 void init_cache(precomp_instr *start)
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
-    {
-        g_reg_cachei.last_access[i] = NULL;
-        g_reg_cachei.free_since[i] = start;
-    }
+    dynarec_init_register_cache(all_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
     g_reg_cachei.r0 = (uint32_t *)g_r4300.reg;
 }
 
 void free_all_registers()
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
-    {
-        if (g_reg_cachei.last_access[i])
-            free_register(i);
-        else
-        {
-            while (g_reg_cachei.free_since[i] <= g_recomp.dst)
-            {
-                g_reg_cachei.free_since[i]->reg_cache_infos.needed_registers[i] = NULL;
-                g_reg_cachei.free_since[i]++;
-            }
-        }
-    }
+    dynarec_flush_register_cache(
+        all_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register);
 }
 
 // this function frees a specific X86 GPR
@@ -116,32 +102,12 @@ void free_register(int32_t reg)
 
 int32_t lru_register()
 {
-    uint32_t oldest_access = 0xFFFFFFFF;
-    int32_t i, reg = 0;
-    for (i = 0; i < 8; i++)
-    {
-        if (i != ESP && (uint32_t)g_reg_cachei.last_access[i] < oldest_access)
-        {
-            oldest_access = (int32_t)g_reg_cachei.last_access[i];
-            reg = i;
-        }
-    }
-    return reg;
+    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access);
 }
 
 int32_t lru_register_exc1(int32_t exc1)
 {
-    uint32_t oldest_access = 0xFFFFFFFF;
-    int32_t i, reg = 0;
-    for (i = 0; i < 8; i++)
-    {
-        if (i != ESP && i != exc1 && (uint32_t)g_reg_cachei.last_access[i] < oldest_access)
-        {
-            oldest_access = (int32_t)g_reg_cachei.last_access[i];
-            reg = i;
-        }
-    }
-    return reg;
+    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access, exc1);
 }
 
 // this function finds a register to put the data contained in addr,

@@ -266,11 +266,6 @@ void dynarec_emit_reserved()
 {
 }
 
-void dynarec_emit_fin_block()
-{
-    dynarec_emit_interpreter_call((uintptr_t)FIN_BLOCK, 0);
-}
-
 void dynarec_emit_check_interrupt(uintptr_t instr_structure)
 {
     mov_eax_memoffs32((void *)(&g_r4300.next_interrupt));
@@ -509,9 +504,7 @@ void dynarec_emit_j()
 #else
     uint32_t naddr;
 
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)J, 1);
         return;
@@ -532,9 +525,7 @@ void dynarec_emit_j_out()
 #else
     uint32_t naddr;
 
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)J_OUT, 1);
         return;
@@ -552,9 +543,7 @@ void dynarec_emit_j_idle()
 #ifdef INTERPRET_J_IDLE
     dynarec_emit_interpreter_call((uintptr_t)J_IDLE, 1);
 #else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)J_IDLE, 1);
         return;
@@ -581,9 +570,7 @@ void dynarec_emit_jal()
 #else
     uint32_t naddr;
 
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)JAL, 1);
         return;
@@ -607,9 +594,7 @@ void dynarec_emit_jal_out()
 #else
     uint32_t naddr;
 
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)JAL_OUT, 1);
         return;
@@ -630,9 +615,7 @@ void dynarec_emit_jal_idle()
 #ifdef INTERPRET_JAL_IDLE
     dynarec_emit_interpreter_call((uintptr_t)JAL_IDLE, 1);
 #else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+    if (!dynarec_can_compile_jump())
     {
         dynarec_emit_interpreter_call((uintptr_t)JAL_IDLE, 1);
         return;
@@ -778,25 +761,6 @@ void dynarec_emit_branch_test()
     jmp(g_recomp.dst->addr + 4);
 }
 
-void dynarec_emit_beq()
-{
-#ifdef INTERPRET_BEQ
-    dynarec_emit_interpreter_call((uintptr_t)BEQ, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BEQ, 1);
-        return;
-    }
-
-    dynarec_emit_beq_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test();
-#endif
-}
-
 void dynarec_emit_branch_test_out()
 {
     test_reg8(branch_result_reg);
@@ -807,25 +771,6 @@ void dynarec_emit_branch_test_out()
     dynarec_patch_local_je(skip);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
-}
-
-void dynarec_emit_beq_out()
-{
-#ifdef INTERPRET_BEQ_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BEQ_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BEQ_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_beq_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test_out();
-#endif
 }
 
 void dynarec_emit_branch_test_idle()
@@ -850,25 +795,6 @@ void dynarec_emit_branch_test_idle()
     rj_patch(j);
 
     rj_patch(skip);
-}
-
-void dynarec_emit_beq_idle()
-{
-#ifdef INTERPRET_BEQ_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BEQ_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BEQ_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_beq_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_beq();
-#endif
 }
 
 void dynarec_emit_bne_test()
@@ -957,63 +883,6 @@ void dynarec_emit_bne_test()
     }
 }
 
-void dynarec_emit_bne()
-{
-#ifdef INTERPRET_BNE
-    dynarec_emit_interpreter_call((uintptr_t)BNE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BNE, 1);
-        return;
-    }
-
-    dynarec_emit_bne_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test();
-#endif
-}
-
-void dynarec_emit_bne_out()
-{
-#ifdef INTERPRET_BNE_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BNE_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BNE_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_bne_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test_out();
-#endif
-}
-
-void dynarec_emit_bne_idle()
-{
-#ifdef INTERPRET_BNE_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BNE_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BNE_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_bne_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_bne();
-#endif
-}
-
 static void dynarec_emit_compare_zero(X64Condition condition)
 {
     const auto source = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs);
@@ -1041,123 +910,9 @@ void dynarec_emit_blez_test()
     dynarec_emit_compare_zero(X64Condition::LessEqual);
 }
 
-void dynarec_emit_blez()
-{
-#ifdef INTERPRET_BLEZ
-    dynarec_emit_interpreter_call((uintptr_t)BLEZ, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BLEZ, 1);
-        return;
-    }
-
-    dynarec_emit_blez_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test();
-#endif
-}
-
-void dynarec_emit_blez_out()
-{
-#ifdef INTERPRET_BLEZ_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BLEZ_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BLEZ_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_blez_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test_out();
-#endif
-}
-
-void dynarec_emit_blez_idle()
-{
-#ifdef INTERPRET_BLEZ_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BLEZ_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BLEZ_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_blez_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_blez();
-#endif
-}
-
 void dynarec_emit_bgtz_test()
 {
     dynarec_emit_compare_zero(X64Condition::Greater);
-}
-
-void dynarec_emit_bgtz()
-{
-#ifdef INTERPRET_BGTZ
-    dynarec_emit_interpreter_call((uintptr_t)BGTZ, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BGTZ, 1);
-        return;
-    }
-
-    dynarec_emit_bgtz_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test();
-#endif
-}
-
-void dynarec_emit_bgtz_out()
-{
-#ifdef INTERPRET_BGTZ_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BGTZ_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BGTZ_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_bgtz_test();
-    dynarec_emit_delay_slot();
-    dynarec_emit_branch_test_out();
-#endif
-}
-
-void dynarec_emit_bgtz_idle()
-{
-#ifdef INTERPRET_BGTZ_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BGTZ_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BGTZ_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_bgtz_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_bgtz();
-#endif
 }
 
 static void dynarec_emit_add_imm32()
@@ -1337,25 +1092,6 @@ void dynarec_emit_likely_branch_test()
     jmp(g_recomp.dst->addr + 4);
 }
 
-void dynarec_emit_beql()
-{
-#ifdef INTERPRET_BEQL
-    dynarec_emit_interpreter_call((uintptr_t)BEQL, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BEQL, 1);
-        return;
-    }
-
-    dynarec_emit_beq_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test();
-#endif
-}
-
 void dynarec_emit_likely_branch_test_out()
 {
     test_reg8(branch_result_reg);
@@ -1368,215 +1104,6 @@ void dynarec_emit_likely_branch_test_out()
     dynarec_emit_update_count(g_recomp.dst->addr - 4);
     dynarec_emit_check_interrupt_out(g_recomp.dst->addr + 4);
     jmp(g_recomp.dst->addr + 4);
-}
-
-void dynarec_emit_beql_out()
-{
-#ifdef INTERPRET_BEQL_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BEQL_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BEQL_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_beq_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test_out();
-#endif
-}
-
-void dynarec_emit_beql_idle()
-{
-#ifdef INTERPRET_BEQL_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BEQL_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BEQL_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_beq_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_beql();
-#endif
-}
-
-void dynarec_emit_bnel()
-{
-#ifdef INTERPRET_BNEL
-    dynarec_emit_interpreter_call((uintptr_t)BNEL, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BNEL, 1);
-        return;
-    }
-
-    dynarec_emit_bne_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test();
-#endif
-}
-
-void dynarec_emit_bnel_out()
-{
-#ifdef INTERPRET_BNEL_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BNEL_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BNEL_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_bne_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test_out();
-#endif
-}
-
-void dynarec_emit_bnel_idle()
-{
-#ifdef INTERPRET_BNEL_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BNEL_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BNEL_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_bne_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_bnel();
-#endif
-}
-
-void dynarec_emit_blezl()
-{
-#ifdef INTERPRET_BLEZL
-    dynarec_emit_interpreter_call((uintptr_t)BLEZL, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BLEZL, 1);
-        return;
-    }
-
-    dynarec_emit_blez_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test();
-#endif
-}
-
-void dynarec_emit_blezl_out()
-{
-#ifdef INTERPRET_BLEZL_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BLEZL_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BLEZL_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_blez_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test_out();
-#endif
-}
-
-void dynarec_emit_blezl_idle()
-{
-#ifdef INTERPRET_BLEZL_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BLEZL_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BLEZL_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_blez_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_blezl();
-#endif
-}
-
-void dynarec_emit_bgtzl()
-{
-#ifdef INTERPRET_BGTZL
-    dynarec_emit_interpreter_call((uintptr_t)BGTZL, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BGTZL, 1);
-        return;
-    }
-
-    dynarec_emit_bgtz_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test();
-#endif
-}
-
-void dynarec_emit_bgtzl_out()
-{
-#ifdef INTERPRET_BGTZL_OUT
-    dynarec_emit_interpreter_call((uintptr_t)BGTZL_OUT, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BGTZL_OUT, 1);
-        return;
-    }
-
-    dynarec_emit_bgtz_test();
-    free_all_registers();
-    dynarec_emit_likely_branch_test_out();
-#endif
-}
-
-void dynarec_emit_bgtzl_idle()
-{
-#ifdef INTERPRET_BGTZL_IDLE
-    dynarec_emit_interpreter_call((uintptr_t)BGTZL_IDLE, 1);
-#else
-    if (((g_recomp.dst->addr & 0xFFF) == 0xFFC &&
-            (g_recomp.dst->addr < 0x80000000 || g_recomp.dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        dynarec_emit_interpreter_call((uintptr_t)BGTZL_IDLE, 1);
-        return;
-    }
-
-    dynarec_emit_bgtz_test();
-    dynarec_emit_branch_test_idle();
-    dynarec_emit_bgtzl();
-#endif
 }
 
 void dynarec_emit_daddi()
@@ -1595,16 +1122,6 @@ void dynarec_emit_daddiu()
 #else
     dynarec_emit_alu_imm64(g_recomp.dst->f.i.immediate, add_reg32_imm32, true);
 #endif
-}
-
-void dynarec_emit_ldl()
-{
-    dynarec_emit_interpreter_call((uintptr_t)LDL, 0);
-}
-
-void dynarec_emit_ldr()
-{
-    dynarec_emit_interpreter_call((uintptr_t)LDR, 0);
 }
 
 // R8 holds the guest address. R9 holds the handler pointer on the table path.
@@ -1817,11 +1334,6 @@ void dynarec_emit_lh()
 #endif
 }
 
-void dynarec_emit_lwl()
-{
-    dynarec_emit_interpreter_call((uintptr_t)LWL, 0);
-}
-
 void dynarec_emit_lw()
 {
 #ifdef INTERPRET_LW
@@ -1847,11 +1359,6 @@ void dynarec_emit_lhu()
 #else
     dynarec_emit_integer_load(MemorySize::Half, false);
 #endif
-}
-
-void dynarec_emit_lwr()
-{
-    dynarec_emit_interpreter_call((uintptr_t)LWR, 0);
 }
 
 void dynarec_emit_lwu()
@@ -1881,11 +1388,6 @@ void dynarec_emit_sh()
 #endif
 }
 
-void dynarec_emit_swl()
-{
-    dynarec_emit_interpreter_call((uintptr_t)SWL, 0);
-}
-
 void dynarec_emit_sw()
 {
 #ifdef INTERPRET_SW
@@ -1893,21 +1395,6 @@ void dynarec_emit_sw()
 #else
     dynarec_emit_integer_store(MemorySize::Word);
 #endif
-}
-
-void dynarec_emit_sdl()
-{
-    dynarec_emit_interpreter_call((uintptr_t)SDL, 0);
-}
-
-void dynarec_emit_sdr()
-{
-    dynarec_emit_interpreter_call((uintptr_t)SDR, 0);
-}
-
-void dynarec_emit_swr()
-{
-    dynarec_emit_interpreter_call((uintptr_t)SWR, 0);
 }
 
 void dynarec_emit_check_cop1_unusable()
@@ -2123,14 +1610,4 @@ void dynarec_emit_sd()
 #else
     dynarec_emit_integer_store(MemorySize::Doubleword);
 #endif
-}
-
-void dynarec_emit_ll()
-{
-    dynarec_emit_interpreter_call((uintptr_t)LL, 0);
-}
-
-void dynarec_emit_sc()
-{
-    dynarec_emit_interpreter_call((uintptr_t)SC, 0);
 }
