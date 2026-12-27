@@ -364,16 +364,16 @@ static void Render_Frame(const DrawFrame &frame, DrawList &list)
     }
 }
 
-void Render_SendMessage(u32 command, void *pixels)
+bool Render_SendMessage(u32 command, void *pixels)
 {
-    std::future<void> completed;
+    std::future<bool> completed;
     {
         std::lock_guard lock(renderer.mutex);
         auto &message = renderer.messages.emplace_back(command, pixels);
         completed = message.completed.get_future();
     }
     renderer.msg_available.notify_one();
-    completed.wait();
+    return completed.get();
 }
 
 static void recycle(DrawTask *task)
@@ -431,29 +431,41 @@ void Render_ThreadProc()
         }
 
         const auto command = message.command;
-        if (command == RENDER_CLOSE)
+        if (command == RENDER_CLOSE || command == RENDER_RESTART)
         {
-            renderer.latest.store(nullptr);
-            OGL_Stop();
-            OGL_DestroyContext();
-            message.completed.set_value();
-            return;
+            rendered.reset();
+            if (OGL.context_initialized)
+            {
+                OGL_Stop();
+                OGL_DestroyContext();
+            }
+            if (command == RENDER_CLOSE)
+            {
+                renderer.latest.store(nullptr);
+                message.completed.set_value(true);
+                return;
+            }
+        }
+
+        if (command == RENDER_START) renderer.latest.store(nullptr);
+        if (command == RENDER_START || command == RENDER_RESTART)
+        {
+            if (OGL_Start())
+            {
+                OGL_ResizeWindow();
+                ++renderer.sequence;
+            }
+            message.completed.set_value(OGL.context_initialized);
+            continue;
+        }
+        if (!OGL.context_initialized)
+        {
+            message.completed.set_value(false);
+            continue;
         }
 
         switch (command)
         {
-        case RENDER_START:
-            renderer.latest.store(nullptr);
-            OGL_Start();
-            OGL_ResizeWindow();
-            break;
-        case RENDER_RESTART:
-            rendered.reset();
-            OGL_Stop();
-            OGL_DestroyContext();
-            OGL_Start();
-            OGL_ResizeWindow();
-            break;
         case RENDER_DESTROYTEXTURES:
             Combiner_Destroy();
             FrameBuffer_Destroy();
@@ -483,6 +495,6 @@ void Render_ThreadProc()
             break;
         }
         if (command != RENDER_READPIXELS) ++renderer.sequence;
-        message.completed.set_value();
+        message.completed.set_value(true);
     }
 }

@@ -27,7 +27,7 @@ struct RenderMessage
 {
     u32 command;
     void *pixels;
-    std::promise<void> completed;
+    std::promise<bool> completed;
 };
 
 struct DPDrawState : DPPipelineState
@@ -60,6 +60,6 @@ extern DPDrawState render_dp;
 extern VIInfo render_vi;
 extern std::array<u64, 512> render_tmem;
 void Render_ThreadProc();
-void Render_SendMessage(u32 command, void *pixels = nullptr);
+bool Render_SendMessage(u32 command, void *pixels = nullptr);
 void Render_Submit(DrawTask &task);
 void Render_VerticalInterrupt();
