@@ -175,7 +175,7 @@ void MTC0()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
 
 #if defined(_M_X64) || defined(__x86_64__)
-using CacheAddress = uintptr_t;
+using CacheAddress = int64_t *;
 #else
 using CacheAddress = uint32_t *;
 #endif
@@ -228,7 +228,11 @@ void dynarec_emit_mfc0()
         return;
     }
     const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
+#if defined(_M_X64) || defined(__x86_64__)
+    movsxd_reg64_m32(rt, &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd]);
+#else
     mov_reg32_m32(rt, &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd]);
+#endif
 }
 
 static void dynarec_emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)

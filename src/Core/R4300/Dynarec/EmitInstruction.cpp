@@ -20,18 +20,6 @@ void dynarec_emit_fin_block()
     dynarec_emit_fallback<FIN_BLOCK>();
 }
 
-static void dynarec_emit_sub_zero()
-{
-    dynarec_emit_nop();
-    dynarec_emit_sub();
-}
-
-static void dynarec_emit_nor_zero()
-{
-    dynarec_emit_nop();
-    dynarec_emit_nor();
-}
-
 void dynarec_emit_instruction(InstructionOpcode opcode)
 {
     static constexpr void (*emitters[])() = {

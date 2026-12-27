@@ -117,7 +117,6 @@ enum class ZeroRegister : uint8_t
     ImmediateRt,
     RegisterRt,
     RegisterRd,
-    RegisterRdWithEmitter,
 };
 
 struct Instruction
@@ -243,11 +242,6 @@ InstructionOpcode decode_instruction(precomp_instr &instruction, uint32_t word)
     case ZeroRegister::RegisterRd:
         if (instruction.f.r.rd != g_r4300.reg) return opcode;
         break;
-    case ZeroRegister::RegisterRdWithEmitter:
-        if (instruction.f.r.rd != g_r4300.reg) return opcode;
-        // These two legacy emitters run after emitting the zero-register NOP.
-        instruction.ops = ::NOP;
-        return opcode == InstructionOpcode::SUB ? InstructionOpcode::SUB_ZERO : InstructionOpcode::NOR_ZERO;
     case ZeroRegister::None:
         return opcode;
     }

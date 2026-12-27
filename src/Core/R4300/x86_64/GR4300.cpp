@@ -863,8 +863,8 @@ void dynarec_emit_jal_idle()
 
 static bool dynarec_emit_equality_with_zero(X64Condition condition)
 {
-    const auto *rs = g_recomp.dst->f.i.rs;
-    const auto *rt = g_recomp.dst->f.i.rt;
+    auto *rs = g_recomp.dst->f.i.rs;
+    auto *rt = g_recomp.dst->f.i.rt;
     if (rs != g_r4300.reg && rt != g_r4300.reg) return false;
     if (rs == rt)
     {
@@ -872,42 +872,16 @@ static bool dynarec_emit_equality_with_zero(X64Condition condition)
         return true;
     }
 
-    const auto source = reinterpret_cast<uintptr_t>(rs == g_r4300.reg ? rt : rs);
-    const auto width = is64(source);
-    if (width == 0)
-    {
-        test_reg32(allocate_register(source));
-    }
-    else if (width == -1)
-    {
-        mov_reg64_m64(R10, reinterpret_cast<void *>(source));
-        test_reg64(R10);
-    }
-    else
-    {
-        const auto low = allocate_64_register1(source);
-        const auto high = allocate_64_register2(source);
-        mov_reg32_reg32(R10, low);
-        or_reg32_reg32(R10, high);
-    }
+    const auto source = rs == g_r4300.reg ? rt : rs;
+    test_reg64(allocate_register(source));
     set_reg8_cc(branch_result_reg, condition);
     return true;
 }
 
-static void dynarec_emit_load_reg64_scratch(int32_t dst64, int32_t scratch64, uintptr_t addr, int32_t width)
-{
-    if (width == -1)
-        mov_reg64_m64(dst64, reinterpret_cast<void *>(addr));
-    else if (width == 0)
-        movsxd_reg64_reg32(dst64, allocate_register(addr));
-    else
-        combine_reg32_pair_to(dst64, scratch64, allocate_64_register1(addr), allocate_64_register2(addr));
-}
-
 static void dynarec_emit_equality_test(X64Condition condition)
 {
-    const auto *rs = g_recomp.dst->f.i.rs;
-    const auto *rt = g_recomp.dst->f.i.rt;
+    auto *rs = g_recomp.dst->f.i.rs;
+    auto *rt = g_recomp.dst->f.i.rt;
     if (rs == rt)
     {
         mov_reg8_imm8(branch_result_reg, condition == X64Condition::Equal);
@@ -915,28 +889,9 @@ static void dynarec_emit_equality_test(X64Condition condition)
     }
     if (dynarec_emit_equality_with_zero(condition)) return;
 
-    const auto rs_addr = reinterpret_cast<uintptr_t>(rs);
-    const auto rt_addr = reinterpret_cast<uintptr_t>(rt);
-    const int32_t rs_width = is64(rs_addr);
-    const int32_t rt_width = is64(rt_addr);
-
-    if (rs_width == 0 && rt_width == 0)
-    {
-        cmp_reg32_reg32(allocate_register(rs_addr), allocate_register(rt_addr));
-        set_reg8_cc(branch_result_reg, condition);
-        return;
-    }
-
-    dynarec_emit_load_reg64_scratch(R8, R10, rs_addr, rs_width);
-    if (rt_width == -1)
-    {
-        cmp_reg64_m64(R8, const_cast<int64_t *>(rt));
-    }
-    else
-    {
-        dynarec_emit_load_reg64_scratch(R9, R10, rt_addr, rt_width);
-        cmp_reg64_reg64(R8, R9);
-    }
+    const auto rs_reg = allocate_register(rs);
+    const auto rt_reg = allocate_register(rt);
+    cmp_reg64_reg64(rs_reg, rt_reg);
     set_reg8_cc(branch_result_reg, condition);
 }
 
@@ -994,23 +949,7 @@ void dynarec_emit_bne_test()
 
 static void dynarec_emit_compare_zero(X64Condition condition)
 {
-    const auto source = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs);
-    const auto width = is64(source);
-    if (width == 0)
-    {
-        test_reg32(allocate_register(source));
-    }
-    else if (width == -1)
-    {
-        mov_reg64_m64(R10, g_recomp.dst->f.i.rs);
-        test_reg64(R10);
-    }
-    else
-    {
-        const auto low = allocate_64_register1(source);
-        const auto high = allocate_64_register2(source);
-        combine_reg32_pair(low, high);
-    }
+    test_reg64(allocate_register(g_recomp.dst->f.i.rs));
     set_reg8_cc(branch_result_reg, condition);
 }
 
@@ -1027,25 +966,25 @@ void dynarec_emit_bgtz_test()
 static void dynarec_emit_add_imm32()
 {
     const auto imm = g_recomp.dst->f.i.immediate;
-    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    const auto result = g_recomp.dst->f.i.rt;
     if (g_recomp.dst->f.i.rs == g_r4300.reg)
     {
-        const auto rt = allocate_register_w(result);
-        if (imm)
-            mov_reg32_imm32(rt, imm);
-        else
-            xor_reg32_reg32(rt, rt);
+        mov_reg64_imm32(allocate_register_w(result), imm);
         return;
     }
 
-    const auto rs = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs));
+    const auto rs = allocate_register(g_recomp.dst->f.i.rs);
     const auto rt = allocate_register_w(result);
     if (!imm)
-        mov_reg32_reg32(rt, rs);
-    else if (rt == rs)
+    {
+        movsxd_reg64_reg32(rt, rs);
+        return;
+    }
+    if (rt == rs)
         add_reg32_imm32(rt, imm);
     else
         lea_reg32_reg32_imm32(rt, rs, imm);
+    movsxd_reg64_reg32(rt, rt);
 }
 
 void dynarec_emit_addi()
@@ -1068,34 +1007,19 @@ void dynarec_emit_addiu()
 
 static void dynarec_emit_slt_imm(X64Condition condition)
 {
-    const auto *rs = g_recomp.dst->f.i.rs;
-    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    auto *rs = g_recomp.dst->f.i.rs;
+    const auto result = g_recomp.dst->f.i.rt;
     const int32_t imm = g_recomp.dst->f.i.immediate;
     if (rs == g_r4300.reg)
     {
         const bool less = condition == X64Condition::Less ? (0 < imm) : (0u < static_cast<uint32_t>(imm));
-        const auto rt = allocate_register_w(result);
-        if (less)
-            mov_reg32_imm32(rt, 1);
-        else
-            xor_reg32_reg32(rt, rt);
+        mov_reg64_imm32(allocate_register_w(result), less ? 1 : 0);
         return;
     }
 
-    const auto source = reinterpret_cast<uintptr_t>(rs);
-    const int32_t width = is64(source);
-    if (width == 0)
-    {
-        const auto rs_reg = allocate_register(source);
-        const auto rt_reg = allocate_register_w(result);
-        cmp_reg32_imm32(rs_reg, static_cast<uint32_t>(imm));
-        set_reg32_cc(rt_reg, condition);
-        return;
-    }
-
-    dynarec_emit_load_reg64_scratch(R8, R10, source, width);
+    const auto rs_reg = allocate_register(rs);
     const auto rt_reg = allocate_register_w(result);
-    cmp_reg64_imm32(R8, imm);
+    cmp_reg64_imm32(rs_reg, imm);
     set_reg32_cc(rt_reg, condition);
 }
 
@@ -1122,7 +1046,7 @@ void dynarec_emit_andi()
 #ifdef INTERPRET_ANDI
     dynarec_emit_interpreter_call((uintptr_t)ANDI, 0);
 #else
-    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    const auto result = g_recomp.dst->f.i.rt;
     const auto imm = static_cast<uint16_t>(g_recomp.dst->f.i.immediate);
     if (g_recomp.dst->f.i.rs == g_r4300.reg || !imm)
     {
@@ -1131,72 +1055,47 @@ void dynarec_emit_andi()
         return;
     }
 
-    const auto rs = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs));
+    const auto rs = allocate_register(g_recomp.dst->f.i.rs);
     const auto rt = allocate_register_w(result);
     mov_reg32_reg32(rt, rs);
     and_reg32_imm32(rt, imm);
 #endif
 }
 
-static void dynarec_emit_alu_imm64(int32_t imm, auto emit, bool add = false)
+static void dynarec_emit_add_imm64()
 {
-    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
-    int32_t low, high;
+    const auto imm = g_recomp.dst->f.i.immediate;
+    const auto result = g_recomp.dst->f.i.rt;
     if (g_recomp.dst->f.i.rs == g_r4300.reg)
     {
-        allocate_64_register_overwrite(result, low, high);
-        if (imm)
-            mov_reg32_imm32(low, imm);
-        else
-            xor_reg32_reg32(low, low);
-
-        if (imm < 0)
-            mov_reg32_imm32(high, UINT32_MAX);
-        else
-            xor_reg32_reg32(high, high);
+        mov_reg64_imm32(allocate_register_w(result), imm);
         return;
     }
 
-    const auto source = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rs);
-    const auto source_low = allocate_64_register1(source);
-    const auto source_high = allocate_64_register2(source);
-    allocate_64_register_overwrite(result, low, high);
-    mov_reg32_reg32(low, source_low);
-    mov_reg32_reg32(high, source_high);
-    if (imm)
-    {
-        emit(low, imm);
-        if (add) adc_reg32_imm32(high, imm < 0 ? UINT32_MAX : 0);
-    }
+    const auto src = allocate_register(g_recomp.dst->f.i.rs);
+    const auto rt = allocate_register_w(result);
+    if (!imm)
+        mov_reg64_reg64(rt, src);
+    else if (rt == src)
+        add_reg64_imm32(rt, imm);
+    else
+        lea_reg64_reg64_imm32(rt, src, imm);
 }
 
-static void dynarec_emit_bitwise_imm(uint16_t imm, void (*emit)(int32_t, uint32_t))
+static void dynarec_emit_bitwise_imm(uint16_t imm, void (*emit64)(int32_t, int32_t))
 {
-    const auto *rs = g_recomp.dst->f.i.rs;
-    const auto result = reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt);
+    auto *rs = g_recomp.dst->f.i.rs;
+    const auto result = g_recomp.dst->f.i.rt;
     if (rs == g_r4300.reg)
     {
-        const auto rt = allocate_register_w(result);
-        if (imm)
-            mov_reg32_imm32(rt, imm);
-        else
-            xor_reg32_reg32(rt, rt);
+        mov_reg64_imm32(allocate_register_w(result), imm);
         return;
     }
 
-    const auto source = reinterpret_cast<uintptr_t>(rs);
-    // A 16-bit zero-extended immediate never alters bits 16..63, so sign-extended 32-bit
-    // inputs stay sign-extended 32-bit without promoting to a 64-bit register pair.
-    if (is64(source) == 0)
-    {
-        const auto src = allocate_register(source);
-        const auto rt = allocate_register_w(result);
-        mov_reg32_reg32(rt, src);
-        if (imm) emit(rt, imm);
-        return;
-    }
-
-    dynarec_emit_alu_imm64(imm, emit);
+    const auto src = allocate_register(rs);
+    const auto rt = allocate_register_w(result);
+    mov_reg64_reg64(rt, src);
+    if (imm) emit64(rt, imm);
 }
 
 void dynarec_emit_ori()
@@ -1204,7 +1103,7 @@ void dynarec_emit_ori()
 #ifdef INTERPRET_ORI
     dynarec_emit_interpreter_call((uintptr_t)ORI, 0);
 #else
-    dynarec_emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), or_reg32_imm32);
+    dynarec_emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), or_reg64_imm32);
 #endif
 }
 
@@ -1213,7 +1112,7 @@ void dynarec_emit_xori()
 #ifdef INTERPRET_XORI
     dynarec_emit_interpreter_call((uintptr_t)XORI, 0);
 #else
-    dynarec_emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), xor_reg32_imm32);
+    dynarec_emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), xor_reg64_imm32);
 #endif
 }
 
@@ -1222,11 +1121,8 @@ void dynarec_emit_lui()
 #ifdef INTERPRET_LUI
     dynarec_emit_interpreter_call((uintptr_t)LUI, 0);
 #else
-    const auto rt = allocate_register_w(reinterpret_cast<uintptr_t>(g_recomp.dst->f.i.rt));
-    if (const auto imm = static_cast<uint32_t>(g_recomp.dst->f.i.immediate) << 16)
-        mov_reg32_imm32(rt, imm);
-    else
-        xor_reg32_reg32(rt, rt);
+    const auto rt = allocate_register_w(g_recomp.dst->f.i.rt);
+    mov_reg64_imm32(rt, static_cast<int32_t>(static_cast<uint32_t>(g_recomp.dst->f.i.immediate) << 16));
 #endif
 }
 
@@ -1264,7 +1160,7 @@ void dynarec_emit_daddi()
 #ifdef INTERPRET_DADDI
     dynarec_emit_interpreter_call((uintptr_t)DADDI, 0);
 #else
-    dynarec_emit_alu_imm64(g_recomp.dst->f.i.immediate, add_reg32_imm32, true);
+    dynarec_emit_add_imm64();
 #endif
 }
 
@@ -1273,7 +1169,7 @@ void dynarec_emit_daddiu()
 #ifdef INTERPRET_DADDIU
     dynarec_emit_interpreter_call((uintptr_t)DADDIU, 0);
 #else
-    dynarec_emit_alu_imm64(g_recomp.dst->f.i.immediate, add_reg32_imm32, true);
+    dynarec_emit_add_imm64();
 #endif
 }
 
@@ -1323,8 +1219,8 @@ static void dynarec_emit_memory_handler_call(const MemoryHandlers &handlers)
 static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
 {
     const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
-    const auto target = (uintptr_t)g_recomp.dst->f.i.rt;
-    const auto base = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
+    const auto target = g_recomp.dst->f.i.rt;
+    const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     dynarec_emit_rdram_test(handlers);
     jne_near_rj(0);
@@ -1336,23 +1232,26 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     case MemorySize::Byte:
         xor_reg32_imm32(R9, 3);
         if (sign_extend)
-            movsx_reg32_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            movsx_reg64_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         else
             movzx_reg32_8preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         break;
     case MemorySize::Half:
         xor_reg32_imm32(R9, 2);
         if (sign_extend)
-            movsx_reg32_16preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+            movsx_reg64_16preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         else
             movzx_reg32_16preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         break;
     case MemorySize::Doubleword:
-        mov_reg32_preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram + 4);
-        mov_reg32_preg32pimm32_r11(R9, R9, (uintptr_t)g_r4300.rdram);
+        mov_reg64_m64_indexed(R8, R9, (uintptr_t)g_r4300.rdram);
+        ror_reg64_imm8(R8, 32);
         break;
     case MemorySize::Word:
-        mov_reg32_preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+        if (sign_extend)
+            movsxd_reg64_32preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
+        else
+            mov_reg32_preg32pimm32_r11(R8, R9, (uintptr_t)g_r4300.rdram);
         break;
     }
 
@@ -1360,7 +1259,7 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     write_back_registers_for_call();
     mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
     mov_m32_reg32(&g_r4300.address, R8);
-    mov_m64_imm64(&g_r4300.rdword, target);
+    mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(target));
     dynarec_emit_memory_handler_call(handlers);
     reload_registers_after_call(target);
 
@@ -1368,53 +1267,37 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     {
     case MemorySize::Byte:
         if (sign_extend)
-            movsx_reg32_m8(R8, (unsigned char *)target);
+            movsx_reg64_m8(R8, target);
         else
-        {
-            movzx_reg32_m8(R8, reinterpret_cast<void *>(target));
-        }
+            movzx_reg32_m8(R8, target);
         break;
     case MemorySize::Half:
         if (sign_extend)
-            movsx_reg32_m16(R8, (uint16_t *)target);
+            movsx_reg64_m16(R8, target);
         else
-        {
-            movzx_reg32_m16(R8, reinterpret_cast<void *>(target));
-        }
+            movzx_reg32_m16(R8, target);
         break;
     case MemorySize::Doubleword:
-        mov_reg32_m32(R9, (void *)(target + 4));
-        [[fallthrough]];
+        mov_reg64_m64(R8, target);
+        break;
     case MemorySize::Word:
-        mov_reg32_m32(R8, (void *)target);
+        if (sign_extend)
+            movsxd_reg64_m32(R8, target);
+        else
+            mov_reg32_m32(R8, target);
         break;
     }
     defer_slow_path(slow, continuation);
 
-    if (size == MemorySize::Doubleword || (size == MemorySize::Word && !sign_extend))
-    {
-        int32_t low, high;
-        allocate_64_register_overwrite(target, low, high);
-        mov_reg32_reg32(low, R8);
-        if (size == MemorySize::Doubleword)
-            mov_reg32_reg32(high, R9);
-        else
-            xor_reg32_reg32(high, high);
-    }
-    else
-    {
-        mov_reg32_reg32(allocate_register_w(target), R8);
-    }
+    mov_reg64_reg64(allocate_register_w(target), R8);
 }
 
 static void dynarec_emit_integer_store(MemorySize size)
 {
     const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
-    const auto base = allocate_register((uintptr_t)g_recomp.dst->f.i.rs);
+    const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
-    const auto target = (uintptr_t)g_recomp.dst->f.i.rt;
-    const auto low = size == MemorySize::Doubleword ? allocate_64_register1(target) : allocate_register(target);
-    const auto high = size == MemorySize::Doubleword ? allocate_64_register2(target) : -1;
+    const auto value = allocate_register(g_recomp.dst->f.i.rt);
     dynarec_emit_rdram_test(handlers);
     jne_near_rj(0);
     const int32_t slow = g_dynarec.assembler.code_length - 4;
@@ -1424,18 +1307,19 @@ static void dynarec_emit_integer_store(MemorySize size)
     {
     case MemorySize::Byte:
         xor_reg32_imm32(R9, 3);
-        mov_preg32pimm32_reg8_r11(R9, (uintptr_t)g_r4300.rdram, low);
+        mov_preg32pimm32_reg8_r11(R9, (uintptr_t)g_r4300.rdram, value);
         break;
     case MemorySize::Half:
         xor_reg32_imm32(R9, 2);
-        mov_preg32pimm32_reg16_r11(R9, (uintptr_t)g_r4300.rdram, low);
+        mov_preg32pimm32_reg16_r11(R9, (uintptr_t)g_r4300.rdram, value);
         break;
     case MemorySize::Doubleword:
-        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)g_r4300.rdram + 4, low);
-        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)g_r4300.rdram, high);
+        mov_reg64_reg64(R10, value);
+        ror_reg64_imm8(R10, 32);
+        mov_m64_reg64_indexed(R9, (uintptr_t)g_r4300.rdram, R10);
         break;
     case MemorySize::Word:
-        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)g_r4300.rdram, low);
+        mov_preg32pimm32_reg32_r11(R9, (uintptr_t)g_r4300.rdram, value);
         break;
     }
 
@@ -1445,17 +1329,16 @@ static void dynarec_emit_integer_store(MemorySize size)
     switch (size)
     {
     case MemorySize::Byte:
-        mov_m8_reg8(&g_r4300.byte, low);
+        mov_m8_reg8(&g_r4300.byte, value);
         break;
     case MemorySize::Half:
-        mov_m16_reg16(&g_r4300.hword, low);
+        mov_m16_reg16(&g_r4300.hword, value);
         break;
     case MemorySize::Word:
-        mov_m32_reg32(&g_r4300.word, low);
+        mov_m32_reg32(&g_r4300.word, value);
         break;
     case MemorySize::Doubleword:
-        mov_m32_reg32(&g_r4300.dword, low);
-        mov_m32_reg32((uint32_t *)&g_r4300.dword + 1, high);
+        mov_m64_reg64(&g_r4300.dword, value);
         break;
     }
     mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
@@ -1590,7 +1473,7 @@ static void dynarec_emit_fp_load(bool is_double)
 
     const auto &handlers =
         memory_helpers().reads[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
-    const auto base = allocate_register(reinterpret_cast<uintptr_t>(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    const auto base = allocate_register(&g_r4300.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     dynarec_emit_rdram_test(handlers);
     jne_near_rj(0);
@@ -1637,7 +1520,7 @@ static void dynarec_emit_fp_store(bool is_double)
     const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
     const auto &handlers =
         memory_helpers().writes[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
-    const auto base = allocate_register(reinterpret_cast<uintptr_t>(&g_r4300.reg[g_recomp.dst->f.lf.base]));
+    const auto base = allocate_register(&g_r4300.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     const int32_t src_xmm = allocate_fpr(ft, width);
     dynarec_emit_rdram_test(handlers);

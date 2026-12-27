@@ -15,10 +15,10 @@ struct reg_cache_struct
 #if defined(_M_X64) || defined(__x86_64__)
     static constexpr int32_t register_count = 9;
     static constexpr int32_t xmm_register_count = 12;
-    void *needed_registers[10];             // Legacy register numbers, then R13 and R14
-    uint8_t needed_xmm[xmm_register_count]; // 0=none, 1..32=single(0..31), 33..64=double(0..31)
+    int64_t *needed_registers[register_count]; // One full guest value per cached host register.
+    uint8_t needed_xmm[xmm_register_count];    // 0=none, 1..32=single(0..31), 33..64=double(0..31)
     unsigned char jump_wrapper[register_count * 13 + xmm_register_count * 16 + 64];
-    inline void *&needed_register(int32_t host);
+    inline int64_t *&needed_register(int32_t host);
 #elif defined(_M_IX86) || defined(__i386__)
     void *needed_registers[8];
     void *&needed_register(int32_t host) { return needed_registers[host]; }

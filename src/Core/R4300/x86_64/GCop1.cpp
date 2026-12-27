@@ -197,8 +197,9 @@ void dynarec_emit_mfc1()
     dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
     const int32_t src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Single);
-    const int32_t rt = allocate_register_w(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
+    const int32_t rt = allocate_register_w(g_recomp.dst->f.r.rt);
     movd_reg32_xmm(rt, src_xmm);
+    movsxd_reg64_reg32(rt, rt);
 #endif
 }
 
@@ -210,12 +211,8 @@ void dynarec_emit_dmfc1()
     dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
     const int32_t src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Double);
-    movq_reg64_xmm(R8, src_xmm);
-    int32_t low, high;
-    allocate_64_register_overwrite(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt), low, high);
-    mov_reg32_reg32(low, R8);
-    ror_reg64_imm8(R8, 32);
-    mov_reg32_reg32(high, R8);
+    const int32_t rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    movq_reg64_xmm(rt, src_xmm);
 #endif
 }
 
@@ -226,8 +223,8 @@ void dynarec_emit_cfc1()
 #else
     dynarec_emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
-    const int32_t rt = allocate_register_w(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
-    mov_reg32_m32(
+    const int32_t rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    movsxd_reg64_m32(
         rt, g_recomp.dst->f.r.nrd == 31 ? static_cast<void *>(&g_r4300.FCR31) : static_cast<void *>(&g_r4300.FCR0));
 #endif
 }
@@ -238,7 +235,7 @@ void dynarec_emit_mtc1()
     dynarec_emit_interpreter_call((uintptr_t)MTC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    const int32_t rt = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
+    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Single);
     movd_xmm_reg32(dst_xmm, rt);
 #endif
@@ -250,12 +247,9 @@ void dynarec_emit_dmtc1()
     dynarec_emit_interpreter_call((uintptr_t)DMTC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
-    const auto rt_addr = reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt);
-    const int32_t low = allocate_64_register1(rt_addr);
-    const int32_t high = allocate_64_register2(rt_addr);
-    combine_reg32_pair_to(R8, R9, low, high);
+    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Double);
-    movq_xmm_reg64(dst_xmm, R8);
+    movq_xmm_reg64(dst_xmm, rt);
 #endif
 }
 
@@ -267,7 +261,7 @@ void dynarec_emit_ctc1()
     dynarec_emit_check_cop1_unusable();
 
     if (g_recomp.dst->f.r.nrd != 31) return;
-    const int32_t rt = allocate_register(reinterpret_cast<uintptr_t>(g_recomp.dst->f.r.rt));
+    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     mov_m32_reg32(&g_r4300.FCR31, rt);
     mov_reg32_reg32(R8, rt);
     and_reg32_imm32(R8, 3); // R8 = FCR31 & 3 = N64 rounding mode

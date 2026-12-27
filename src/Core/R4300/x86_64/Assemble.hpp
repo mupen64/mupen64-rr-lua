@@ -55,9 +55,12 @@ constexpr int32_t xmm_cache_count = reg_cache_struct::xmm_register_count;
 
 static_assert(sizeof(cache_registers) / sizeof(*cache_registers) == reg_cache_struct::register_count);
 
-inline void *&reg_cache_struct::needed_register(int32_t host)
+inline int64_t *&reg_cache_struct::needed_register(int32_t host)
 {
-    return needed_registers[host < R13 ? host : 8 + host - R13];
+    // Pack the cache_registers order, skipping RSP and the scratch registers.
+    if (host <= EBX) return needed_registers[host];
+    if (host <= EDI) return needed_registers[host - 1];
+    return needed_registers[7 + host - R13];
 }
 
 enum class X64Condition : uint8_t
@@ -87,9 +90,11 @@ void jae_near_rj(uint32_t saut);
 void jz_near_rj(uint32_t saut);
 void jp_near_rj(uint32_t saut);
 void cmovne_reg32_reg32(int32_t dst, int32_t src);
-void cmp_reg64_m64(int32_t reg64, void *_m64);
 void cmp_reg64_imm32(int32_t reg64, int32_t imm32);
-void combine_reg32_pair_to(int32_t dst64, int32_t scratch64, int32_t low, int32_t high);
+void mov_reg64_imm32(int32_t reg64, int32_t imm32);
+void movsx_reg64_m8(int32_t reg64, const void *m8);
+void movsx_reg64_m16(int32_t reg64, const void *m16);
+void movsxd_reg64_m32(int32_t reg64, const void *m32);
 void ucomiss_xmm_preg64(int32_t xmm, int32_t reg64);
 void ucomisd_xmm_preg64(int32_t xmm, int32_t reg64);
 void set_reg8_cc_np(int32_t reg);
@@ -97,6 +102,24 @@ void set_reg8_cc_p(int32_t reg);
 void set_reg8_cc_be(int32_t reg);
 void ror_reg64_imm8(int32_t reg64, uint8_t imm8);
 void mov_reg64_m64_indexed(int32_t dst_reg, int32_t index_reg, uintptr_t addr64);
+void mov_reg64_reg64(int32_t dst, int32_t src);
+void sub_reg64_reg64(int32_t dst, int32_t src);
+void and_reg64_reg64(int32_t dst, int32_t src);
+void or_reg64_reg64(int32_t dst, int32_t src);
+void xor_reg64_reg64(int32_t dst, int32_t src);
+void not_reg64(int32_t reg);
+void neg_reg64(int32_t reg);
+void mul_reg64(int32_t reg);
+void add_reg64_imm32(int32_t reg, int32_t imm32);
+void or_reg64_imm32(int32_t reg, int32_t imm32);
+void xor_reg64_imm32(int32_t reg, int32_t imm32);
+void shl_reg64_imm8(int32_t reg, uint8_t imm8);
+void shr_reg64_imm8(int32_t reg, uint8_t imm8);
+void sar_reg64_imm8(int32_t reg, uint8_t imm8);
+void shl_reg64_cl(int32_t reg);
+void shr_reg64_cl(int32_t reg);
+void sar_reg64_cl(int32_t reg);
+void lea_reg64_reg64_reg64(int32_t dst, int32_t base, int32_t index);
 
 // Base kept in r15 across recompiled code (see the dynarec_start trampoline).
 uintptr_t dynarec_get_base();
@@ -146,8 +169,6 @@ void mov_reg8_imm8(int32_t reg, uint8_t imm);
 void test_reg32(int32_t reg);
 void test_reg64(int32_t reg);
 void btr_reg32_imm8(int32_t reg, uint8_t bit);
-void combine_reg32_pair(int32_t low, int32_t high);
-void mul_m64(void *mem);
 void movzx_reg32_m8(int32_t reg, void *mem);
 void movzx_reg32_m16(int32_t reg, void *mem);
 void test_reg8(int32_t reg);
@@ -204,7 +225,6 @@ void jg_rj(unsigned char saut);
 void and_ax_imm16(uint16_t imm16);
 void or_ax_imm16(uint16_t imm16);
 void xor_ax_imm16(uint16_t imm16);
-void shrd_reg32_reg32_imm8(uint32_t reg1, uint32_t reg2, unsigned char imm8);
 void or_eax_imm32(uint32_t imm32);
 void or_m32_reg32(void *_m32, uint32_t reg32);
 void or_reg32_reg32(uint32_t reg1, uint32_t reg2);
@@ -231,7 +251,6 @@ void call_shared_helper(const unsigned char *const *entry);
 void and_reg32_m32(uint32_t reg32, void *_m32);
 void or_reg32_m32(uint32_t reg32, void *_m32);
 void neg_reg32(int32_t reg);
-void not_reg32(uint32_t reg32);
 void xor_reg32_m32(uint32_t reg32, void *_m32);
 void sar_reg32_cl(uint32_t reg32);
 void jmp_imm_short(char saut);
@@ -252,13 +271,9 @@ void cmp_reg32_prx4_r10(int32_t index_reg,
 void mov_rax_r11_idx4(int32_t idx_reg); // x64: mov rax, [r11 + idx*4] - base already in r11
 void and_reg32_imm32(int32_t reg32, uint32_t imm32);
 void and_reg32_imm32(int32_t reg32, uint32_t imm32);
-void movsx_reg32_m8(int32_t reg32, unsigned char *m8);
 void sub_reg32_reg32(int32_t reg1, int32_t reg2);
 void cbw();
-void movsx_reg32_reg8(int32_t reg32, int32_t reg8);
 void and_reg32_imm8(int32_t reg32, unsigned char imm8);
-void movsx_reg32_reg16(int32_t reg32, int32_t reg8);
-void movsx_reg32_m16(int32_t reg32, uint16_t *m16);
 void cmp_reg32_imm8(int32_t reg32, unsigned char imm8);
 void add_m32_imm8(void *_m32, unsigned char imm8);
 void mov_reg8_m8(int32_t reg8, unsigned char *m8);
@@ -372,32 +387,22 @@ void mov_preg32pimm32_reg8(int32_t reg32, uint32_t imm32, int32_t reg8);
 void xor_reg8_imm8(int32_t reg8, unsigned char imm8);
 void fsub_preg32_qword(int32_t reg32);
 void fmul_preg32_qword(int32_t reg32);
-void adc_reg32_m32(uint32_t reg32, void *_m32);
 void sub_m32_imm32(void *_m32, uint32_t imm32);
 void jbe_rj(unsigned char saut);
-void cmp_reg32_reg32(int32_t reg1, int32_t reg2);
 void cmp_reg64_reg64(int32_t reg1, int32_t reg2);
 void or_reg32_imm32(int32_t reg32, uint32_t imm32);
-void adc_reg32_imm32(uint32_t reg32, uint32_t imm32);
 void and_al_imm8(unsigned char imm8);
 void test_al_imm8(unsigned char imm8);
 void cmp_al_imm8(unsigned char imm8);
-void movsx_reg32_8preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32);
-void movsx_reg32_16preg32pimm32(int32_t reg1, int32_t reg2, uint32_t imm32);
 void mov_preg32pimm32_imm8(int32_t reg32, uint32_t imm32, unsigned char imm8);
 void mov_m8_imm8(void *mem, uint8_t imm);
 void mov_m8_reg8(unsigned char *m8, int32_t reg8);
-void shld_reg32_reg32_cl(uint32_t reg1, uint32_t reg2);
 void test_reg32_imm32(int32_t reg32, uint32_t imm32);
-void shrd_reg32_reg32_cl(uint32_t reg1, uint32_t reg2);
 void imul_reg32(uint32_t reg32);
 void imul_reg32_imm32(int32_t reg, uint32_t imm);
 void mul_reg32(uint32_t reg32);
 void idiv_reg32(uint32_t reg32);
 void div_reg32(uint32_t reg32);
-void adc_reg32_reg32(uint32_t reg1, uint32_t reg2);
-void sbb_reg32_reg32(int32_t reg1, int32_t reg2);
-void shld_reg32_reg32_imm8(uint32_t reg1, uint32_t reg2, unsigned char imm8);
 void cmp_preg32pimm32_imm8(int32_t reg32, uint32_t imm32, unsigned char imm8);
 void test_m8_imm8(const void *mem, uint8_t imm);
 void test_m32_imm32(void *_m32, uint32_t imm32);
@@ -425,7 +430,8 @@ void mov_preg32pimm32_reg8_r11(int32_t reg32, uintptr_t addr64, int32_t reg8);
 void mov_preg32pimm32_imm8_r11(int32_t reg32, uintptr_t addr64, unsigned char imm8);
 void mov_preg32pimm32_reg16_r11(int32_t reg32, uintptr_t addr64, int32_t reg16);
 void mov_preg32pimm32_reg32_r11(int32_t reg1, uintptr_t addr64, int32_t reg2);
-void movsx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
-void movsx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
+void movsx_reg64_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
+void movsx_reg64_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
+void movsxd_reg64_32preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
 void movzx_reg32_8preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
 void movzx_reg32_16preg32pimm32_r11(int32_t reg1, int32_t reg2, uintptr_t addr64);
