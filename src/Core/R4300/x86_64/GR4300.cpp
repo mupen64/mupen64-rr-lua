@@ -149,7 +149,10 @@ static void dynarec_mem_invalidate()
     uint32_t page = g_r4300.address >> 12;
     if (!g_r4300.invalid_code[page] && g_r4300.blocks[page] && g_r4300.blocks[page]->block &&
         g_r4300.blocks[page]->block[(g_r4300.address & 0xFFF) / 4].ops != NOTCOMPILED)
+    {
         g_r4300.invalid_code[page] = 1;
+        dynarec_invalidate_jump_cache();
+    }
 }
 
 static void dynarec_emit_memory_handler_lookup(MemoryHandler *table)
@@ -392,12 +395,12 @@ void dynarec_emit_check_interrupt(uintptr_t instr_structure)
 {
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::eax, state_mem(&core_Count, 4));
-    const auto skip = code_label();
-    emit_short(Inst::kIdJa, skip);
+    const auto slow = code_label();
+    emit(Inst::kIdJbe, slow);
+    const SlowPath path{slow};
     mov_m64_imm64((void *)(&g_r4300.PC), instr_structure);
     mov_reg64_imm64(EAX, (uintptr_t)gen_interrupt);
     call_reg64(EAX);
-    bind(skip);
 }
 
 static void dynarec_emit_check_interrupt_out(uint32_t addr)
@@ -446,13 +449,13 @@ static void dynarec_emit_dispatch_interrupt_check()
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
     emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
-    const auto no_interrupt = code_label();
-    emit_short(Inst::kIdJa, no_interrupt);
+    const auto slow = code_label();
+    emit(Inst::kIdJbe, slow);
+    const SlowPath path{slow};
     emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
     call_reg64(EAX);
-    bind(no_interrupt);
 }
 
 static void dynarec_emit_jump_cache_offset(int32_t dst_reg, int32_t scratch_reg)
@@ -492,23 +495,17 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdJne, fallback_entry);
 
     // Fast path: probe the L2-resident direct-mapped jump cache.
-    // Only aligned, compiled RDRAM entries are cached, so a guest_addr + epoch match
-    // only needs to verify that neither the page nor its KSEG0/KSEG1 alias was invalidated.
+    // Page invalidations bump g_jump_cache.epoch (see dynarec_mem_invalidate / check_memory / init_blocks),
+    // so an epoch + guest_addr match avoids touching invalid_code[] on every hit.
     dynarec_emit_jump_cache_offset(EAX, ECX);
-    emit(Inst::kIdCmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), EAX, 4), x86::ebx);
+    mov_reg64_imm64(R10, entries_base);
+    emit(Inst::kIdAdd, x86::r10, x86::rax);
+    emit(Inst::kIdCmp, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, guest_addr)), 4), x86::ebx);
     emit_short(Inst::kIdJne, cache_miss);
     emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
-    emit(Inst::kIdCmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), EAX, 4), x86::edx);
+    emit(Inst::kIdCmp, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, epoch)), 4), x86::edx);
     emit_short(Inst::kIdJne, cache_miss);
-
-    mov_reg32_reg32(ECX, EBX);
-    emit(Inst::kIdShr, x86::ecx, 12);
-    emit(Inst::kIdMov, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
-    emit(Inst::kIdXor, x86::ecx, static_cast<int32_t>(alias_bit >> 12));
-    emit(Inst::kIdOr, gpb(EDX), indexed_mem(invalid_code_base, ECX, 1));
-    emit_short(Inst::kIdJne, cache_miss);
-
-    emit(Inst::kIdJmp, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8));
+    emit(Inst::kIdJmp, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, target)), 8));
 
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
     dynarec::check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
@@ -626,13 +623,15 @@ void dynarec_emit_register_jump()
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
     emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
-    const auto no_interrupt = code_label();
-    emit_short(Inst::kIdJa, no_interrupt);
-    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
-    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
-    call_reg64(EAX);
-    bind(no_interrupt);
+    const auto interrupt_slow = code_label();
+    emit(Inst::kIdJbe, interrupt_slow);
+    {
+        const SlowPath path{interrupt_slow};
+        emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
+        mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(gen_interrupt));
+        call_reg64(EAX);
+    }
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdShr, x86::eax, 12);

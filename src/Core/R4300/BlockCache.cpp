@@ -172,6 +172,7 @@ void init_blocks()
         g_r4300.invalid_code[i] = 1;
         g_r4300.blocks[i] = nullptr;
     }
+    dynarec_free_blocks();
     auto &boot_block = get_or_create_block(0xa4000000);
     g_r4300.actual = &boot_block;
     init_block(boot_block);
