@@ -1146,6 +1146,18 @@ handle_mouse_move:
     goto def;
 }
 
+static BOOL CALLBACK set_child_font_proc(HWND hwnd, LPARAM font)
+{
+    SendMessage(hwnd, WM_SETFONT, (WPARAM)font, 0);
+    return TRUE;
+}
+
+static BOOL CALLBACK destroy_child_proc(HWND hwnd, LPARAM)
+{
+    DestroyWindow(hwnd);
+    return TRUE;
+}
+
 /**
  * The window procedure for the piano roll dialog.
  */
@@ -1160,13 +1172,7 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         HotkeyTracker::attach(hwnd, "window.builtin.pianoroll");
 
         // Some controls don't get the font set by default, so we do it manually
-        EnumChildWindows(
-            hwnd,
-            [](HWND hwnd, LPARAM font) {
-                SendMessage(hwnd, WM_SETFONT, (WPARAM)font, 0);
-                return TRUE;
-            },
-            SendMessage(hwnd, WM_GETFONT, 0, 0));
+        EnumChildWindows(hwnd, set_child_font_proc, SendMessage(hwnd, WM_GETFONT, 0, 0));
 
         const auto lv_style = WS_TABSTOP | WS_VISIBLE | WS_CHILD | LVS_REPORT | LVS_ALIGNTOP | LVS_NOSORTHEADER |
                               LVS_SHOWSELALWAYS | LVS_OWNERDATA;
@@ -1239,13 +1245,7 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         piano_roll.readwrite = false;
         ActionManager::notify_enabled_changed(PianoRoll::BASE + ".*");
 
-        EnumChildWindows(
-            hwnd,
-            [](HWND hwnd, LPARAM) {
-                DestroyWindow(hwnd);
-                return TRUE;
-            },
-            0);
+        EnumChildWindows(hwnd, destroy_child_proc, 0);
         piano_roll.lv_hwnd = nullptr;
         piano_roll.hwnd = nullptr;
         break;
