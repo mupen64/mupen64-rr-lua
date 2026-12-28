@@ -283,6 +283,7 @@ struct HeadlessCoreFixture
     CoreCfg cfg{};
     CoreParams params{};
     CoreCtx *ctx{};
+    CoreParams *prev_core{};
 
     std::atomic<bool> critical_error{false};
     std::mutex output_mutex;
@@ -359,6 +360,7 @@ struct HeadlessCoreFixture
             output_cv.notify_all();
         };
 
+        prev_core = g_core;
         REQUIRE(core_create(&params, &ctx) == CoreResult::Res_Ok);
     }
 
@@ -368,6 +370,7 @@ struct HeadlessCoreFixture
         {
             (void)ctx->vr_close_rom(true);
         }
+        g_core = prev_core;
         std::error_code ec;
         std::filesystem::remove_all(temp_dir, ec);
     }
