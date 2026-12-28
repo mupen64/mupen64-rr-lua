@@ -49,8 +49,7 @@ void DMFC0()
     if (g_r4300.PC->f.r.rt != g_r4300.reg)
     {
         const uint32_t nrd = g_r4300.PC->f.r.nrd;
-        const uint32_t val = g_r4300.reg_cop0[nrd];
-        core_rrt = is_cop0_64bit_reg(nrd) ? static_cast<int64_t>(static_cast<int32_t>(val)) : static_cast<int64_t>(val);
+        core_rrt = is_cop0_64bit_reg(nrd) ? cop0_get_64(nrd) : static_cast<uint64_t>(g_r4300.reg_cop0[nrd]);
     }
     g_r4300.PC++;
 }
@@ -116,7 +115,8 @@ void MTC0()
         core_EntryLo1 = core_rrt & 0x3FFFFFFF;
         break;
     case 4: // Context
-        core_Context = (core_rrt & 0xFF800000) | (core_Context & 0x007FFFF0);
+        cop0_set_64(4, (static_cast<uint64_t>(core_rrt) & 0xFFFFFFFFFF800000ULL) |
+                           (cop0_get_64(4) & 0x00000000007FFFF0ULL));
         break;
     case 5: // PageMask
         core_PageMask = core_rrt & 0x01FFE000;
@@ -133,7 +133,7 @@ void MTC0()
         core_Count = rebase_count();
         break;
     case 10: // EntryHi
-        core_EntryHi = core_rrt & 0xFFFFE0FF;
+        cop0_set_64(10, static_cast<uint64_t>(core_rrt) & 0xC00000FFFFFFE0FFULL);
         break;
     case 11: // Compare
         schedule_compare();
@@ -156,7 +156,7 @@ void MTC0()
         g_r4300.PC--;
         break;
     case 14: // EPC
-        core_EPC = core_rrt;
+        cop0_set_64(14, static_cast<uint64_t>(core_rrt));
         break;
     case 15: // PRevID
         break;
@@ -172,7 +172,9 @@ void MTC0()
     case 19: // WatchHi
         core_WatchHi = core_rrt & 0xFFFFFFFF;
         break;
-    case 20: // XContext (lower 32 bits are R/BadVPN2/0, read-only)
+    case 20: // XContext (bits 63:33 are PTEBase R/W; lower 33 bits are R/BadVPN2/0, read-only)
+        cop0_set_64(20, (static_cast<uint64_t>(core_rrt) & 0xFFFFFFFE00000000ULL) |
+                            (cop0_get_64(20) & 0x00000001FFFFFFF0ULL));
         break;
     case 26: // PErr
         core_PErr = rrt32 & cop0_perr_write_mask;
@@ -186,7 +188,7 @@ void MTC0()
         core_TagHi = 0;
         break;
     case 30: // ErrorEPC
-        core_ErrorEPC = core_rrt;
+        cop0_set_64(30, static_cast<uint64_t>(core_rrt));
         break;
     case 7: // Unused COP0 registers: writes are ignored on VR4300
     case 21:
@@ -271,12 +273,14 @@ void dynarec_emit_dmfc0()
 {
     if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
 #if defined(_M_X64) || defined(__x86_64__)
-    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
     const uint32_t nrd = g_recomp.dst->f.r.nrd;
     if (is_cop0_64bit_reg(nrd))
-        emit(Inst::kIdMovsxd, gpq(rt), state_mem(&g_r4300.reg_cop0[nrd], 4));
-    else
-        emit(Inst::kIdMov, gpd(rt), state_mem(&g_r4300.reg_cop0[nrd], 4));
+    {
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(DMFC0), 0);
+        return;
+    }
+    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
+    emit(Inst::kIdMov, gpd(rt), state_mem(&g_r4300.reg_cop0[nrd], 4));
 #else
     dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(DMFC0), 0);
 #endif
@@ -313,7 +317,6 @@ void dynarec_emit_mtc0()
     case 7:  // Unused COP0 registers
     case 8:  // BadVAddr
     case 15: // PRevID
-    case 20: // XContext (lower 32 bits are read-only)
     case 21:
     case 22:
     case 23:
@@ -326,8 +329,12 @@ void dynarec_emit_mtc0()
     case 3: // EntryLo1
         dynarec_emit_masked_cop0_write(target, 0x3FFFFFFF);
         break;
-    case 4: // Context
-        dynarec_emit_masked_cop0_write(target, 0xFF800000, 0x007FFFF0);
+    case 4:  // Context
+    case 10: // EntryHi
+    case 14: // EPC
+    case 20: // XContext
+    case 30: // ErrorEPC
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MTC0), 0);
         break;
     case 5: // PageMask
         dynarec_emit_masked_cop0_write(target, 0x01FFE000);
@@ -336,11 +343,10 @@ void dynarec_emit_mtc0()
         dynarec_emit_masked_cop0_write(target, cop0_wired_write_mask);
         emit(Inst::kIdMov, state_mem(&core_Random, 4), 31);
         break;
-    case 14:   // EPC
-    case 17:   // LLAddr
-    case 18:   // WatchLo
-    case 19:   // WatchHi
-    case 30: { // ErrorEPC
+    case 17: // LLAddr
+    case 18: // WatchLo
+    case 19: // WatchHi
+    {
         const int32_t source = allocate_register(reinterpret_cast<CacheAddress>(rt));
         emit(Inst::kIdMov, state_mem(target, 4), gpd(source));
         break;
@@ -354,9 +360,6 @@ void dynarec_emit_mtc0()
     case 9: // Count
         dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
         emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
-        break;
-    case 10: // EntryHi
-        dynarec_emit_masked_cop0_write(target, 0xFFFFE0FF);
         break;
     case 11: // Compare
         dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(schedule_compare), 0);

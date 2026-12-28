@@ -18,18 +18,30 @@ static uint32_t exception_vector(bool tlb_refill)
     return tlb_refill ? base : (base + 0x180u);
 }
 
+static void set_bad_address_regs(uint32_t address)
+{
+    const uint64_t badvaddr = static_cast<uint64_t>(static_cast<int32_t>(address));
+    cop0_set_64(8, badvaddr);
+    const uint64_t ctx = (cop0_get_64(4) & 0xFFFFFFFFFF800000ULL) | ((badvaddr >> 9) & 0x00000000007FFFF0ULL);
+    cop0_set_64(4, ctx);
+    const uint64_t xctx = (cop0_get_64(20) & 0xFFFFFFFE00000000ULL) | ((badvaddr >> 31) & 0x0000000180000000ULL) |
+                          ((badvaddr >> 9) & 0x000000007FFFFFF0ULL);
+    cop0_set_64(20, xctx);
+    const uint64_t entry_hi =
+        (badvaddr & 0xC00000FFFFFFE000ULL) | (static_cast<uint64_t>(g_r4300.reg_cop0[10]) & 0xFFu);
+    cop0_set_64(10, entry_hi);
+}
+
 void address_error_exception(uint32_t address, int32_t w)
 {
     if (!g_r4300.dynacore && w != 2) update_count();
     const uint32_t exc_code = (w == 1) ? (5u << 2) : (4u << 2); // AdES / AdEL
     // Preserve Cause.BD (if EXL=1) and Cause.IP; clear Cause.CE.
     core_Cause = (core_Cause & 0x8000FF00u) | exc_code;
-    core_BadVAddr = address;
-    core_Context = (core_Context & 0xFF80000Fu) | ((address >> 9) & 0x007FFFF0u);
-    core_EntryHi = (core_EntryHi & 0xFFu) | (address & 0xFFFFE000u);
+    set_bad_address_regs(address);
     if (w == 2 && !(core_Status & 0x2u))
     {
-        core_EPC = address;
+        cop0_set_64(14, static_cast<uint64_t>(static_cast<int32_t>(address)));
         core_Cause &= 0x7FFFFFFFu;
         core_Status |= 0x2u;
     }
@@ -62,9 +74,7 @@ void TLB_refill_exception(uint32_t address, int32_t w)
     const uint32_t exc_code = (w == 1) ? (3u << 2) : (2u << 2);
     // Preserve Cause.BD (if EXL=1) and Cause.IP; clear Cause.CE.
     core_Cause = (core_Cause & 0x8000FF00u) | exc_code;
-    core_BadVAddr = address;
-    core_Context = (core_Context & 0xFF80000Fu) | ((address >> 9) & 0x007FFFF0u);
-    core_EntryHi = (core_EntryHi & 0xFFu) | (address & 0xFFFFE000u);
+    set_bad_address_regs(address);
     if (core_Status & 0x2u) // EXL=1: do not modify EPC, Cause.BD, or Status.EXL
     {
         const uint32_t vector = exception_vector(false);
@@ -96,6 +106,7 @@ void TLB_refill_exception(uint32_t address, int32_t w)
         {
             core_Cause &= 0x7FFFFFFFu;
         }
+        g_r4300.reg_cop0_hi[14] = (core_EPC & 0x80000000u) ? 0xFFFFFFFFu : 0u;
         core_Status |= 0x2u; // EXL=1
 
         if (address >= 0x80000000 && address < 0xc0000000) usual_handler = 1;
@@ -181,6 +192,7 @@ void exception_general()
         {
             core_Cause &= 0x7FFFFFFFu;
         }
+        g_r4300.reg_cop0_hi[14] = (core_EPC & 0x80000000u) ? 0xFFFFFFFFu : 0u;
 
         // EXL bit, 1 = exception level
         core_Status |= 0x2u;

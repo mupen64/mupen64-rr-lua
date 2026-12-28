@@ -68,7 +68,7 @@ void DMTC1()
 void CTC1()
 {
     if (check_cop1_unusable()) return;
-    if (core_rfs == 31) g_r4300.FCR31 = rrt32;
+    if (core_rfs == 31) g_r4300.FCR31 = rrt32 & fcr31_write_mask;
     switch ((g_r4300.FCR31 & 3))
     {
     case 0:

@@ -221,6 +221,7 @@ void dynarec_emit_ctc1()
 
     if (g_recomp.dst->f.r.nrd != 31) return;
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4));
+    emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(fcr31_write_mask));
     emit(Inst::kIdMov, state_mem(&g_r4300.FCR31, 4), x86::eax);
     emit(Inst::kIdAnd, x86::eax, 3);
 

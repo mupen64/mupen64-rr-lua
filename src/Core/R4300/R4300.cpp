@@ -1950,10 +1950,11 @@ void core_start()
     }
     memset(g_r4300.tlb_lut_r, 0, sizeof(g_r4300.tlb_lut_r));
     memset(g_r4300.tlb_lut_w, 0, sizeof(g_r4300.tlb_lut_w));
+    memset(g_r4300.reg_cop0_hi, 0, sizeof(g_r4300.reg_cop0_hi));
     g_r4300.llbit = 0;
     g_r4300.hi = 0;
     g_r4300.lo = 0;
-    g_r4300.FCR0 = 0x511;
+    g_r4300.FCR0 = 0xA00;
     g_r4300.FCR31 = 0;
 
     //--------

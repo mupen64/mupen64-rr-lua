@@ -1059,8 +1059,7 @@ static void DMFC0()
     if (g_r4300.PC->f.r.rt != g_r4300.reg)
     {
         const uint32_t nrd = g_r4300.PC->f.r.nrd;
-        const uint32_t val = g_r4300.reg_cop0[nrd];
-        core_rrt = is_cop0_64bit_reg(nrd) ? static_cast<int64_t>(static_cast<int32_t>(val)) : static_cast<int64_t>(val);
+        core_rrt = is_cop0_64bit_reg(nrd) ? cop0_get_64(nrd) : static_cast<uint64_t>(g_r4300.reg_cop0[nrd]);
     }
     g_pure_interpreter.address += 4;
 }
@@ -1081,7 +1080,8 @@ static void MTC0()
         core_EntryLo1 = core_rrt & 0x3FFFFFFF;
         break;
     case 4: // Context
-        core_Context = (core_rrt & 0xFF800000) | (core_Context & 0x007FFFF0);
+        cop0_set_64(4, (static_cast<uint64_t>(core_rrt) & 0xFFFFFFFFFF800000ULL) |
+                           (cop0_get_64(4) & 0x00000000007FFFF0ULL));
         break;
     case 5: // PageMask
         core_PageMask = core_rrt & 0x01FFE000;
@@ -1101,7 +1101,7 @@ static void MTC0()
         g_r4300.debug_count -= core_Count;
         break;
     case 10: // EntryHi
-        core_EntryHi = core_rrt & 0xFFFFE0FF;
+        cop0_set_64(10, static_cast<uint64_t>(core_rrt) & 0xC00000FFFFFFE0FFULL);
         break;
     case 11: // Compare
         update_count();
@@ -1151,7 +1151,7 @@ static void MTC0()
         g_pure_interpreter.address -= 4;
         break;
     case 14: // EPC
-        core_EPC = core_rrt;
+        cop0_set_64(14, static_cast<uint64_t>(core_rrt));
         break;
     case 15: // PRevID
         break;
@@ -1167,7 +1167,9 @@ static void MTC0()
     case 19: // WatchHi
         core_WatchHi = core_rrt & 0xFFFFFFFF;
         break;
-    case 20: // XContext (lower 32 bits are R/BadVPN2/0, read-only)
+    case 20: // XContext (bits 63:33 are PTEBase R/W; lower 33 bits are R/BadVPN2/0, read-only)
+        cop0_set_64(20, (static_cast<uint64_t>(core_rrt) & 0xFFFFFFFE00000000ULL) |
+                            (cop0_get_64(20) & 0x00000001FFFFFFF0ULL));
         break;
     case 26: // PErr
         core_PErr = rrt32 & cop0_perr_write_mask;
@@ -1181,7 +1183,7 @@ static void MTC0()
         core_TagHi = 0;
         break;
     case 30: // ErrorEPC
-        core_ErrorEPC = core_rrt;
+        cop0_set_64(30, static_cast<uint64_t>(core_rrt));
         break;
     case 7: // Unused COP0 registers: writes are ignored on VR4300
     case 21:
@@ -2183,7 +2185,8 @@ static void DMTC1()
 
 static void CTC1()
 {
-    if (core_rfs == 31) g_r4300.FCR31 = rrt32;
+    if (check_cop1_unusable()) return;
+    if (core_rfs == 31) g_r4300.FCR31 = rrt32 & fcr31_write_mask;
     switch ((g_r4300.FCR31 & 3))
     {
     case 0:

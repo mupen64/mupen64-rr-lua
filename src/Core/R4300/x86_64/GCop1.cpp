@@ -269,8 +269,9 @@ void dynarec_emit_ctc1()
 
     if (g_recomp.dst->f.r.nrd != 31) return;
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    emit(Inst::kIdMov, state_mem(&g_r4300.FCR31, 4), gpd(rt));
     mov_reg32_reg32(R8, rt);
+    emit(Inst::kIdAnd, x86::r8d, static_cast<int32_t>(fcr31_write_mask));
+    emit(Inst::kIdMov, state_mem(&g_r4300.FCR31, 4), x86::r8d);
     emit(Inst::kIdAnd, x86::r8d, 3); // R8 = FCR31 & 3 = N64 rounding mode
 
     // Keep the interpreter's rounding mode in sync (interpreter/savestate paths).

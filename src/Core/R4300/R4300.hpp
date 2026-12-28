@@ -47,6 +47,7 @@ struct R4300State
 
     alignas(64) int64_t reg[32]{};
     uint32_t reg_cop0[32]{};
+    uint32_t reg_cop0_hi[32]{};
     int64_t hi{};
     int64_t lo{};
     int32_t local_rs32{};

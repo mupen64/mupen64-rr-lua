@@ -79,6 +79,7 @@
 #define core_ErrorEPC g_r4300.reg_cop0[30]
 
 constexpr uint32_t cop1_usable_mask = 1u << 29;
+constexpr uint32_t fcr31_write_mask = 0x0183FFFFu;
 constexpr uint32_t cop0_wired_write_mask = 0x0000003Fu;
 constexpr uint32_t cop0_status_write_mask = 0xFF54FFFFu;
 constexpr uint32_t cop0_status_preserve_mask = 0x00200000u; // TS is read-only (cleared only by reset)
@@ -89,6 +90,17 @@ constexpr uint32_t cop0_perr_write_mask = 0x000000FFu;
 constexpr bool is_cop0_64bit_reg(uint32_t reg)
 {
     return reg == 4 || reg == 8 || reg == 10 || reg == 14 || reg == 20 || reg == 30;
+}
+
+inline uint64_t cop0_get_64(uint32_t reg)
+{
+    return (static_cast<uint64_t>(g_r4300.reg_cop0_hi[reg]) << 32) | g_r4300.reg_cop0[reg];
+}
+
+inline void cop0_set_64(uint32_t reg, uint64_t value)
+{
+    g_r4300.reg_cop0[reg] = static_cast<uint32_t>(value);
+    g_r4300.reg_cop0_hi[reg] = static_cast<uint32_t>(value >> 32);
 }
 
 inline int32_t check_cop1_unusable()

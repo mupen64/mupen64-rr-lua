@@ -1918,23 +1918,27 @@ void read_rspd()
 void write_rsp()
 {
     *g_r4300.memory.readrsp[address_low()] = g_r4300.word;
+    g_r4300.rsp_register.rsp_pc &= 0xFFCu;
 }
 
 void write_rspb()
 {
     *((unsigned char *)g_r4300.memory.readrsp[address_low() & 0xfffc] + ((address_low() & 3) ^ S8)) = g_r4300.byte;
+    g_r4300.rsp_register.rsp_pc &= 0xFFCu;
 }
 
 void write_rsph()
 {
     *((uint16_t *)((unsigned char *)g_r4300.memory.readrsp[address_low() & 0xfffc] + ((address_low() & 3) ^ S16))) =
         g_r4300.hword;
+    g_r4300.rsp_register.rsp_pc &= 0xFFCu;
 }
 
 void write_rspd()
 {
     *g_r4300.memory.readrsp[address_low()] = g_r4300.dword >> 32;
     *g_r4300.memory.readrsp[address_low() + 4] = g_r4300.dword & 0xFFFFFFFF;
+    g_r4300.rsp_register.rsp_pc &= 0xFFCu;
 }
 
 void read_dp()
