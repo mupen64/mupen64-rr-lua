@@ -251,12 +251,12 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Savestates</translation>
     </message>
     <message id="tasinput.sensitivity">
-        <location filename="../../Plugins.Qt6.TASInput/JoystickSection.qml" line="59"/>
+        <location filename="../../Plugins.Qt6.TASInput/JoystickSection.qml" line="63"/>
         <source>Sensitivity</source>
         <translation>Sensitivity</translation>
     </message>
     <message id="tasinput.position">
-        <location filename="../../Plugins.Qt6.TASInput/JoystickSection.qml" line="95"/>
+        <location filename="../../Plugins.Qt6.TASInput/JoystickSection.qml" line="99"/>
         <source>Position</source>
         <translation>Position</translation>
     </message>
@@ -266,12 +266,12 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>TASInput (P%1)</translation>
     </message>
     <message id="tasinput.gamepad-connected">
-        <location filename="../../Plugins.Qt6.TASInput/MainWindow.qml" line="54"/>
+        <location filename="../../Plugins.Qt6.TASInput/MainWindow.qml" line="57"/>
         <source>Gamepad: %1</source>
         <translation>Gamepad: %1</translation>
     </message>
     <message id="tasinput.gamepad-none">
-        <location filename="../../Plugins.Qt6.TASInput/MainWindow.qml" line="56"/>
+        <location filename="../../Plugins.Qt6.TASInput/MainWindow.qml" line="59"/>
         <source>No gamepad connected</source>
         <translation>No gamepad connected</translation>
     </message>
@@ -331,133 +331,133 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Lua Script Manager</translation>
     </message>
     <message id="lua.manager.add">
-        <location filename="../Views/LuaScriptWindow.qml" line="64"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="73"/>
         <source>Add...</source>
         <translation>Add...</translation>
     </message>
     <message id="lua.manager.remove">
-        <location filename="../Views/LuaScriptWindow.qml" line="70"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="79"/>
         <source>Remove</source>
         <translation>Remove</translation>
     </message>
     <message id="lua.manager.choose-script">
-        <location filename="../Views/LuaScriptWindow.qml" line="33"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="37"/>
         <source>Choose Script</source>
         <translation>Choose Script</translation>
     </message>
     <message id="lua.manager.start-all">
-        <location filename="../Views/LuaScriptWindow.qml" line="81"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="90"/>
         <source>Start All</source>
         <translation>Start All</translation>
     </message>
     <message id="lua.manager.stop-all">
-        <location filename="../Views/LuaScriptWindow.qml" line="87"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="96"/>
         <source>Stop All</source>
         <translation>Stop All</translation>
     </message>
     <message id="lua.manager.stop">
-        <location filename="../Views/LuaScriptWindow.qml" line="169"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="178"/>
         <source>Stop</source>
         <translation>Stop</translation>
     </message>
     <message id="lua.manager.start">
-        <location filename="../Views/LuaScriptWindow.qml" line="171"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="180"/>
         <source>Start</source>
         <translation>Start</translation>
     </message>
     <message id="lua.manager.trusted">
-        <location filename="../Views/LuaScriptWindow.qml" line="189"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="198"/>
         <source>Trusted (disable sandbox)</source>
         <translation>Trusted (disable sandbox)</translation>
     </message>
     <message id="lua.manager.console-for">
-        <location filename="../Views/LuaScriptWindow.qml" line="215"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="224"/>
         <source>Console for %1</source>
         <translation>Console for %1</translation>
     </message>
     <message id="lua.manager.clear-output">
-        <location filename="../Views/LuaScriptWindow.qml" line="239"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="248"/>
         <source>Clear Output</source>
         <translation>Clear Output</translation>
     </message>
     <message id="lua.manager.console">
-        <location filename="../Views/LuaScriptWindow.qml" line="217"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="226"/>
         <source>Console</source>
         <translation>Console</translation>
     </message>
     <message id="lua.manager.restart">
-        <location filename="../Views/LuaScriptWindow.qml" line="228"/>
+        <location filename="../Views/LuaScriptWindow.qml" line="237"/>
         <source>Restart</source>
         <translation>Restart</translation>
     </message>
     <message id="shortcut.mouse.middle">
-        <location filename="../Actions/Models/EmuShortcut.cpp" line="64"/>
+        <location filename="../Actions/Models/EmuShortcut.cpp" line="65"/>
         <source>Middle Mouse</source>
         <translation>Middle Mouse</translation>
     </message>
     <message id="shortcut.mouse.back">
-        <location filename="../Actions/Models/EmuShortcut.cpp" line="67"/>
+        <location filename="../Actions/Models/EmuShortcut.cpp" line="68"/>
         <source>Mouse Back</source>
         <translation>Mouse Back</translation>
     </message>
     <message id="shortcut.mouse.forward">
-        <location filename="../Actions/Models/EmuShortcut.cpp" line="70"/>
+        <location filename="../Actions/Models/EmuShortcut.cpp" line="71"/>
         <source>Mouse Forward</source>
         <translation>Mouse Forward</translation>
     </message>
     <message id="dialogs.hotkey.title">
-        <location filename="../Config/HotkeyDialog.qml" line="33"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="43"/>
         <source>Bind a Hotkey</source>
         <translation>Bind a Hotkey</translation>
     </message>
     <message id="misc.no-hotkey">
-        <location filename="../Config/HotkeyDialog.qml" line="128"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="163"/>
         <location filename="../Views/ConfigHotkeysPage.qml" line="44"/>
         <source>(none)</source>
         <translation>(none)</translation>
     </message>
     <message id="dialogs.hotkey.current">
-        <location filename="../Config/HotkeyDialog.qml" line="130"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="165"/>
         <source>Current: %1</source>
         <translation>Current: %1</translation>
     </message>
     <message id="dialogs.hotkey.awaiting">
-        <location filename="../Config/HotkeyDialog.qml" line="162"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="197"/>
         <source>(awaiting key or mouse press...)</source>
         <translation>(awaiting key or mouse press...)</translation>
     </message>
     <message id="dialogs.hotkey.hint">
-        <location filename="../Config/HotkeyDialog.qml" line="173"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="208"/>
         <source>Press Esc to unbind.</source>
         <translation>Press Esc to unbind.</translation>
     </message>
     <message id="dialogs.hotkey.conflict">
-        <location filename="../Config/HotkeyDialog.qml" line="184"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="219"/>
         <source>The key combination %1 is already used by:</source>
         <translation>The key combination %1 is already used by:</translation>
     </message>
     <message id="dialogs.hotkey.conflict-question">
-        <location filename="../Config/HotkeyDialog.qml" line="186"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="221"/>
         <source>How would you like to proceed?</source>
         <translation>How would you like to proceed?</translation>
     </message>
     <message id="dialogs.hotkey.clear">
-        <location filename="../Config/HotkeyDialog.qml" line="197"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="230"/>
         <source>Clear Hotkey</source>
         <translation>Clear Hotkey</translation>
     </message>
     <message id="dialogs.hotkey.keep-new">
-        <location filename="../Config/HotkeyDialog.qml" line="205"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="238"/>
         <source>Keep New</source>
         <translation>Keep New</translation>
     </message>
     <message id="dialogs.hotkey.keep-old">
-        <location filename="../Config/HotkeyDialog.qml" line="212"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="245"/>
         <source>Keep Old</source>
         <translation>Keep Old</translation>
     </message>
     <message id="dialogs.hotkey.proceed">
-        <location filename="../Config/HotkeyDialog.qml" line="219"/>
+        <location filename="../Actions/HotkeyDialog.qml" line="252"/>
         <source>Proceed Anyway</source>
         <translation>Proceed Anyway</translation>
     </message>
@@ -567,12 +567,12 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>mupen64-rr</translation>
     </message>
     <message id="core.dialog.movie-overwrite-warning.title">
-        <location filename="../Core/EmuContext.cpp" line="485"/>
+        <location filename="../Core/EmuContext.cpp" line="456"/>
         <source>Overwrite Movie</source>
         <translation>Overwrite Movie</translation>
     </message>
     <message id="core.dialog.movie-overwrite-warning">
-        <location filename="../Core/EmuContext.cpp" line="488"/>
+        <location filename="../Core/EmuContext.cpp" line="459"/>
         <source>The specified movie file (or one of its accompanying files) already exists. Do you want to overwrite it?</source>
         <translation>The specified movie file (or one of its accompanying files) already exists. Do you want to overwrite it?</translation>
     </message>
@@ -607,32 +607,32 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <translation>Size</translation>
     </message>
     <message id="lua.no-script-title">
-        <location filename="../Lua/LuaInstance.cpp" line="45"/>
+        <location filename="../Lua/LuaScript.cpp" line="41"/>
         <source>Untitled Script</source>
         <translation>Untitled Script</translation>
     </message>
     <message id="lua.error.empty-script-path">
-        <location filename="../Lua/LuaInstance.cpp" line="244"/>
+        <location filename="../Lua/LuaScript.cpp" line="120"/>
         <source>Script path is empty</source>
         <translation>Script path is empty</translation>
     </message>
     <message id="lua.error.script-does-not-exist">
-        <location filename="../Lua/LuaInstance.cpp" line="253"/>
+        <location filename="../Lua/LuaScript.cpp" line="129"/>
         <source>Script file does not exist: %1</source>
         <translation>Script file does not exist: %1</translation>
     </message>
     <message id="lua.info.script-started">
-        <location filename="../Lua/LuaInstance.cpp" line="334"/>
+        <location filename="../Lua/LuaScript.cpp" line="197"/>
         <source>Script started: %1</source>
         <translation>Script started: %1</translation>
     </message>
     <message id="lua.info.script-stopped">
-        <location filename="../Lua/LuaInstance.cpp" line="384"/>
+        <location filename="../Lua/LuaScript.cpp" line="160"/>
         <source>Script stopped: %1</source>
         <translation>Script stopped: %1</translation>
     </message>
     <message id="mupen64">
-        <location filename="../Actions/Models/EmuActionManager.hpp" line="49"/>
+        <location filename="../Actions/Models/EmuActionManager.hpp" line="52"/>
         <source>Mupen64</source>
         <translation>Mupen64</translation>
     </message>

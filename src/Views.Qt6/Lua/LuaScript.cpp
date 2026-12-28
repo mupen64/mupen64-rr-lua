@@ -6,12 +6,16 @@
 #include "LuaScript.hpp"
 
 #include <memory>
+#include <optional>
+#include <utility>
 
 #include <QFile>
 #include <QFileInfo>
 #include <QMetaObject>
 #include <QTextBlock>
 #include <QTextCursor>
+
+#include "LuaHotkey.hpp"
 
 LuaScript::LuaScript(QObject *parent) : QObject(parent)
 {
@@ -134,6 +138,10 @@ void LuaScript::start()
     auto failed = std::make_shared<bool>(false);
 
     connect(realm, &LuaRealm::printed, this, &LuaScript::appendLog);
+    connect(realm, &LuaRealm::hotkeyPromptRequested, this,
+        [this, run](const QString &caption, const std::shared_ptr<LuaHotkeyPromise> &answer) {
+            if (run == m_run) onHotkeyPromptRequested(caption, answer);
+        });
     connect(realm, &LuaRealm::started, this, [this, run] {
         if (run == m_run) onRealmStarted();
     });
@@ -176,6 +184,7 @@ void LuaScript::endRun()
 {
     ++m_run;
     m_realm = nullptr;
+    cancelHotkeyPrompt();
     m_running = false;
     runningChanged();
     stopped();
@@ -208,18 +217,31 @@ void LuaScript::onRealmStopped()
 
 void LuaScript::onHotkeyPromptRequested(const QString &caption, const std::shared_ptr<LuaHotkeyPromise> &answer)
 {
-    // TODO: implement
+    // scripts are being stopped for good, so nothing would close the prompt
+    if (!m_realmManager)
+    {
+        answer->set_value(std::nullopt);
+        return;
+    }
+    m_hotkeyAnswer = answer;
+    hotkeyPromptRequested(caption);
 }
 
 bool LuaScript::answerHotkeyPrompt(const QString &combo)
 {
-    // TODO: implement
+    if (!m_hotkeyAnswer) return true;
+
+    const auto hotkey = LuaInternal::fromCombo(combo);
+    if (!hotkey) return false;
+    std::exchange(m_hotkeyAnswer, nullptr)->set_value(hotkey);
     return true;
 }
 
 void LuaScript::cancelHotkeyPrompt()
 {
-    // TODO: implement
+    if (!m_hotkeyAnswer) return;
+    std::exchange(m_hotkeyAnswer, nullptr)->set_value(std::nullopt);
+    hotkeyPromptCancelled();
 }
 
 void LuaScript::restart()

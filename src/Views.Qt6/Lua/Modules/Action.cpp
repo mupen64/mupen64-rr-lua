@@ -340,7 +340,8 @@ bool associateShortcut(const QString &key, const Hotkey &hotkey, bool overwriteE
     };
 
     const bool isSet = toShortcut(hotkey)->isSet();
-    if (hotkey.is_assigned() && !isSet) return false;
+    // an empty hotkey unbinds; any other that converts to nothing is unsupported
+    if (hotkey.is_assigned() && !hotkey.is_empty() && !isSet) return false;
 
     // set even if the action keeps its shortcut, so that a customized one can be reset
     QQmlListProperty<EmuShortcut> defaults = action->defaultShortcuts();

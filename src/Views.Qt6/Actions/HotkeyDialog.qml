@@ -42,6 +42,7 @@ DialogBase {
     //% "Bind a Hotkey"
     title: qsTrId("dialogs.hotkey.title")
     windowResizable: false
+    standardButtons: Dialog.Cancel
 
     function bind(action: EmuAction) {
         dialog.action = action;
@@ -64,15 +65,28 @@ DialogBase {
 
     // Asks for a combo without changing any action; close the dialog to accept an answer.
     function prompt(caption: string) {
-        // TODO: implement
+        dialog.caption = caption;
+        dialog.prompting = true;
+        dialog.open();
     }
 
     function apply(combo: string) {
+        if (dialog.prompting) {
+            dialog.promptAnswered(combo);
+            // still open, so the combo wasn't accepted
+            if (dialog.prompting)
+                recorder.reset();
+            return;
+        }
         dialog.manager.setShortcut(dialog.action, combo);
         dialog.close();
     }
 
     function record(combo: string) {
+        if (dialog.prompting) {
+            dialog.apply(combo);
+            return;
+        }
         if (combo === dialog.currentCombo) {
             dialog.close();
             return;
@@ -124,6 +138,10 @@ DialogBase {
         dialog.pendingConflicts = [];
         dialog.pendingReset = false;
         dialog.action = null;
+        if (dialog.prompting) {
+            dialog.prompting = false;
+            dialog.promptClosed();
+        }
     }
 
     contentItem: ColumnLayout {
@@ -133,11 +151,13 @@ DialogBase {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             font.bold: true
-            text: dialog.action?.text ?? ""
+            textFormat: Text.PlainText
+            text: dialog.prompting ? dialog.caption : dialog.action?.text ?? ""
         }
         Label {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
+            visible: !dialog.prompting
             text: {
                 //% "(none)"
                 const none = qsTrId("misc.no-hotkey");
@@ -204,8 +224,6 @@ DialogBase {
     }
 
     footer: DialogButtonBox {
-        standardButtons: DialogButtonBox.Cancel
-
         Button {
             visible: !dialog.resolving
             //% "Clear Hotkey"

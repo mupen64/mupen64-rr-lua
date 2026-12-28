@@ -194,8 +194,16 @@ Hotkey fromShortcut(const EmuShortcut &shortcut)
 
 std::optional<Hotkey> fromCombo(const QString &combo)
 {
-    // TODO: implement
-    return std::nullopt;
+    if (combo.isEmpty()) return Hotkey::make_empty();
+
+    EmuShortcut shortcut;
+    shortcut.setCombo(combo);
+    shortcut.setContexts({QStringLiteral("window.builtin.main")});
+    if (shortcut.modifiers().testFlag(Qt::MetaModifier)) return std::nullopt;
+
+    const Hotkey hotkey = fromShortcut(shortcut);
+    if (!hotkey.is_assigned()) return std::nullopt;
+    return hotkey;
 }
 
 } // namespace LuaInternal

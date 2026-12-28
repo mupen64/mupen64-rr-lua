@@ -173,11 +173,10 @@ ApplicationWindow {
         mainDisplay: coreDisplay
 
         onHotkeyPromptRequested: (script, caption) => {
-            // TODO: open diaHotkeyPrompt for the script
+            diaHotkeyPrompt.script = script;
+            diaHotkeyPrompt.prompt(caption);
         }
-        onHotkeyPromptCancelled: {
-            // TODO: close diaHotkeyPrompt
-        }
+        onHotkeyPromptCancelled: diaHotkeyPrompt.close()
     }
 
     // Settings objects
@@ -236,10 +235,13 @@ ApplicationWindow {
         property LuaScript script: null
 
         onPromptAnswered: combo => {
-            // TODO: answer the script, closing the dialog if it accepts the combo
+            if (!script || script.answerHotkeyPrompt(combo))
+                close();
         }
         onPromptClosed: {
-            // TODO: cancel the script's prompt, if still unanswered
+            // does nothing if the prompt was answered
+            script?.cancelHotkeyPrompt();
+            script = null;
         }
     }
 }

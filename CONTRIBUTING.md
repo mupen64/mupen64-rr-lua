@@ -36,8 +36,8 @@ For distros where dependencies are reasonably up-to-date (e.g. latest Ubuntu, la
 
 ```sh
 # core dependencies
-sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua glew
-yay -S --needed libsafec
+sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua
+yay -S --needed libsafec asmjit-git
 
 # Qt frontend
 sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter

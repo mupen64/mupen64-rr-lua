@@ -111,6 +111,8 @@ class LuaScriptManager : public QAbstractListModel
     LuaRealmManager *m_realmManager{};
     // Set once quitting has been postponed to stop the scripts first.
     bool m_quitAfterStop{false};
+    // Set once quitting has begun, after which hotkey prompts are cancelled at once.
+    bool m_refusePrompts{false};
 
     QList<LuaScript *> m_instances;
     QPointer<EmuContext> m_context{nullptr};

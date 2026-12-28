@@ -135,6 +135,9 @@ bool LuaScriptManager::eventFilter(QObject *watched, QEvent *event)
     if (watched != QCoreApplication::instance() || event->type() != QEvent::Quit || !m_luaThread.isRunning())
         return QAbstractListModel::eventFilter(watched, event);
 
+    // closing the ROM waits for the scripts
+    m_refusePrompts = true;
+    cancelHotkeyPrompts();
     // EmuContext closes the ROM first, then quits again
     if (m_context && m_context->isLaunched()) return QAbstractListModel::eventFilter(watched, event);
 
@@ -155,6 +158,8 @@ void LuaScriptManager::stopLuaThread(bool wait)
     if (auto *manager = std::exchange(m_realmManager, nullptr))
     {
         for (auto *inst : m_instances) inst->setRealmManager(nullptr);
+        // after the above, which refuses new prompts
+        cancelHotkeyPrompts();
         QMetaObject::invokeMethod(manager, [manager] {
             manager->stopAll();
             // both this and the stopped realms are deleted as the thread ends
@@ -183,7 +188,7 @@ void LuaScriptManager::stopLuaThreadAndQuit()
 
 void LuaScriptManager::cancelHotkeyPrompts()
 {
-    // TODO: implement
+    for (auto *inst : m_instances) inst->cancelHotkeyPrompt();
 }
 
 void LuaScriptManager::followRefreshRate()
@@ -222,6 +227,14 @@ void LuaScriptManager::connectInstance(LuaScript *inst, int row)
     connect(inst, &LuaScript::trustedChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::nameChanged, this, notifyRowChanged);
     connect(inst, &LuaScript::pathChanged, this, notifyRowChanged);
+
+    connect(inst, &LuaScript::hotkeyPromptRequested, this, [this, inst](const QString &caption) {
+        if (m_refusePrompts)
+            inst->cancelHotkeyPrompt();
+        else
+            hotkeyPromptRequested(inst, caption);
+    });
+    connect(inst, &LuaScript::hotkeyPromptCancelled, this, &LuaScriptManager::hotkeyPromptCancelled);
 }
 
 LuaScript *LuaScriptManager::addInstance(const QString &path, bool autoStart)
