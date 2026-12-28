@@ -64,6 +64,9 @@ struct SavestateTask
 
     bool pure{};
     bool undo_point{};
+    bool include_screenshot{true};
+    std::vector<uint8_t> reusable_buffer{};
+    std::function<void(CoreResult result, std::vector<uint8_t> &&buffer)> move_callback{};
 };
 
 // The task vector mutex. Locked when accessing the task vector.
@@ -261,12 +264,14 @@ void load_memory_from_buffer(const uint8_t *p)
  * not be performed.
  * \return The generated savestate buffer.
  */
-static std::vector<uint8_t> generate_savestate(bool pure)
+static std::vector<uint8_t> generate_savestate(
+    bool pure, bool include_screenshot = true, std::vector<uint8_t> &&reusable_buffer = {})
 {
     Memory::sync_rdram_framebuffers();
-    std::vector<uint8_t> b;
+    std::vector<uint8_t> b = std::move(reusable_buffer);
+    b.clear();
 
-    b.reserve(0xB624F0);
+    if (b.capacity() < 0xB624F0) b.reserve(0xB624F0);
 
     memset(g_flashram_buf, 0, sizeof(g_flashram_buf));
 
@@ -349,7 +354,7 @@ static std::vector<uint8_t> generate_savestate(bool pure)
             MiscHelpers::vecwrite(b, freeze.input_buffer.data(), freeze.input_buffer.size() * sizeof(CoreButtons));
         }
 
-        if (g_params->mge_available() && g_params->cfg->st_screenshot)
+        if (include_screenshot && g_params->mge_available() && g_params->cfg->st_screenshot)
         {
             int32_t width;
             int32_t height;
@@ -377,15 +382,17 @@ static std::vector<uint8_t> generate_savestate(bool pure)
     return b;
 }
 
-void savestates_save_immediate_impl(const SavestateTask &task)
+void savestates_save_immediate_impl(SavestateTask &task)
 {
     // TODO: Reimplement timing
 
-    auto st = generate_savestate(task.pure);
+    auto st = generate_savestate(task.pure, task.include_screenshot, std::move(task.reusable_buffer));
     if (st.size() > max_state_size)
     {
         if (task.undo_point)
             g_undo_savestate.clear();
+        else if (task.move_callback)
+            task.move_callback(CoreResult::ST_FileWriteError, {});
         else
             task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_FileWriteError,
                               .job = task.job,
@@ -397,6 +404,13 @@ void savestates_save_immediate_impl(const SavestateTask &task)
     if (task.undo_point)
     {
         g_undo_savestate = std::move(st);
+        g_params->callbacks.save_state();
+        return;
+    }
+
+    if (task.move_callback)
+    {
+        task.move_callback(CoreResult::Res_Ok, std::move(st));
         g_params->callbacks.save_state();
         return;
     }
@@ -647,7 +661,7 @@ void savestates_warn_if_load_after_save()
     std::scoped_lock lock(g_task_mutex);
 
     bool encountered_load = false;
-    for (const auto &task : g_tasks)
+    for (auto &task : g_tasks)
     {
         if (task.job == CoreSTJob::Save && encountered_load)
         {
@@ -672,7 +686,7 @@ void savestates_log_tasks()
     std::scoped_lock lock(g_task_mutex);
     g_params->log_info("[ST] Begin task dump");
     savestates_warn_if_load_after_save();
-    for (const auto &task : g_tasks)
+    for (auto &task : g_tasks)
     {
         std::string job_str = (task.job == CoreSTJob::Save) ? "Save" : "Load";
         std::string medium_str;
@@ -739,7 +753,7 @@ void do_work()
     savestates_simplify_tasks();
     savestates_log_tasks();
 
-    for (const auto &task : g_tasks)
+    for (auto &task : g_tasks)
     {
         g_params->log_info(std::format("---------- Savestate {}:", (task.job == CoreSTJob::Save) ? "save" : "load"));
 
@@ -852,6 +866,30 @@ bool do_memory(
 
     g_params->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
+    return true;
+}
+
+bool do_memory_save_move(std::vector<uint8_t> &&reusable_buffer, bool include_screenshot,
+    std::function<void(CoreResult result, std::vector<uint8_t> &&buffer)> callback)
+{
+    std::scoped_lock lock(g_task_mutex);
+
+    if (!can_push_work())
+    {
+        g_params->log_trace("[ST] do_memory_save_move: Can't enqueue work.");
+        if (callback) callback(CoreResult::ST_CoreNotLaunched, {});
+        return false;
+    }
+
+    SavestateTask task{};
+    task.job = CoreSTJob::Save;
+    task.medium = CoreSTMedium::Memory;
+    task.include_screenshot = include_screenshot;
+    task.reusable_buffer = std::move(reusable_buffer);
+    task.move_callback = std::move(callback);
+
+    g_params->st_pending_changed(true);
+    g_tasks.insert(g_tasks.begin(), std::move(task));
     return true;
 }
 

@@ -24,6 +24,8 @@ void on_core_stop();
 
 bool do_file(const std::filesystem::path &path, CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings);
 bool do_memory(const std::vector<uint8_t> &buffer, CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings);
+bool do_memory_save_move(std::vector<uint8_t> &&reusable_buffer, bool include_screenshot,
+    std::function<void(CoreResult result, std::vector<uint8_t> &&buffer)> callback);
 void get_undo_savestate(std::vector<uint8_t> &buffer);
 bool sync_hash(const std::function<void(uint64_t hash)> &callback);
 } // namespace Core::Savestates
