@@ -511,6 +511,44 @@ int32_t allocate_fpr_w(uint8_t fpr, FprWidth width)
     return xmm_cache_first + slot;
 }
 
+int32_t reserve_fpr_w(uint8_t fpr, FprWidth width)
+{
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        if (g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_fpr[slot] == fpr &&
+            g_reg_cachei.xmm_width[slot] == width)
+        {
+            return xmm_cache_first + slot;
+        }
+    }
+
+    const int32_t slot = pick_victim_xmm();
+    if (g_reg_cachei.xmm_last_access[slot]) free_fpr_slot(slot);
+    return xmm_cache_first + slot;
+}
+
+void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width)
+{
+    const int32_t slot = xmm - xmm_cache_first;
+    assert(slot >= 0 && slot < xmm_cache_count);
+    if (g_reg_cachei.xmm_last_access[slot])
+    {
+        assert(g_reg_cachei.xmm_fpr[slot] == fpr && g_reg_cachei.xmm_width[slot] == width);
+        for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+            instr->reg_cache_infos.needed_xmm[slot] = 0;
+    }
+    else
+    {
+        for (; g_reg_cachei.xmm_free_since[slot] <= g_recomp.dst; ++g_reg_cachei.xmm_free_since[slot])
+            g_reg_cachei.xmm_free_since[slot]->reg_cache_infos.needed_xmm[slot] = 0;
+    }
+
+    g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
+    g_reg_cachei.xmm_fpr[slot] = fpr;
+    g_reg_cachei.xmm_width[slot] = width;
+    g_reg_cachei.xmm_dirty[slot] = true;
+}
+
 void mark_fpr_dirty(int32_t xmm)
 {
     const int32_t slot = xmm - xmm_cache_first;
@@ -673,6 +711,37 @@ int32_t allocate_register(int64_t *addr)
 int32_t allocate_register_w(int64_t *addr)
 {
     return acquire_register(addr, Access::Write);
+}
+
+int32_t reserve_register_w(int64_t *addr)
+{
+    assert(addr && addr != R4300::g_state.reg);
+    for (const int32_t host : cache_registers)
+    {
+        if (g_reg_cachei.last_access[host] && g_reg_cachei.reg_content[host] == addr) return host;
+    }
+
+    const int32_t host = pick_victim_register();
+    free_register(host);
+    return host;
+}
+
+void commit_register_w(int32_t host, int64_t *addr)
+{
+    assert(addr && addr != R4300::g_state.reg);
+    if (g_reg_cachei.last_access[host])
+    {
+        assert(g_reg_cachei.reg_content[host] == addr);
+        record_wrapper_input(host, nullptr);
+    }
+    else
+    {
+        free_register(host);
+    }
+
+    g_reg_cachei.last_access[host] = g_recomp.dst;
+    g_reg_cachei.reg_content[host] = addr;
+    g_reg_cachei.dirty[host] = true;
 }
 
 void allocate_register_manually(int32_t reg, int64_t *addr)

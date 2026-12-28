@@ -25,6 +25,8 @@ void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
 int32_t allocate_fpr(uint8_t fpr, FprWidth width);
 int32_t allocate_fpr_w(uint8_t fpr, FprWidth width);
+int32_t reserve_fpr_w(uint8_t fpr, FprWidth width);
+void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width);
 void mark_fpr_dirty(int32_t xmm);
 void flush_aliasing_fprs(uint8_t fpr, FprWidth width);
 void free_all_registers();
@@ -33,6 +35,8 @@ void free_register(int32_t reg);
 // Word producers must extend their result before the next instruction.
 int32_t allocate_register(int64_t *addr);
 int32_t allocate_register_w(int64_t *addr);
+int32_t reserve_register_w(int64_t *addr);
+void commit_register_w(int32_t host, int64_t *addr);
 void build_wrapper(R4300::precomp_instr *, R4300::precomp_block *);
 void build_wrappers(R4300::precomp_instr *, int32_t, int32_t, R4300::precomp_block *);
 void allocate_register_manually(int32_t reg, int64_t *addr);

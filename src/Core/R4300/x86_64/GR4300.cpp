@@ -1587,6 +1587,16 @@ static uint8_t alignment_mask_for(MemorySize size)
     return 0;
 }
 
+static void emit_address_error_slow_path(bool is_store)
+{
+    write_back_registers_for_call();
+    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(is_store ? raise_address_error_store : raise_address_error_load));
+    call_reg64(EAX);
+    reload_registers_after_call();
+}
+
 static void emit_alignment_check(uint8_t align_mask, bool is_store)
 {
     if (!align_mask) return;
@@ -1594,12 +1604,47 @@ static void emit_alignment_check(uint8_t align_mask, bool is_store)
     const auto addr_err = code_label();
     emit(Inst::kIdJne, addr_err);
     const SlowPath path{addr_err};
-    write_back_registers_for_call();
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(is_store ? raise_address_error_store : raise_address_error_load));
-    call_reg64(EAX);
-    reload_registers_after_call();
+    emit_address_error_slow_path(is_store);
+}
+
+// Fast-memory path computes r9d = base + disp - 0x80000000 and tests range + alignment in one branch.
+// On miss, the slow path recovers the guest address into r8d and splits alignment vs. non-RDRAM.
+static void emit_memory_check(const MemoryHandlers &handlers, int32_t base, int16_t disp, MemorySize size,
+    bool is_store, const asmjit::Label &slow)
+{
+    const uint8_t align_mask = alignment_mask_for(size);
+    if (R4300::g_state.fast_memory)
+    {
+        const int32_t adjusted_disp =
+            static_cast<int32_t>(static_cast<uint32_t>(static_cast<int32_t>(disp)) - 0x80000000u);
+        emit(Inst::kIdLea, x86::r9d, x86::ptr(gpq(base), adjusted_disp));
+        test_reg32_imm32(R9, 0xDF800000u | align_mask);
+        emit(Inst::kIdJne, slow);
+    }
+    else
+    {
+        lea_reg32_reg32_imm32(R8, base, disp);
+        emit_alignment_check(align_mask, is_store);
+        emit_rdram_test(handlers);
+        emit(Inst::kIdJne, slow);
+    }
+}
+
+static void emit_slow_memory_prelude(
+    MemorySize size, bool is_store, const asmjit::Label &continuation, asmjit::Label &addr_err, bool &has_addr_err)
+{
+    has_addr_err = false;
+    if (!R4300::g_state.fast_memory) return;
+    lea_reg32_reg32_imm32(R8, R9, INT32_MIN);
+    const uint8_t align_mask = alignment_mask_for(size);
+    if (align_mask)
+    {
+        emit(Inst::kIdTest, x86::r8b, align_mask);
+        addr_err = code_label();
+        emit(Inst::kIdJne, addr_err);
+        has_addr_err = true;
+    }
+    (void)continuation;
 }
 
 static void emit_integer_load(MemorySize size, bool sign_extend)
@@ -1609,11 +1654,9 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
     const bool write_target = target != R4300::g_state.reg;
     void *const load_dst = write_target ? static_cast<void *>(target) : static_cast<void *>(&R4300::g_state.read_temp);
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
-    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
-    emit_alignment_check(alignment_mask_for(size), false);
-    emit_rdram_test(handlers);
+    const int32_t dst = write_target ? reserve_register_w(target) : -1;
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, size, false, slow);
 
     emit_rdram_offset();
     if (write_target)
@@ -1623,32 +1666,35 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
         case MemorySize::Byte:
             emit(Inst::kIdXor, x86::r9d, 3);
             if (sign_extend)
-                emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 1));
+                emit(Inst::kIdMovsx, gpq(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 1));
             else
-                emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 1));
+                emit(Inst::kIdMovzx, gpd(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 1));
             break;
         case MemorySize::Half:
             emit(Inst::kIdXor, x86::r9d, 2);
             if (sign_extend)
-                emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 2));
+                emit(Inst::kIdMovsx, gpq(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 2));
             else
-                emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 2));
+                emit(Inst::kIdMovzx, gpd(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 2));
             break;
         case MemorySize::Doubleword:
-            emit(Inst::kIdMov, x86::r8, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 8));
-            emit(Inst::kIdRor, x86::r8, 32);
+            emit(Inst::kIdMov, gpq(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 8));
+            emit(Inst::kIdRor, gpq(dst), 32);
             break;
         case MemorySize::Word:
             if (sign_extend)
-                emit(Inst::kIdMovsxd, x86::r8, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 4));
+                emit(Inst::kIdMovsxd, gpq(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 4));
             else
-                emit(Inst::kIdMov, x86::r8d, indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 4));
+                emit(Inst::kIdMov, gpd(dst), indexed_mem((uintptr_t)R4300::g_state.rdram, R9, 4));
             break;
         }
     }
 
     {
         const SlowPath path{slow};
+        asmjit::Label addr_err;
+        bool has_addr_err = false;
+        emit_slow_memory_prelude(size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
         emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
@@ -1662,42 +1708,45 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
             {
             case MemorySize::Byte:
                 if (sign_extend)
-                    emit(Inst::kIdMovsx, x86::r8, state_mem(target, 1));
+                    emit(Inst::kIdMovsx, gpq(dst), state_mem(target, 1));
                 else
-                    emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 1));
+                    emit(Inst::kIdMovzx, gpd(dst), state_mem(target, 1));
                 break;
             case MemorySize::Half:
                 if (sign_extend)
-                    emit(Inst::kIdMovsx, x86::r8, state_mem(target, 2));
+                    emit(Inst::kIdMovsx, gpq(dst), state_mem(target, 2));
                 else
-                    emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 2));
+                    emit(Inst::kIdMovzx, gpd(dst), state_mem(target, 2));
                 break;
             case MemorySize::Doubleword:
-                emit(Inst::kIdMov, x86::r8, state_mem(target, 8));
+                emit(Inst::kIdMov, gpq(dst), state_mem(target, 8));
                 break;
             case MemorySize::Word:
                 if (sign_extend)
-                    emit(Inst::kIdMovsxd, gpq(R8), state_mem(target, 4));
+                    emit(Inst::kIdMovsxd, gpq(dst), state_mem(target, 4));
                 else
-                    emit(Inst::kIdMov, x86::r8d, state_mem(target, 4));
+                    emit(Inst::kIdMov, gpd(dst), state_mem(target, 4));
                 break;
             }
         }
+        if (has_addr_err)
+        {
+            emit(Inst::kIdJmp, path.continuation());
+            bind(addr_err);
+            emit_address_error_slow_path(false);
+        }
     }
 
-    if (write_target) mov_reg64_reg64(allocate_register_w(target), R8);
+    if (write_target) commit_register_w(dst, target);
 }
 
 static void emit_integer_store(MemorySize size)
 {
     const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
-    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     const auto value = allocate_register(g_recomp.dst->f.i.rt);
-    emit_alignment_check(alignment_mask_for(size), true);
-    emit_rdram_test(handlers);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, size, true, slow);
 
     emit_rdram_offset();
     switch (size)
@@ -1722,6 +1771,9 @@ static void emit_integer_store(MemorySize size)
 
     {
         const SlowPath path{slow};
+        asmjit::Label addr_err;
+        bool has_addr_err = false;
+        emit_slow_memory_prelude(size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
         switch (size)
@@ -1742,6 +1794,12 @@ static void emit_integer_store(MemorySize size)
         mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
         emit_memory_handler_call(handlers);
         reload_registers_after_call();
+        if (has_addr_err)
+        {
+            emit(Inst::kIdJmp, path.continuation());
+            bind(addr_err);
+            emit_address_error_slow_path(true);
+        }
     }
 }
 
@@ -1866,14 +1924,12 @@ static void emit_fp_load(bool is_double)
     const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
     flush_aliasing_fprs(ft, width);
 
-    const auto &handlers =
-        memory_helpers().reads[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
+    const auto size = is_double ? MemorySize::Doubleword : MemorySize::Word;
+    const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
     const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
-    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
-    emit_alignment_check(is_double ? 7 : 3, false);
-    emit_rdram_test(handlers);
+    const int32_t dst_xmm = reserve_fpr_w(ft, width);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, false, slow);
 
     void *fpr_slot = is_double ? static_cast<void *>(&R4300::g_state.reg_cop1_double[ft])
                                : static_cast<void *>(&R4300::g_state.reg_cop1_simple[ft]);
@@ -1882,15 +1938,18 @@ static void emit_fp_load(bool is_double)
     {
         emit(Inst::kIdMov, x86::r8, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram), R9, 8));
         emit(Inst::kIdRor, x86::r8, 32);
-        emit(Inst::kIdMovq, x86::xmm(0), x86::r8);
+        emit(Inst::kIdMovq, x86::xmm(dst_xmm), x86::r8);
     }
     else
     {
-        emit(Inst::kIdMovss, x86::xmm(0), indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram), R9, 4));
+        emit(Inst::kIdMovss, x86::xmm(dst_xmm), indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram), R9, 4));
     }
 
     {
         const SlowPath path{slow};
+        asmjit::Label addr_err;
+        bool has_addr_err = false;
+        emit_slow_memory_prelude(size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
         emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
@@ -1908,16 +1967,21 @@ static void emit_fp_load(bool is_double)
         if (is_double)
         {
             emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
-            emit(Inst::kIdMovsd, x86::xmm(0), x86::qword_ptr(x86::r10));
+            emit(Inst::kIdMovsd, x86::xmm(dst_xmm), x86::qword_ptr(x86::r10));
         }
         else
         {
-            emit(Inst::kIdMovss, x86::xmm(0), state_mem(&R4300::g_state.read_temp, 4));
+            emit(Inst::kIdMovss, x86::xmm(dst_xmm), state_mem(&R4300::g_state.read_temp, 4));
+        }
+        if (has_addr_err)
+        {
+            emit(Inst::kIdJmp, path.continuation());
+            bind(addr_err);
+            emit_address_error_slow_path(false);
         }
     }
 
-    const int32_t dst_xmm = allocate_fpr_w(ft, width);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    commit_fpr_w(dst_xmm, ft, width);
 }
 
 static void emit_fp_store(bool is_double)
@@ -1926,15 +1990,12 @@ static void emit_fp_store(bool is_double)
 
     const uint8_t ft = g_recomp.dst->f.lf.ft;
     const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
-    const auto &handlers =
-        memory_helpers().writes[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
+    const auto size = is_double ? MemorySize::Doubleword : MemorySize::Word;
+    const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
     const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
-    lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     const int32_t src_xmm = allocate_fpr(ft, width);
-    emit_alignment_check(is_double ? 7 : 3, true);
-    emit_rdram_test(handlers);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, true, slow);
 
     void *fpr_slot = is_double ? static_cast<void *>(&R4300::g_state.reg_cop1_double[ft])
                                : static_cast<void *>(&R4300::g_state.reg_cop1_simple[ft]);
@@ -1952,6 +2013,9 @@ static void emit_fp_store(bool is_double)
 
     {
         const SlowPath path{slow};
+        asmjit::Label addr_err;
+        bool has_addr_err = false;
+        emit_slow_memory_prelude(size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
         emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
@@ -1968,6 +2032,12 @@ static void emit_fp_store(bool is_double)
         }
         emit_memory_handler_call(handlers);
         reload_registers_after_call();
+        if (has_addr_err)
+        {
+            emit(Inst::kIdJmp, path.continuation());
+            bind(addr_err);
+            emit_address_error_slow_path(true);
+        }
     }
 }
 

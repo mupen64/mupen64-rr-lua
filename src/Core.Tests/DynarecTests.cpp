@@ -752,6 +752,68 @@ TEST_CASE("x64 dynarec keeps LD and SD values intact across memory helpers", "[d
     }
 }
 
+TEST_CASE("x64 dynarec reports misaligned RDRAM and MMIO delay-slot accesses", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t exception_vector = 0x80000180;
+    std::vector<uint32_t> handler = {
+        mips_r(16, 0, 3, 13, 0, 0), // MFC0 $3, Cause
+        mips_r(16, 0, 4, 14, 0, 0), // MFC0 $4, EPC
+        mips_r(16, 0, 5, 8, 0, 0),  // MFC0 $5, BadVAddr
+    };
+    append_halt(handler, exception_vector);
+    for (bool fast : {true, false})
+    {
+        for (bool store : {true, false})
+        {
+            CAPTURE(fast, store);
+            DynarecTestConfig cfg;
+            cfg.fast_memory = fast;
+            cfg.initial_reg[16] = store ? 0xA4000100 : 0xA0010000;
+            std::vector<uint32_t> code = {
+                DADDIU(1, 0, 42),
+                BNE(1, 0, 2),
+                store ? SWC1(2, 2, 16) : LD(1, 4, 16),
+                DADDIU(1, 0, 99),
+            };
+            append_halt(code, kEntryAddr);
+            const auto dyna = env.run_once({{kEntryAddr, code}, {exception_vector, handler}}, cfg, ExecEngine::Dynarec);
+            CHECK(dyna.reg[1] == 42);
+            CHECK((static_cast<uint32_t>(dyna.reg[3]) & 0x8000007Cu) == (store ? 0x80000014u : 0x80000010u));
+            CHECK(dyna.reg[4] == static_cast<int32_t>(kEntryAddr + 4));
+            CHECK(dyna.reg[5] == static_cast<int32_t>(cfg.initial_reg[16] + (store ? 2 : 4)));
+        }
+    }
+}
+
+TEST_CASE("x64 dynarec handles uncached non-RDRAM stores and self-aliasing loads", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    for (bool fast : {true, false})
+    {
+        CAPTURE(fast);
+        DynarecTestConfig cfg;
+        cfg.fast_memory = fast;
+        cfg.initial_reg[16] = 0xA4000200; // SP_DMEM (non-RDRAM slow path)
+        cfg.initial_reg[17] = 0x80010000; // RDRAM fast path
+        cfg.initial_reg[18] = 0x1122334455667788LL;
+        cfg.initial_reg[19] = 0x00000000A4000200LL;
+        std::vector<uint32_t> code = {
+            // Store an uncached register directly to non-RDRAM, then reload into same base reg.
+            SW(18, 0, 16),
+            LW(1, 0, 16),
+            SW(19, 0, 17),
+            LW(17, 0, 17),
+            LW(2, 0, 17),
+            // Self-aliasing RDRAM load into register that already holds its address.
+            SW(18, 8, 16),
+            LW(16, 8, 16),
+        };
+        append_halt(code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, code}}, cfg);
+    }
+}
+
 TEST_CASE("x64 dynarec handles aliased shift counts and mixed word widths", "[dynarec][gpr]")
 {
     CoreTestEnv env;
