@@ -228,18 +228,18 @@ void dma_pi_write()
     }
 
     const uint32_t rom_offset = (g_r4300.pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF;
-    longueur = (rom_offset + longueur) > g_r4300.rom.size ? (g_r4300.rom.size - rom_offset) : longueur;
-    longueur = (g_r4300.pi_register.pi_dram_addr_reg + longueur) > 0x7FFFFF
-                   ? (0x7FFFFF - g_r4300.pi_register.pi_dram_addr_reg)
-                   : longueur;
-
     if (rom_offset > g_r4300.rom.size || g_r4300.pi_register.pi_dram_addr_reg > 0x7FFFFF)
     {
         g_r4300.pi_register.read_pi_status_reg |= 3;
         update_count();
-        add_interrupt_event(PI_INT, longueur / 8);
+        add_interrupt_event(PI_INT, 0x1000);
         return;
     }
+
+    longueur = (rom_offset + longueur) > g_r4300.rom.size ? (g_r4300.rom.size - rom_offset) : longueur;
+    longueur = (g_r4300.pi_register.pi_dram_addr_reg + longueur) > 0x7FFFFF
+                   ? (0x7FFFFF - g_r4300.pi_register.pi_dram_addr_reg)
+                   : longueur;
 
     copy_rom_to_rdram(g_r4300.pi_register.pi_dram_addr_reg, rom_offset, longueur);
     if (!g_r4300.interpcore) invalidate_rom_dma_code(g_r4300.pi_register.pi_dram_addr_reg, longueur);

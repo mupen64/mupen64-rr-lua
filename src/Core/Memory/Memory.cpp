@@ -703,7 +703,7 @@ int32_t init_memory()
     g_r4300.writememd[0xa470] = write_rid;
     g_r4300.ri_register.ri_mode = 0;
     g_r4300.ri_register.ri_config = 0;
-    g_r4300.ri_register.ri_select = 0;
+    g_r4300.ri_register.ri_select = 0x14;
     g_r4300.ri_register.ri_current_load = 0;
     g_r4300.ri_register.ri_refresh = 0;
     g_r4300.ri_register.ri_latency = 0;
@@ -2854,6 +2854,10 @@ void write_pi()
 {
     switch (address_low())
     {
+    case 0x0:
+        g_r4300.pi_register.pi_dram_addr_reg = g_r4300.word & 0x00FFFFFE;
+        return;
+        break;
     case 0x8:
         g_r4300.pi_register.pi_rd_len_reg = g_r4300.word;
         dma_pi_read();
