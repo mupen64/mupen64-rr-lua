@@ -59,17 +59,7 @@ uint8_t encode_needed_xmm(uint8_t fpr, FprWidth width)
 bool fpr_slots_may_alias(uint8_t n1, FprWidth w1, uint8_t n2, FprWidth w2)
 {
     if (w1 == FprWidth::Single && w2 == FprWidth::Single) return n1 == n2;
-    if (n1 == n2) return true;
-    if (w1 == FprWidth::Double && w2 == FprWidth::Double)
-    {
-        if ((n1 & 1) && n2 == 2 * n1) return true;
-        if ((n2 & 1) && n1 == 2 * n2) return true;
-        return false;
-    }
-    const uint8_t s = w1 == FprWidth::Single ? n1 : n2;
-    const uint8_t d = w1 == FprWidth::Double ? n1 : n2;
-    if ((d & 1) == 0) return (s >> 1) == (d >> 1);
-    return (s >> 1) == d;
+    return (n1 >> 1) == (n2 >> 1);
 }
 
 void emit_load_fpr_to_xmm(int32_t xmm, uint8_t fpr, FprWidth width)

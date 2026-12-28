@@ -86,8 +86,8 @@ static void update_fpr_mapping()
     {
         for (int32_t i = 0; i < 32; ++i)
         {
-            if (!(i & 1)) g_r4300.reg_cop1_double[i] = reinterpret_cast<double *>(&g_r4300.reg_cop1_fgr_64[i >> 1]);
-            g_r4300.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_r4300.reg_cop1_fgr_64[i >> 1]) + (i & 1);
+            g_r4300.reg_cop1_double[i] = reinterpret_cast<double *>(&g_r4300.reg_cop1_fgr_64[i & ~1]);
+            g_r4300.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_r4300.reg_cop1_fgr_64[i & ~1]) + (i & 1);
         }
     }
 }

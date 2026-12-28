@@ -34,7 +34,7 @@ void SRL()
 
 void SRA()
 {
-    rrd32 = (int32_t)rrt32 >> core_rsa;
+    rrd32 = static_cast<int32_t>(core_rrt >> core_rsa);
     sign_extended(core_rrd);
     g_r4300.PC++;
 }
@@ -55,7 +55,7 @@ void SRLV()
 
 void SRAV()
 {
-    rrd32 = (int32_t)rrt32 >> (rrs32 & 0x1F);
+    rrd32 = static_cast<int32_t>(core_rrt >> (rrs32 & 0x1F));
     sign_extended(core_rrd);
     g_r4300.PC++;
 }

@@ -75,7 +75,7 @@ static void SRA()
 {
     if (g_r4300.PC->f.r.rd != g_r4300.reg)
     {
-        rrd32 = (int32_t)rrt32 >> core_rsa;
+        rrd32 = static_cast<int32_t>(core_rrt >> core_rsa);
         sign_extended(core_rrd);
     }
     g_pure_interpreter.address += 4;
@@ -105,7 +105,7 @@ static void SRAV()
 {
     if (g_r4300.PC->f.r.rd != g_r4300.reg)
     {
-        rrd32 = (int32_t)rrt32 >> (rrs32 & 0x1F);
+        rrd32 = static_cast<int32_t>(core_rrt >> (rrs32 & 0x1F));
         sign_extended(core_rrd);
     }
     g_pure_interpreter.address += 4;
@@ -1040,9 +1040,17 @@ static void ERET()
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
 
-static constexpr void (*interp_tlb[64])(void) = {NI, TLBR, TLBWI, NI, NI, NI, TLBWR, NI, TLBP, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, ERET, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+static void TLB_NOP()
+{
+    g_pure_interpreter.address += 4;
+}
+
+static constexpr void (*interp_tlb[64])(void) = {TLB_NOP, TLBR, TLBWI, TLB_NOP, TLB_NOP, TLB_NOP, TLBWR, TLB_NOP, TLBP,
+    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, NI, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
+    TLB_NOP, TLB_NOP, ERET, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
+    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
+    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
+    TLB_NOP, TLB_NOP, TLB_NOP};
 
 static void MFC0()
 {
@@ -1129,8 +1137,8 @@ static void MTC0()
                 int32_t i;
                 for (i = 0; i < 32; i++)
                 {
-                    if (!(i & 1)) g_r4300.reg_cop1_double[i] = (double *)&g_r4300.reg_cop1_fgr_64[i >> 1];
-                    g_r4300.reg_cop1_simple[i] = (float *)&g_r4300.reg_cop1_fgr_64[i >> 1] + (i & 1);
+                    g_r4300.reg_cop1_double[i] = (double *)&g_r4300.reg_cop1_fgr_64[i & ~1];
+                    g_r4300.reg_cop1_simple[i] = (float *)&g_r4300.reg_cop1_fgr_64[i & ~1] + (i & 1);
                 }
             }
         }
@@ -1205,7 +1213,7 @@ static void TLB()
 }
 
 static constexpr void (*interp_cop0[32])(void) = {MFC0, DMFC0, NI, NI, MTC0, MTC0, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, NI, TLB, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+    NI, NI, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB};
 
 static void BC1F()
 {
@@ -2450,11 +2458,6 @@ static void LUI()
 
 static void COP0()
 {
-    if (g_r4300.vr_op == 0x42800060u || g_r4300.vr_op == 0x4200006Cu || g_r4300.vr_op == 0x420000ACu)
-    {
-        g_pure_interpreter.address += 4;
-        return;
-    }
     interp_cop0[((g_r4300.vr_op >> 21) & 0x1F)]();
 }
 

@@ -71,7 +71,26 @@ void dynarec_emit_sra()
 #ifdef INTERPRET_SRA
     dynarec_emit_interpreter_call((uintptr_t)SRA, 0);
 #else
-    dynarec_emit_shift_imm32(Inst::kIdSar);
+    const auto result = g_recomp.dst->f.r.rd;
+    if (g_recomp.dst->f.r.rt == g_r4300.reg)
+    {
+        const auto rd = allocate_register_w(result);
+        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        return;
+    }
+
+    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
+    const int32_t rd = allocate_register_w(result);
+    const uint8_t sa = g_recomp.dst->f.r.sa & 31;
+    if (!sa)
+    {
+        emit(Inst::kIdMovsxd, gpq(rd), gpd(rt));
+        return;
+    }
+    // VR4300 SRA shifts the full 64-bit source before sign-extending bit 31.
+    mov_reg64_reg64(R8, rt);
+    emit(Inst::kIdSar, x86::r8, sa);
+    emit(Inst::kIdMovsxd, gpq(rd), x86::r8d);
 #endif
 }
 
@@ -118,7 +137,24 @@ void dynarec_emit_srav()
 #ifdef INTERPRET_SRAV
     dynarec_emit_interpreter_call((uintptr_t)SRAV, 0);
 #else
-    dynarec_emit_shift_var32(Inst::kIdSar);
+    if (g_recomp.dst->f.r.rt == g_r4300.reg)
+    {
+        const auto rd = allocate_register_w(g_recomp.dst->f.r.rd);
+        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        return;
+    }
+
+    // VR4300 SRAV shifts the full 64-bit source by (rs & 31) before sign-extending bit 31.
+    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
+    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
+    const int32_t rd = allocate_register_w(g_recomp.dst->f.r.rd);
+    mov_reg64_reg64(R8, rt);
+    emit(Inst::kIdMov, x86::r9, x86::rcx);
+    mov_reg32_reg32(ECX, rs);
+    emit(Inst::kIdAnd, x86::ecx, 0x1F);
+    emit(Inst::kIdSar, x86::r8, x86::cl);
+    emit(Inst::kIdMov, x86::rcx, x86::r9);
+    emit(Inst::kIdMovsxd, gpq(rd), x86::r8d);
 #endif
 }
 
