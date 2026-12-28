@@ -10,6 +10,7 @@
 #include "Core/Types.hpp"
 #include "DMA.hpp"
 #include "FlashRAM.hpp"
+#include "ISViewer.hpp"
 #include "Memory/TLB.hpp"
 #include "Pif.hpp"
 #include "R4300/Rom.hpp"
@@ -918,6 +919,28 @@ int32_t init_memory()
         g_r4300.writememh[0xb000 + i] = write_nothingh;
         g_r4300.writememd[0x9000 + i] = write_nothingd;
         g_r4300.writememd[0xb000 + i] = write_nothingd;
+    }
+
+    // init ISViewer (used by homebrew/emulator test ROMs such as nemu64-test)
+    if (g_core->callbacks.isviewer_output)
+    {
+        g_r4300.readmem[0x93ff] = read_isviewer;
+        g_r4300.readmem[0xb3ff] = read_isviewer;
+        g_r4300.readmemb[0x93ff] = read_isviewerb;
+        g_r4300.readmemb[0xb3ff] = read_isviewerb;
+        g_r4300.readmemh[0x93ff] = read_isviewerh;
+        g_r4300.readmemh[0xb3ff] = read_isviewerh;
+        g_r4300.readmemd[0x93ff] = read_isviewerd;
+        g_r4300.readmemd[0xb3ff] = read_isviewerd;
+        g_r4300.writemem[0x93ff] = write_isviewer;
+        g_r4300.writemem[0xb3ff] = write_isviewer;
+        g_r4300.writememb[0x93ff] = write_isviewerb;
+        g_r4300.writememb[0xb3ff] = write_isviewerb;
+        g_r4300.writememh[0x93ff] = write_isviewerh;
+        g_r4300.writememh[0xb3ff] = write_isviewerh;
+        g_r4300.writememd[0x93ff] = write_isviewerd;
+        g_r4300.writememd[0xb3ff] = write_isviewerd;
+        init_isviewer();
     }
 
     // init SUMMERCART

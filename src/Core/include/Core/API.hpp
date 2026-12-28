@@ -16,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <stack>
+#include <string_view>
 
 #ifdef __cplusplus
 extern "C"
@@ -60,6 +61,7 @@ extern "C"
         std::function<void()> lag_limit_exceeded = [](const auto &...) {};
         std::function<void()> seek_status_changed = [](const auto &...) {};
         std::function<void(std::span<const int16_t> pcm, uint32_t sample_rate)> new_audio_available;
+        std::function<void(std::string_view)> isviewer_output;
     };
 
 #pragma region Dialog IDs

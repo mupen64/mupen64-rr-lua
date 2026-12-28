@@ -9,11 +9,14 @@ if (NOT BUILD_TESTING)
     return()
 endif()
 
+set(MUPEN64RR_NEMU64_TEST_ROM "" CACHE FILEPATH "Optional path to a nemu64-test (or compatible ISViewer) ROM for headless core system tests.")
+
 add_executable(Mupen64RR_Core_Tests
     "Common.hpp"
 
     "PluginAPITests.cpp"
     "IOUtilsTests.cpp"
+    "SystemTests.cpp"
     "VCRTests.cpp"
     "VRTests.cpp"
 )
@@ -29,6 +32,12 @@ target_link_libraries(Mupen64RR_Core_Tests PRIVATE
     Catch2::Catch2WithMain
     Mupen64RR_Core__TestIncludes
 )
+if (MUPEN64RR_ENABLE_DYNAREC)
+    target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_ENABLE_DYNAREC")
+endif()
+if (MUPEN64RR_NEMU64_TEST_ROM)
+    target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_NEMU64_TEST_ROM=\"${MUPEN64RR_NEMU64_TEST_ROM}\"")
+endif()
 if (MUPEN64RR_BUILD_QT6)
     windeployqt6(
         TARGET Mupen64RR_Core_Tests

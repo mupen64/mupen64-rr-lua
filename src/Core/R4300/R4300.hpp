@@ -10,6 +10,7 @@
 #define VR_PROFILE (1)
 #endif
 
+#include <Memory/ISViewer.hpp>
 #include <Memory/Summercart.hpp>
 #include <Memory/TLB.hpp>
 #include <R4300/Rom.hpp>
@@ -130,6 +131,7 @@ struct R4300State
     } rom;
 
     SummerCartState summercart{};
+    ISViewerState isviewer{};
 
     CoreRDRAMReg rdram_register{};
     CoreMIPSReg MI_register{};
