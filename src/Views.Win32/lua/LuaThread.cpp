@@ -15,16 +15,10 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace
 {
-std::thread thread;
-thread_local bool on_lua_thread{};
-thread_local bool servicing_lua{};
-std::mutex mutex;
-std::shared_ptr<Dispatcher> dispatcher;
-bool accepting_work{};
-
 struct Invocation
 {
     const std::function<void()> &func;
@@ -45,8 +39,38 @@ struct Invocation
     }
 };
 
+struct WorkItem
+{
+    Invocation *sync{};
+    std::function<void()> async{};
+
+    void run() noexcept
+    {
+        if (sync)
+            sync->run();
+        else if (async)
+            async();
+    }
+};
+
+std::thread thread;
+thread_local bool on_lua_thread{};
+thread_local bool servicing_lua{};
+std::mutex mutex;
+std::shared_ptr<Dispatcher> dispatcher;
+std::vector<WorkItem> queue;
+HANDLE wake_event{};
+bool lua_sleeping{};
+bool accepting_work{};
+
 void wait_for_work(HANDLE event) noexcept
 {
+    if (!is_on_gui_thread())
+    {
+        if (WaitForSingleObject(event, INFINITE) != WAIT_OBJECT_0) std::terminate();
+        return;
+    }
+
     for (;;)
     {
         const auto result = MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_SENDMESSAGE, 0);
@@ -59,6 +83,18 @@ void wait_for_work(HANDLE event) noexcept
         MSG msg{};
         PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
     }
+}
+
+void enqueue_item(WorkItem item)
+{
+    HANDLE event_to_signal{};
+    {
+        const std::lock_guard lock(mutex);
+        if (!accepting_work) return;
+        queue.push_back(std::move(item));
+        if (lua_sleeping) event_to_signal = wake_event;
+    }
+    if (event_to_signal) SetEvent(event_to_signal);
 }
 
 void submit_and_wait(const std::function<void()> &func)
@@ -81,11 +117,14 @@ void submit_and_wait(const std::function<void()> &func)
     }
 
     Invocation request{func, event.get(), {}};
+    HANDLE event_to_signal{};
     {
         const std::lock_guard lock(mutex);
         if (!accepting_work) return;
-        dispatcher->post([&request] { request.run(); });
+        queue.push_back(WorkItem{&request, {}});
+        if (lua_sleeping) event_to_signal = wake_event;
     }
+    if (event_to_signal) SetEvent(event_to_signal);
     wait_for_work(event.get());
     cached_event = std::move(event);
     if (request.exception) std::rethrow_exception(request.exception);
@@ -105,6 +144,17 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 
 void LuaThread::start()
 {
+    HANDLE created_event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    if (!created_event)
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "CreateEvent for Lua thread");
+
+    {
+        const std::lock_guard lock(mutex);
+        wake_event = created_event;
+        queue.clear();
+        lua_sleeping = false;
+    }
+
     std::promise<std::shared_ptr<Dispatcher>> ready;
     auto started = ready.get_future();
     thread = std::thread([ready = std::move(ready)]() mutable {
@@ -140,8 +190,42 @@ void LuaThread::start()
 
         if (target)
         {
-            MSG msg{};
-            while (GetMessage(&msg, nullptr, 0, 0) > 0) DispatchMessage(&msg);
+            std::vector<WorkItem> local_queue;
+            bool running = true;
+            while (running)
+            {
+                {
+                    const std::lock_guard lock(mutex);
+                    std::swap(local_queue, queue);
+                    if (local_queue.empty()) lua_sleeping = true;
+                }
+                if (!local_queue.empty())
+                {
+                    for (auto &item : local_queue) item.run();
+                    local_queue.clear();
+                    continue;
+                }
+
+                const auto wait_res =
+                    MsgWaitForMultipleObjectsEx(1, &wake_event, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                {
+                    const std::lock_guard lock(mutex);
+                    lua_sleeping = false;
+                }
+                if (wait_res == WAIT_OBJECT_0 + 1)
+                {
+                    MSG msg{};
+                    while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE))
+                    {
+                        if (msg.message == WM_QUIT)
+                        {
+                            running = false;
+                            break;
+                        }
+                        DispatchMessage(&msg);
+                    }
+                }
+            }
         }
         if (hwnd) DestroyWindow(hwnd);
         if (SUCCEEDED(hr)) CoUninitialize();
@@ -157,28 +241,40 @@ void LuaThread::start()
     catch (...)
     {
         thread.join();
+        CloseHandle(created_event);
+        const std::lock_guard lock(mutex);
+        wake_event = nullptr;
         throw;
     }
 }
 
 void LuaThread::stop_async(const std::function<void()> &cleanup, const std::function<void()> &on_stopped)
 {
-    const std::lock_guard lock(mutex);
-    if (!accepting_work) return;
+    HANDLE event_to_signal{};
+    {
+        const std::lock_guard lock(mutex);
+        if (!accepting_work) return;
 
-    dispatcher->post([cleanup, on_stopped] {
-        cleanup();
-        PostQuitMessage(0);
-        g_main_ctx.dispatcher->post([on_stopped] {
-            thread.join();
-            {
-                const std::lock_guard lock(mutex);
-                dispatcher.reset();
-            }
-            on_stopped();
-        });
-    });
-    accepting_work = false;
+        queue.push_back(WorkItem{nullptr, [cleanup, on_stopped] {
+                                     cleanup();
+                                     PostQuitMessage(0);
+                                     g_main_ctx.dispatcher->post([on_stopped] {
+                                         thread.join();
+                                         HANDLE event_to_close{};
+                                         {
+                                             const std::lock_guard lock(mutex);
+                                             dispatcher.reset();
+                                             event_to_close = wake_event;
+                                             wake_event = nullptr;
+                                         }
+                                         if (event_to_close) CloseHandle(event_to_close);
+                                         on_stopped();
+                                     });
+                                 }});
+        if (lua_sleeping) event_to_signal = wake_event;
+        accepting_work = false;
+    }
+    if (event_to_signal) SetEvent(event_to_signal);
 }
 
 bool LuaThread::is_current()
@@ -188,8 +284,7 @@ bool LuaThread::is_current()
 
 void LuaThread::post(const std::function<void()> &func)
 {
-    const std::lock_guard lock(mutex);
-    if (accepting_work) dispatcher->post(func);
+    enqueue_item(WorkItem{nullptr, func});
 }
 
 void LuaThread::invoke(const std::function<void()> &func)
