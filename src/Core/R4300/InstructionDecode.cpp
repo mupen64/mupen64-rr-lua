@@ -94,10 +94,10 @@ constexpr OpcodeSelector cop1_table[32] = {MFC1, DMFC1, CFC1, RESERVED, MTC1, DM
     RESERVED};
 
 constexpr OpcodeSelector ops_table[64] = {SELECT_SPECIAL, SELECT_REGIMM, J, JAL, BEQ, BNE, BLEZ, BGTZ, ADDI, ADDIU,
-    SLTI, SLTIU, ANDI, ORI, XORI, LUI, SELECT_COP0, SELECT_COP1, RESERVED, RESERVED, BEQL, BNEL, BLEZL, BGTZL, DADDI,
+    SLTI, SLTIU, ANDI, ORI, XORI, LUI, SELECT_COP0, SELECT_COP1, COP2, COP3, BEQL, BNEL, BLEZL, BGTZL, DADDI,
     DADDIU, LDL, LDR, RESERVED, RESERVED, RESERVED, RESERVED, LB, LH, LWL, LW, LBU, LHU, LWR, LWU, SB, SH, SWL, SW, SDL,
-    SDR, SWR, CACHE, LL, LWC1, RESERVED, RESERVED, NI_IMMEDIATE, LDC1, RESERVED, LD, SC, SWC1, RESERVED, RESERVED,
-    NI_IMMEDIATE, SDC1, RESERVED, SD};
+    SDR, SWR, CACHE, LL, LWC1, COP2, RESERVED, NI_IMMEDIATE, LDC1, COP2, LD, SC, SWC1, COP2, RESERVED,
+    NI_IMMEDIATE, SDC1, COP2, SD};
 
 enum class OperandFormat : uint8_t
 {
@@ -192,6 +192,7 @@ InstructionOpcode identify_opcode(uint32_t word)
         opcode = regimm_table[(word >> 16) & 0x1f];
         break;
     case SELECT_COP0:
+        if (word == 0x42800060u || word == 0x4200006Cu || word == 0x420000ACu) return InstructionOpcode::NOP;
         opcode = cop0_table[(word >> 21) & 0x1f];
         if (opcode == SELECT_TLB) opcode = tlb_table[word & 0x3f];
         break;

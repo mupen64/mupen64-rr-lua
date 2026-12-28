@@ -36,12 +36,8 @@ using x86::gpq;
 
 void MFC0()
 {
-    switch (g_r4300.PC->f.r.nrd)
+    if (g_r4300.PC->f.r.rt != g_r4300.reg)
     {
-    case 1:
-        critical_stop("MFC0 unimplemented operation");
-        break;
-    default:
         rrt32 = g_r4300.reg_cop0[g_r4300.PC->f.r.nrd];
         sign_extended(core_rrt);
     }
@@ -99,10 +95,6 @@ void MTC0()
     {
     case 0: // Index
         core_Index = core_rrt & 0x8000003F;
-        if ((core_Index & 0x3F) > 31)
-        {
-            critical_stop("TLB Index too high in MTC0");
-        }
         break;
     case 1: // Random
         break;
@@ -119,7 +111,7 @@ void MTC0()
         core_PageMask = core_rrt & 0x01FFE000;
         break;
     case 6: // Wired
-        core_Wired = core_rrt;
+        core_Wired = core_rrt & cop0_wired_write_mask;
         core_Random = 31;
         break;
     case 8: // BadVAddr
@@ -137,22 +129,20 @@ void MTC0()
         core_Compare = core_rrt;
         core_Cause = core_Cause & 0xFFFF7FFF; // Timer interrupt is clear
         break;
-    case 12: // Status
-        if ((rrt32 ^ core_Status) & status_fr) update_fpr_mapping();
-        core_Status = core_rrt;
+    case 12: { // Status
+        const uint32_t new_status = (core_Status & cop0_status_preserve_mask) | (rrt32 & cop0_status_write_mask);
+        if ((new_status ^ core_Status) & status_fr) update_fpr_mapping();
+        core_Status = new_status;
         g_r4300.PC++;
         check_status_interrupts();
         g_r4300.PC--;
         break;
+    }
     case 13: // Cause
-        if (core_rrt == 0)
-        {
-            core_Cause = core_rrt;
-        }
-        else
-        {
-            critical_stop("MTC0 core_rrt != 0 cause");
-        }
+        core_Cause = (core_Cause & ~cop0_cause_write_mask) | (rrt32 & cop0_cause_write_mask);
+        g_r4300.PC++;
+        check_status_interrupts();
+        g_r4300.PC--;
         break;
     case 14: // EPC
         core_EPC = core_rrt;
@@ -160,13 +150,21 @@ void MTC0()
     case 15: // PRevID
         break;
     case 16: // Config
-        core_Config_cop0 = core_rrt;
+        core_Config_cop0 = (core_Config_cop0 & ~cop0_config_write_mask) | (rrt32 & cop0_config_write_mask);
+        break;
+    case 17: // LLAddr
+        core_LLAddr = core_rrt;
         break;
     case 18: // WatchLo
         core_WatchLo = core_rrt & 0xFFFFFFFF;
         break;
     case 19: // WatchHi
         core_WatchHi = core_rrt & 0xFFFFFFFF;
+        break;
+    case 20: // XContext (lower 32 bits are R/BadVPN2/0, read-only)
+        break;
+    case 26: // PErr
+        core_PErr = rrt32 & cop0_perr_write_mask;
         break;
     case 27: // CacheErr
         break;
@@ -175,6 +173,9 @@ void MTC0()
         break;
     case 29: // TagHi
         core_TagHi = 0;
+        break;
+    case 30: // ErrorEPC
+        core_ErrorEPC = core_rrt;
         break;
     default:
         critical_stop(std::format("unknown mtc0 write : {}\n", g_r4300.PC->f.r.nrd));
@@ -233,11 +234,7 @@ using dynarec::bind;
 
 void dynarec_emit_mfc0()
 {
-    if (g_recomp.dst->f.r.nrd == 1) // Random is unsupported.
-    {
-        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MFC0), 0);
-        return;
-    }
+    if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
     const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
 #if defined(_M_X64) || defined(__x86_64__)
     emit(Inst::kIdMovsxd, gpq(rt), state_mem(&g_r4300.reg_cop0[g_recomp.dst->f.r.nrd], 4));
@@ -270,22 +267,13 @@ void dynarec_emit_mtc0()
     auto *const target = &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd];
     switch (g_recomp.dst->f.r.nrd)
     {
-    case 0: { // Index
-        free_all_registers();
-        simplify_access();
-        emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
-        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0x8000003F));
-        emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
-        emit(Inst::kIdTest, state_mem(target, 4), 0x20);
-        const auto valid = dynarec_emit_cop0_jump<Inst::kIdJe>();
-        dynarec_emit_cop0_set_pc(g_recomp.dst);
-        dynarec_emit_cop0_call(MTC0);
-        bind(valid);
+    case 0: // Index
+        dynarec_emit_masked_cop0_write(target, 0x8000003F);
         break;
-    }
     case 1:  // Random
     case 8:  // BadVAddr
     case 15: // PRevID
+    case 20: // XContext (lower 32 bits are read-only)
     case 27: // CacheErr
         break;
     case 2: // EntryLo0
@@ -298,16 +286,25 @@ void dynarec_emit_mtc0()
     case 5: // PageMask
         dynarec_emit_masked_cop0_write(target, 0x01FFE000);
         break;
-    case 6:    // Wired
+    case 6: // Wired
+        dynarec_emit_masked_cop0_write(target, cop0_wired_write_mask);
+        emit(Inst::kIdMov, state_mem(&core_Random, 4), 31);
+        break;
     case 14:   // EPC
-    case 16:   // Config
+    case 17:   // LLAddr
     case 18:   // WatchLo
-    case 19: { // WatchHi
+    case 19:   // WatchHi
+    case 30: { // ErrorEPC
         const int32_t source = allocate_register(reinterpret_cast<CacheAddress>(rt));
         emit(Inst::kIdMov, state_mem(target, 4), gpd(source));
-        if (g_recomp.dst->f.r.nrd == 6) emit(Inst::kIdMov, state_mem(&core_Random, 4), 31);
         break;
     }
+    case 16: // Config
+        dynarec_emit_masked_cop0_write(target, cop0_config_write_mask, ~cop0_config_write_mask);
+        break;
+    case 26: // PErr
+        dynarec_emit_masked_cop0_write(target, cop0_perr_write_mask);
+        break;
     case 9: // Count
         dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
         emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
@@ -332,23 +329,22 @@ void dynarec_emit_mtc0()
         dynarec_emit_cop0_call(update_fpr_mapping);
         bind(unchanged);
         emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
-        emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
+        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(cop0_status_write_mask));
+        emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(cop0_status_preserve_mask));
+        emit(Inst::kIdOr, state_mem(target, 4), x86::eax);
         dynarec_emit_cop0_set_pc(g_recomp.dst + 1);
         dynarec_emit_cop0_call(check_status_interrupts);
         break;
     }
-    case 13: { // Cause checks the full GPR value.
+    case 13: { // Cause (IP1:IP0 only)
         free_all_registers();
         simplify_access();
         emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
-        emit(Inst::kIdOr, x86::eax, state_mem(rt + 1, 4));
-        const auto invalid = dynarec_emit_cop0_jump<Inst::kIdJne>();
-        emit(Inst::kIdMov, state_mem(target, 4), 0);
-        const auto done = dynarec_emit_cop0_jump<Inst::kIdJmp>();
-        bind(invalid);
-        dynarec_emit_cop0_set_pc(g_recomp.dst);
-        dynarec_emit_cop0_call(MTC0);
-        bind(done);
+        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(cop0_cause_write_mask));
+        emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(~cop0_cause_write_mask));
+        emit(Inst::kIdOr, state_mem(target, 4), x86::eax);
+        dynarec_emit_cop0_set_pc(g_recomp.dst + 1);
+        dynarec_emit_cop0_call(check_status_interrupts);
         break;
     }
     case 28: // TagLo

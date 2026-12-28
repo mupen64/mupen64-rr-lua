@@ -618,6 +618,7 @@ void dynarec_emit_add()
 #ifdef INTERPRET_ADD
     dynarec_emit_interpreter_call((uint32_t)ADD, 0);
 #else
+    if (g_recomp.dst->f.r.rd == g_r4300.reg) return;
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -668,6 +669,7 @@ void dynarec_emit_sub()
 #ifdef INTERPRET_SUB
     dynarec_emit_interpreter_call((uint32_t)SUB, 0);
 #else
+    if (g_recomp.dst->f.r.rd == g_r4300.reg) return;
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -914,6 +916,7 @@ void dynarec_emit_dadd()
 #ifdef INTERPRET_DADD
     dynarec_emit_interpreter_call((uint32_t)DADD, 0);
 #else
+    if (g_recomp.dst->f.r.rd == g_r4300.reg) return;
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
@@ -980,6 +983,7 @@ void dynarec_emit_dsub()
 #ifdef INTERPRET_DSUB
     dynarec_emit_interpreter_call((uint32_t)DSUB, 0);
 #else
+    if (g_recomp.dst->f.r.rd == g_r4300.reg) return;
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);

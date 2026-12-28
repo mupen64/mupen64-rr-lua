@@ -58,6 +58,7 @@ struct R4300State
     unsigned char byte{};
     uint16_t hword{};
     uint64_t dword{};
+    uint64_t read_temp{};
     uint8_t dynacore{};
     bool llbit{};
     bool dynarec_interp{};
@@ -223,7 +224,9 @@ extern R4300State g_r4300;
 void jump_to_func();
 void update_count();
 uint32_t peek_count();
+void raise_cop_unusable(uint32_t cop);
 void raise_cop1_unusable();
+void raise_reserved_instruction();
 void critical_stop(std::string_view message = "Unknown error");
 
 CoreResult vr_reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);

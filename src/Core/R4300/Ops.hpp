@@ -43,6 +43,8 @@ void SLLV();
 void XOR();
 void BGEZAL();
 void CFC1();
+void COP2();
+void COP3();
 void MTC0();
 void MFC0();
 void CTC1();

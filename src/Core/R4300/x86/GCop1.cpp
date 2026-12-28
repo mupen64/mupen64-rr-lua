@@ -145,6 +145,7 @@ void dynarec_emit_mfc1()
     dynarec_emit_interpreter_call((uint32_t)MFC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
+    if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.r.nrd], 4));
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr(x86::eax));
     emit(Inst::kIdMov, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4), x86::ebx);
@@ -159,6 +160,7 @@ void dynarec_emit_dmfc1()
     dynarec_emit_interpreter_call((uint32_t)DMFC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
+    if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
     emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.reg_cop1_double[g_recomp.dst->f.r.nrd], 4));
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr(x86::eax));
     emit(Inst::kIdMov, x86::ecx, x86::ptr(x86::eax, 4, 4));
@@ -173,6 +175,7 @@ void dynarec_emit_cfc1()
     dynarec_emit_interpreter_call((uint32_t)CFC1, 0);
 #else
     dynarec_emit_check_cop1_unusable();
+    if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
     if (g_recomp.dst->f.r.nrd == 31)
         emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.FCR31, 4));
     else

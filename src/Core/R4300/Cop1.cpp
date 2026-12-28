@@ -17,30 +17,36 @@
 void MFC1()
 {
     if (check_cop1_unusable()) return;
-    rrt32 = *((int32_t *)g_r4300.reg_cop1_simple[core_rfs]);
-    sign_extended(core_rrt);
+    if (g_r4300.PC->f.r.rt != g_r4300.reg)
+    {
+        rrt32 = *((int32_t *)g_r4300.reg_cop1_simple[core_rfs]);
+        sign_extended(core_rrt);
+    }
     g_r4300.PC++;
 }
 
 void DMFC1()
 {
     if (check_cop1_unusable()) return;
-    core_rrt = *((int64_t *)g_r4300.reg_cop1_double[core_rfs]);
+    if (g_r4300.PC->f.r.rt != g_r4300.reg) core_rrt = *((int64_t *)g_r4300.reg_cop1_double[core_rfs]);
     g_r4300.PC++;
 }
 
 void CFC1()
 {
     if (check_cop1_unusable()) return;
-    if (core_rfs == 31)
+    if (g_r4300.PC->f.r.rt != g_r4300.reg)
     {
-        rrt32 = g_r4300.FCR31;
-        sign_extended(core_rrt);
-    }
-    if (core_rfs == 0)
-    {
-        rrt32 = g_r4300.FCR0;
-        sign_extended(core_rrt);
+        if (core_rfs == 31)
+        {
+            rrt32 = g_r4300.FCR31;
+            sign_extended(core_rrt);
+        }
+        if (core_rfs == 0)
+        {
+            rrt32 = g_r4300.FCR0;
+            sign_extended(core_rrt);
+        }
     }
     g_r4300.PC++;
 }

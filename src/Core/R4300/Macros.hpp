@@ -79,6 +79,12 @@
 #define core_ErrorEPC g_r4300.reg_cop0[30]
 
 constexpr uint32_t cop1_usable_mask = 1u << 29;
+constexpr uint32_t cop0_wired_write_mask = 0x0000003Fu;
+constexpr uint32_t cop0_status_write_mask = 0xFF54FFFFu;
+constexpr uint32_t cop0_status_preserve_mask = 0x00200000u; // TS is read-only (cleared only by reset)
+constexpr uint32_t cop0_cause_write_mask = 0x00000300u;     // IP1:IP0 only
+constexpr uint32_t cop0_config_write_mask = 0x0F00800Fu;    // EP, BE, CU, K0
+constexpr uint32_t cop0_perr_write_mask = 0x000000FFu;
 
 inline int32_t check_cop1_unusable()
 {

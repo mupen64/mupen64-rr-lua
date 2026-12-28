@@ -697,6 +697,7 @@ void dynarec_emit_addi()
 #ifdef INTERPRET_ADDI
     dynarec_emit_interpreter_call((uint32_t)ADDI, 0);
 #else
+    if (g_recomp.dst->f.i.rt == g_r4300.reg) return;
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
 
@@ -875,6 +876,7 @@ void dynarec_emit_daddi()
 #ifdef INTERPRET_DADDI
     dynarec_emit_interpreter_call((uint32_t)DADDI, 0);
 #else
+    if (g_recomp.dst->f.i.rt == g_r4300.reg) return;
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.i.rt);
@@ -909,6 +911,9 @@ void dynarec_emit_lb()
 #ifdef INTERPRET_LB
     dynarec_emit_interpreter_call((uint32_t)LB, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -931,20 +936,23 @@ void dynarec_emit_lb()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemb, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMovsx, x86::eax, state_mem((unsigned char *)g_recomp.dst->f.i.rt, 1));
+    if (write_rt) emit(Inst::kIdMovsx, x86::eax, state_mem((unsigned char *)g_recomp.dst->f.i.rt, 1));
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdXor, x86::bl, 3);
-    emit(Inst::kIdMovsx, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 1));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdXor, x86::bl, 3);
+        emit(Inst::kIdMovsx, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 1));
+    }
     dynarec::bind(memory_done);
 
-    set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt) set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
 }
 
@@ -953,6 +961,9 @@ void dynarec_emit_lh()
 #ifdef INTERPRET_LH
     dynarec_emit_interpreter_call((uint32_t)LH, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -975,20 +986,23 @@ void dynarec_emit_lh()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemh, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMovsx, x86::eax, state_mem((uint16_t *)g_recomp.dst->f.i.rt, 2));
+    if (write_rt) emit(Inst::kIdMovsx, x86::eax, state_mem((uint16_t *)g_recomp.dst->f.i.rt, 2));
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdXor, x86::bl, 2);
-    emit(Inst::kIdMovsx, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 2));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdXor, x86::bl, 2);
+        emit(Inst::kIdMovsx, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 2));
+    }
     dynarec::bind(memory_done);
 
-    set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt) set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
 }
 
@@ -997,6 +1011,9 @@ void dynarec_emit_lw()
 #ifdef INTERPRET_LW
     dynarec_emit_interpreter_call((uint32_t)LW, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -1019,19 +1036,22 @@ void dynarec_emit_lw()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
+    if (write_rt) emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    }
     dynarec::bind(memory_done);
 
-    set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt) set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
 }
 
@@ -1040,6 +1060,9 @@ void dynarec_emit_lbu()
 #ifdef INTERPRET_LBU
     dynarec_emit_interpreter_call((uint32_t)LBU, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -1062,22 +1085,27 @@ void dynarec_emit_lbu()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemb, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
+    if (write_rt) emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdXor, x86::bl, 3);
-    emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdXor, x86::bl, 3);
+        emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    }
     dynarec::bind(memory_done);
 
-    emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFF));
-
-    set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFF));
+        set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    }
 #endif
 }
 
@@ -1086,6 +1114,9 @@ void dynarec_emit_lhu()
 #ifdef INTERPRET_LHU
     dynarec_emit_interpreter_call((uint32_t)LHU, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -1108,22 +1139,27 @@ void dynarec_emit_lhu()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemh, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
+    if (write_rt) emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdXor, x86::bl, 2);
-    emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdXor, x86::bl, 2);
+        emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    }
     dynarec::bind(memory_done);
 
-    emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFF));
-
-    set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFF));
+        set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    }
 #endif
 }
 
@@ -1132,6 +1168,9 @@ void dynarec_emit_lwu()
 #ifdef INTERPRET_LWU
     dynarec_emit_interpreter_call((uint32_t)LWU, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -1154,21 +1193,26 @@ void dynarec_emit_lwu()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
+    if (write_rt) emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>((uint32_t)g_r4300.rdram), 4));
+    }
     dynarec::bind(memory_done);
 
-    emit(Inst::kIdXor, x86::ebx, x86::ebx);
-
-    set_64_register_state(EAX, EBX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt)
+    {
+        emit(Inst::kIdXor, x86::ebx, x86::ebx);
+        set_64_register_state(EAX, EBX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    }
 #endif
 }
 
@@ -1415,11 +1459,15 @@ void dynarec_emit_lwc1()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, x86::edx, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft], 4));
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), x86::edx);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)&g_r4300.read_temp);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmem, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
+    emit(Inst::kIdCmp, state_mem(&g_r4300.address, 4), 0);
+    dynarec::emit_short(Inst::kIdJe, memory_done);
+    emit(Inst::kIdMov, x86::eax, state_mem(reinterpret_cast<uint32_t *>(&g_r4300.read_temp), 4));
+    emit(Inst::kIdMov, x86::ebx, state_mem(&g_r4300.reg_cop1_simple[g_recomp.dst->f.lf.ft], 4));
+    emit(Inst::kIdMov, x86::dword_ptr(x86::ebx), x86::eax);
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
@@ -1485,6 +1533,9 @@ void dynarec_emit_ld()
 #ifdef INTERPRET_LD
     dynarec_emit_interpreter_call((uint32_t)LD, 0);
 #else
+    const bool write_rt = g_recomp.dst->f.i.rt != g_r4300.reg;
+    void *const load_dst =
+        write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&g_r4300.read_temp);
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
@@ -1507,21 +1558,27 @@ void dynarec_emit_ld()
 
     emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)g_recomp.dst->f.i.rt);
+    emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 4), (uint32_t)load_dst);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)g_r4300.readmemd, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
-    emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
-    emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)(g_recomp.dst->f.i.rt) + 1, 4));
+    if (write_rt)
+    {
+        emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.i.rt), 4));
+        emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)(g_recomp.dst->f.i.rt) + 1, 4));
+    }
     dynarec::emit_short(Inst::kIdJmp, memory_done);
     dynarec::bind(fast_memory);
 
-    emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
-    emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 4), 4));
-    emit(Inst::kIdMov, x86::ecx, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram)), 4));
+    if (write_rt)
+    {
+        emit(Inst::kIdAnd, x86::ebx, static_cast<int32_t>(0x7FFFFF));
+        emit(Inst::kIdMov, x86::eax, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram) + 4), 4));
+        emit(Inst::kIdMov, x86::ecx, x86::ptr(x86::ebx, static_cast<int32_t>(((uint32_t)g_r4300.rdram)), 4));
+    }
     dynarec::bind(memory_done);
 
-    set_64_register_state(EAX, ECX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
+    if (write_rt) set_64_register_state(EAX, ECX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
 #endif
 }
 

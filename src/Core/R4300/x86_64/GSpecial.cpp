@@ -388,6 +388,7 @@ static void dynarec_emit_add32()
     auto *rs = g_recomp.dst->f.r.rs;
     auto *rt = g_recomp.dst->f.r.rt;
     const auto result = g_recomp.dst->f.r.rd;
+    if (result == g_r4300.reg) return;
     if (rs == g_r4300.reg || rt == g_r4300.reg)
     {
         auto *source = rs == g_r4300.reg ? rt : rs;
@@ -439,6 +440,7 @@ static void dynarec_emit_sub32()
     auto *rs = g_recomp.dst->f.r.rs;
     auto *rt = g_recomp.dst->f.r.rt;
     const auto result = g_recomp.dst->f.r.rd;
+    if (result == g_r4300.reg) return;
     if (rs == rt)
     {
         const auto rd = allocate_register_w(result);
@@ -654,6 +656,7 @@ void dynarec_emit_dadd()
 #ifdef INTERPRET_DADD
     dynarec_emit_interpreter_call((uintptr_t)DADD, 0);
 #else
+    if (g_recomp.dst->f.r.rd == g_r4300.reg) return;
     gen_alu64<Alu64::Add>(Inst::kIdAdd);
 #endif
 }
@@ -672,6 +675,7 @@ void dynarec_emit_dsub()
 #ifdef INTERPRET_DSUB
     dynarec_emit_interpreter_call((uintptr_t)DSUB, 0);
 #else
+    if (g_recomp.dst->f.r.rd == g_r4300.reg) return;
     gen_alu64<Alu64::Subtract>(Inst::kIdSub);
 #endif
 }

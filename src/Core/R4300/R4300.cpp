@@ -579,8 +579,11 @@ void BGTZ_IDLE()
 
 void ADDI()
 {
-    irt32 = irs32 + core_iimmediate;
-    sign_extended(core_irt);
+    if (g_r4300.PC->f.i.rt != g_r4300.reg)
+    {
+        irt32 = irs32 + core_iimmediate;
+        sign_extended(core_irt);
+    }
     g_r4300.PC++;
 }
 
@@ -864,7 +867,7 @@ void BGTZL_IDLE()
 
 void DADDI()
 {
-    core_irt = core_irs + core_iimmediate;
+    if (g_r4300.PC->f.i.rt != g_r4300.reg) core_irt = core_irs + core_iimmediate;
     g_r4300.PC++;
 }
 
@@ -874,58 +877,65 @@ void DADDIU()
     g_r4300.PC++;
 }
 
+static uint64_t *load_target(int64_t *rt, uint64_t &sink)
+{
+    return rt == g_r4300.reg ? &sink : reinterpret_cast<uint64_t *>(rt);
+}
+
 void LDL()
 {
     uint64_t word = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
+    const bool write_rt = rt != g_r4300.reg;
     switch ((core_lsaddr) & 7)
     {
     case 0:
         g_r4300.address = core_lsaddr;
-        g_r4300.rdword = (uint64_t *)&core_lsrt;
+        g_r4300.rdword = load_target(rt, word);
         read_dword_in_memory();
         break;
     case 1:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
         break;
     case 2:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
         break;
     case 3:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
         break;
     case 4:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFF) | (word << 32);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFF) | (word << 32);
         break;
     case 5:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFLL) | (word << 40);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFLL) | (word << 40);
         break;
     case 6:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFLL) | (word << 48);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFLL) | (word << 48);
         break;
     case 7:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFFLL) | (word << 56);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFFLL) | (word << 56);
         break;
     }
 }
@@ -934,53 +944,55 @@ void LDR()
 {
     uint64_t word = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
+    const bool write_rt = rt != g_r4300.reg;
     switch ((core_lsaddr) & 7)
     {
     case 0:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
         break;
     case 1:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
         break;
     case 2:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | (word >> 40);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | (word >> 40);
         break;
     case 3:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFF00000000LL) | (word >> 32);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFF00000000LL) | (word >> 32);
         break;
     case 4:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFF0000000000LL) | (word >> 24);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFF0000000000LL) | (word >> 24);
         break;
     case 5:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFF000000000000LL) | (word >> 16);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFF000000000000LL) | (word >> 16);
         break;
     case 6:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
         g_r4300.rdword = &word;
         read_dword_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFF00000000000000LL) | (word >> 8);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFF00000000000000LL) | (word >> 8);
         break;
     case 7:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFF8;
-        g_r4300.rdword = (uint64_t *)&core_lsrt;
+        g_r4300.rdword = load_target(rt, word);
         read_dword_in_memory();
         break;
     }
@@ -988,77 +1000,89 @@ void LDR()
 
 void LB()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_byte_in_memory();
-    if (g_r4300.address) sign_extendedb(core_lsrt);
+    if (g_r4300.address && rt != g_r4300.reg) sign_extendedb(core_lsrt);
 }
 
 void LH()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_hword_in_memory();
-    if (g_r4300.address) sign_extendedh(core_lsrt);
+    if (g_r4300.address && rt != g_r4300.reg) sign_extendedh(core_lsrt);
 }
 
 void LWL()
 {
     uint64_t word = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
+    const bool write_rt = rt != g_r4300.reg;
     switch ((core_lsaddr) & 3)
     {
     case 0:
         g_r4300.address = core_lsaddr;
-        g_r4300.rdword = (uint64_t *)&core_lsrt;
+        g_r4300.rdword = load_target(rt, word);
         read_word_in_memory();
         break;
     case 1:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
         g_r4300.rdword = &word;
         read_word_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFF) | (word << 8);
         break;
     case 2:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
         g_r4300.rdword = &word;
         read_word_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFF) | (word << 16);
         break;
     case 3:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
         g_r4300.rdword = &word;
         read_word_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFF) | (word << 24);
         break;
     }
-    if (g_r4300.address) sign_extended(core_lsrt);
+    if (g_r4300.address && write_rt) sign_extended(core_lsrt);
 }
 
 void LW()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_word_in_memory();
-    if (g_r4300.address) sign_extended(core_lsrt);
+    if (g_r4300.address && rt != g_r4300.reg) sign_extended(core_lsrt);
 }
 
 void LBU()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_byte_in_memory();
 }
 
 void LHU()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_hword_in_memory();
 }
 
@@ -1066,39 +1090,43 @@ void LWR()
 {
     uint64_t word = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
+    const bool write_rt = rt != g_r4300.reg;
     switch ((core_lsaddr) & 3)
     {
     case 0:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
         g_r4300.rdword = &word;
         read_word_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
         break;
     case 1:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
         g_r4300.rdword = &word;
         read_word_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
         break;
     case 2:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
         g_r4300.rdword = &word;
         read_word_in_memory();
-        if (g_r4300.address) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0XFFFFFF);
+        if (g_r4300.address && write_rt) core_lsrt = (core_lsrt & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0XFFFFFF);
         break;
     case 3:
         g_r4300.address = (core_lsaddr) & 0xFFFFFFFC;
-        g_r4300.rdword = (uint64_t *)&core_lsrt;
+        g_r4300.rdword = load_target(rt, word);
         read_word_in_memory();
-        if (g_r4300.address) sign_extended(core_lsrt);
+        if (g_r4300.address && write_rt) sign_extended(core_lsrt);
     }
 }
 
 void LWU()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_word_in_memory();
 }
 
@@ -1411,13 +1439,15 @@ void CACHE()
 
 void LL()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_word_in_memory();
     if (g_r4300.address)
     {
-        sign_extended(core_lsrt);
+        if (rt != g_r4300.reg) sign_extended(core_lsrt);
         g_r4300.llbit = 1;
     }
 }
@@ -1444,9 +1474,11 @@ void LDC1()
 
 void LD()
 {
+    uint64_t sink = 0;
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     g_r4300.address = core_lsaddr;
-    g_r4300.rdword = (uint64_t *)&core_lsrt;
+    g_r4300.rdword = load_target(rt, sink);
     read_dword_in_memory();
 }
 
@@ -1462,6 +1494,7 @@ void SC()
     core_lsrt = llbit;*/
 
     g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     if (g_r4300.llbit)
     {
         g_r4300.address = core_lsaddr;
@@ -1469,11 +1502,11 @@ void SC()
         write_word_in_memory();
         check_memory();
         g_r4300.llbit = 0;
-        core_lsrt = 1;
+        if (rt != g_r4300.reg) core_lsrt = 1;
     }
     else
     {
-        core_lsrt = 0;
+        if (rt != g_r4300.reg) core_lsrt = 0;
     }
 }
 
@@ -1611,10 +1644,41 @@ void jump_to_func()
 #endif
 }
 
+void raise_cop_unusable(uint32_t cop)
+{
+    core_Cause = (core_Cause & 0x0000FF00u) | (11u << 2) | (cop << 28);
+    exception_general();
+}
+
 void raise_cop1_unusable()
 {
-    core_Cause = (11 << 2) | 0x10000000;
+    raise_cop_unusable(1);
+}
+
+void raise_reserved_instruction()
+{
+    core_Cause = (core_Cause & 0x0000FF00u) | (10u << 2);
     exception_general();
+}
+
+void COP2()
+{
+    if (!(core_Status & (1u << 30)))
+    {
+        raise_cop_unusable(2);
+        return;
+    }
+    raise_reserved_instruction();
+}
+
+void COP3()
+{
+    if (!(core_Status & (1u << 31)))
+    {
+        raise_cop_unusable(3);
+        return;
+    }
+    raise_reserved_instruction();
 }
 
 uint32_t peek_count()
@@ -1691,7 +1755,7 @@ void core_start()
         g_r4300.tlb_e[i].phys_odd = 0;
     }
     memset(g_r4300.tlb_lut_r, 0, sizeof(g_r4300.tlb_lut_r));
-    memset(g_r4300.tlb_lut_r, 0, sizeof(g_r4300.tlb_lut_w));
+    memset(g_r4300.tlb_lut_w, 0, sizeof(g_r4300.tlb_lut_w));
     g_r4300.llbit = 0;
     g_r4300.hi = 0;
     g_r4300.lo = 0;
@@ -1720,7 +1784,7 @@ void core_start()
 
     core_Random = 31;
     core_Status = 0x34000000;
-    core_Config_cop0 = 0x6e463;
+    core_Config_cop0 = 0x7006e463;
     core_PRevID = 0xb00;
     core_Count = 0x5000;
     core_Cause = 0x5C;

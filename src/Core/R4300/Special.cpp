@@ -84,8 +84,11 @@ void JALR()
     g_r4300.delay_slot = 0;
     if (!g_r4300.skip_jump)
     {
-        *dest = g_r4300.PC->addr;
-        sign_extended(*dest);
+        if (dest != reinterpret_cast<uint64_t *>(g_r4300.reg))
+        {
+            *dest = g_r4300.PC->addr;
+            sign_extended(*dest);
+        }
 
         jump_to(g_r4300.local_rs32);
     }
@@ -295,8 +298,11 @@ void DDIVU()
 
 void ADD()
 {
-    rrd32 = rrs32 + rrt32;
-    sign_extended(core_rrd);
+    if (g_r4300.PC->f.r.rd != g_r4300.reg)
+    {
+        rrd32 = rrs32 + rrt32;
+        sign_extended(core_rrd);
+    }
     g_r4300.PC++;
 }
 
@@ -309,8 +315,11 @@ void ADDU()
 
 void SUB()
 {
-    rrd32 = rrs32 - rrt32;
-    sign_extended(core_rrd);
+    if (g_r4300.PC->f.r.rd != g_r4300.reg)
+    {
+        rrd32 = rrs32 - rrt32;
+        sign_extended(core_rrd);
+    }
     g_r4300.PC++;
 }
 
@@ -365,7 +374,7 @@ void SLTU()
 
 void DADD()
 {
-    core_rrd = core_rrs + core_rrt;
+    if (g_r4300.PC->f.r.rd != g_r4300.reg) core_rrd = core_rrs + core_rrt;
     g_r4300.PC++;
 }
 
@@ -377,7 +386,7 @@ void DADDU()
 
 void DSUB()
 {
-    core_rrd = core_rrs - core_rrt;
+    if (g_r4300.PC->f.r.rd != g_r4300.reg) core_rrd = core_rrs - core_rrt;
     g_r4300.PC++;
 }
 

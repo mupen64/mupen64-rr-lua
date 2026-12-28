@@ -1256,6 +1256,7 @@ static void dynarec_emit_add_imm32()
 {
     const auto imm = g_recomp.dst->f.i.immediate;
     const auto result = g_recomp.dst->f.i.rt;
+    if (result == g_r4300.reg) return;
     if (g_recomp.dst->f.i.rs == g_r4300.reg)
     {
         mov_reg64_imm32(allocate_register_w(result), imm);
@@ -1449,6 +1450,7 @@ void dynarec_emit_daddi()
 #ifdef INTERPRET_DADDI
     dynarec_emit_interpreter_call((uintptr_t)DADDI, 0);
 #else
+    if (g_recomp.dst->f.i.rt == g_r4300.reg) return;
     dynarec_emit_add_imm64();
 #endif
 }
@@ -1509,6 +1511,8 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
 {
     const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
     const auto target = g_recomp.dst->f.i.rt;
+    const bool write_target = target != g_r4300.reg;
+    void *const load_dst = write_target ? static_cast<void *>(target) : static_cast<void *>(&g_r4300.read_temp);
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     dynarec_emit_rdram_test(handlers);
@@ -1516,32 +1520,35 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     emit(Inst::kIdJne, slow);
 
     dynarec_emit_rdram_offset();
-    switch (size)
+    if (write_target)
     {
-    case MemorySize::Byte:
-        emit(Inst::kIdXor, x86::r9d, 3);
-        if (sign_extend)
-            emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1));
-        else
-            emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1));
-        break;
-    case MemorySize::Half:
-        emit(Inst::kIdXor, x86::r9d, 2);
-        if (sign_extend)
-            emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2));
-        else
-            emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2));
-        break;
-    case MemorySize::Doubleword:
-        emit(Inst::kIdMov, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 8));
-        emit(Inst::kIdRor, x86::r8, 32);
-        break;
-    case MemorySize::Word:
-        if (sign_extend)
-            emit(Inst::kIdMovsxd, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4));
-        else
-            emit(Inst::kIdMov, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4));
-        break;
+        switch (size)
+        {
+        case MemorySize::Byte:
+            emit(Inst::kIdXor, x86::r9d, 3);
+            if (sign_extend)
+                emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1));
+            else
+                emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 1));
+            break;
+        case MemorySize::Half:
+            emit(Inst::kIdXor, x86::r9d, 2);
+            if (sign_extend)
+                emit(Inst::kIdMovsx, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2));
+            else
+                emit(Inst::kIdMovzx, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 2));
+            break;
+        case MemorySize::Doubleword:
+            emit(Inst::kIdMov, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 8));
+            emit(Inst::kIdRor, x86::r8, 32);
+            break;
+        case MemorySize::Word:
+            if (sign_extend)
+                emit(Inst::kIdMovsxd, x86::r8, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4));
+            else
+                emit(Inst::kIdMov, x86::r8d, indexed_mem((uintptr_t)g_r4300.rdram, R9, 4));
+            break;
+        }
     }
 
     {
@@ -1549,37 +1556,40 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
         write_back_registers_for_call();
         mov_m64_imm64(&g_r4300.PC, (uintptr_t)(g_recomp.dst + 1));
         emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
-        mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(target));
+        mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(load_dst));
         dynarec_emit_memory_handler_call(handlers);
-        reload_registers_after_call(target);
+        reload_registers_after_call(write_target ? target : nullptr);
 
-        switch (size)
+        if (write_target)
         {
-        case MemorySize::Byte:
-            if (sign_extend)
-                emit(Inst::kIdMovsx, x86::r8, state_mem(target, 1));
-            else
-                emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 1));
-            break;
-        case MemorySize::Half:
-            if (sign_extend)
-                emit(Inst::kIdMovsx, x86::r8, state_mem(target, 2));
-            else
-                emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 2));
-            break;
-        case MemorySize::Doubleword:
-            emit(Inst::kIdMov, x86::r8, state_mem(target, 8));
-            break;
-        case MemorySize::Word:
-            if (sign_extend)
-                emit(Inst::kIdMovsxd, gpq(R8), state_mem(target, 4));
-            else
-                emit(Inst::kIdMov, x86::r8d, state_mem(target, 4));
-            break;
+            switch (size)
+            {
+            case MemorySize::Byte:
+                if (sign_extend)
+                    emit(Inst::kIdMovsx, x86::r8, state_mem(target, 1));
+                else
+                    emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 1));
+                break;
+            case MemorySize::Half:
+                if (sign_extend)
+                    emit(Inst::kIdMovsx, x86::r8, state_mem(target, 2));
+                else
+                    emit(Inst::kIdMovzx, x86::r8d, state_mem(target, 2));
+                break;
+            case MemorySize::Doubleword:
+                emit(Inst::kIdMov, x86::r8, state_mem(target, 8));
+                break;
+            case MemorySize::Word:
+                if (sign_extend)
+                    emit(Inst::kIdMovsxd, gpq(R8), state_mem(target, 4));
+                else
+                    emit(Inst::kIdMov, x86::r8d, state_mem(target, 4));
+                break;
+            }
         }
     }
 
-    mov_reg64_reg64(allocate_register_w(target), R8);
+    if (write_target) mov_reg64_reg64(allocate_register_w(target), R8);
 }
 
 static void dynarec_emit_integer_store(MemorySize size)
@@ -1786,15 +1796,26 @@ static void dynarec_emit_fp_load(bool is_double)
         write_back_registers_for_call();
         mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
         emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
-        emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
-        emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 8), x86::r10);
+        if (is_double)
+        {
+            emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
+            emit(Inst::kIdMov, state_mem(&g_r4300.rdword, 8), x86::r10);
+        }
+        else
+        {
+            mov_m64_imm64(&g_r4300.rdword, reinterpret_cast<uintptr_t>(&g_r4300.read_temp));
+        }
         dynarec_emit_memory_handler_call(handlers);
         reload_registers_after_call();
-        emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
         if (is_double)
+        {
+            emit(Inst::kIdMov, x86::r10, state_mem(fpr_slot, 8));
             emit(Inst::kIdMovsd, x86::xmm(0), x86::qword_ptr(x86::r10));
+        }
         else
-            emit(Inst::kIdMovss, x86::xmm(0), x86::dword_ptr(x86::r10));
+        {
+            emit(Inst::kIdMovss, x86::xmm(0), state_mem(&g_r4300.read_temp, 4));
+        }
     }
 
     const int32_t dst_xmm = allocate_fpr_w(ft, width);
