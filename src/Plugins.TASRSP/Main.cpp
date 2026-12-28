@@ -50,7 +50,8 @@ static void (*const *ucode_load(const OSTask_t *task))()
     case UCODE_ZELDA:
         return ABI3;
     default:
-        std::terminate();
+        g_plugin->log_error(std::format("Unknown audio microcode type {}", ucode_type).c_str());
+        return nullptr;
     }
 }
 
@@ -128,6 +129,7 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
         if (skip_audio) return Cycles;
 
         const auto *abi = ucode_load(task);
+        if (!abi) return Cycles;
 
         const auto p_alist = (uint32_t *)(g_plugin->rdram + task->data_ptr);
         const uint32_t word_count = task->data_size / 4;
@@ -145,8 +147,19 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
 
     if (task->type == 4)
     {
+        constexpr uint64_t rdram_size = 0x800000;
+        const uint64_t start = task->ucode;
+        const uint64_t count = task->ucode_size / 2;
+        if (start >= rdram_size || count > rdram_size - start)
+        {
+            g_plugin->log_error(
+                std::format("RSP task type 4 ucode out of bounds (ucode={:#x}, ucode_size={:#x})", task->ucode,
+                    task->ucode_size)
+                    .c_str());
+            return Cycles;
+        }
         uint32_t sum = 0;
-        for (uint32_t i = 0; i < task->ucode_size / 2; i++) sum += *(g_plugin->rdram + task->ucode + i);
+        for (uint64_t i = 0; i < count; i++) sum += *(g_plugin->rdram + start + i);
 
         if (sum == 0x278)
         {
