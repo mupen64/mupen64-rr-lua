@@ -477,6 +477,7 @@ enum class ExecEngine
 struct DynarecTestConfig
 {
     uint32_t inspect_wrapper_at{};
+    uint32_t compare_interrupt_after{};
     bool fast_memory = true;
     bool float_exception_emulation = false;
     bool check_pure_interp = true;
@@ -577,9 +578,17 @@ struct CoreTestEnv
         Core::R4300::g_state.interpcore = (engine == ExecEngine::PureInterp);
         Core::R4300::g_state.dynacore = (engine == ExecEngine::Dynarec) ? 1 : 0;
 
-        // Keep interrupts far in the future so only our explicit halt fires.
         Core::Interrupt::init();
-        Core::R4300::g_state.next_interrupt = 0x70000000u;
+        if (tcfg.compare_interrupt_after)
+        {
+            Core::R4300::Status() |= 0x8001; // Enable the Count/Compare interrupt.
+            Core::R4300::Compare() = Core::R4300::Count() + tcfg.compare_interrupt_after;
+            Core::Interrupt::add_interrupt_event_count(Core::Interrupt::COMPARE_INT, Core::R4300::Compare());
+        }
+        else
+        {
+            Core::R4300::g_state.next_interrupt = 0x70000000u;
+        }
 
         // Boot stub at 0xA4000040 jumps to kEntryAddr without clobbering test registers.
         const std::array<uint32_t, 4> boot = {
@@ -749,6 +758,71 @@ TEST_CASE("x64 dynarec keeps LD and SD values intact across memory helpers", "[d
         CAPTURE(fast);
         cfg.fast_memory = fast;
         env.verify_equivalent({{kEntryAddr, code}}, cfg);
+    }
+}
+
+TEST_CASE("x64 dynarec writes back loop registers before delivering a timer interrupt", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_reg[1] = 0x100000000;
+    cfg.initial_reg[2] = 20;
+    cfg.compare_interrupt_after = 32;
+    constexpr uint32_t exception_vector = 0x80000180;
+    std::vector<uint32_t> handler = {mips_r(16, 0, 3, 14, 0, 0)}; // MFC0 $3, EPC
+    append_halt(handler, exception_vector);
+
+    constexpr uint32_t loop_header = kEntryAddr + 8;
+    std::vector<uint32_t> code = {
+        DADDIU(1, 1, 1),
+        DADDIU(2, 2, 0),
+        DADDIU(1, 1, 1),
+        DADDIU(2, 2, -1),
+        BNE(2, 0, -3),
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+
+    const std::vector<ProgramPlacement> sections{{kEntryAddr, code}, {exception_vector, handler}};
+    const auto ref = env.run_once(sections, cfg, ExecEngine::CachedInterp);
+    const auto dyna = env.run_once(sections, cfg, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, ref, true);
+    CHECK(dyna.reg[1] == 0x100000004);
+    CHECK(dyna.reg[2] == 17);
+    CHECK(dyna.reg[3] == static_cast<int32_t>(loop_header));
+}
+
+TEST_CASE("x64 dynarec reports misaligned RDRAM and MMIO delay-slot accesses", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t exception_vector = 0x80000180;
+    std::vector<uint32_t> handler = {
+        mips_r(16, 0, 3, 13, 0, 0), // MFC0 $3, Cause
+        mips_r(16, 0, 4, 14, 0, 0), // MFC0 $4, EPC
+        mips_r(16, 0, 5, 8, 0, 0),  // MFC0 $5, BadVAddr
+    };
+    append_halt(handler, exception_vector);
+    for (bool fast : {true, false})
+    {
+        for (bool store : {true, false})
+        {
+            CAPTURE(fast, store);
+            DynarecTestConfig cfg;
+            cfg.fast_memory = fast;
+            cfg.initial_reg[16] = store ? 0xA4000100 : 0xA0010000;
+            std::vector<uint32_t> code = {
+                DADDIU(1, 0, 42),
+                BNE(1, 0, 2),
+                store ? SWC1(2, 2, 16) : LD(1, 4, 16),
+                DADDIU(1, 0, 99),
+            };
+            append_halt(code, kEntryAddr);
+            const auto dyna = env.run_once({{kEntryAddr, code}, {exception_vector, handler}}, cfg, ExecEngine::Dynarec);
+            CHECK(dyna.reg[1] == 42);
+            CHECK((static_cast<uint32_t>(dyna.reg[3]) & 0x8000007Cu) == (store ? 0x80000014u : 0x80000010u));
+            CHECK(dyna.reg[4] == static_cast<int32_t>(kEntryAddr + 4));
+            CHECK(dyna.reg[5] == static_cast<int32_t>(cfg.initial_reg[16] + (store ? 2 : 4)));
+        }
     }
 }
 

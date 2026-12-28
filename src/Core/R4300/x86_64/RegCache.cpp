@@ -546,6 +546,31 @@ void free_all_registers()
     g_reg_cachei.cop1_checked_this_instr = false;
 }
 
+GprCacheMapping current_gpr_mapping()
+{
+    GprCacheMapping mapping;
+    for (size_t i = 0; i < std::size(cache_registers); ++i)
+    {
+        const int32_t host = cache_registers[i];
+        if (!g_reg_cachei.last_access[host]) continue;
+        mapping.values[i] = g_reg_cachei.reg_content[host];
+        if (g_reg_cachei.dirty[host]) mapping.dirty |= uint32_t{1} << i;
+    }
+    return mapping;
+}
+
+bool can_keep_gpr_mapping(const GprCacheMapping &entry)
+{
+    const auto current = current_gpr_mapping();
+    // Keep an edge only when the header will track every value that still needs a spill.
+    if (!current.dirty || (current.dirty & ~entry.dirty)) return false;
+    for (size_t i = 0; i < entry.values.size(); ++i)
+    {
+        if (entry.values[i] && entry.values[i] != current.values[i]) return false;
+    }
+    return true;
+}
+
 static void record_wrapper_input(int32_t host, int64_t *value)
 {
     const auto last = g_reg_cachei.last_access[host];

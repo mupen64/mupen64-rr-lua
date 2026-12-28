@@ -212,7 +212,7 @@ void begin_block(R4300::precomp_block &block, int32_t start, const int32_t *sour
     begin_asmjit_block();
 #if defined(_M_X64) || defined(__x86_64__)
     analyze_block_liveness(source, block, start);
-    analyze_block_coalesced_counts(source, block, start);
+    analyze_block_control_flow(source, block, start);
 #else
     (void)source;
 #endif
@@ -225,7 +225,7 @@ void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
     instruction.local_addr = current_code_length();
 #if defined(_M_X64) || defined(__x86_64__)
     begin_instruction_cop1_state();
-    begin_coalesced_instruction(instruction);
+    begin_control_flow_instruction(instruction);
 #endif
 }
 
@@ -253,7 +253,7 @@ void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int
     const auto body_end = current_code_length();
     finalize_code(block.block, start, end, &block);
 #if defined(_M_X64) || defined(__x86_64__)
-    clear_block_coalesced_counts();
+    clear_block_control_flow();
 #endif
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;

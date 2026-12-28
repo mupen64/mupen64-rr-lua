@@ -134,6 +134,14 @@ struct CoalescedCountRun
     uint32_t last_branch_delay_addr{};
 };
 
+struct CachedLoop
+{
+    uint32_t header_addr;
+    uint32_t branch_addr;
+    std::optional<asmjit::Label> header;
+    GprCacheMapping entry;
+};
+
 struct CodegenInternal
 {
     R4300::precomp_instr fake_instr{};
@@ -149,6 +157,7 @@ struct CodegenInternal
     JumpLinkRequest link_request{};
     std::vector<PatchedJumpLink> patched_links;
     std::deque<InlineJumpCache> inline_caches;
+    std::vector<CachedLoop> cached_loops;
     std::vector<CoalescedCountRun> coalesced_runs;
     const CoalescedCountRun *active_run{};
     uint32_t coalesced_run_start{};
@@ -428,24 +437,30 @@ void emit_interpreter_call(uintptr_t addr, int32_t jump)
     }
 }
 
-void emit_update_count(uint32_t addr)
+static void emit_update_count(uint32_t addr, const x86::Gp &count)
 {
-    emit(Inst::kIdMov, x86::eax, addr);
-    emit(Inst::kIdSub, x86::eax, state_mem(&R4300::g_state.last_addr, 4));
-    emit(Inst::kIdShr, x86::eax, 1);
-    emit(Inst::kIdAdd, x86::eax, state_mem(&R4300::Count(), 4));
-    emit(Inst::kIdMov, state_mem(&R4300::Count(), 4), x86::eax);
+    emit(Inst::kIdMov, count, addr);
+    emit(Inst::kIdSub, count, state_mem(&R4300::g_state.last_addr, 4));
+    emit(Inst::kIdShr, count, 1);
+    emit(Inst::kIdAdd, count, state_mem(&R4300::Count(), 4));
+    emit(Inst::kIdMov, state_mem(&R4300::Count(), 4), count);
 }
 
-void clear_block_coalesced_counts()
+void emit_update_count(uint32_t addr)
 {
+    emit_update_count(addr, x86::eax);
+}
+
+void clear_block_control_flow()
+{
+    g_codegeni.cached_loops.clear();
     g_codegeni.coalesced_runs.clear();
     g_codegeni.active_run = nullptr;
 }
 
-void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_block &block, int32_t start)
+void analyze_block_control_flow(const int32_t *source, const R4300::precomp_block &block, int32_t start)
 {
-    clear_block_coalesced_counts();
+    clear_block_control_flow();
     if (!g_params->cfg->is_compiled_jump_enabled || !source || !block.block) return;
 
     const auto length = static_cast<int32_t>((block.end - block.start) / 4);
@@ -456,9 +471,21 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
     constexpr int32_t max_slots = 1280;
     int32_t end = start;
     int32_t finished = 0;
+    int32_t alu_start = start;
     for (; finished != 2 && end < max_slots; ++end)
     {
         const auto op = R4300::identify_opcode(static_cast<uint32_t>(source[end]));
+        if (!is_coalesce_safe_alu(op))
+        {
+            if (op == R4300::InstructionOpcode::BNE && end < length - 1 && source[end + 1] == 0)
+            {
+                const int32_t target = end + 1 + static_cast<int16_t>(source[end]);
+                if (target >= alu_start && target < end)
+                    g_codegeni.cached_loops.push_back({static_cast<uint32_t>(block.start + target * 4),
+                        static_cast<uint32_t>(block.start + end * 4), {}, {}});
+            }
+            alu_start = end + 1;
+        }
         if (end >= length - 2 + (length >> 2)) finished = 2;
         if (op == R4300::InstructionOpcode::ERET || finished == 1) finished = 2;
         if ((op == R4300::InstructionOpcode::J || op == R4300::InstructionOpcode::JR) &&
@@ -557,10 +584,22 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
     }
 }
 
-void begin_coalesced_instruction(R4300::precomp_instr &instruction)
+void begin_control_flow_instruction(R4300::precomp_instr &instruction)
 {
     g_codegeni.active_run = find_coalesced_run(instruction.addr);
-    if (!g_codegeni.active_run || instruction.addr != g_codegeni.active_run->start_addr) return;
+    if (!g_codegeni.active_run)
+    {
+        for (auto &loop : g_codegeni.cached_loops)
+        {
+            if (loop.header_addr != instruction.addr) continue;
+            loop.entry = current_gpr_mapping();
+            if (!loop.entry.dirty) continue;
+            loop.header = code_label();
+            bind(*loop.header);
+        }
+        return;
+    }
+    if (instruction.addr != g_codegeni.active_run->start_addr) return;
 
     const auto &run = *g_codegeni.active_run;
     const uint32_t total_delta = (run.end_addr - run.start_addr) >> 1;
@@ -1221,6 +1260,33 @@ void emit_branch_test()
     jmp(fallthrough_addr);
 }
 
+bool try_emit_cached_bne_loop()
+{
+    if (g_codegeni.active_run) return false;
+    for (const auto &loop : g_codegeni.cached_loops)
+    {
+        if (loop.branch_addr != g_recomp.dst->addr || !loop.header || !can_keep_gpr_mapping(loop.entry)) continue;
+
+        // The analyzed delay slot is a NOP. Keep the Count update and interrupt boundary.
+        compile_delay_slot();
+        emit_update_count(g_recomp.dst->addr + 4, x86::r8d);
+        const auto flush = code_label();
+        emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
+        emit_short(Inst::kIdJe, flush);
+        emit(Inst::kIdCmp, x86::r8d, state_mem(&R4300::g_state.next_interrupt, 4));
+        emit_short(Inst::kIdJae, flush);
+        emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), loop.header_addr);
+        emit(Inst::kIdJmp, *loop.header);
+
+        bind(flush);
+        free_all_registers();
+        mov_reg32_reg32(EAX, R8);
+        emit_branch_test();
+        return true;
+    }
+    return false;
+}
+
 void emit_branch_test_out()
 {
     emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
@@ -1478,22 +1544,6 @@ void emit_daddiu()
 #endif
 }
 
-// R8 holds the guest address. R9 holds the handler pointer on the table path.
-static void emit_rdram_test(const MemoryHandlers &handlers)
-{
-    if (R4300::g_state.fast_memory)
-    {
-        lea_reg32_reg32_imm32(R9, R8, INT32_MIN);
-        test_reg32_imm32(R9, 0xDF800000);
-    }
-    else
-    {
-        emit_memory_handler_lookup(handlers.table);
-        mov_reg64_imm64(R10, reinterpret_cast<uintptr_t>(handlers.rdram));
-        emit(Inst::kIdCmp, x86::r9, x86::r10);
-    }
-}
-
 static void emit_rdram_offset()
 {
     if (R4300::g_state.fast_memory)
@@ -1547,19 +1597,53 @@ static uint8_t alignment_mask_for(MemorySize size)
     return 0;
 }
 
-static void emit_alignment_check(uint8_t align_mask, bool is_store)
+static void emit_alignment_error(bool is_store)
 {
-    if (!align_mask) return;
-    emit(Inst::kIdTest, x86::r8b, align_mask);
-    const auto addr_err = code_label();
-    emit(Inst::kIdJne, addr_err);
-    const SlowPath path{addr_err};
     write_back_registers_for_call();
     mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
     emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::r8d);
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(is_store ? raise_address_error_store : raise_address_error_load));
     call_reg64(EAX);
-    reload_registers_after_call();
+    emit(Inst::kIdUd2); // The exception handler redirects the return address.
+}
+
+// R8 retains the guest address for cold paths. R9 holds the normalized address or handler pointer.
+static void emit_memory_check(
+    const MemoryHandlers &handlers, MemorySize size, bool is_store, const asmjit::Label &handler)
+{
+    const uint8_t align_mask = alignment_mask_for(size);
+    if (R4300::g_state.fast_memory)
+    {
+        lea_reg32_reg32_imm32(R9, R8, INT32_MIN);
+        // Moving the segment base to zero leaves the low alignment bits intact.
+        test_reg32_imm32(R9, 0xDF800000 | align_mask);
+        if (!align_mask)
+        {
+            emit(Inst::kIdJne, handler);
+            return;
+        }
+
+        const auto classify = code_label();
+        emit(Inst::kIdJne, classify);
+        const SlowPath path{classify};
+        emit(Inst::kIdTest, x86::r8b, align_mask);
+        emit(Inst::kIdJe, handler);
+        emit_alignment_error(is_store);
+        return;
+    }
+
+    if (align_mask)
+    {
+        const auto addr_err = code_label();
+        emit(Inst::kIdTest, x86::r8b, align_mask);
+        emit(Inst::kIdJne, addr_err);
+        const SlowPath path{addr_err};
+        emit_alignment_error(is_store);
+    }
+    emit_memory_handler_lookup(handlers.table);
+    mov_reg64_imm64(R10, reinterpret_cast<uintptr_t>(handlers.rdram));
+    emit(Inst::kIdCmp, x86::r9, x86::r10);
+    emit(Inst::kIdJne, handler);
 }
 
 static void emit_integer_load(MemorySize size, bool sign_extend)
@@ -1570,10 +1654,8 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
     void *const load_dst = write_target ? static_cast<void *>(target) : static_cast<void *>(&R4300::g_state.read_temp);
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
-    emit_alignment_check(alignment_mask_for(size), false);
-    emit_rdram_test(handlers);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, size, false, slow);
 
     emit_rdram_offset();
     if (write_target)
@@ -1654,10 +1736,8 @@ static void emit_integer_store(MemorySize size)
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     const auto value = allocate_register(g_recomp.dst->f.i.rt);
-    emit_alignment_check(alignment_mask_for(size), true);
-    emit_rdram_test(handlers);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, size, true, slow);
 
     emit_rdram_offset();
     switch (size)
@@ -1826,14 +1906,12 @@ static void emit_fp_load(bool is_double)
     const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
     flush_aliasing_fprs(ft, width);
 
-    const auto &handlers =
-        memory_helpers().reads[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
+    const auto size = is_double ? MemorySize::Doubleword : MemorySize::Word;
+    const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
     const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
-    emit_alignment_check(is_double ? 7 : 3, false);
-    emit_rdram_test(handlers);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, size, false, slow);
 
     void *fpr_slot = is_double ? static_cast<void *>(&R4300::g_state.reg_cop1_double[ft])
                                : static_cast<void *>(&R4300::g_state.reg_cop1_simple[ft]);
@@ -1886,15 +1964,13 @@ static void emit_fp_store(bool is_double)
 
     const uint8_t ft = g_recomp.dst->f.lf.ft;
     const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
-    const auto &handlers =
-        memory_helpers().writes[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
+    const auto size = is_double ? MemorySize::Doubleword : MemorySize::Word;
+    const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
     const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     const int32_t src_xmm = allocate_fpr(ft, width);
-    emit_alignment_check(is_double ? 7 : 3, true);
-    emit_rdram_test(handlers);
     const auto slow = code_label();
-    emit(Inst::kIdJne, slow);
+    emit_memory_check(handlers, size, true, slow);
 
     void *fpr_slot = is_double ? static_cast<void *>(&R4300::g_state.reg_cop1_double[ft])
                                : static_cast<void *>(&R4300::g_state.reg_cop1_simple[ft]);

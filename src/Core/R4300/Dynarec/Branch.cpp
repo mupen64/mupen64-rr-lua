@@ -386,7 +386,13 @@ void emit_bne()
 #ifdef INTERPRET_BNE
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNE), 1);
 #else
-    emit_branch<R4300::BNE, emit_bne_test, emit_delay_slot, emit_branch_test>();
+    emit_branch<R4300::BNE, emit_bne_test, [] {
+#if defined(_M_X64) || defined(__x86_64__)
+        if (try_emit_cached_bne_loop()) return;
+#endif
+        emit_delay_slot();
+        emit_branch_test();
+    }>();
 #endif
 }
 

@@ -133,9 +133,9 @@ void cmp_reg32_imm32(int32_t reg32, uint32_t imm32);
 void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision);
 void test_reg32_imm32(int32_t reg32, uint32_t imm32);
 
-void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_block &block, int32_t start);
-void clear_block_coalesced_counts();
-void begin_coalesced_instruction(R4300::precomp_instr &instruction);
+void analyze_block_control_flow(const int32_t *source, const R4300::precomp_block &block, int32_t start);
+void clear_block_control_flow();
+void begin_control_flow_instruction(R4300::precomp_instr &instruction);
 void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block *block);
 bool is_coalesced_interior_instruction(uint32_t addr);
 
