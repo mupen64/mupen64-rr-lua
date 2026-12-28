@@ -39,6 +39,7 @@ struct RegisterCacheInternal
     int32_t liveness_start{};
     int32_t liveness_end{};
     std::array<uint32_t, max_liveness_slots> live_before{};
+    std::array<uint16_t, max_liveness_slots> entry_dirty{};
 
     // XMM FPR cache (xmm4..xmm15). Uses R10 as scratch for memory loads/stores so R8/R9 survive.
     R4300::precomp_instr *xmm_last_access[xmm_cache_count]{};
@@ -589,6 +590,56 @@ static void record_wrapper_input(int32_t host, int64_t *value)
     const auto last = g_reg_cachei.last_access[host];
     for (auto *instr = last ? last + 1 : g_reg_cachei.free_since[host]; instr <= g_recomp.dst; ++instr)
         instr->reg_cache_infos.needed_register(host) = value;
+}
+
+void record_entry_dirty_registers()
+{
+    const auto index = g_recomp.dst - g_recomp.dst_block->block;
+    if (index >= max_liveness_slots) return;
+    uint16_t mask = 0;
+    for (const auto host : cache_registers)
+        if (g_reg_cachei.last_access[host] && g_reg_cachei.dirty[host]) mask |= 1u << host;
+    g_reg_cachei.entry_dirty[index] = mask;
+}
+
+void discard_loop_registers()
+{
+    for (const auto host : cache_registers) g_reg_cachei.dirty[host] = false;
+}
+
+bool prepare_loop_link(R4300::precomp_instr &target)
+{
+    const auto index = &target - g_recomp.dst_block->block;
+    auto &info = target.reg_cache_infos;
+    if (index < g_reg_cachei.liveness_start || index >= max_liveness_slots || info.need_cop1_check) return false;
+    for (int slot = 0; slot < xmm_cache_count; ++slot)
+        if (g_reg_cachei.xmm_last_access[slot] || info.needed_xmm[slot]) return false;
+
+    bool mapped = false;
+    uint16_t spill = 0;
+    for (const auto host : cache_registers)
+    {
+        const auto last = g_reg_cachei.last_access[host];
+        auto *value = last ? g_reg_cachei.reg_content[host] : nullptr;
+        const bool dirty = last && g_reg_cachei.dirty[host];
+        // The pending flush has not yet finished recording wrapper inputs.
+        const auto first = last ? last + 1 : g_reg_cachei.free_since[host];
+        auto *needed = first <= &target ? (dirty ? value : nullptr) : info.needed_register(host);
+        if (needed && needed != value) return false;
+        // A clean entry can discard its host value without ever writing it back.
+        if (dirty && (!needed || !(g_reg_cachei.entry_dirty[index] & (1u << host)))) spill |= 1u << host;
+        mapped |= needed != nullptr;
+    }
+    if (!mapped) return false;
+    for (const auto host : cache_registers)
+    {
+        if (!(spill & (1u << host))) continue;
+        record_wrapper_input(host, g_reg_cachei.reg_content[host]);
+        g_reg_cachei.last_access[host] = g_recomp.dst;
+        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
+        g_reg_cachei.dirty[host] = false;
+    }
+    return true;
 }
 
 void write_back_registers_for_call()

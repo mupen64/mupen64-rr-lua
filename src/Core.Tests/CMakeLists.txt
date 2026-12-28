@@ -13,6 +13,7 @@ set(MUPEN64RR_NEMU64_TEST_ROM "" CACHE FILEPATH "Optional path to a nemu64-test 
 
 add_executable(Mupen64RR_Core_Tests
     "Common.hpp"
+    "DynarecTests.cpp"
 
     "PluginAPITests.cpp"
     "IOUtilsTests.cpp"

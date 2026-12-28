@@ -595,6 +595,12 @@ void mov_m64_imm64(void *_m64, uintptr_t imm64)
     emit(Inst::kIdMov, state_mem(_m64, 8), x86::rax);
 }
 
+void je_loop_body(uint32_t offset)
+{
+    // Both endpoints are in the same already-laid-out text fragment.
+    emit_relative(Inst::kIdJe, static_cast<int32_t>(offset) - current_code_length() - 6);
+}
+
 void jmp(uint32_t mi_addr)
 {
     emit_guest_jump(Inst::kIdJmp, mi_addr);

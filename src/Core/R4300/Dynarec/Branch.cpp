@@ -354,12 +354,28 @@ void emit_bgezall_idle()
     emit_branch<R4300::BGEZALL_IDLE, emit_bgez_test, emit_branchlink, emit_branch_test_idle, emit_bgezall>();
 #endif
 }
+template <void (*Fallback)(), bool NotEqual, bool Likely> static void emit_local_equality()
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    if (can_compile_jump())
+        emit_equality_branch(NotEqual, Likely);
+    else
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
+#else
+    constexpr auto compare = NotEqual ? emit_bne_test : emit_beq_test;
+    if constexpr (Likely)
+        emit_branch<Fallback, compare, flush_registers, emit_likely_branch_test>();
+    else
+        emit_branch<Fallback, compare, emit_delay_slot, emit_branch_test>();
+#endif
+}
+
 void emit_beq()
 {
 #ifdef INTERPRET_BEQ
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQ), 1);
 #else
-    emit_branch<R4300::BEQ, emit_beq_test, emit_delay_slot, emit_branch_test>();
+    emit_local_equality<R4300::BEQ, false, false>();
 #endif
 }
 
@@ -386,7 +402,7 @@ void emit_bne()
 #ifdef INTERPRET_BNE
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNE), 1);
 #else
-    emit_branch<R4300::BNE, emit_bne_test, emit_delay_slot, emit_branch_test>();
+    emit_local_equality<R4300::BNE, true, false>();
 #endif
 }
 
@@ -467,7 +483,7 @@ void emit_beql()
 #ifdef INTERPRET_BEQL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQL), 1);
 #else
-    emit_branch<R4300::BEQL, emit_beq_test, flush_registers, emit_likely_branch_test>();
+    emit_local_equality<R4300::BEQL, false, true>();
 #endif
 }
 
@@ -494,7 +510,7 @@ void emit_bnel()
 #ifdef INTERPRET_BNEL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNEL), 1);
 #else
-    emit_branch<R4300::BNEL, emit_bne_test, flush_registers, emit_likely_branch_test>();
+    emit_local_equality<R4300::BNEL, true, true>();
 #endif
 }
 

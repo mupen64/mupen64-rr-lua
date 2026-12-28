@@ -75,15 +75,19 @@ static_assert(offsetof(JumpCacheEntry, target) == 8);
 constexpr uint32_t jump_cache_size = 4096;
 constexpr uint32_t jump_cache_offset_mask = (jump_cache_size - 1) << 4;
 
+struct alignas(16) InlineJumpCacheEntry
+{
+    uint64_t key{};
+    const unsigned char *target{};
+};
+static_assert(sizeof(InlineJumpCacheEntry) == 16);
+static_assert(offsetof(InlineJumpCacheEntry, target) == 8);
+
 struct alignas(16) InlineJumpCache
 {
-    uint32_t guest_addr;
-    uint32_t epoch;
-    const unsigned char *target;
+    std::array<InlineJumpCacheEntry, 2> ways{};
 };
-static_assert(sizeof(InlineJumpCache) == 16);
-static_assert(offsetof(InlineJumpCache, epoch) == 4);
-static_assert(offsetof(InlineJumpCache, target) == 8);
+static_assert(sizeof(InlineJumpCache) == 32);
 
 struct JumpCache
 {
@@ -329,6 +333,7 @@ void invalidate_jump_cache()
     if (++g_jump_cache.epoch == 0)
     {
         std::memset(g_jump_cache.entries, 0, sizeof(g_jump_cache.entries));
+        for (auto &site : g_codegeni.inline_caches) site = {};
         g_jump_cache.epoch = 1;
     }
 }
@@ -452,13 +457,18 @@ void emit_interpreter_call(uintptr_t addr, int32_t jump)
     }
 }
 
+static void emit_count_from(const x86::Gp &count)
+{
+    emit(Inst::kIdSub, count, state_mem(&R4300::g_state.last_addr, 4));
+    emit(Inst::kIdShr, count, 1);
+    emit(Inst::kIdAdd, count, state_mem(&R4300::Count(), 4));
+    emit(Inst::kIdMov, state_mem(&R4300::Count(), 4), count);
+}
+
 void emit_update_count(uint32_t addr)
 {
     emit(Inst::kIdMov, x86::eax, addr);
-    emit(Inst::kIdSub, x86::eax, state_mem(&R4300::g_state.last_addr, 4));
-    emit(Inst::kIdShr, x86::eax, 1);
-    emit(Inst::kIdAdd, x86::eax, state_mem(&R4300::Count(), 4));
-    emit(Inst::kIdMov, state_mem(&R4300::Count(), 4), x86::eax);
+    emit_count_from(x86::eax);
 }
 
 void clear_block_coalesced_counts()
@@ -755,6 +765,7 @@ static JumpDispatcher build_jump_dispatcher()
     const auto cache_miss = code_label();
     const auto unmapped_entry = code_label();
     const auto target_ready = code_label();
+    const auto fill_site = code_label();
 
     emit_dispatch_interrupt_check();
     const auto after_interrupt = current_code_length();
@@ -777,7 +788,8 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
     emit(Inst::kIdCmp, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, epoch)), 4), x86::edx);
     emit_short(Inst::kIdJne, cache_miss);
-    emit(Inst::kIdJmp, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, target)), 8));
+    emit(Inst::kIdMov, x86::r10, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, target)), 8));
+    emit(Inst::kIdJmp, fill_site);
 
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
     check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
@@ -839,12 +851,16 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
     emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), EAX, 4), x86::edx);
     emit(Inst::kIdMov, indexed_mem(entries_base + offsetof(JumpCacheEntry, target), EAX, 8), x86::r10);
+    bind(fill_site);
     emit(Inst::kIdTest, x86::r8, x86::r8);
     const auto skip_ic_fill = code_label();
     emit_short(Inst::kIdJe, skip_ic_fill);
-    emit(Inst::kIdMov, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, guest_addr)), 4), x86::ebx);
-    emit(Inst::kIdMov, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, epoch)), 4), x86::edx);
-    emit(Inst::kIdMov, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, target)), 8), x86::r10);
+    // Shift the previous key/target pair to way 1 on either kind of dispatcher hit.
+    emit(Inst::kIdMovdqu, x86::xmm0, x86::ptr(x86::r8));
+    emit(Inst::kIdMovdqu, x86::ptr(x86::r8, sizeof(InlineJumpCacheEntry)), x86::xmm0);
+    emit(Inst::kIdMov, x86::ptr(x86::r8), x86::ebx);
+    emit(Inst::kIdMov, x86::ptr(x86::r8, sizeof(uint32_t)), x86::edx);
+    emit(Inst::kIdMov, x86::ptr(x86::r8, offsetof(InlineJumpCacheEntry, target)), x86::r10);
     bind(skip_ic_fill);
     emit(Inst::kIdJmp, x86::r10);
 
@@ -920,7 +936,6 @@ static void raise_address_error_fetch()
 
 void emit_register_jump()
 {
-    emit(Inst::kIdMov, x86::ebx, state_mem(reinterpret_cast<uint32_t *>(&R4300::g_state.local_rs), 4));
     emit(Inst::kIdTest, x86::bl, static_cast<uint8_t>(3));
     const auto addr_err = code_label();
     emit(Inst::kIdJne, addr_err);
@@ -960,20 +975,25 @@ void emit_register_jump()
     emit_jump_to_slot();
 
     bind(cross_page);
-    // 1-entry per-site inline cache: skips the JumpCache hash and dispatcher trampoline on hit.
+    // 2-way per-site inline cache: keep both return addresses hot at shared callees.
     auto &ic = g_codegeni.inline_caches.emplace_back();
     const auto ic_miss = code_label();
     mov_reg64_imm64(R8, reinterpret_cast<uintptr_t>(&ic));
     emit(Inst::kIdCmp, state_mem(&R4300::g_state.skip_jump, 4), 0);
-    emit_short(Inst::kIdJne, ic_miss);
-    emit(Inst::kIdCmp, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, guest_addr)), 4), x86::ebx);
-    emit_short(Inst::kIdJne, ic_miss);
-    emit(Inst::kIdMov, x86::edx, state_mem(&g_jump_cache.epoch, 4));
-    emit(Inst::kIdCmp, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, epoch)), 4), x86::edx);
-    emit_short(Inst::kIdJne, ic_miss);
-    emit(Inst::kIdJmp, x86::ptr(x86::r8, static_cast<int32_t>(offsetof(InlineJumpCache, target)), 8));
-
-    bind(ic_miss);
+    emit(Inst::kIdJne, ic_miss);
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_jump_cache.epoch, 4));
+    emit(Inst::kIdShl, x86::rax, 32);
+    emit(Inst::kIdOr, x86::rax, x86::rbx);
+    for (int32_t offset : {0, static_cast<int32_t>(sizeof(InlineJumpCacheEntry))})
+    {
+        const auto next = code_label();
+        emit(Inst::kIdCmp, x86::ptr(x86::r8, offset), x86::rax);
+        emit_short(Inst::kIdJne, next);
+        emit(Inst::kIdJmp, x86::ptr(x86::r8, offset + offsetof(InlineJumpCacheEntry, target)));
+        bind(next);
+    }
+    emit(Inst::kIdJmp, ic_miss);
+    const SlowPath miss{ic_miss};
     emit_dispatch_jump(false);
 }
 
@@ -1180,44 +1200,195 @@ void emit_jal_idle()
 #endif
 }
 
-static bool emit_equality_with_zero(X64Condition condition)
-{
-    auto *rs = g_recomp.dst->f.i.rs;
-    auto *rt = g_recomp.dst->f.i.rt;
-    if (rs != R4300::g_state.reg && rt != R4300::g_state.reg) return false;
-    if (rs == rt)
-    {
-        emit(Inst::kIdMov, gpb(branch_result_reg), static_cast<uint8_t>(condition == X64Condition::Equal));
-        return true;
-    }
-
-    const auto source = rs == R4300::g_state.reg ? rt : rs;
-    const auto host = allocate_register(source);
-    emit(Inst::kIdTest, gpq(host), gpq(host));
-    set_reg8_cc(branch_result_reg, condition);
-    return true;
-}
-
-static void emit_equality_test(X64Condition condition)
+static void emit_equality_flags()
 {
     auto *rs = g_recomp.dst->f.i.rs;
     auto *rt = g_recomp.dst->f.i.rt;
     if (rs == rt)
     {
-        emit(Inst::kIdMov, gpb(branch_result_reg), static_cast<uint8_t>(condition == X64Condition::Equal));
-        return;
+        emit(Inst::kIdCmp, x86::eax, x86::eax);
     }
-    if (emit_equality_with_zero(condition)) return;
-
-    const auto rs_reg = allocate_register(rs);
-    const auto rt_reg = allocate_register(rt);
-    emit(Inst::kIdCmp, gpq(rs_reg), gpq(rt_reg));
-    set_reg8_cc(branch_result_reg, condition);
+    else if (rs == R4300::g_state.reg || rt == R4300::g_state.reg)
+    {
+        const auto host = allocate_register(rs == R4300::g_state.reg ? rt : rs);
+        emit(Inst::kIdTest, gpq(host), gpq(host));
+    }
+    else
+    {
+        const auto lhs = allocate_register(rs);
+        const auto rhs = allocate_register(rt);
+        emit(Inst::kIdCmp, gpq(lhs), gpq(rhs));
+    }
 }
 
 void emit_beq_test()
 {
-    emit_equality_test(X64Condition::Equal);
+    emit_equality_flags();
+    set_reg8_cc(branch_result_reg, X64Condition::Equal);
+}
+
+static void emit_compare_destination(uint32_t taken, uint32_t fallthrough)
+{
+    if (static_cast<uint8_t>(taken) != static_cast<uint8_t>(fallthrough))
+        emit(Inst::kIdCmp, x86::r12b, static_cast<uint8_t>(taken));
+    else
+        emit(Inst::kIdCmp, x86::r12d, taken);
+}
+
+static void emit_selected_exit(uint32_t taken, uint32_t fallthrough)
+{
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), x86::r12d);
+    emit(Inst::kIdCmp, x86::eax, state_mem(&R4300::g_state.next_interrupt, 4));
+    const auto skip = code_label();
+    emit_short(Inst::kIdJb, skip);
+    call_interrupt_delivery();
+    bind(skip);
+    if (taken != fallthrough)
+    {
+        emit_compare_destination(taken, fallthrough);
+        je_near(taken);
+    }
+    jmp(fallthrough);
+}
+
+static void emit_loop_exit(uint32_t taken, uint32_t fallthrough, uint32_t offset, bool annul)
+{
+    // Count in scratch R8 so even EAX can carry a guest value around the loop.
+    emit_count_from(x86::r8d);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), x86::r12d);
+    emit(Inst::kIdCmp, x86::r8d, state_mem(&R4300::g_state.next_interrupt, 4));
+    const auto interrupt = code_label();
+    emit(Inst::kIdJae, interrupt);
+    {
+        const SlowPath path{interrupt};
+        // An annulled slot already wrote back the pre-slot state.
+        const auto deliver = code_label();
+        if (annul)
+        {
+            emit_compare_destination(taken, fallthrough);
+            emit(Inst::kIdJne, deliver);
+        }
+        write_back_registers_for_call();
+        if (annul) bind(deliver);
+        emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::r12d);
+        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
+        call_reg64(EAX);
+        reload_registers_after_call();
+    }
+    emit_compare_destination(taken, fallthrough);
+    je_loop_body(offset);
+    // Only fallthrough reaches here. Likely branches already spilled before annulling.
+    if (annul) discard_loop_registers();
+    free_all_registers();
+    jmp(fallthrough);
+}
+
+static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, asmjit::InstId skip_taken)
+{
+    const auto &run = *g_codegeni.active_run;
+    const uint32_t delta = (fallthrough_addr - run.start_addr) >> 1;
+    const auto not_taken = code_label();
+    emit_short(skip_taken, not_taken);
+    emit(Inst::kIdAdd, state_mem(&R4300::Count(), 4), static_cast<int32_t>(delta));
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), taken_addr);
+    jmp(taken_addr);
+
+    bind(not_taken);
+    if (g_recomp.dst->addr == run.last_branch_delay_addr)
+    {
+        emit(Inst::kIdAdd, state_mem(&R4300::Count(), 4), static_cast<int32_t>(delta));
+        emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), fallthrough_addr);
+    }
+    // Always skip BlockCache.cpp's standalone re-emission of the delay slot at i + 1.
+    jmp(fallthrough_addr);
+}
+
+void emit_equality_branch(bool not_equal, bool likely)
+{
+    auto *branch = g_recomp.dst;
+    const uint32_t taken = branch->addr + 4 + branch->f.i.immediate * 4;
+    const uint32_t fallthrough = branch->addr + 8;
+    const bool nop = delay_slot_is_nop();
+    emit_equality_flags();
+    if (g_codegeni.active_run)
+    {
+        if (nop)
+        {
+            // Coalesced NOP slots only emit flag-preserving register stores.
+            emit_delay_slot();
+            emit_coalesced_exit(taken, fallthrough, not_equal ? Inst::kIdJe : Inst::kIdJne);
+        }
+        else
+        {
+            set_reg8_cc(branch_result_reg, not_equal ? X64Condition::NotEqual : X64Condition::Equal);
+            emit_delay_slot();
+            emit_branch_test();
+        }
+        return;
+    }
+
+    const auto join = code_label();
+    // Select the guest PC while the comparison flags are live. R12 survives
+    // register allocation and helper calls made by the delay slot.
+    emit(Inst::kIdMov, x86::r12d, fallthrough);
+    const bool annul = likely && !nop;
+    if (annul)
+    {
+        const auto execute = code_label();
+        emit(not_equal ? Inst::kIdJne : Inst::kIdJe, execute);
+        write_back_registers_for_call();
+        emit(Inst::kIdMov, x86::r8d, branch->addr);
+        emit(Inst::kIdJmp, join);
+        bind(execute);
+        emit(Inst::kIdMov, x86::r12d, taken);
+    }
+    else
+    {
+        const auto displacement = static_cast<int32_t>(taken - fallthrough);
+        if (displacement >= -128 && displacement <= 127)
+            lea_reg32_reg32_imm32(R8, R12, displacement);
+        else
+            emit(Inst::kIdMov, x86::r8d, taken);
+        emit(not_equal ? Inst::kIdCmovne : Inst::kIdCmove, x86::r12d, x86::r8d);
+        if (likely)
+        {
+            emit(Inst::kIdMov, x86::r8d, fallthrough);
+            lea_reg32_reg32_imm32(R9, R8, -8);
+            emit(not_equal ? Inst::kIdCmove : Inst::kIdCmovne, x86::r8d, x86::r9d);
+        }
+    }
+
+    if (!nop) emit(Inst::kIdMov, state_mem(&R4300::g_state.delay_slot, 1), 1);
+    compile_delay_slot();
+    if (!nop) emit(Inst::kIdMov, state_mem(&R4300::g_state.delay_slot, 1), 0);
+
+    if (taken < branch->addr && taken >= g_recomp.dst_block->start && !is_coalesced_interior_instruction(taken))
+    {
+        auto &target = g_recomp.dst_block->block[(taken - g_recomp.dst_block->start) / 4];
+        if (prepare_loop_link(target))
+        {
+            if (!likely || annul) emit(Inst::kIdMov, x86::r8d, fallthrough);
+            if (annul) bind(join);
+            emit_loop_exit(taken, fallthrough, target.local_addr, annul);
+            return;
+        }
+    }
+
+    free_all_registers();
+    if (likely)
+    {
+        if (annul)
+        {
+            emit(Inst::kIdMov, x86::r8d, fallthrough);
+            bind(join);
+        }
+        mov_reg32_reg32(EAX, R8);
+        emit_count_from(x86::eax);
+    }
+    else
+        emit_update_count(fallthrough);
+    emit_selected_exit(taken, fallthrough);
 }
 
 void emit_branch_test()
@@ -1226,39 +1397,16 @@ void emit_branch_test()
     const uint32_t fallthrough_addr = g_recomp.dst->addr + 4;
     if (g_codegeni.active_run)
     {
-        const auto &run = *g_codegeni.active_run;
-        const uint32_t delta = (fallthrough_addr - run.start_addr) >> 1;
-        const auto not_taken = code_label();
         emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-        emit_short(Inst::kIdJe, not_taken);
-        emit(Inst::kIdAdd, state_mem(&R4300::Count(), 4), static_cast<int32_t>(delta));
-        emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), taken_addr);
-        jmp(taken_addr);
-
-        bind(not_taken);
-        if (g_recomp.dst->addr == run.last_branch_delay_addr)
-        {
-            emit(Inst::kIdAdd, state_mem(&R4300::Count(), 4), static_cast<int32_t>(delta));
-            emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), fallthrough_addr);
-        }
-        // Always skip BlockCache.cpp's standalone re-emission of the delay slot at i + 1.
-        jmp(fallthrough_addr);
+        emit_coalesced_exit(taken_addr, fallthrough_addr, Inst::kIdJe);
         return;
     }
 
-    emit(Inst::kIdMov, x86::ecx, fallthrough_addr);
+    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
+    emit(Inst::kIdMov, x86::r12d, fallthrough_addr);
     emit(Inst::kIdMov, x86::edx, taken_addr);
-    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-    emit(Inst::kIdCmovne, x86::ecx, x86::edx);
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), x86::ecx);
-    emit(Inst::kIdCmp, x86::eax, state_mem(&R4300::g_state.next_interrupt, 4));
-    const auto skip = code_label();
-    emit_short(Inst::kIdJb, skip);
-    call_interrupt_delivery();
-    bind(skip);
-    emit(Inst::kIdTest, gpb(branch_result_reg), gpb(branch_result_reg));
-    jne_near(taken_addr);
-    jmp(fallthrough_addr);
+    emit(Inst::kIdCmovne, x86::r12d, x86::edx);
+    emit_selected_exit(taken_addr, fallthrough_addr);
 }
 
 void emit_branch_test_out()
@@ -1286,7 +1434,8 @@ void emit_branch_test_idle()
 
 void emit_bne_test()
 {
-    emit_equality_test(X64Condition::NotEqual);
+    emit_equality_flags();
+    set_reg8_cc(branch_result_reg, X64Condition::NotEqual);
 }
 
 static void emit_compare_zero(X64Condition condition)

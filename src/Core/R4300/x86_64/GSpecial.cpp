@@ -22,6 +22,14 @@ namespace Inst = x86::Inst;
 using x86::gpd;
 using x86::gpq;
 
+static void emit_capture_register_jump_target()
+{
+    if (g_recomp.dst->f.r.rs == R4300::g_state.reg)
+        emit(Inst::kIdXor, x86::r12d, x86::r12d);
+    else
+        mov_reg64_reg64(R12, allocate_register(g_recomp.dst->f.r.rs));
+}
+
 static void emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = false)
 {
     const auto result = g_recomp.dst->f.r.rd;
@@ -166,15 +174,10 @@ void emit_jr()
         return;
     }
 
-    free_all_registers();
-    simplify_access();
-    if (g_recomp.dst->f.r.rs == R4300::g_state.reg)
-        emit(Inst::kIdXor, x86::eax, x86::eax);
-    else
-        emit(Inst::kIdMov, x86::eax, state_mem(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs), 4));
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.local_rs, 4), x86::eax);
+    emit_capture_register_jump_target();
 
     emit_delay_slot();
+    mov_reg32_reg32(EBX, R12);
 
     emit_register_jump();
 #endif
@@ -191,15 +194,10 @@ void emit_jalr()
         return;
     }
 
-    free_all_registers();
-    simplify_access();
-    if (g_recomp.dst->f.r.rs == R4300::g_state.reg)
-        emit(Inst::kIdXor, x86::eax, x86::eax);
-    else
-        emit(Inst::kIdMov, x86::eax, state_mem(reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rs), 4));
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.local_rs, 4), x86::eax);
+    emit_capture_register_jump_target();
 
     emit_delay_slot();
+    mov_reg32_reg32(EBX, R12);
 
     if (auto *link = (g_recomp.dst - 1)->f.r.rd; link != R4300::g_state.reg)
         mov_m64_imm64(link, static_cast<int32_t>(g_recomp.dst->addr + 4));

@@ -459,6 +459,8 @@ struct CpuSnapshot
     int32_t fcr31{};
     uint32_t count{};
     std::vector<uint32_t> rdram_slice;
+    std::vector<unsigned char> code_from_capture{};
+    int32_t wrapper_body_offset{};
 };
 
 struct ProgramPlacement
@@ -477,6 +479,7 @@ enum class ExecEngine
 struct DynarecTestConfig
 {
     uint32_t inspect_wrapper_at{};
+    uint32_t capture_code_at{};
     bool fast_memory = true;
     bool float_exception_emulation = false;
     bool check_pure_interp = true;
@@ -616,6 +619,21 @@ struct CoreTestEnv
                 for (auto *input : info.needed_registers)
                     if (input) snap.wrapper_inputs.push_back(input);
             }
+            if (tcfg.capture_code_at)
+            {
+                auto *block = Core::R4300::g_state.blocks[tcfg.capture_code_at >> 12];
+                REQUIRE(block);
+                const auto offset = block->block[(tcfg.capture_code_at & 0xFFF) / 4].local_addr;
+                const auto end = block->block[((tcfg.capture_code_at & 0xFFF) + 8) / 4].local_addr;
+                if (tcfg.inspect_wrapper_at)
+                {
+                    const auto body = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].local_addr;
+                    snap.wrapper_body_offset = static_cast<int32_t>(body) - static_cast<int32_t>(offset);
+                }
+                REQUIRE(offset < end);
+                REQUIRE(end <= block->code_length);
+                snap.code_from_capture.assign(block->code + offset, block->code + end);
+            }
             Core::R4300::free_blocks();
         }
         else if (engine == ExecEngine::CachedInterp)
@@ -715,6 +733,54 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     {
         CAPTURE(r);
         CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[r]) == 1);
+    }
+}
+
+TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", "[dynarec][gpr][loop]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_reg[8] = 0x1234567880000000;
+    cfg.initial_reg[9] = 6;
+    cfg.initial_reg[10] = 0x76543210ABCDEF01;
+    cfg.inspect_wrapper_at = kEntryAddr + 3 * 4;
+    cfg.capture_code_at = kEntryAddr + 5 * 4;
+
+    std::vector<uint32_t> code = {
+        DADDIU(8, 8, 1),   // $t0 is live and dirty at the loop header.
+        DADDIU(10, 10, 1), // $t2 is live after the loop but unchanged in its body.
+        NOP(),
+        DADDIU(8, 8, 3), // loop header: both live values have compatible mappings.
+        ADDIU(9, 9, -1),
+        BNE(9, 0, -3),
+        NOP(),
+        DADDIU(10, 10, 7),
+    };
+    append_halt(code, kEntryAddr);
+
+    for (bool likely : {false, true})
+    {
+        CAPTURE(likely);
+        code[5] = likely ? BNEL(9, 0, -3) : BNE(9, 0, -3);
+        code[6] = likely ? DADDIU(8, 8, 1) : NOP();
+        const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(dyna, ref, !likely);
+        // Existing dynarec timing ends an annulled likely branch at the branch PC, not PC + 8.
+        if (likely) CHECK(dyna.count + 4 == ref.count);
+        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[8]) == 1);
+
+        // A direct JE rel32 must reach the mapped body, bypassing its external reload stub.
+        const auto &bytes = dyna.code_from_capture;
+        bool direct = false;
+        for (size_t i = 0; i + 6 <= bytes.size(); ++i)
+        {
+            if (bytes[i] != 0x0F || bytes[i + 1] != 0x84) continue;
+            int32_t rel;
+            std::memcpy(&rel, bytes.data() + i + 2, sizeof(rel));
+            direct |= static_cast<int64_t>(i + 6) + rel == dyna.wrapper_body_offset;
+        }
+        CHECK(direct);
     }
 }
 
@@ -2546,23 +2612,24 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
         NOP(),
     };
 
-    // Main block:
-    // 1. Calls kCallee from site 1 (warms IC with return address 1).
-    // 2. Calls kCallee from site 2 (polymorphic miss -> must return to site 2!).
-    // 3. Loops with dirty GPRs + dirty XMM FPR across a need_map loop header (inline direct-jmp stub).
+    // Alternate between two call sites twice to exercise both IC ways on hits.
+    // Then loop with dirty GPRs + dirty XMM FPR across a need_map loop header (inline direct-jmp stub).
     std::vector<uint32_t> main_code = {
         LUI(16, 0x8001),
         ADDIU(8, 0, 0),
         LUI(17, static_cast<uint16_t>(kCallee >> 16)),
         ORI(17, 17, static_cast<uint16_t>(kCallee & 0xFFFF)),
+        ADDIU(4, 0, 2),
         // Call site 1:
         JALR(31, 17),
         NOP(),
-        SW(8, 8, 16), // expect 1
         // Call site 2:
         JALR(31, 17),
         NOP(),
-        SW(8, 12, 16), // expect 2
+        ADDIU(4, 4, -1),
+        BNE(4, 0, -6),
+        NOP(),
+        SW(8, 8, 16), // expect 4
         // Loop with live dirty GPR ($s3) and live dirty FPR ($f2):
         LWC1(2, 0, 16), // $f2 = 1.0f
         LWC1(4, 4, 16), // $f4 = 2.0f
@@ -2575,6 +2642,34 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
         NOP(),
         SWC1(2, 16, 16), // expect 9.0f
         SW(8, 20, 16),   // expect 14
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, main_code}, {kCallee, callee}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec register jumps capture targets before delay slots", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 4;
+
+    constexpr uint32_t kCallee = 0x80002000u;
+    std::vector<uint32_t> callee = {
+        ADDIU(8, 8, 1),
+        JR(31),
+        ADDIU(31, 0, 0), // The jump target must already be captured.
+    };
+
+    std::vector<uint32_t> main_code = {
+        LUI(16, 0x8001),
+        ADDIU(8, 0, 0),
+        LUI(17, static_cast<uint16_t>(kCallee >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(kCallee & 0xFFFF)),
+        JALR(31, 17),
+        ADDIU(17, 0, 0), // The JALR target must already be captured too.
+        SW(8, 0, 16),
     };
     append_halt(main_code, kEntryAddr);
 
@@ -2954,6 +3049,31 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
     CHECK(p[17] == 0x0f);
     CHECK(p[18] == 0x86);
     Core::R4300::free_blocks();
+}
+
+TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.capture_code_at = kEntryAddr;
+    cfg.initial_reg[1] = 7;
+    cfg.initial_reg[2] = 7;
+    for (auto op : {BEQ, BNE, BEQL, BNEL})
+    {
+        const auto branch = op(1, 2, 2);
+        CAPTURE(branch);
+        std::vector<uint32_t> code = {branch, NOP(), ADDIU(3, 0, 1), ADDIU(4, 0, 2)};
+        append_halt(code, kEntryAddr);
+        const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(dyna, ref, true);
+        const auto &bytes = dyna.code_from_capture;
+        for (const unsigned char cc : {0x94, 0x95})
+        {
+            const std::array<unsigned char, 4> setcc{0x41, 0x0F, cc, 0xC4};
+            CHECK(std::search(bytes.begin(), bytes.end(), setcc.begin(), setcc.end()) == bytes.end());
+        }
+    }
 }
 
 #endif

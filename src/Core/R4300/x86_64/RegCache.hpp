@@ -21,6 +21,9 @@ enum class FprWidth : uint8_t
 void init_cache(R4300::precomp_instr *start);
 void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start);
 void clear_block_liveness();
+void record_entry_dirty_registers();
+void discard_loop_registers();
+bool prepare_loop_link(R4300::precomp_instr &target);
 void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
 int32_t allocate_fpr(uint8_t fpr, FprWidth width);

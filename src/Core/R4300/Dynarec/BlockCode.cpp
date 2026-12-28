@@ -235,6 +235,7 @@ void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
 #if defined(_M_X64) || defined(__x86_64__)
     if (perf_map_enabled()) instruction.src = word;
     begin_instruction_cop1_state();
+    record_entry_dirty_registers();
     begin_coalesced_instruction(instruction);
 #endif
 }
