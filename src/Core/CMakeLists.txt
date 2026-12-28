@@ -172,6 +172,12 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
         "${dynarec_dir}/RegCache.cpp"
         "${dynarec_dir}/RJump.cpp"
     )
+    if("${dynarec_dir}" STREQUAL "R4300/x86_64")
+        target_sources(Mupen64RR_Core PRIVATE
+            "R4300/x86_64/PerfMap.hpp"
+            "R4300/x86_64/PerfMap.cpp"
+        )
+    endif()
 endif()
 
 add_compile_definitions(NOMINMAX)

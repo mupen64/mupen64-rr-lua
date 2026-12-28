@@ -13,6 +13,7 @@
 
 #if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #ifdef _WIN32
 #include <windows.h>
@@ -197,6 +198,14 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
     finish_assembler(&block.jumps_table, &block.jumps_number);
+#if defined(_M_X64) || defined(__x86_64__)
+    if (perf_map_enabled())
+    {
+        perf_map_record_in_buffer(block.code, 0, static_cast<size_t>(block.code_length),
+            std::format("dynarec_not_compiled_stubs_{:08x}", static_cast<uint32_t>(block.start)));
+        perf_map_flush();
+    }
+#endif
     g_params->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
         block.start, length, block.code_length, block.max_code_length));
 }
@@ -224,6 +233,7 @@ void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
     g_recomp.src = word;
     instruction.local_addr = current_code_length();
 #if defined(_M_X64) || defined(__x86_64__)
+    if (perf_map_enabled()) instruction.src = word;
     begin_instruction_cop1_state();
     begin_coalesced_instruction(instruction);
 #endif
@@ -232,6 +242,7 @@ void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
 void begin_delay_slot_instruction()
 {
 #if defined(_M_X64) || defined(__x86_64__)
+    if (perf_map_enabled() && g_recomp.dst) g_recomp.dst->src = g_recomp.src;
     begin_instruction_cop1_state();
 #endif
 }

@@ -26,7 +26,7 @@ x86_64-w64-mingw32-objcopy -I pei-x86-64 --file-alignment=4096 mupen64.exe "$pro
 printf 'Close Mupen64 to finish recording and open Firefox Profiler.\n'
 perf record --user-callchains --call-graph dwarf,16384 -e cpu-clock:u -F 199 \
     --mmap-pages 64 --no-buildid-cache -o "$profile_dir/perf.data" \
-    -- env WINEDEBUG=-all wine "$profile_exe" "$@"
+    -- bash -c 'exec env WINEDEBUG=-all MUPEN64_PERF_MAP=1 MUPEN64_PERF_MAP_PID=$$ wine "$@"' _ "$profile_exe" "$@"
 
 printf 'Profile files are in %s\n' "$profile_dir"
 samply import --profile-name Mupen64 -o "$profile_dir/profile.json.gz" "$profile_dir/perf.data"

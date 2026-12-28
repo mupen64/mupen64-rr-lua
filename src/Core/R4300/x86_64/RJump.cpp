@@ -18,6 +18,7 @@
 #include <R4300/Dynarec.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/PerfMap.hpp>
 #include <Alloc.hpp>
 
 namespace Core::Dynarec
@@ -247,6 +248,13 @@ static void build_enter()
         0xE3, // jump: jmp r11
     };
     for (const auto byte : resume) *p++ = byte;
+    if (perf_map_enabled())
+    {
+        const auto *enter = reinterpret_cast<const unsigned char *>(g_rjumpi.enter);
+        perf_map_record(enter, static_cast<size_t>(g_rjumpi.jump_thunk - enter), "dynarec_enter");
+        perf_map_record(g_rjumpi.jump_thunk, static_cast<size_t>(p - g_rjumpi.jump_thunk), "dynarec_jump_thunk");
+        perf_map_flush();
+    }
 }
 
 void start()

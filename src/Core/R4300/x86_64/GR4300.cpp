@@ -15,6 +15,7 @@
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/InstructionDecode.hpp>
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <array>
@@ -287,6 +288,29 @@ static MemoryHelpers build_memory_helpers()
     emit(Inst::kIdUd2);
 
     assert(g_state.assembler.code_length <= capacity);
+    if (perf_map_enabled())
+    {
+        static constexpr const char *read_names[4] = {
+            "dynarec_mem_read_b", "dynarec_mem_read_h", "dynarec_mem_read_w", "dynarec_mem_read_d"};
+        static constexpr const char *write_names[4] = {
+            "dynarec_mem_write_b", "dynarec_mem_write_h", "dynarec_mem_write_w", "dynarec_mem_write_d"};
+        for (size_t i = 0; i < 3; ++i)
+            perf_map_record(helpers.reads[i].entry,
+                static_cast<size_t>(helpers.reads[i + 1].entry - helpers.reads[i].entry), read_names[i]);
+        perf_map_record(helpers.reads[3].entry, static_cast<size_t>(helpers.writes[0].entry - helpers.reads[3].entry),
+            read_names[3]);
+        for (size_t i = 0; i < 3; ++i)
+            perf_map_record(helpers.writes[i].entry,
+                static_cast<size_t>(helpers.writes[i + 1].entry - helpers.writes[i].entry), write_names[i]);
+        perf_map_record(
+            helpers.writes[3].entry, static_cast<size_t>(helpers.call_r9 - helpers.writes[3].entry), write_names[3]);
+        perf_map_record(
+            helpers.call_r9, static_cast<size_t>(helpers.cop1_unusable - helpers.call_r9), "dynarec_mem_call_r9");
+        perf_map_record(helpers.cop1_unusable,
+            static_cast<size_t>((code + g_state.assembler.code_length) - helpers.cop1_unusable),
+            "dynarec_cop1_unusable");
+        perf_map_flush();
+    }
     g_state.assembler = saved_assembler;
     return helpers;
 }
@@ -758,6 +782,7 @@ static JumpDispatcher build_jump_dispatcher()
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
     check_asmjit(dispatcher_code.assembler().align(asmjit::AlignMode::kCode, 16));
     bind(cache_miss);
+    const auto cache_miss_off = current_code_length();
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(~alias_bit));
@@ -846,7 +871,22 @@ static JumpDispatcher build_jump_dispatcher()
     emit(Inst::kIdMov, x86::eax, state_mem(&R4300::Count(), 4));
     emit(Inst::kIdJmp, x86::r13);
 
+    const auto dispatcher_text_end = current_code_length();
     dispatcher_code.finish();
+    if (perf_map_enabled())
+    {
+        const auto dispatcher_end = g_state.assembler.code_length;
+        perf_map_record(code, static_cast<size_t>(cache_miss_off), "dynarec_jump_dispatcher");
+        perf_map_record(code + cache_miss_off, static_cast<size_t>(link_out - cache_miss_off),
+            "dynarec_jump_dispatcher_cache_miss");
+        perf_map_record(code + link_out, static_cast<size_t>(fallback - link_out), "dynarec_jump_dispatcher_link_out");
+        perf_map_record(
+            code + fallback, static_cast<size_t>(dispatcher_text_end - fallback), "dynarec_jump_dispatcher_fallback");
+        if (dispatcher_end > dispatcher_text_end)
+            perf_map_record(code + dispatcher_text_end, static_cast<size_t>(dispatcher_end - dispatcher_text_end),
+                "dynarec_jump_dispatcher_slow");
+        perf_map_flush();
+    }
     return {code, code + after_interrupt, code + link_out, code + fallback};
 }
 

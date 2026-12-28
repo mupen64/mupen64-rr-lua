@@ -20,6 +20,7 @@
 #include <R4300/Dynarec/Assembler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <format>
@@ -62,6 +63,9 @@ constexpr auto jump_stub_reg = EDX;
 
 void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
 {
+    const auto hot_start = static_cast<int32_t>(block->code_length);
+    const auto hot_end = current_code_length();
+    const bool had_interrupt_delivery = block->interrupt_delivery_offset != 0;
     build_wrappers(dest, start, end, block);
     if (g_interrupt_delivery_label)
     {
@@ -71,13 +75,26 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
         g_interrupt_delivery_label.reset();
         emit_interrupt_delivery();
     }
+    const auto text_end = current_code_length();
     if (auto *code = AsmJitCode::active())
     {
         code->finish();
         code->deactivate();
     }
+    const auto after_asmjit = g_state.assembler.code_length;
     finalize_interrupt_delivery(block);
+    const auto coalesced_start = g_state.assembler.code_length;
     emit_coalesced_entry_stubs(dest, block);
+    const auto coalesced_end = g_state.assembler.code_length;
+
+    struct PendingMapEntry
+    {
+        int32_t offset;
+        int32_t size;
+        uint32_t addr;
+    };
+    const bool record_map = perf_map_enabled();
+    std::vector<PendingMapEntry> inline_wrapper_entries;
 
     std::unordered_map<uint32_t, int32_t> inline_wrappers;
     for (const auto &jump : jumps())
@@ -96,7 +113,8 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
             continue;
         }
 
-        auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, g_state.assembler.code_length);
+        const auto wrapper_start = g_state.assembler.code_length;
+        auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, wrapper_start);
         if (inserted)
         {
             // Emit the register reload stub inline in block->code and finish with a direct jmp rel32
@@ -133,8 +151,64 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
             }
             const auto rel = static_cast<int32_t>(target.local_addr) - (g_state.assembler.code_length + 5);
             append_code(instruction_encoder().encode_relative(Inst::kIdJmp, rel));
+            if (record_map)
+                inline_wrapper_entries.push_back(
+                    {wrapper_start, g_state.assembler.code_length - wrapper_start, jump.mi_addr});
         }
         patch_rel32(jump.pc_addr, it->second);
+    }
+
+    if (record_map && block->code)
+    {
+        struct InstrRange
+        {
+            uint32_t local_addr;
+            uint32_t addr;
+            uint32_t src;
+        };
+        std::vector<InstrRange> instrs;
+        instrs.reserve(static_cast<size_t>(std::max(0, end - start)));
+        for (int32_t i = start; i < end; ++i)
+        {
+            const auto loc = dest[i].local_addr;
+            if (static_cast<int32_t>(loc) >= hot_start && static_cast<int32_t>(loc) < hot_end)
+                instrs.push_back({loc, static_cast<uint32_t>(dest[i].addr), dest[i].src});
+        }
+        std::sort(instrs.begin(), instrs.end(),
+            [](const InstrRange &a, const InstrRange &b) { return a.local_addr < b.local_addr; });
+        for (size_t i = 0; i < instrs.size(); ++i)
+        {
+            const uint32_t next = (i + 1 < instrs.size()) ? instrs[i + 1].local_addr : static_cast<uint32_t>(hot_end);
+            if (next <= instrs[i].local_addr) continue;
+            const auto op =
+                instrs[i].src == 0 ? std::string_view{"NOP"} : opcode_name(R4300::identify_opcode(instrs[i].src));
+            perf_map_record_in_buffer(block->code, instrs[i].local_addr, next - instrs[i].local_addr,
+                std::format("dynarec_{:08x}_{}", instrs[i].addr, op));
+        }
+
+        if (!had_interrupt_delivery && block->interrupt_delivery_offset > 0)
+        {
+            const auto id_end =
+                (block->interrupt_delivery_offset >= hot_end && block->interrupt_delivery_offset < text_end)
+                    ? text_end
+                    : coalesced_start;
+            if (id_end > block->interrupt_delivery_offset)
+                perf_map_record_in_buffer(block->code, static_cast<size_t>(block->interrupt_delivery_offset),
+                    static_cast<size_t>(id_end - block->interrupt_delivery_offset),
+                    std::format("dynarec_interrupt_delivery_{:08x}", static_cast<uint32_t>(block->start)));
+        }
+        if (after_asmjit > text_end)
+            perf_map_record_in_buffer(block->code, static_cast<size_t>(text_end),
+                static_cast<size_t>(after_asmjit - text_end),
+                std::format("dynarec_slow_{:08x}", static_cast<uint32_t>(block->start)));
+        if (coalesced_end > coalesced_start)
+            perf_map_record_in_buffer(block->code, static_cast<size_t>(coalesced_start),
+                static_cast<size_t>(coalesced_end - coalesced_start),
+                std::format("dynarec_coalesced_stubs_{:08x}", static_cast<uint32_t>(block->start)));
+        for (const auto &entry : inline_wrapper_entries)
+            perf_map_record_in_buffer(block->code, static_cast<size_t>(entry.offset), static_cast<size_t>(entry.size),
+                std::format("dynarec_inline_wrapper_{:08x}", entry.addr));
+        perf_map_flush();
     }
     invalidate_jump_cache();
 }
@@ -148,9 +222,8 @@ static void grow_buffer(size_t required)
     constexpr auto capacity_limit = static_cast<size_t>(INT32_MAX);
     const auto old_size = static_cast<size_t>(g_state.assembler.max_code_length);
     const auto new_size = std::max(required, std::min(old_size + old_size / 2, capacity_limit));
-    auto *new_buffer = new_size <= capacity_limit
-                           ? Alloc::grow_dynarec_code(*g_state.assembler.inst_pointer, old_size, new_size)
-                           : nullptr;
+    const auto old_buffer = *g_state.assembler.inst_pointer;
+    auto *new_buffer = new_size <= capacity_limit ? Alloc::grow_dynarec_code(old_buffer, old_size, new_size) : nullptr;
     if (!new_buffer)
     {
         g_params->log_error(
@@ -158,6 +231,7 @@ static void grow_buffer(size_t required)
                 g_state.assembler.code_length, g_state.assembler.max_code_length));
         abort();
     }
+    if (perf_map_enabled()) perf_map_relocate(old_buffer, new_buffer);
     *g_state.assembler.inst_pointer = new_buffer;
     g_state.assembler.max_code_length = static_cast<int32_t>(new_size);
 }
@@ -306,6 +380,9 @@ void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
 
     assert(g_state.assembler.code_length <= g_state.assembler.max_code_length);
     wrapper.finish();
+    if (perf_map_enabled())
+        perf_map_record(instr->reg_cache_infos.jump_wrapper, static_cast<size_t>(g_state.assembler.code_length),
+            std::format("dynarec_wrapper_{:08x}", static_cast<uint32_t>(instr->addr)));
 }
 
 void cmp_reg64_imm32(int32_t reg64, int32_t imm32)
