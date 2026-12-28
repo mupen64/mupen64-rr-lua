@@ -14,7 +14,7 @@ Full contribution rules live in `CONTRIBUTING.md`; this file is a quick brief fo
 
 ## Test
 
-- `ctest --test-dir build` runs the core tests (`src/Core.Tests`) and VCR tests.
+- `ctest --test-dir build` runs the core tests (`src/Core.Tests`) and VCR tests. Also run the nemu64 tests.
 - Automatic Lua tests: `src/Lua/tests.lua`. Manual Lua tests: `src/Lua/manual/*.lua`.
 - Before merging, see the merge/release checklist in `CONTRIBUTING.md` (format, core tests, Lua tests, docs).
 
