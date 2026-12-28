@@ -42,9 +42,6 @@ runs:
           echo "SETUP_AQT_VERSION=3.3.0"
           echo "SETUP_QT_MODULES=qtcanvaspainter qttasktree"
 
-          # Settings for vcpkg.
-          echo "SETUP_VCPKG_COMMIT=a06f181f28277b10436c3d239af078d6d0c1bc32"
-
           # Locale settings.
           echo "LC_ALL=C.UTF-8"
 
@@ -98,7 +95,7 @@ runs:
         SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
         packages=(
           # General tools
-          git zip unzip tar
+          git zip unzip tar jq
 
           # Build tools (project + vcpkg ports)
           build-essential cmake ninja-build pkg-config
@@ -156,9 +153,13 @@ runs:
     - name: Clone and bootstrap vcpkg
       shell: bash
       run: |
+        # Find the vcpkg commit that vcpkg.json is pinned to
+        vcpkg_commit=$(jq -er '."builtin-baseline"' vcpkg.json)
+        echo "SETUP_VCPKG_COMMIT=$vcpkg_commit" >> "$GITHUB_ENV"
+
         # Clone vcpkg at needed commit
         git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-        git -C "$VCPKG_ROOT" checkout "$SETUP_VCPKG_COMMIT"
+        git -C "$VCPKG_ROOT" checkout "$vcpkg_commit"
 
         # Install vcpkg executable
         "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
