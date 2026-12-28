@@ -35,11 +35,13 @@ struct RegisterCacheInternal
     bool dirty[cache_register_slots]{};
     bool cop1_checked{};
     bool cop1_checked_this_instr{};
+    bool suppress_metadata{};
     const R4300::precomp_instr *liveness_block_base{};
     int32_t liveness_start{};
     int32_t liveness_end{};
     std::array<uint32_t, max_liveness_slots> live_before{};
     std::array<uint16_t, max_liveness_slots> entry_dirty{};
+    std::array<uint16_t, max_liveness_slots> entry_dirty_xmm{};
 
     // XMM FPR cache (xmm4..xmm15). Uses R10 as scratch for memory loads/stores so R8/R9 survive.
     R4300::precomp_instr *xmm_last_access[xmm_cache_count]{};
@@ -109,15 +111,18 @@ void emit_store_xmm_to_fpr(int32_t xmm, uint8_t fpr, FprWidth width)
 
 void free_fpr_slot(int32_t slot)
 {
-    R4300::precomp_instr *last =
-        g_reg_cachei.xmm_last_access[slot] ? g_reg_cachei.xmm_last_access[slot] + 1 : g_reg_cachei.xmm_free_since[slot];
-    const uint8_t encoded = g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_dirty[slot]
-                                ? encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot])
-                                : 0;
-    while (last <= g_recomp.dst)
+    if (!g_reg_cachei.suppress_metadata)
     {
-        last->reg_cache_infos.needed_xmm[slot] = encoded;
-        ++last;
+        R4300::precomp_instr *last = g_reg_cachei.xmm_last_access[slot] ? g_reg_cachei.xmm_last_access[slot] + 1
+                                                                        : g_reg_cachei.xmm_free_since[slot];
+        const uint8_t encoded = g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_dirty[slot]
+                                    ? encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot])
+                                    : 0;
+        while (last <= g_recomp.dst)
+        {
+            last->reg_cache_infos.needed_xmm[slot] = encoded;
+            ++last;
+        }
     }
 
     if (!g_reg_cachei.xmm_last_access[slot])
@@ -411,7 +416,8 @@ bool try_skip_cop1_check()
 {
     if (g_reg_cachei.cop1_checked)
     {
-        if (!g_reg_cachei.cop1_checked_this_instr) g_recomp.dst->reg_cache_infos.need_cop1_check = true;
+        if (!g_reg_cachei.cop1_checked_this_instr && !g_reg_cachei.suppress_metadata)
+            g_recomp.dst->reg_cache_infos.need_cop1_check = true;
         g_reg_cachei.cop1_checked_this_instr = true;
         return true;
     }
@@ -431,6 +437,7 @@ void init_cache(R4300::precomp_instr *start)
     }
     g_reg_cachei.cop1_checked = false;
     g_reg_cachei.cop1_checked_this_instr = false;
+    g_reg_cachei.suppress_metadata = false;
     clear_block_liveness();
 }
 
@@ -454,9 +461,12 @@ int32_t allocate_fpr(uint8_t fpr, FprWidth width)
         if (g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_fpr[slot] == fpr &&
             g_reg_cachei.xmm_width[slot] == width)
         {
-            const uint8_t encoded = encode_needed_xmm(fpr, width);
-            for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
-                instr->reg_cache_infos.needed_xmm[slot] = encoded;
+            if (!g_reg_cachei.suppress_metadata)
+            {
+                const uint8_t encoded = encode_needed_xmm(fpr, width);
+                for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+                    instr->reg_cache_infos.needed_xmm[slot] = encoded;
+            }
             g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
             return xmm_cache_first + slot;
         }
@@ -465,10 +475,14 @@ int32_t allocate_fpr(uint8_t fpr, FprWidth width)
     const int32_t slot = pick_victim_xmm();
     if (g_reg_cachei.xmm_last_access[slot])
         free_fpr_slot(slot);
-    else
+    else if (!g_reg_cachei.suppress_metadata)
     {
         for (; g_reg_cachei.xmm_free_since[slot] <= g_recomp.dst; ++g_reg_cachei.xmm_free_since[slot])
             g_reg_cachei.xmm_free_since[slot]->reg_cache_infos.needed_xmm[slot] = 0;
+    }
+    else
+    {
+        g_reg_cachei.xmm_free_since[slot] = g_recomp.dst + 1;
     }
 
     g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
@@ -488,8 +502,11 @@ int32_t allocate_fpr_w(uint8_t fpr, FprWidth width)
         if (g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_fpr[slot] == fpr &&
             g_reg_cachei.xmm_width[slot] == width)
         {
-            for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
-                instr->reg_cache_infos.needed_xmm[slot] = 0;
+            if (!g_reg_cachei.suppress_metadata)
+            {
+                for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+                    instr->reg_cache_infos.needed_xmm[slot] = 0;
+            }
             g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
             g_reg_cachei.xmm_dirty[slot] = true;
             return xmm_cache_first + slot;
@@ -499,10 +516,14 @@ int32_t allocate_fpr_w(uint8_t fpr, FprWidth width)
     const int32_t slot = pick_victim_xmm();
     if (g_reg_cachei.xmm_last_access[slot])
         free_fpr_slot(slot);
-    else
+    else if (!g_reg_cachei.suppress_metadata)
     {
         for (; g_reg_cachei.xmm_free_since[slot] <= g_recomp.dst; ++g_reg_cachei.xmm_free_since[slot])
             g_reg_cachei.xmm_free_since[slot]->reg_cache_infos.needed_xmm[slot] = 0;
+    }
+    else
+    {
+        g_reg_cachei.xmm_free_since[slot] = g_recomp.dst + 1;
     }
 
     g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
@@ -535,13 +556,20 @@ void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width)
     if (g_reg_cachei.xmm_last_access[slot])
     {
         assert(g_reg_cachei.xmm_fpr[slot] == fpr && g_reg_cachei.xmm_width[slot] == width);
-        for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
-            instr->reg_cache_infos.needed_xmm[slot] = 0;
+        if (!g_reg_cachei.suppress_metadata)
+        {
+            for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+                instr->reg_cache_infos.needed_xmm[slot] = 0;
+        }
     }
-    else
+    else if (!g_reg_cachei.suppress_metadata)
     {
         for (; g_reg_cachei.xmm_free_since[slot] <= g_recomp.dst; ++g_reg_cachei.xmm_free_since[slot])
             g_reg_cachei.xmm_free_since[slot]->reg_cache_infos.needed_xmm[slot] = 0;
+    }
+    else
+    {
+        g_reg_cachei.xmm_free_since[slot] = g_recomp.dst + 1;
     }
 
     g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
@@ -587,6 +615,7 @@ void free_all_registers()
 
 static void record_wrapper_input(int32_t host, int64_t *value)
 {
+    if (g_reg_cachei.suppress_metadata) return;
     const auto last = g_reg_cachei.last_access[host];
     for (auto *instr = last ? last + 1 : g_reg_cachei.free_since[host]; instr <= g_recomp.dst; ++instr)
         instr->reg_cache_infos.needed_register(host) = value;
@@ -600,11 +629,17 @@ void record_entry_dirty_registers()
     for (const auto host : cache_registers)
         if (g_reg_cachei.last_access[host] && g_reg_cachei.dirty[host]) mask |= 1u << host;
     g_reg_cachei.entry_dirty[index] = mask;
+
+    uint16_t xmm_mask = 0;
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+        if (g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_dirty[slot]) xmm_mask |= 1u << slot;
+    g_reg_cachei.entry_dirty_xmm[index] = xmm_mask;
 }
 
 void discard_loop_registers()
 {
     for (const auto host : cache_registers) g_reg_cachei.dirty[host] = false;
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot) g_reg_cachei.xmm_dirty[slot] = false;
 }
 
 bool prepare_loop_link(R4300::precomp_instr &target)
@@ -612,8 +647,6 @@ bool prepare_loop_link(R4300::precomp_instr &target)
     const auto index = &target - g_recomp.dst_block->block;
     auto &info = target.reg_cache_infos;
     if (index < g_reg_cachei.liveness_start || index >= max_liveness_slots || info.need_cop1_check) return false;
-    for (int slot = 0; slot < xmm_cache_count; ++slot)
-        if (g_reg_cachei.xmm_last_access[slot] || info.needed_xmm[slot]) return false;
 
     bool mapped = false;
     uint16_t spill = 0;
@@ -630,6 +663,20 @@ bool prepare_loop_link(R4300::precomp_instr &target)
         if (dirty && (!needed || !(g_reg_cachei.entry_dirty[index] & (1u << host)))) spill |= 1u << host;
         mapped |= needed != nullptr;
     }
+
+    uint16_t xmm_spill = 0;
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        const auto last = g_reg_cachei.xmm_last_access[slot];
+        const uint8_t encoded = last ? encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]) : 0;
+        const bool dirty = last && g_reg_cachei.xmm_dirty[slot];
+        const auto first = last ? last + 1 : g_reg_cachei.xmm_free_since[slot];
+        const uint8_t needed = first <= &target ? (dirty ? encoded : 0) : info.needed_xmm[slot];
+        if (needed && needed != encoded) return false;
+        if (dirty && (!needed || !(g_reg_cachei.entry_dirty_xmm[index] & (1u << slot)))) xmm_spill |= 1u << slot;
+        mapped |= needed != 0;
+    }
+
     if (!mapped) return false;
     for (const auto host : cache_registers)
     {
@@ -638,6 +685,16 @@ bool prepare_loop_link(R4300::precomp_instr &target)
         g_reg_cachei.last_access[host] = g_recomp.dst;
         emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
         g_reg_cachei.dirty[host] = false;
+    }
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        if (!(xmm_spill & (1u << slot))) continue;
+        const uint8_t encoded = encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+            instr->reg_cache_infos.needed_xmm[slot] = encoded;
+        g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
+        emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        g_reg_cachei.xmm_dirty[slot] = false;
     }
     return true;
 }
@@ -657,9 +714,12 @@ void write_back_registers_for_call()
     {
         if (!g_reg_cachei.xmm_last_access[slot] || !g_reg_cachei.xmm_dirty[slot]) continue;
 
-        const uint8_t encoded = encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
-        for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
-            instr->reg_cache_infos.needed_xmm[slot] = encoded;
+        if (!g_reg_cachei.suppress_metadata)
+        {
+            const uint8_t encoded = encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+            for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+                instr->reg_cache_infos.needed_xmm[slot] = encoded;
+        }
         g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
         emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
     }
@@ -842,5 +902,89 @@ void simplify_access()
     g_recomp.dst->local_addr = current_code_length();
     for (const int32_t i : cache_registers) g_recomp.dst->reg_cache_infos.needed_register(i) = nullptr;
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot) g_recomp.dst->reg_cache_infos.needed_xmm[slot] = 0;
+}
+
+void set_cache_metadata_suppressed(bool suppressed)
+{
+    g_reg_cachei.suppress_metadata = suppressed;
+}
+
+CacheStateSnapshot save_cache_state()
+{
+    static_assert(CacheStateSnapshot::max_gpr_slots == cache_register_slots);
+    static_assert(CacheStateSnapshot::max_xmm_slots == xmm_cache_count);
+    CacheStateSnapshot snap;
+    for (int32_t i = 0; i < cache_register_slots; ++i)
+    {
+        snap.reg_content[i] = g_reg_cachei.reg_content[i];
+        snap.last_access[i] = g_reg_cachei.last_access[i];
+        snap.free_since[i] = g_reg_cachei.free_since[i];
+        snap.dirty[i] = g_reg_cachei.dirty[i];
+    }
+    snap.cop1_checked = g_reg_cachei.cop1_checked;
+    snap.cop1_checked_this_instr = g_reg_cachei.cop1_checked_this_instr;
+    for (int32_t i = 0; i < xmm_cache_count; ++i)
+    {
+        snap.xmm_last_access[i] = g_reg_cachei.xmm_last_access[i];
+        snap.xmm_free_since[i] = g_reg_cachei.xmm_free_since[i];
+        snap.xmm_fpr[i] = g_reg_cachei.xmm_fpr[i];
+        snap.xmm_width[i] = g_reg_cachei.xmm_width[i];
+        snap.xmm_dirty[i] = g_reg_cachei.xmm_dirty[i];
+    }
+    return snap;
+}
+
+void restore_cache_state(const CacheStateSnapshot &snap)
+{
+    for (int32_t i = 0; i < cache_register_slots; ++i)
+    {
+        g_reg_cachei.reg_content[i] = snap.reg_content[i];
+        g_reg_cachei.last_access[i] = snap.last_access[i];
+        g_reg_cachei.free_since[i] = snap.free_since[i];
+        g_reg_cachei.dirty[i] = snap.dirty[i];
+    }
+    g_reg_cachei.cop1_checked = snap.cop1_checked;
+    g_reg_cachei.cop1_checked_this_instr = snap.cop1_checked_this_instr;
+    for (int32_t i = 0; i < xmm_cache_count; ++i)
+    {
+        g_reg_cachei.xmm_last_access[i] = snap.xmm_last_access[i];
+        g_reg_cachei.xmm_free_since[i] = snap.xmm_free_since[i];
+        g_reg_cachei.xmm_fpr[i] = snap.xmm_fpr[i];
+        g_reg_cachei.xmm_width[i] = snap.xmm_width[i];
+        g_reg_cachei.xmm_dirty[i] = snap.xmm_dirty[i];
+    }
+}
+
+bool can_match_cache_state(const CacheStateSnapshot &target)
+{
+    for (const int32_t host : cache_registers)
+    {
+        if (!target.last_access[host]) continue;
+        if (!g_reg_cachei.last_access[host] || g_reg_cachei.reg_content[host] != target.reg_content[host]) return false;
+    }
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        if (!target.xmm_last_access[slot]) continue;
+        if (!g_reg_cachei.xmm_last_access[slot] || g_reg_cachei.xmm_fpr[slot] != target.xmm_fpr[slot] ||
+            g_reg_cachei.xmm_width[slot] != target.xmm_width[slot])
+            return false;
+    }
+    return true;
+}
+
+void emit_match_cache_state_spills(const CacheStateSnapshot &target)
+{
+    for (const int32_t host : cache_registers)
+    {
+        if (!g_reg_cachei.last_access[host] || !g_reg_cachei.dirty[host]) continue;
+        if (target.last_access[host] && target.dirty[host]) continue;
+        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
+    }
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        if (!g_reg_cachei.xmm_last_access[slot] || !g_reg_cachei.xmm_dirty[slot]) continue;
+        if (target.xmm_last_access[slot] && target.xmm_dirty[slot]) continue;
+        emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+    }
 }
 } // namespace Core::Dynarec

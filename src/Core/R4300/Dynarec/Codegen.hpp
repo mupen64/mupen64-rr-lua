@@ -320,9 +320,21 @@ void emit_cvt_d_w();
 void emit_cvt_s_l();
 void emit_cvt_d_l();
 
+enum class LocalBranchKind : uint8_t
+{
+    Eq,
+    Ne,
+    LtZero,
+    GeZero,
+    LeZero,
+    GtZero,
+    Bc1f,
+    Bc1t,
+};
+
 bool can_compile_jump();
 void emit_beq_test();
-void emit_equality_branch(bool not_equal, bool likely);
+void emit_local_branch(LocalBranchKind kind, bool likely);
 void emit_bne_test();
 void emit_blez_test();
 void emit_bgtz_test();

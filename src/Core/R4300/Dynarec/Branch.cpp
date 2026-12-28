@@ -30,12 +30,58 @@ template <void (*Fallback)(), void (*...Emit)()> static void emit_branch()
     (Emit(), ...);
 }
 
+template <void (*Fallback)(), LocalBranchKind Kind, bool Likely> static void emit_local_branch_op()
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    if (can_compile_jump())
+        emit_local_branch(Kind, Likely);
+    else
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
+#else
+    auto emit_cmp = [] {
+        if constexpr (Kind == LocalBranchKind::Eq)
+            emit_beq_test();
+        else if constexpr (Kind == LocalBranchKind::Ne)
+            emit_bne_test();
+        else if constexpr (Kind == LocalBranchKind::LtZero)
+            emit_bltz_test();
+        else if constexpr (Kind == LocalBranchKind::GeZero)
+            emit_bgez_test();
+        else if constexpr (Kind == LocalBranchKind::LeZero)
+            emit_blez_test();
+        else if constexpr (Kind == LocalBranchKind::GtZero)
+            emit_bgtz_test();
+        else if constexpr (Kind == LocalBranchKind::Bc1f)
+            emit_bc1f_test();
+        else if constexpr (Kind == LocalBranchKind::Bc1t)
+            emit_bc1t_test();
+    };
+    if (!can_compile_jump())
+    {
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
+        return;
+    }
+    if constexpr (Kind == LocalBranchKind::Bc1f || Kind == LocalBranchKind::Bc1t) emit_check_cop1_unusable();
+    emit_cmp();
+    if constexpr (Likely)
+    {
+        flush_registers();
+        emit_likely_branch_test();
+    }
+    else
+    {
+        emit_delay_slot();
+        emit_branch_test();
+    }
+#endif
+}
+
 void emit_bc1f()
 {
 #ifdef INTERPRET_BC1F
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1F), 1);
 #else
-    emit_branch<R4300::BC1F, emit_check_cop1_unusable, emit_bc1f_test, emit_delay_slot, emit_branch_test>();
+    emit_local_branch_op<R4300::BC1F, LocalBranchKind::Bc1f, false>();
 #endif
 }
 
@@ -62,7 +108,7 @@ void emit_bc1t()
 #ifdef INTERPRET_BC1T
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1T), 1);
 #else
-    emit_branch<R4300::BC1T, emit_check_cop1_unusable, emit_bc1t_test, emit_delay_slot, emit_branch_test>();
+    emit_local_branch_op<R4300::BC1T, LocalBranchKind::Bc1t, false>();
 #endif
 }
 
@@ -89,7 +135,7 @@ void emit_bc1fl()
 #ifdef INTERPRET_BC1FL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1FL), 1);
 #else
-    emit_branch<R4300::BC1FL, emit_check_cop1_unusable, emit_bc1f_test, flush_registers, emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BC1FL, LocalBranchKind::Bc1f, true>();
 #endif
 }
 
@@ -117,7 +163,7 @@ void emit_bc1tl()
 #ifdef INTERPRET_BC1TL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1TL), 1);
 #else
-    emit_branch<R4300::BC1TL, emit_check_cop1_unusable, emit_bc1t_test, flush_registers, emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BC1TL, LocalBranchKind::Bc1t, true>();
 #endif
 }
 
@@ -144,7 +190,7 @@ void emit_bltz()
 #ifdef INTERPRET_BLTZ
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZ), 1);
 #else
-    emit_branch<R4300::BLTZ, emit_bltz_test, emit_delay_slot, emit_branch_test>();
+    emit_local_branch_op<R4300::BLTZ, LocalBranchKind::LtZero, false>();
 #endif
 }
 
@@ -171,7 +217,7 @@ void emit_bgez()
 #ifdef INTERPRET_BGEZ
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZ), 1);
 #else
-    emit_branch<R4300::BGEZ, emit_bgez_test, emit_delay_slot, emit_branch_test>();
+    emit_local_branch_op<R4300::BGEZ, LocalBranchKind::GeZero, false>();
 #endif
 }
 
@@ -198,7 +244,7 @@ void emit_bltzl()
 #ifdef INTERPRET_BLTZL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZL), 1);
 #else
-    emit_branch<R4300::BLTZL, emit_bltz_test, flush_registers, emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BLTZL, LocalBranchKind::LtZero, true>();
 #endif
 }
 
@@ -225,7 +271,7 @@ void emit_bgezl()
 #ifdef INTERPRET_BGEZL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZL), 1);
 #else
-    emit_branch<R4300::BGEZL, emit_bgez_test, flush_registers, emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BGEZL, LocalBranchKind::GeZero, true>();
 #endif
 }
 
@@ -356,18 +402,7 @@ void emit_bgezall_idle()
 }
 template <void (*Fallback)(), bool NotEqual, bool Likely> static void emit_local_equality()
 {
-#if defined(_M_X64) || defined(__x86_64__)
-    if (can_compile_jump())
-        emit_equality_branch(NotEqual, Likely);
-    else
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
-#else
-    constexpr auto compare = NotEqual ? emit_bne_test : emit_beq_test;
-    if constexpr (Likely)
-        emit_branch<Fallback, compare, flush_registers, emit_likely_branch_test>();
-    else
-        emit_branch<Fallback, compare, emit_delay_slot, emit_branch_test>();
-#endif
+    emit_local_branch_op<Fallback, NotEqual ? LocalBranchKind::Ne : LocalBranchKind::Eq, Likely>();
 }
 
 void emit_beq()
@@ -429,7 +464,7 @@ void emit_blez()
 #ifdef INTERPRET_BLEZ
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZ), 1);
 #else
-    emit_branch<R4300::BLEZ, emit_blez_test, emit_delay_slot, emit_branch_test>();
+    emit_local_branch_op<R4300::BLEZ, LocalBranchKind::LeZero, false>();
 #endif
 }
 
@@ -456,7 +491,7 @@ void emit_bgtz()
 #ifdef INTERPRET_BGTZ
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZ), 1);
 #else
-    emit_branch<R4300::BGTZ, emit_bgtz_test, emit_delay_slot, emit_branch_test>();
+    emit_local_branch_op<R4300::BGTZ, LocalBranchKind::GtZero, false>();
 #endif
 }
 
@@ -537,7 +572,7 @@ void emit_blezl()
 #ifdef INTERPRET_BLEZL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZL), 1);
 #else
-    emit_branch<R4300::BLEZL, emit_blez_test, flush_registers, emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BLEZL, LocalBranchKind::LeZero, true>();
 #endif
 }
 
@@ -564,7 +599,7 @@ void emit_bgtzl()
 #ifdef INTERPRET_BGTZL
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZL), 1);
 #else
-    emit_branch<R4300::BGTZL, emit_bgtz_test, flush_registers, emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BGTZL, LocalBranchKind::GtZero, true>();
 #endif
 }
 

@@ -770,15 +770,23 @@ TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", 
         if (likely) CHECK(dyna.count + 4 == ref.count);
         CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[8]) == 1);
 
-        // A direct JE rel32 must reach the mapped body, bypassing its external reload stub.
+        // A direct JE/JMP rel32 must reach the mapped body, bypassing its external reload stub.
         const auto &bytes = dyna.code_from_capture;
         bool direct = false;
-        for (size_t i = 0; i + 6 <= bytes.size(); ++i)
+        for (size_t i = 0; i + 5 <= bytes.size(); ++i)
         {
-            if (bytes[i] != 0x0F || bytes[i + 1] != 0x84) continue;
-            int32_t rel;
-            std::memcpy(&rel, bytes.data() + i + 2, sizeof(rel));
-            direct |= static_cast<int64_t>(i + 6) + rel == dyna.wrapper_body_offset;
+            if (i + 6 <= bytes.size() && bytes[i] == 0x0F && bytes[i + 1] == 0x84)
+            {
+                int32_t rel;
+                std::memcpy(&rel, bytes.data() + i + 2, sizeof(rel));
+                direct |= static_cast<int64_t>(i + 6) + rel == dyna.wrapper_body_offset;
+            }
+            if (bytes[i] == 0xE9)
+            {
+                int32_t rel;
+                std::memcpy(&rel, bytes.data() + i + 1, sizeof(rel));
+                direct |= static_cast<int64_t>(i + 5) + rel == dyna.wrapper_body_offset;
+            }
         }
         CHECK(direct);
     }

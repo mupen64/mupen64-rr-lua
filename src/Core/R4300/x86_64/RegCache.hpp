@@ -47,4 +47,27 @@ void allocate_register_manually_w(int32_t reg, int64_t *addr, bool load);
 void simplify_access();
 void write_back_registers_for_call();
 void reload_registers_after_call(const int64_t *overwritten = nullptr);
+
+struct CacheStateSnapshot
+{
+    static constexpr int32_t max_gpr_slots = 15;
+    static constexpr int32_t max_xmm_slots = R4300::reg_cache_struct::xmm_register_count;
+    int64_t *reg_content[max_gpr_slots]{};
+    R4300::precomp_instr *last_access[max_gpr_slots]{};
+    R4300::precomp_instr *free_since[max_gpr_slots]{};
+    bool dirty[max_gpr_slots]{};
+    bool cop1_checked{};
+    bool cop1_checked_this_instr{};
+    R4300::precomp_instr *xmm_last_access[max_xmm_slots]{};
+    R4300::precomp_instr *xmm_free_since[max_xmm_slots]{};
+    uint8_t xmm_fpr[max_xmm_slots]{};
+    FprWidth xmm_width[max_xmm_slots]{};
+    bool xmm_dirty[max_xmm_slots]{};
+};
+
+void set_cache_metadata_suppressed(bool suppressed);
+CacheStateSnapshot save_cache_state();
+void restore_cache_state(const CacheStateSnapshot &snapshot);
+bool can_match_cache_state(const CacheStateSnapshot &target);
+void emit_match_cache_state_spills(const CacheStateSnapshot &target);
 } // namespace Core::Dynarec

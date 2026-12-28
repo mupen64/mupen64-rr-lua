@@ -130,6 +130,18 @@ template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool nega
         return;
     }
 
+    const bool no_alias = single<Float> ? fd != fs : (fd >> 1) != (fs >> 1);
+    if (no_alias && !g_params->cfg->float_exception_emulation)
+    {
+        const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+        emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        if (negate)
+            emit(Inst::kIdXorps, x86::xmm(dst_xmm), state_mem(mask, 16));
+        else
+            emit(Inst::kIdAndps, x86::xmm(dst_xmm), state_mem(mask, 16));
+        return;
+    }
+
     int32_t result = 0;
     if (negate)
     {
@@ -338,11 +350,18 @@ template <typename Float> static void emit_ccond_branchless(FpComparePred pred, 
     const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, fpr_width<Float>);
     const int32_t ft_xmm = allocate_fpr(g_recomp.dst->f.cf.ft, fpr_width<Float>);
 
+    // For ordered < and <=, swap operands to use seta/setae (both return 0 on NaN without a separate setnp).
+    const bool swap_ordered = require_ordered && (pred == FpComparePred::Below || pred == FpComparePred::BelowEq);
+    const bool need_setnp = require_ordered && !swap_ordered;
+
     // Zero R8 (and R9 if ordered) before ucomis* so setcc writes bit 0 without clobbering flags.
     emit(Inst::kIdXor, x86::r8d, x86::r8d);
-    if (require_ordered) emit(Inst::kIdXor, x86::r9d, x86::r9d);
+    if (need_setnp) emit(Inst::kIdXor, x86::r9d, x86::r9d);
 
-    emit(fp_compare<Float>, x86::xmm(fs_xmm), x86::xmm(ft_xmm));
+    if (swap_ordered)
+        emit(fp_compare<Float>, x86::xmm(ft_xmm), x86::xmm(fs_xmm));
+    else
+        emit(fp_compare<Float>, x86::xmm(fs_xmm), x86::xmm(ft_xmm));
 
     switch (pred)
     {
@@ -353,14 +372,17 @@ template <typename Float> static void emit_ccond_branchless(FpComparePred pred, 
         set_reg8_cc(R8, X64Condition::Equal);
         break;
     case FpComparePred::Below:
-        set_reg8_cc(R8, X64Condition::Below);
+        if (swap_ordered)
+            emit(Inst::kIdSeta, x86::r8b);
+        else
+            set_reg8_cc(R8, X64Condition::Below);
         break;
     case FpComparePred::BelowEq:
-        emit(Inst::kIdSetbe, x86::r8b);
+        emit(swap_ordered ? Inst::kIdSetae : Inst::kIdSetbe, x86::r8b);
         break;
     }
 
-    if (require_ordered)
+    if (need_setnp)
     {
         emit(Inst::kIdSetnp, x86::r9b);
         emit(Inst::kIdAnd, x86::r8d, x86::r9d);
@@ -399,6 +421,17 @@ template <typename Float> static void emit_binary(asmjit::InstId op)
         emit(op, x86::xmm(fs_xmm), x86::xmm(ft_xmm));
         mark_fpr_dirty(fs_xmm);
         finish_checked_fp_store<Float>(fs_xmm);
+        return;
+    }
+
+    const bool dst_aliases_inputs =
+        single<Float> ? (fd == fs || fd == ft) : ((fd >> 1) == (fs >> 1) || (fd >> 1) == (ft >> 1));
+    if (!dst_aliases_inputs)
+    {
+        const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+        emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        emit(op, x86::xmm(dst_xmm), x86::xmm(ft_xmm));
+        finish_checked_fp_store<Float>(dst_xmm);
         return;
     }
 
@@ -600,10 +633,18 @@ void emit_cvt_d_s()
 #else
     // float -> double widening (cvtss2sd). No output check (widening is exact).
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    const uint8_t fs = g_recomp.dst->f.cf.fs;
+    const uint8_t fd = g_recomp.dst->f.cf.fd;
+    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Single);
     if (g_params->cfg->float_exception_emulation) gencheck_input<float>(fs_xmm);
+    if ((fd >> 1) != (fs >> 1))
+    {
+        const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
+        emit(Inst::kIdCvtss2sd, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        return;
+    }
     emit(Inst::kIdCvtss2sd, x86::xmm(0), x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
     emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
 #endif
 }
@@ -996,10 +1037,19 @@ void emit_cvt_s_d()
     }
     // double -> float narrowing (cvtsd2ss, rounds per MXCSR = the game's FCR31 mode).
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    const uint8_t fs = g_recomp.dst->f.cf.fs;
+    const uint8_t fd = g_recomp.dst->f.cf.fd;
+    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Double);
     if (g_params->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
+    if ((fd >> 1) != (fs >> 1))
+    {
+        const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
+        emit(Inst::kIdCvtsd2ss, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        finish_checked_fp_store<float>(dst_xmm);
+        return;
+    }
     emit(Inst::kIdCvtsd2ss, x86::xmm(0), x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
     emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
     finish_checked_fp_store<float>(dst_xmm);
 #endif
@@ -1190,9 +1240,8 @@ void emit_cvt_s_w()
     emit_check_cop1_unusable();
     const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
     emit(Inst::kIdMovd, x86::r8d, x86::xmm(fs_xmm));
-    emit(Inst::kIdCvtsi2ss, x86::xmm(0), x86::r8d);
     const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    emit(Inst::kIdCvtsi2ss, x86::xmm(dst_xmm), x86::r8d);
 #endif
 }
 
@@ -1204,9 +1253,8 @@ void emit_cvt_d_w()
     emit_check_cop1_unusable();
     const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
     emit(Inst::kIdMovd, x86::r8d, x86::xmm(fs_xmm));
-    emit(Inst::kIdCvtsi2sd, x86::xmm(0), x86::r8d);
     const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    emit(Inst::kIdCvtsi2sd, x86::xmm(dst_xmm), x86::r8d);
 #endif
 }
 
@@ -1224,9 +1272,8 @@ void emit_cvt_s_l()
     emit_check_cop1_unusable();
     const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
     emit(Inst::kIdMovq, x86::r8, x86::xmm(fs_xmm));
-    emit(Inst::kIdCvtsi2ss, x86::xmm(0), x86::r8);
     const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    emit(Inst::kIdCvtsi2ss, x86::xmm(dst_xmm), x86::r8);
 #endif
 }
 
@@ -1238,9 +1285,8 @@ void emit_cvt_d_l()
     emit_check_cop1_unusable();
     const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
     emit(Inst::kIdMovq, x86::r8, x86::xmm(fs_xmm));
-    emit(Inst::kIdCvtsi2sd, x86::xmm(0), x86::r8);
     const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    emit(Inst::kIdCvtsi2sd, x86::xmm(dst_xmm), x86::r8);
 #endif
 }
 
