@@ -1884,12 +1884,14 @@ uint32_t peek_count()
 
 void update_count()
 {
-    if (!g_state.interpcore && g_state.PC->addr < g_state.last_addr)
+    const bool interp = g_state.interpcore;
+    const uint32_t addr = interp ? PureInterp::g_state.address : g_state.PC->addr;
+    if (!interp && addr < g_state.last_addr) [[unlikely]]
     {
         g_params->log_info("PC->addr < last_addr");
     }
-    Count() = peek_count();
-    g_state.last_addr = g_state.interpcore ? PureInterp::g_state.address : g_state.PC->addr;
+    Count() += (addr - g_state.last_addr) / 2;
+    g_state.last_addr = addr;
 }
 
 void print_stop_debug()
