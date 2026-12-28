@@ -8,7 +8,6 @@
 
 #include <R4300/Precomp.hpp>
 
-#include <array>
 #include <cstdint>
 
 namespace Core::Dynarec
@@ -18,15 +17,6 @@ enum class FprWidth : uint8_t
     Single,
     Double,
 };
-
-struct GprCacheMapping
-{
-    std::array<int64_t *, R4300::reg_cache_struct::register_count> values{};
-    uint32_t dirty{};
-};
-
-GprCacheMapping current_gpr_mapping();
-bool can_keep_gpr_mapping(const GprCacheMapping &entry);
 
 void init_cache(R4300::precomp_instr *start);
 void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start);

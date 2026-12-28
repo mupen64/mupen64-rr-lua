@@ -229,9 +229,6 @@ void emit_link_subblock();
 void emit_delay_slot();
 void emit_check_interrupt_reg();
 void emit_branch_test();
-#if defined(_M_X64) || defined(__x86_64__)
-bool try_emit_cached_bne_loop();
-#endif
 void emit_branch_test_out();
 void emit_branch_test_idle();
 void emit_likely_branch_test();
