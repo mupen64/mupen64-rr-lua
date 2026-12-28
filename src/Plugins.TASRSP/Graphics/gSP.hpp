@@ -126,6 +126,9 @@ constexpr u8 CANON_MTX_PUSH = 1 << 2;
 void gSP_ResetLazy();
 void gSP_BeginTask();
 void gSP_EndTask();
+void gSP_RunF3DHeadless(const u8 *rdram, u32 rdram_size, size_t &command_count, bool ultra_fast_forward);
+void gSP_RunF3DEX2Headless(
+    const u8 *rdram, u32 rdram_size, size_t &command_count, bool ultra_fast_forward, bool &switched_ucode);
 void gSP_ApplyMatrixOp(f32 modelView[32][4][4], f32 projection[4][4], f32 combined[4][4], u32 &modelViewi,
     u32 stackSize, u32 &changed, u32 &billboard, MatrixOpKind kind, u8 param, u16 index_or_count, u32 data,
     const u8 *bytes);
