@@ -21,13 +21,15 @@
 #include <unordered_map>
 #include <vector>
 
+namespace
+{
 struct Breakpoint
 {
     CoreBreakpointId id;
     CoreBreakpointCallback callback;
 };
 
-struct DebuggerState
+struct DebuggerInternal
 {
     std::shared_mutex mtx;
     std::atomic<uint32_t> breakpoint_count{0};
@@ -37,7 +39,8 @@ struct DebuggerState
     CoreBreakpointId next_breakpoint_id{0};
 };
 
-static DebuggerState g_dbg{};
+DebuggerInternal g_dbg;
+} // namespace
 
 static constexpr size_t breakpoint_filter_index(uintptr_t address)
 {

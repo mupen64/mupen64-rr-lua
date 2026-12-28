@@ -5,6 +5,7 @@
  */
 
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/Interrupt.hpp>
@@ -12,13 +13,24 @@
 #include <format>
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #else
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
+#endif
+#endif
+
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
+using dynarec::emit;
+using dynarec::state_mem;
+using x86::gpd;
+#if defined(_M_X64) || defined(__x86_64__)
+using x86::gpq;
 #endif
 #endif
 
@@ -174,7 +186,7 @@ void MTC0()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
 
 #if defined(_M_X64) || defined(__x86_64__)
-using CacheAddress = uintptr_t;
+using CacheAddress = int64_t *;
 #else
 using CacheAddress = uint32_t *;
 #endif
@@ -190,82 +202,85 @@ static uint32_t prepare_count_write()
     return count;
 }
 
-static void gen_cop0_set_pc(precomp_instr *instr)
+static void dynarec_emit_cop0_set_pc(precomp_instr *instr)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(instr));
 #else
-    mov_m32_imm32(&g_r4300.PC, reinterpret_cast<uintptr_t>(instr));
+    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), reinterpret_cast<uintptr_t>(instr));
 #endif
 }
 
-static void gen_cop0_call(void (*helper)())
+static void dynarec_emit_cop0_call(void (*helper)())
 {
 #if defined(_M_X64) || defined(__x86_64__)
     mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(helper));
     call_reg64(EAX);
 #else
-    mov_reg32_imm32(EAX, reinterpret_cast<uintptr_t>(helper));
-    call_reg32(EAX);
+    emit(Inst::kIdMov, x86::eax, reinterpret_cast<uintptr_t>(helper));
+    emit(Inst::kIdCall, x86::eax);
 #endif
 }
 
-static void gen_cop0_patch_skip(int32_t displacement)
+template <asmjit::InstId instruction> static auto dynarec_emit_cop0_jump()
 {
-#if defined(_M_X64) || defined(__x86_64__)
-    rj_patch(displacement);
-#else
-    (*inst_pointer)[displacement] = code_length - displacement - 1;
-#endif
+    const auto target = dynarec::code_label();
+    dynarec::emit_short(instruction, target);
+    return target;
 }
 
-void genmfc0()
+using dynarec::bind;
+
+void dynarec_emit_mfc0()
 {
-    if (dst->f.r.nrd == 1) // Random is unsupported.
+    if (g_recomp.dst->f.r.nrd == 1) // Random is unsupported.
     {
-        gencallinterp(reinterpret_cast<uintptr_t>(MFC0), 0);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MFC0), 0);
         return;
     }
-    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(dst->f.r.rt));
-    mov_reg32_m32(rt, &g_r4300.reg_cop0[dst->f.r.nrd]);
+    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
+#if defined(_M_X64) || defined(__x86_64__)
+    emit(Inst::kIdMovsxd, gpq(rt), state_mem(&g_r4300.reg_cop0[g_recomp.dst->f.r.nrd], 4));
+#else
+    emit(Inst::kIdMov, gpd(rt), state_mem(&g_r4300.reg_cop0[g_recomp.dst->f.r.nrd], 4));
+#endif
 }
 
-static void gen_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
+static void dynarec_emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
-    const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(dst->f.r.rt));
+    const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
     const int32_t value = allocate_register(0);
     mov_reg32_reg32(value, rt);
-    and_reg32_imm32(value, mask);
+    emit(Inst::kIdAnd, gpd(value), static_cast<int32_t>(mask));
     if (preserve)
     {
-        and_m32_imm32(target, preserve);
-        or_m32_reg32(target, value);
+        emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(preserve));
+        emit(Inst::kIdOr, state_mem(target, 4), gpd(value));
     }
     else
     {
-        mov_m32_reg32(target, value);
+        emit(Inst::kIdMov, state_mem(target, 4), gpd(value));
     }
     free_register(value);
 }
 
-void genmtc0()
+void dynarec_emit_mtc0()
 {
-    auto *const rt = reinterpret_cast<uint32_t *>(dst->f.r.rt);
-    auto *const target = &g_r4300.reg_cop0[dst->f.r.nrd];
-    switch (dst->f.r.nrd)
+    auto *const rt = reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rt);
+    auto *const target = &g_r4300.reg_cop0[g_recomp.dst->f.r.nrd];
+    switch (g_recomp.dst->f.r.nrd)
     {
     case 0: { // Index
         free_all_registers();
         simplify_access();
-        mov_eax_memoffs32(rt);
-        and_eax_imm32(0x8000003F);
-        mov_memoffs32_eax(target);
-        test_m32_imm32(target, 0x20);
-        je_rj(0);
-        const int32_t valid = code_length - 1;
-        gen_cop0_set_pc(dst);
-        gen_cop0_call(MTC0);
-        gen_cop0_patch_skip(valid);
+        emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
+        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0x8000003F));
+        emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
+        emit(Inst::kIdTest, state_mem(target, 4), 0x20);
+        const auto valid = dynarec_emit_cop0_jump<Inst::kIdJe>();
+        dynarec_emit_cop0_set_pc(g_recomp.dst);
+        dynarec_emit_cop0_call(MTC0);
+        bind(valid);
         break;
     }
     case 1:  // Random
@@ -275,13 +290,13 @@ void genmtc0()
         break;
     case 2: // EntryLo0
     case 3: // EntryLo1
-        gen_masked_cop0_write(target, 0x3FFFFFFF);
+        dynarec_emit_masked_cop0_write(target, 0x3FFFFFFF);
         break;
     case 4: // Context
-        gen_masked_cop0_write(target, 0xFF800000, 0x007FFFF0);
+        dynarec_emit_masked_cop0_write(target, 0xFF800000, 0x007FFFF0);
         break;
     case 5: // PageMask
-        gen_masked_cop0_write(target, 0x01FFE000);
+        dynarec_emit_masked_cop0_write(target, 0x01FFE000);
         break;
     case 6:    // Wired
     case 14:   // EPC
@@ -289,64 +304,61 @@ void genmtc0()
     case 18:   // WatchLo
     case 19: { // WatchHi
         const int32_t source = allocate_register(reinterpret_cast<CacheAddress>(rt));
-        mov_m32_reg32(target, source);
-        if (dst->f.r.nrd == 6) mov_m32_imm32(&core_Random, 31);
+        emit(Inst::kIdMov, state_mem(target, 4), gpd(source));
+        if (g_recomp.dst->f.r.nrd == 6) emit(Inst::kIdMov, state_mem(&core_Random, 4), 31);
         break;
     }
     case 9: // Count
-        gencallinterp(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
-        mov_memoffs32_eax(target);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(prepare_count_write), 0);
+        emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
         break;
     case 10: // EntryHi
-        gen_masked_cop0_write(target, 0xFFFFE0FF);
+        dynarec_emit_masked_cop0_write(target, 0xFFFFE0FF);
         break;
     case 11: // Compare
-        gencallinterp(reinterpret_cast<uintptr_t>(schedule_compare), 0);
-        mov_eax_memoffs32(rt);
-        mov_memoffs32_eax(target);
-        and_m32_imm32(&core_Cause, 0xFFFF7FFF);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(schedule_compare), 0);
+        emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
+        emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
+        emit(Inst::kIdAnd, state_mem(&core_Cause, 4), static_cast<int32_t>(0xFFFF7FFF));
         break;
     case 12: { // Status
         free_all_registers();
         simplify_access();
-        mov_eax_memoffs32(rt);
-        xor_reg32_m32(EAX, target);
-        and_eax_imm32(status_fr);
-        je_rj(0);
-        const int32_t unchanged = code_length - 1;
-        gen_cop0_set_pc(dst);
-        gen_cop0_call(update_fpr_mapping);
-        gen_cop0_patch_skip(unchanged);
-        mov_eax_memoffs32(rt);
-        mov_memoffs32_eax(target);
-        gen_cop0_set_pc(dst + 1);
-        gen_cop0_call(check_status_interrupts);
+        emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
+        emit(Inst::kIdXor, x86::eax, state_mem(target, 4));
+        emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(status_fr));
+        const auto unchanged = dynarec_emit_cop0_jump<Inst::kIdJe>();
+        dynarec_emit_cop0_set_pc(g_recomp.dst);
+        dynarec_emit_cop0_call(update_fpr_mapping);
+        bind(unchanged);
+        emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
+        emit(Inst::kIdMov, state_mem(target, 4), x86::eax);
+        dynarec_emit_cop0_set_pc(g_recomp.dst + 1);
+        dynarec_emit_cop0_call(check_status_interrupts);
         break;
     }
     case 13: { // Cause checks the full GPR value.
         free_all_registers();
         simplify_access();
-        mov_eax_memoffs32(rt);
-        or_reg32_m32(EAX, rt + 1);
-        jne_rj(0);
-        const int32_t invalid = code_length - 1;
-        mov_m32_imm32(target, 0);
-        jmp_imm_short(0);
-        const int32_t done = code_length - 1;
-        gen_cop0_patch_skip(invalid);
-        gen_cop0_set_pc(dst);
-        gen_cop0_call(MTC0);
-        gen_cop0_patch_skip(done);
+        emit(Inst::kIdMov, x86::eax, state_mem(rt, 4));
+        emit(Inst::kIdOr, x86::eax, state_mem(rt + 1, 4));
+        const auto invalid = dynarec_emit_cop0_jump<Inst::kIdJne>();
+        emit(Inst::kIdMov, state_mem(target, 4), 0);
+        const auto done = dynarec_emit_cop0_jump<Inst::kIdJmp>();
+        bind(invalid);
+        dynarec_emit_cop0_set_pc(g_recomp.dst);
+        dynarec_emit_cop0_call(MTC0);
+        bind(done);
         break;
     }
     case 28: // TagLo
-        gen_masked_cop0_write(target, 0x0FFFFFC0);
+        dynarec_emit_masked_cop0_write(target, 0x0FFFFFC0);
         break;
     case 29: // TagHi
-        mov_m32_imm32(target, 0);
+        emit(Inst::kIdMov, state_mem(target, 4), 0);
         break;
     default:
-        gencallinterp(reinterpret_cast<uintptr_t>(MTC0), 0);
+        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MTC0), 0);
         break;
     }
 }

@@ -29,10 +29,15 @@ static void log_shim(const wchar_t *str)
 M64RRSpec::PluginInit *g_plugin;
 const M64RRSpec::WindowingAPI *g_wsi;
 
-static void start_renderer()
+static bool start_renderer()
 {
     if (!renderer.thread) renderer.thread = std::make_unique<std::jthread>(Render_ThreadProc);
-    Render_SendMessage(RENDER_START);
+    if (Render_SendMessage(RENDER_START)) return true;
+
+    Render_SendMessage(RENDER_CLOSE);
+    renderer.thread->join();
+    renderer.thread.reset();
+    return false;
 }
 
 EXPORT void CALL M64RRGetMetadata(M64RRSpec::PluginMetadata *metadata)
@@ -78,9 +83,18 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         renderer.thread.reset();
         break;
     case M64RRSpec::Event::Type::RomOpened:
-        start_renderer();
         renderer.pending.clear();
-        draw_sink = Render_Submit;
+        draw_sink = nullptr;
+        if (start_renderer())
+        {
+            draw_sink = Render_Submit;
+        }
+#ifdef MUPEN64RR_BUILD_WIN32
+        else
+        {
+            show_renderer_error(g_plugin->main_window);
+        }
+#endif
         break;
     case M64RRSpec::Event::Type::RomClosed:
         draw_sink = nullptr;

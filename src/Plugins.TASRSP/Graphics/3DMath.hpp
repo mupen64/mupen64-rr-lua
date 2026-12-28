@@ -20,7 +20,7 @@ template <int Lane> static __m128 broadcast_lane(__m128 row)
     return _mm_shuffle_ps(row, row, _MM_SHUFFLE(Lane, Lane, Lane, Lane));
 }
 
-static void mat_mul(float m0[4][4], const float m1[4][4])
+static void mat_mul(float dst[4][4], const float m0[4][4], const float m1[4][4])
 {
     const auto row0 = _mm_loadu_ps(m0[0]);
     const auto row1 = _mm_loadu_ps(m0[1]);
@@ -33,12 +33,17 @@ static void mat_mul(float m0[4][4], const float m1[4][4])
     {
         const auto src = lhs[i];
 
-        auto row = _mm_add_ps(_mm_setzero_ps(), _mm_mul_ps(broadcast_lane<0>(src), row0));
+        auto row = _mm_mul_ps(broadcast_lane<0>(src), row0);
         row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<1>(src), row1));
         row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<2>(src), row2));
         row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<3>(src), row3));
-        _mm_storeu_ps(m0[i], row);
+        _mm_storeu_ps(dst[i], row);
     }
+}
+
+static void mat_mul(float m0[4][4], const float m1[4][4])
+{
+    mat_mul(m0, m0, m1);
 }
 
 static inline void store_vec3(float *v, __m128 value)

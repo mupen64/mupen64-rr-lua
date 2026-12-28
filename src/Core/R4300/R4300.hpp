@@ -10,7 +10,6 @@
 #define VR_PROFILE (1)
 #endif
 
-#include <R4300/Recomp.hpp>
 #include <Memory/Summercart.hpp>
 #include <Memory/TLB.hpp>
 #include <R4300/Rom.hpp>
@@ -24,9 +23,44 @@
 #include <mutex>
 #include <string_view>
 
+struct precomp_instr;
+struct precomp_block;
+
 struct R4300State
 {
     R4300State();
+
+    // NOTE: These are kept together for cache locality!
+    alignas(64) precomp_instr *PC{};
+    int64_t local_rs{};
+    int64_t local_rt{};
+    uint64_t *rdword{};
+    uint32_t last_addr{};
+    uint32_t next_interrupt{};
+    uint32_t skip_jump{};
+    uint32_t address{};
+    uint8_t delay_slot{};
+    bool interpcore{};
+    std::atomic<bool> stop{};
+    bool beq_ignore_jmp{};
+
+    alignas(64) int64_t reg[32]{};
+    uint32_t reg_cop0[32]{};
+    int64_t hi{};
+    int64_t lo{};
+    int32_t local_rs32{};
+    int32_t local_rt32{};
+    uint32_t jump_target{};
+    uint32_t jump_to_address{};
+    precomp_block *actual{};
+    uint32_t word{};
+    unsigned char byte{};
+    uint16_t hword{};
+    uint64_t dword{};
+    uint8_t dynacore{};
+    bool llbit{};
+    bool dynarec_interp{};
+    bool fast_memory{};
 
     std::atomic<CoreSpeedMode> desired_speed_mode{CoreSpeedMode::Normal};
     std::atomic<CoreSpeedMode> effective_speed_mode{CoreSpeedMode::Normal};
@@ -38,9 +72,6 @@ struct R4300State
     bool frame_counted{false};
     size_t rcp_counter{0};
 
-    // Lock to prevent emu state change race conditions.
-    std::recursive_mutex emu_mutex;
-    bool beq_ignore_jmp{};
     volatile bool emu_launched{};
     volatile bool emu_paused{};
     volatile bool core_executing{};
@@ -48,18 +79,6 @@ struct R4300State
     std::atomic<int32_t> wait_counter{0};
     CoreSystemType sys_type{};
 
-    uint32_t dynacore{};
-    uint32_t interpcore{};
-    int32_t stop{};
-    int32_t llbit{};
-    int64_t reg[32]{};
-    int64_t hi{};
-    int64_t lo{};
-    int64_t local_rs{};
-    int64_t local_rt{};
-    int32_t local_rs32{};
-    int32_t local_rt32{};
-    uint32_t reg_cop0[32]{};
     float *reg_cop1_simple[32]{};
     double *reg_cop1_double[32]{};
     int32_t reg_cop1_fgr_32[32]{};
@@ -74,16 +93,11 @@ struct R4300State
     tlb tlb_e[32]{};
     uint32_t tlb_lut_r[0x100000]{};
     uint32_t tlb_lut_w[0x100000]{};
-    uint32_t jump_target{};
-    uint32_t delay_slot{};
-    uint32_t skip_jump{};
-    uint32_t dyna_interp{};
-    uint32_t last_addr{};
     uint64_t debug_count{};
 
     struct InterruptEvent
     {
-        int32_t type;
+        uint16_t type;
         uint32_t count;
         InterruptEvent *next;
     };
@@ -93,24 +107,19 @@ struct R4300State
         static constexpr size_t pool_size = 128;
         InterruptEvent *queue{};
         InterruptEvent pool[pool_size]{};
-        size_t free_stack[pool_size]{};
-        size_t free_head{};
-        int32_t special_done{};
         uint32_t last_vi_origin{};
+        uint8_t free_stack[pool_size]{};
+        uint8_t free_head{};
+        bool special_done{};
     } interrupts;
 
-    uint32_t next_interrupt{};
-    uint32_t CIC_Chip{};
     uint32_t next_vi{};
-    int32_t vi_field{};
+    uint8_t CIC_Chip{};
+    bool vi_field{};
 
-    precomp_instr *PC{};
-    uint32_t interp_addr{};
     uint32_t vr_op{};
     char invalid_code[0x100000]{};
     precomp_block *blocks[0x100000]{};
-    precomp_block *actual{};
-    uint32_t jump_to_address{};
 
     struct
     {
@@ -134,7 +143,7 @@ struct R4300State
     CoreDPCReg dpc_register{};
     CoreDPSReg dps_register{};
 
-    alignas(16) uint32_t rdram[0x800000 / 4]{};
+    alignas(4096) uint32_t rdram[0x800000 / 4]{};
     uint8_t *rdramb = reinterpret_cast<uint8_t *>(rdram);
     uint8_t sram[0x8000]{};
     uint8_t flashram[0x20000]{};
@@ -146,14 +155,6 @@ struct R4300State
     unsigned char *SP_IMEMb = reinterpret_cast<unsigned char *>(SP_IMEM);
     uint32_t PIF_RAM[0x40 / 4]{};
     unsigned char *PIF_RAMb = reinterpret_cast<unsigned char *>(PIF_RAM);
-
-    int32_t fast_memory{};
-    uint32_t address{};
-    uint32_t word{};
-    unsigned char byte{};
-    uint16_t hword{};
-    uint64_t dword{};
-    uint64_t *rdword{};
 
     void (*readmem[0x10000])(){};
     void (*readmemb[0x10000])(){};
@@ -183,21 +184,21 @@ struct R4300State
         uint32_t unmapped_value{};
         CoreFBInfo framebuffer_infos[6]{};
         char framebuffer_read[0x800]{};
-        int32_t first_framebuffer_setting{};
+        bool first_framebuffer_setting{};
         uint32_t rom_last_write{};
     } memory;
 
     // Number of VIs since the last input poll.
     size_t lag_count{};
-    int32_t previous_controller_channel{999};
+    uint8_t previous_controller_channel{UINT8_MAX};
 
     struct
     {
-        int32_t use_flashram{};
-        int32_t mode{};
         uint64_t status{};
         uint32_t erase_offset{};
         uint32_t write_pointer{};
+        int8_t use_flashram{};
+        uint8_t mode{};
     } flashram_state;
 
     struct
@@ -211,15 +212,16 @@ struct R4300State
     std::FILE *sram_file{};
     std::FILE *fram_file{};
     std::FILE *mpak_file{};
+
+    std::recursive_mutex emu_mutex;
 };
 
 extern R4300State g_r4300;
 
-void pure_interpreter();
 void jump_to_func();
 void update_count();
 uint32_t peek_count();
-int32_t check_cop1_unusable();
+void raise_cop1_unusable();
 void critical_stop(std::string_view message = "Unknown error");
 
 CoreResult vr_reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);

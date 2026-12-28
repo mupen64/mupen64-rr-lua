@@ -17,7 +17,7 @@
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 
 void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writable)

@@ -171,12 +171,21 @@ function(mupen64rr_copy_mingw_runtime target)
     string(REGEX REPLACE "-g\\+\\+.*$" "" _mingw_prefix "${_compiler_name}")
     set(_mingw_bindir "/usr/${_mingw_prefix}/bin")
 
+    set(_mingw_runtime_dlls
+        "${_mingw_bindir}/libstdc++-6.dll"
+        "${_mingw_bindir}/libwinpthread-1.dll"
+    )
+    foreach(_libgcc_name libgcc_s_seh-1.dll libgcc_s_dw2-1.dll libgcc_s_sjlj-1.dll)
+        if(EXISTS "${_mingw_bindir}/${_libgcc_name}")
+            list(PREPEND _mingw_runtime_dlls "${_mingw_bindir}/${_libgcc_name}")
+            break()
+        endif()
+    endforeach()
+
     add_custom_command(
         TARGET "${target}" POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${_mingw_bindir}/libgcc_s_seh-1.dll"
-        "${_mingw_bindir}/libstdc++-6.dll"
-        "${_mingw_bindir}/libwinpthread-1.dll"
+        ${_mingw_runtime_dlls}
         "$<TARGET_FILE_DIR:${target}>"
         VERBATIM
     )
@@ -244,11 +253,6 @@ include(Catch)
 
 # Avoid "lib" prefixes for plugins (e.g. libTASVideo.dll instead of TASVideo.dll).
 set(CMAKE_SHARED_MODULE_PREFIX "")
-
-# if(WIN32)
-#     # Use UTF-16 versions of functions
-#     add_compile_definitions(UNICODE _UNICODE)
-# endif()
 
 if(MSVC)
     # Include linker options to:

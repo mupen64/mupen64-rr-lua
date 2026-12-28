@@ -149,7 +149,6 @@ inline HWND create_impl(const SettingsListviewContext &ctx)
     lvgroup.cbSize = sizeof(LVGROUP);
     lvgroup.mask = LVGF_HEADER | LVGF_GROUPID;
     // TODO: Make groups collapsible
-    // lvgroup.state = LVGS_COLLAPSIBLE;
 
     for (const auto &pair : ctx.groups)
     {

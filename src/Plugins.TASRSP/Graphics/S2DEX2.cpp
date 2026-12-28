@@ -19,8 +19,8 @@ void S2DEX2_Init()
     // Set GeometryMode flags
     GBI_InitFlags(F3DEX2);
 
-    DrawList_StateChanged();
     gSP.geometryMode = 0;
+    Draw_StateDelta(StateDeltaKind::GeometryMode, 0, 0, 0);
 
     GBI.PCStackSize = 18;
 

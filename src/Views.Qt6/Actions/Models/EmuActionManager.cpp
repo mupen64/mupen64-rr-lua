@@ -10,6 +10,7 @@
 #include "Models/EmuShortcut.hpp"
 #include "EmuShortcutModel.hpp"
 #include "EmuShortcutTracker.hpp"
+#include "Logging.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -222,7 +223,7 @@ QStringList EmuActionManager::remove(const QString &filter)
 {
     if (!isValidKey(filter, true))
     {
-        qWarning() << "EmuActionManager: invalid filter" << filter;
+        qCWarning(Logging::lcView) << "EmuActionManager: invalid filter" << filter;
         return {};
     }
 
@@ -244,7 +245,8 @@ QStringList EmuActionManager::remove(const QString &filter)
     if (removed.isEmpty())
     {
         // special case: you tried to remove the app menu
-        if (filter == AppKey) qWarning() << "EmuActionManager: the" << AppKey << "menu can't be removed";
+        if (filter == AppKey)
+            qCWarning(Logging::lcView) << "EmuActionManager: the" << AppKey << "menu can't be removed";
         return {};
     }
 
@@ -319,7 +321,7 @@ QStringList EmuActionManager::match(const QString &filter) const
 {
     if (!isValidKey(filter, true))
     {
-        qWarning() << "EmuActionManager: invalid filter" << filter;
+        qCWarning(Logging::lcView) << "EmuActionManager: invalid filter" << filter;
         return {};
     }
     QStringList keys;
@@ -377,7 +379,7 @@ void EmuActionManager::appendElement(QQmlListProperty<EmuActionElement> *list, E
     auto *self = static_cast<EmuActionManager *>(list->object);
     if (self->m_ready)
     {
-        qWarning() << "EmuActionManager: elements can't be appended after startup; use add()";
+        qCWarning(Logging::lcView) << "EmuActionManager: elements can't be appended after startup; use add()";
         return;
     }
     if (element) self->m_elements.append(element);
@@ -402,15 +404,16 @@ bool EmuActionManager::canRegister(const QList<EmuMenu *> &items) const
         const QString key = item->key();
         if (!isValidKey(key, false))
         {
-            qWarning() << "EmuActionManager: invalid key" << key;
+            qCWarning(Logging::lcView) << "EmuActionManager: invalid key" << key;
             return false;
         }
         if (m_itemsByKey.contains(key) || pending.contains(key))
         {
             if (key == AppKey)
-                qWarning() << "EmuActionManager:" << AppKey << "is registered implicitly and must not be declared";
+                qCWarning(Logging::lcView)
+                    << "EmuActionManager:" << AppKey << "is registered implicitly and must not be declared";
             else
-                qWarning() << "EmuActionManager: key" << key << "is already registered";
+                qCWarning(Logging::lcView) << "EmuActionManager: key" << key << "is already registered";
             return false;
         }
 
@@ -419,13 +422,13 @@ bool EmuActionManager::canRegister(const QList<EmuMenu *> &items) const
         const bool isAction = qobject_cast<const EmuAction *>(item) != nullptr;
         if (isAction && parentKey.isEmpty())
         {
-            qWarning() << "EmuActionManager: action" << key << "must be inside a menu";
+            qCWarning(Logging::lcView) << "EmuActionManager: action" << key << "must be inside a menu";
             return false;
         }
         // The app menu's children are the menu bar's menus, and a menu bar can't hold actions.
         if (isAction && parentKey == AppKey)
         {
-            qWarning() << "EmuActionManager: action" << key << "can't be directly under" << AppKey;
+            qCWarning(Logging::lcView) << "EmuActionManager: action" << key << "can't be directly under" << AppKey;
             return false;
         }
 
@@ -443,12 +446,14 @@ bool EmuActionManager::canRegister(const QList<EmuMenu *> &items) const
             }
             else
             {
-                qWarning() << "EmuActionManager:" << key << "is declared before its parent menu" << parentKey;
+                qCWarning(Logging::lcView)
+                    << "EmuActionManager:" << key << "is declared before its parent menu" << parentKey;
                 return false;
             }
             if (parentIsAction)
             {
-                qWarning() << "EmuActionManager:" << key << "is under" << parentKey << "which is an action";
+                qCWarning(Logging::lcView)
+                    << "EmuActionManager:" << key << "is under" << parentKey << "which is an action";
                 return false;
             }
         }
@@ -466,8 +471,8 @@ void EmuActionManager::registerItem(EmuMenu *item)
         for (EmuAction *other : std::as_const(m_actions))
         {
             if (anyConflict(action->defaultShortcuts(), other->defaultShortcuts()))
-                qWarning() << "EmuActionManager: default shortcuts of" << action->key() << "conflict with"
-                           << other->key();
+                qCWarning(Logging::lcView)
+                    << "EmuActionManager: default shortcuts of" << action->key() << "conflict with" << other->key();
         }
         m_actions.append(action);
         loadShortcuts(action);
@@ -494,7 +499,7 @@ EmuMenuModel *EmuActionManager::menuModel(const QString &key)
         menu = find(key);
         if (!menu || qobject_cast<const EmuAction *>(menu))
         {
-            qWarning() << "EmuActionManager: no menu" << key << "to model";
+            qCWarning(Logging::lcView) << "EmuActionManager: no menu" << key << "to model";
             return nullptr;
         }
     }
@@ -512,7 +517,7 @@ EmuMenuModel *EmuActionManager::menuBarModel(const QString &rootKey)
     const EmuMenu *root = find(rootKey);
     if (!root || qobject_cast<const EmuAction *>(root))
     {
-        qWarning() << "EmuActionManager: no menu" << rootKey << "to model as a menu bar";
+        qCWarning(Logging::lcView) << "EmuActionManager: no menu" << rootKey << "to model as a menu bar";
         return nullptr;
     }
     if (EmuMenuModel *model = m_barModels.value(root, nullptr)) return model;

@@ -28,7 +28,15 @@
 #include <unordered_map>
 #include <utility>
 
-static std::unordered_map<std::filesystem::path, std::pair<uint8_t *, size_t>> rom_cache;
+namespace
+{
+struct RomInternal
+{
+    std::unordered_map<std::filesystem::path, std::pair<uint8_t *, size_t>> cache;
+};
+
+RomInternal g_romi;
+} // namespace
 
 std::string rom_country_code_to_country_name(uint16_t country_code)
 {
@@ -174,11 +182,11 @@ bool rom_load(std::filesystem::path path)
         g_ctx.rom = g_r4300.rom.data = nullptr;
     }
 
-    if (rom_cache.contains(path))
+    if (g_romi.cache.contains(path))
     {
         g_core->log_info("[Core] Loading cached ROM...");
-        g_ctx.rom = g_r4300.rom.data = (unsigned char *)malloc(rom_cache[path].second);
-        memcpy(g_r4300.rom.data, rom_cache[path].first, rom_cache[path].second);
+        g_ctx.rom = g_r4300.rom.data = (unsigned char *)malloc(g_romi.cache[path].second);
+        memcpy(g_r4300.rom.data, g_romi.cache[path].first, g_romi.cache[path].second);
         return true;
     }
 
@@ -262,13 +270,13 @@ bool rom_load(std::filesystem::path path)
 
     g_r4300.sys_type = rom_system_type_for_country_code(g_r4300.rom.header.Country_code);
 
-    if (rom_cache.size() < g_core->cfg->rom_cache_size)
+    if (g_romi.cache.size() < g_core->cfg->rom_cache_size)
     {
         g_core->log_info(std::format(
-            "[Core] Putting ROM in cache... ({}/{} full)\n", rom_cache.size(), g_core->cfg->rom_cache_size));
+            "[Core] Putting ROM in cache... ({}/{} full)\n", g_romi.cache.size(), g_core->cfg->rom_cache_size));
         auto data = (uint8_t *)malloc(taille);
         memcpy(data, g_r4300.rom.data, taille);
-        rom_cache[path] = std::make_pair(data, taille);
+        g_romi.cache[path] = std::make_pair(data, taille);
     }
 
     return true;

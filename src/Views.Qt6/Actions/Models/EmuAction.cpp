@@ -5,6 +5,7 @@
  */
 
 #include "Models/EmuAction.hpp"
+#include "Logging.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -125,7 +126,7 @@ void EmuAction::appendShortcut(QQmlListProperty<EmuShortcut> *list, EmuShortcut 
     EmuAction *self = listOwner(list);
     if (!shortcut)
     {
-        qWarning() << "EmuAction: ignoring null shortcut appended to" << self->key();
+        qCWarning(Logging::lcView) << "EmuAction: ignoring null shortcut appended to" << self->key();
         return;
     }
     self->attachShortcut(shortcut);
@@ -158,7 +159,7 @@ void EmuAction::replaceShortcut(QQmlListProperty<EmuShortcut> *list, qsizetype i
     if (index < 0 || index >= self->m_shortcuts.size()) return;
     if (!shortcut)
     {
-        qWarning() << "EmuAction: ignoring null shortcut assigned to" << self->key();
+        qCWarning(Logging::lcView) << "EmuAction: ignoring null shortcut assigned to" << self->key();
         return;
     }
     EmuShortcut *old = self->m_shortcuts[index];
@@ -228,7 +229,7 @@ void EmuAction::appendDefaultShortcut(QQmlListProperty<EmuShortcut> *list, EmuSh
     EmuAction *self = listOwner(list);
     if (!shortcut)
     {
-        qWarning() << "EmuAction: ignoring null default shortcut appended to" << self->key();
+        qCWarning(Logging::lcView) << "EmuAction: ignoring null default shortcut appended to" << self->key();
         return;
     }
     // Watched too, since a declared default's bindings may be evaluated after it is appended.

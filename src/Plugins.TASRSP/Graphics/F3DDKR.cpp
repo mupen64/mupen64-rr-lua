@@ -73,14 +73,29 @@ void F3DDKR_MoveWord(u32 w0, u32 w1)
     switch (_SHIFTR(w0, 0, 8))
     {
     case 0x02:
-        gSP.matrix.billboard = w1 & 1;
+        gSPSetBillboard(w1 & 1);
         break;
     case 0x0A:
-        gSP.matrix.modelViewi = _SHIFTR(w1, 6, 2);
-        gSP.changed |= CHANGED_MATRIX;
+        gSPSetModelViewIndex(_SHIFTR(w1, 6, 2));
         break;
     default:
         F3D_MoveWord(w0, w1);
+        break;
+    }
+}
+
+void F3DDKR_MoveWord_Headless(u32 w0, u32 w1)
+{
+    switch (_SHIFTR(w0, 0, 8))
+    {
+    case 0x02:
+        gSPSetBillboard(w1 & 1);
+        break;
+    case 0x0A:
+        gSPSetModelViewIndex(_SHIFTR(w1, 6, 2));
+        break;
+    default:
+        F3D_MoveWord_Headless(w0, w1);
         break;
     }
 }

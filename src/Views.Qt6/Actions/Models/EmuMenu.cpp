@@ -5,6 +5,7 @@
  */
 
 #include "Models/EmuMenu.hpp"
+#include "Logging.hpp"
 
 #include <QDebug>
 
@@ -19,7 +20,7 @@ void EmuMenu::setKey(const QString &key)
     // The manager indexes items by key, so a key can't change once declared.
     if (!m_key.isEmpty())
     {
-        qWarning() << "EmuMenu: refusing to change key" << m_key << "to" << key;
+        qCWarning(Logging::lcView) << "EmuMenu: refusing to change key" << m_key << "to" << key;
         return;
     }
     m_key = key;

@@ -6,7 +6,7 @@
 
 #include "Core/API.hpp"
 #include "Core/Types.hpp"
-#include "R4300/Recomp.hpp"
+#include "R4300/BlockCache.hpp"
 #include <Core.hpp>
 
 #include <Memory/Memory.hpp>
@@ -43,11 +43,6 @@ static void log_dummy(std::string_view)
 CoreResult core_create(CoreParams *params, CoreCtx **ctx)
 {
     g_core = params;
-
-    // if (!g_core->io_service)
-    // {
-    //     return CoreResult::IN_MissingComponent;
-    // }
 
     if (!g_core->log_trace)
     {

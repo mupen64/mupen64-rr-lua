@@ -26,6 +26,8 @@
 namespace BuiltinTAS::TASInput_Qt6
 {
 
+Q_LOGGING_CATEGORY(lcTASInput, "mupen64.tasinput")
+
 M64RRSpec::PluginInit *g_plugin = nullptr;
 std::array<PortInput, 4> g_port_inputs;
 

@@ -117,12 +117,27 @@ struct gSPInfo : SPDrawState
 
 extern gSPInfo gSP;
 
+enum class MatrixOpKind : u8;
+
+constexpr u8 CANON_MTX_PROJECTION = 1 << 0;
+constexpr u8 CANON_MTX_LOAD = 1 << 1;
+constexpr u8 CANON_MTX_PUSH = 1 << 2;
+
+void gSP_ResetLazy();
+void gSP_BeginTask();
+void gSP_EndTask();
+void gSP_ApplyMatrixOp(f32 modelView[32][4][4], f32 projection[4][4], f32 combined[4][4], u32 &modelViewi,
+    u32 stackSize, u32 &changed, u32 &billboard, MatrixOpKind kind, u8 param, u16 index_or_count, u32 data,
+    const u8 *bytes);
+
 void gSPLoadUcodeEx(u32 uc_start, u32 uc_dstart, u16 uc_dsize);
 void gSPNoOp();
 void gSPMatrix(u32 matrix, u8 param);
 void gSPDMAMatrix(u32 matrix, u8 index, u8 multiply);
-void gSPViewport(u32 v);
+void gSPViewport(u32 v, bool f3dex3 = false);
 void gSPForceMatrix(u32 mptr);
+void gSPSetBillboard(u32 billboard);
+void gSPSetModelViewIndex(u32 index);
 void gSPLight(u32 l, s32 n);
 void gSPLookAt(u32 l);
 void gSPVertex(u32 v, u32 n, u32 v0);

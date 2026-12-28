@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "R4300/Recomp.hpp"
+#include "Dynarec.hpp"
 #include <R4300/Exception.hpp>
+#include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Macros.hpp>
 #include <cstdint>
 
@@ -49,7 +51,7 @@ void TLB_refill_exception(uint32_t address, int32_t w)
     if (core_Status & 0x2) // Test de EXL
     {
         if (g_r4300.interpcore)
-            g_r4300.interp_addr = 0x80000180;
+            g_pure_interpreter.address = 0x80000180;
         else
             jump_to(0x80000180);
         if (g_r4300.delay_slot == 1 || g_r4300.delay_slot == 3)
@@ -67,7 +69,7 @@ void TLB_refill_exception(uint32_t address, int32_t w)
                 core_EPC = address;
         }
         else
-            core_EPC = g_r4300.interp_addr;
+            core_EPC = g_pure_interpreter.address;
 
         core_Cause &= ~0x80000000;
         core_Status |= 0x2; // EXL=1
@@ -83,14 +85,14 @@ void TLB_refill_exception(uint32_t address, int32_t w)
         if (usual_handler)
         {
             if (g_r4300.interpcore)
-                g_r4300.interp_addr = 0x80000180;
+                g_pure_interpreter.address = 0x80000180;
             else
                 jump_to(0x80000180);
         }
         else
         {
             if (g_r4300.interpcore)
-                g_r4300.interp_addr = 0x80000000;
+                g_pure_interpreter.address = 0x80000000;
             else
                 jump_to(0x80000000);
         }
@@ -107,25 +109,25 @@ void TLB_refill_exception(uint32_t address, int32_t w)
     if (w != 2) core_EPC -= 4;
 
     if (g_r4300.interpcore)
-        g_r4300.last_addr = g_r4300.interp_addr;
+        g_r4300.last_addr = g_pure_interpreter.address;
     else
         g_r4300.last_addr = g_r4300.PC->addr;
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_r4300.dynacore)
     {
-        dyna_jump();
-        if (!g_r4300.dyna_interp) g_r4300.delay_slot = 0;
+        dynarec_jump();
+        if (!g_r4300.dynarec_interp) g_r4300.delay_slot = 0;
     }
 #endif
 
-    if (!g_r4300.dynacore || g_r4300.dyna_interp)
+    if (!g_r4300.dynacore || g_r4300.dynarec_interp)
     {
-        g_r4300.dyna_interp = 0;
+        g_r4300.dynarec_interp = 0;
         if (g_r4300.delay_slot)
         {
-            if (g_r4300.interp_addr)
-                g_r4300.skip_jump = g_r4300.interp_addr;
+            if (g_pure_interpreter.address)
+                g_r4300.skip_jump = g_pure_interpreter.address;
             else
                 g_r4300.skip_jump = g_r4300.PC->addr;
             g_r4300.next_interrupt = 0;
@@ -162,7 +164,7 @@ void exception_general()
     if (!g_r4300.interpcore)
         core_EPC = g_r4300.PC->addr;
     else
-        core_EPC = g_r4300.interp_addr;
+        core_EPC = g_pure_interpreter.address;
 
     // g_core->log_error("exception, Cause: {:#06x} EPC: {:#06x} \n", Cause, EPC);
 
@@ -182,8 +184,8 @@ void exception_general()
     // exception handler is always at 0x80000180, continue there
     if (g_r4300.interpcore)
     {
-        g_r4300.interp_addr = 0x80000180;
-        g_r4300.last_addr = g_r4300.interp_addr;
+        g_pure_interpreter.address = 0x80000180;
+        g_r4300.last_addr = g_pure_interpreter.address;
     }
     else
     {
@@ -193,17 +195,17 @@ void exception_general()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_r4300.dynacore)
     {
-        dyna_jump();
-        if (!g_r4300.dyna_interp) g_r4300.delay_slot = 0;
+        dynarec_jump();
+        if (!g_r4300.dynarec_interp) g_r4300.delay_slot = 0;
     }
 #endif
-    if (!g_r4300.dynacore || g_r4300.dyna_interp)
+    if (!g_r4300.dynacore || g_r4300.dynarec_interp)
     {
-        g_r4300.dyna_interp = 0;
+        g_r4300.dynarec_interp = 0;
         if (g_r4300.delay_slot)
         {
             if (g_r4300.interpcore)
-                g_r4300.skip_jump = g_r4300.interp_addr;
+                g_r4300.skip_jump = g_pure_interpreter.address;
             else
                 g_r4300.skip_jump = g_r4300.PC->addr;
             g_r4300.next_interrupt = 0;

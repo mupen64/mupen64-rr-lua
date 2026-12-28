@@ -9,8 +9,8 @@
 #include "Macros.hpp"
 #include <cmath>
 
-extern float largest_denormal_float;
-extern double largest_denormal_double;
+inline constexpr float largest_denormal_float = 1.1754942106924411e-38f;
+inline constexpr double largest_denormal_double = 2.225073858507201e-308;
 
 void fail_float_input();
 void fail_float_input_arg(double x);
@@ -50,31 +50,12 @@ void fail_float_convert();
         }                                                                                                              \
     } while (0)
 
-#ifdef _M_X64
 #define CHECK_CONVERT_EXCEPTIONS()                                                                                     \
     do                                                                                                                 \
     {                                                                                                                  \
-        if (g_core->cfg->float_exception_emulation)                                                                    \
+        if (g_core->cfg->float_exception_emulation && conversion_failed())                                             \
         {                                                                                                              \
-            if (fetestexcept(FE_ALL_EXCEPT & (~FE_INEXACT)))                                                           \
-            {                                                                                                          \
-                fail_float_convert();                                                                                  \
-                return;                                                                                                \
-            }                                                                                                          \
+            fail_float_convert();                                                                                      \
+            return;                                                                                                    \
         }                                                                                                              \
     } while (0)
-#else
-#define CHECK_CONVERT_EXCEPTIONS()                                                                                     \
-    do                                                                                                                 \
-    {                                                                                                                  \
-        if (g_core->cfg->float_exception_emulation)                                                                    \
-        {                                                                                                              \
-            int16_t x87_status_word = read_x87_status_word();                                                          \
-            if (x87_status_word & 1)                                                                                   \
-            {                                                                                                          \
-                fail_float_convert();                                                                                  \
-                return;                                                                                                \
-            }                                                                                                          \
-        }                                                                                                              \
-    } while (0)
-#endif

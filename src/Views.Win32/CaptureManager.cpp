@@ -324,8 +324,8 @@ bool stop_capture_impl()
     return video_ok;
 }
 
-bool start_capture_impl(
-    std::filesystem::path path, Config::EncoderType encoder_type, const bool ask_for_capture_settings)
+bool start_capture_sync(
+    const std::filesystem::path &path, Config::EncoderType encoder_type, const bool ask_for_capture_settings)
 {
     if (!check_readscreen_available())
     {
@@ -401,7 +401,7 @@ void start_capture(std::filesystem::path path, Config::EncoderType encoder_type,
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
-        const auto result = start_capture_impl(path, encoder_type, ask_for_capture_settings);
+        const auto result = start_capture_sync(path, encoder_type, ask_for_capture_settings);
         if (callback)
         {
             callback(result);

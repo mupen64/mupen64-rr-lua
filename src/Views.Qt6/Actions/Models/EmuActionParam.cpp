@@ -5,6 +5,7 @@
  */
 
 #include "Models/EmuActionParam.hpp"
+#include "Logging.hpp"
 
 #include <functional>
 #include <utility>
@@ -19,7 +20,7 @@ QJSValue callWithInput(const QJSValue &fn, QStringView input, const char *what)
     QJSValue result = fn.call({QJSValue(input.toString())});
     if (result.isError())
     {
-        qWarning().noquote() << "EmuActionParam:" << what << "threw:" << result.toString();
+        qCWarning(Logging::lcView).noquote() << "EmuActionParam:" << what << "threw:" << result.toString();
         return {};
     }
     return result;
@@ -29,7 +30,8 @@ QJSValue callWithInput(const QJSValue &fn, QStringView input, const char *what)
 bool isUsableFunction(const QJSValue &value, const char *what)
 {
     if (value.isCallable()) return true;
-    if (!value.isUndefined() && !value.isNull()) qWarning() << "EmuActionParam:" << what << "is not a function";
+    if (!value.isUndefined() && !value.isNull())
+        qCWarning(Logging::lcView) << "EmuActionParam:" << what << "is not a function";
     return false;
 }
 } // namespace

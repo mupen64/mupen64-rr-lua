@@ -6,24 +6,31 @@
 
 #pragma once
 
-// Must match the backend CMake selects (see src/Core/CMakeLists.txt).
-#if defined(_M_X64) || defined(__x86_64__)
-#include <R4300/x86_64/Assemble.hpp>
-#elif defined(_M_IX86) || defined(__i386__)
-#include <R4300/x86/Assemble.hpp>
-#elif defined(MUPEN64RR_ENABLE_DYNAREC)
-#error "No dynarec backend exists for this architecture; build with MUPEN64RR_ENABLE_DYNAREC=OFF."
-#else
-// Interpreter-only build on a non-x86 host: nothing reads these fields, but
-// precomp_instr must still have a member of this type. Recomp.cpp does write
-// need_map unconditionally, so the field has to exist.
-typedef struct
-{
-    int32_t need_map;
-} reg_cache_struct;
-#endif
+#include <cstdint>
 
-typedef struct _precomp_instr
+// The interpreters and dynarecs share these records. Keep their per-host
+// layout independent of the assembler and code generation interfaces.
+struct reg_cache_struct
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    static constexpr int32_t register_count = 9;
+    static constexpr int32_t xmm_register_count = 12;
+    int64_t *needed_registers[register_count]; // One full guest value per cached host register.
+    uint8_t needed_xmm[xmm_register_count];    // 0=none, 1..32=single(0..31), 33..64=double(0..31)
+    unsigned char jump_wrapper[register_count * 13 + xmm_register_count * 16 + 64];
+    inline int64_t *&needed_register(int32_t host);
+#elif defined(_M_IX86) || defined(__i386__)
+    void *needed_registers[8];
+    void *&needed_register(int32_t host) { return needed_registers[host]; }
+    unsigned char jump_wrapper[62];
+#endif
+    bool need_map;
+#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+    bool need_cop1_check;
+#endif
+};
+
+struct precomp_instr
 {
     void (*ops)();
 
@@ -65,13 +72,13 @@ typedef struct _precomp_instr
     } f;
 
     uintptr_t addr;
-    uintptr_t local_addr;
+    uint32_t local_addr;
+    uint32_t src;
     reg_cache_struct reg_cache_infos;
     void (*s_ops)();
-    uintptr_t src;
-} precomp_instr;
+};
 
-typedef struct _precomp_block
+struct precomp_block
 {
     precomp_instr *block;
     uintptr_t start;
@@ -81,17 +88,8 @@ typedef struct _precomp_block
     uint32_t max_code_length;
     void *jumps_table;
     int32_t jumps_number;
+#if defined(_M_X64) || defined(__x86_64__)
+    int32_t interrupt_delivery_offset; // Zero until this block emits an interrupt delivery routine.
+#endif
     uint64_t hash;
-} precomp_block;
-
-void recompile_block(int32_t *source, precomp_block *block, uint32_t func);
-void init_block(int32_t *source, precomp_block *block);
-void recompile_opcode();
-bool delay_slot_is_nop();
-void prefetch_opcode(uint32_t op);
-void dyna_jump();
-void dyna_start(void (*code)());
-void dyna_stop();
-void vr_recompile(uint32_t addr);
-
-extern precomp_instr *dst;
+};

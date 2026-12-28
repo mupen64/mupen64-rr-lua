@@ -21,7 +21,6 @@ class PluginLoadFailed : std::runtime_error
   public:
     using std::runtime_error::runtime_error;
 };
-
 /**
  * @brief A plugin. It may be built-in or dynamically loaded.
  */
@@ -118,13 +117,3 @@ class PluginSet
     Plugin m_input;
     Plugin m_rsp;
 };
-
-// namespace PluginUtil
-// {
-// bool load_plugins();
-// void initiate_plugins(CoreCtx *CoreCtx, CoreParams &CoreParams);
-// void start_plugins(CoreParams &CoreParams);
-// void stop_plugins();
-// void get_plugin_names(char *video, char *audio, char *input, char *rsp);
-// void send_event(M64RRSpec::Event event);
-// } // namespace PluginUtil

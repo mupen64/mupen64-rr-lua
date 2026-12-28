@@ -928,7 +928,6 @@ static void render_thread_proc(const std::stop_token &stop)
 static CoreResult init_core()
 {
     g_main_ctx.core.cfg = &g_config.core;
-    // g_main_ctx.core.io_service = &g_main_ctx.io_service;
     g_main_ctx.core.callbacks = {};
     g_main_ctx.core.callbacks.vi = [](const auto &...) {
         PluginUtil::update_screen();

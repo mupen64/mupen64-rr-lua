@@ -5,6 +5,7 @@
  */
 
 #include "Models/EmuActionRepeater.hpp"
+#include "Logging.hpp"
 
 #include <utility>
 
@@ -23,12 +24,12 @@ void EmuActionRepeater::setModel(int model)
     if (m_model == model) return;
     if (m_locked)
     {
-        qWarning() << "EmuActionRepeater: model can't change after the component completes";
+        qCWarning(Logging::lcView) << "EmuActionRepeater: model can't change after the component completes";
         return;
     }
     if (model < 0)
     {
-        qWarning() << "EmuActionRepeater: negative model" << model << "treated as 0";
+        qCWarning(Logging::lcView) << "EmuActionRepeater: negative model" << model << "treated as 0";
         model = 0;
     }
     m_model = model;
@@ -45,7 +46,7 @@ void EmuActionRepeater::setDelegate(QQmlComponent *delegate)
     if (m_delegate == delegate) return;
     if (m_locked)
     {
-        qWarning() << "EmuActionRepeater: delegate can't change after the component completes";
+        qCWarning(Logging::lcView) << "EmuActionRepeater: delegate can't change after the component completes";
         return;
     }
     m_delegate = delegate;
@@ -75,12 +76,12 @@ void EmuActionRepeater::instantiate()
     if (m_model == 0) return;
     if (!m_delegate)
     {
-        qWarning() << "EmuActionRepeater: no delegate to instantiate";
+        qCWarning(Logging::lcView) << "EmuActionRepeater: no delegate to instantiate";
         return;
     }
     if (!m_delegate->isReady())
     {
-        qWarning() << "EmuActionRepeater: delegate isn't ready:" << m_delegate->errorString();
+        qCWarning(Logging::lcView) << "EmuActionRepeater: delegate isn't ready:" << m_delegate->errorString();
         return;
     }
 
@@ -91,13 +92,15 @@ void EmuActionRepeater::instantiate()
         QObject *object = m_delegate->createWithInitialProperties({{QStringLiteral("index"), i}}, context);
         if (!object)
         {
-            qWarning() << "EmuActionRepeater: failed to create instance" << i << ":" << m_delegate->errorString();
+            qCWarning(Logging::lcView) << "EmuActionRepeater: failed to create instance" << i << ":"
+                                       << m_delegate->errorString();
             continue;
         }
         auto *element = qobject_cast<EmuActionElement *>(object);
         if (!element)
         {
-            qWarning() << "EmuActionRepeater: delegate root must be a menu, action or repeater, not" << object;
+            qCWarning(Logging::lcView) << "EmuActionRepeater: delegate root must be a menu, action or repeater, not"
+                                       << object;
             delete object;
             continue;
         }

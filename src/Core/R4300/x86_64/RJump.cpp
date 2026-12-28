@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <R4300/Recomp.hpp>
 #include <cstddef>
 #include <cstdint>
 
@@ -16,23 +15,42 @@
 
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <Alloc.hpp>
 
 // NOTE: dynarec isn't compatible with the game debugger
 
-static unsigned char *jump_thunk;
-
+namespace
+{
 struct ResumeTarget
 {
     uintptr_t base;
-    const uintptr_t *offset;
+    const uint32_t *offset;
 };
-static volatile ResumeTarget dyna_resume_target;
 static_assert(offsetof(ResumeTarget, offset) == 8);
 
-void dyna_jump()
+struct RJumpInternal
+{
+    unsigned char *jump_thunk{};
+    volatile ResumeTarget resume_target{};
+    void (*enter)(void (*code)()){};
+
+#ifdef _WIN32
+    CONTEXT context{};
+#else
+    jmp_buf context{};
+#endif
+
+    // RtlCaptureContext returns through the same instruction on entry and resume.
+    volatile bool stopped{};
+};
+
+RJumpInternal g_rjumpi;
+} // namespace
+
+void dynarec_jump()
 {
     // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
     // whose ->local_addr/->need_map/->jump_wrapper describe the OLD layout. Pairing a stale
@@ -46,7 +64,7 @@ void dyna_jump()
     {
         // Page has no live block: nothing to re-derive from, and no newer compilation means PC
         // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going
-        // through the thunk below -- its `add rsp,8` is what balances call_reg64's `push r11`.
+        // through the thunk below -- its `add rsp,8` balances the generated caller's `push r11`.
         block = g_r4300.actual;
         cur = g_r4300.PC;
     }
@@ -57,60 +75,45 @@ void dyna_jump()
 
     if (cur->reg_cache_infos.need_map)
     {
-        dyna_resume_target.base = reinterpret_cast<uintptr_t>(cur->reg_cache_infos.jump_wrapper);
-        dyna_resume_target.offset = nullptr;
+        g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(cur->reg_cache_infos.jump_wrapper);
+        g_rjumpi.resume_target.offset = nullptr;
     }
     else
     {
-        dyna_resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
-        dyna_resume_target.offset = &cur->local_addr;
+        g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
+        g_rjumpi.resume_target.offset = &cur->local_addr;
     }
-    *return_address = reinterpret_cast<uintptr_t>(jump_thunk);
+    *g_dynarec.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
-// dyna_stop() jumps out of recompiled code back to dyna_start() over the intervening JIT/C frames.
+// dynarec_stop() jumps out of recompiled code back to dynarec_start() over the intervening JIT/C frames.
 // MSVC x64 longjmp can't be used: it unwinds via RtlUnwindEx, which walks SEH tables that
 // recompiled code / thunks don't register -> faults. RtlRestoreContext restores registers without
 // unwinding, which is what we want. Nothing is cleaned up, so dynarec callouts must not throw.
-namespace
-{
-#ifdef _WIN32
-CONTEXT g_dyna_ctx;
-#else
-jmp_buf g_dyna_ctx;
-#endif
-
-// RtlCaptureContext, unlike setjmp, gives no way to tell a resume apart from the
-// initial call, so the distinction is carried in memory. Written before the context is
-// restored, hence volatile.
-volatile bool g_dyna_stopped;
-} // namespace
 
 // Saves the resume point. Like setjmp, this returns twice: false on the initial call and
-// true once dyna_restore_context() jumps back to it. Must be a macro for the same reason
+// true once dynarec_restore_context() jumps back to it. Must be a macro for the same reason
 // setjmp is one — the save has to happen in the caller's own frame.
 #ifdef _WIN32
-#define dyna_save_context() (RtlCaptureContext(&g_dyna_ctx), (bool)g_dyna_stopped)
+#define dynarec_save_context() (RtlCaptureContext(&g_rjumpi.context), (bool)g_rjumpi.stopped)
 #else
-#define dyna_save_context() (setjmp(g_dyna_ctx) != 0)
+#define dynarec_save_context() (setjmp(g_rjumpi.context) != 0)
 #endif
 
-[[noreturn]] static void dyna_restore_context() noexcept
+[[noreturn]] static void dynarec_restore_context() noexcept
 {
 #ifdef _WIN32
-    RtlRestoreContext(&g_dyna_ctx, nullptr);
+    RtlRestoreContext(&g_rjumpi.context, nullptr);
     std::unreachable(); // RtlRestoreContext isn't declared noreturn, but never comes back
 #else
-    longjmp(g_dyna_ctx, 1);
+    longjmp(g_rjumpi.context, 1);
 #endif
 }
 
-static void (*dynarec_enter)(void (*code)()) = nullptr;
-
-static void build_dynarec_enter()
+static void dynarec_build_enter()
 {
-    unsigned char *p = (unsigned char *)malloc_exec(96);
-    dynarec_enter = (void (*)(void (*)()))p;
+    unsigned char *p = (unsigned char *)malloc_exec(384);
+    g_rjumpi.enter = (void (*)(void (*)()))p;
 
     constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
     for (const int32_t host : saved)
@@ -119,16 +122,47 @@ static void build_dynarec_enter()
         *p++ = 0x50 + (host & 7);
     }
 
+#ifdef _WIN32
+    // Win64 ABI: XMM6-XMM15 are callee-saved (10 * 16 = 160 bytes) + 8 bytes stack alignment = 168.
+    // sub rsp, 168 (48 81 EC A8 00 00 00)
+    for (const unsigned char byte : {0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00}) *p++ = byte;
+    for (int32_t xmm = 6; xmm <= 15; ++xmm)
+    {
+        const uint32_t offset = static_cast<uint32_t>((xmm - 6) * 16);
+        *p++ = 0xF3;
+        if (xmm >= 8) *p++ = 0x44;
+        *p++ = 0x0F;
+        *p++ = 0x7F;
+        if (offset == 0)
+        {
+            *p++ = static_cast<unsigned char>(((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+        }
+        else if (offset <= 127)
+        {
+            *p++ = static_cast<unsigned char>(0x40 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            *p++ = static_cast<unsigned char>(offset);
+        }
+        else
+        {
+            *p++ = static_cast<unsigned char>(0x80 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            for (int b = 0; b < 4; ++b) *p++ = static_cast<unsigned char>((offset >> (b * 8)) & 0xFF);
+        }
+    }
+#else
     // sub rsp, 8
     *p++ = 0x48;
     *p++ = 0x83;
     *p++ = 0xEC;
     *p++ = 0x08;
+#endif
 
     // mov r15, imm64(base)   (49 BF <8 bytes>)
     *p++ = 0x49;
     *p++ = 0xBF;
-    uintptr_t base = get_dynarec_base();
+    uintptr_t base = dynarec_get_base();
     for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((base >> (i * 8)) & 0xFF);
 
     // call <arg register>  — the code pointer arrives in the first integer-arg register.
@@ -140,11 +174,41 @@ static void build_dynarec_enter()
     *p++ = 0xD7; // call rdi (System V first arg)
 #endif
 
+#ifdef _WIN32
+    for (int32_t xmm = 6; xmm <= 15; ++xmm)
+    {
+        const uint32_t offset = static_cast<uint32_t>((xmm - 6) * 16);
+        *p++ = 0xF3;
+        if (xmm >= 8) *p++ = 0x44;
+        *p++ = 0x0F;
+        *p++ = 0x6F;
+        if (offset == 0)
+        {
+            *p++ = static_cast<unsigned char>(((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+        }
+        else if (offset <= 127)
+        {
+            *p++ = static_cast<unsigned char>(0x40 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            *p++ = static_cast<unsigned char>(offset);
+        }
+        else
+        {
+            *p++ = static_cast<unsigned char>(0x80 | ((xmm & 7) << 3) | 4);
+            *p++ = 0x24;
+            for (int b = 0; b < 4; ++b) *p++ = static_cast<unsigned char>((offset >> (b * 8)) & 0xFF);
+        }
+    }
+    // add rsp, 168 (48 81 C4 A8 00 00 00)
+    for (const unsigned char byte : {0x48, 0x81, 0xC4, 0xA8, 0x00, 0x00, 0x00}) *p++ = byte;
+#else
     // add rsp, 8
     *p++ = 0x48;
     *p++ = 0x83;
     *p++ = 0xC4;
     *p++ = 0x08;
+#endif
     for (size_t i = sizeof(saved) / sizeof(saved[0]); i > 0; --i)
     {
         const int32_t host = saved[i - 1];
@@ -155,13 +219,13 @@ static void build_dynarec_enter()
     // ret   (C3)
     *p++ = 0xC3;
 
-    jump_thunk = p;
+    g_rjumpi.jump_thunk = p;
     // add rsp, 8
     for (const unsigned char byte : {0x48, 0x83, 0xC4, 0x08}) *p++ = byte;
-    // mov r11, &dyna_resume_target
+    // mov r11, &g_rjumpi.resume_target
     *p++ = 0x49;
     *p++ = 0xBB;
-    const auto target_slot = reinterpret_cast<uintptr_t>(&dyna_resume_target);
+    const auto target_slot = reinterpret_cast<uintptr_t>(&g_rjumpi.resume_target);
     for (int i = 0; i < 8; ++i) *p++ = static_cast<unsigned char>(target_slot >> (i * 8));
     constexpr unsigned char resume[] = {
         0x4D,
@@ -175,13 +239,16 @@ static void build_dynarec_enter()
         0x85,
         0xD2, // test r10, r10
         0x74,
-        0x06, // jz jump
+        0x09, // jz jump
         0x4D,
         0x8B,
         0x1B, // mov r11, [r11]     (live code pointer)
+        0x45,
+        0x8B,
+        0x12, // mov r10d, [r10]    (live offset, zero extended)
         0x4D,
-        0x03,
-        0x1A, // add r11, [r10]     (live offset)
+        0x01,
+        0xD3, // add r11, r10
         0x41,
         0xFF,
         0xE3, // jump: jmp r11
@@ -189,23 +256,25 @@ static void build_dynarec_enter()
     for (const auto byte : resume) *p++ = byte;
 }
 
-void dyna_start(void (*code)())
+void dynarec_start()
 {
+    const auto code = reinterpret_cast<void (*)()>(g_r4300.actual->code + g_r4300.PC->local_addr);
     g_r4300.core_executing = true;
     g_core->callbacks.core_executing_changed(g_r4300.core_executing);
 
-    g_dyna_stopped = false;
+    g_rjumpi.stopped = false;
+    dynarec_invalidate_jump_cache();
 
-    if (!dynarec_enter) build_dynarec_enter();
+    if (!g_rjumpi.enter) dynarec_build_enter();
 
-    if (!dyna_save_context())
+    if (!dynarec_save_context())
     {
-        dynarec_enter(code);
+        g_rjumpi.enter(code);
     }
 }
 
-void dyna_stop()
+void dynarec_stop()
 {
-    g_dyna_stopped = true;
-    dyna_restore_context();
+    g_rjumpi.stopped = true;
+    dynarec_restore_context();
 }

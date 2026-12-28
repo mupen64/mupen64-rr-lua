@@ -37,7 +37,7 @@ extern int32_t VolRamp_Right;
 
 extern int16_t hleMixerWorkArea[256];
 
-extern uint8_t BufferSpace[0x10000];
+extern uint8_t BufferSpace[0x10008];
 
 static void SETVOL3()
 {
@@ -143,7 +143,13 @@ static void ENVMIXER3()
     const auto wet = _mm_set1_epi16(Wet);
     const int32_t min_volume = (Dry == -32768 || Wet == -32768) ? -32767 : -32768;
 
-    for (int32_t y = 0; y < 0x170 / 2; y += 8)
+    const auto mix_const = [](int16_t *output, __m128i input, __m128i coeff) {
+        auto *buffer = reinterpret_cast<__m128i *>(output);
+        _mm_storeu_si128(buffer, _mm_adds_epi16(_mm_loadu_si128(buffer), _mm_mulhrs_epi16(input, coeff)));
+    };
+
+    int32_t y = 0;
+    for (; y < 0x170 / 2 && (LVol != LTrg || RVol != RTrg); y += 8)
     {
         int32_t left[8], right[8];
         bool fits = true;
@@ -179,6 +185,78 @@ static void ENVMIXER3()
                 mix_wide(aux1 + y + x, input, right_volume, Dry);
                 mix_wide(aux2 + y + x, input, left_volume, Wet);
                 mix_wide(aux3 + y + x, input, right_volume, Wet);
+            }
+        }
+    }
+
+    if (y < 0x170 / 2)
+    {
+        // Note: advance still updates LAcc/RAcc and could move away from target if adder sign disagrees with sign.
+        // Fast-path only when steady-state holds for the rest of the buffer.
+        const int32_t rem = (0x170 / 2) - y;
+        const bool l_steady = (LSig >= 0 ? LAdder >= 0 : LAdder <= 0);
+        const bool r_steady = (RSig >= 0 ? RAdder >= 0 : RAdder <= 0);
+        const bool steady_fits =
+            LTrg >= min_volume && LTrg <= 32767 && RTrg >= min_volume && RTrg <= 32767 && l_steady && r_steady;
+        if (steady_fits)
+        {
+            LAcc = (LAcc + rem * LAdder) & 0xffff;
+            RAcc = (RAcc + rem * RAdder) & 0xffff;
+            const auto left_volume = _mm_set1_epi16(LTrg);
+            const auto right_volume = _mm_set1_epi16(RTrg);
+            const auto main_l = _mm_mulhrs_epi16(left_volume, dry);
+            const auto main_r = _mm_mulhrs_epi16(right_volume, dry);
+            const auto aux_l = _mm_mulhrs_epi16(left_volume, wet);
+            const auto aux_r = _mm_mulhrs_epi16(right_volume, wet);
+            for (; y < 0x170 / 2; y += 8)
+            {
+                const auto input = _mm_loadu_si128(reinterpret_cast<const __m128i *>(inp + y));
+                mix_const(out + y, input, main_l);
+                mix_const(aux1 + y, input, main_r);
+                mix_const(aux2 + y, input, aux_l);
+                mix_const(aux3 + y, input, aux_r);
+            }
+        }
+        else
+        {
+            for (; y < 0x170 / 2; y += 8)
+            {
+                int32_t left[8], right[8];
+                bool fits = true;
+                for (int32_t x = 0; x < 8; ++x)
+                {
+                    left[x ^ 1] = advance(LAcc, LVol, LAdder, LTrg, LSig);
+                    right[x ^ 1] = advance(RAcc, RVol, RAdder, RTrg, RSig);
+                    fits &= LVol >= min_volume && LVol <= 32767 && RVol >= min_volume && RVol <= 32767;
+                }
+                if (fits)
+                {
+                    const auto pack = [](const int32_t *volume) {
+                        return _mm_packs_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(volume)),
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(volume + 4)));
+                    };
+                    const auto left_volume = pack(left);
+                    const auto right_volume = pack(right);
+                    const auto input = _mm_loadu_si128(reinterpret_cast<const __m128i *>(inp + y));
+                    mix(out + y, input, left_volume, dry);
+                    mix(aux1 + y, input, right_volume, dry);
+                    mix(aux2 + y, input, left_volume, wet);
+                    mix(aux3 + y, input, right_volume, wet);
+                }
+                else
+                {
+                    for (int32_t x = 0; x < 8; x += 4)
+                    {
+                        const auto input =
+                            _mm_cvtepi16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(inp + y + x)));
+                        const auto left_volume = _mm_loadu_si128(reinterpret_cast<const __m128i *>(left + x));
+                        const auto right_volume = _mm_loadu_si128(reinterpret_cast<const __m128i *>(right + x));
+                        mix_wide(out + y + x, input, left_volume, Dry);
+                        mix_wide(aux1 + y + x, input, right_volume, Dry);
+                        mix_wide(aux2 + y + x, input, left_volume, Wet);
+                        mix_wide(aux3 + y + x, input, right_volume, Wet);
+                    }
+                }
             }
         }
     }
@@ -376,24 +454,11 @@ static void CLEARBUFF3()
 
 static void MIXER3()
 {
-    // Needs accuracy verification...
-    uint16_t dmemin = (uint16_t)(inst2 >> 0x10) + 0x4f0;
-    uint16_t dmemout = (uint16_t)(inst2 & 0xFFFF) + 0x4f0;
-    uint8_t flags = (uint8_t)((inst1 >> 16) & 0xff);
-    int32_t gain = (int16_t)(inst1 & 0xFFFF) * 2;
-    int32_t temp;
-
-    for (int32_t x = 0; x < 0x170; x += 2)
-    {
-        // I think I can do this a lot easier
-        temp = (*(int16_t *)(BufferSpace + dmemin + x) * gain) >> 16;
-        temp += *(int16_t *)(BufferSpace + dmemout + x);
-
-        if ((int32_t)temp > 32767) temp = 32767;
-        if ((int32_t)temp < -32768) temp = -32768;
-
-        *(uint16_t *)(BufferSpace + dmemout + x) = (uint16_t)(temp & 0xFFFF);
-    }
+    const uint16_t dmemin = static_cast<uint16_t>(inst2 >> 0x10) + 0x4f0;
+    const uint16_t dmemout = static_cast<uint16_t>(inst2 & 0xFFFF) + 0x4f0;
+    const int16_t gain = static_cast<int16_t>(inst1 & 0xFFFF);
+    mix_audio_buffer(reinterpret_cast<int16_t *>(BufferSpace + dmemout),
+        reinterpret_cast<const int16_t *>(BufferSpace + dmemin), 0x170, gain);
 }
 
 static void LOADBUFF3()
@@ -416,43 +481,16 @@ static void SAVEBUFF3()
 
 static void LOADADPCM3()
 {
-    // Loads an ADPCM table - Works 100% Now 03-13-01
-    uint32_t v0;
-    v0 = (inst2 & 0xffffff);
-    // memcpy (dmem+0x3f0, rsp->rdram+v0, inst1&0xffff);
-    // assert ((inst1&0xffff) <= 0x80);
-    uint16_t *table = (uint16_t *)(g_plugin->rdram + v0);
-    for (uint32_t x = 0; x < ((inst1 & 0xffff) >> 0x4); x++)
-    {
-        adpcmtable[0x1 + (x << 3)] = table[0];
-        adpcmtable[0x0 + (x << 3)] = table[1];
-
-        adpcmtable[0x3 + (x << 3)] = table[2];
-        adpcmtable[0x2 + (x << 3)] = table[3];
-
-        adpcmtable[0x5 + (x << 3)] = table[4];
-        adpcmtable[0x4 + (x << 3)] = table[5];
-
-        adpcmtable[0x7 + (x << 3)] = table[6];
-        adpcmtable[0x6 + (x << 3)] = table[7];
-        table += 8;
-    }
+    const uint32_t v0 = inst2 & 0xffffff;
+    load_adpcm_table(reinterpret_cast<const uint16_t *>(g_plugin->rdram + v0), inst1 & 0xffff);
 }
 
 static void DMEMMOVE3()
 {
-    // Needs accuracy verification...
-    uint32_t v0, v1;
-    uint32_t cnt;
-    v0 = (inst1 & 0xFFFF) + 0x4f0;
-    v1 = (inst2 >> 0x10) + 0x4f0;
-    uint32_t count = ((inst2 + 3) & 0xfffc);
-
-    // memcpy (dmem+v1, dmem+v0, count-1);
-    for (cnt = 0; cnt < count; cnt++)
-    {
-        *(uint8_t *)(BufferSpace + ((cnt + v1) ^ 3)) = *(uint8_t *)(BufferSpace + ((cnt + v0) ^ 3));
-    }
+    const uint32_t v0 = (inst1 & 0xFFFF) + 0x4f0;
+    const uint32_t v1 = (inst2 >> 0x10) + 0x4f0;
+    const uint32_t count = (inst2 + 3) & 0xfffc;
+    dmem_move_buffer(BufferSpace, v1, v0, count);
 }
 
 static void SETLOOP3()
@@ -476,65 +514,10 @@ static void RESAMPLE3()
 
 static void INTERLEAVE3()
 {
-    // Needs accuracy verification...
-    // uint32_t inL, inR;
-    uint16_t *outbuff = (uint16_t *)(BufferSpace + 0x4f0); //(uint16_t *)(AudioOutBuffer+dmem);
-    uint16_t *inSrcR;
-    uint16_t *inSrcL;
-    uint16_t Left, Right;
-
-    // inR = inst2 & 0xFFFF;
-    // inL = (inst2 >> 16) & 0xFFFF;
-
-    inSrcR = (uint16_t *)(BufferSpace + 0xb40);
-    inSrcL = (uint16_t *)(BufferSpace + 0x9d0);
-
-    for (int32_t x = 0; x < (0x170 / 4); x++)
-    {
-        Left = *(inSrcL++);
-        Right = *(inSrcR++);
-
-        *(outbuff++) = *(inSrcR++);
-        *(outbuff++) = *(inSrcL++);
-        *(outbuff++) = (uint16_t)Right;
-        *(outbuff++) = (uint16_t)Left;
-        /*
-                Left=*(inSrcL++);
-                Right=*(inSrcR++);
-                *(outbuff++)=(uint16_t)Left;
-                Left >>= 16;
-                *(outbuff++)=(uint16_t)Right;
-                Right >>= 16;
-                *(outbuff++)=(uint16_t)Left;
-                *(outbuff++)=(uint16_t)Right;*/
-    }
+    interleave_audio_buffer(reinterpret_cast<uint16_t *>(BufferSpace + 0x4f0),
+        reinterpret_cast<const uint16_t *>(BufferSpace + 0x9d0),
+        reinterpret_cast<const uint16_t *>(BufferSpace + 0xb40), 0x170);
 }
-
-// static void UNKNOWN ();
-/*
-typedef struct {
-    uint8_t sync;
-
-    uint8_t error_protection	: 1;	//  0=yes, 1=no
-    uint8_t lay				: 2;	// 4-lay = layerI, II or III
-    uint8_t version			: 1;	// 3=mpeg 1.0, 2=mpeg 2.5 0=mpeg 2.0
-    uint8_t sync2				: 4;
-
-    uint8_t extension			: 1;    // Unknown
-    uint8_t padding			: 1;    // padding
-    uint8_t sampling_freq		: 2;	// see table below
-    uint8_t bitrate_index		: 4;	//     see table below
-
-    uint8_t emphasis			: 2;	//see table below
-    uint8_t original			: 1;	// 0=no 1=yes
-    uint8_t copyright			: 1;	// 0=no 1=yes
-    uint8_t mode_ext			: 2;    // used with "joint stereo" mode
-    uint8_t mode				: 2;    // Channel Mode
-} mp3struct;
-
-mp3struct mp3;
-FILE *mp3dat;
-*/
 
 static void WHATISTHIS()
 {
@@ -563,32 +546,6 @@ extern "C"
     extern char *pDMEM;
 }
 
-/*
- {
-//	return;
-    // Setup Registers...
-    mp3setup (inst1, inst2, 0xFA0);
-
-    // Setup Memory Locations...
-    //uint32_t base = ((uint32_t*)dmem)[0xFD0/4]; // Should be 000291A0
-    memcpy (BufferSpace, dmembase+rsp.rdram, 0x10);
-    ((uint32_t*)BufferSpace)[0x0] = base;
-    ((uint32_t*)BufferSpace)[0x008/4] += base;
-    ((uint32_t*)BufferSpace)[0xFFC/4] = loopval;
-    ((uint32_t*)BufferSpace)[0xFF8/4] = dmembase;
-    //__asm int32_t 3;
-    memcpy (imem+0x238, rsp.rdram+((uint32_t*)BufferSpace)[0x008/4], 0x9C0);
-    ((uint32_t*)BufferSpace)[0xFF4/4] = setaddr;
-    pDMEM = (char *)BufferSpace;
-    rsp_run ();
-    dmembase = ((uint32_t*)BufferSpace)[0xFF8/4];
-    loopval  = ((uint32_t*)BufferSpace)[0xFFC/4];
-//0x1A98  SW       S1, 0x0FF4 (R0)
-//0x1A9C  SW       S0, 0x0FF8 (R0)
-//0x1AA0  SW       T7, 0x0FFC (R0)
-//0x1AA4  SW       T3, 0x0FF0 (R0)
-    //fprintf (fp, "mp3: inst1: %08X, inst2: %08X\n", inst1, inst2);
-}*/
 /*
 FFT = Fast Fourier Transform
 DCT = Discrete Cosine Transform

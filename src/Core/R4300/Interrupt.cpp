@@ -7,7 +7,7 @@
 // #include "../config.h"
 
 #include "Interrupt.hpp"
-#include "R4300/Recomp.hpp"
+#include "Dynarec.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -15,11 +15,14 @@
 #include <cstdint>
 #include <cstring>
 
+#include <Common/MiscHelpers.hpp>
 #include <Core.hpp>
 #include <R4300/Interrupt.hpp>
 #include <Memory/AudioStream.hpp>
 #include <Memory/Memory.hpp>
+#include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Exception.hpp>
 #include <R4300/VCR.hpp>
@@ -30,15 +33,17 @@
 #include <limits>
 #include <string>
 
-constexpr size_t pool_sentinel = SIZE_MAX - 1;
+constexpr uint8_t pool_empty = UINT8_MAX;
+constexpr uint8_t pool_in_use = pool_empty - 1;
+static_assert(R4300State::InterruptState::pool_size <= pool_in_use);
 
 static R4300State::InterruptEvent *pool_alloc()
 {
-    assert(g_r4300.interrupts.free_head != SIZE_MAX && "Interrupt pool exhausted!");
+    assert(g_r4300.interrupts.free_head != pool_empty && "Interrupt pool exhausted!");
 
-    const size_t unused_index = g_r4300.interrupts.free_head;
+    const uint8_t unused_index = g_r4300.interrupts.free_head;
     g_r4300.interrupts.free_head = g_r4300.interrupts.free_stack[unused_index];
-    g_r4300.interrupts.free_stack[unused_index] = pool_sentinel;
+    g_r4300.interrupts.free_stack[unused_index] = pool_in_use;
 
     return &g_r4300.interrupts.pool[unused_index];
 }
@@ -47,10 +52,10 @@ static void pool_free(const R4300State::InterruptEvent *ptr)
 {
     const size_t index_in_pool = ptr - g_r4300.interrupts.pool;
     assert(index_in_pool < std::size(g_r4300.interrupts.pool) && "Pointer outside of pool!");
-    assert(g_r4300.interrupts.free_stack[index_in_pool] == pool_sentinel && "Double free or invalid free detected!");
+    assert(g_r4300.interrupts.free_stack[index_in_pool] == pool_in_use && "Double free or invalid free detected!");
 
     g_r4300.interrupts.free_stack[index_in_pool] = g_r4300.interrupts.free_head;
-    g_r4300.interrupts.free_head = index_in_pool;
+    g_r4300.interrupts.free_head = static_cast<uint8_t>(index_in_pool);
 }
 
 static void pool_clear()
@@ -58,10 +63,10 @@ static void pool_clear()
     const size_t pool_capacity = std::size(g_r4300.interrupts.pool);
     for (size_t i = 0; i < pool_capacity - 1; ++i)
     {
-        g_r4300.interrupts.free_stack[i] = i + 1;
+        g_r4300.interrupts.free_stack[i] = static_cast<uint8_t>(i + 1);
     }
 
-    g_r4300.interrupts.free_stack[pool_capacity - 1] = SIZE_MAX;
+    g_r4300.interrupts.free_stack[pool_capacity - 1] = pool_empty;
     g_r4300.interrupts.free_head = 0;
 }
 
@@ -173,6 +178,11 @@ int32_t before_event(uint32_t evt1, uint32_t evt2, int32_t type2)
 /// <param name="delay">how much to wait</param>
 void add_interrupt_event(int32_t type, uint32_t delay)
 {
+    if (g_r4300.interrupts.free_head == pool_empty)
+    {
+        critical_stop("Interrupt pool exhausted");
+        return;
+    }
     uint32_t count = core_Count + delay /**2*/;
     int32_t special = 0;
 
@@ -185,12 +195,6 @@ void add_interrupt_event(int32_t type, uint32_t delay)
         print_queue();
     }
     R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
-
-    // if (type == PI_INT)
-    //{
-    // delay = 0;
-    // count = Count + delay/**2*/;
-    // }
 
     if (g_r4300.interrupts.queue == NULL)
     {
@@ -322,43 +326,22 @@ void translate_event_queue(uint32_t base)
     add_interrupt_event_count(SPECIAL_INT, 0);
 }
 
-int32_t save_eventqueue_infos(char *buf)
+void save_eventqueue_infos(std::vector<uint8_t> &buffer)
 {
-#ifdef _DEBUG
-    if (get_event(SI_INT))
-        g_core->log_info("SI_INT in queue, good");
-    else
-        g_core->log_info("SI_INT not found");
-#endif
-    int32_t len = 0;
-    R4300State::InterruptEvent *aux = g_r4300.interrupts.queue;
-    if (g_r4300.interrupts.queue == NULL)
+    for (auto event = g_r4300.interrupts.queue; event; event = event->next)
     {
-        *((uint32_t *)&buf[0]) = 0xFFFFFFFF;
-        return 4;
+        const int32_t type = event->type;
+        MiscHelpers::vecwrite(buffer, &type, sizeof(type));
+        MiscHelpers::vecwrite(buffer, &event->count, sizeof(event->count));
     }
-    while (aux != NULL)
-    {
-        memcpy(buf + len, &aux->type, 4);
-        memcpy(buf + len + 4, &aux->count, 4);
-        len += 8;
-        aux = aux->next;
-    }
-    *((uint32_t *)&buf[len]) = 0xFFFFFFFF;
-    return len + 4;
+    constexpr uint32_t terminator = UINT32_MAX;
+    MiscHelpers::vecwrite(buffer, &terminator, sizeof(terminator));
 }
 
-void load_eventqueue_infos(char *buf)
+void load_eventqueue_infos(std::span<const SavedInterrupt> events)
 {
-    int32_t len = 0;
     clear_queue();
-    while (*((uint32_t *)&buf[len]) != 0xFFFFFFFF)
-    {
-        int32_t type = *((uint32_t *)&buf[len]);
-        uint32_t count = *((uint32_t *)&buf[len + 4]);
-        add_interrupt_event_count(type, count);
-        len += 8;
-    }
+    for (const auto &event : events) add_interrupt_event_count(event.type, event.count);
 }
 
 void init_interrupt()
@@ -388,6 +371,11 @@ void check_interrupt()
     // (which does nothing itself but makes cpu jump to general exception vector)
     if (core_Status & core_Cause & 0xFF00)
     {
+        if (g_r4300.interrupts.free_head == pool_empty)
+        {
+            critical_stop("Interrupt pool exhausted");
+            return;
+        }
         if (g_r4300.interrupts.queue == NULL)
         {
             g_r4300.interrupts.queue = pool_alloc();
@@ -412,7 +400,7 @@ void gen_interrupt()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_r4300.stop)
     {
-        dyna_stop();
+        dynarec_stop();
     }
 #endif
 
@@ -424,8 +412,8 @@ void gen_interrupt()
             g_r4300.next_interrupt = 0;
         if (g_r4300.interpcore)
         {
-            g_r4300.interp_addr = g_r4300.skip_jump;
-            g_r4300.last_addr = g_r4300.interp_addr;
+            g_pure_interpreter.address = g_r4300.skip_jump;
+            g_r4300.last_addr = g_pure_interpreter.address;
         }
         else
         {
@@ -485,7 +473,7 @@ void gen_interrupt()
         // this is the place
         g_r4300.next_vi += g_r4300.vi_register.vi_delay;
         if (g_r4300.vi_register.vi_status & 0x40)
-            g_r4300.vi_field = 1 - g_r4300.vi_field;
+            g_r4300.vi_field = !g_r4300.vi_field;
         else
             g_r4300.vi_field = 0;
 

@@ -568,7 +568,7 @@ extern u32 G_RDPHALF_0;
 #define G_DL_PUSH 0x00
 #define G_DL_NOPUSH 0x01
 
-using Vertex = struct
+struct Vertex
 {
     s16 y;
     s16 x;
@@ -598,7 +598,7 @@ using Vertex = struct
     };
 };
 
-using PDVertex = struct
+struct PDVertex
 {
     s16 y, x;
     u16 ci;
@@ -606,7 +606,7 @@ using PDVertex = struct
     s16 t, s;
 };
 
-using DKRTriangle = struct
+struct DKRTriangle
 {
     u8 v2, v1, v0, flag;
     s16 t0, s0;
@@ -648,6 +648,7 @@ struct MicrocodeInfo
 struct GBIInfo
 {
     GBIFunc cmd[256];
+    GBIFunc cmd_headless[256];
 
     u32 PCStackSize;
     MicrocodeInfo *current, *top, *bottom;

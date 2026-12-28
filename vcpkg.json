@@ -2,10 +2,11 @@
   "dependencies": [
     {
       "name": "ffmpeg",
-      "features": [
-        "avcodec",
-        "avformat"
-      ]
+      "features": ["avcodec", "avformat"]
+    },
+    {
+      "name": "asmjit",
+      "platform": "x64 | x86"
     },
     "catch2",
     "libdeflate",
@@ -13,9 +14,7 @@
     "nlohmann-json",
     {
       "name": "spdlog",
-      "features": [
-        "wchar"
-      ],
+      "features": ["wchar"],
       "platform": "windows"
     },
     {
@@ -31,5 +30,5 @@
       "platform": "windows"
     }
   ],
-  "builtin-baseline": "9633c6d1fb3e11dc6a9114771328bb4815ec3209"
+  "builtin-baseline": "d7d5eee2611cd25a114e65ac4d148738f206be81"
 }

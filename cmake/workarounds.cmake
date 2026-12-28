@@ -23,7 +23,6 @@ if ("${CMAKE_HOST_SYSTEM_NAME}" STREQUAL "Linux")
         endif()
 
         set("${var_name}" "${var_value}" PARENT_SCOPE)
-        # message("${var_name} = ${var_value}")
     endforeach()
 endif()
 endblock()
