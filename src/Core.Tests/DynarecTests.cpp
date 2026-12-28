@@ -2648,6 +2648,67 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
     env.verify_equivalent({{kEntryAddr, main_code}, {kCallee, callee}}, tcfg);
 }
 
+TEST_CASE("x64 dynarec handles nested JAL returns and a rewritten return address", "[dynarec][return]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    constexpr uint32_t outer = 0x80002000;
+    constexpr uint32_t inner = outer + 0x100;
+    std::vector<uint32_t> main = {
+        ADDIU(4, 0, 4),
+        JAL_OP(outer),
+        NOP(),
+        ADDIU(8, 8, 1),
+        ADDIU(9, 9, 1),
+        ADDIU(4, 4, -1),
+        BNE(4, 0, -6),
+        NOP(),
+    };
+    append_halt(main, kEntryAddr);
+
+    // On the last iteration, the outer callee returns one instruction past its link.
+    const std::vector<ProgramPlacement> programs = {
+        {kEntryAddr, main},
+        {outer, {DADDIU(16, 31, 0), JAL_OP(inner), NOP(), DADDIU(31, 16, 0), ADDIU(17, 4, -1), BNE(17, 0, 2), NOP(),
+                    ADDIU(31, 31, 4), JR(31), NOP()}},
+        {inner, {ADDIU(10, 10, 1), JR(31), ADDIU(31, 0, 0)}},
+    };
+
+    env.verify_equivalent(programs, cfg);
+    const auto result = env.run_once(programs, cfg, ExecEngine::Dynarec);
+    CHECK(result.reg[8] == 3);
+    CHECK(result.reg[9] == 4);
+    CHECK(result.reg[10] == 4);
+}
+
+TEST_CASE("x64 dynarec JAL returns see changes to the caller's code", "[dynarec][return][smc]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    constexpr uint32_t callee = 0x80002000;
+    constexpr uint32_t replacement = ADDIU(8, 8, 10);
+    std::vector<uint32_t> main = {
+        ADDIU(4, 0, 3),
+        JAL_OP(callee),
+        NOP(),
+        ADDIU(8, 8, 1),
+        ADDIU(4, 4, -1),
+        BNE(4, 0, -5),
+        NOP(),
+    };
+    append_halt(main, kEntryAddr);
+
+    cfg.initial_reg[16] = static_cast<int32_t>(kEntryAddr + 12);
+    cfg.initial_reg[17] = replacement;
+    const std::vector<ProgramPlacement> programs = {
+        {kEntryAddr, main},
+        {callee, {ADDIU(9, 4, -1), BNE(9, 0, 2), NOP(), SW(17, 0, 16), JR(31), NOP()}},
+    };
+    env.verify_equivalent(programs, cfg);
+    const auto result = env.run_once(programs, cfg, ExecEngine::Dynarec);
+    CHECK(result.reg[8] == 12);
+}
+
 TEST_CASE("x64 dynarec register jumps capture targets before delay slots", "[dynarec][asmjit]")
 {
     CoreTestEnv env;

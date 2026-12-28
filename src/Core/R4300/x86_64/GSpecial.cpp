@@ -174,12 +174,13 @@ void emit_jr()
         return;
     }
 
+    const bool returns_via_ra = g_recomp.dst->f.r.rs == &R4300::g_state.reg[31];
     emit_capture_register_jump_target();
 
     emit_delay_slot();
     mov_reg32_reg32(EBX, R12);
 
-    emit_register_jump();
+    emit_register_jump(returns_via_ra);
 #endif
 }
 
@@ -202,7 +203,7 @@ void emit_jalr()
     if (auto *link = (g_recomp.dst - 1)->f.r.rd; link != R4300::g_state.reg)
         mov_m64_imm64(link, static_cast<int32_t>(g_recomp.dst->addr + 4));
 
-    emit_register_jump();
+    emit_register_jump(false);
 #endif
 }
 

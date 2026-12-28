@@ -116,7 +116,7 @@ void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp);
 void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void jmp(uint32_t mi_addr);
 void je_loop_body(uint32_t offset);
-void emit_register_jump();
+void emit_register_jump(bool returns_via_ra);
 void je_near(uint32_t mi_addr);
 void jne_near(uint32_t mi_addr);
 void jge_near(uint32_t mi_addr);

@@ -89,6 +89,14 @@ struct alignas(16) InlineJumpCache
 };
 static_assert(sizeof(InlineJumpCache) == 32);
 
+struct ShadowReturn
+{
+    uint32_t guest_pc;
+    const unsigned char *stub;
+};
+static_assert(sizeof(ShadowReturn) == 16);
+constexpr uint32_t shadow_return_capacity = 32;
+
 struct JumpCache
 {
     uint32_t epoch{1};
@@ -154,6 +162,8 @@ struct CodegenInternal
     JumpLinkRequest link_request{};
     std::vector<PatchedJumpLink> patched_links;
     std::deque<InlineJumpCache> inline_caches;
+    std::array<ShadowReturn, shadow_return_capacity> shadow_returns{};
+    uint32_t shadow_return_top{}; // Byte offset immediately above the newest entry.
     std::vector<CoalescedCountRun> coalesced_runs;
     const CoalescedCountRun *active_run{};
     uint32_t coalesced_run_start{};
@@ -327,6 +337,8 @@ static const MemoryHelpers &memory_helpers()
 
 void invalidate_jump_cache()
 {
+    // Entries hold native pointers into compiled blocks.
+    g_codegeni.shadow_return_top = 0;
     for (const auto &link : g_codegeni.patched_links)
         std::memcpy(link.patch_addr, link.original_bytes.data(), link.original_bytes.size());
     g_codegeni.patched_links.clear();
@@ -934,7 +946,27 @@ static void raise_address_error_fetch()
     Exception::address_error_exception(R4300::g_state.address, 2);
 }
 
-void emit_register_jump()
+static void emit_shadow_return()
+{
+    const auto miss = code_label();
+    emit(Inst::kIdMov, x86::eax, state_mem(&g_codegeni.shadow_return_top, 4));
+    emit(Inst::kIdSub, x86::eax, sizeof(ShadowReturn));
+    emit_short(Inst::kIdJb, miss);
+    emit(Inst::kIdCmp,
+        indexed_mem(
+            reinterpret_cast<uintptr_t>(g_codegeni.shadow_returns.data()) + offsetof(ShadowReturn, guest_pc), EAX, 4),
+        x86::ebx);
+    emit_short(Inst::kIdJne, miss);
+    emit(Inst::kIdCmp, state_mem(&R4300::g_state.skip_jump, 4), 0);
+    emit_short(Inst::kIdJne, miss);
+    emit(Inst::kIdMov, state_mem(&g_codegeni.shadow_return_top, 4), x86::eax);
+    emit(Inst::kIdJmp,
+        indexed_mem(
+            reinterpret_cast<uintptr_t>(g_codegeni.shadow_returns.data()) + offsetof(ShadowReturn, stub), EAX, 8));
+    bind(miss);
+}
+
+void emit_register_jump(bool returns_via_ra)
 {
     emit(Inst::kIdTest, x86::bl, static_cast<uint8_t>(3));
     const auto addr_err = code_label();
@@ -957,6 +989,8 @@ void emit_register_jump()
         mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
         call_reg64(EAX);
     }
+
+    if (returns_via_ra) emit_shadow_return();
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdShr, x86::eax, 12);
@@ -1137,6 +1171,24 @@ void emit_j_idle()
 #endif
 }
 
+static std::optional<asmjit::Label> emit_shadow_push(uint32_t return_pc)
+{
+    // Only the caller's own block can link this continuation through its normal guest jump table.
+    if (return_pc >= g_recomp.dst_block->end) return {};
+
+    const auto stub = code_label();
+    const auto base = reinterpret_cast<uintptr_t>(g_codegeni.shadow_returns.data());
+    emit(Inst::kIdMov, x86::r8d, state_mem(&g_codegeni.shadow_return_top, 4));
+    // When full, overwrite the oldest entry and start tracking depth again from there.
+    emit(Inst::kIdAnd, x86::r8d, shadow_return_capacity * sizeof(ShadowReturn) - 1);
+    emit(Inst::kIdLea, x86::r9, x86::ptr(stub));
+    emit(Inst::kIdMov, indexed_mem(base + offsetof(ShadowReturn, guest_pc), R8, 4), return_pc);
+    emit(Inst::kIdMov, indexed_mem(base + offsetof(ShadowReturn, stub), R8, 8), x86::r9);
+    emit(Inst::kIdAdd, x86::r8d, sizeof(ShadowReturn));
+    emit(Inst::kIdMov, state_mem(&g_codegeni.shadow_return_top, 4), x86::r8d);
+    return stub;
+}
+
 void emit_jal()
 {
 #ifdef INTERPRET_JAL
@@ -1152,12 +1204,19 @@ void emit_jal()
 
     emit_delay_slot();
 
-    mov_m64_imm64(&R4300::g_state.reg[31], static_cast<int32_t>(g_recomp.dst->addr + 4));
+    const uint32_t return_pc = g_recomp.dst->addr + 4;
+    mov_m64_imm64(&R4300::g_state.reg[31], static_cast<int32_t>(return_pc));
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
     emit_check_interrupt_out(naddr);
+    const auto stub = emit_shadow_push(return_pc);
     jmp(naddr);
+    if (stub)
+    {
+        bind(*stub);
+        jmp(return_pc);
+    }
 #endif
 }
 
@@ -1176,11 +1235,21 @@ void emit_jal_out()
 
     emit_delay_slot();
 
-    mov_m64_imm64(&R4300::g_state.reg[31], static_cast<int32_t>(g_recomp.dst->addr + 4));
+    const uint32_t return_pc = g_recomp.dst->addr + 4;
+    mov_m64_imm64(&R4300::g_state.reg[31], static_cast<int32_t>(return_pc));
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
+    const auto stub = emit_shadow_push(return_pc);
     emit_jump_out_to(naddr);
+    if (stub)
+    {
+        const auto continuation = code_label();
+        emit_short(Inst::kIdJmp, continuation);
+        bind(*stub);
+        jmp(return_pc);
+        bind(continuation);
+    }
 #endif
 }
 
