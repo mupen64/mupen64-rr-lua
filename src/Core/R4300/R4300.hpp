@@ -59,6 +59,7 @@ struct R4300State
     uint16_t hword{};
     uint64_t dword{};
     uint64_t read_temp{};
+    uint64_t cop2_latch{};
     uint8_t dynacore{};
     bool llbit{};
     bool dynarec_interp{};
@@ -226,6 +227,7 @@ void update_count();
 uint32_t peek_count();
 void raise_cop_unusable(uint32_t cop);
 void raise_cop1_unusable();
+void raise_cop1_unimplemented();
 void raise_reserved_instruction();
 void critical_stop(std::string_view message = "Unknown error");
 

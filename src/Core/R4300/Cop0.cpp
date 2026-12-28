@@ -44,6 +44,17 @@ void MFC0()
     g_r4300.PC++;
 }
 
+void DMFC0()
+{
+    if (g_r4300.PC->f.r.rt != g_r4300.reg)
+    {
+        const uint32_t nrd = g_r4300.PC->f.r.nrd;
+        const uint32_t val = g_r4300.reg_cop0[nrd];
+        core_rrt = is_cop0_64bit_reg(nrd) ? static_cast<int64_t>(static_cast<int32_t>(val)) : static_cast<int64_t>(val);
+    }
+    g_r4300.PC++;
+}
+
 static uint32_t rebase_count()
 {
     g_r4300.debug_count += core_Count;
@@ -177,11 +188,24 @@ void MTC0()
     case 30: // ErrorEPC
         core_ErrorEPC = core_rrt;
         break;
+    case 7: // Unused COP0 registers: writes are ignored on VR4300
+    case 21:
+    case 22:
+    case 23:
+    case 24:
+    case 25:
+    case 31:
+        break;
     default:
         critical_stop(std::format("unknown mtc0 write : {}\n", g_r4300.PC->f.r.nrd));
         break;
     }
     g_r4300.PC++;
+}
+
+void DMTC0()
+{
+    MTC0();
 }
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
@@ -243,6 +267,21 @@ void dynarec_emit_mfc0()
 #endif
 }
 
+void dynarec_emit_dmfc0()
+{
+    if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
+#if defined(_M_X64) || defined(__x86_64__)
+    const int32_t rt = allocate_register_w(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
+    const uint32_t nrd = g_recomp.dst->f.r.nrd;
+    if (is_cop0_64bit_reg(nrd))
+        emit(Inst::kIdMovsxd, gpq(rt), state_mem(&g_r4300.reg_cop0[nrd], 4));
+    else
+        emit(Inst::kIdMov, gpd(rt), state_mem(&g_r4300.reg_cop0[nrd], 4));
+#else
+    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(DMFC0), 0);
+#endif
+}
+
 static void dynarec_emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
     const int32_t rt = allocate_register(reinterpret_cast<CacheAddress>(g_recomp.dst->f.r.rt));
@@ -271,10 +310,17 @@ void dynarec_emit_mtc0()
         dynarec_emit_masked_cop0_write(target, 0x8000003F);
         break;
     case 1:  // Random
+    case 7:  // Unused COP0 registers
     case 8:  // BadVAddr
     case 15: // PRevID
     case 20: // XContext (lower 32 bits are read-only)
+    case 21:
+    case 22:
+    case 23:
+    case 24:
+    case 25:
     case 27: // CacheErr
+    case 31:
         break;
     case 2: // EntryLo0
     case 3: // EntryLo1
@@ -357,6 +403,11 @@ void dynarec_emit_mtc0()
         dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(MTC0), 0);
         break;
     }
+}
+
+void dynarec_emit_dmtc0()
+{
+    dynarec_emit_mtc0();
 }
 
 #endif

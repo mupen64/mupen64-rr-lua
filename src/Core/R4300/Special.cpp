@@ -68,6 +68,11 @@ void JR()
     g_r4300.PC->ops();
     update_count();
     g_r4300.delay_slot = 0;
+    if (static_cast<uint32_t>(g_r4300.local_rs32) & 3u)
+    {
+        address_error_exception(static_cast<uint32_t>(g_r4300.local_rs32), 2);
+        return;
+    }
     jump_to(g_r4300.local_rs32);
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
@@ -90,6 +95,12 @@ void JALR()
             sign_extended(*dest);
         }
 
+        if (static_cast<uint32_t>(g_r4300.local_rs32) & 3u)
+        {
+            address_error_exception(static_cast<uint32_t>(g_r4300.local_rs32), 2);
+            return;
+        }
+
         jump_to(g_r4300.local_rs32);
     }
     g_r4300.last_addr = g_r4300.PC->addr;
@@ -98,7 +109,13 @@ void JALR()
 
 void SYSCALL()
 {
-    core_Cause = 8 << 2;
+    core_Cause = (core_Cause & 0x8000FF00u) | (8u << 2);
+    exception_general();
+}
+
+void BREAK()
+{
+    core_Cause = (core_Cause & 0x8000FF00u) | (9u << 2);
     exception_general();
 }
 
@@ -171,29 +188,40 @@ void MULTU()
 
 void DIV()
 {
-    if (rrt32)
+    if (!rrt32)
+    {
+        g_r4300.lo = (rrs32 < 0) ? 1 : -1;
+        g_r4300.hi = rrs32;
+    }
+    else if (rrs32 == INT32_MIN && rrt32 == -1)
+    {
+        g_r4300.lo = INT32_MIN;
+        g_r4300.hi = 0;
+    }
+    else
     {
         g_r4300.lo = rrs32 / rrt32;
         g_r4300.hi = rrs32 % rrt32;
-        sign_extended(g_r4300.lo);
-        sign_extended(g_r4300.hi);
     }
-    else
-        g_core->log_info("div");
+    sign_extended(g_r4300.lo);
+    sign_extended(g_r4300.hi);
     g_r4300.PC++;
 }
 
 void DIVU()
 {
-    if (rrt32)
+    if (!rrt32)
     {
-        g_r4300.lo = (uint32_t)rrs32 / (uint32_t)rrt32;
-        g_r4300.hi = (uint32_t)rrs32 % (uint32_t)rrt32;
-        sign_extended(g_r4300.lo);
-        sign_extended(g_r4300.hi);
+        g_r4300.lo = -1;
+        g_r4300.hi = static_cast<int32_t>(rrs32);
     }
     else
-        g_core->log_info("divu");
+    {
+        g_r4300.lo = static_cast<int32_t>(static_cast<uint32_t>(rrs32) / static_cast<uint32_t>(rrt32));
+        g_r4300.hi = static_cast<int32_t>(static_cast<uint32_t>(rrs32) % static_cast<uint32_t>(rrt32));
+    }
+    sign_extended(g_r4300.lo);
+    sign_extended(g_r4300.hi);
     g_r4300.PC++;
 }
 
@@ -276,23 +304,36 @@ void DMULTU()
 
 void DDIV()
 {
-    if (core_rrt)
+    if (!core_rrt)
+    {
+        g_r4300.lo = (core_rrs < 0) ? 1 : -1;
+        g_r4300.hi = core_rrs;
+    }
+    else if (core_rrs == INT64_MIN && core_rrt == -1)
+    {
+        g_r4300.lo = INT64_MIN;
+        g_r4300.hi = 0;
+    }
+    else
     {
         g_r4300.lo = (int64_t)core_rrs / (int64_t)core_rrt;
         g_r4300.hi = (int64_t)core_rrs % (int64_t)core_rrt;
     }
-    //   else g_core->log_info("ddiv");
     g_r4300.PC++;
 }
 
 void DDIVU()
 {
-    if (core_rrt)
+    if (!core_rrt)
+    {
+        g_r4300.lo = -1;
+        g_r4300.hi = core_rrs;
+    }
+    else
     {
         g_r4300.lo = (uint64_t)core_rrs / (uint64_t)core_rrt;
         g_r4300.hi = (uint64_t)core_rrs % (uint64_t)core_rrt;
     }
-    //   else g_core->log_info("ddivu");
     g_r4300.PC++;
 }
 
@@ -396,13 +437,106 @@ void DSUBU()
     g_r4300.PC++;
 }
 
+static void raise_trap()
+{
+    core_Cause = (core_Cause & 0x8000FF00u) | (13u << 2);
+    exception_general();
+}
+
+void TGE()
+{
+    if (core_rrs >= core_rrt)
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TGEU()
+{
+    if (static_cast<uint64_t>(core_rrs) >= static_cast<uint64_t>(core_rrt))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TLT()
+{
+    if (core_rrs < core_rrt)
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TLTU()
+{
+    if (static_cast<uint64_t>(core_rrs) < static_cast<uint64_t>(core_rrt))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
 void TEQ()
 {
     if (core_rrs == core_rrt)
-    {
-        critical_stop("Trap exception in TEQ");
-    }
-    g_r4300.PC++;
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TNE()
+{
+    if (core_rrs != core_rrt)
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TGEI()
+{
+    if (core_irs >= static_cast<int64_t>(core_iimmediate))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TGEIU()
+{
+    if (static_cast<uint64_t>(core_irs) >= static_cast<uint64_t>(static_cast<int64_t>(core_iimmediate)))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TLTI()
+{
+    if (core_irs < static_cast<int64_t>(core_iimmediate))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TLTIU()
+{
+    if (static_cast<uint64_t>(core_irs) < static_cast<uint64_t>(static_cast<int64_t>(core_iimmediate)))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TEQI()
+{
+    if (core_irs == static_cast<int64_t>(core_iimmediate))
+        raise_trap();
+    else
+        g_r4300.PC++;
+}
+
+void TNEI()
+{
+    if (core_irs != static_cast<int64_t>(core_iimmediate))
+        raise_trap();
+    else
+        g_r4300.PC++;
 }
 
 void DSLL()

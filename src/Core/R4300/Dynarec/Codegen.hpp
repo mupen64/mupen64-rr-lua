@@ -37,7 +37,7 @@ struct DynarecState
 
 extern DynarecState g_dynarec;
 
-enum class InstructionOpcode : uint8_t;
+enum class InstructionOpcode : uint16_t;
 
 class DynarecAssemblerScope
 {
@@ -110,6 +110,9 @@ void dynarec_emit_bgez();
 void dynarec_emit_bgezl();
 void dynarec_emit_bgezal();
 void dynarec_emit_mfc0();
+void dynarec_emit_dmfc0();
+void dynarec_emit_mtc0();
+void dynarec_emit_dmtc0();
 void dynarec_emit_mult();
 void dynarec_emit_multu();
 void dynarec_emit_mflo();
@@ -133,7 +136,6 @@ void dynarec_emit_jr();
 void dynarec_emit_ni();
 void dynarec_emit_mfhi();
 void dynarec_emit_mthi();
-void dynarec_emit_mtc0();
 void dynarec_emit_bltz();
 void dynarec_emit_srav();
 void dynarec_emit_bgtz();

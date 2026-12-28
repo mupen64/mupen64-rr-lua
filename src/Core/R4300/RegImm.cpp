@@ -203,18 +203,13 @@ void BGEZL_IDLE()
 void BLTZAL()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
-    {
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
-        update_count();
-        g_r4300.delay_slot = 0;
-        if (g_r4300.local_rs < 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-    }
-    else
-        g_core->log_error("erreur dans bltzal");
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
+    update_count();
+    g_r4300.delay_slot = 0;
+    if (g_r4300.local_rs < 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -222,19 +217,14 @@ void BLTZAL()
 void BLTZAL_OUT()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
-    {
-        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
-        update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump && g_r4300.local_rs < 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-    }
-    else
-        g_core->log_error("erreur dans bltzal");
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
+    update_count();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump && g_r4300.local_rs < 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -258,18 +248,13 @@ void BLTZAL_IDLE()
 void BGEZAL()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
-    {
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
-        update_count();
-        g_r4300.delay_slot = 0;
-        if (g_r4300.local_rs >= 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-    }
-    else
-        g_core->log_info("erreur dans bgezal");
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
+    update_count();
+    g_r4300.delay_slot = 0;
+    if (g_r4300.local_rs >= 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -277,19 +262,14 @@ void BGEZAL()
 void BGEZAL_OUT()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
-    {
-        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
-        update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump && g_r4300.local_rs >= 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-    }
-    else
-        g_core->log_info("erreur dans bgezal");
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+    g_r4300.PC++;
+    g_r4300.delay_slot = 1;
+    g_r4300.PC->ops();
+    update_count();
+    g_r4300.delay_slot = 0;
+    if (!g_r4300.skip_jump && g_r4300.local_rs >= 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -313,23 +293,18 @@ void BGEZAL_IDLE()
 void BLTZALL()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    if (g_r4300.local_rs < 0)
     {
-        if (g_r4300.local_rs < 0)
-        {
-            g_r4300.PC++;
-            g_r4300.delay_slot = 1;
-            g_r4300.PC->ops();
-            update_count();
-            g_r4300.delay_slot = 0;
-            if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-        }
-        else
-            g_r4300.PC += 2;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
+        update_count();
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     }
     else
-        g_core->log_info("erreur dans bltzall");
+        g_r4300.PC += 2;
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -337,24 +312,19 @@ void BLTZALL()
 void BLTZALL_OUT()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    if (g_r4300.local_rs < 0)
     {
-        if (g_r4300.local_rs < 0)
-        {
-            g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-            g_r4300.PC++;
-            g_r4300.delay_slot = 1;
-            g_r4300.PC->ops();
-            update_count();
-            g_r4300.delay_slot = 0;
-            if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-        }
-        else
-            g_r4300.PC += 2;
+        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
+        update_count();
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     }
     else
-        g_core->log_info("erreur dans bltzall");
+        g_r4300.PC += 2;
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -378,23 +348,18 @@ void BLTZALL_IDLE()
 void BGEZALL()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    if (g_r4300.local_rs >= 0)
     {
-        if (g_r4300.local_rs >= 0)
-        {
-            g_r4300.PC++;
-            g_r4300.delay_slot = 1;
-            g_r4300.PC->ops();
-            update_count();
-            g_r4300.delay_slot = 0;
-            if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-        }
-        else
-            g_r4300.PC += 2;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
+        update_count();
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
     }
     else
-        g_core->log_info("erreur dans bgezall");
+        g_r4300.PC += 2;
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }
@@ -402,24 +367,19 @@ void BGEZALL()
 void BGEZALL_OUT()
 {
     g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = g_r4300.PC->addr + 8;
-    if ((&core_irs) != (g_r4300.reg + 31))
+    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
+    if (g_r4300.local_rs >= 0)
     {
-        if (g_r4300.local_rs >= 0)
-        {
-            g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-            g_r4300.PC++;
-            g_r4300.delay_slot = 1;
-            g_r4300.PC->ops();
-            update_count();
-            g_r4300.delay_slot = 0;
-            if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-        }
-        else
-            g_r4300.PC += 2;
+        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
+        g_r4300.PC++;
+        g_r4300.delay_slot = 1;
+        g_r4300.PC->ops();
+        update_count();
+        g_r4300.delay_slot = 0;
+        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
     }
     else
-        g_core->log_info("erreur dans bgezall");
+        g_r4300.PC += 2;
     g_r4300.last_addr = g_r4300.PC->addr;
     if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
 }

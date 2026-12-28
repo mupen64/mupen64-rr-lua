@@ -7,6 +7,7 @@
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
 #include <R4300/Dynarec.hpp>
+#include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
@@ -638,6 +639,7 @@ void dynarec_emit_ni()
 
 void dynarec_emit_reserved()
 {
+    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(RESERVED), 0);
 }
 
 void dynarec_emit_check_interrupt(uintptr_t instr_structure)
@@ -873,9 +875,23 @@ static void dynarec_emit_dispatch_jump(bool check_interrupt)
     call_reg64(EAX);
 }
 
+static void raise_address_error_fetch()
+{
+    address_error_exception(g_r4300.address, 2);
+}
+
 void dynarec_emit_register_jump()
 {
     emit(Inst::kIdMov, x86::ebx, state_mem(reinterpret_cast<uint32_t *>(&g_r4300.local_rs), 4));
+    emit(Inst::kIdTest, x86::bl, static_cast<uint8_t>(3));
+    const auto addr_err = code_label();
+    emit(Inst::kIdJne, addr_err);
+    {
+        const SlowPath path{addr_err};
+        emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::ebx);
+        mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(raise_address_error_fetch));
+        call_reg64(EAX);
+    }
     emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::ebx);
     emit(Inst::kIdMov, x86::r10d, state_mem(&g_r4300.next_interrupt, 4));
     emit(Inst::kIdCmp, x86::r10d, state_mem(&core_Count, 4));
@@ -1507,6 +1523,47 @@ static void dynarec_emit_memory_handler_call(const MemoryHandlers &handlers)
 }
 
 // Use R8/R9 as scratch so normal register allocation continues across the RDRAM path.
+static void raise_address_error_load()
+{
+    address_error_exception(g_r4300.address, 0);
+}
+
+static void raise_address_error_store()
+{
+    address_error_exception(g_r4300.address, 1);
+}
+
+static uint8_t alignment_mask_for(MemorySize size)
+{
+    switch (size)
+    {
+    case MemorySize::Byte:
+        return 0;
+    case MemorySize::Half:
+        return 1;
+    case MemorySize::Word:
+        return 3;
+    case MemorySize::Doubleword:
+        return 7;
+    }
+    return 0;
+}
+
+static void dynarec_emit_alignment_check(uint8_t align_mask, bool is_store)
+{
+    if (!align_mask) return;
+    emit(Inst::kIdTest, x86::r8b, align_mask);
+    const auto addr_err = code_label();
+    emit(Inst::kIdJne, addr_err);
+    const SlowPath path{addr_err};
+    write_back_registers_for_call();
+    mov_m64_imm64(&g_r4300.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+    emit(Inst::kIdMov, state_mem(&g_r4300.address, 4), x86::r8d);
+    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(is_store ? raise_address_error_store : raise_address_error_load));
+    call_reg64(EAX);
+    reload_registers_after_call();
+}
+
 static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
 {
     const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
@@ -1515,6 +1572,7 @@ static void dynarec_emit_integer_load(MemorySize size, bool sign_extend)
     void *const load_dst = write_target ? static_cast<void *>(target) : static_cast<void *>(&g_r4300.read_temp);
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
+    dynarec_emit_alignment_check(alignment_mask_for(size), false);
     dynarec_emit_rdram_test(handlers);
     const auto slow = code_label();
     emit(Inst::kIdJne, slow);
@@ -1598,6 +1656,7 @@ static void dynarec_emit_integer_store(MemorySize size)
     const auto base = allocate_register(g_recomp.dst->f.i.rs);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.i.immediate);
     const auto value = allocate_register(g_recomp.dst->f.i.rt);
+    dynarec_emit_alignment_check(alignment_mask_for(size), true);
     dynarec_emit_rdram_test(handlers);
     const auto slow = code_label();
     emit(Inst::kIdJne, slow);
@@ -1773,6 +1832,7 @@ static void dynarec_emit_fp_load(bool is_double)
         memory_helpers().reads[std::to_underlying(is_double ? MemorySize::Doubleword : MemorySize::Word)];
     const auto base = allocate_register(&g_r4300.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
+    dynarec_emit_alignment_check(is_double ? 7 : 3, false);
     dynarec_emit_rdram_test(handlers);
     const auto slow = code_label();
     emit(Inst::kIdJne, slow);
@@ -1833,6 +1893,7 @@ static void dynarec_emit_fp_store(bool is_double)
     const auto base = allocate_register(&g_r4300.reg[g_recomp.dst->f.lf.base]);
     lea_reg32_reg32_imm32(R8, base, g_recomp.dst->f.lf.offset);
     const int32_t src_xmm = allocate_fpr(ft, width);
+    dynarec_emit_alignment_check(is_double ? 7 : 3, true);
     dynarec_emit_rdram_test(handlers);
     const auto slow = code_label();
     emit(Inst::kIdJne, slow);

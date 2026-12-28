@@ -266,14 +266,7 @@ void NI()
 
 void RESERVED()
 {
-    g_core->log_info("reserved opcode : ");
-    if (g_r4300.PC->addr >= 0xa4000000 && g_r4300.PC->addr < 0xa4001000)
-        g_core->log_info(std::format("{:#06x}:{:#06x}", (int32_t)g_r4300.PC->addr,
-            (int32_t)g_r4300.SP_DMEM[(g_r4300.PC->addr - 0xa4000000) / 4]));
-    else
-        g_core->log_info(std::format(
-            "{:#06x}:{:#06x}", (int32_t)g_r4300.PC->addr, (int32_t)g_r4300.rdram[(g_r4300.PC->addr - 0x80000000) / 4]));
-    critical_stop("Executed RESERVED. See logs for more info");
+    raise_reserved_instruction();
 }
 
 void FIN_BLOCK()
@@ -1014,7 +1007,14 @@ void LH()
     uint64_t sink = 0;
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 1u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = load_target(rt, sink);
     read_hword_in_memory();
     if (g_r4300.address && rt != g_r4300.reg) sign_extendedh(core_lsrt);
@@ -1060,7 +1060,14 @@ void LW()
     uint64_t sink = 0;
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 3u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = load_target(rt, sink);
     read_word_in_memory();
     if (g_r4300.address && rt != g_r4300.reg) sign_extended(core_lsrt);
@@ -1081,7 +1088,14 @@ void LHU()
     uint64_t sink = 0;
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 1u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = load_target(rt, sink);
     read_hword_in_memory();
 }
@@ -1125,7 +1139,14 @@ void LWU()
     uint64_t sink = 0;
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 3u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = load_target(rt, sink);
     read_word_in_memory();
 }
@@ -1142,7 +1163,14 @@ void SB()
 void SH()
 {
     g_r4300.PC++;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 1u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 1);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.hword = (uint16_t)(core_lsrt & 0xFFFF);
     write_hword_in_memory();
     check_memory();
@@ -1194,7 +1222,14 @@ void SWL()
 void SW()
 {
     g_r4300.PC++;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 3u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 1);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
     write_word_in_memory();
     check_memory();
@@ -1442,12 +1477,44 @@ void LL()
     uint64_t sink = 0;
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 3u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = load_target(rt, sink);
     read_word_in_memory();
     if (g_r4300.address)
     {
+        const uint32_t paddr = ((addr < 0x80000000u || addr >= 0xC0000000u) ? g_r4300.address : addr) & 0x1FFFFFFFu;
+        core_LLAddr = paddr >> 4;
         if (rt != g_r4300.reg) sign_extended(core_lsrt);
+        g_r4300.llbit = 1;
+    }
+}
+
+void LLD()
+{
+    uint64_t sink = 0;
+    g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 7u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
+    g_r4300.rdword = load_target(rt, sink);
+    read_dword_in_memory();
+    if (g_r4300.address)
+    {
+        const uint32_t paddr = ((addr < 0x80000000u || addr >= 0xC0000000u) ? g_r4300.address : addr) & 0x1FFFFFFFu;
+        core_LLAddr = paddr >> 4;
         g_r4300.llbit = 1;
     }
 }
@@ -1457,7 +1524,14 @@ void LWC1()
     uint64_t temp;
     if (check_cop1_unusable()) return;
     g_r4300.PC++;
-    g_r4300.address = core_lslfaddr;
+    const uint32_t addr = core_lslfaddr;
+    if (addr & 3u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = &temp;
     read_word_in_memory();
     if (g_r4300.address) *((int32_t *)g_r4300.reg_cop1_simple[core_lslfft]) = *g_r4300.rdword;
@@ -1467,7 +1541,14 @@ void LDC1()
 {
     if (check_cop1_unusable()) return;
     g_r4300.PC++;
-    g_r4300.address = core_lslfaddr;
+    const uint32_t addr = core_lslfaddr;
+    if (addr & 7u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = (uint64_t *)g_r4300.reg_cop1_double[core_lslfft];
     read_dword_in_memory();
 }
@@ -1477,32 +1558,69 @@ void LD()
     uint64_t sink = 0;
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 7u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 0);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.rdword = load_target(rt, sink);
     read_dword_in_memory();
 }
 
 void SC()
 {
-    /*PC++;
-    g_core->log_info("SC");
-    if (llbit) {
-       address = lsaddr;
-       word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
-       write_word_in_memory();
-    }
-    core_lsrt = llbit;*/
-
     g_r4300.PC++;
     auto *const rt = (g_r4300.PC - 1)->f.i.rt;
     if (g_r4300.llbit)
     {
-        g_r4300.address = core_lsaddr;
+        const uint32_t addr = core_lsaddr;
+        if (addr & 3u)
+        {
+            g_r4300.PC--;
+            address_error_exception(addr, 1);
+            return;
+        }
+        g_r4300.address = addr;
         g_r4300.word = (uint32_t)(core_lsrt & 0xFFFFFFFF);
         write_word_in_memory();
         check_memory();
-        g_r4300.llbit = 0;
-        if (rt != g_r4300.reg) core_lsrt = 1;
+        if (g_r4300.address)
+        {
+            g_r4300.llbit = 0;
+            if (rt != g_r4300.reg) core_lsrt = 1;
+        }
+    }
+    else
+    {
+        if (rt != g_r4300.reg) core_lsrt = 0;
+    }
+}
+
+void SCD()
+{
+    g_r4300.PC++;
+    auto *const rt = (g_r4300.PC - 1)->f.i.rt;
+    if (g_r4300.llbit)
+    {
+        const uint32_t addr = core_lsaddr;
+        if (addr & 7u)
+        {
+            g_r4300.PC--;
+            address_error_exception(addr, 1);
+            return;
+        }
+        g_r4300.address = addr;
+        g_r4300.dword = core_lsrt;
+        write_dword_in_memory();
+        check_memory();
+        if (g_r4300.address)
+        {
+            g_r4300.llbit = 0;
+            if (rt != g_r4300.reg) core_lsrt = 1;
+        }
     }
     else
     {
@@ -1514,7 +1632,14 @@ void SWC1()
 {
     if (check_cop1_unusable()) return;
     g_r4300.PC++;
-    g_r4300.address = core_lslfaddr;
+    const uint32_t addr = core_lslfaddr;
+    if (addr & 3u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 1);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.word = *((int32_t *)g_r4300.reg_cop1_simple[core_lslfft]);
     write_word_in_memory();
     check_memory();
@@ -1524,7 +1649,14 @@ void SDC1()
 {
     if (check_cop1_unusable()) return;
     g_r4300.PC++;
-    g_r4300.address = core_lslfaddr;
+    const uint32_t addr = core_lslfaddr;
+    if (addr & 7u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 1);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.dword = *((uint64_t *)g_r4300.reg_cop1_double[core_lslfft]);
     write_dword_in_memory();
     check_memory();
@@ -1533,7 +1665,14 @@ void SDC1()
 void SD()
 {
     g_r4300.PC++;
-    g_r4300.address = core_lsaddr;
+    const uint32_t addr = core_lsaddr;
+    if (addr & 7u)
+    {
+        g_r4300.PC--;
+        address_error_exception(addr, 1);
+        return;
+    }
+    g_r4300.address = addr;
     g_r4300.dword = core_lsrt;
     write_dword_in_memory();
     check_memory();
@@ -1573,7 +1712,11 @@ void NOTCOMPILED()
     }
     g_r4300.PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_r4300.dynacore) dynarec_jump();
+    if (g_r4300.dynacore)
+    {
+        g_r4300.dynarec_interp = 0;
+        dynarec_jump();
+    }
 #endif
 }
 
@@ -1640,13 +1783,17 @@ void jump_to_func()
     g_r4300.PC = g_r4300.actual->block + ((addr - g_r4300.actual->start) >> 2);
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_r4300.dynacore) dynarec_jump();
+    if (g_r4300.dynacore)
+    {
+        g_r4300.dynarec_interp = 0;
+        dynarec_jump();
+    }
 #endif
 }
 
 void raise_cop_unusable(uint32_t cop)
 {
-    core_Cause = (core_Cause & 0x0000FF00u) | (11u << 2) | (cop << 28);
+    core_Cause = (core_Cause & 0x8000FF00u) | (11u << 2) | (cop << 28);
     exception_general();
 }
 
@@ -1655,9 +1802,33 @@ void raise_cop1_unusable()
     raise_cop_unusable(1);
 }
 
+void raise_cop1_unimplemented()
+{
+    g_r4300.FCR31 = (g_r4300.FCR31 & ~(0x3Fu << 12)) | (1u << 17); // Cause.E = 1
+    core_Cause = (core_Cause & 0x8000FF00u) | (15u << 2);          // ExcCode = FPE
+    exception_general();
+}
+
+void COP1_UNIMP()
+{
+    if (check_cop1_unusable()) return;
+    raise_cop1_unimplemented();
+}
+
 void raise_reserved_instruction()
 {
-    core_Cause = (core_Cause & 0x0000FF00u) | (10u << 2);
+    core_Cause = (core_Cause & 0x8000FF00u) | (10u << 2);
+    exception_general();
+}
+
+void COP2_LS()
+{
+    if (!(core_Status & (1u << 30)))
+    {
+        raise_cop_unusable(2);
+        return;
+    }
+    core_Cause = (core_Cause & 0x8000FF00u) | (2u << 28) | (10u << 2);
     exception_general();
 }
 
@@ -1668,7 +1839,30 @@ void COP2()
         raise_cop_unusable(2);
         return;
     }
-    raise_reserved_instruction();
+    const auto sub = static_cast<uint32_t>(g_r4300.PC->f.r.rs - g_r4300.reg);
+    auto *const rt = g_r4300.PC->f.r.rt;
+    switch (sub)
+    {
+    case 0: // MFC2
+    case 2: // CFC2
+        if (rt != g_r4300.reg) *rt = static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(g_r4300.cop2_latch)));
+        g_r4300.PC++;
+        return;
+    case 1: // DMFC2
+        if (rt != g_r4300.reg) *rt = static_cast<int64_t>(g_r4300.cop2_latch);
+        g_r4300.PC++;
+        return;
+    case 4: // MTC2
+    case 5: // DMTC2
+    case 6: // CTC2
+        g_r4300.cop2_latch = static_cast<uint64_t>(*rt);
+        g_r4300.PC++;
+        return;
+    default:
+        core_Cause = (core_Cause & 0x8000FF00u) | (2u << 28) | (10u << 2);
+        exception_general();
+        return;
+    }
 }
 
 void COP3()

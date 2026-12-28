@@ -316,15 +316,26 @@ void dynarec_emit_multu()
 
 static void dynarec_emit_div32(bool is_signed)
 {
-    // Match the interpreters, which leave both full-width values intact on division by zero.
-    if (g_recomp.dst->f.r.rt == g_r4300.reg) return;
-    allocate_register_manually_w(EAX, &g_r4300.lo, true);
-    allocate_register_manually_w(EDX, &g_r4300.hi, true);
+    allocate_register_manually_w(EAX, &g_r4300.lo, false);
+    allocate_register_manually_w(EDX, &g_r4300.hi, false);
     const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
     const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
     emit(Inst::kIdTest, gpd(rt), gpd(rt));
-    const auto skip = code_label();
-    emit_short(Inst::kIdJe, skip);
+    const auto nonzero = code_label();
+    emit_short(Inst::kIdJne, nonzero);
+    mov_reg32_reg32(EDX, rs);
+    emit(Inst::kIdMov, x86::eax, -1);
+    if (is_signed)
+    {
+        emit(Inst::kIdTest, x86::edx, x86::edx);
+        const auto pos = code_label();
+        emit_short(Inst::kIdJns, pos);
+        emit(Inst::kIdMov, x86::eax, 1);
+        bind(pos);
+    }
+    const auto extend = code_label();
+    emit_short(Inst::kIdJmp, extend);
+    bind(nonzero);
     mov_reg32_reg32(EAX, rs);
     if (is_signed)
     {
@@ -334,21 +345,19 @@ static void dynarec_emit_div32(bool is_signed)
         emit_short(Inst::kIdJne, divide);
         emit(Inst::kIdNeg, x86::eax);
         emit(Inst::kIdXor, x86::edx, x86::edx);
-        const auto extend = code_label();
         emit_short(Inst::kIdJmp, extend);
         bind(divide);
         emit(Inst::kIdCdq);
         emit(Inst::kIdIdiv, gpd(rt));
-        bind(extend);
     }
     else
     {
         emit(Inst::kIdXor, x86::edx, x86::edx);
         emit(Inst::kIdDiv, gpd(rt));
     }
+    bind(extend);
     emit(Inst::kIdMovsxd, x86::rax, x86::eax);
     emit(Inst::kIdMovsxd, x86::rdx, x86::edx);
-    bind(skip);
 }
 
 void dynarec_emit_div()

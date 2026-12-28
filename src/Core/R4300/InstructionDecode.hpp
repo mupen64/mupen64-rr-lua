@@ -10,7 +10,7 @@
 
 struct precomp_instr;
 
-enum class InstructionOpcode : uint8_t
+enum class InstructionOpcode : uint16_t
 {
 #define OP(opcode, ...) opcode,
 #define BRANCH(opcode, ...) opcode, opcode##_IDLE, opcode##_OUT,

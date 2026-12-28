@@ -103,226 +103,99 @@ void TLBR()
     g_r4300.PC++;
 }
 
+static void invalidate_tlb_range(uint32_t start, uint32_t end, bool dirty)
+{
+    for (uint32_t i = start >> 12; i <= end >> 12; i++)
+    {
+        const uint32_t phys = g_r4300.tlb_lut_r[i];
+        if (!g_r4300.invalid_code[i] &&
+            (g_r4300.invalid_code[phys >> 12] || g_r4300.invalid_code[(phys >> 12) + 0x20000]))
+            g_r4300.invalid_code[i] = 1;
+        if (!g_r4300.invalid_code[i])
+        {
+            if (phys >= 0x80000000u && phys < 0x80800000u)
+                g_r4300.blocks[i]->hash = xxh64::hash((const char *)&g_r4300.rdram[(phys & 0x7FF000) / 4], 0x1000, 0);
+            else if (g_r4300.blocks[i])
+                g_r4300.blocks[i]->hash = 0;
+            g_r4300.invalid_code[i] = 1;
+        }
+        else if (g_r4300.blocks[i])
+        {
+            g_r4300.blocks[i]->hash = 0;
+        }
+        g_r4300.tlb_lut_r[i] = 0;
+    }
+    if (dirty)
+    {
+        for (uint32_t i = start >> 12; i <= end >> 12; i++) g_r4300.tlb_lut_w[i] = 0;
+    }
+}
+
+static void revalidate_tlb_range(uint32_t start, uint32_t end)
+{
+    for (uint32_t i = start >> 12; i <= end >> 12; i++)
+    {
+        if (!g_r4300.blocks[i] || !g_r4300.blocks[i]->hash) continue;
+        const uint32_t phys = g_r4300.tlb_lut_r[i];
+        if (phys >= 0x80000000u && phys < 0x80800000u &&
+            g_r4300.blocks[i]->hash == xxh64::hash((const char *)&g_r4300.rdram[(phys & 0x7FF000) / 4], 0x1000, 0))
+            g_r4300.invalid_code[i] = 0;
+    }
+}
+
+static void write_tlb_entry(uint32_t index)
+{
+    tlb &entry = g_r4300.tlb_e[index & 0x1Fu];
+    if (entry.v_even) invalidate_tlb_range(entry.start_even, entry.end_even, entry.d_even != 0);
+    if (entry.v_odd) invalidate_tlb_range(entry.start_odd, entry.end_odd, entry.d_odd != 0);
+
+    entry.g = (core_EntryLo0 & core_EntryLo1 & 1);
+    entry.pfn_even = (core_EntryLo0 & 0x3FFFFFC0) >> 6;
+    entry.pfn_odd = (core_EntryLo1 & 0x3FFFFFC0) >> 6;
+    entry.c_even = (core_EntryLo0 & 0x38) >> 3;
+    entry.c_odd = (core_EntryLo1 & 0x38) >> 3;
+    entry.d_even = (core_EntryLo0 & 0x4) >> 2;
+    entry.d_odd = (core_EntryLo1 & 0x4) >> 2;
+    entry.v_even = (core_EntryLo0 & 0x2) >> 1;
+    entry.v_odd = (core_EntryLo1 & 0x2) >> 1;
+    entry.asid = (core_EntryHi & 0xFF);
+    entry.vpn2 = (core_EntryHi & 0xFFFFE000) >> 13;
+    entry.mask = (core_PageMask & 0x1FFE000) >> 13;
+
+    const uint32_t masked_vpn2 = entry.vpn2 & ~entry.mask;
+    entry.start_even = masked_vpn2 << 13;
+    entry.end_even = entry.start_even + (entry.mask << 12) + 0xFFF;
+    entry.phys_even = entry.pfn_even << 12;
+
+    if (entry.v_even)
+    {
+        map_tlb_pages(entry.start_even, entry.end_even, entry.phys_even, entry.d_even);
+        revalidate_tlb_range(entry.start_even, entry.end_even);
+    }
+
+    entry.start_odd = entry.end_even + 1;
+    entry.end_odd = entry.start_odd + (entry.mask << 12) + 0xFFF;
+    entry.phys_odd = entry.pfn_odd << 12;
+
+    if (entry.v_odd)
+    {
+        map_tlb_pages(entry.start_odd, entry.end_odd, entry.phys_odd, entry.d_odd);
+        revalidate_tlb_range(entry.start_odd, entry.end_odd);
+    }
+}
+
 void TLBWI()
 {
-    uint32_t i;
-
-    if (g_r4300.tlb_e[core_Index & 0x3F].v_even)
-    {
-        for (i = g_r4300.tlb_e[core_Index & 0x3F].start_even >> 12;
-            i <= g_r4300.tlb_e[core_Index & 0x3F].end_even >> 12; i++)
-        {
-            if (!g_r4300.invalid_code[i] && (g_r4300.invalid_code[g_r4300.tlb_lut_r[i] >> 12] ||
-                                                g_r4300.invalid_code[(g_r4300.tlb_lut_r[i] >> 12) + 0x20000]))
-                g_r4300.invalid_code[i] = 1;
-            if (!g_r4300.invalid_code[i])
-            {
-
-                g_r4300.blocks[i]->hash =
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0);
-                g_r4300.invalid_code[i] = 1;
-            }
-            else if (g_r4300.blocks[i])
-            {
-                g_r4300.blocks[i]->hash = 0;
-            }
-            g_r4300.tlb_lut_r[i] = 0;
-        }
-        if (g_r4300.tlb_e[core_Index & 0x3F].d_even)
-            for (i = g_r4300.tlb_e[core_Index & 0x3F].start_even >> 12;
-                i <= g_r4300.tlb_e[core_Index & 0x3F].end_even >> 12; i++)
-                g_r4300.tlb_lut_w[i] = 0;
-    }
-    if (g_r4300.tlb_e[core_Index & 0x3F].v_odd)
-    {
-        for (i = g_r4300.tlb_e[core_Index & 0x3F].start_odd >> 12; i <= g_r4300.tlb_e[core_Index & 0x3F].end_odd >> 12;
-            i++)
-        {
-            if (!g_r4300.invalid_code[i] && (g_r4300.invalid_code[g_r4300.tlb_lut_r[i] >> 12] ||
-                                                g_r4300.invalid_code[(g_r4300.tlb_lut_r[i] >> 12) + 0x20000]))
-                g_r4300.invalid_code[i] = 1;
-            if (!g_r4300.invalid_code[i])
-            {
-                g_r4300.blocks[i]->hash =
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0);
-                g_r4300.invalid_code[i] = 1;
-            }
-            else if (g_r4300.blocks[i])
-            {
-                g_r4300.blocks[i]->hash = 0;
-            }
-            g_r4300.tlb_lut_r[i] = 0;
-        }
-        if (g_r4300.tlb_e[core_Index & 0x3F].d_odd)
-            for (i = g_r4300.tlb_e[core_Index & 0x3F].start_odd >> 12;
-                i <= g_r4300.tlb_e[core_Index & 0x3F].end_odd >> 12; i++)
-                g_r4300.tlb_lut_w[i] = 0;
-    }
-    g_r4300.tlb_e[core_Index & 0x3F].g = (core_EntryLo0 & core_EntryLo1 & 1);
-    g_r4300.tlb_e[core_Index & 0x3F].pfn_even = (core_EntryLo0 & 0x3FFFFFC0) >> 6;
-    g_r4300.tlb_e[core_Index & 0x3F].pfn_odd = (core_EntryLo1 & 0x3FFFFFC0) >> 6;
-    g_r4300.tlb_e[core_Index & 0x3F].c_even = (core_EntryLo0 & 0x38) >> 3;
-    g_r4300.tlb_e[core_Index & 0x3F].c_odd = (core_EntryLo1 & 0x38) >> 3;
-    g_r4300.tlb_e[core_Index & 0x3F].d_even = (core_EntryLo0 & 0x4) >> 2;
-    g_r4300.tlb_e[core_Index & 0x3F].d_odd = (core_EntryLo1 & 0x4) >> 2;
-    g_r4300.tlb_e[core_Index & 0x3F].v_even = (core_EntryLo0 & 0x2) >> 1;
-    g_r4300.tlb_e[core_Index & 0x3F].v_odd = (core_EntryLo1 & 0x2) >> 1;
-    g_r4300.tlb_e[core_Index & 0x3F].asid = (core_EntryHi & 0xFF);
-    g_r4300.tlb_e[core_Index & 0x3F].vpn2 = (core_EntryHi & 0xFFFFE000) >> 13;
-    // tlb_e[Index&0x3F].r = (EntryHi & 0xC000000000000000LL) >> 62;
-    g_r4300.tlb_e[core_Index & 0x3F].mask = (core_PageMask & 0x1FFE000) >> 13;
-
-    g_r4300.tlb_e[core_Index & 0x3F].start_even = g_r4300.tlb_e[core_Index & 0x3F].vpn2 << 13;
-    g_r4300.tlb_e[core_Index & 0x3F].end_even =
-        g_r4300.tlb_e[core_Index & 0x3F].start_even + (g_r4300.tlb_e[core_Index & 0x3F].mask << 12) + 0xFFF;
-    g_r4300.tlb_e[core_Index & 0x3F].phys_even = g_r4300.tlb_e[core_Index & 0x3F].pfn_even << 12;
-
-    if (g_r4300.tlb_e[core_Index & 0x3F].v_even)
-    {
-        map_tlb_pages(g_r4300.tlb_e[core_Index & 0x3F].start_even, g_r4300.tlb_e[core_Index & 0x3F].end_even,
-            g_r4300.tlb_e[core_Index & 0x3F].phys_even, g_r4300.tlb_e[core_Index & 0x3F].d_even);
-
-        for (i = g_r4300.tlb_e[core_Index & 0x3F].start_even >> 12;
-            i <= g_r4300.tlb_e[core_Index & 0x3F].end_even >> 12; i++)
-        {
-            if (g_r4300.blocks[i] && g_r4300.blocks[i]->hash)
-            {
-                if (g_r4300.blocks[i]->hash ==
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0))
-                    g_r4300.invalid_code[i] = 0;
-            }
-        }
-    }
-    g_r4300.tlb_e[core_Index & 0x3F].start_odd = g_r4300.tlb_e[core_Index & 0x3F].end_even + 1;
-    g_r4300.tlb_e[core_Index & 0x3F].end_odd =
-        g_r4300.tlb_e[core_Index & 0x3F].start_odd + (g_r4300.tlb_e[core_Index & 0x3F].mask << 12) + 0xFFF;
-    g_r4300.tlb_e[core_Index & 0x3F].phys_odd = g_r4300.tlb_e[core_Index & 0x3F].pfn_odd << 12;
-
-    if (g_r4300.tlb_e[core_Index & 0x3F].v_odd)
-    {
-        map_tlb_pages(g_r4300.tlb_e[core_Index & 0x3F].start_odd, g_r4300.tlb_e[core_Index & 0x3F].end_odd,
-            g_r4300.tlb_e[core_Index & 0x3F].phys_odd, g_r4300.tlb_e[core_Index & 0x3F].d_odd);
-
-        for (i = g_r4300.tlb_e[core_Index & 0x3F].start_odd >> 12; i <= g_r4300.tlb_e[core_Index & 0x3F].end_odd >> 12;
-            i++)
-        {
-            if (g_r4300.blocks[i] && g_r4300.blocks[i]->hash)
-            {
-                if (g_r4300.blocks[i]->hash ==
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0))
-                    g_r4300.invalid_code[i] = 0;
-            }
-        }
-    }
+    write_tlb_entry(core_Index & 0x1Fu);
     g_r4300.PC++;
 }
 
 void TLBWR()
 {
-    uint32_t i;
     update_count();
-    core_Random = (core_Count / 2 % (32 - core_Wired)) + core_Wired;
-
-    if (g_r4300.tlb_e[core_Random].v_even)
-    {
-        for (i = g_r4300.tlb_e[core_Random].start_even >> 12; i <= g_r4300.tlb_e[core_Random].end_even >> 12; i++)
-        {
-            if (!g_r4300.invalid_code[i] && (g_r4300.invalid_code[g_r4300.tlb_lut_r[i] >> 12] ||
-                                                g_r4300.invalid_code[(g_r4300.tlb_lut_r[i] >> 12) + 0x20000]))
-                g_r4300.invalid_code[i] = 1;
-            if (!g_r4300.invalid_code[i])
-            {
-                g_r4300.blocks[i]->hash =
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0);
-                g_r4300.invalid_code[i] = 1;
-            }
-            else if (g_r4300.blocks[i])
-            {
-                g_r4300.blocks[i]->hash = 0;
-            }
-            g_r4300.tlb_lut_r[i] = 0;
-        }
-        if (g_r4300.tlb_e[core_Random].d_even)
-            for (i = g_r4300.tlb_e[core_Random].start_even >> 12; i <= g_r4300.tlb_e[core_Random].end_even >> 12; i++)
-                g_r4300.tlb_lut_w[i] = 0;
-    }
-    if (g_r4300.tlb_e[core_Random].v_odd)
-    {
-        for (i = g_r4300.tlb_e[core_Random].start_odd >> 12; i <= g_r4300.tlb_e[core_Random].end_odd >> 12; i++)
-        {
-            if (!g_r4300.invalid_code[i] && (g_r4300.invalid_code[g_r4300.tlb_lut_r[i] >> 12] ||
-                                                g_r4300.invalid_code[(g_r4300.tlb_lut_r[i] >> 12) + 0x20000]))
-                g_r4300.invalid_code[i] = 1;
-            if (!g_r4300.invalid_code[i])
-            {
-                g_r4300.blocks[i]->hash =
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0);
-                g_r4300.invalid_code[i] = 1;
-            }
-            else if (g_r4300.blocks[i])
-            {
-                g_r4300.blocks[i]->hash = 0;
-            }
-            g_r4300.tlb_lut_r[i] = 0;
-        }
-        if (g_r4300.tlb_e[core_Random].d_odd)
-            for (i = g_r4300.tlb_e[core_Random].start_odd >> 12; i <= g_r4300.tlb_e[core_Random].end_odd >> 12; i++)
-                g_r4300.tlb_lut_w[i] = 0;
-    }
-    g_r4300.tlb_e[core_Random].g = (core_EntryLo0 & core_EntryLo1 & 1);
-    g_r4300.tlb_e[core_Random].pfn_even = (core_EntryLo0 & 0x3FFFFFC0) >> 6;
-    g_r4300.tlb_e[core_Random].pfn_odd = (core_EntryLo1 & 0x3FFFFFC0) >> 6;
-    g_r4300.tlb_e[core_Random].c_even = (core_EntryLo0 & 0x38) >> 3;
-    g_r4300.tlb_e[core_Random].c_odd = (core_EntryLo1 & 0x38) >> 3;
-    g_r4300.tlb_e[core_Random].d_even = (core_EntryLo0 & 0x4) >> 2;
-    g_r4300.tlb_e[core_Random].d_odd = (core_EntryLo1 & 0x4) >> 2;
-    g_r4300.tlb_e[core_Random].v_even = (core_EntryLo0 & 0x2) >> 1;
-    g_r4300.tlb_e[core_Random].v_odd = (core_EntryLo1 & 0x2) >> 1;
-    g_r4300.tlb_e[core_Random].asid = (core_EntryHi & 0xFF);
-    g_r4300.tlb_e[core_Random].vpn2 = (core_EntryHi & 0xFFFFE000) >> 13;
-    // tlb_e[Random].r = (EntryHi & 0xC000000000000000LL) >> 62;
-    g_r4300.tlb_e[core_Random].mask = (core_PageMask & 0x1FFE000) >> 13;
-
-    g_r4300.tlb_e[core_Random].start_even = g_r4300.tlb_e[core_Random].vpn2 << 13;
-    g_r4300.tlb_e[core_Random].end_even =
-        g_r4300.tlb_e[core_Random].start_even + (g_r4300.tlb_e[core_Random].mask << 12) + 0xFFF;
-    g_r4300.tlb_e[core_Random].phys_even = g_r4300.tlb_e[core_Random].pfn_even << 12;
-
-    if (g_r4300.tlb_e[core_Random].v_even)
-    {
-        map_tlb_pages(g_r4300.tlb_e[core_Random].start_even, g_r4300.tlb_e[core_Random].end_even,
-            g_r4300.tlb_e[core_Random].phys_even, g_r4300.tlb_e[core_Random].d_even);
-
-        for (i = g_r4300.tlb_e[core_Random].start_even >> 12; i <= g_r4300.tlb_e[core_Random].end_even >> 12; i++)
-        {
-            if (g_r4300.blocks[i] && g_r4300.blocks[i]->hash)
-            {
-                if (g_r4300.blocks[i]->hash ==
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0))
-                    g_r4300.invalid_code[i] = 0;
-            }
-        }
-    }
-    g_r4300.tlb_e[core_Random].start_odd = g_r4300.tlb_e[core_Random].end_even + 1;
-    g_r4300.tlb_e[core_Random].end_odd =
-        g_r4300.tlb_e[core_Random].start_odd + (g_r4300.tlb_e[core_Random].mask << 12) + 0xFFF;
-    g_r4300.tlb_e[core_Random].phys_odd = g_r4300.tlb_e[core_Random].pfn_odd << 12;
-
-    if (g_r4300.tlb_e[core_Random].v_odd)
-    {
-        map_tlb_pages(g_r4300.tlb_e[core_Random].start_odd, g_r4300.tlb_e[core_Random].end_odd,
-            g_r4300.tlb_e[core_Random].phys_odd, g_r4300.tlb_e[core_Random].d_odd);
-
-        for (i = g_r4300.tlb_e[core_Random].start_odd >> 12; i <= g_r4300.tlb_e[core_Random].end_odd >> 12; i++)
-        {
-            if (g_r4300.blocks[i] && g_r4300.blocks[i]->hash)
-            {
-                if (g_r4300.blocks[i]->hash ==
-                    xxh64::hash((const char *)&g_r4300.rdram[(g_r4300.tlb_lut_r[i] & 0x7FF000) / 4], 0x1000, 0))
-                    g_r4300.invalid_code[i] = 0;
-            }
-        }
-    }
+    const uint32_t wired = core_Wired;
+    core_Random = (wired >= 32u) ? ((core_Count / 2u) % 32u) : (((core_Count / 2u) % (32u - wired)) + wired);
+    write_tlb_entry(core_Random);
     g_r4300.PC++;
 }
 
@@ -346,13 +219,14 @@ void TLBP()
 void ERET()
 {
     update_count();
-    if (core_Status & 0x4)
+    if (core_Status & 0x4u)
     {
-        critical_stop("Unexpected status register value in ERET");
+        core_Status &= ~0x4u;
+        jump_to(core_ErrorEPC);
     }
     else
     {
-        core_Status &= 0xFFFFFFFD;
+        core_Status &= ~0x2u;
         jump_to(core_EPC);
     }
     g_r4300.llbit = 0;

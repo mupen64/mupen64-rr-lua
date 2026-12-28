@@ -363,9 +363,9 @@ void check_interrupt()
 
     // same thing is done in gen_interrupt, but this is needed so that the bit is cleared properly
     if (g_r4300.MI_register.mi_intr_reg & g_r4300.MI_register.mi_intr_mask_reg)
-        core_Cause = (core_Cause | 0x400) & 0xFFFFFF83; // 0x400 is CAUSE_IP3 (rcp interrupt pending)
+        core_Cause |= 0x400u; // 0x400 is CAUSE_IP3 (rcp interrupt pending)
     else
-        core_Cause &= ~0x400;
+        core_Cause &= ~0x400u;
     if ((core_Status & 7) != 1) return;
     // if any of the interrupts is pending, add a check interrupt
     // (which does nothing itself but makes cpu jump to general exception vector)
@@ -566,17 +566,18 @@ void gen_interrupt()
         break;
     }
 
-    if (type == COMPARE_INT) core_Cause = (core_Cause | 0x8000) & 0xFFFFFF83; // COMPARE interrupt to be pending
+    if (type == COMPARE_INT) core_Cause |= 0x8000u; // COMPARE interrupt to be pending
     if (type != CHECK_INT)
     {
         if (g_r4300.MI_register.mi_intr_reg & g_r4300.MI_register.mi_intr_mask_reg)
-            core_Cause = (core_Cause | 0x400) & 0xFFFFFF83; // RCP interrupt is pending
+            core_Cause |= 0x400u; // RCP interrupt is pending
         else
-            return;
+            core_Cause &= ~0x400u;
         if ((core_Status & 7) != 1) return; // if interrupts shouldn't be handled, return
         if (!(core_Status & core_Cause & 0xFF00))
             return; // check if there is any pending interrupt that isn't masked away
     }
 
+    core_Cause &= 0xFFFFFF83u;
     exception_general();
 }

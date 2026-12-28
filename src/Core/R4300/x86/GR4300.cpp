@@ -128,6 +128,7 @@ void dynarec_emit_ni()
 
 void dynarec_emit_reserved()
 {
+    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(RESERVED), 0);
 }
 
 void dynarec_emit_check_interrupt(uint32_t instr_structure)

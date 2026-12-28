@@ -86,6 +86,11 @@ constexpr uint32_t cop0_cause_write_mask = 0x00000300u;     // IP1:IP0 only
 constexpr uint32_t cop0_config_write_mask = 0x0F00800Fu;    // EP, BE, CU, K0
 constexpr uint32_t cop0_perr_write_mask = 0x000000FFu;
 
+constexpr bool is_cop0_64bit_reg(uint32_t reg)
+{
+    return reg == 4 || reg == 8 || reg == 10 || reg == 14 || reg == 20 || reg == 30;
+}
+
 inline int32_t check_cop1_unusable()
 {
     if (core_Status & cop1_usable_mask) [[likely]]
