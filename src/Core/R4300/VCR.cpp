@@ -42,6 +42,7 @@
 #include <Core.hpp>
 #include <Cheats.hpp>
 #include <Core/API.hpp>
+#include <Memory/Savestates.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
@@ -567,6 +568,7 @@ void create_n_frame_savestate(size_t frame)
         }
     }
 
+    std::vector<uint8_t> recycled_buffer;
     // If our seek savestate map is getting too large, we'll start purging the oldest ones (but not the first one!!!)
     if (g_state.seek_savestates.size() > g_params->cfg->seek_savestate_max_count)
     {
@@ -581,19 +583,22 @@ void create_n_frame_savestate(size_t frame)
         {
             g_params->log_info(
                 std::format("[VCR] Map too large! Purging seek savestate at frame {}...", oldest_sample));
-            g_state.seek_savestates.erase(oldest_sample);
+            if (auto it = g_state.seek_savestates.find(oldest_sample); it != g_state.seek_savestates.end())
+            {
+                recycled_buffer = std::move(it->second);
+                g_state.seek_savestates.erase(it);
+            }
             g_state.post_controller_poll_callbacks.emplace(
                 [oldest_sample] { g_params->callbacks.seek_savestate_changed(oldest_sample); });
         }
     }
 
     g_params->log_info(std::format("[VCR] Creating seek savestate at frame {}...", frame));
-    g_ctx.st_do_memory(
-        {}, CoreSTJob::Save,
-        [frame](const CoreSTCallbackInfo &info, const auto &buf) {
+    Savestates::do_memory_save_move(
+        std::move(recycled_buffer), false, [frame](const CoreResult result, std::vector<uint8_t> &&buf) {
             std::unique_lock lock(g_mutex);
 
-            if (info.result != CoreResult::Res_Ok)
+            if (result != CoreResult::Res_Ok)
             {
                 g_params->show_notification(NotificationId::vcr_seek_savestate_failed,
                     std::format("Failed to save seek savestate at frame {}.", frame).c_str(), "VCR",
@@ -602,14 +607,13 @@ void create_n_frame_savestate(size_t frame)
             }
 
             g_params->log_info(std::format("[VCR] Seek savestate at frame {} of size {} completed", frame, buf.size()));
-            g_state.seek_savestates[frame] = buf;
+            g_state.seek_savestates[frame] = std::move(buf);
 
             {
                 anti_lock bypass;
                 g_params->callbacks.seek_savestate_changed(frame);
             }
-        },
-        false);
+        });
 }
 
 void handle_starting_tasks(int32_t index, CoreButtons *input)
