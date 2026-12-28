@@ -15,6 +15,8 @@
 #include <cstring>
 #include <string_view>
 
+namespace Core::ISViewer
+{
 namespace
 {
 uint32_t read_be32(const uint8_t *src)
@@ -38,76 +40,78 @@ void flush_if_triggered(uint32_t offset, uint32_t value)
         return;
     }
 
-    if (g_core->callbacks.isviewer_output)
+    if (g_params->callbacks.isviewer_output)
     {
         const size_t len = std::min<size_t>(value, ISViewerState::kMaxBufferLength);
-        const char *data = reinterpret_cast<const char *>(g_r4300.isviewer.memory + ISViewerState::kBufferOffset);
-        g_core->callbacks.isviewer_output(std::string_view(data, len));
+        const char *data =
+            reinterpret_cast<const char *>(R4300::g_state.isviewer.memory + ISViewerState::kBufferOffset);
+        g_params->callbacks.isviewer_output(std::string_view(data, len));
     }
 
-    write_be32(g_r4300.isviewer.memory + ISViewerState::kLengthOffset, 0);
+    write_be32(R4300::g_state.isviewer.memory + ISViewerState::kLengthOffset, 0);
 }
 } // namespace
 
-void init_isviewer()
+void init()
 {
-    std::memset(g_r4300.isviewer.memory, 0, sizeof(g_r4300.isviewer.memory));
+    std::memset(R4300::g_state.isviewer.memory, 0, sizeof(R4300::g_state.isviewer.memory));
 }
 
-void read_isviewer()
+void read_word()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 4);
-    *g_r4300.rdword = read_be32(g_r4300.isviewer.memory + offset);
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 4);
+    *R4300::g_state.rdword = read_be32(R4300::g_state.isviewer.memory + offset);
 }
 
-void read_isviewerb()
+void read_byte()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 1);
-    *g_r4300.rdword = g_r4300.isviewer.memory[offset];
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 1);
+    *R4300::g_state.rdword = R4300::g_state.isviewer.memory[offset];
 }
 
-void read_isviewerh()
+void read_halfword()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 2);
-    const uint8_t *src = g_r4300.isviewer.memory + offset;
-    *g_r4300.rdword = (static_cast<uint64_t>(src[0]) << 8) | static_cast<uint64_t>(src[1]);
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 2);
+    const uint8_t *src = R4300::g_state.isviewer.memory + offset;
+    *R4300::g_state.rdword = (static_cast<uint64_t>(src[0]) << 8) | static_cast<uint64_t>(src[1]);
 }
 
-void read_isviewerd()
+void read_doubleword()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 8);
-    const uint64_t hi = read_be32(g_r4300.isviewer.memory + offset);
-    const uint64_t lo = read_be32(g_r4300.isviewer.memory + offset + 4);
-    *g_r4300.rdword = (hi << 32) | lo;
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 8);
+    const uint64_t hi = read_be32(R4300::g_state.isviewer.memory + offset);
+    const uint64_t lo = read_be32(R4300::g_state.isviewer.memory + offset + 4);
+    *R4300::g_state.rdword = (hi << 32) | lo;
 }
 
-void write_isviewer()
+void write_word()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 4);
-    write_be32(g_r4300.isviewer.memory + offset, g_r4300.word);
-    flush_if_triggered(offset, g_r4300.word);
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 4);
+    write_be32(R4300::g_state.isviewer.memory + offset, R4300::g_state.word);
+    flush_if_triggered(offset, R4300::g_state.word);
 }
 
-void write_isviewerb()
+void write_byte()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 1);
-    g_r4300.isviewer.memory[offset] = g_r4300.byte;
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 1);
+    R4300::g_state.isviewer.memory[offset] = R4300::g_state.byte;
 }
 
-void write_isviewerh()
+void write_halfword()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 2);
-    g_r4300.isviewer.memory[offset] = static_cast<uint8_t>(g_r4300.hword >> 8);
-    g_r4300.isviewer.memory[offset + 1] = static_cast<uint8_t>(g_r4300.hword);
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 2);
+    R4300::g_state.isviewer.memory[offset] = static_cast<uint8_t>(R4300::g_state.hword >> 8);
+    R4300::g_state.isviewer.memory[offset + 1] = static_cast<uint8_t>(R4300::g_state.hword);
 }
 
-void write_isviewerd()
+void write_doubleword()
 {
-    const uint32_t offset = g_r4300.address & (ISViewerState::kWindowSize - 8);
-    const uint32_t hi = static_cast<uint32_t>(g_r4300.dword >> 32);
-    const uint32_t lo = static_cast<uint32_t>(g_r4300.dword);
-    write_be32(g_r4300.isviewer.memory + offset, hi);
-    write_be32(g_r4300.isviewer.memory + offset + 4, lo);
+    const uint32_t offset = R4300::g_state.address & (ISViewerState::kWindowSize - 8);
+    const uint32_t hi = static_cast<uint32_t>(R4300::g_state.dword >> 32);
+    const uint32_t lo = static_cast<uint32_t>(R4300::g_state.dword);
+    write_be32(R4300::g_state.isviewer.memory + offset, hi);
+    write_be32(R4300::g_state.isviewer.memory + offset + 4, lo);
     flush_if_triggered(offset, hi);
     flush_if_triggered(offset + 4, lo);
 }
+} // namespace Core::ISViewer

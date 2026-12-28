@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <filesystem>
 
+namespace Core::Summercart
+{
 struct SummerCartState
 {
     char buffer[8192];
@@ -23,8 +25,9 @@ struct SummerCartState
     char pad[492];
 };
 
-void save_summercart(const std::filesystem::path &path);
-void load_summercart(const std::filesystem::path &path);
-void init_summercart();
-uint32_t read_summercart(uint32_t address);
-void write_summercart(uint32_t address, uint32_t value);
+void save(const std::filesystem::path &path);
+void load(const std::filesystem::path &path);
+void init();
+uint32_t read(uint32_t address);
+void write(uint32_t address, uint32_t value);
+} // namespace Core::Summercart

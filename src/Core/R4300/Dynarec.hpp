@@ -6,8 +6,11 @@
 
 #pragma once
 
+namespace Core::Dynarec
+{
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-void dynarec_start();
-void dynarec_jump();
-void dynarec_stop();
+void start();
+void jump();
+void stop();
 #endif
+} // namespace Core::Dynarec

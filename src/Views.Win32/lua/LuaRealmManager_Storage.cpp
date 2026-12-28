@@ -67,7 +67,7 @@ void LuaRealmManager::add(const std::shared_ptr<LuaRealm> &env)
     lua_atpanic(env->l(), [](lua_State *L) {
         const char *raw_msg = lua_tostring(L, -1);
         const std::string_view message = raw_msg ? raw_msg : "";
-        LuaThread::on_ui([&] { DialogService::show_dialog(message, "Lua", CoreMessageTone::Error); });
+        LuaThread::on_ui([&] { DialogService::show_dialog(message, "Lua", Core::CoreMessageTone::Error); });
         return 0;
     });
     LuaRealmManager::instance().register_functions(env->l());

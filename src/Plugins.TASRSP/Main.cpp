@@ -74,7 +74,8 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
 
     const auto task = (OSTask_t *)(g_plugin->dmem + 0xFC0);
 
-    const bool skip_audio = task->type == 2 && g_plugin->get_effective_speed_mode() == CoreSpeedMode::UltraFastForward;
+    const bool skip_audio =
+        task->type == 2 && g_plugin->get_effective_speed_mode() == Core::CoreSpeedMode::UltraFastForward;
 
     if (task->type == 1 && task->data_ptr != 0)
     {
@@ -152,9 +153,8 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
         const uint64_t count = task->ucode_size / 2;
         if (start >= rdram_size || count > rdram_size - start)
         {
-            g_plugin->log_error(
-                std::format("RSP task type 4 ucode out of bounds (ucode={:#x}, ucode_size={:#x})", task->ucode,
-                    task->ucode_size)
+            g_plugin->log_error(std::format(
+                "RSP task type 4 ucode out of bounds (ucode={:#x}, ucode_size={:#x})", task->ucode, task->ucode_size)
                     .c_str());
             return Cycles;
         }

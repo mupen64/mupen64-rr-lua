@@ -40,7 +40,7 @@ struct piano_roll_history_state
     // The input buffer for the piano roll, which is a copy of the inputs from the core and is modified by the user.
     // When editing operations end, this buffer is provided to begin_warp_modify and thereby applied to the core,
     // changing the resulting emulator state.
-    std::vector<CoreButtons> inputs;
+    std::vector<Core::CoreButtons> inputs;
 
     // Selected indicies in the piano roll listview.
     std::vector<size_t> selected_indicies;
@@ -73,7 +73,7 @@ struct piano_roll_state
     //
     // This also applies for the inverse (gapless clipboard buffer and g_piano_roll_state.selected_indicies with gaps).
     //
-    std::vector<std::optional<CoreButtons>> clipboard{};
+    std::vector<std::optional<Core::CoreButtons>> clipboard{};
 
     // Whether the current copy of the VCR inputs is desynced from the remote one.
     bool inputs_different{};
@@ -112,7 +112,7 @@ struct piano_roll_state
 
     size_t current_sample{};
     size_t previous_sample{};
-    std::optional<CoreVCRTask> previous_task{};
+    std::optional<Core::CoreVCRTask> previous_task{};
 };
 
 static piano_roll_state piano_roll{};
@@ -139,10 +139,10 @@ static bool can_joystick_be_modified();
 
 static void update_can_modify_inputs()
 {
-    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
     const auto readwrite = piano_roll.hwnd && !piano_roll.apply_pending &&
                            !g_main_ctx.core_ctx->vcr_get_warp_modify_status() && info.seek_target_sample == SIZE_MAX &&
-                           g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording &&
+                           g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording &&
                            !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
                            g_config.core.seek_savestate_interval > 0 && g_config.selected_input_plugin.empty() &&
                            g_main_ctx.core_ctx->vr_get_paused();
@@ -167,7 +167,7 @@ static void start_pending_playhead_seek()
         const auto result = g_main_ctx.core_ctx->vcr_begin_seek(std::to_string(sample), true);
         post_to_piano_roll(session, [=] {
             piano_roll.seek_start_pending = false;
-            if (result != CoreResult::Res_Ok)
+            if (result != Core::CoreResult::Res_Ok)
                 g_view_logger->warn("[PianoRoll] Playhead seek failed: {}", static_cast<int32_t>(result));
             start_pending_playhead_seek();
         });
@@ -207,7 +207,7 @@ static void update_joystick()
     });
 }
 
-static void apply_input(const std::pair<uint8_t, CoreButtons> &data)
+static void apply_input(const std::pair<uint8_t, Core::CoreButtons> &data)
 {
     if (!can_joystick_be_modified()) return;
 
@@ -234,7 +234,7 @@ static void update_inputs()
     }
 
     // If VCR is idle, we can't really show anything.
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Idle)
+    if (g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Idle)
     {
         ListView_DeleteAllItems(piano_roll.lv_hwnd);
         ++piano_roll.input_revision;
@@ -243,7 +243,7 @@ static void update_inputs()
     }
 
     // In playback mode, the input buffer can't change so we're safe to only pull it once.
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Playback)
+    if (g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Playback)
     {
         SetWindowRedraw(piano_roll.lv_hwnd, false);
 
@@ -268,7 +268,7 @@ static void update_inputs()
  * \param i The column index. Must be in the range [4, 16] inclusive.
  * \return The button value at the given column index
  */
-static unsigned get_input_value_from_column_index(CoreButtons btn, size_t i)
+static unsigned get_input_value_from_column_index(Core::CoreButtons btn, size_t i)
 {
     switch (i)
     {
@@ -310,7 +310,7 @@ static unsigned get_input_value_from_column_index(CoreButtons btn, size_t i)
  * \param i The column index. Must be in the range [4, 16] inclusive.
  * \param value The button value to set
  */
-static void set_input_value_from_column_index(CoreButtons *btn, size_t i, bool value)
+static void set_input_value_from_column_index(Core::CoreButtons *btn, size_t i, bool value)
 {
     switch (i)
     {
@@ -421,12 +421,12 @@ static void print_clipboard_dump()
 static void ensure_relevant_item_visible()
 {
     const int32_t i = ListView_GetNextItem(piano_roll.lv_hwnd, -1, LVNI_SELECTED);
-    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
 
     const auto current_sample =
         std::min(ListView_GetItemCount(piano_roll.lv_hwnd), static_cast<int32_t>(info.current_sample) + 10);
     const auto playhead_sample =
-        g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording ? current_sample - 1 : current_sample;
+        g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording ? current_sample - 1 : current_sample;
 
     if (g_config.piano_roll_keep_playhead_visible)
     {
@@ -468,7 +468,7 @@ static void copy_inputs()
         const bool gap = std::ranges::find(piano_roll.current_state.selected_indicies, i) ==
                          piano_roll.current_state.selected_indicies.end();
         // HACK: nullopt acquired via explicit constructor call...
-        std::optional<CoreButtons> opt;
+        std::optional<Core::CoreButtons> opt;
         piano_roll.clipboard.push_back(gap ? opt : piano_roll.current_state.inputs[i]);
     }
 
@@ -526,7 +526,7 @@ static void apply_input_buffer(bool push_to_history = true)
             update_can_modify_inputs();
             if (revision != piano_roll.input_revision) return;
             piano_roll.inputs_different = false;
-            if (result == CoreResult::Res_Ok)
+            if (result == Core::CoreResult::Res_Ok)
             {
                 if (push_to_history)
                 {
@@ -653,7 +653,8 @@ static void paste_inputs(bool merge)
             if (item.has_value() && i < piano_roll.current_state.inputs.size())
             {
                 piano_roll.current_state.inputs[i] =
-                    merge ? CoreButtons{piano_roll.current_state.inputs[i].value | item.value().value} : item.value();
+                    merge ? Core::CoreButtons{piano_roll.current_state.inputs[i].value | item.value().value}
+                          : item.value();
                 ListView_Update(piano_roll.lv_hwnd, i);
             }
 
@@ -673,7 +674,8 @@ static void paste_inputs(bool merge)
             if (item.has_value() && i < piano_roll.current_state.inputs.size() && included)
             {
                 piano_roll.current_state.inputs[i] =
-                    merge ? CoreButtons{piano_roll.current_state.inputs[i].value | item.value().value} : item.value();
+                    merge ? Core::CoreButtons{piano_roll.current_state.inputs[i].value | item.value().value}
+                          : item.value();
                 ListView_Update(piano_roll.lv_hwnd, i);
             }
 
@@ -823,7 +825,7 @@ static bool can_joystick_be_modified()
     return !piano_roll.current_state.selected_indicies.empty() && piano_roll.readwrite;
 }
 
-static void on_task_changed(CoreVCRTask value)
+static void on_task_changed(Core::CoreVCRTask value)
 {
     update_can_modify_inputs();
 
@@ -832,7 +834,7 @@ static void on_task_changed(CoreVCRTask value)
     if (!previous_value || value != *previous_value)
     {
         g_view_logger->info("[PianoRoll] Processing TaskChanged from {} to {}",
-            (int32_t)previous_value.value_or(CoreVCRTask::Idle), (int32_t)value);
+            (int32_t)previous_value.value_or(Core::CoreVCRTask::Idle), (int32_t)value);
         update_inputs();
     }
 
@@ -850,12 +852,12 @@ static void on_current_sample_changed(int32_t sample)
         return;
     }
 
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Idle)
+    if (g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Idle)
     {
         return;
     }
 
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording && !piano_roll.apply_pending &&
+    if (g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording && !piano_roll.apply_pending &&
         !piano_roll.inputs_different)
     {
         ++piano_roll.input_revision;
@@ -884,9 +886,9 @@ static void on_unfreeze_completed()
 
     ++piano_roll.input_revision;
     piano_roll.current_state.inputs = g_main_ctx.core_ctx->vcr_get_inputs();
-    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
 
-    const auto item_count = g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording
+    const auto item_count = g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording
                                 ? std::min(info.current_sample, piano_roll.current_state.inputs.size())
                                 : piano_roll.current_state.inputs.size();
 
@@ -1228,7 +1230,7 @@ static INT_PTR CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         update_inputs();
         on_task_changed(g_main_ctx.core_ctx->vcr_get_task());
 
-        const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+        const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
 
         // ReSharper disable once CppRedundantCastExpression
         on_current_sample_changed(static_cast<int32_t>(info.current_sample));
@@ -1389,7 +1391,8 @@ void PianoRoll::init()
     });
     subscribe_on_ui<Messenger::Message::TaskChanged>(on_task_changed);
     subscribe_on_ui<Messenger::Message::CurrentSampleChanged>(on_current_sample_changed);
-    subscribe_on_ui<Messenger::Message::InputApplied>([](std::pair<uint8_t, CoreButtons> data) { apply_input(data); });
+    subscribe_on_ui<Messenger::Message::InputApplied>(
+        [](std::pair<uint8_t, Core::CoreButtons> data) { apply_input(data); });
     subscribe_on_ui<Messenger::Message::UnfreezeCompleted>(on_unfreeze_completed);
     subscribe_on_ui<Messenger::Message::WarpModifyStatusChanged>(on_warp_modify_status_changed);
     subscribe_on_ui<Messenger::Message::SeekCompleted>(on_seek_completed);

@@ -17,17 +17,17 @@
 
 namespace LuaCore::Savestate
 {
-static CoreSTJob lua_to_savestate_job(lua_State *l, const int i)
+static Core::CoreSTJob lua_to_savestate_job(lua_State *l, const int i)
 {
     const std::string str = lua_tostring(l, i);
-    return str == "save" ? CoreSTJob::Save : CoreSTJob::Load;
+    return str == "save" ? Core::CoreSTJob::Save : Core::CoreSTJob::Load;
 }
 
 static auto make_callback(lua_State *L)
 {
     const auto owner = LuaRealmManager::instance().get_by_state(L)->weak_from_this();
     const auto callback = lua_tocallback(L, 3);
-    return [owner, callback](const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buf) {
+    return [owner, callback](const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &buf) {
         LuaThread::invoke([&] {
             const auto realm = owner.lock();
             if (!realm || realm->is_stopping) return;

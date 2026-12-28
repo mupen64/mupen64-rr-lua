@@ -18,7 +18,7 @@ sol::table get(sol::this_state L, std::optional<int> portIn)
     const int port = portIn.value_or(1) - 1;
     if (port < 0 || port >= 4) throw std::invalid_argument("port: 1-4");
 
-    CoreButtons buttons = EmuContext::instance()->luaControllerInput(port);
+    Core::CoreButtons buttons = EmuContext::instance()->luaControllerInput(port);
 
     // use stack to manually handle setting fields; sol can't do this
     // properly with bitfields.
@@ -60,7 +60,7 @@ void set(sol::this_state L, int portIn, const sol::table &value)
     const int port = portIn - 1;
     if (port < 0 || port >= 4) throw std::invalid_argument("port: 1-4");
 
-    CoreButtons keys{};
+    Core::CoreButtons keys{};
 
     // use stack to manually handle reading fields; sol can't do this
     // properly with bitfields. Missing fields read as false or 0, as on Win32.

@@ -19,7 +19,7 @@
 bool Combo::uses_joystick() const
 {
     return std::any_of(
-        samples.begin(), samples.end(), [](const CoreButtons sample) { return sample.x != 0 || sample.y != 0; });
+        samples.begin(), samples.end(), [](const Core::CoreButtons sample) { return sample.x != 0 || sample.y != 0; });
 }
 
 std::vector<uint8_t> Combo::serialize() const
@@ -77,7 +77,7 @@ std::variant<Combo, std::string> Combo::deserialize(const std::span<uint8_t> &da
     offset += sizeof(uint32_t);
 
     // 3. Read the samples data
-    size_t samples_byte_size = samples_size * sizeof(CoreButtons);
+    size_t samples_byte_size = samples_size * sizeof(Core::CoreButtons);
     if (offset + samples_byte_size > data.size())
     {
         return "Malformed samples.";

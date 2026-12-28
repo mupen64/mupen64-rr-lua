@@ -13,14 +13,16 @@
 #include <R4300/Dynarec.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 
+namespace Core::Dynarec
+{
 // NOTE: dynarec isn't compatible with the game debugger
 
-void dynarec_jump()
+void jump()
 {
-    if (g_r4300.PC->reg_cache_infos.need_map)
-        *g_dynarec.runtime.return_address = (uintptr_t)(g_r4300.PC->reg_cache_infos.jump_wrapper);
+    if (R4300::g_state.PC->reg_cache_infos.need_map)
+        *g_state.runtime.return_address = (uintptr_t)(R4300::g_state.PC->reg_cache_infos.jump_wrapper);
     else
-        *g_dynarec.runtime.return_address = (uintptr_t)(g_r4300.actual->code + g_r4300.PC->local_addr);
+        *g_state.runtime.return_address = (uintptr_t)(R4300::g_state.actual->code + R4300::g_state.PC->local_addr);
 }
 
 namespace
@@ -33,19 +35,20 @@ struct RJumpInternal
 RJumpInternal g_rjumpi;
 } // namespace
 
-void dynarec_start()
+void start()
 {
-    const auto code = reinterpret_cast<void (*)()>(g_r4300.actual->code + g_r4300.PC->local_addr);
-    g_r4300.core_executing = true;
-    g_core->callbacks.core_executing_changed(g_r4300.core_executing);
-    g_core->log_info(std::format("core_executing: {}", (bool)g_r4300.core_executing));
+    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->local_addr);
+    R4300::g_state.core_executing = true;
+    g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
+    g_params->log_info(std::format("core_executing: {}", (bool)R4300::g_state.core_executing));
     if (setjmp(g_rjumpi.context) == 0)
     {
         code();
     }
 }
 
-void dynarec_stop()
+void stop()
 {
     longjmp(g_rjumpi.context, 1);
 }
+} // namespace Core::Dynarec

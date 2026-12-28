@@ -8,6 +8,8 @@
 
 #include <cstdint>
 
+namespace Core::R4300
+{
 // The interpreters and dynarecs share these records. Keep their per-host
 // layout independent of the assembler and code generation interfaces.
 struct reg_cache_struct
@@ -93,3 +95,4 @@ struct precomp_block
 #endif
     uint64_t hash;
 };
+} // namespace Core::R4300

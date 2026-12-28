@@ -6,19 +6,20 @@
 
 #pragma once
 
+#include <R4300/Precomp.hpp>
+
 #include <cstdint>
 
-struct precomp_instr;
-struct precomp_block;
-
-void init_cache(precomp_instr *start);
+namespace Core::Dynarec
+{
+void init_cache(R4300::precomp_instr *start);
 void free_all_registers();
 void free_register(int32_t reg);
 int32_t allocate_register(uint32_t *addr);
 int32_t allocate_64_register1(uint32_t *addr);
 int32_t allocate_64_register2(uint32_t *addr);
 int32_t is64(uint32_t *addr);
-void build_wrappers(precomp_instr *, int32_t, int32_t, precomp_block *);
+void build_wrappers(R4300::precomp_instr *, int32_t, int32_t, R4300::precomp_block *);
 int32_t lru_register();
 int32_t allocate_register_w(uint32_t *addr);
 int32_t allocate_64_register1_w(uint32_t *addr);
@@ -32,3 +33,4 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load);
 void force_32(int32_t reg);
 int32_t lru_register_exc1(int32_t exc1);
 void simplify_access();
+} // namespace Core::Dynarec

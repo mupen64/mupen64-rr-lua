@@ -28,14 +28,13 @@
 #include <unordered_map>
 #include <vector>
 
+namespace Core::Dynarec
+{
 namespace x86 = asmjit::x86;
 using x86::gpb;
 using x86::gpd;
 using x86::gpq;
 namespace Inst = x86::Inst;
-using dynarec::emit;
-using dynarec::indexed_mem;
-using dynarec::state_mem;
 
 namespace
 {
@@ -44,35 +43,35 @@ std::optional<asmjit::Label> g_interrupt_delivery_label;
 } // namespace
 
 static void patch_rel32(int32_t disp_pos, int32_t target);
-static void finalize_interrupt_delivery(precomp_block *block);
+static void finalize_interrupt_delivery(R4300::precomp_block *block);
 
-void dynarec::reserve_code_buffer(size_t required)
+void reserve_code_buffer(size_t required)
 {
     reserve_code(required);
 }
 
-void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
+void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
-    dynarec_invalidate_jump_cache();
+    invalidate_jump_cache();
     g_interrupt_delivery_calls.clear();
     g_interrupt_delivery_label.reset();
-    dynarec_init_jumps(block_jumps_table, block_jumps_number);
+    init_jumps(block_jumps_table, block_jumps_number);
 }
 
 constexpr auto jump_stub_reg = EDX;
 
-void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
+void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
 {
     build_wrappers(dest, start, end, block);
     if (g_interrupt_delivery_label)
     {
         emit(Inst::kIdUd2);
-        block->interrupt_delivery_offset = dynarec::current_code_length();
-        dynarec::bind(*g_interrupt_delivery_label);
+        block->interrupt_delivery_offset = current_code_length();
+        bind(*g_interrupt_delivery_label);
         g_interrupt_delivery_label.reset();
-        dynarec_emit_interrupt_delivery();
+        emit_interrupt_delivery();
     }
-    if (auto *code = dynarec::AsmJitCode::active())
+    if (auto *code = AsmJitCode::active())
     {
         code->finish();
         code->deactivate();
@@ -81,7 +80,7 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
     emit_coalesced_entry_stubs(dest, block);
 
     std::unordered_map<uint32_t, int32_t> inline_wrappers;
-    for (const auto &jump : dynarec_jumps())
+    for (const auto &jump : jumps())
     {
         auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
         if (!target.reg_cache_infos.need_map || is_coalesced_interior_instruction(jump.mi_addr))
@@ -91,13 +90,13 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
         }
         if (target.reg_cache_infos.need_cop1_check)
         {
-            patch_rel32(jump.pc_addr, g_dynarec.assembler.code_length);
+            patch_rel32(jump.pc_addr, g_state.assembler.code_length);
             mov_reg64_imm64(jump_stub_reg, reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper));
             emit(Inst::kIdJmp, gpq(jump_stub_reg));
             continue;
         }
 
-        auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, g_dynarec.assembler.code_length);
+        auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, g_state.assembler.code_length);
         if (inserted)
         {
             // Emit the register reload stub inline in block->code and finish with a direct jmp rel32
@@ -117,27 +116,27 @@ void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, prec
                 if (fpr == 0)
                 {
                     if (is_double)
-                        emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 8));
+                        emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
                     else
-                        emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 4));
+                        emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
                 }
                 else if (is_double)
                 {
-                    emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+                    emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
                     emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
                 }
                 else
                 {
-                    emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+                    emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
                     emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
                 }
             }
-            const auto rel = static_cast<int32_t>(target.local_addr) - (g_dynarec.assembler.code_length + 5);
-            dynarec::append_code(dynarec::instruction_encoder().encode_relative(Inst::kIdJmp, rel));
+            const auto rel = static_cast<int32_t>(target.local_addr) - (g_state.assembler.code_length + 5);
+            append_code(instruction_encoder().encode_relative(Inst::kIdJmp, rel));
         }
         patch_rel32(jump.pc_addr, it->second);
     }
-    dynarec_invalidate_jump_cache();
+    invalidate_jump_cache();
 }
 
 void debug()
@@ -147,27 +146,29 @@ void debug()
 static void grow_buffer(size_t required)
 {
     constexpr auto capacity_limit = static_cast<size_t>(INT32_MAX);
-    const auto old_size = static_cast<size_t>(g_dynarec.assembler.max_code_length);
+    const auto old_size = static_cast<size_t>(g_state.assembler.max_code_length);
     const auto new_size = std::max(required, std::min(old_size + old_size / 2, capacity_limit));
-    auto *new_buffer =
-        new_size <= capacity_limit ? grow_dynarec_code(*g_dynarec.assembler.inst_pointer, old_size, new_size) : nullptr;
+    auto *new_buffer = new_size <= capacity_limit
+                           ? Alloc::grow_dynarec_code(*g_state.assembler.inst_pointer, old_size, new_size)
+                           : nullptr;
     if (!new_buffer)
     {
-        g_core->log_error(std::format("[Dynarec] FATAL: code buffer growth failed (code_length={}, max_code_length={})",
-            g_dynarec.assembler.code_length, g_dynarec.assembler.max_code_length));
+        g_params->log_error(
+            std::format("[Dynarec] FATAL: code buffer growth failed (code_length={}, max_code_length={})",
+                g_state.assembler.code_length, g_state.assembler.max_code_length));
         abort();
     }
-    *g_dynarec.assembler.inst_pointer = new_buffer;
-    g_dynarec.assembler.max_code_length = static_cast<int32_t>(new_size);
+    *g_state.assembler.inst_pointer = new_buffer;
+    g_state.assembler.max_code_length = static_cast<int32_t>(new_size);
 }
 
 void reserve_code(size_t required)
 {
-    if (required > static_cast<size_t>(g_dynarec.assembler.max_code_length)) [[unlikely]]
+    if (required > static_cast<size_t>(g_state.assembler.max_code_length)) [[unlikely]]
         grow_buffer(required);
 }
 
-void dynarec::append_code(std::span<const unsigned char> bytes)
+void append_code(std::span<const unsigned char> bytes)
 {
     if (auto *assembler = active_assembler())
     {
@@ -175,20 +176,20 @@ void dynarec::append_code(std::span<const unsigned char> bytes)
         return;
     }
 
-    const auto pos = g_dynarec.assembler.code_length;
+    const auto pos = g_state.assembler.code_length;
     reserve_code(static_cast<size_t>(pos) + bytes.size());
-    std::memcpy(*g_dynarec.assembler.inst_pointer + pos, bytes.data(), bytes.size());
-    g_dynarec.assembler.code_length = pos + static_cast<int32_t>(bytes.size());
+    std::memcpy(*g_state.assembler.inst_pointer + pos, bytes.data(), bytes.size());
+    g_state.assembler.code_length = pos + static_cast<int32_t>(bytes.size());
 }
 
-uintptr_t dynarec_get_base()
+uintptr_t get_base()
 {
-    return reinterpret_cast<uintptr_t>(&g_r4300.reg[16]);
+    return reinterpret_cast<uintptr_t>(&R4300::g_state.reg[16]);
 }
 
-dynarec::AsmJitEncoder &dynarec::instruction_encoder()
+AsmJitEncoder &instruction_encoder()
 {
-    static dynarec::AsmJitEncoder encoder{asmjit::Arch::kX64};
+    static AsmJitEncoder encoder{asmjit::Arch::kX64};
     return encoder;
 }
 
@@ -196,23 +197,23 @@ namespace
 {
 template <typename Displacement> void emit_relative(asmjit::InstId id, Displacement displacement)
 {
-    dynarec::append_code(dynarec::instruction_encoder().encode_relative(id, displacement));
+    append_code(instruction_encoder().encode_relative(id, displacement));
 }
 
 void emit_guest_jump(asmjit::InstId id, uint32_t guest_addr)
 {
     emit_relative(id, int32_t{0});
-    dynarec_add_jump(dynarec::current_code_length() - sizeof(int32_t), guest_addr);
+    add_jump(current_code_length() - sizeof(int32_t), guest_addr);
 }
 
 int64_t base_displacement(uintptr_t addr)
 {
-    return static_cast<int64_t>(addr - dynarec_get_base());
+    return static_cast<int64_t>(addr - get_base());
 }
 
 } // namespace
 
-x86::Mem dynarec::state_mem(const void *addr, uint32_t size)
+x86::Mem state_mem(const void *addr, uint32_t size)
 {
     const auto address = reinterpret_cast<uintptr_t>(addr);
     const auto disp = base_displacement(address);
@@ -222,7 +223,7 @@ x86::Mem dynarec::state_mem(const void *addr, uint32_t size)
     return x86::ptr(x86::r11, 0, size);
 }
 
-x86::Mem dynarec::indexed_mem(uintptr_t addr, int32_t index, uint32_t size, uint32_t shift, int32_t scratch)
+x86::Mem indexed_mem(uintptr_t addr, int32_t index, uint32_t size, uint32_t shift, int32_t scratch)
 {
     const auto disp = base_displacement(addr);
     if (index != ESP && disp >= INT32_MIN && disp <= INT32_MAX)
@@ -240,28 +241,28 @@ void call_near_rj(uint32_t rel32)
     emit_relative(Inst::kIdCall, rel32);
 }
 
-void build_wrapper(precomp_instr *instr, precomp_block *block)
+void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
 {
     auto *code = instr->reg_cache_infos.jump_wrapper;
     const DynarecAssemblerScope scope{true};
-    g_dynarec.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
-    dynarec::AsmJitCode wrapper;
-    const auto entry = dynarec::code_label();
-    dynarec::bind(entry);
+    g_state.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
+    AsmJitCode wrapper;
+    const auto entry = code_label();
+    bind(entry);
 
     constexpr int32_t wrapper_offset =
-        offsetof(precomp_instr, reg_cache_infos) + offsetof(reg_cache_struct, jump_wrapper);
+        offsetof(R4300::precomp_instr, reg_cache_infos) + offsetof(R4300::reg_cache_struct, jump_wrapper);
 
     if (instr->reg_cache_infos.need_cop1_check)
     {
-        emit(Inst::kIdTest, state_mem(reinterpret_cast<const unsigned char *>(&core_Status) + 3, 1),
-            static_cast<uint8_t>(cop1_usable_mask >> 24));
-        const auto cop1_ok = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJne, cop1_ok);
+        emit(Inst::kIdTest, state_mem(reinterpret_cast<const unsigned char *>(&R4300::Status()) + 3, 1),
+            static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
+        const auto cop1_ok = code_label();
+        emit_short(Inst::kIdJne, cop1_ok);
         emit(Inst::kIdLea, x86::r10, x86::ptr(entry, -wrapper_offset));
-        emit(Inst::kIdMov, state_mem(&g_r4300.PC, 8), x86::r10);
-        dynarec_emit_jump_cop1_unusable();
-        dynarec::bind(cop1_ok);
+        emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 8), x86::r10);
+        emit_jump_cop1_unusable();
+        bind(cop1_ok);
     }
 
     for (const auto host : cache_registers)
@@ -280,30 +281,30 @@ void build_wrapper(precomp_instr *instr, precomp_block *block)
         if (fpr == 0)
         {
             if (is_double)
-                emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 8));
+                emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
             else
-                emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 4));
+                emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
         }
         else if (is_double)
         {
-            emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+            emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
             emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
         }
         else
         {
-            emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+            emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
             emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
         }
     }
 
     emit(Inst::kIdMov, x86::r10, state_mem(&block->code, 8));
 
-    constexpr int32_t local_addr_offset = offsetof(precomp_instr, local_addr);
+    constexpr int32_t local_addr_offset = offsetof(R4300::precomp_instr, local_addr);
     emit(Inst::kIdMov, x86::r11d, x86::dword_ptr(entry, local_addr_offset - wrapper_offset));
     emit(Inst::kIdAdd, x86::r10, x86::r11);
     emit(Inst::kIdJmp, x86::r10);
 
-    assert(g_dynarec.assembler.code_length <= g_dynarec.assembler.max_code_length);
+    assert(g_state.assembler.code_length <= g_state.assembler.max_code_length);
     wrapper.finish();
 }
 
@@ -363,14 +364,14 @@ void sar_reg64_imm8(int32_t reg, uint8_t imm8)
 void set_reg8_cc(int32_t reg, X64Condition condition)
 {
     const auto cc = static_cast<x86::CondCode>(static_cast<uint8_t>(condition) & 0xF);
-    if (auto *assembler = dynarec::active_assembler())
+    if (auto *assembler = active_assembler())
     {
-        dynarec::check_asmjit(assembler->set(cc, gpb(reg)));
+        check_asmjit(assembler->set(cc, gpb(reg)));
         return;
     }
-    auto &encoder = dynarec::instruction_encoder();
-    dynarec::check_asmjit(encoder.begin().set(cc, gpb(reg)));
-    dynarec::append_code(encoder.bytes());
+    auto &encoder = instruction_encoder();
+    check_asmjit(encoder.begin().set(cc, gpb(reg)));
+    append_code(encoder.bytes());
 }
 
 void set_reg32_cc(int32_t reg, X64Condition condition)
@@ -410,14 +411,14 @@ void test_reg32_imm32(int32_t reg32, uint32_t imm32)
 static void patch_rel32(int32_t disp_pos, int32_t target)
 {
     const int32_t rel = target - (disp_pos + 4);
-    std::memcpy(*g_dynarec.assembler.inst_pointer + disp_pos, &rel, sizeof(rel));
+    std::memcpy(*g_state.assembler.inst_pointer + disp_pos, &rel, sizeof(rel));
 }
 
 void call_interrupt_delivery()
 {
-    if (g_recomp.dst_block && !g_recomp.dst_block->interrupt_delivery_offset && dynarec::active_assembler())
+    if (g_recomp.dst_block && !g_recomp.dst_block->interrupt_delivery_offset && active_assembler())
     {
-        if (!g_interrupt_delivery_label) g_interrupt_delivery_label = dynarec::code_label();
+        if (!g_interrupt_delivery_label) g_interrupt_delivery_label = code_label();
         emit(Inst::kIdCall, *g_interrupt_delivery_label);
         return;
     }
@@ -425,10 +426,10 @@ void call_interrupt_delivery()
     // This stub can live in an earlier fragment of the same executable block.
     // Patch these block-relative calls after placing the new fragment.
     call_near_rj(0);
-    g_interrupt_delivery_calls.push_back(dynarec::current_code_length() - sizeof(int32_t));
+    g_interrupt_delivery_calls.push_back(current_code_length() - sizeof(int32_t));
 }
 
-static void finalize_interrupt_delivery(precomp_block *block)
+static void finalize_interrupt_delivery(R4300::precomp_block *block)
 {
     auto &calls = g_interrupt_delivery_calls;
     if (calls.empty()) return;
@@ -436,8 +437,8 @@ static void finalize_interrupt_delivery(precomp_block *block)
     if (!block->interrupt_delivery_offset)
     {
         emit(Inst::kIdUd2);
-        block->interrupt_delivery_offset = g_dynarec.assembler.code_length;
-        dynarec_emit_interrupt_delivery();
+        block->interrupt_delivery_offset = g_state.assembler.code_length;
+        emit_interrupt_delivery();
     }
 
     for (const int32_t call : calls) patch_rel32(call, block->interrupt_delivery_offset);
@@ -527,7 +528,7 @@ void call_reg64(uint32_t reg32)
     // Preserve R11 and align the stack before publishing the callee's return slot.
     emit(Inst::kIdPush, x86::r11);
     emit(Inst::kIdLea, x86::rcx, x86::ptr(x86::rsp, -8));
-    emit(Inst::kIdMov, state_mem(&g_dynarec.runtime.return_address, 8), x86::rcx);
+    emit(Inst::kIdMov, state_mem(&g_state.runtime.return_address, 8), x86::rcx);
     emit(Inst::kIdCall, gpq(reg32));
     emit(Inst::kIdPop, x86::r11);
 }
@@ -552,3 +553,4 @@ void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision)
     else
         emit(Inst::kIdUcomisd, x86::xmm(xmm), state_mem(value, 8));
 }
+} // namespace Core::Dynarec

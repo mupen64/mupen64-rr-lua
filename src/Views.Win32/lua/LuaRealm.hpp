@@ -78,7 +78,7 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
     // Action ID to the original path supplied by the script.
     std::unordered_map<ActionManager::action_path, std::string> registered_actions;
     std::unordered_map<std::string, std::vector<ActionParamMeta>> param_meta_map;
-    std::vector<std::pair<CoreBreakpointId, uintptr_t *>> active_breakpoints;
+    std::vector<std::pair<Core::CoreBreakpointId, uintptr_t *>> active_breakpoints;
     std::vector<uintptr_t *> step_callbacks;
     LuaStoppingFn stopping;
     LuaPrintFn print;

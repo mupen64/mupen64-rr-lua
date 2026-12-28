@@ -11,8 +11,10 @@
 #include <cstdint>
 #include <span>
 
-inline void dynarec_init_register_cache(
-    std::span<const int32_t> registers, precomp_instr **last_access, precomp_instr **free_since, precomp_instr *start)
+namespace Core::Dynarec
+{
+inline void init_register_cache(std::span<const int32_t> registers, R4300::precomp_instr **last_access,
+    R4300::precomp_instr **free_since, R4300::precomp_instr *start)
 {
     for (const int32_t reg : registers)
     {
@@ -21,8 +23,8 @@ inline void dynarec_init_register_cache(
     }
 }
 
-inline void dynarec_flush_register_cache(std::span<const int32_t> registers, precomp_instr **last_access,
-    precomp_instr **free_since, precomp_instr *end, void (*spill)(int32_t))
+inline void flush_register_cache(std::span<const int32_t> registers, R4300::precomp_instr **last_access,
+    R4300::precomp_instr **free_since, R4300::precomp_instr *end, void (*spill)(int32_t))
 {
     for (const int32_t reg : registers)
     {
@@ -36,8 +38,8 @@ inline void dynarec_flush_register_cache(std::span<const int32_t> registers, pre
     }
 }
 
-inline int32_t dynarec_least_recently_used_register(
-    std::span<const int32_t> registers, precomp_instr *const *last_access, int32_t excluded = -1)
+inline int32_t least_recently_used_register(
+    std::span<const int32_t> registers, R4300::precomp_instr *const *last_access, int32_t excluded = -1)
 {
     uintptr_t oldest = UINTPTR_MAX;
     int32_t result = registers.front();
@@ -52,3 +54,4 @@ inline int32_t dynarec_least_recently_used_register(
     }
     return result;
 }
+} // namespace Core::Dynarec

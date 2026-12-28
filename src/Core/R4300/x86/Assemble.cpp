@@ -16,44 +16,45 @@
 #include <R4300/x86/RegCache.hpp>
 #include <Alloc.hpp>
 
+namespace Core::Dynarec
+{
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
-using dynarec::emit;
 using x86::gpd;
 
 namespace
 {
 void ensure_capacity(int32_t required)
 {
-    auto &state = g_dynarec.assembler;
+    auto &state = g_state.assembler;
     if (required <= state.max_code_length) return;
-    const auto capacity = required + JUMP_TABLE_SIZE;
-    auto *code = static_cast<unsigned char *>(realloc_exec(*state.inst_pointer, state.code_length, capacity));
+    const auto capacity = required + R4300::JUMP_TABLE_SIZE;
+    auto *code = static_cast<unsigned char *>(Alloc::realloc_exec(*state.inst_pointer, state.code_length, capacity));
     if (!code) std::abort();
     *state.inst_pointer = code;
     state.max_code_length = capacity;
 }
 } // namespace
 
-void dynarec::reserve_code_buffer(size_t required)
+void reserve_code_buffer(size_t required)
 {
     ensure_capacity(static_cast<int32_t>(required));
 }
 
-void dynarec_init_assembler(void *block_jumps_table, int32_t block_jumps_number)
+void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
-    dynarec_init_jumps(block_jumps_table, block_jumps_number);
+    init_jumps(block_jumps_table, block_jumps_number);
 }
 
-void dynarec_finalize_code(precomp_instr *dest, int32_t start, int32_t end, precomp_block *block)
+void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
 {
     build_wrappers(dest, start, end, block);
-    if (auto *code = dynarec::AsmJitCode::active())
+    if (auto *code = AsmJitCode::active())
     {
         code->finish();
         code->deactivate();
     }
-    for (const auto &jump : dynarec_jumps())
+    for (const auto &jump : jumps())
     {
         const auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
         const auto target_offset = target.reg_cache_infos.need_map
@@ -69,13 +70,13 @@ void debug()
 {
 }
 
-dynarec::AsmJitEncoder &dynarec::instruction_encoder()
+AsmJitEncoder &instruction_encoder()
 {
-    static dynarec::AsmJitEncoder encoder{asmjit::Arch::kX86};
+    static AsmJitEncoder encoder{asmjit::Arch::kX86};
     return encoder;
 }
 
-void dynarec::append_code(std::span<const unsigned char> bytes)
+void append_code(std::span<const unsigned char> bytes)
 {
     if (auto *assembler = active_assembler())
     {
@@ -83,7 +84,7 @@ void dynarec::append_code(std::span<const unsigned char> bytes)
         return;
     }
 
-    auto &state = g_dynarec.assembler;
+    auto &state = g_state.assembler;
     const auto end = state.code_length + static_cast<int32_t>(bytes.size());
     ensure_capacity(end);
     std::memcpy(*state.inst_pointer + state.code_length, bytes.data(), bytes.size());
@@ -94,18 +95,18 @@ namespace
 {
 template <typename Displacement> int32_t emit_relative(asmjit::InstId id, Displacement displacement)
 {
-    dynarec::append_code(dynarec::instruction_encoder().encode_relative(id, displacement));
-    return dynarec::current_code_length() - static_cast<int32_t>(sizeof(displacement));
+    append_code(instruction_encoder().encode_relative(id, displacement));
+    return current_code_length() - static_cast<int32_t>(sizeof(displacement));
 }
 
 void emit_guest_jump(asmjit::InstId id, uint32_t guest_addr)
 {
-    dynarec_add_jump(emit_relative(id, int32_t{0}), guest_addr);
+    add_jump(emit_relative(id, int32_t{0}), guest_addr);
 }
 
 } // namespace
 
-x86::Mem dynarec::state_mem(const void *addr, uint32_t size)
+x86::Mem state_mem(const void *addr, uint32_t size)
 {
     return x86::ptr_abs(reinterpret_cast<uintptr_t>(addr), size);
 }
@@ -239,3 +240,4 @@ void mov_reg32_reg32(uint32_t reg1, uint32_t reg2)
 {
     if (reg1 != reg2) emit(Inst::kIdMov, gpd(reg1), gpd(reg2));
 }
+} // namespace Core::Dynarec

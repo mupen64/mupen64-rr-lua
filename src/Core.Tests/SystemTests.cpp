@@ -49,7 +49,7 @@ struct CoreMode
 struct SpeedModeCase
 {
     const char *name;
-    CoreSpeedMode speed_mode;
+    Core::CoreSpeedMode speed_mode;
 };
 
 constexpr CoreMode kCoreModes[] = {
@@ -61,8 +61,8 @@ constexpr CoreMode kCoreModes[] = {
 };
 
 constexpr SpeedModeCase kSpeedModes[] = {
-    {"Normal", CoreSpeedMode::Normal},
-    {"UltraFastForward", CoreSpeedMode::UltraFastForward},
+    {"Normal", Core::CoreSpeedMode::Normal},
+    {"UltraFastForward", Core::CoreSpeedMode::UltraFastForward},
 };
 
 // Minimal MIPS III encoders used to build the self-contained ISViewer smoke-test ROM.
@@ -288,7 +288,7 @@ std::optional<std::pair<int64_t, int64_t>> parse_nemu64_summary(std::string_view
 
 struct RunResult
 {
-    CoreResult start_result{};
+    Core::CoreResult start_result{};
     bool matched{};
     std::string output;
 };
@@ -300,12 +300,12 @@ struct HeadlessCoreFixture
 
     std::filesystem::path temp_dir;
     std::string config_dir_utf8;
-    CoreCfg cfg{};
-    CoreParams params{};
+    Core::CoreCfg cfg{};
+    Core::CoreParams params{};
     M64RRSpec::PluginInit rsp_init{};
     bool rsp_rom_opened{};
-    CoreCtx *ctx{};
-    CoreParams *prev_core{};
+    Core::CoreCtx *ctx{};
+    Core::CoreParams *prev_core{};
 
     std::atomic<bool> critical_error{false};
     std::mutex output_mutex;
@@ -324,9 +324,7 @@ struct HeadlessCoreFixture
         logs.append(prefix).append(msg).append("\n");
     }
 
-    static void rsp_log_trace(const char *)
-    {
-    }
+    static void rsp_log_trace(const char *) {}
 
     static void rsp_log_info(const char *msg)
     {
@@ -343,10 +341,10 @@ struct HeadlessCoreFixture
         if (s_active_fixture && msg) s_active_fixture->append_log("[RSPE ] ", msg);
     }
 
-    static CoreSpeedMode rsp_get_effective_speed_mode()
+    static Core::CoreSpeedMode rsp_get_effective_speed_mode()
     {
         return s_active_fixture && s_active_fixture->ctx ? s_active_fixture->ctx->vr_get_effective_speed_mode()
-                                                         : CoreSpeedMode::Normal;
+                                                         : Core::CoreSpeedMode::Normal;
     }
 
     static size_t rsp_config_path(char *data, size_t len)
@@ -384,16 +382,16 @@ struct HeadlessCoreFixture
         params.cfg = &cfg;
         params.load_plugins = [] { return true; };
         params.initiate_plugins = [this] {
-            rsp_init.rom = g_r4300.rom.data;
+            rsp_init.rom = Core::R4300::g_state.rom.data;
             BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened});
             rsp_rom_opened = true;
         };
         params.log_info = [this](std::string_view msg) { append_log("[INFO] ", msg); };
         params.log_warn = [this](std::string_view msg) { append_log("[WARN] ", msg); };
         params.log_error = [this](std::string_view msg) { append_log("[ERR ] ", msg); };
-        params.show_dialog = [this](const char *str, const char *title, CoreMessageTone tone) {
+        params.show_dialog = [this](const char *str, const char *title, Core::CoreMessageTone tone) {
             append_log("[DLG ] ", std::string(title ? title : "") + ": " + (str ? str : ""));
-            if (tone == CoreMessageTone::Error)
+            if (tone == Core::CoreMessageTone::Error)
             {
                 critical_error.store(true);
                 output_cv.notify_all();
@@ -412,15 +410,15 @@ struct HeadlessCoreFixture
             if (w) *w = 320;
             if (h) *h = 240;
         };
-        params.audio_ai_dacrate_changed = [](CoreSystemType) {};
+        params.audio_ai_dacrate_changed = [](Core::CoreSystemType) {};
         params.audio_ai_len_changed = [] {};
         params.audio_ai_read_length = []() -> uint32_t { return 0; };
         params.audio_process_alist = [] {};
         params.input_controller_command = [](int32_t, unsigned char *) {};
-        params.input_get_keys = [](int32_t, CoreButtons *keys) {
+        params.input_get_keys = [](int32_t, Core::CoreButtons *keys) {
             if (keys) keys->value = 0;
         };
-        params.input_set_keys = [](int32_t, CoreButtons) {};
+        params.input_set_keys = [](int32_t, Core::CoreButtons) {};
         params.input_read_controller = [](int32_t, unsigned char *) {};
         params.rsp_do_rsp_cycles = BuiltinTAS::TASRSP::M64RRDoRSPCycles;
 
@@ -431,10 +429,10 @@ struct HeadlessCoreFixture
             output_cv.notify_all();
         };
 
-        prev_core = g_core;
-        REQUIRE(core_create(&params, &ctx) == CoreResult::Res_Ok);
+        prev_core = Core::g_params;
+        REQUIRE(Core::create(&params, &ctx) == Core::CoreResult::Res_Ok);
 
-        rsp_init.rom = g_r4300.rom.data;
+        rsp_init.rom = Core::R4300::g_state.rom.data;
         rsp_init.rdram = reinterpret_cast<uint8_t *>(ctx->rdram);
         rsp_init.dmem = reinterpret_cast<uint8_t *>(ctx->sp_dmem);
         rsp_init.imem = reinterpret_cast<uint8_t *>(ctx->sp_imem);
@@ -456,7 +454,7 @@ struct HeadlessCoreFixture
         rsp_init.log_error = rsp_log_error;
         rsp_init.get_effective_speed_mode = rsp_get_effective_speed_mode;
         rsp_init.config_path = rsp_config_path;
-        rsp_init.apply_input = [](uint8_t, CoreButtons) {};
+        rsp_init.apply_input = [](uint8_t, Core::CoreButtons) {};
 
         BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{
             .initiate =
@@ -469,18 +467,18 @@ struct HeadlessCoreFixture
 
     ~HeadlessCoreFixture()
     {
-        if (ctx && g_r4300.emu_launched)
+        if (ctx && Core::R4300::g_state.emu_launched)
         {
             (void)ctx->vr_close_rom(true);
         }
         close_rsp_rom();
         s_active_fixture = nullptr;
-        g_core = prev_core;
+        Core::g_params = prev_core;
         std::error_code ec;
         std::filesystem::remove_all(temp_dir, ec);
     }
 
-    RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, CoreSpeedMode speed_mode,
+    RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, Core::CoreSpeedMode speed_mode,
         std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout)
     {
         cfg.core_type = core_type;
@@ -493,11 +491,11 @@ struct HeadlessCoreFixture
         }
 
         // Work around core_start() not clearing tlb_lut_w between runs.
-        std::memset(g_r4300.tlb_lut_w, 0, sizeof(g_r4300.tlb_lut_w));
+        std::memset(Core::R4300::g_state.tlb_lut_w, 0, sizeof(Core::R4300::g_state.tlb_lut_w));
 
         RunResult result{};
         result.start_result = ctx->vr_start_rom(rom_path);
-        if (result.start_result != CoreResult::Res_Ok)
+        if (result.start_result != Core::CoreResult::Res_Ok)
         {
             return result;
         }
@@ -525,7 +523,9 @@ struct HeadlessCoreFixture
 
         if (!result.matched)
         {
-            const uint32_t pc = g_r4300.interpcore ? g_pure_interpreter.address : (g_r4300.PC ? g_r4300.PC->addr : 0u);
+            const uint32_t pc = Core::R4300::g_state.interpcore
+                                    ? Core::PureInterp::g_state.address
+                                    : (Core::R4300::g_state.PC ? Core::R4300::g_state.PC->addr : 0u);
             std::lock_guard lock(output_mutex);
             logs.append("[TIMEOUT] pc=").append(std::to_string(pc)).append(" (hex ");
             char buf[256];
@@ -534,21 +534,23 @@ struct HeadlessCoreFixture
             std::snprintf(buf, sizeof(buf),
                 "), count=0x%08X, next_int=0x%08X, pi_status=0x%08X, pi_dram=0x%08X, pi_cart=0x%08X, pi_wr=0x%08X, "
                 "ri_sel=0x%08X, executing=%d\n",
-                g_r4300.reg_cop0[9], g_r4300.next_interrupt, g_r4300.pi_register.read_pi_status_reg,
-                g_r4300.pi_register.pi_dram_addr_reg, g_r4300.pi_register.pi_cart_addr_reg,
-                g_r4300.pi_register.pi_wr_len_reg, g_r4300.ri_register.ri_select, int(g_r4300.core_executing));
+                Core::R4300::g_state.reg_cop0[9], Core::R4300::g_state.next_interrupt,
+                Core::R4300::g_state.pi_register.read_pi_status_reg, Core::R4300::g_state.pi_register.pi_dram_addr_reg,
+                Core::R4300::g_state.pi_register.pi_cart_addr_reg, Core::R4300::g_state.pi_register.pi_wr_len_reg,
+                Core::R4300::g_state.ri_register.ri_select, int(Core::R4300::g_state.core_executing));
             logs.append(buf);
-            std::snprintf(buf, sizeof(buf), "  cop0 status=0x%08X cause=0x%08X epc=0x%08X\n", g_r4300.reg_cop0[12],
-                g_r4300.reg_cop0[13], g_r4300.reg_cop0[14]);
+            std::snprintf(buf, sizeof(buf), "  cop0 status=0x%08X cause=0x%08X epc=0x%08X\n",
+                Core::R4300::g_state.reg_cop0[12], Core::R4300::g_state.reg_cop0[13],
+                Core::R4300::g_state.reg_cop0[14]);
             logs.append(buf);
             logs.append("  isv[0x20..0x40]: ");
             for (size_t i = 0x20; i < 0x40; ++i)
             {
-                std::snprintf(buf, sizeof(buf), "%02X", g_r4300.isviewer.memory[i]);
+                std::snprintf(buf, sizeof(buf), "%02X", Core::R4300::g_state.isviewer.memory[i]);
                 logs.append(buf);
             }
             logs.append("\n");
-            for (const auto *ev = g_r4300.interrupts.queue; ev != nullptr; ev = ev->next)
+            for (const auto *ev = Core::R4300::g_state.interrupts.queue; ev != nullptr; ev = ev->next)
             {
                 std::snprintf(buf, sizeof(buf), "  ev type=%u count=0x%08X\n", ev->type, ev->count);
                 logs.append(buf);
@@ -570,11 +572,11 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores"
     {
         SECTION(mode.name)
         {
-            const auto result =
-                run_rom_until(rom_path, mode.core_type, CoreSpeedMode::Normal, "\n", false, std::chrono::seconds(5));
+            const auto result = run_rom_until(
+                rom_path, mode.core_type, Core::CoreSpeedMode::Normal, "\n", false, std::chrono::seconds(5));
             INFO("Core: " << mode.name);
             INFO("Output: [" << result.output << "]");
-            REQUIRE(result.start_result == CoreResult::Res_Ok);
+            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
             REQUIRE(result.matched);
             REQUIRE(result.output == "OKSHSW34SD5678!\n");
         }
@@ -620,13 +622,12 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
         {
             SECTION(std::string(mode.name) + " (" + speed.name + ")")
             {
-                const auto result =
-                    run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout);
+                const auto result = run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout);
                 INFO("Core: " << mode.name);
                 INFO("Speed mode: " << speed.name);
                 INFO("Output:\n" << result.output);
                 INFO("Logs:\n" << logs);
-                REQUIRE(result.start_result == CoreResult::Res_Ok);
+                REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
                 REQUIRE(result.matched);
 
                 const auto summary = parse_nemu64_summary(result.output);

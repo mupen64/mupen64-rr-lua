@@ -15,10 +15,10 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace Core::Dynarec
+{
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
-using dynarec::emit;
-using dynarec::state_mem;
 using x86::gpd;
 using x86::gpq;
 
@@ -30,19 +30,19 @@ constexpr uint32_t all_gpr_mask = 0xFFFFFFFEu;
 struct RegisterCacheInternal
 {
     int64_t *reg_content[cache_register_slots]{};
-    precomp_instr *last_access[cache_register_slots]{};
-    precomp_instr *free_since[cache_register_slots]{};
+    R4300::precomp_instr *last_access[cache_register_slots]{};
+    R4300::precomp_instr *free_since[cache_register_slots]{};
     bool dirty[cache_register_slots]{};
     bool cop1_checked{};
     bool cop1_checked_this_instr{};
-    const precomp_instr *liveness_block_base{};
+    const R4300::precomp_instr *liveness_block_base{};
     int32_t liveness_start{};
     int32_t liveness_end{};
     std::array<uint32_t, max_liveness_slots> live_before{};
 
     // XMM FPR cache (xmm4..xmm15). Uses R10 as scratch for memory loads/stores so R8/R9 survive.
-    precomp_instr *xmm_last_access[xmm_cache_count]{};
-    precomp_instr *xmm_free_since[xmm_cache_count]{};
+    R4300::precomp_instr *xmm_last_access[xmm_cache_count]{};
+    R4300::precomp_instr *xmm_free_since[xmm_cache_count]{};
     uint8_t xmm_fpr[xmm_cache_count]{};
     FprWidth xmm_width[xmm_cache_count]{};
     bool xmm_dirty[xmm_cache_count]{};
@@ -67,19 +67,19 @@ void emit_load_fpr_to_xmm(int32_t xmm, uint8_t fpr, FprWidth width)
     if (fpr == 0)
     {
         if (width == FprWidth::Double)
-            emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 8));
+            emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
         else
-            emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&g_r4300.reg_cop1_fgr_64[0], 4));
+            emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
         return;
     }
     if (width == FprWidth::Double)
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
         emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
     }
     else
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
         emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
     }
 }
@@ -89,26 +89,26 @@ void emit_store_xmm_to_fpr(int32_t xmm, uint8_t fpr, FprWidth width)
     if (fpr == 0)
     {
         if (width == FprWidth::Double)
-            emit(Inst::kIdMovsd, state_mem(&g_r4300.reg_cop1_fgr_64[0], 8), x86::xmm(xmm));
+            emit(Inst::kIdMovsd, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8), x86::xmm(xmm));
         else
-            emit(Inst::kIdMovss, state_mem(&g_r4300.reg_cop1_fgr_64[0], 4), x86::xmm(xmm));
+            emit(Inst::kIdMovss, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4), x86::xmm(xmm));
         return;
     }
     if (width == FprWidth::Double)
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_double[fpr], 8));
+        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
         emit(Inst::kIdMovsd, x86::qword_ptr(x86::r10), x86::xmm(xmm));
     }
     else
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&g_r4300.reg_cop1_simple[fpr], 8));
+        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
         emit(Inst::kIdMovss, x86::dword_ptr(x86::r10), x86::xmm(xmm));
     }
 }
 
 void free_fpr_slot(int32_t slot)
 {
-    precomp_instr *last =
+    R4300::precomp_instr *last =
         g_reg_cachei.xmm_last_access[slot] ? g_reg_cachei.xmm_last_access[slot] + 1 : g_reg_cachei.xmm_free_since[slot];
     const uint8_t encoded = g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_dirty[slot]
                                 ? encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot])
@@ -162,9 +162,9 @@ int32_t pick_victim_xmm()
     return best;
 }
 
-bool is_branch_or_jump(InstructionOpcode op)
+bool is_branch_or_jump(R4300::InstructionOpcode op)
 {
-    using enum InstructionOpcode;
+    using enum R4300::InstructionOpcode;
     switch (op)
     {
     case JR:
@@ -199,8 +199,8 @@ bool is_branch_or_jump(InstructionOpcode op)
 
 int32_t gpr_index_from_addr(const int64_t *addr)
 {
-    if (!addr || addr == &g_r4300.hi || addr == &g_r4300.lo) return -1;
-    return static_cast<int32_t>(addr - g_r4300.reg);
+    if (!addr || addr == &R4300::g_state.hi || addr == &R4300::g_state.lo) return -1;
+    return static_cast<int32_t>(addr - R4300::g_state.reg);
 }
 
 uint32_t current_live_before_mask()
@@ -269,7 +269,7 @@ void clear_block_liveness()
     g_reg_cachei.liveness_end = 0;
 }
 
-void analyze_block_liveness(const int32_t *source, const precomp_block &block, int32_t start)
+void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start)
 {
     clear_block_liveness();
     if (!source || !block.block || start < 0 || start >= max_liveness_slots) return;
@@ -278,18 +278,19 @@ void analyze_block_liveness(const int32_t *source, const precomp_block &block, i
     const bool restricted = block.start == 0xa4000000 || block.start >= 0xc0000000 || block.end < 0x80000000;
     const bool mapped = block.start >= 0xc0000000 || block.end < 0x80000000;
 
-    std::array<InstructionOpcode, max_liveness_slots> opcodes{};
+    std::array<R4300::InstructionOpcode, max_liveness_slots> opcodes{};
     int32_t i = start;
     int32_t finished = 0;
     for (; finished != 2 && i < max_liveness_slots; ++i)
     {
-        const auto op = identify_opcode(static_cast<uint32_t>(source[i]));
+        const auto op = R4300::identify_opcode(static_cast<uint32_t>(source[i]));
         opcodes[static_cast<size_t>(i)] = op;
 
         if (i >= length - 2 + (length >> 2)) finished = 2;
         if (i >= (length - 1) && restricted) finished = 2;
-        if (op == InstructionOpcode::ERET || finished == 1) finished = 2;
-        if ((op == InstructionOpcode::J || op == InstructionOpcode::JR) && !(i >= (length - 1) && mapped)) finished = 1;
+        if (op == R4300::InstructionOpcode::ERET || finished == 1) finished = 2;
+        if ((op == R4300::InstructionOpcode::J || op == R4300::InstructionOpcode::JR) && !(i >= (length - 1) && mapped))
+            finished = 1;
     }
 
     const int32_t end = i;
@@ -306,7 +307,7 @@ void analyze_block_liveness(const int32_t *source, const precomp_block &block, i
         const uint32_t rt = (word >> 16) & 0x1Fu;
         const uint32_t rd = (word >> 11) & 0x1Fu;
 
-        using enum InstructionOpcode;
+        using enum R4300::InstructionOpcode;
         uint32_t uses = 0;
         uint32_t defs = 0;
         bool barrier = false;
@@ -418,9 +419,9 @@ bool try_skip_cop1_check()
     return false;
 }
 
-void init_cache(precomp_instr *start)
+void init_cache(R4300::precomp_instr *start)
 {
-    dynarec_init_register_cache(cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
+    init_register_cache(cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
         g_reg_cachei.xmm_last_access[slot] = nullptr;
@@ -529,7 +530,7 @@ static void free_register_no_drop(int32_t reg)
 
 void free_all_registers()
 {
-    dynarec_flush_register_cache(
+    flush_register_cache(
         cache_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register_no_drop);
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
@@ -618,7 +619,7 @@ static int32_t acquire_register(int64_t *addr, Access access, int32_t fixed = -1
 {
     const bool load = access != Access::Write;
     bool dirty = access != Access::Read;
-    assert(!dirty || (addr && addr != g_r4300.reg));
+    assert(!dirty || (addr && addr != R4300::g_state.reg));
 
     // A null address requests an unbacked scratch register.
     if (addr)
@@ -656,7 +657,7 @@ static int32_t acquire_register(int64_t *addr, Access access, int32_t fixed = -1
     g_reg_cachei.dirty[host] = dirty;
     if (load && addr)
     {
-        if (addr == g_r4300.reg)
+        if (addr == R4300::g_state.reg)
             emit(Inst::kIdXor, gpd(host), gpd(host));
         else
             emit(Inst::kIdMov, gpq(host), state_mem(addr, 8));
@@ -684,7 +685,7 @@ void allocate_register_manually_w(int32_t reg, int64_t *addr, bool load)
     acquire_register(addr, load ? Access::ReadWrite : Access::Write, reg);
 }
 
-void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
+void build_wrappers(R4300::precomp_instr *instr, int32_t start, int32_t end, R4300::precomp_block *block)
 {
     for (int32_t i = start; i < end; i++)
     {
@@ -718,7 +719,8 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 
 void simplify_access()
 {
-    g_recomp.dst->local_addr = dynarec::current_code_length();
+    g_recomp.dst->local_addr = current_code_length();
     for (const int32_t i : cache_registers) g_recomp.dst->reg_cache_infos.needed_register(i) = nullptr;
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot) g_recomp.dst->reg_cache_infos.needed_xmm[slot] = 0;
 }
+} // namespace Core::Dynarec

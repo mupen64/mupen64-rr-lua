@@ -40,7 +40,7 @@ namespace TASAudio
 {
 void M64RRGetMetadata(M64RRSpec::PluginMetadata *);
 void M64RRProcessEvent(M64RRSpec::Event);
-void M64RRAIDacrateChanged(CoreSystemType);
+void M64RRAIDacrateChanged(Core::CoreSystemType);
 void M64RRAILenChanged();
 void M64RRShowConfig(M64RRSpec::WindowHandle);
 } // namespace TASAudio
@@ -57,8 +57,8 @@ namespace TASInput_Qt6
 void M64RRGetMetadata(M64RRSpec::PluginMetadata *);
 void M64RRProcessEvent(M64RRSpec::Event);
 void M64RRReadController(int32_t, unsigned char *);
-void M64RRGetKeys(int32_t, CoreButtons *);
-void M64RRSetKeys(int32_t, CoreButtons);
+void M64RRGetKeys(int32_t, Core::CoreButtons *);
+void M64RRSetKeys(int32_t, Core::CoreButtons);
 } // namespace TASInput_Qt6
 // NOLINTEND(readability-identifier-naming)
 

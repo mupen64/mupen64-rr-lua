@@ -114,7 +114,7 @@ static int GetVICount(lua_State *L)
 
 static int GetSampleCount(lua_State *L)
 {
-    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
     lua_pushinteger(L, info.current_sample);
     return 1;
 }
@@ -266,7 +266,7 @@ static int get_speed_mode(lua_State *L)
 
 static int set_speed_mode(lua_State *L)
 {
-    const auto mode = (CoreSpeedMode)luaL_checkinteger(L, 1);
+    const auto mode = (Core::CoreSpeedMode)luaL_checkinteger(L, 1);
     g_main_ctx.core_ctx->vr_set_speed_mode(mode);
     return 0;
 }
@@ -346,7 +346,7 @@ static int StatusbarWrite(lua_State *L)
     const auto text = luaL_checkstlstring(L, 1);
     LuaThread::on_ui([&] {
         DialogService::show_notification(
-            ViewNotificationId::lua_statusbar_message, text, std::nullopt, CoreMessageTone::Info);
+            ViewNotificationId::lua_statusbar_message, text, std::nullopt, Core::CoreMessageTone::Info);
     });
     return 0;
 }

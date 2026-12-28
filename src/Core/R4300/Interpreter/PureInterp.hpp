@@ -8,11 +8,14 @@
 
 #include <cstdint>
 
+namespace Core::PureInterp
+{
 struct PureInterpreterState
 {
     uint32_t address{};
 };
 
-extern PureInterpreterState g_pure_interpreter;
+extern PureInterpreterState g_state;
 
-void pure_interpreter();
+void run();
+} // namespace Core::PureInterp

@@ -9,13 +9,16 @@
 #include <cstdint>
 #include <span>
 
+namespace Core::Dynarec
+{
 struct DynarecJump
 {
     uint32_t mi_addr;
     uint32_t pc_addr;
 };
 
-void dynarec_init_jumps(void *block_table, int32_t count);
-void dynarec_add_jump(uint32_t pc_addr, uint32_t mi_addr);
-std::span<DynarecJump> dynarec_jumps();
-void dynarec_adjust_jump_offsets(int32_t body_start, int32_t bytes_saved);
+void init_jumps(void *block_table, int32_t count);
+void add_jump(uint32_t pc_addr, uint32_t mi_addr);
+std::span<DynarecJump> jumps();
+void adjust_jump_offsets(int32_t body_start, int32_t bytes_saved);
+} // namespace Core::Dynarec

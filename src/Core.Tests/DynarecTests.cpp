@@ -489,9 +489,9 @@ struct DynarecTestConfig
 
 void halt_mmio_write()
 {
-    g_r4300.stop = true;
-    g_r4300.next_interrupt = 0;
-    if (g_r4300.dynacore) dynarec_stop();
+    Core::R4300::g_state.stop = true;
+    Core::R4300::g_state.next_interrupt = 0;
+    if (Core::R4300::g_state.dynacore) Core::Dynarec::stop();
 }
 
 void append_halt(std::vector<uint32_t> &code, uint32_t /*base_addr*/)
@@ -503,10 +503,10 @@ void append_halt(std::vector<uint32_t> &code, uint32_t /*base_addr*/)
 
 struct CoreTestEnv
 {
-    CoreParams *previous_core = g_core;
-    CoreCfg cfg{};
-    CoreParams params{};
-    CoreCtx *ctx = nullptr;
+    Core::CoreParams *previous_core = Core::g_params;
+    Core::CoreCfg cfg{};
+    Core::CoreParams params{};
+    Core::CoreCtx *ctx = nullptr;
 
     CoreTestEnv()
     {
@@ -520,18 +520,18 @@ struct CoreTestEnv
         params.log_info = [](std::string_view) {};
         params.log_warn = [](std::string_view) {};
         params.log_error = [](std::string_view) {};
-        params.input_get_keys = [](int32_t, CoreButtons *) {};
-        params.input_set_keys = [](int32_t, CoreButtons) {};
+        params.input_get_keys = [](int32_t, Core::CoreButtons *) {};
+        params.input_set_keys = [](int32_t, Core::CoreButtons) {};
         params.show_multiple_choice_dialog = [](std::string_view, const std::vector<std::string> &, const char *,
-                                                 const char *, CoreMessageTone) -> size_t { return 1; };
+                                                 const char *, Core::CoreMessageTone) -> size_t { return 1; };
         params.callbacks.core_executing_changed = [](bool) {};
-        core_create(&params, &ctx);
+        Core::create(&params, &ctx);
     }
 
     ~CoreTestEnv()
     {
         // core_create installs a pointer to our stack-owned callbacks.
-        g_core = previous_core;
+        Core::g_params = previous_core;
     }
 
     CpuSnapshot run_once(
@@ -540,44 +540,46 @@ struct CoreTestEnv
         cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
         cfg.is_compiled_jump_enabled = 1;
 
-        free_blocks();
-        init_memory();
-        g_r4300.writemem[kHaltPage] = halt_mmio_write;
+        Core::R4300::free_blocks();
+        Core::Memory::init();
+        Core::R4300::g_state.writemem[kHaltPage] = halt_mmio_write;
 
-        std::memset(g_r4300.rdram, 0, 0x40000);
-        std::memset(g_r4300.SP_DMEM, 0, sizeof(g_r4300.SP_DMEM));
+        std::memset(Core::R4300::g_state.rdram, 0, 0x40000);
+        std::memset(Core::R4300::g_state.SP_DMEM, 0, sizeof(Core::R4300::g_state.SP_DMEM));
 
         // Reset CPU state identically for all engines.
         for (uint32_t i = 0; i < 32; ++i)
         {
-            g_r4300.reg[i] = tcfg.initial_reg[i];
-            g_r4300.reg_cop0[i] = 0;
-            g_r4300.reg_cop1_fgr_32[i] = 0;
-            g_r4300.reg_cop1_fgr_64[i] = 0;
-            g_r4300.reg_cop1_double[i] = reinterpret_cast<double *>(&g_r4300.reg_cop1_fgr_64[i]);
-            g_r4300.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_r4300.reg_cop1_fgr_64[i]);
+            Core::R4300::g_state.reg[i] = tcfg.initial_reg[i];
+            Core::R4300::g_state.reg_cop0[i] = 0;
+            Core::R4300::g_state.reg_cop1_fgr_32[i] = 0;
+            Core::R4300::g_state.reg_cop1_fgr_64[i] = 0;
+            Core::R4300::g_state.reg_cop1_double[i] =
+                reinterpret_cast<double *>(&Core::R4300::g_state.reg_cop1_fgr_64[i]);
+            Core::R4300::g_state.reg_cop1_simple[i] =
+                reinterpret_cast<float *>(&Core::R4300::g_state.reg_cop1_fgr_64[i]);
         }
-        g_r4300.reg[0] = 0;
-        g_r4300.hi = 0;
-        g_r4300.lo = 0;
-        g_r4300.FCR0 = 0x511;
-        g_r4300.FCR31 = 0;
-        g_r4300.rounding_mode = MUP_ROUND_NEAREST;
-        set_rounding(MUP_ROUND_NEAREST);
-        core_Status = 0x34000000; // CU1 enabled, FR=1 (64-bit FPRs)
-        core_Count = 0x1000;
-        g_r4300.delay_slot = 0;
-        g_r4300.skip_jump = 0;
-        g_r4300.dynarec_interp = false;
-        g_r4300.beq_ignore_jmp = false;
-        g_r4300.stop = false;
-        g_r4300.fast_memory = tcfg.fast_memory;
-        g_r4300.interpcore = (engine == ExecEngine::PureInterp);
-        g_r4300.dynacore = (engine == ExecEngine::Dynarec) ? 1 : 0;
+        Core::R4300::g_state.reg[0] = 0;
+        Core::R4300::g_state.hi = 0;
+        Core::R4300::g_state.lo = 0;
+        Core::R4300::g_state.FCR0 = 0x511;
+        Core::R4300::g_state.FCR31 = 0;
+        Core::R4300::g_state.rounding_mode = Core::R4300::MUP_ROUND_NEAREST;
+        Core::R4300::set_rounding(Core::R4300::MUP_ROUND_NEAREST);
+        Core::R4300::Status() = 0x34000000; // CU1 enabled, FR=1 (64-bit FPRs)
+        Core::R4300::Count() = 0x1000;
+        Core::R4300::g_state.delay_slot = 0;
+        Core::R4300::g_state.skip_jump = 0;
+        Core::R4300::g_state.dynarec_interp = false;
+        Core::R4300::g_state.beq_ignore_jmp = false;
+        Core::R4300::g_state.stop = false;
+        Core::R4300::g_state.fast_memory = tcfg.fast_memory;
+        Core::R4300::g_state.interpcore = (engine == ExecEngine::PureInterp);
+        Core::R4300::g_state.dynacore = (engine == ExecEngine::Dynarec) ? 1 : 0;
 
         // Keep interrupts far in the future so only our explicit halt fires.
-        init_interrupt();
-        g_r4300.next_interrupt = 0x70000000u;
+        Core::Interrupt::init();
+        Core::R4300::g_state.next_interrupt = 0x70000000u;
 
         // Boot stub at 0xA4000040 jumps to kEntryAddr without clobbering test registers.
         const std::array<uint32_t, 4> boot = {
@@ -586,56 +588,57 @@ struct CoreTestEnv
             JR(26),
             XOR(26, 26, 26),
         };
-        for (size_t i = 0; i < boot.size(); ++i) g_r4300.SP_DMEM[(0x40 / 4) + i] = boot[i];
+        for (size_t i = 0; i < boot.size(); ++i) Core::R4300::g_state.SP_DMEM[(0x40 / 4) + i] = boot[i];
 
         for (const auto &data : tcfg.initial_data)
         {
             const uint32_t word_base = (data.addr & 0x7FFFFFu) >> 2;
-            for (size_t i = 0; i < data.words.size(); ++i) g_r4300.rdram[word_base + i] = data.words[i];
+            for (size_t i = 0; i < data.words.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = data.words[i];
         }
         for (const auto &sec : sections)
         {
             const uint32_t word_base = (sec.addr & 0x7FFFFFu) >> 2;
-            for (size_t i = 0; i < sec.words.size(); ++i) g_r4300.rdram[word_base + i] = sec.words[i];
+            for (size_t i = 0; i < sec.words.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = sec.words[i];
         }
 
         CpuSnapshot snap;
         if (engine == ExecEngine::Dynarec)
         {
-            init_blocks();
-            g_r4300.last_addr = 0xa4000040;
-            dynarec_start();
+            Core::R4300::init_blocks();
+            Core::R4300::g_state.last_addr = 0xa4000040;
+            Core::Dynarec::start();
             if (tcfg.inspect_wrapper_at)
             {
-                auto *block = g_r4300.blocks[tcfg.inspect_wrapper_at >> 12];
+                auto *block = Core::R4300::g_state.blocks[tcfg.inspect_wrapper_at >> 12];
                 REQUIRE(block);
                 const auto &info = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].reg_cache_infos;
                 REQUIRE(info.need_map);
                 for (auto *input : info.needed_registers)
                     if (input) snap.wrapper_inputs.push_back(input);
             }
-            free_blocks();
+            Core::R4300::free_blocks();
         }
         else if (engine == ExecEngine::CachedInterp)
         {
-            init_blocks();
-            g_r4300.last_addr = 0xa4000040;
-            while (!g_r4300.stop) g_r4300.PC->ops();
-            free_blocks();
+            Core::R4300::init_blocks();
+            Core::R4300::g_state.last_addr = 0xa4000040;
+            while (!Core::R4300::g_state.stop) Core::R4300::g_state.PC->ops();
+            Core::R4300::free_blocks();
         }
         else
         {
-            pure_interpreter();
+            Core::PureInterp::run();
         }
 
-        std::memcpy(snap.reg.data(), g_r4300.reg, sizeof(snap.reg));
-        snap.hi = g_r4300.hi;
-        snap.lo = g_r4300.lo;
-        std::memcpy(snap.fpr64.data(), g_r4300.reg_cop1_fgr_64, sizeof(snap.fpr64));
-        snap.fcr31 = g_r4300.FCR31;
-        snap.count = core_Count;
+        std::memcpy(snap.reg.data(), Core::R4300::g_state.reg, sizeof(snap.reg));
+        snap.hi = Core::R4300::g_state.hi;
+        snap.lo = Core::R4300::g_state.lo;
+        std::memcpy(snap.fpr64.data(), Core::R4300::g_state.reg_cop1_fgr_64, sizeof(snap.fpr64));
+        snap.fcr31 = Core::R4300::g_state.FCR31;
+        snap.count = Core::R4300::Count();
         const uint32_t word_base = (tcfg.rdram_check_base & 0x7FFFFFu) >> 2;
-        snap.rdram_slice.assign(g_r4300.rdram + word_base, g_r4300.rdram + word_base + tcfg.rdram_check_words);
+        snap.rdram_slice.assign(
+            Core::R4300::g_state.rdram + word_base, Core::R4300::g_state.rdram + word_base + tcfg.rdram_check_words);
         return snap;
     }
 
@@ -690,7 +693,7 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     CoreTestEnv env;
     DynarecTestConfig cfg;
     std::vector<uint32_t> code;
-    constexpr uint8_t count = reg_cache_struct::register_count;
+    constexpr uint8_t count = Core::R4300::reg_cache_struct::register_count;
     for (uint8_t r = 1; r <= count; ++r)
     {
         cfg.initial_reg[r] = (int64_t{r} << 48) | 0xFFFF'FFF0;
@@ -711,7 +714,7 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     for (uint8_t r = 1; r <= count; ++r)
     {
         CAPTURE(r);
-        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &g_r4300.reg[r]) == 1);
+        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[r]) == 1);
     }
 }
 
@@ -1565,7 +1568,7 @@ TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dy
     tcfg.rdram_check_base = 0x00010000u;
     tcfg.rdram_check_words = 8;
 
-    // Schedule a halt on an MMIO write that sets stop=true and next_interrupt=core_Count+32
+    // Schedule a halt on an MMIO write that sets stop=true and next_interrupt=Count()+32
     // (without calling dynarec_stop immediately), then execute a dirty ADDIU right before J_IDLE.
     // The idle jump advances Count and triggers gen_interrupt -> dynarec_stop; the dirty GPR
     // cached in EAX must survive intact rather than being clobbered with next_interrupt - Count.
@@ -1573,7 +1576,7 @@ TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dy
     const uint32_t idle_addr = kEntryAddr + 4u * 4u;
     std::vector<uint32_t> code = {
         LUI(26, kArmStopPage),
-        SW(0, 0, 26),        // arms stop + sets next_interrupt = core_Count + 32
+        SW(0, 0, 26),        // arms stop + sets next_interrupt = Count() + 32
         ADDIU(8, 0, 0x1234), // dirty $t0 allocated in EAX right before J_IDLE
         ADDIU(9, 0, 0x5678), // dirty $t1
         J_OP(idle_addr),     // compiles as J_IDLE (self-loop with NOP delay slot)
@@ -1583,30 +1586,30 @@ TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dy
     // Run dynarec directly with custom MMIO handler to verify $t0/$t1 aren't clobbered.
     env.cfg.float_exception_emulation = 0;
     env.cfg.is_compiled_jump_enabled = 1;
-    free_blocks();
-    init_memory();
-    g_r4300.writemem[kArmStopPage] = []() {
-        g_r4300.stop = true;
-        g_r4300.next_interrupt = core_Count + 32;
+    Core::R4300::free_blocks();
+    Core::Memory::init();
+    Core::R4300::g_state.writemem[kArmStopPage] = []() {
+        Core::R4300::g_state.stop = true;
+        Core::R4300::g_state.next_interrupt = Core::R4300::Count() + 32;
     };
-    std::memset(g_r4300.rdram, 0, 0x40000);
-    std::memset(g_r4300.SP_DMEM, 0, sizeof(g_r4300.SP_DMEM));
+    std::memset(Core::R4300::g_state.rdram, 0, 0x40000);
+    std::memset(Core::R4300::g_state.SP_DMEM, 0, sizeof(Core::R4300::g_state.SP_DMEM));
     for (uint32_t i = 0; i < 32; ++i)
     {
-        g_r4300.reg[i] = 0;
-        g_r4300.reg_cop0[i] = 0;
+        Core::R4300::g_state.reg[i] = 0;
+        Core::R4300::g_state.reg_cop0[i] = 0;
     }
-    core_Status = 0x34000000;
-    core_Count = 0x1000;
-    g_r4300.delay_slot = 0;
-    g_r4300.skip_jump = 0;
-    g_r4300.dynarec_interp = false;
-    g_r4300.stop = false;
-    g_r4300.fast_memory = true;
-    g_r4300.interpcore = false;
-    g_r4300.dynacore = 1;
-    init_interrupt();
-    g_r4300.next_interrupt = 0x70000000u;
+    Core::R4300::Status() = 0x34000000;
+    Core::R4300::Count() = 0x1000;
+    Core::R4300::g_state.delay_slot = 0;
+    Core::R4300::g_state.skip_jump = 0;
+    Core::R4300::g_state.dynarec_interp = false;
+    Core::R4300::g_state.stop = false;
+    Core::R4300::g_state.fast_memory = true;
+    Core::R4300::g_state.interpcore = false;
+    Core::R4300::g_state.dynacore = 1;
+    Core::Interrupt::init();
+    Core::R4300::g_state.next_interrupt = 0x70000000u;
 
     const std::array<uint32_t, 4> boot = {
         LUI(26, static_cast<uint16_t>(kEntryAddr >> 16)),
@@ -1614,17 +1617,17 @@ TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dy
         JR(26),
         XOR(26, 26, 26),
     };
-    for (size_t i = 0; i < boot.size(); ++i) g_r4300.SP_DMEM[(0x40 / 4) + i] = boot[i];
+    for (size_t i = 0; i < boot.size(); ++i) Core::R4300::g_state.SP_DMEM[(0x40 / 4) + i] = boot[i];
     const uint32_t word_base = (kEntryAddr & 0x7FFFFFu) >> 2;
-    for (size_t i = 0; i < code.size(); ++i) g_r4300.rdram[word_base + i] = code[i];
+    for (size_t i = 0; i < code.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = code[i];
 
-    init_blocks();
-    g_r4300.last_addr = 0xa4000040;
-    dynarec_start();
-    free_blocks();
+    Core::R4300::init_blocks();
+    Core::R4300::g_state.last_addr = 0xa4000040;
+    Core::Dynarec::start();
+    Core::R4300::free_blocks();
 
-    CHECK(g_r4300.reg[8] == 0x1234);
-    CHECK(g_r4300.reg[9] == 0x5678);
+    CHECK(Core::R4300::g_state.reg[8] == 0x1234);
+    CHECK(Core::R4300::g_state.reg[9] == 0x5678);
 }
 
 TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, SMC, and subblocks", "[dynarec]")
@@ -2607,41 +2610,41 @@ TEST_CASE("x64 dynarec vr_recompile and per-page invalidation preserve page prot
     constexpr uint32_t kAliasMask = 0x20000000u;
 
     // 1. Mark both pages valid and write-protected.
-    g_r4300.invalid_code[kPageA >> 12] = 0;
-    g_r4300.invalid_code[(kPageA ^ kAliasMask) >> 12] = 0;
-    g_r4300.invalid_code[kPageB >> 12] = 0;
-    g_r4300.invalid_code[(kPageB ^ kAliasMask) >> 12] = 0;
-    dynarec_protect_rdram_page(kPageA);
-    dynarec_protect_rdram_page(kPageB);
+    Core::R4300::g_state.invalid_code[kPageA >> 12] = 0;
+    Core::R4300::g_state.invalid_code[(kPageA ^ kAliasMask) >> 12] = 0;
+    Core::R4300::g_state.invalid_code[kPageB >> 12] = 0;
+    Core::R4300::g_state.invalid_code[(kPageB ^ kAliasMask) >> 12] = 0;
+    Core::Dynarec::protect_rdram_page(kPageA);
+    Core::Dynarec::protect_rdram_page(kPageB);
 
     // 2. Per-page invalidation on kPageA invalidates both KSEG0 and KSEG1 aliases of kPageA
     //    WITHOUT unprotecting or invalidating kPageB.
-    dynarec_invalidate_rdram_page(kPageA);
-    CHECK(g_r4300.invalid_code[kPageA >> 12] == 1);
-    CHECK(g_r4300.invalid_code[(kPageA ^ kAliasMask) >> 12] == 1);
-    CHECK(g_r4300.invalid_code[kPageB >> 12] == 0);
-    CHECK(g_r4300.invalid_code[(kPageB ^ kAliasMask) >> 12] == 0);
+    Core::Dynarec::invalidate_rdram_page(kPageA);
+    CHECK(Core::R4300::g_state.invalid_code[kPageA >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[(kPageA ^ kAliasMask) >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 0);
+    CHECK(Core::R4300::g_state.invalid_code[(kPageB ^ kAliasMask) >> 12] == 0);
 
     // Writing to kPageB must still fault via VEH and invalidate both aliases of kPageB.
-    g_r4300.rdram[(kPageB & 0x7FFFFFu) >> 2] = 0x12345678u;
-    CHECK(g_r4300.invalid_code[kPageB >> 12] == 1);
-    CHECK(g_r4300.invalid_code[(kPageB ^ kAliasMask) >> 12] == 1);
+    Core::R4300::g_state.rdram[(kPageB & 0x7FFFFFu) >> 2] = 0x12345678u;
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[(kPageB ^ kAliasMask) >> 12] == 1);
 
     // 3. Re-protect both pages, then verify vr_recompile(UINT32_MAX) invalidates and unprotects all pages.
-    g_r4300.invalid_code[kPageA >> 12] = 0;
-    g_r4300.invalid_code[kPageB >> 12] = 0;
-    dynarec_protect_rdram_page(kPageA);
-    dynarec_protect_rdram_page(kPageB);
+    Core::R4300::g_state.invalid_code[kPageA >> 12] = 0;
+    Core::R4300::g_state.invalid_code[kPageB >> 12] = 0;
+    Core::Dynarec::protect_rdram_page(kPageA);
+    Core::Dynarec::protect_rdram_page(kPageB);
 
-    vr_recompile(UINT32_MAX);
-    CHECK(g_r4300.invalid_code[kPageA >> 12] == 1);
-    CHECK(g_r4300.invalid_code[kPageB >> 12] == 1);
+    Core::R4300::recompile(UINT32_MAX);
+    CHECK(Core::R4300::g_state.invalid_code[kPageA >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 1);
 
     // Resetting kPageB's flag to 0 and writing proves RDRAM was genuinely unprotected by vr_recompile(UINT32_MAX).
-    g_r4300.invalid_code[kPageB >> 12] = 0;
-    g_r4300.rdram[(kPageB & 0x7FFFFFu) >> 2] = 0x89ABCDEFu;
-    CHECK(g_r4300.invalid_code[kPageB >> 12] == 0);
-    dynarec_unprotect_all_rdram();
+    Core::R4300::g_state.invalid_code[kPageB >> 12] = 0;
+    Core::R4300::g_state.rdram[(kPageB & 0x7FFFFFu) >> 2] = 0x89ABCDEFu;
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 0);
+    Core::Dynarec::unprotect_all_rdram();
 }
 
 TEST_CASE("x64 dynarec coalesced update_count matches Count across exits and mid-run JR", "[dynarec][count]")
@@ -2820,8 +2823,8 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
     CoreTestEnv env;
 
     // Compile a block containing a coalesced run [3..10), then enter the compiled run's entry stub
-    // directly with core_Count = 0xFFFFFFE0 and next_interrupt = 0x100 (unsigned core_Count > next_interrupt,
-    // while signed (next_interrupt - core_Count) == 0x120 > total_delta).
+    // directly with Count() = 0xFFFFFFE0 and next_interrupt = 0x100 (unsigned Count() > next_interrupt,
+    // while signed (next_interrupt - Count()) == 0x120 > total_delta).
     std::vector<uint32_t> code = {
         LUI(16, 0x8001),           // 0
         BNE(10, 0, 11),            // 1: sets at_leader at 3
@@ -2838,44 +2841,44 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
     append_halt(code, kEntryAddr);
 
     // First verify the test block compiles a coalesced run, then inspect the entry guard bytes.
-    // On wraparound (core_Count=0xFFFFFFE0, next_interrupt=0x100), the guard must reject the fast path
+    // On wraparound (Count()=0xFFFFFFE0, next_interrupt=0x100), the guard must reject the fast path
     // with an unsigned comparison (`cmp r9d, r8d; jbe slow`) rather than a signed subtraction alone.
     env.cfg.is_compiled_jump_enabled = 1;
-    free_blocks();
-    init_memory();
-    g_r4300.writemem[kHaltPage] = halt_mmio_write;
-    std::memset(g_r4300.rdram, 0, 0x40000);
-    std::memset(g_r4300.SP_DMEM, 0, sizeof(g_r4300.SP_DMEM));
-    for (uint32_t i = 0; i < 32; ++i) g_r4300.reg[i] = 0;
-    core_Status = 0x34000000;
-    core_Count = 0x1000;
-    g_r4300.delay_slot = 0;
-    g_r4300.skip_jump = 0;
-    g_r4300.dynarec_interp = false;
-    g_r4300.beq_ignore_jmp = false;
-    g_r4300.stop = false;
-    g_r4300.interpcore = false;
-    g_r4300.dynacore = 1;
-    init_interrupt();
-    g_r4300.next_interrupt = 0x70000000u;
+    Core::R4300::free_blocks();
+    Core::Memory::init();
+    Core::R4300::g_state.writemem[kHaltPage] = halt_mmio_write;
+    std::memset(Core::R4300::g_state.rdram, 0, 0x40000);
+    std::memset(Core::R4300::g_state.SP_DMEM, 0, sizeof(Core::R4300::g_state.SP_DMEM));
+    for (uint32_t i = 0; i < 32; ++i) Core::R4300::g_state.reg[i] = 0;
+    Core::R4300::Status() = 0x34000000;
+    Core::R4300::Count() = 0x1000;
+    Core::R4300::g_state.delay_slot = 0;
+    Core::R4300::g_state.skip_jump = 0;
+    Core::R4300::g_state.dynarec_interp = false;
+    Core::R4300::g_state.beq_ignore_jmp = false;
+    Core::R4300::g_state.stop = false;
+    Core::R4300::g_state.interpcore = false;
+    Core::R4300::g_state.dynacore = 1;
+    Core::Interrupt::init();
+    Core::R4300::g_state.next_interrupt = 0x70000000u;
     const std::array<uint32_t, 4> boot = {
         LUI(26, static_cast<uint16_t>(kEntryAddr >> 16)),
         ORI(26, 26, static_cast<uint16_t>(kEntryAddr & 0xFFFFu)),
         JR(26),
         XOR(26, 26, 26),
     };
-    for (size_t i = 0; i < boot.size(); ++i) g_r4300.SP_DMEM[(0x40 / 4) + i] = boot[i];
+    for (size_t i = 0; i < boot.size(); ++i) Core::R4300::g_state.SP_DMEM[(0x40 / 4) + i] = boot[i];
     const uint32_t word_base = (kEntryAddr & 0x7FFFFFu) >> 2;
-    for (size_t i = 0; i < code.size(); ++i) g_r4300.rdram[word_base + i] = code[i];
-    init_blocks();
-    g_r4300.last_addr = 0xa4000040;
-    dynarec_start();
+    for (size_t i = 0; i < code.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = code[i];
+    Core::R4300::init_blocks();
+    Core::R4300::g_state.last_addr = 0xa4000040;
+    Core::Dynarec::start();
 
-    auto *blk = g_r4300.blocks[kEntryAddr >> 12];
+    auto *blk = Core::R4300::g_state.blocks[kEntryAddr >> 12];
     REQUIRE(blk != nullptr);
     const auto entry_off = blk->block[3].local_addr;
     // Expect:
-    //   45 8b 87 ... (mov r8d, [core_Count])
+    //   45 8b 87 ... (mov r8d, [Count()])
     //   45 8b 8f ... (mov r9d, [next_interrupt])
     //   45 39 c1     (cmp r9d, r8d)
     //   0f 86 ...    (jbe slow)
@@ -2888,7 +2891,7 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
     CHECK(p[16] == 0xc1);
     CHECK(p[17] == 0x0f);
     CHECK(p[18] == 0x86);
-    free_blocks();
+    Core::R4300::free_blocks();
 }
 
 #endif

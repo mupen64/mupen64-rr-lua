@@ -37,9 +37,9 @@ struct Config
 
     enum class MovieStart
     {
-        Snapshot = MOVIE_START_FROM_SNAPSHOT,
-        PowerOn = MOVIE_START_FROM_NOTHING,
-        EEPROM = MOVIE_START_FROM_EEPROM,
+        Snapshot = Core::MOVIE_START_FROM_SNAPSHOT,
+        PowerOn = Core::MOVIE_START_FROM_NOTHING,
+        EEPROM = Core::MOVIE_START_FROM_EEPROM,
     };
 
     /**
@@ -56,7 +56,7 @@ struct Config
     /// <summary>
     /// The core config.
     /// </summary>
-    CoreCfg core{};
+    Core::CoreCfg core{};
 
     /// <summary>
     /// The new version of Mupen64 currently ignored by the update checker.

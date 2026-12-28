@@ -29,11 +29,13 @@
 #include <cstdlib>
 #include <format>
 
+namespace Core::Dynarec
+{
 #if defined(_M_X64) || defined(__x86_64__)
 namespace
 {
 constexpr size_t rdram_page_size = 0x1000;
-constexpr size_t rdram_page_count = sizeof(g_r4300.rdram) / rdram_page_size;
+constexpr size_t rdram_page_count = sizeof(R4300::g_state.rdram) / rdram_page_size;
 
 std::array<bool, rdram_page_count> g_rdram_protected{};
 bool g_any_rdram_protected{};
@@ -41,13 +43,13 @@ bool g_fault_handler_installed{};
 
 bool handle_rdram_write_fault(uintptr_t fault_addr)
 {
-    const auto rdram_base = reinterpret_cast<uintptr_t>(g_r4300.rdram);
-    if (fault_addr < rdram_base || fault_addr >= rdram_base + sizeof(g_r4300.rdram)) return false;
+    const auto rdram_base = reinterpret_cast<uintptr_t>(R4300::g_state.rdram);
+    if (fault_addr < rdram_base || fault_addr >= rdram_base + sizeof(R4300::g_state.rdram)) return false;
 
     const auto page_idx = static_cast<size_t>((fault_addr - rdram_base) / rdram_page_size);
     if (!g_rdram_protected[page_idx]) return false;
 
-    auto *page_ptr = g_r4300.rdramb + page_idx * rdram_page_size;
+    auto *page_ptr = R4300::g_state.rdramb + page_idx * rdram_page_size;
 #ifdef _WIN32
     DWORD old_protect{};
     if (!VirtualProtect(page_ptr, rdram_page_size, PAGE_READWRITE, &old_protect)) return false;
@@ -57,9 +59,9 @@ bool handle_rdram_write_fault(uintptr_t fault_addr)
 
     g_rdram_protected[page_idx] = false;
     const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
-    g_r4300.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
-    g_r4300.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
-    dynarec_invalidate_jump_cache();
+    R4300::g_state.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
+    R4300::g_state.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
+    invalidate_jump_cache();
     return true;
 }
 
@@ -96,15 +98,15 @@ void rdram_sigsegv_handler(int sig, siginfo_t *info, void *context)
 void ensure_rdram_fault_handler()
 {
     if (g_fault_handler_installed) return;
-    if ((reinterpret_cast<uintptr_t>(g_r4300.rdram) & (rdram_page_size - 1)) != 0)
+    if ((reinterpret_cast<uintptr_t>(R4300::g_state.rdram) & (rdram_page_size - 1)) != 0)
     {
-        g_core->log_error("[Dynarec] RDRAM is not 4 KiB aligned; cannot enable write protection");
+        g_params->log_error("[Dynarec] RDRAM is not 4 KiB aligned; cannot enable write protection");
         std::abort();
     }
 #ifdef _WIN32
     if (!AddVectoredExceptionHandler(1, rdram_vectored_handler))
     {
-        g_core->log_error("[Dynarec] Failed to install RDRAM write-fault handler");
+        g_params->log_error("[Dynarec] Failed to install RDRAM write-fault handler");
         std::abort();
     }
 #else
@@ -114,7 +116,7 @@ void ensure_rdram_fault_handler()
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGSEGV, &sa, &g_prev_sigsegv) != 0)
     {
-        g_core->log_error("[Dynarec] Failed to install RDRAM SIGSEGV handler");
+        g_params->log_error("[Dynarec] Failed to install RDRAM SIGSEGV handler");
         std::abort();
     }
 #endif
@@ -124,13 +126,13 @@ void ensure_rdram_fault_handler()
 #endif
 
 RecompState g_recomp;
-DynarecState g_dynarec;
+DynarecState g_state;
 
 DynarecAssemblerScope::DynarecAssemblerScope(bool active)
 {
     if (active)
     {
-        m_saved = g_dynarec.assembler;
+        m_saved = g_state.assembler;
         m_code = *m_saved.inst_pointer;
     }
 }
@@ -138,37 +140,38 @@ DynarecAssemblerScope::DynarecAssemblerScope(bool active)
 DynarecAssemblerScope::~DynarecAssemblerScope()
 {
     if (!m_saved.inst_pointer) return;
-    g_dynarec.assembler = m_saved;
+    g_state.assembler = m_saved;
     *m_saved.inst_pointer = m_code;
 }
 
-void dynarec_init_block_code(precomp_block &block, int32_t length, [[maybe_unused]] bool new_block)
+void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused]] bool new_block)
 {
     if (!block.code)
     {
-        block.code = alloc_dynarec_code(CODE_BLOCK_SIZE);
+        block.code = Alloc::alloc_dynarec_code(R4300::CODE_BLOCK_SIZE);
         if (!block.code)
         {
-            g_core->log_error(std::format("[Dynarec] Failed to allocate code buffer for block {:#010x}", block.start));
+            g_params->log_error(
+                std::format("[Dynarec] Failed to allocate code buffer for block {:#010x}", block.start));
             std::abort();
         }
-        g_dynarec.assembler.max_code_length = CODE_BLOCK_SIZE;
+        g_state.assembler.max_code_length = R4300::CODE_BLOCK_SIZE;
     }
     else
     {
-        g_dynarec.assembler.max_code_length = block.max_code_length;
+        g_state.assembler.max_code_length = block.max_code_length;
     }
-    g_dynarec.assembler.code_length = 0;
-    g_dynarec.assembler.inst_pointer = &block.code;
+    g_state.assembler.code_length = 0;
+    g_state.assembler.inst_pointer = &block.code;
 
     free(block.jumps_table);
     block.jumps_table = nullptr;
-    dynarec_init_assembler(nullptr, 0);
+    init_assembler(nullptr, 0);
     init_cache(block.block);
 
 #if defined(_M_X64) || defined(__x86_64__)
     block.interrupt_delivery_offset = 0;
-    const auto stub_size = dynarec_emit_not_compiled_stubs(block.block, length);
+    const auto stub_size = emit_not_compiled_stubs(block.block, length);
     for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
 #else
     static int32_t stub_code_length = 0;
@@ -177,13 +180,13 @@ void dynarec_init_block_code(precomp_block &block, int32_t length, [[maybe_unuse
         for (int32_t i = 0; i < length; ++i)
         {
             g_recomp.dst = &block.block[i];
-            dynarec_emit_not_compiled();
+            emit_not_compiled();
         }
-        stub_code_length = g_dynarec.assembler.code_length;
+        stub_code_length = g_state.assembler.code_length;
     }
     else
     {
-        g_dynarec.assembler.code_length = stub_code_length;
+        g_state.assembler.code_length = stub_code_length;
         const auto stub_size = length ? stub_code_length / length : 0;
         for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
     }
@@ -191,22 +194,22 @@ void dynarec_init_block_code(precomp_block &block, int32_t length, [[maybe_unuse
 
     if (length) g_recomp.dst = &block.block[length - 1];
     free_all_registers();
-    block.code_length = g_dynarec.assembler.code_length;
-    block.max_code_length = g_dynarec.assembler.max_code_length;
-    dynarec_finish_assembler(&block.jumps_table, &block.jumps_number);
-    g_core->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
+    block.code_length = g_state.assembler.code_length;
+    block.max_code_length = g_state.assembler.max_code_length;
+    finish_assembler(&block.jumps_table, &block.jumps_number);
+    g_params->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
         block.start, length, block.code_length, block.max_code_length));
 }
 
-void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *source)
+void begin_block(R4300::precomp_block &block, int32_t start, const int32_t *source)
 {
     g_recomp.dst_block = &block;
-    g_dynarec.assembler.code_length = block.code_length;
-    g_dynarec.assembler.max_code_length = block.max_code_length;
-    g_dynarec.assembler.inst_pointer = &block.code;
-    dynarec_init_assembler(block.jumps_table, block.jumps_number);
+    g_state.assembler.code_length = block.code_length;
+    g_state.assembler.max_code_length = block.max_code_length;
+    g_state.assembler.inst_pointer = &block.code;
+    init_assembler(block.jumps_table, block.jumps_number);
     init_cache(block.block + start);
-    dynarec::begin_asmjit_block();
+    begin_asmjit_block();
 #if defined(_M_X64) || defined(__x86_64__)
     analyze_block_liveness(source, block, start);
     analyze_block_coalesced_counts(source, block, start);
@@ -215,58 +218,58 @@ void dynarec_begin_block(precomp_block &block, int32_t start, const int32_t *sou
 #endif
 }
 
-void dynarec_begin_instruction(precomp_instr &instruction, uint32_t word)
+void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
 {
     g_recomp.dst = &instruction;
     g_recomp.src = word;
-    instruction.local_addr = dynarec::current_code_length();
+    instruction.local_addr = current_code_length();
 #if defined(_M_X64) || defined(__x86_64__)
     begin_instruction_cop1_state();
     begin_coalesced_instruction(instruction);
 #endif
 }
 
-void dynarec_begin_delay_slot_instruction()
+void begin_delay_slot_instruction()
 {
 #if defined(_M_X64) || defined(__x86_64__)
     begin_instruction_cop1_state();
 #endif
 }
 
-void dynarec_emit_block_end(precomp_instr &instruction)
+void emit_block_end(R4300::precomp_instr &instruction)
 {
     g_recomp.dst = &instruction;
-    instruction.local_addr = dynarec::current_code_length();
-    dynarec_emit_fin_block();
+    instruction.local_addr = current_code_length();
+    emit_fin_block();
 }
 
-void dynarec_finish_block(precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots)
+void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     clear_block_liveness();
 #endif
     free_all_registers();
     const auto previous_length = block.code_length;
-    const auto body_end = dynarec::current_code_length();
-    dynarec_finalize_code(block.block, start, end, &block);
+    const auto body_end = current_code_length();
+    finalize_code(block.block, start, end, &block);
 #if defined(_M_X64) || defined(__x86_64__)
     clear_block_coalesced_counts();
 #endif
-    block.code_length = g_dynarec.assembler.code_length;
-    block.max_code_length = g_dynarec.assembler.max_code_length;
-    dynarec_finish_assembler(&block.jumps_table, &block.jumps_number);
-    g_core->log_trace(std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} appended_bytes={} "
-                                  "body_bytes={} finalization_bytes={} code_bytes={} capacity_bytes={}",
+    block.code_length = g_state.assembler.code_length;
+    block.max_code_length = g_state.assembler.max_code_length;
+    finish_assembler(&block.jumps_table, &block.jumps_number);
+    g_params->log_trace(std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} appended_bytes={} "
+                                    "body_bytes={} finalization_bytes={} code_bytes={} capacity_bytes={}",
         block.start, addr, guest_slots, block.code_length - previous_length, body_end - previous_length,
-        g_dynarec.assembler.code_length - body_end, block.code_length, block.max_code_length));
+        g_state.assembler.code_length - body_end, block.code_length, block.max_code_length));
 }
 
-void dynarec_flush_registers()
+void flush_registers()
 {
     free_all_registers();
 }
 
-void dynarec_protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
+void protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     if ((guest_addr & 0xDF800000u) != 0x80000000u) return;
@@ -275,7 +278,7 @@ void dynarec_protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
     if (g_rdram_protected[page_idx]) return;
 
     ensure_rdram_fault_handler();
-    auto *page_ptr = g_r4300.rdramb + page_idx * rdram_page_size;
+    auto *page_ptr = R4300::g_state.rdramb + page_idx * rdram_page_size;
 #ifdef _WIN32
     DWORD old_protect{};
     if (!VirtualProtect(page_ptr, rdram_page_size, PAGE_READONLY, &old_protect)) std::abort();
@@ -287,7 +290,7 @@ void dynarec_protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
 #endif
 }
 
-void dynarec_invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
+void invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     if ((guest_addr & 0xDF800000u) == 0x80000000u)
@@ -295,7 +298,7 @@ void dynarec_invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
         const auto page_idx = static_cast<size_t>((guest_addr & 0x7FF000u) >> 12);
         if (g_rdram_protected[page_idx])
         {
-            auto *page_ptr = g_r4300.rdramb + page_idx * rdram_page_size;
+            auto *page_ptr = R4300::g_state.rdramb + page_idx * rdram_page_size;
 #ifdef _WIN32
             DWORD old_protect{};
             if (!VirtualProtect(page_ptr, rdram_page_size, PAGE_READWRITE, &old_protect)) std::abort();
@@ -305,32 +308,33 @@ void dynarec_invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
             g_rdram_protected[page_idx] = false;
         }
         const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
-        g_r4300.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
-        g_r4300.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
+        R4300::g_state.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
+        R4300::g_state.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
     }
-    dynarec_invalidate_jump_cache();
+    invalidate_jump_cache();
 #endif
 }
 
-void dynarec_unprotect_all_rdram()
+void unprotect_all_rdram()
 {
 #if defined(_M_X64) || defined(__x86_64__)
     if (!g_any_rdram_protected) return;
 #ifdef _WIN32
     DWORD old_protect{};
-    if (!VirtualProtect(g_r4300.rdram, sizeof(g_r4300.rdram), PAGE_READWRITE, &old_protect)) std::abort();
+    if (!VirtualProtect(R4300::g_state.rdram, sizeof(R4300::g_state.rdram), PAGE_READWRITE, &old_protect)) std::abort();
 #else
-    if (mprotect(g_r4300.rdram, sizeof(g_r4300.rdram), PROT_READ | PROT_WRITE) != 0) std::abort();
+    if (mprotect(R4300::g_state.rdram, sizeof(R4300::g_state.rdram), PROT_READ | PROT_WRITE) != 0) std::abort();
 #endif
     g_rdram_protected.fill(false);
     g_any_rdram_protected = false;
 #endif
 }
 
-void dynarec_free_blocks()
+void free_blocks()
 {
 #if defined(_M_X64) || defined(__x86_64__)
-    dynarec_unprotect_all_rdram();
-    dynarec_invalidate_jump_cache();
+    unprotect_all_rdram();
+    invalidate_jump_cache();
 #endif
 }
+} // namespace Core::Dynarec

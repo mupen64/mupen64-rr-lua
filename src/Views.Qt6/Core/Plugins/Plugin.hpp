@@ -33,12 +33,13 @@ class Plugin
     /**
      * @brief Triggers the `Initiate` event and sets up necessary initialization data.
      */
-    void initiate(CoreCtx *ctx, CoreParams &params, const std::function<void(M64RRSpec::PluginInit *)> &postInit = {});
+    void initiate(Core::CoreCtx *ctx, Core::CoreParams &params,
+        const std::function<void(M64RRSpec::PluginInit *)> &postInit = {});
 
     /**
      * @brief Binds the needed functions from this plugin to the core.
      */
-    void bindFunctions(CoreParams &params);
+    void bindFunctions(Core::CoreParams &params);
 
     /**
      * @brief Triggers an arbitrary lifecycle event.
@@ -99,15 +100,15 @@ class PluginSet
     /**
      * @brief Initializes the plugins.
      */
-    void initiatePlugins(CoreCtx *ctx, CoreParams &params);
+    void initiatePlugins(Core::CoreCtx *ctx, Core::CoreParams &params);
     /**
      * @brief Notifies all plugins that the emulator has started.
      */
-    void emuStarted(CoreParams &params);
+    void emuStarted(Core::CoreParams &params);
     /**
      * @brief Notifies all plugins that the emulator has stopped.
      */
-    void emuStopped(CoreParams &params);
+    void emuStopped(Core::CoreParams &params);
 
     void getPluginNames(char *video, char *audio, char *input, char *rsp);
 

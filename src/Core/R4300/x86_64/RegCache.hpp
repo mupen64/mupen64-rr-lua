@@ -6,19 +6,20 @@
 
 #pragma once
 
+#include <R4300/Precomp.hpp>
+
 #include <cstdint>
 
-struct precomp_instr;
-struct precomp_block;
-
+namespace Core::Dynarec
+{
 enum class FprWidth : uint8_t
 {
     Single,
     Double,
 };
 
-void init_cache(precomp_instr *start);
-void analyze_block_liveness(const int32_t *source, const precomp_block &block, int32_t start);
+void init_cache(R4300::precomp_instr *start);
+void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start);
 void clear_block_liveness();
 void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
@@ -32,10 +33,11 @@ void free_register(int32_t reg);
 // Word producers must extend their result before the next instruction.
 int32_t allocate_register(int64_t *addr);
 int32_t allocate_register_w(int64_t *addr);
-void build_wrapper(precomp_instr *, precomp_block *);
-void build_wrappers(precomp_instr *, int32_t, int32_t, precomp_block *);
+void build_wrapper(R4300::precomp_instr *, R4300::precomp_block *);
+void build_wrappers(R4300::precomp_instr *, int32_t, int32_t, R4300::precomp_block *);
 void allocate_register_manually(int32_t reg, int64_t *addr);
 void allocate_register_manually_w(int32_t reg, int64_t *addr, bool load);
 void simplify_access();
 void write_back_registers_for_call();
 void reload_registers_after_call(const int64_t *overwritten = nullptr);
+} // namespace Core::Dynarec

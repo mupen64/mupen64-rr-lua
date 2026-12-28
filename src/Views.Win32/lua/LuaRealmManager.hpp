@@ -69,7 +69,7 @@ class LuaRealmManager
     bool has_realms() const { return m_has_realms.load(); }
 
     // The modified control data to be pushed the next frame.
-    CoreButtons new_controller_data[4]{};
+    Core::CoreButtons new_controller_data[4]{};
 
     // Whether the modified controller data should be pushed next frame.
     bool overwrite_controller_data[4]{};
@@ -115,7 +115,7 @@ class LuaRealmManager
 
     void call_window_message(void *wnd, unsigned int msg, std::uintptr_t w, std::intptr_t l);
     void call_vi();
-    void call_input(CoreButtons *input, int index);
+    void call_input(Core::CoreButtons *input, int index);
     void call_interval();
     void call_play_movie();
     void call_stop_movie();

@@ -18,6 +18,8 @@
 #include <stack>
 #include <string_view>
 
+namespace Core
+{
 #ifdef __cplusplus
 extern "C"
 {
@@ -66,13 +68,13 @@ extern "C"
 
 #pragma region Dialog IDs
 
-#define CORE_DLG_FLOAT_EXCEPTION "CORE_DLG_FLOAT_EXCEPTION"
-#define CORE_DLG_ST_HASH_MISMATCH "CORE_DLG_ST_HASH_MISMATCH"
-#define CORE_DLG_ST_UNFREEZE_WARNING "CORE_DLG_ST_UNFREEZE_WARNING"
-#define CORE_DLG_ST_NOT_FROM_MOVIE "CORE_DLG_ST_NOT_FROM_MOVIE"
-#define CORE_DLG_VCR_ROM_NAME_WARNING "CORE_DLG_VCR_ROM_NAME_WARNING"
-#define CORE_DLG_VCR_ROM_CCODE_WARNING "CORE_DLG_VCR_ROM_CCODE_WARNING"
-#define CORE_DLG_VCR_ROM_CRC_WARNING "CORE_DLG_VCR_ROM_CRC_WARNING"
+    inline constexpr char CORE_DLG_FLOAT_EXCEPTION[] = "CORE_DLG_FLOAT_EXCEPTION";
+    inline constexpr char CORE_DLG_ST_HASH_MISMATCH[] = "CORE_DLG_ST_HASH_MISMATCH";
+    inline constexpr char CORE_DLG_ST_UNFREEZE_WARNING[] = "CORE_DLG_ST_UNFREEZE_WARNING";
+    inline constexpr char CORE_DLG_ST_NOT_FROM_MOVIE[] = "CORE_DLG_ST_NOT_FROM_MOVIE";
+    inline constexpr char CORE_DLG_VCR_ROM_NAME_WARNING[] = "CORE_DLG_VCR_ROM_NAME_WARNING";
+    inline constexpr char CORE_DLG_VCR_ROM_CCODE_WARNING[] = "CORE_DLG_VCR_ROM_CCODE_WARNING";
+    inline constexpr char CORE_DLG_VCR_ROM_CRC_WARNING[] = "CORE_DLG_VCR_ROM_CRC_WARNING";
 
 #pragma endregion
 
@@ -842,8 +844,8 @@ extern "C"
 
 #pragma region Helper Functions
 
-constexpr uint32_t core_addr_mask = 0x7FFFFF;
-constexpr uint32_t core_rdram_size = 0x800000;
+constexpr uint32_t rdram_address_mask = 0x7FFFFF;
+constexpr uint32_t rdram_size = 0x800000;
 
 /**
  * \brief Converts an address for RDRAM operations with the specified size.
@@ -877,14 +879,13 @@ constexpr std::optional<uint32_t> to_addr(const uint32_t addr, const uint8_t siz
  * \param addr The start address of the value.
  * \return The value at the address, or std::nullopt if the read would be out-of-bounds.
  */
-template <typename T, bool n64_order = true>
-constexpr std::optional<T> core_rdram_load(uint8_t *rdram, const uint32_t addr)
+template <typename T, bool n64_order = true> constexpr std::optional<T> rdram_load(uint8_t *rdram, const uint32_t addr)
 {
     const auto addr_opt = to_addr(addr, sizeof(T));
     if (!addr_opt) return std::nullopt;
 
-    const uint32_t addr_ = *addr_opt & core_addr_mask;
-    if (addr_ + sizeof(T) > core_rdram_size) return std::nullopt;
+    const uint32_t addr_ = *addr_opt & rdram_address_mask;
+    if (addr_ + sizeof(T) > rdram_size) return std::nullopt;
     if constexpr (sizeof(T) == 8 && n64_order)
     {
         uint64_t bits = 0;
@@ -914,13 +915,13 @@ constexpr std::optional<T> core_rdram_load(uint8_t *rdram, const uint32_t addr)
  * \param value The value to set.
  * \return Whether the write was successful (i.e. the address was within the RDRAM bounds).
  */
-template <typename T, bool n64_order = true> bool core_rdram_store(uint8_t *rdram, const uint32_t addr, T value)
+template <typename T, bool n64_order = true> bool rdram_store(uint8_t *rdram, const uint32_t addr, T value)
 {
     const auto addr_opt = to_addr(addr, sizeof(T));
     if (!addr_opt) return false;
 
-    const uint32_t addr_ = *addr_opt & core_addr_mask;
-    if (addr_ + sizeof(T) > core_rdram_size) return false;
+    const uint32_t addr_ = *addr_opt & rdram_address_mask;
+    if (addr_ + sizeof(T) > rdram_size) return false;
     if constexpr (sizeof(T) == 8 && n64_order)
     {
         auto bits = std::bit_cast<uint64_t>(value);
@@ -947,6 +948,7 @@ template <typename T, bool n64_order = true> bool core_rdram_store(uint8_t *rdra
  * \brief Creates a core instance with the specified parameters.
  * \remark Only one core instance is currently supported.
  */
-CoreResult core_create(CoreParams *params, CoreCtx **ctx);
+CoreResult create(CoreParams *params, CoreCtx **ctx);
 
 #endif
+} // namespace Core

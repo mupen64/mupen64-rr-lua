@@ -237,7 +237,7 @@ template <> struct MessageData<Message::ReadonlyChanged>
 };
 template <> struct MessageData<Message::TaskChanged>
 {
-    using type = CoreVCRTask;
+    using type = Core::CoreVCRTask;
 };
 template <> struct MessageData<Message::CurrentSampleChanged>
 {
@@ -245,7 +245,7 @@ template <> struct MessageData<Message::CurrentSampleChanged>
 };
 template <> struct MessageData<Message::InputApplied>
 {
-    using type = std::pair<uint8_t, CoreButtons>;
+    using type = std::pair<uint8_t, Core::CoreButtons>;
 };
 template <> struct MessageData<Message::UnfreezeCompleted>
 {
@@ -313,7 +313,7 @@ template <> struct MessageData<Message::EmuStartingChanged>
 };
 template <> struct MessageData<Message::DacrateChanged>
 {
-    using type = CoreSystemType;
+    using type = Core::CoreSystemType;
 };
 template <> struct MessageData<Message::FastForwardNeedsUpdate>
 {

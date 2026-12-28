@@ -20,6 +20,8 @@
 #include <R4300/x86_64/Assemble.hpp>
 #include <Alloc.hpp>
 
+namespace Core::Dynarec
+{
 // NOTE: dynarec isn't compatible with the game debugger
 
 namespace
@@ -50,7 +52,7 @@ struct RJumpInternal
 RJumpInternal g_rjumpi;
 } // namespace
 
-void dynarec_jump()
+void jump()
 {
     // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
     // whose ->local_addr/->need_map/->jump_wrapper describe the OLD layout. Pairing a stale
@@ -58,19 +60,19 @@ void dynarec_jump()
     // Re-derive the instr from the current block so code/local_addr/need_map/jump_wrapper are all
     // from the live compilation (mirrors jump_to_func). A freshly-invalidated block yields a
     // NOTCOMPILED stub, which triggers compilation for the selected instruction.
-    precomp_block *block = g_r4300.blocks[g_r4300.PC->addr >> 12];
-    precomp_instr *cur;
+    R4300::precomp_block *block = R4300::g_state.blocks[R4300::g_state.PC->addr >> 12];
+    R4300::precomp_instr *cur;
     if (!block || !block->block)
     {
         // Page has no live block: nothing to re-derive from, and no newer compilation means PC
         // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going
         // through the thunk below -- its `add rsp,8` balances the generated caller's `push r11`.
-        block = g_r4300.actual;
-        cur = g_r4300.PC;
+        block = R4300::g_state.actual;
+        cur = R4300::g_state.PC;
     }
     else
     {
-        cur = block->block + ((g_r4300.PC->addr - block->start) >> 2);
+        cur = block->block + ((R4300::g_state.PC->addr - block->start) >> 2);
     }
 
     if (cur->reg_cache_infos.need_map)
@@ -83,22 +85,13 @@ void dynarec_jump()
         g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
         g_rjumpi.resume_target.offset = &cur->local_addr;
     }
-    *g_dynarec.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
+    *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
 // dynarec_stop() jumps out of recompiled code back to dynarec_start() over the intervening JIT/C frames.
 // MSVC x64 longjmp can't be used: it unwinds via RtlUnwindEx, which walks SEH tables that
 // recompiled code / thunks don't register -> faults. RtlRestoreContext restores registers without
 // unwinding, which is what we want. Nothing is cleaned up, so dynarec callouts must not throw.
-
-// Saves the resume point. Like setjmp, this returns twice: false on the initial call and
-// true once dynarec_restore_context() jumps back to it. Must be a macro for the same reason
-// setjmp is one — the save has to happen in the caller's own frame.
-#ifdef _WIN32
-#define dynarec_save_context() (RtlCaptureContext(&g_rjumpi.context), (bool)g_rjumpi.stopped)
-#else
-#define dynarec_save_context() (setjmp(g_rjumpi.context) != 0)
-#endif
 
 [[noreturn]] static void dynarec_restore_context() noexcept
 {
@@ -110,9 +103,9 @@ void dynarec_jump()
 #endif
 }
 
-static void dynarec_build_enter()
+static void build_enter()
 {
-    unsigned char *p = (unsigned char *)malloc_exec(384);
+    unsigned char *p = (unsigned char *)Alloc::malloc_exec(384);
     g_rjumpi.enter = (void (*)(void (*)()))p;
 
     constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
@@ -162,7 +155,7 @@ static void dynarec_build_enter()
     // mov r15, imm64(base)   (49 BF <8 bytes>)
     *p++ = 0x49;
     *p++ = 0xBF;
-    uintptr_t base = dynarec_get_base();
+    uintptr_t base = get_base();
     for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((base >> (i * 8)) & 0xFF);
 
     // call <arg register>  — the code pointer arrives in the first integer-arg register.
@@ -256,25 +249,32 @@ static void dynarec_build_enter()
     for (const auto byte : resume) *p++ = byte;
 }
 
-void dynarec_start()
+void start()
 {
-    const auto code = reinterpret_cast<void (*)()>(g_r4300.actual->code + g_r4300.PC->local_addr);
-    g_r4300.core_executing = true;
-    g_core->callbacks.core_executing_changed(g_r4300.core_executing);
+    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->local_addr);
+    R4300::g_state.core_executing = true;
+    g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
 
     g_rjumpi.stopped = false;
-    dynarec_invalidate_jump_cache();
+    invalidate_jump_cache();
 
-    if (!g_rjumpi.enter) dynarec_build_enter();
+    if (!g_rjumpi.enter) build_enter();
 
-    if (!dynarec_save_context())
+    // Capture the resume point in this frame so stop() can return here from generated code.
+#ifdef _WIN32
+    RtlCaptureContext(&g_rjumpi.context);
+    if (!g_rjumpi.stopped)
+#else
+    if (setjmp(g_rjumpi.context) == 0)
+#endif
     {
         g_rjumpi.enter(code);
     }
 }
 
-void dynarec_stop()
+void stop()
 {
     g_rjumpi.stopped = true;
     dynarec_restore_context();
 }
+} // namespace Core::Dynarec

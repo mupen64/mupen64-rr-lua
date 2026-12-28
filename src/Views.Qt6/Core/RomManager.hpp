@@ -45,12 +45,12 @@ class RomData : public QObject
         return QString::fromStdString(rom_name_str);
     }
 
-    const CoreROMHeader &rawHeader() const { return m_rawHeader; }
+    const Core::CoreROMHeader &rawHeader() const { return m_rawHeader; }
 
   private:
     QString m_path;
     int m_size;
-    CoreROMHeader m_rawHeader;
+    Core::CoreROMHeader m_rawHeader;
 };
 
 /**

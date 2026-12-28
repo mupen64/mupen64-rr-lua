@@ -20,6 +20,8 @@
 #include <cstring>
 #include <filesystem>
 
+namespace Core::Summercart
+{
 struct vhd
 {
     char cookie[8];
@@ -58,15 +60,15 @@ static void vhd_copy(struct vhd *vhd, FILE *dst, FILE *src, void *buf, uint32_t 
 
 static int32_t sd_error(const char *text, const char *caption)
 {
-    g_core->show_dialog(text, caption, CoreMessageTone::Error);
+    g_params->show_dialog(text, caption, CoreMessageTone::Error);
     return -1;
 }
 
 static int32_t sd_seek(FILE *fp, const char *caption)
 {
     struct vhd vhd;
-    uint32_t sector = g_r4300.summercart.sd_sector;
-    uint32_t count = g_r4300.summercart.data1;
+    uint32_t sector = R4300::g_state.summercart.sd_sector;
+    uint32_t count = R4300::g_state.summercart.data1;
     if (fseek(fp, -512, SEEK_END)) return sd_error("Seek(1) error.", caption);
     if (fread(&vhd, 1, sizeof(struct vhd), fp) != sizeof(struct vhd)) return sd_error("Read error.", caption);
     if (memcmp(vhd.cookie, "conectix", 8)) return sd_error("Invalid VHD file.", caption);
@@ -80,10 +82,10 @@ static void sd_read()
 {
     uint32_t i;
     FILE *fp = nullptr;
-    const auto path = g_core->get_summercart_path();
+    const auto path = g_params->get_summercart_path();
     char *ptr = NULL;
-    uint32_t addr = g_r4300.summercart.data0 & 0x1fffffff;
-    uint32_t count = g_r4300.summercart.data1;
+    uint32_t addr = R4300::g_state.summercart.data0 & 0x1fffffff;
+    uint32_t count = R4300::g_state.summercart.data1;
     uint32_t size = 512 * count;
 
     if (count > 131072) return;
@@ -94,25 +96,25 @@ static void sd_read()
     }
     else
     {
-        char s = S8;
+        char s = Memory::S8;
         if (!sd_seek(fp, "SD read error"))
         {
             if (addr >= 0x1ffe0000 && addr + size <= 0x1ffe2000)
             {
                 addr -= 0x1ffe0000;
-                ptr = g_r4300.summercart.buffer;
+                ptr = R4300::g_state.summercart.buffer;
             }
             if (addr >= 0x10000000 && addr + size <= 0x14000000)
             {
-                s ^= g_r4300.summercart.sd_byteswap;
+                s ^= R4300::g_state.summercart.sd_byteswap;
                 addr -= 0x10000000;
-                ptr = (char *)g_r4300.rom.data;
+                ptr = (char *)R4300::g_state.rom.data;
             }
         }
         if (ptr)
         {
             for (i = 0; i < size; i++) ptr[(addr + i) ^ s] = fgetc(fp);
-            g_r4300.summercart.status = 0;
+            R4300::g_state.summercart.status = 0;
         }
         fclose(fp);
     }
@@ -122,10 +124,10 @@ static void sd_write()
 {
     uint32_t i;
     FILE *fp = nullptr;
-    const auto path = g_core->get_summercart_path();
+    const auto path = g_params->get_summercart_path();
     char *ptr = NULL;
-    uint32_t addr = g_r4300.summercart.data0 & 0x1fffffff;
-    uint32_t count = g_r4300.summercart.data1;
+    uint32_t addr = R4300::g_state.summercart.data0 & 0x1fffffff;
+    uint32_t count = R4300::g_state.summercart.data1;
     uint32_t size = 512 * count;
 
     if (count > 131072) return;
@@ -141,31 +143,31 @@ static void sd_write()
             if (addr >= 0x1ffe0000 && addr + size <= 0x1ffe2000)
             {
                 addr -= 0x1ffe0000;
-                ptr = g_r4300.summercart.buffer;
+                ptr = R4300::g_state.summercart.buffer;
             }
             if (addr >= 0x10000000 && addr + size <= 0x14000000)
             {
                 addr -= 0x10000000;
-                ptr = (char *)g_r4300.rom.data;
+                ptr = (char *)R4300::g_state.rom.data;
             }
         }
         if (ptr)
         {
-            for (i = 0; i < size; i++) fputc(ptr[(addr + i) ^ S8], fp);
-            g_r4300.summercart.status = 0;
+            for (i = 0; i < size; i++) fputc(ptr[(addr + i) ^ Memory::S8], fp);
+            R4300::g_state.summercart.status = 0;
         }
         fclose(fp);
     }
 }
 
-void save_summercart(const std::filesystem::path &path)
+void save(const std::filesystem::path &path)
 {
     uint32_t n;
     void *buf;
     FILE *sdf = nullptr;
     FILE *stf = nullptr;
     struct vhd vhd;
-    const auto smc_path = g_core->get_summercart_path();
+    const auto smc_path = g_params->get_summercart_path();
 
     if ((buf = malloc(512 * (n = 128))))
     {
@@ -174,7 +176,7 @@ void save_summercart(const std::filesystem::path &path)
             if (IOUtils::path_fopen_s(stf, path, "wb") == 0)
             {
                 vhd_copy(&vhd, stf, sdf, buf, n);
-                fwrite(&g_r4300.summercart, 1, sizeof(g_r4300.summercart), stf);
+                fwrite(&R4300::g_state.summercart, 1, sizeof(R4300::g_state.summercart), stf);
                 fwrite(&vhd, 1, sizeof(struct vhd), stf);
                 fclose(stf);
             }
@@ -189,14 +191,14 @@ void save_summercart(const std::filesystem::path &path)
         sd_error("Could not allocate buffer.", "Save error");
 }
 
-void load_summercart(const std::filesystem::path &path)
+void load(const std::filesystem::path &path)
 {
     uint32_t n;
     void *buf;
     FILE *stf = nullptr;
     FILE *sdf = nullptr;
     struct vhd vhd;
-    const auto smc_path = g_core->get_summercart_path();
+    const auto smc_path = g_params->get_summercart_path();
     if ((buf = malloc(512 * (n = 128))))
     {
         if (IOUtils::path_fopen_s(stf, smc_path, "rb") == 0)
@@ -204,7 +206,7 @@ void load_summercart(const std::filesystem::path &path)
             if (IOUtils::path_fopen_s(sdf, path, "wb") == 0)
             {
                 vhd_copy(&vhd, sdf, stf, buf, n);
-                fread(&g_r4300.summercart, 1, sizeof(g_r4300.summercart), stf);
+                fread(&R4300::g_state.summercart, 1, sizeof(R4300::g_state.summercart), stf);
                 fwrite(&vhd, 1, sizeof(struct vhd), sdf);
                 fclose(sdf);
             }
@@ -220,98 +222,98 @@ void load_summercart(const std::filesystem::path &path)
         sd_error("Could not allocate buffer.", "Load error");
 }
 
-void init_summercart()
+void init()
 {
-    memset(&g_r4300.summercart, 0, sizeof(g_r4300.summercart));
+    memset(&R4300::g_state.summercart, 0, sizeof(R4300::g_state.summercart));
 }
 
-uint32_t read_summercart(uint32_t address)
+uint32_t read(uint32_t address)
 {
     switch (address & 0xFFFC)
     {
     case 0x00:
-        if (g_r4300.summercart.unlock) return g_r4300.summercart.status;
+        if (R4300::g_state.summercart.unlock) return R4300::g_state.summercart.status;
         break;
     case 0x04:
-        if (g_r4300.summercart.unlock) return g_r4300.summercart.data0;
+        if (R4300::g_state.summercart.unlock) return R4300::g_state.summercart.data0;
         break;
     case 0x08:
-        if (g_r4300.summercart.unlock) return g_r4300.summercart.data1;
+        if (R4300::g_state.summercart.unlock) return R4300::g_state.summercart.data1;
         break;
     case 0x0C:
-        if (g_r4300.summercart.unlock) return 0x53437632;
+        if (R4300::g_state.summercart.unlock) return 0x53437632;
         break;
     }
     return 0;
 }
 
-void write_summercart(uint32_t address, uint32_t value)
+void write(uint32_t address, uint32_t value)
 {
     switch (address & 0xFFFC)
     {
     case 0x00:
-        if (g_r4300.summercart.unlock)
+        if (R4300::g_state.summercart.unlock)
         {
-            g_r4300.summercart.status = 0x40000000;
+            R4300::g_state.summercart.status = 0x40000000;
             switch (value)
             {
             case 'c':
-                switch (g_r4300.summercart.data0)
+                switch (R4300::g_state.summercart.data0)
                 {
                 case 1:
-                    g_r4300.summercart.data1 = g_r4300.summercart.cfg_rom_write;
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.data1 = R4300::g_state.summercart.cfg_rom_write;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 case 3:
-                    g_r4300.summercart.data1 = 0;
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.data1 = 0;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 case 6:
-                    g_r4300.summercart.data1 = 0;
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.data1 = 0;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 }
                 break;
             case 'C':
-                switch (g_r4300.summercart.data0)
+                switch (R4300::g_state.summercart.data0)
                 {
                 case 1:
-                    if (g_r4300.summercart.data1)
+                    if (R4300::g_state.summercart.data1)
                     {
-                        g_r4300.summercart.data1 = g_r4300.summercart.cfg_rom_write;
-                        g_r4300.summercart.cfg_rom_write = 1;
+                        R4300::g_state.summercart.data1 = R4300::g_state.summercart.cfg_rom_write;
+                        R4300::g_state.summercart.cfg_rom_write = 1;
                     }
                     else
                     {
-                        g_r4300.summercart.data1 = g_r4300.summercart.cfg_rom_write;
-                        g_r4300.summercart.cfg_rom_write = 0;
+                        R4300::g_state.summercart.data1 = R4300::g_state.summercart.cfg_rom_write;
+                        R4300::g_state.summercart.cfg_rom_write = 0;
                     }
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 }
                 break;
             case 'i':
-                switch (g_r4300.summercart.data1)
+                switch (R4300::g_state.summercart.data1)
                 {
                 case 0:
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 case 1:
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 case 4:
-                    g_r4300.summercart.sd_byteswap = 1;
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.sd_byteswap = 1;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 case 5:
-                    g_r4300.summercart.sd_byteswap = 0;
-                    g_r4300.summercart.status = 0;
+                    R4300::g_state.summercart.sd_byteswap = 0;
+                    R4300::g_state.summercart.status = 0;
                     break;
                 }
                 break;
             case 'I':
-                g_r4300.summercart.sd_sector = g_r4300.summercart.data0;
-                g_r4300.summercart.status = 0;
+                R4300::g_state.summercart.sd_sector = R4300::g_state.summercart.data0;
+                R4300::g_state.summercart.status = 0;
                 break;
             case 's':
                 sd_read();
@@ -323,34 +325,35 @@ void write_summercart(uint32_t address, uint32_t value)
         }
         break;
     case 0x04:
-        if (g_r4300.summercart.unlock) g_r4300.summercart.data0 = value;
+        if (R4300::g_state.summercart.unlock) R4300::g_state.summercart.data0 = value;
         break;
     case 0x08:
-        if (g_r4300.summercart.unlock) g_r4300.summercart.data1 = value;
+        if (R4300::g_state.summercart.unlock) R4300::g_state.summercart.data1 = value;
         break;
     case 0x10:
         switch (value)
         {
         case 0xFFFFFFFF:
-            g_r4300.summercart.unlock = 0;
+            R4300::g_state.summercart.unlock = 0;
             break;
         case 0x5F554E4C:
-            if (g_r4300.summercart.lock_seq == 0)
+            if (R4300::g_state.summercart.lock_seq == 0)
             {
-                g_r4300.summercart.lock_seq = 2;
+                R4300::g_state.summercart.lock_seq = 2;
             }
             break;
         case 0x4F434B5F:
-            if (g_r4300.summercart.lock_seq == 2)
+            if (R4300::g_state.summercart.lock_seq == 2)
             {
-                g_r4300.summercart.unlock = 1;
-                g_r4300.summercart.lock_seq = 0;
+                R4300::g_state.summercart.unlock = 1;
+                R4300::g_state.summercart.lock_seq = 0;
             }
             break;
         default:
-            g_r4300.summercart.lock_seq = 0;
+            R4300::g_state.summercart.lock_seq = 0;
             break;
         }
         break;
     }
 }
+} // namespace Core::Summercart

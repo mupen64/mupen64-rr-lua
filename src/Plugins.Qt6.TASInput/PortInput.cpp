@@ -11,7 +11,7 @@ namespace BuiltinTAS::TASInput_Qt6
 
 // The input guards no other data, so relaxed ordering is enough for it.
 
-void PortInput::set(CoreButtons buttons)
+void PortInput::set(Core::CoreButtons buttons)
 {
     m_state.store(buttons.value, std::memory_order_relaxed);
 }
@@ -45,7 +45,7 @@ void PortInput::setAutofire(uint32_t button, bool enabled)
         m_autofire.fetch_and(~button, std::memory_order_relaxed);
 }
 
-CoreButtons PortInput::poll()
+Core::CoreButtons PortInput::poll()
 {
     const uint32_t autofire = m_autofire.load(std::memory_order_relaxed);
     // fetch_xor() returns the input from before the toggle
@@ -70,7 +70,7 @@ bool PortInput::requestUpdate()
     return !m_update_queued.exchange(true, std::memory_order_release);
 }
 
-CoreButtons PortInput::takeUpdate()
+Core::CoreButtons PortInput::takeUpdate()
 {
     // cleared before reading, so that an input set after the read requests another update
     m_update_queued.exchange(false, std::memory_order_acquire);

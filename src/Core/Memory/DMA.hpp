@@ -6,9 +6,12 @@
 
 #pragma once
 
-void dma_pi_write();
-void dma_pi_read();
-void dma_si_write();
-void dma_si_read();
-void dma_sp_write();
-void dma_sp_read();
+namespace Core::DMA
+{
+void pi_write();
+void pi_read();
+void si_write();
+void si_read();
+void sp_write();
+void sp_read();
+} // namespace Core::DMA

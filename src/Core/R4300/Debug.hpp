@@ -8,7 +8,10 @@
 
 #include <Core/Types.hpp>
 
-void dbg_call_breakpoints_and_wait(const CoreDbgCPUState &state);
-CoreBreakpointId dbg_add_breakpoint(uintptr_t address, const CoreBreakpointCallback &callback);
-void dbg_remove_breakpoint(const CoreBreakpointId &id);
-std::string dbg_disassemble(const CoreDbgCPUState &state);
+namespace Core::Debug
+{
+void call_breakpoints_and_wait(const CoreDbgCPUState &state);
+CoreBreakpointId add_breakpoint(uintptr_t address, const CoreBreakpointCallback &callback);
+void remove_breakpoint(const CoreBreakpointId &id);
+std::string disassemble(const CoreDbgCPUState &state);
+} // namespace Core::Debug

@@ -6,10 +6,6 @@
 
 #pragma once
 
-#ifdef _DEBUG
-#define VR_PROFILE (1)
-#endif
-
 #include <Memory/ISViewer.hpp>
 #include <Memory/Summercart.hpp>
 #include <Memory/TLB.hpp>
@@ -24,6 +20,8 @@
 #include <mutex>
 #include <string_view>
 
+namespace Core::R4300
+{
 struct precomp_instr;
 struct precomp_block;
 
@@ -94,7 +92,7 @@ struct R4300State
     int32_t round_mode;
     int32_t ceil_mode;
     int32_t floor_mode;
-    tlb tlb_e[32]{};
+    TLB::Entry tlb_e[32]{};
     uint32_t tlb_lut_r[0x100000]{};
     uint32_t tlb_lut_w[0x100000]{};
     uint64_t debug_count{};
@@ -133,8 +131,8 @@ struct R4300State
         CoreROMHeader header{};
     } rom;
 
-    SummerCartState summercart{};
-    ISViewerState isviewer{};
+    Summercart::SummerCartState summercart{};
+    ISViewer::ISViewerState isviewer{};
 
     CoreRDRAMReg rdram_register{};
     CoreMIPSReg MI_register{};
@@ -221,7 +219,7 @@ struct R4300State
     std::recursive_mutex emu_mutex;
 };
 
-extern R4300State g_r4300;
+extern R4300State g_state;
 
 void jump_to_func();
 void update_count();
@@ -232,30 +230,31 @@ void raise_cop1_unimplemented();
 void raise_reserved_instruction();
 void critical_stop(std::string_view message = "Unknown error");
 
-CoreResult vr_reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);
-std::filesystem::path vr_get_rom_path();
-void vr_update_effective_speed_mode();
-bool vr_get_core_executing();
-bool vr_get_launched();
-void vr_frame_advance(size_t count);
-void vr_pause_emu();
-void vr_resume_emu();
-bool vr_get_paused();
-size_t vr_get_frame_advance();
-void vr_wait_increment();
-void vr_wait_decrement();
-CoreResult vr_start_rom(std::filesystem::path path);
-CoreResult vr_close_rom(bool stop_vcr);
-CoreResult vr_reset_rom(bool reset_save_data, bool stop_vcr);
-CoreSpeedMode vr_get_speed_mode();
-CoreSpeedMode vr_get_effective_speed_mode();
-void vr_set_speed_mode(CoreSpeedMode mode);
-bool vr_get_gs_button();
-void vr_set_gs_button(bool value);
-bool vr_is_ceqs_effectively_accurate();
+CoreResult reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);
+std::filesystem::path get_rom_path();
+void update_effective_speed_mode();
+bool get_core_executing();
+bool get_launched();
+void frame_advance(size_t count);
+void pause_emu();
+void resume_emu();
+bool get_paused();
+size_t get_frame_advance();
+void wait_increment();
+void wait_decrement();
+CoreResult start_rom(std::filesystem::path path);
+CoreResult close_rom(bool stop_vcr);
+CoreResult reset_rom(bool reset_save_data, bool stop_vcr);
+CoreSpeedMode get_speed_mode();
+CoreSpeedMode get_effective_speed_mode();
+void set_speed_mode(CoreSpeedMode mode);
+bool get_gs_button();
+void set_gs_button(bool value);
+bool is_ceqs_effectively_accurate();
 
-#define jump_to(a)                                                                                                     \
-    {                                                                                                                  \
-        g_r4300.jump_to_address = a;                                                                                   \
-        jump_to_func();                                                                                                \
-    }
+inline void jump_to(uint32_t address)
+{
+    g_state.jump_to_address = address;
+    jump_to_func();
+}
+} // namespace Core::R4300

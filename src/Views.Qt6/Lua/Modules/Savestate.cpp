@@ -30,10 +30,10 @@ namespace LuaInternal
 namespace
 {
 
-CoreSTJob toJob(std::string_view job)
+Core::CoreSTJob toJob(std::string_view job)
 {
-    if (job == "save") return CoreSTJob::Save;
-    if (job == "load") return CoreSTJob::Load;
+    if (job == "save") return Core::CoreSTJob::Save;
+    if (job == "load") return Core::CoreSTJob::Load;
     throw std::invalid_argument(R"(job must be "save" or "load")");
 }
 
@@ -47,7 +47,7 @@ EmuContext::SavestateCallback toSavestateCallback(sol::this_state L, const sol::
     auto reply = std::make_shared<LuaSavestateReply>();
     QObject::connect(
         reply.get(), &LuaSavestateReply::finished, realm,
-        [realm, id](CoreResult result, const std::vector<uint8_t> &buffer) {
+        [realm, id](Core::CoreResult result, const std::vector<uint8_t> &buffer) {
             lua_State *state = realm->state();
             if (!state) return;
 
@@ -56,7 +56,7 @@ EmuContext::SavestateCallback toSavestateCallback(sol::this_state L, const sol::
             realm->invokePendingCallback(id, 2);
         },
         Qt::BlockingQueuedConnection);
-    return [reply](CoreResult result, const std::vector<uint8_t> &buffer) { reply->finished(result, buffer); };
+    return [reply](Core::CoreResult result, const std::vector<uint8_t> &buffer) { reply->finished(result, buffer); };
 }
 
 void doFile(sol::this_state L, const std::string &path, std::string_view job,

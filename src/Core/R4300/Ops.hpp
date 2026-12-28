@@ -6,6 +6,8 @@
 
 #pragma once
 
+namespace Core::R4300
+{
 void NI();
 void LW();
 void LUI();
@@ -276,3 +278,4 @@ void BGTZL_OUT();
 void NOTCOMPILED();
 void LL();
 void NOTCOMPILED2();
+} // namespace Core::R4300

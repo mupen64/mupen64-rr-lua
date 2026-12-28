@@ -13,17 +13,20 @@
 
 #include <format>
 
-void cached_interpreter()
+namespace Core::CachedInterp
 {
-    g_core->log_info("interpreter");
-    init_blocks();
-    g_r4300.last_addr = g_r4300.PC->addr;
-    g_r4300.core_executing = true;
-    g_core->callbacks.core_executing_changed(g_r4300.core_executing);
-    g_core->log_info(std::format("core_executing: {}", (bool)g_r4300.core_executing));
-    while (!g_r4300.stop)
+void run()
+{
+    g_params->log_info("interpreter");
+    R4300::init_blocks();
+    R4300::g_state.last_addr = R4300::g_state.PC->addr;
+    R4300::g_state.core_executing = true;
+    g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
+    g_params->log_info(std::format("core_executing: {}", (bool)R4300::g_state.core_executing));
+    while (!R4300::g_state.stop)
     {
-        g_r4300.PC->ops();
-        g_r4300.beq_ignore_jmp = false;
+        R4300::g_state.PC->ops();
+        R4300::g_state.beq_ignore_jmp = false;
     }
 }
+} // namespace Core::CachedInterp

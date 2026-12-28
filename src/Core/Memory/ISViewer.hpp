@@ -8,6 +8,8 @@
 
 #include <cstdint>
 
+namespace Core::ISViewer
+{
 struct ISViewerState
 {
     static constexpr uint32_t kWindowSize = 0x10000;
@@ -18,14 +20,15 @@ struct ISViewerState
     uint8_t memory[kWindowSize]{};
 };
 
-void init_isviewer();
+void init();
 
-void read_isviewer();
-void read_isviewerb();
-void read_isviewerh();
-void read_isviewerd();
+void read_word();
+void read_byte();
+void read_halfword();
+void read_doubleword();
 
-void write_isviewer();
-void write_isviewerb();
-void write_isviewerh();
-void write_isviewerd();
+void write_word();
+void write_byte();
+void write_halfword();
+void write_doubleword();
+} // namespace Core::ISViewer

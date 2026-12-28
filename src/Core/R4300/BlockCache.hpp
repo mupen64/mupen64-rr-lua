@@ -8,10 +8,13 @@
 
 #include <cstdint>
 
+namespace Core::R4300
+{
 struct precomp_block;
 
 void init_blocks();
 void free_blocks();
 void init_block(precomp_block &block);
 void prepare_block(int32_t *source, precomp_block *block, uint32_t addr);
-void vr_recompile(uint32_t addr);
+void recompile(uint32_t addr);
+} // namespace Core::R4300

@@ -12,42 +12,44 @@
 #include <R4300/Macros.hpp>
 #include <cstdint>
 
+namespace Core::R4300
+{
 void BLTZ()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs < 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (g_state.local_rs < 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZ_OUT()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (!g_r4300.skip_jump && g_r4300.local_rs < 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (!g_state.skip_jump && g_state.local_rs < 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZ_IDLE()
 {
     int32_t skip;
-    if (core_irs < 0)
+    if (irs() < 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BLTZ();
     }
@@ -57,40 +59,40 @@ void BLTZ_IDLE()
 
 void BGEZ()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs >= 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (g_state.local_rs >= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZ_OUT()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (!g_r4300.skip_jump && g_r4300.local_rs >= 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (!g_state.skip_jump && g_state.local_rs >= 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZ_IDLE()
 {
     int32_t skip;
-    if (core_irs >= 0)
+    if (irs() >= 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BGEZ();
     }
@@ -100,48 +102,48 @@ void BGEZ_IDLE()
 
 void BLTZL()
 {
-    if (core_irs < 0)
+    if (irs() < 0)
     {
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZL_OUT()
 {
-    if (core_irs < 0)
+    if (irs() < 0)
     {
-        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZL_IDLE()
 {
     int32_t skip;
-    if (core_irs < 0)
+    if (irs() < 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BLTZL();
     }
@@ -151,48 +153,48 @@ void BLTZL_IDLE()
 
 void BGEZL()
 {
-    if (core_irs >= 0)
+    if (irs() >= 0)
     {
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZL_OUT()
 {
-    if (core_irs >= 0)
+    if (irs() >= 0)
     {
-        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZL_IDLE()
 {
     int32_t skip;
-    if (core_irs >= 0)
+    if (irs() >= 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BGEZL();
     }
@@ -202,42 +204,42 @@ void BGEZL_IDLE()
 
 void BLTZAL()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs < 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (g_state.local_rs < 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZAL_OUT()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (!g_r4300.skip_jump && g_r4300.local_rs < 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (!g_state.skip_jump && g_state.local_rs < 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZAL_IDLE()
 {
     int32_t skip;
-    if (core_irs < 0)
+    if (irs() < 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BLTZAL();
     }
@@ -247,42 +249,42 @@ void BLTZAL_IDLE()
 
 void BGEZAL()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (g_r4300.local_rs >= 0 && !g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (g_state.local_rs >= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZAL_OUT()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-    g_r4300.PC++;
-    g_r4300.delay_slot = 1;
-    g_r4300.PC->ops();
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+    g_state.PC++;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
     update_count();
-    g_r4300.delay_slot = 0;
-    if (!g_r4300.skip_jump && g_r4300.local_rs >= 0) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (!g_state.skip_jump && g_state.local_rs >= 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZAL_IDLE()
 {
     int32_t skip;
-    if (core_irs >= 0)
+    if (irs() >= 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BGEZAL();
     }
@@ -292,52 +294,52 @@ void BGEZAL_IDLE()
 
 void BLTZALL()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    if (g_r4300.local_rs < 0)
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    if (g_state.local_rs < 0)
     {
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZALL_OUT()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    if (g_r4300.local_rs < 0)
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    if (g_state.local_rs < 0)
     {
-        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BLTZALL_IDLE()
 {
     int32_t skip;
-    if (core_irs < 0)
+    if (irs() < 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BLTZALL();
     }
@@ -347,55 +349,56 @@ void BLTZALL_IDLE()
 
 void BGEZALL()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    if (g_r4300.local_rs >= 0)
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    if (g_state.local_rs >= 0)
     {
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) g_r4300.PC += (g_r4300.PC - 2)->f.i.immediate - 1;
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZALL_OUT()
 {
-    g_r4300.local_rs = core_irs;
-    g_r4300.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_r4300.PC->addr + 8));
-    if (g_r4300.local_rs >= 0)
+    g_state.local_rs = irs();
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
+    if (g_state.local_rs >= 0)
     {
-        g_r4300.jump_target = (int32_t)g_r4300.PC->f.i.immediate;
-        g_r4300.PC++;
-        g_r4300.delay_slot = 1;
-        g_r4300.PC->ops();
+        g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+        g_state.PC++;
+        g_state.delay_slot = 1;
+        g_state.PC->ops();
         update_count();
-        g_r4300.delay_slot = 0;
-        if (!g_r4300.skip_jump) jump_to(g_r4300.PC->addr + ((g_r4300.jump_target - 1) << 2));
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
     }
     else
-        g_r4300.PC += 2;
-    g_r4300.last_addr = g_r4300.PC->addr;
-    if (g_r4300.next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BGEZALL_IDLE()
 {
     int32_t skip;
-    if (core_irs >= 0)
+    if (irs() >= 0)
     {
         update_count();
-        skip = g_r4300.next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BGEZALL();
     }
     else
         BGEZALL();
 }
+} // namespace Core::R4300

@@ -10,6 +10,8 @@
 #include <R4300/Precomp.hpp>
 #include <R4300/R4300.hpp>
 
+namespace Core::R4300
+{
 namespace
 {
 // Selector values are local to the MIPS opcode tables.
@@ -44,13 +46,13 @@ constexpr OpcodeSelector regimm_table[32] = {BLTZ, BGEZ, BLTZL, BGEZL, RESERVED,
     TGEIU, TLTI, TLTIU, TEQI, RESERVED, TNEI, RESERVED, BLTZAL, BGEZAL, BLTZALL, BGEZALL, RESERVED, RESERVED, RESERVED,
     RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED};
 
-constexpr OpcodeSelector tlb_table[64] = {NOP, TLBR, TLBWI, NOP, NOP, NOP, TLBWR, NOP, TLBP, NOP, NOP, NOP, NOP, NOP, NOP,
-    NOP, RESERVED, NOP, NOP, NOP, NOP, NOP, NOP, NOP, ERET, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
+constexpr OpcodeSelector tlb_table[64] = {NOP, TLBR, TLBWI, NOP, NOP, NOP, TLBWR, NOP, TLBP, NOP, NOP, NOP, NOP, NOP,
+    NOP, NOP, RESERVED, NOP, NOP, NOP, NOP, NOP, NOP, NOP, ERET, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
     NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
-    NOP, NOP, NOP, NOP};
+    NOP, NOP, NOP, NOP, NOP};
 
-constexpr OpcodeSelector cop0_table[32] = {MFC0, DMFC0, RESERVED, RESERVED, MTC0, DMTC0, RESERVED, RESERVED,
-    RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, SELECT_TLB, SELECT_TLB, SELECT_TLB,
+constexpr OpcodeSelector cop0_table[32] = {MFC0, DMFC0, RESERVED, RESERVED, MTC0, DMTC0, RESERVED, RESERVED, RESERVED,
+    RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, SELECT_TLB, SELECT_TLB, SELECT_TLB,
     SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB,
     SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB};
 
@@ -92,10 +94,10 @@ constexpr OpcodeSelector cop1_table[32] = {MFC1, DMFC1, CFC1, RESERVED, MTC1, DM
     RESERVED};
 
 constexpr OpcodeSelector ops_table[64] = {SELECT_SPECIAL, SELECT_REGIMM, J, JAL, BEQ, BNE, BLEZ, BGTZ, ADDI, ADDIU,
-    SLTI, SLTIU, ANDI, ORI, XORI, LUI, SELECT_COP0, SELECT_COP1, COP2, COP3, BEQL, BNEL, BLEZL, BGTZL, DADDI,
-    DADDIU, LDL, LDR, RESERVED, RESERVED, RESERVED, RESERVED, LB, LH, LWL, LW, LBU, LHU, LWR, LWU, SB, SH, SWL, SW, SDL,
-    SDR, SWR, CACHE, LL, LWC1, COP2_LS, RESERVED, LLD, LDC1, COP2_LS, LD, SC, SWC1, COP2_LS, RESERVED, SCD, SDC1,
-    COP2_LS, SD};
+    SLTI, SLTIU, ANDI, ORI, XORI, LUI, SELECT_COP0, SELECT_COP1, COP2, COP3, BEQL, BNEL, BLEZL, BGTZL, DADDI, DADDIU,
+    LDL, LDR, RESERVED, RESERVED, RESERVED, RESERVED, LB, LH, LWL, LW, LBU, LHU, LWR, LWU, SB, SH, SWL, SW, SDL, SDR,
+    SWR, CACHE, LL, LWC1, COP2_LS, RESERVED, LLD, LDC1, COP2_LS, LD, SC, SWC1, COP2_LS, RESERVED, SCD, SDC1, COP2_LS,
+    SD};
 
 enum class OperandFormat : uint8_t
 {
@@ -125,9 +127,9 @@ struct Instruction
 };
 
 constexpr Instruction instructions[] = {
-#define OP(opcode, handler, emitter, format, zero) {::handler, OperandFormat::format, ZeroRegister::zero},
+#define OP(opcode, handler, emitter, format, zero) {R4300::handler, OperandFormat::format, ZeroRegister::zero},
 #define BRANCH(opcode, handler, emitter, format, idle, idle_emitter, outside, outside_emitter)                         \
-    {::handler, OperandFormat::format, ZeroRegister::None}, {}, {},
+    {R4300::handler, OperandFormat::format, ZeroRegister::None}, {}, {},
 #include "InstructionTable.inc"
 #undef BRANCH
 #undef OP
@@ -145,8 +147,8 @@ void decode_operands(precomp_instr &instruction, uint32_t word, OperandFormat fo
     switch (format)
     {
     case OperandFormat::Immediate:
-        instruction.f.i.rs = g_r4300.reg + rs;
-        instruction.f.i.rt = g_r4300.reg + rt;
+        instruction.f.i.rs = g_state.reg + rs;
+        instruction.f.i.rt = g_state.reg + rt;
         instruction.f.i.immediate = static_cast<int16_t>(word);
         break;
     case OperandFormat::Jump:
@@ -155,10 +157,10 @@ void decode_operands(precomp_instr &instruction, uint32_t word, OperandFormat fo
     case OperandFormat::Cop0Read:
     case OperandFormat::CopRegister:
     case OperandFormat::Register:
-        instruction.f.r.rs = g_r4300.reg + rs;
-        instruction.f.r.rt = g_r4300.reg + rt;
+        instruction.f.r.rs = g_state.reg + rs;
+        instruction.f.r.rt = g_state.reg + rt;
         instruction.f.r.rd =
-            format == OperandFormat::Cop0Read ? reinterpret_cast<int64_t *>(g_r4300.reg_cop0 + rd) : g_r4300.reg + rd;
+            format == OperandFormat::Cop0Read ? reinterpret_cast<int64_t *>(g_state.reg_cop0 + rd) : g_state.reg + rd;
         instruction.f.r.sa = sa;
         if (format != OperandFormat::Register) instruction.f.r.nrd = rd;
         break;
@@ -233,18 +235,19 @@ InstructionOpcode decode_instruction(precomp_instr &instruction, uint32_t word)
     switch (description.zero)
     {
     case ZeroRegister::ImmediateRt:
-        if (instruction.f.i.rt != g_r4300.reg) return opcode;
+        if (instruction.f.i.rt != g_state.reg) return opcode;
         break;
     case ZeroRegister::RegisterRt:
-        if (instruction.f.r.rt != g_r4300.reg) return opcode;
+        if (instruction.f.r.rt != g_state.reg) return opcode;
         break;
     case ZeroRegister::RegisterRd:
-        if (instruction.f.r.rd != g_r4300.reg) return opcode;
+        if (instruction.f.r.rd != g_state.reg) return opcode;
         break;
     case ZeroRegister::None:
         return opcode;
     }
 
-    instruction.ops = ::NOP;
+    instruction.ops = R4300::NOP;
     return InstructionOpcode::NOP;
 }
+} // namespace Core::R4300

@@ -8,6 +8,8 @@
 
 #include <cstdint>
 
+namespace Core::Exception
+{
 void address_error_exception(uint32_t address, int32_t w);
 void TLB_invalid_exception();
 void TLB_refill_exception(uint32_t addresse, int32_t w);
@@ -16,3 +18,4 @@ void integer_overflow_exception();
 void coprocessor_unusable_exception();
 
 void exception_general();
+} // namespace Core::Exception

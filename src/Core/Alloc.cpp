@@ -29,9 +29,13 @@
 #define MAP_ANONYMOUS MAP_ANON
 #endif
 
+#endif
+
+namespace Core::Alloc
+{
+#if defined(__unix__) || (defined(__APPLE__) && defined(__MACH__))
 static std::mutex page_size_map_lock;
 static std::unordered_map<void *, size_t> page_alloc_sizes;
-
 #endif
 
 // Buffers that have been superseded by realloc_exec but cannot be freed yet because
@@ -221,3 +225,4 @@ void free_all_deferred_exec_buffers()
     deferred_free_list.clear();
     deferred_free_list.shrink_to_fit();
 }
+} // namespace Core::Alloc

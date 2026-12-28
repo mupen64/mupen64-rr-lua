@@ -53,7 +53,7 @@ template <class T> static void appendBlock(QList<T> &list, std::initializer_list
 }
 
 template <class F>
-static QString formatExtendedData(const CoreVCRMovieHeader &header, uint8_t version, F callback)
+static QString formatExtendedData(const Core::CoreVCRMovieHeader &header, uint8_t version, F callback)
     requires std::is_convertible_v<std::invoke_result_t<F>, QString>
 {
     using namespace Qt::Literals;
@@ -62,7 +62,7 @@ static QString formatExtendedData(const CoreVCRMovieHeader &header, uint8_t vers
     return callback();
 }
 
-static size_t countButtonPresses(std::span<CoreButtons> data, int bit)
+static size_t countButtonPresses(std::span<Core::CoreButtons> data, int bit)
 {
     size_t count = 0;
     const uint32_t mask = (1 << bit);
@@ -77,7 +77,7 @@ static size_t countButtonPresses(std::span<CoreButtons> data, int bit)
     return count;
 }
 
-static size_t countEmptyFrames(std::span<CoreButtons> data)
+static size_t countEmptyFrames(std::span<Core::CoreButtons> data)
 {
     size_t count = 0;
     for (size_t i = 0; i < data.size(); i++)
@@ -87,7 +87,7 @@ static size_t countEmptyFrames(std::span<CoreButtons> data)
     }
     return count;
 }
-static size_t countJoystickFrames(std::span<CoreButtons> data)
+static size_t countJoystickFrames(std::span<Core::CoreButtons> data)
 {
     size_t count = 0;
     for (size_t i = 0; i < data.size(); i++)
@@ -97,12 +97,12 @@ static size_t countJoystickFrames(std::span<CoreButtons> data)
     }
     return count;
 }
-static size_t countInputChanges(std::span<CoreButtons> data)
+static size_t countInputChanges(std::span<Core::CoreButtons> data)
 {
     size_t count = 0;
     for (size_t i = 0; i < data.size(); i++)
     {
-        CoreButtons lastFrame = (i == 0) ? CoreButtons{.value = 0} : data[i - 1];
+        Core::CoreButtons lastFrame = (i == 0) ? Core::CoreButtons{.value = 0} : data[i - 1];
         count += size_t(data[i] != lastFrame);
     }
     return count;
@@ -170,7 +170,7 @@ QHash<int, QByteArray> MovieMetadata::roleNames() const
 }
 
 MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
-    CoreCtx *coreCtx, const CoreVCRMovieHeader &header, std::span<CoreButtons> inputs)
+    Core::CoreCtx *coreCtx, const Core::CoreVCRMovieHeader &header, std::span<Core::CoreButtons> inputs)
 {
     using namespace Qt::Literals;
     ExtraDataList metadata;
@@ -217,9 +217,10 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
     // Controller info
     for (int i = 0; i < 4; i++)
     {
-        QString desc = header.controller_flags & CONTROLLER_X_PRESENT(i) ? "Present%1%2"_L1 : "Disconnected%1%2"_L1;
-        desc = desc.arg(header.controller_flags & CONTROLLER_X_MEMPAK(i) ? "with mempak" : "",
-            header.controller_flags & CONTROLLER_X_MEMPAK(i) ? "with rumble" : "");
+        QString desc =
+            header.controller_flags & Core::controller_present_mask(i) ? "Present%1%2"_L1 : "Disconnected%1%2"_L1;
+        desc = desc.arg(header.controller_flags & Core::controller_mempak_mask(i) ? "with mempak" : "",
+            header.controller_flags & Core::controller_mempak_mask(i) ? "with rumble" : "");
         metadata.emplace_back(u"Controller %1"_s.arg(i + 1), std::move(desc));
     }
 
@@ -284,10 +285,10 @@ void MovieMetadata::loadMovie(const QString &path)
             auto *coreCtx = EmuContext::rawContext();
             assert(coreCtx != nullptr);
 
-            CoreVCRMovieHeader header = {};
-            if (coreCtx->vcr_parse_header(path, &header) != CoreResult::Res_Ok) return;
-            std::vector<CoreButtons> inputs = {};
-            if (coreCtx->vcr_read_movie_inputs(path, inputs) != CoreResult::Res_Ok) return;
+            Core::CoreVCRMovieHeader header = {};
+            if (coreCtx->vcr_parse_header(path, &header) != Core::CoreResult::Res_Ok) return;
+            std::vector<Core::CoreButtons> inputs = {};
+            if (coreCtx->vcr_read_movie_inputs(path, inputs) != Core::CoreResult::Res_Ok) return;
 
             auto author = QString::fromUtf8(header.author);
             auto description = QString::fromUtf8(header.description);

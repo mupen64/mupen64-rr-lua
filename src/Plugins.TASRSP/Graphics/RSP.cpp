@@ -66,7 +66,7 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
 {
     if (!gDP.loadTile) Graphics_Reset();
     graphics_plugin = plugin;
-    const bool ultra_fast_forward = plugin->get_effective_speed_mode() == CoreSpeedMode::UltraFastForward;
+    const bool ultra_fast_forward = plugin->get_effective_speed_mode() == Core::CoreSpeedMode::UltraFastForward;
     const bool record = draw_sink != nullptr && !ultra_fast_forward;
     if (record) VI_UpdateSize();
 

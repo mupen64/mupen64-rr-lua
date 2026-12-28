@@ -6,10 +6,10 @@
 
 #pragma once
 
-namespace AudioStream
+namespace Core::AudioStream
 {
 void reset();
 void queue_dma();
 void before_rate_change();
 void on_vi();
-} // namespace AudioStream
+} // namespace Core::AudioStream
