@@ -6,6 +6,7 @@
 
 #include "Common.hpp"
 #include "Core/API.hpp"
+#include "Core/Plugin.hpp"
 #include "Core/Types.hpp"
 
 #include <Core/Core.hpp>
@@ -31,6 +32,12 @@
 #include <utility>
 #include <vector>
 
+namespace BuiltinTAS::TASRSP
+{
+void M64RRProcessEvent(M64RRSpec::Event);
+uint32_t M64RRDoRSPCycles(uint32_t);
+} // namespace BuiltinTAS::TASRSP
+
 namespace
 {
 struct CoreMode
@@ -39,12 +46,23 @@ struct CoreMode
     int32_t core_type;
 };
 
+struct SpeedModeCase
+{
+    const char *name;
+    CoreSpeedMode speed_mode;
+};
+
 constexpr CoreMode kCoreModes[] = {
     {"Cached Interpreter", 0},
     {"Pure Interpreter", 2},
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
     {"Dynarec", 1},
 #endif
+};
+
+constexpr SpeedModeCase kSpeedModes[] = {
+    {"Normal", CoreSpeedMode::Normal},
+    {"UltraFastForward", CoreSpeedMode::UltraFastForward},
 };
 
 // Minimal MIPS III encoders used to build the self-contained ISViewer smoke-test ROM.
@@ -278,10 +296,14 @@ struct RunResult
 struct HeadlessCoreFixture
 {
     static inline std::atomic<uint64_t> s_next_id{0};
+    static inline HeadlessCoreFixture *s_active_fixture{};
 
     std::filesystem::path temp_dir;
+    std::string config_dir_utf8;
     CoreCfg cfg{};
     CoreParams params{};
+    M64RRSpec::PluginInit rsp_init{};
+    bool rsp_rom_opened{};
     CoreCtx *ctx{};
     CoreParams *prev_core{};
 
@@ -302,11 +324,56 @@ struct HeadlessCoreFixture
         logs.append(prefix).append(msg).append("\n");
     }
 
+    static void rsp_log_trace(const char *)
+    {
+    }
+
+    static void rsp_log_info(const char *msg)
+    {
+        if (s_active_fixture && msg) s_active_fixture->append_log("[RSP  ] ", msg);
+    }
+
+    static void rsp_log_warn(const char *msg)
+    {
+        if (s_active_fixture && msg) s_active_fixture->append_log("[RSPW ] ", msg);
+    }
+
+    static void rsp_log_error(const char *msg)
+    {
+        if (s_active_fixture && msg) s_active_fixture->append_log("[RSPE ] ", msg);
+    }
+
+    static CoreSpeedMode rsp_get_effective_speed_mode()
+    {
+        return s_active_fixture && s_active_fixture->ctx ? s_active_fixture->ctx->vr_get_effective_speed_mode()
+                                                         : CoreSpeedMode::Normal;
+    }
+
+    static size_t rsp_config_path(char *data, size_t len)
+    {
+        if (!s_active_fixture) return 0;
+        const auto &dir = s_active_fixture->config_dir_utf8;
+        const size_t required = dir.size() + 1;
+        if (!data) return required;
+        if (len < required) return 0;
+        std::memcpy(data, dir.c_str(), required);
+        return required;
+    }
+
+    void close_rsp_rom()
+    {
+        if (!rsp_rom_opened) return;
+        BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed});
+        rsp_rom_opened = false;
+    }
+
     HeadlessCoreFixture()
     {
         const uint64_t id = s_next_id.fetch_add(1);
         temp_dir = std::filesystem::temp_directory_path() / ("mupen64rr_systest_" + std::to_string(id));
         std::filesystem::create_directories(temp_dir);
+        config_dir_utf8 = temp_dir.string();
+        s_active_fixture = this;
 
         cfg = {};
         cfg.cpu_cf = 1;
@@ -316,7 +383,11 @@ struct HeadlessCoreFixture
         params = {};
         params.cfg = &cfg;
         params.load_plugins = [] { return true; };
-        params.initiate_plugins = [] {};
+        params.initiate_plugins = [this] {
+            rsp_init.rom = g_r4300.rom.data;
+            BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened});
+            rsp_rom_opened = true;
+        };
         params.log_info = [this](std::string_view msg) { append_log("[INFO] ", msg); };
         params.log_warn = [this](std::string_view msg) { append_log("[WARN] ", msg); };
         params.log_error = [this](std::string_view msg) { append_log("[ERR ] ", msg); };
@@ -351,7 +422,7 @@ struct HeadlessCoreFixture
         };
         params.input_set_keys = [](int32_t, CoreButtons) {};
         params.input_read_controller = [](int32_t, unsigned char *) {};
-        params.rsp_do_rsp_cycles = [](uint32_t cycles) -> uint32_t { return cycles; };
+        params.rsp_do_rsp_cycles = BuiltinTAS::TASRSP::M64RRDoRSPCycles;
 
         params.callbacks = {};
         params.callbacks.isviewer_output = [this](std::string_view text) {
@@ -362,6 +433,38 @@ struct HeadlessCoreFixture
 
         prev_core = g_core;
         REQUIRE(core_create(&params, &ctx) == CoreResult::Res_Ok);
+
+        rsp_init.rom = g_r4300.rom.data;
+        rsp_init.rdram = reinterpret_cast<uint8_t *>(ctx->rdram);
+        rsp_init.dmem = reinterpret_cast<uint8_t *>(ctx->sp_dmem);
+        rsp_init.imem = reinterpret_cast<uint8_t *>(ctx->sp_imem);
+        rsp_init.rdram_register = ctx->rdram_register;
+        rsp_init.mi_register = ctx->mi_register;
+        rsp_init.pi_register = ctx->pi_register;
+        rsp_init.sp_register = ctx->sp_register;
+        rsp_init.rsp_register = ctx->rsp_register;
+        rsp_init.si_register = ctx->si_register;
+        rsp_init.vi_register = ctx->vi_register;
+        rsp_init.ri_register = ctx->ri_register;
+        rsp_init.ai_register = ctx->ai_register;
+        rsp_init.dpc_register = ctx->dpc_register;
+        rsp_init.dps_register = ctx->dps_register;
+        rsp_init.rcp_counter = ctx->rcp_counter;
+        rsp_init.log_trace = rsp_log_trace;
+        rsp_init.log_info = rsp_log_info;
+        rsp_init.log_warn = rsp_log_warn;
+        rsp_init.log_error = rsp_log_error;
+        rsp_init.get_effective_speed_mode = rsp_get_effective_speed_mode;
+        rsp_init.config_path = rsp_config_path;
+        rsp_init.apply_input = [](uint8_t, CoreButtons) {};
+
+        BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{
+            .initiate =
+                {
+                    .type = M64RRSpec::Event::Type::Initiate,
+                    .init = &rsp_init,
+                },
+        });
     }
 
     ~HeadlessCoreFixture()
@@ -370,15 +473,18 @@ struct HeadlessCoreFixture
         {
             (void)ctx->vr_close_rom(true);
         }
+        close_rsp_rom();
+        s_active_fixture = nullptr;
         g_core = prev_core;
         std::error_code ec;
         std::filesystem::remove_all(temp_dir, ec);
     }
 
-    RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, std::string_view end_marker,
-        bool wait_for_newline, std::chrono::milliseconds timeout)
+    RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, CoreSpeedMode speed_mode,
+        std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout)
     {
         cfg.core_type = core_type;
+        ctx->vr_set_speed_mode(speed_mode);
         critical_error.store(false);
         {
             std::lock_guard lock(output_mutex);
@@ -450,6 +556,7 @@ struct HeadlessCoreFixture
         }
 
         (void)ctx->vr_close_rom(true);
+        close_rsp_rom();
         return result;
     }
 };
@@ -463,7 +570,8 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores"
     {
         SECTION(mode.name)
         {
-            const auto result = run_rom_until(rom_path, mode.core_type, "\n", false, std::chrono::seconds(5));
+            const auto result =
+                run_rom_until(rom_path, mode.core_type, CoreSpeedMode::Normal, "\n", false, std::chrono::seconds(5));
             INFO("Core: " << mode.name);
             INFO("Output: [" << result.output << "]");
             REQUIRE(result.start_result == CoreResult::Res_Ok);
@@ -508,19 +616,24 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
 
     for (const auto &mode : kCoreModes)
     {
-        SECTION(mode.name)
+        for (const auto &speed : kSpeedModes)
         {
-            const auto result = run_rom_until(rom_path, mode.core_type, "Done!", true, timeout);
-            INFO("Core: " << mode.name);
-            INFO("Output:\n" << result.output);
-            INFO("Logs:\n" << logs);
-            REQUIRE(result.start_result == CoreResult::Res_Ok);
-            REQUIRE(result.matched);
+            SECTION(std::string(mode.name) + " (" + speed.name + ")")
+            {
+                const auto result =
+                    run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout);
+                INFO("Core: " << mode.name);
+                INFO("Speed mode: " << speed.name);
+                INFO("Output:\n" << result.output);
+                INFO("Logs:\n" << logs);
+                REQUIRE(result.start_result == CoreResult::Res_Ok);
+                REQUIRE(result.matched);
 
-            const auto summary = parse_nemu64_summary(result.output);
-            REQUIRE(summary.has_value());
-            CHECK(summary->first > 0);
-            CHECK(summary->second == 0);
+                const auto summary = parse_nemu64_summary(result.output);
+                REQUIRE(summary.has_value());
+                CHECK(summary->first > 0);
+                CHECK(summary->second == 0);
+            }
         }
     }
 }

@@ -161,8 +161,9 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
     }
 
 unknown_task:
-    std::terminate();
-    return 0;
+    g_plugin->log_error(
+        std::format("Unknown RSP task type {} (ucode_size={:#x})", task->type, task->ucode_size).c_str());
+    return Cycles;
 }
 
 namespace BuiltinTAS::TASRSP

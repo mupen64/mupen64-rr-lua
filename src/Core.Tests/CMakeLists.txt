@@ -31,6 +31,7 @@ set_target_properties(Mupen64RR_Core_Tests PROPERTIES
 target_link_libraries(Mupen64RR_Core_Tests PRIVATE
     Catch2::Catch2WithMain
     Mupen64RR_Core__TestIncludes
+    Mupen64RR_Plugins_TASRSP
 )
 if (MUPEN64RR_ENABLE_DYNAREC)
     target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_ENABLE_DYNAREC")
