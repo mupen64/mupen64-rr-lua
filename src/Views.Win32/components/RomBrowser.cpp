@@ -12,6 +12,7 @@
 #include "Main.hpp"
 #include <Common.Views/Config.hpp>
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <chrono>
 #include <components/RomBrowser.hpp>
@@ -39,7 +40,27 @@
 namespace RomBrowser
 {
 
+static constexpr int region_column = 0;
 static constexpr int name_column = 1;
+
+static constexpr std::array region_icons{
+    IDR_REGION_BETA,
+    IDR_REGION_UNKNOWN,
+    IDR_REGION_AU,
+    IDR_REGION_BR,
+    IDR_REGION_CA,
+    IDR_REGION_CN,
+    IDR_REGION_DE,
+    IDR_REGION_ES,
+    IDR_REGION_EU,
+    IDR_REGION_FR,
+    IDR_REGION_IT,
+    IDR_REGION_JP,
+    IDR_REGION_KR,
+    IDR_REGION_NL,
+    IDR_REGION_SE,
+    IDR_REGION_US,
+};
 
 struct RombrowserContext
 {
@@ -159,6 +180,25 @@ void rombrowser_update_sort()
     InvalidateRect(hwnd, nullptr, FALSE);
 }
 
+// HACK: Windows doesn't automatically invalidate columns with non-left-aligned content
+static LRESULT CALLBACK list_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, list_subclass_proc, id);
+
+    const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+
+    if (msg == WM_NOTIFY)
+    {
+        const auto code = reinterpret_cast<LPNMHDR>(lparam)->code;
+        if ((code == HDN_ITEMCHANGEDW || code == HDN_ITEMCHANGEDA) &&
+            reinterpret_cast<LPNMHEADER>(lparam)->iItem == region_column)
+        {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+    return result;
+}
+
 void rombrowser_create()
 {
     assert(g_ctx.hwnd == nullptr);
@@ -175,19 +215,22 @@ void rombrowser_create()
     ListView_SetUnicodeFormat(g_ctx.hwnd, TRUE);
     ListView_SetExtendedListViewStyle(g_ctx.hwnd, LVS_EX_GRIDLINES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
 
-    const HIMAGELIST h_small = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 11, 0);
+    SetWindowSubclass(g_ctx.hwnd, list_subclass_proc, 0, 0);
 
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_GERMANY);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_USA);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_JAPAN);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_EUROPE);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_AUSTRALIA);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_ITALIA);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_FRANCE);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_SPAIN);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_UNKNOWN);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_DEMO);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_BETA);
+    const int icon_size = MulDiv(16, GetDpiForWindow(g_ctx.hwnd), 96);
+    const HIMAGELIST h_small =
+        ImageList_Create(icon_size, icon_size, ILC_COLOR32 | ILC_MASK, static_cast<int>(region_icons.size()), 0);
+
+    for (const int resource_id : region_icons)
+    {
+        const auto icon = load_png_icon(g_main_ctx.hinst, resource_id, {icon_size, icon_size});
+        const int index = icon ? ImageList_AddIcon(h_small, icon.get()) : -1;
+        if (index == -1)
+        {
+            g_view_logger->error("[Rombrowser] Failed to load region icon {}", resource_id);
+            ImageList_SetImageCount(h_small, ImageList_GetImageCount(h_small) + 1);
+        }
+    }
 
     ListView_SetImageList(g_ctx.hwnd, h_small, LVSIL_SMALL);
 
@@ -213,38 +256,59 @@ void rombrowser_create()
     BringWindowToTop(g_ctx.hwnd);
 }
 
-int32_t rombrowser_country_code_to_image_index(uint16_t country_code)
+static int region_icon_from_country_code(uint16_t country_code)
 {
     switch (country_code & 0xFF)
     {
-    case 0:
-        return 9;
+    case 0x00:
     case '7':
-        return 10;
-    case 0x44:
-        return 0; // IDI_GERMANY
-    case 0x45:
-        return 1; // IDI_USA
-    case 0x4A:
-        return 2; // IDI_JAPAN
+        return IDR_REGION_BETA;
+    case 'A': // Asian (NTSC)
+    case 'J':
+        return IDR_REGION_JP;
+    case 'B':
+        return IDR_REGION_BR;
+    case 'C':
+        return IDR_REGION_CN;
+    case 'D':
+        return IDR_REGION_DE;
+    case 'E':
+    case 'G': // Gateway 64 (NTSC)
+        return IDR_REGION_US;
+    case 'F':
+        return IDR_REGION_FR;
+    case 'H':
+        return IDR_REGION_NL;
+    case 'I':
+        return IDR_REGION_IT;
+    case 'K':
+        return IDR_REGION_KR;
+    case 'N':
+        return IDR_REGION_CA;
+    case 'S':
+        return IDR_REGION_ES;
+    case 'U':
+        return IDR_REGION_AU;
+    case 'W': // Scandinavian
+        return IDR_REGION_SE;
     case 0x20:
     case 0x21:
     case 0x38:
     case 0x70:
-    case 0x50:
-    case 0x58:
-        return 3; // IDI_EUROPE
-    case 0x55:
-        return 4; // IDI_AUSTRALIA
-    case 'I':
-        return 5; // Italy
-    case 0x46:    // IDI_FRANCE
-        return 6;
-    case 'S': // SPAIN
-        return 7;
+    case 'L': // Gateway 64 (PAL)
+    case 'P':
+    case 'X':
+    case 'Y':
+        return IDR_REGION_EU;
     default:
-        return 8; // IDI_N64CART
+        return IDR_REGION_UNKNOWN;
     }
+}
+
+static int rombrowser_country_code_to_image_index(uint16_t country_code)
+{
+    const auto it = std::ranges::find(region_icons, region_icon_from_country_code(country_code));
+    return static_cast<int>(it - region_icons.begin());
 }
 
 static void build_impl()
@@ -385,6 +449,28 @@ static int find_rom_by_name(std::wstring_view query, int start, UINT flags)
     return -1;
 }
 
+static void draw_region_icon(HDC dc, size_t row)
+{
+    if (row >= g_ctx.rows.size()) return;
+
+    RECT cell{};
+    if (!ListView_GetItemRect(g_ctx.hwnd, static_cast<int>(row), &cell, LVIR_BOUNDS)) return;
+    cell.right = cell.left + ListView_GetColumnWidth(g_ctx.hwnd, region_column);
+
+    const auto images = ListView_GetImageList(g_ctx.hwnd, LVSIL_SMALL);
+    int width{}, height{};
+    if (!ImageList_GetIconSize(images, &width, &height)) return;
+
+    const auto &rom = g_ctx.discovered_roms[g_ctx.rows[row]];
+    const int x = cell.left + (cell.right - cell.left - width) / 2;
+    const int y = cell.top + (cell.bottom - cell.top - height) / 2;
+
+    const int saved_dc = SaveDC(dc);
+    IntersectClipRect(dc, cell.left, cell.top, cell.right, cell.bottom);
+    ImageList_Draw(images, rombrowser_country_code_to_image_index(rom.header.Country_code), dc, x, y, ILD_TRANSPARENT);
+    RestoreDC(dc, saved_dc);
+}
+
 LRESULT
 notify(LPARAM lparam)
 {
@@ -422,9 +508,7 @@ notify(LPARAM lparam)
             const auto &rombrowser_entry = g_ctx.discovered_roms[g_ctx.rows[item.iItem]];
             if (item.mask & LVIF_IMAGE)
             {
-                item.iImage = item.iSubItem == 0
-                                  ? rombrowser_country_code_to_image_index(rombrowser_entry.header.Country_code)
-                                  : I_IMAGENONE;
+                item.iImage = I_IMAGENONE;
             }
             if (!(item.mask & LVIF_TEXT) || !item.pszText) return;
 
@@ -470,6 +554,20 @@ notify(LPARAM lparam)
         }
 
         break;
+    }
+    case NM_CUSTOMDRAW: {
+        const auto &draw = reinterpret_cast<LPNMLVCUSTOMDRAW>(lparam)->nmcd;
+        switch (draw.dwDrawStage)
+        {
+        case CDDS_PREPAINT:
+            return CDRF_NOTIFYITEMDRAW;
+        case CDDS_ITEMPREPAINT:
+            return CDRF_NOTIFYPOSTPAINT;
+        case CDDS_ITEMPOSTPAINT:
+            draw_region_icon(draw.hdc, draw.dwItemSpec);
+            break;
+        }
+        return CDRF_DODEFAULT;
     }
     case NM_DBLCLK:
         invoke_selected_item();

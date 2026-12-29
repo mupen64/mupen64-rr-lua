@@ -688,15 +688,16 @@ inline void attach_no_resize_subproc(const HWND hwnd)
 }
 
 /**
- * \brief Loads an embedded PNG's alpha mask as a scaled, uniformly tinted icon.
+ * \brief Loads an embedded PNG as a scaled icon.
  * \param module The module containing the PNG as an RCDATA resource.
  * \param resource_id The resource identifier of the PNG.
  * \param size The icon dimensions in pixels; both must be positive.
- * \param tint The color replacing the source RGB channels; source alpha is preserved.
+ * \param tint If set, the color replacing the source RGB channels; source alpha is preserved.
  * \return An owning icon handle, or an empty handle on failure.
  * \remark GDI+ must be initialized. The icon uses premultiplied BGRA for DrawIconEx.
  */
-inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id, SIZE size, COLORREF tint)
+inline wil::unique_hicon load_png_icon(
+    HINSTANCE module, int resource_id, SIZE size, std::optional<COLORREF> tint = std::nullopt)
 {
     if (size.cx <= 0 || size.cy <= 0) return {};
     const auto resource = FindResource(module, MAKEINTRESOURCE(resource_id), RT_RCDATA);
@@ -750,8 +751,9 @@ inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id,
                     bitmap.GetPixel(x, y, &pixel);
                     const DWORD alpha = pixel.GetAlpha();
                     const auto premultiply = [alpha](BYTE channel) { return (channel * alpha + 127) / 255; };
-                    pixels[y * width + x] = (alpha << 24) | (premultiply(GetRValue(tint)) << 16) |
-                                            (premultiply(GetGValue(tint)) << 8) | premultiply(GetBValue(tint));
+                    const COLORREF rgb = tint.value_or(pixel.ToCOLORREF());
+                    pixels[y * width + x] = (alpha << 24) | (premultiply(GetRValue(rgb)) << 16) |
+                                            (premultiply(GetGValue(rgb)) << 8) | premultiply(GetBValue(rgb));
                 }
             ICONINFO icon_info{};
             icon_info.fIcon = TRUE;
@@ -763,6 +765,15 @@ inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id,
         if (color) DeleteObject(color);
     }
     return icon;
+}
+
+/**
+ * \brief Loads an embedded PNG's alpha mask as a scaled, uniformly tinted icon.
+ * \see load_png_icon
+ */
+inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id, SIZE size, COLORREF tint)
+{
+    return load_png_icon(module, resource_id, size, tint);
 }
 
 /**
