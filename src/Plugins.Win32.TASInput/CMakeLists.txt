@@ -38,6 +38,7 @@ target_link_libraries(Mupen64RR_Plugins_Win32_TASInput PRIVATE
     Mupen64RR_Plugins_Win32_Common
     SDL3::SDL3
     nlohmann_json::nlohmann_json
+    spdlog::spdlog
 )
 target_link_libraries(Mupen64RR_Plugins_Win32_TASInput PRIVATE
     setupapi

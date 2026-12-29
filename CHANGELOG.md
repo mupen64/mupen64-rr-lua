@@ -30,6 +30,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Overhauled the statusbar.
 - Overhauled the cheat dialog (with new import/export buttons).
 - Overhauled the ROM country icons in the rombrowser.
+- Overhauled the TASInput combo panel.
 - Improved command palette search.
 - Improved the layout of the movie recording/playback dialog.
 - Replaced on/off option item text in the config dialog and command palette with checkboxes.

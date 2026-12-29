@@ -21,10 +21,12 @@
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <map>
 #include <mutex>
 
 #include <Common/IOUtils.hpp>
 #include <Common.Win32/JoystickControl.hpp>
+#include <Common.Win32/WinUtils.hpp>
 
 #include <Combo.hpp>
 #include <ConfigDialog.hpp>
@@ -554,19 +556,65 @@ static void CALLBACK timer_callback(HWND, UINT, UINT_PTR, DWORD)
     }
 }
 
+static constexpr std::pair<int, int> combo_button_icons[] = {
+    {IDC_RECORD, 29003},
+    {IDC_PLAY, 29002},
+    {IDC_PAUSE, 29023},
+    {IDC_STOP, 29024},
+    {IDC_LOOP, 29009},
+    {IDC_EDIT, 29007},
+    {IDC_IMPORT, 29025},
+    {IDC_SAVE, 29026},
+    {IDC_CLEAR, 29018},
+};
+
+static void refresh_combo_icons(HWND hwnd)
+{
+    const int size = MulDiv(16, GetDpiForWindow(hwnd), 96);
+    const auto color = WinDarkMode::theme_data().text_1_color;
+    for (const auto &[id, resource] : combo_button_icons)
+    {
+        auto icon = load_tinted_png_icon(g_inst, resource, {size, size}, color);
+        if (!icon) continue;
+
+        const wil::unique_hicon previous(reinterpret_cast<HICON>(
+            SendDlgItemMessage(hwnd, id, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(icon.release()))));
+    }
+}
+
 INT_PTR CALLBACK combos_dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     auto ctx = reinterpret_cast<Status *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
 
     switch (msg)
     {
-    case WM_INITDIALOG:
+    case WM_INITDIALOG: {
         SetWindowLongPtr(hwnd, GWLP_USERDATA, lparam);
         ctx = reinterpret_cast<Status *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
         ctx->combo_listbox = GetDlgItem(hwnd, IDC_MACROLIST);
         ctx->load_combos("combos.cmb");
 
         WinDarkMode::attach(hwnd, {.is_dialog = true});
+        refresh_combo_icons(hwnd);
+        std::map<int, std::string> tooltips;
+        for (const auto &[id, resource] : combo_button_icons)
+        {
+            tooltips.emplace(id, get_window_text(GetDlgItem(hwnd, id)).value_or(""));
+        }
+        set_dlg_item_tooltips(hwnd, tooltips);
+        break;
+    }
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+    case WM_DPICHANGED_AFTERPARENT:
+        if (ctx) refresh_combo_icons(hwnd);
+        break;
+    case WM_DESTROY:
+        for (const auto &[id, resource] : combo_button_icons)
+        {
+            const wil::unique_hicon icon(
+                reinterpret_cast<HICON>(SendDlgItemMessage(hwnd, id, BM_SETIMAGE, IMAGE_ICON, 0)));
+        }
         break;
     case WM_EDIT_END:
         ctx->end_edit(ctx->renaming_combo_index, (char *)lparam);
