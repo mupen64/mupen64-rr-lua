@@ -201,7 +201,7 @@ void MTC0()
     case 31:
         break;
     default:
-        critical_stop(std::format("unknown mtc0 write : {}\n", g_state.PC->f.r.nrd));
+        critical_stop({TextKey::error_unknown_mtc0_write, {std::to_string(g_state.PC->f.r.nrd)}});
         break;
     }
     g_state.PC++;

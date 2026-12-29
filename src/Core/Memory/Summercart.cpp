@@ -58,23 +58,37 @@ static void vhd_copy(struct vhd *vhd, FILE *dst, FILE *src, void *buf, uint32_t 
     }
 }
 
-static int32_t sd_error(const char *text, const char *caption)
-{
-    g_params->show_dialog(text, caption, CoreMessageTone::Error);
-    return -1;
-}
-
 static int32_t sd_seek(FILE *fp, const char *caption)
 {
     struct vhd vhd;
     uint32_t sector = R4300::g_state.summercart.sd_sector;
     uint32_t count = R4300::g_state.summercart.data1;
-    if (fseek(fp, -512, SEEK_END)) return sd_error("Seek(1) error.", caption);
-    if (fread(&vhd, 1, sizeof(struct vhd), fp) != sizeof(struct vhd)) return sd_error("Read error.", caption);
-    if (memcmp(vhd.cookie, "conectix", 8)) return sd_error("Invalid VHD file.", caption);
-    if (std::byteswap(vhd.type) != 2) return sd_error("Invalid VHD type: must be a fixed disk.", caption);
+    if (fseek(fp, -512, SEEK_END))
+    {
+        g_params->show_dialog({TextKey::summercart_seek_error_1}, {caption}, CoreMessageTone::Error);
+        return -1;
+    }
+    if (fread(&vhd, 1, sizeof(struct vhd), fp) != sizeof(struct vhd))
+    {
+        g_params->show_dialog({TextKey::summercart_read_error}, {caption}, CoreMessageTone::Error);
+        return -1;
+    }
+    if (memcmp(vhd.cookie, "conectix", 8))
+    {
+        g_params->show_dialog({TextKey::summercart_invalid_vhd}, {caption}, CoreMessageTone::Error);
+        return -1;
+    }
+    if (std::byteswap(vhd.type) != 2)
+    {
+        g_params->show_dialog({TextKey::summercart_invalid_vhd_type}, {caption}, CoreMessageTone::Error);
+        return -1;
+    }
     if ((int64_t)sector + count > std::byteswap(vhd.disk_size) / 512) return -1;
-    if (fseek(fp, 512 * (int64_t)sector, SEEK_SET)) return sd_error("Seek(2) error.", caption);
+    if (fseek(fp, 512 * (int64_t)sector, SEEK_SET))
+    {
+        g_params->show_dialog({TextKey::summercart_seek_error_2}, {caption}, CoreMessageTone::Error);
+        return -1;
+    }
     return 0;
 }
 
@@ -92,12 +106,13 @@ static void sd_read()
 
     if (IOUtils::path_fopen_s(fp, path, "rb"))
     {
-        sd_error("Could not open SD image file.", "SD read error");
+        g_params->show_dialog(
+            {TextKey::summercart_open_image_failed}, {TextKey::summercart_read_title}, CoreMessageTone::Error);
     }
     else
     {
         char s = Memory::S8;
-        if (!sd_seek(fp, "SD read error"))
+        if (!sd_seek(fp, TextKey::summercart_read_title))
         {
             if (addr >= 0x1ffe0000 && addr + size <= 0x1ffe2000)
             {
@@ -134,11 +149,12 @@ static void sd_write()
 
     if (IOUtils::path_fopen_s(fp, path, "r+b"))
     {
-        sd_error("Could not open SD image file.", "SD write error");
+        g_params->show_dialog(
+            {TextKey::summercart_open_image_failed}, {TextKey::summercart_write_title}, CoreMessageTone::Error);
     }
     else
     {
-        if (!sd_seek(fp, "SD write error"))
+        if (!sd_seek(fp, TextKey::summercart_write_title))
         {
             if (addr >= 0x1ffe0000 && addr + size <= 0x1ffe2000)
             {
@@ -181,14 +197,17 @@ void save(const std::filesystem::path &path)
                 fclose(stf);
             }
             else
-                sd_error("Could not open SD state file.", "Save error");
+                g_params->show_dialog(
+                    {TextKey::summercart_open_state_failed}, {TextKey::summercart_save_title}, CoreMessageTone::Error);
             fclose(sdf);
         }
         else
-            sd_error("Could not open SD image file.", "Save error");
+            g_params->show_dialog(
+                {TextKey::summercart_open_image_failed}, {TextKey::summercart_save_title}, CoreMessageTone::Error);
     }
     else
-        sd_error("Could not allocate buffer.", "Save error");
+        g_params->show_dialog(
+            {TextKey::summercart_allocate_buffer_failed}, {TextKey::summercart_save_title}, CoreMessageTone::Error);
 }
 
 void load(const std::filesystem::path &path)
@@ -211,15 +230,18 @@ void load(const std::filesystem::path &path)
                 fclose(sdf);
             }
             else
-                sd_error("Could not open SD image file.", "Load error");
+                g_params->show_dialog(
+                    {TextKey::summercart_open_image_failed}, {TextKey::summercart_load_title}, CoreMessageTone::Error);
             fclose(stf);
         }
         else
-            sd_error("Could not open SD state file.", "Load error");
+            g_params->show_dialog(
+                {TextKey::summercart_open_state_failed}, {TextKey::summercart_load_title}, CoreMessageTone::Error);
         free(buf);
     }
     else
-        sd_error("Could not allocate buffer.", "Load error");
+        g_params->show_dialog(
+            {TextKey::summercart_allocate_buffer_failed}, {TextKey::summercart_load_title}, CoreMessageTone::Error);
 }
 
 void init()

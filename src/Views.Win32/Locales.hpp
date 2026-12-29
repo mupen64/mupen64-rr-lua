@@ -12,4 +12,5 @@ namespace Locales
  * \brief Registers names for the built-in application actions.
  */
 void register_app_actions();
+void register_core();
 } // namespace Locales

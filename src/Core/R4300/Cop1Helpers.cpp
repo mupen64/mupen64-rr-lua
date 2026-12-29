@@ -18,15 +18,13 @@
 
 namespace Core::R4300
 {
-constexpr auto float_exception_msg = "A floating point exception has occured in the core. This error is likely "
-                                     "unrecoverable.\n\n{} (PC = {:#06x})\n\nHow would you like to proceed?";
-
-static void fail_float(std::string_view msg)
+static void fail_float(const LocalizedText &reason)
 {
-    const auto message =
-        std::format(float_exception_msg, msg, g_state.interpcore ? PureInterp::g_state.address : g_state.PC->addr);
-    const auto choice = g_params->show_multiple_choice_dialog(
-        CORE_DLG_FLOAT_EXCEPTION, {"Close ROM", "Continue"}, message.c_str(), "Core", CoreMessageTone::Error);
+    const LocalizedText message{TextKey::float_exception,
+        {reason, std::format("{:#06x}", g_state.interpcore ? PureInterp::g_state.address : g_state.PC->addr)}};
+    const auto choice = g_params->show_multiple_choice_dialog(CORE_DLG_FLOAT_EXCEPTION,
+        {{TextKey::choice_close_rom}, {TextKey::choice_continue}}, message, {TextKey::title_core},
+        CoreMessageTone::Error);
 
     Cause() = 15 << 2;
     Exception::exception_general();
@@ -39,21 +37,21 @@ static void fail_float(std::string_view msg)
 
 void fail_float_input()
 {
-    fail_float("Operation on denormal/nan");
+    fail_float({TextKey::float_operation_denormal});
 }
 
 void fail_float_input_arg(double x)
 {
-    fail_float(std::format("Operation on denormal/nan: {}", x));
+    fail_float({TextKey::float_operation_denormal_arg, {std::format("{}", x)}});
 }
 
 void fail_float_output()
 {
-    fail_float("Float operation resulted in nan");
+    fail_float({TextKey::float_result_nan});
 }
 
 void fail_float_convert()
 {
-    fail_float("Out-of-range float conversion");
+    fail_float({TextKey::float_out_of_range_conversion});
 }
 } // namespace Core::R4300

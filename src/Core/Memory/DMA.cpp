@@ -95,8 +95,8 @@ static bool validate_dma()
 {
     if (R4300::g_state.si_register.si_pif_addr_wr64b != 0x1FC007C0)
     {
-        R4300::critical_stop(
-            std::format("Unknown SI DMA PIF address {:#08x}", R4300::g_state.si_register.si_pif_addr_wr64b));
+        R4300::critical_stop({TextKey::error_unknown_si_dma_pif_address,
+            {std::format("{:#08x}", R4300::g_state.si_register.si_pif_addr_wr64b)}});
         return false;
     }
 
@@ -324,7 +324,7 @@ void si_write()
     assert(si_register_valid && "SI DMA exceeds RDRAM");
     if (!si_register_valid)
     {
-        R4300::critical_stop("Invalid SI register contents in dma_si_write");
+        R4300::critical_stop({TextKey::error_invalid_si_register_dma_write});
         return;
     }
     for (int32_t i = 0; i < (64 / 4); i++)
@@ -348,7 +348,7 @@ void si_read()
     assert(si_register_valid && "SI DMA exceeds RDRAM");
     if (!si_register_valid)
     {
-        R4300::critical_stop("Invalid SI register contents in dma_si_read");
+        R4300::critical_stop({TextKey::error_invalid_si_register_dma_read});
         return;
     }
 

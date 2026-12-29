@@ -15,6 +15,7 @@
 #include "Core/API.hpp"
 #include "Core/Types.hpp"
 #include "Loggers.hpp"
+#include <Locales.hpp>
 #include "WinDarkMode.h"
 #include "lua/LuaTypes.hpp"
 #include <Main.hpp>
@@ -82,6 +83,28 @@
 #define ASYNC_KEY_PLAY_MOVIE (4)
 
 MainContext g_main_ctx{};
+
+std::string resolve_core_text(const Core::LocalizedText &text)
+{
+    auto &i18n = I18n::get();
+    auto result = i18n.get(text.key);
+    if (result.empty() || result == text.key)
+    {
+        const auto fallback = i18n.get(text.key, "en-us");
+        if (!fallback.empty()) result = fallback;
+    }
+
+    size_t offset = 0;
+    for (const auto &arg : text.args)
+    {
+        const auto value = arg.nested ? resolve_core_text(*arg.nested) : arg.value;
+        const auto placeholder = result.find("{}", offset);
+        if (placeholder == std::string::npos) break;
+        result.replace(placeholder, 2, value);
+        offset = placeholder + value.size();
+    }
+    return result;
+}
 
 static bool g_sdl_initialized = false;
 
@@ -1022,20 +1045,26 @@ static Core::CoreResult init_core()
     g_main_ctx.core.get_saves_directory = AppConfig::save_directory;
     g_main_ctx.core.get_backups_directory = AppConfig::backup_directory;
     g_main_ctx.core.get_summercart_path = get_summercart_path;
-    g_main_ctx.core.show_multiple_choice_dialog = [](std::string_view id, const std::vector<std::string> &choices,
-                                                      const char *str, const char *title, Core::CoreMessageTone type) {
-        return DialogService::show_multiple_choice_dialog(
-            id, choices, str, title ? std::make_optional(title) : std::nullopt, type);
+    g_main_ctx.core.show_multiple_choice_dialog =
+        [](std::string_view id, const std::vector<Core::LocalizedText> &choices, const Core::LocalizedText &str,
+            const Core::LocalizedText &title, Core::CoreMessageTone type) {
+            std::vector<std::string> translated_choices;
+            translated_choices.reserve(choices.size());
+            for (const auto &choice : choices) translated_choices.push_back(resolve_core_text(choice));
+            return DialogService::show_multiple_choice_dialog(
+                id, translated_choices, resolve_core_text(str), resolve_core_text(title), type);
+        };
+    g_main_ctx.core.show_ask_dialog = [](std::string_view id, const Core::LocalizedText &str,
+                                          const Core::LocalizedText &title, bool warning) {
+        return DialogService::show_ask_dialog(id, resolve_core_text(str), resolve_core_text(title), warning);
     };
-    g_main_ctx.core.show_ask_dialog = [](std::string_view id, const char *str, const char *title, bool warning) {
-        return DialogService::show_ask_dialog(id, str, title ? std::make_optional(title) : std::nullopt, warning);
+    g_main_ctx.core.show_dialog = [](const Core::LocalizedText &str, const Core::LocalizedText &title,
+                                      Core::CoreMessageTone type) {
+        DialogService::show_dialog(resolve_core_text(str), resolve_core_text(title), type);
     };
-    g_main_ctx.core.show_dialog = [](const char *str, const char *title, Core::CoreMessageTone type) {
-        DialogService::show_dialog(str, title ? std::make_optional(title) : std::nullopt, type);
-    };
-    g_main_ctx.core.show_notification = [](std::string_view id, const char *str, const char *title,
-                                            Core::CoreMessageTone tone) {
-        DialogService::show_notification(id, str, title ? std::make_optional(title) : std::nullopt, tone);
+    g_main_ctx.core.show_notification = [](std::string_view id, const Core::LocalizedText &str,
+                                            const Core::LocalizedText &title, Core::CoreMessageTone tone) {
+        DialogService::show_notification(id, resolve_core_text(str), resolve_core_text(title), tone);
     };
     g_main_ctx.core.copy_video = MGECompositor::copy_video;
     g_main_ctx.core.find_available_rom = RomBrowser::find_available_rom;
@@ -1231,6 +1260,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     setlocale(LC_CTYPE, ".UTF-8");
     setlocale(LC_NUMERIC, "C"); // Lua scripts expect `.` decimal separator
     I18n::get().set_locale("en-us");
+    Locales::register_core();
 
     g_main_ctx.wine = is_running_under_wine();
 

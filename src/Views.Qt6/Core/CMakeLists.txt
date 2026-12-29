@@ -33,6 +33,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Core
         "Plugins/Plugin.cpp"
         "Plugins/Windowing.cpp"
         "CoreEnums.cpp"
+        "CoreTexts.cpp"
         "DefaultPaths.cpp"
         "EmuContext.cpp"
         "EmuDisplay.cpp"

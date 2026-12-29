@@ -228,7 +228,7 @@ void raise_cop_unusable(uint32_t cop);
 void raise_cop1_unusable();
 void raise_cop1_unimplemented();
 void raise_reserved_instruction();
-void critical_stop(std::string_view message = "Unknown error");
+void critical_stop(const LocalizedText &message = {TextKey::error_unknown});
 
 CoreResult reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);
 std::filesystem::path get_rom_path();

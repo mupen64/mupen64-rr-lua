@@ -1221,7 +1221,7 @@ static void MTC0()
     case 31:
         break;
     default:
-        R4300::critical_stop(std::format("Unknown mtc0 write to {}", R4300::g_state.PC->f.r.nrd));
+        R4300::critical_stop({TextKey::error_unknown_mtc0_write, {std::to_string(R4300::g_state.PC->f.r.nrd)}});
     }
     g_state.address += 4;
 }
@@ -3484,7 +3484,7 @@ void prefetch()
         else
         {
             R4300::critical_stop(
-                std::format("Attempted to prefetch unmapped memory at {:#08x}", (int32_t)g_state.address));
+                {TextKey::error_prefetch_unmapped_memory, {std::format("{:#08x}", (int32_t)g_state.address)}});
         }
     }
     else

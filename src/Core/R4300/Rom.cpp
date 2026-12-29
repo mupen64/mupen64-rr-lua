@@ -78,6 +78,44 @@ std::string country_code_to_country_name(uint16_t country_code)
     }
 }
 
+// TODO: Remove. We don't need it.
+LocalizedText country_code_to_country_text(uint16_t country_code)
+{
+    switch (country_code & 0xFF)
+    {
+    case 0:
+        return {TextKey::rom_country_demo};
+    case '7':
+        return {TextKey::rom_country_beta};
+    case 0x41:
+        return {TextKey::rom_country_usa_japan};
+    case 0x44:
+        return {TextKey::rom_country_germany};
+    case 0x45:
+        return {TextKey::rom_country_usa};
+    case 0x46:
+        return {TextKey::rom_country_france};
+    case 'I':
+        return {TextKey::rom_country_italy};
+    case 0x4A:
+        return {TextKey::rom_country_japan};
+    case 'S':
+        return {TextKey::rom_country_spain};
+    case 0x55:
+    case 0x59:
+        return {TextKey::rom_country_australia};
+    case 0x50:
+    case 0x58:
+    case 0x20:
+    case 0x21:
+    case 0x38:
+    case 0x70:
+        return {TextKey::rom_country_europe};
+    default:
+        return {TextKey::rom_country_unknown, {std::to_string(country_code & 0xFF)}};
+    }
+}
+
 void print_rom_info()
 {
     g_params->log_info("--- Rom Info ---");

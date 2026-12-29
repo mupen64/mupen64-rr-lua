@@ -129,8 +129,8 @@ void command(uint32_t command)
         case STATUS_MODE:
             break;
         default:
-            R4300::critical_stop(
-                std::format("Unknown flashram command with mode {:#06x}", (int32_t)R4300::g_state.flashram_state.mode));
+            R4300::critical_stop({TextKey::error_unknown_flashram_mode,
+                {std::format("{:#06x}", (int32_t)R4300::g_state.flashram_state.mode)}});
         }
         R4300::g_state.flashram_state.mode = NOPES_MODE;
         break;
@@ -183,7 +183,8 @@ void dma_read()
         break;
     }
     default:
-        R4300::critical_stop(std::format("Unknown dma_read_flashram {:#06x}", R4300::g_state.flashram_state.mode));
+        R4300::critical_stop(
+            {TextKey::error_unknown_flashram_dma_read, {std::format("{:#06x}", R4300::g_state.flashram_state.mode)}});
     }
 }
 
@@ -195,7 +196,8 @@ void dma_write()
         R4300::g_state.flashram_state.write_pointer = R4300::g_state.pi_register.pi_dram_addr_reg;
         break;
     default:
-        R4300::critical_stop(std::format("Unknown dma_read_flashram {:#06x}", R4300::g_state.flashram_state.mode));
+        R4300::critical_stop(
+            {TextKey::error_unknown_flashram_dma_read, {std::format("{:#06x}", R4300::g_state.flashram_state.mode)}});
     }
 }
 } // namespace Core::FlashRAM

@@ -56,15 +56,15 @@ void TLB_invalid_exception()
     if (R4300::g_state.delay_slot)
     {
         R4300::g_state.skip_jump = 1;
-        R4300::critical_stop("Delay Slot - TLB refill exception");
+        R4300::critical_stop({TextKey::error_delay_slot_tlb_refill});
     }
-    R4300::critical_stop("TLB invalid exception");
+    R4300::critical_stop({TextKey::error_tlb_invalid});
 }
 
 // Unused, 64-bit miss (is this even used on n64?)
 void XTLB_refill_exception(uint64_t addresse)
 {
-    R4300::critical_stop("XTLB refill exception");
+    R4300::critical_stop({TextKey::error_xtlb_refill});
 }
 
 // Means no such virtual->physical translation exists
@@ -157,19 +157,19 @@ void TLB_refill_exception(uint32_t address, int32_t w)
 // Unused, aka TLB modified Exception, entry is not writable
 void TLB_mod_exception()
 {
-    R4300::critical_stop("TLB mod exception");
+    R4300::critical_stop({TextKey::error_tlb_mod});
 }
 
 // Unused
 void integer_overflow_exception()
 {
-    R4300::critical_stop("integer overflow exception");
+    R4300::critical_stop({TextKey::error_integer_overflow});
 }
 
 // Unused, handled somewhere else
 void coprocessor_unusable_exception()
 {
-    R4300::critical_stop("coprocessor_unusable_exception");
+    R4300::critical_stop({TextKey::error_coprocessor_unusable});
 }
 
 // General handler, passes execution to default n64 handler

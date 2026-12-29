@@ -293,6 +293,22 @@ struct RunResult
     std::string output;
 };
 
+static std::string describe_text(const Core::LocalizedText &text)
+{
+    std::string result = text.key;
+    if (text.args.empty()) return result;
+
+    result += '(';
+    for (size_t i = 0; i < text.args.size(); ++i)
+    {
+        const auto &arg = text.args[i];
+        if (i > 0) result += ", ";
+        result += arg.nested ? describe_text(*arg.nested) : arg.value;
+    }
+    result += ')';
+    return result;
+}
+
 struct HeadlessCoreFixture
 {
     static inline std::atomic<uint64_t> s_next_id{0};
@@ -389,8 +405,9 @@ struct HeadlessCoreFixture
         params.log_info = [this](std::string_view msg) { append_log("[INFO] ", msg); };
         params.log_warn = [this](std::string_view msg) { append_log("[WARN] ", msg); };
         params.log_error = [this](std::string_view msg) { append_log("[ERR ] ", msg); };
-        params.show_dialog = [this](const char *str, const char *title, Core::CoreMessageTone tone) {
-            append_log("[DLG ] ", std::string(title ? title : "") + ": " + (str ? str : ""));
+        params.show_dialog = [this](const Core::LocalizedText &str, const Core::LocalizedText &title,
+                                 Core::CoreMessageTone tone) {
+            append_log("[DLG ] ", describe_text(title) + ": " + describe_text(str));
             if (tone == Core::CoreMessageTone::Error)
             {
                 critical_error.store(true);

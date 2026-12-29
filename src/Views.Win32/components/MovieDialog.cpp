@@ -276,10 +276,10 @@ refresh:
 
     ListView_DeleteAllItems(g_ctx.grid_hwnd);
 
-    metadata.emplace_back(
-        std::make_pair("ROM", std::format("{} ({}, {})", (char *)header.rom_name,
-                                  g_main_ctx.core_ctx->vr_country_code_to_country_name(header.rom_country),
-                                  std::format("{:#08x}", header.rom_crc1))));
+    metadata.emplace_back(std::make_pair(
+        "ROM", std::format("{} ({}, {})", (char *)header.rom_name,
+                   resolve_core_text(g_main_ctx.core_ctx->vr_country_code_to_country_text(header.rom_country)),
+                   std::format("{:#08x}", header.rom_crc1))));
 
     metadata.emplace_back(
         std::make_pair("Length", std::format("{} ({} input)", header.length_vis, header.length_samples)));
@@ -376,7 +376,8 @@ static std::filesystem::path get_default_movie_path(bool readonly)
     {
         char rom_name[sizeof(rom_hdr->nom) + 1]{};
         std::memcpy(rom_name, rom_hdr->nom, sizeof(rom_hdr->nom));
-        const auto rom_country = g_main_ctx.core_ctx->vr_country_code_to_country_name(rom_hdr->Country_code);
+        const auto rom_country =
+            resolve_core_text(g_main_ctx.core_ctx->vr_country_code_to_country_text(rom_hdr->Country_code));
         return std::format("{} ({}).m64", rom_name, rom_country);
     }
 

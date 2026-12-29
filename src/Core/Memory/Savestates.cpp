@@ -500,11 +500,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     if (!task.ignore_warnings && memcmp(md5, R4300::g_state.rom.md5, 32))
     {
         auto result = g_params->show_ask_dialog(CORE_DLG_ST_HASH_MISMATCH,
-            std::format("The savestate was created on a rom with hash {}, but is being loaded on another rom.\r\nThe "
-                        "emulator may crash. Are you sure you want to continue?",
-                md5)
-                .c_str(),
-            "Savestate", true);
+            {TextKey::savestate_hash_mismatch, {std::string(md5)}}, {TextKey::title_savestate}, true);
 
         if (!result)
         {
@@ -522,26 +518,25 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
         if (!task.ignore_warnings && code != CoreResult::Res_Ok && VCR::get_task() != CoreVCRTask::Idle)
         {
-            std::string err_str = "Failed to restore movie, ";
+            std::string_view err_key;
             switch (code)
             {
             case CoreResult::VCR_NotFromThisMovie:
-                err_str += "the savestate is not from this movie.";
+                err_key = TextKey::savestate_movie_restore_not_from_movie;
                 break;
             case CoreResult::VCR_InvalidFrame:
-                err_str += "the savestate frame is outside the bounds of the movie.";
+                err_key = TextKey::savestate_movie_restore_invalid_frame;
                 break;
             case CoreResult::VCR_InvalidFormat:
-                err_str += "the savestate freeze buffer format is invalid.";
+                err_key = TextKey::savestate_movie_restore_invalid_format;
                 break;
             default:
-                err_str += "an unknown error has occured.";
+                err_key = TextKey::savestate_movie_restore_unknown_error;
                 break;
             }
-            err_str += " Loading the savestate might desynchronize the movie.\r\nAre you sure you want to continue?";
 
-            const auto result =
-                g_params->show_ask_dialog(CORE_DLG_ST_UNFREEZE_WARNING, err_str.c_str(), "Savestate", true);
+            const auto result = g_params->show_ask_dialog(CORE_DLG_ST_UNFREEZE_WARNING,
+                {TextKey::savestate_movie_restore_warning, {LocalizedText{err_key}}}, {TextKey::title_savestate}, true);
             if (!result)
             {
                 task.callback(CoreSTCallbackInfo{.result = CoreResult::Res_Cancelled,
@@ -559,9 +554,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
             (VCR::get_task() == CoreVCRTask::Recording || VCR::get_task() == CoreVCRTask::Playback))
         {
             const auto result = g_params->show_ask_dialog(CORE_DLG_ST_NOT_FROM_MOVIE,
-                "The savestate is not from a movie. Loading it might desynchronize the "
-                "movie.\r\nAre you sure you want to continue?",
-                "Savestate", true);
+                {TextKey::savestate_not_from_movie_warning}, {TextKey::title_savestate}, true);
             if (!result)
             {
                 task.callback(CoreSTCallbackInfo{.result = CoreResult::Res_Cancelled,

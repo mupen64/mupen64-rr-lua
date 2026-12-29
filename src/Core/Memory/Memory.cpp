@@ -3502,7 +3502,7 @@ void read_sc_regh()
 
 void read_sc_regd()
 {
-    R4300::critical_stop("read_sc_regd not supported by RCP");
+    R4300::critical_stop({TextKey::error_read_sc_regd_not_supported});
 }
 
 void write_sc_reg()

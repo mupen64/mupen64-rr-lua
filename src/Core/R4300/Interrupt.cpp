@@ -183,7 +183,7 @@ void add_interrupt_event(int32_t type, uint32_t delay)
 {
     if (R4300::g_state.interrupts.free_head == pool_empty)
     {
-        R4300::critical_stop("Interrupt pool exhausted");
+        R4300::critical_stop({TextKey::error_interrupt_pool_exhausted});
         return;
     }
     uint32_t count = R4300::Count() + delay /**2*/;
@@ -377,7 +377,7 @@ void check_interrupt()
     {
         if (R4300::g_state.interrupts.free_head == pool_empty)
         {
-            R4300::critical_stop("Interrupt pool exhausted");
+            R4300::critical_stop({TextKey::error_interrupt_pool_exhausted});
             return;
         }
         if (R4300::g_state.interrupts.queue == NULL)
