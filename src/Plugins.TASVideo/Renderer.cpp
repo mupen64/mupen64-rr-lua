@@ -992,13 +992,13 @@ void Render_ThreadProc()
 
     while (true)
     {
-        RenderMessage message;
-        {
+        auto message = [] {
             std::unique_lock lock(renderer.mutex);
             renderer.msg_available.wait(lock, [] { return !renderer.messages.empty(); });
-            message = std::move(renderer.messages.front());
+            auto message = std::move(renderer.messages.front());
             renderer.messages.pop_front();
-        }
+            return message;
+        }();
 
         const auto command = message.command;
         if (command == RENDER_CLOSE || command == RENDER_RESTART)
