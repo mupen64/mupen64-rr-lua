@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Core.hpp>
+#include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 
 #include <asmjit/x86.h>
 
@@ -64,8 +65,7 @@ class AsmJitEncoder
   public:
     explicit AsmJitEncoder(asmjit::Arch arch)
     {
-        check_asmjit(m_code.init(asmjit::Environment(arch)));
-        check_asmjit(m_code.attach(&m_assembler));
+        init_code_holder(m_code, m_assembler, arch);
         m_origin = new_label(m_assembler);
         check_asmjit(m_assembler.bind(m_origin));
     }

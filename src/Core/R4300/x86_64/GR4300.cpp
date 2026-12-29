@@ -1240,7 +1240,7 @@ void emit_register_jump(bool returns_via_ra)
         const auto next = code_label();
         emit(Inst::kIdCmp, x86::ptr(x86::r8, offset), x86::rax);
         emit_short(Inst::kIdJne, next);
-        emit(Inst::kIdJmp, x86::ptr(x86::r8, offset + offsetof(InlineJumpCacheEntry, target)));
+        emit(Inst::kIdJmp, x86::qword_ptr(x86::r8, offset + offsetof(InlineJumpCacheEntry, target)));
         bind(next);
     }
     emit(Inst::kIdJmp, ic_miss);
