@@ -71,6 +71,9 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed multi-line subtitles in toasts causing them to fill the window horizontally.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed inconsistent capitalization of option item names.
+- Fixed the FPS and VI/s counters fluctuating excessively, especially during fast-forward and after unpausing.
+- Fixed emulation running slightly below full speed when some frames take too long to emulate.
+- Fixed very low speed modifiers (below about 3%) causing emulation to run at unlimited speed.
 
 ## ⚡ Performance
 

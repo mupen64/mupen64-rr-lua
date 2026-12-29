@@ -365,11 +365,6 @@ struct CoreCfg
 // #pragma region Emulator
 // ==========================================
 
-typedef std::common_type_t<std::chrono::duration<int64_t, std::ratio<1, 1000000000>>,
-    std::chrono::duration<int64_t, std::ratio<1, 1000000000>>>
-    CoreTimerDelta;
-constexpr uint8_t timer_max_deltas = 60;
-
 struct CoreRDRAMReg
 {
     uint32_t rdram_config;
