@@ -1772,7 +1772,14 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     bind(loop_fast);
 
     const auto saved_snap = save_cache_state();
-    restore_cache_state(entry_snap);
+    // Date entry values before the body, so the allocator can't mistake them for operands of the current instruction.
+    auto loop_snap = entry_snap;
+    auto *const before_loop = block->block + taken_idx - 1;
+    for (auto *&access : loop_snap.last_access)
+        if (access) access = before_loop;
+    for (auto *&access : loop_snap.xmm_last_access)
+        if (access) access = before_loop;
+    restore_cache_state(loop_snap);
     set_cache_metadata_suppressed(true);
     g_codegeni.loop_countdown_addr = taken;
     g_codegeni.loop_countdown_in_delay_slot = false;
@@ -1819,7 +1826,10 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     }
     else
     {
+        // The original loop body expects its entry mapping, so reload it from the written-back values.
         write_back_registers_for_call();
+        restore_cache_state(entry_snap);
+        reload_registers_after_call();
         emit(Inst::kIdSub, x86::r12d, static_cast<int32_t>(body_delta));
         emit(Inst::kIdMov, x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
         emit(Inst::kIdSub, x86::r10d, x86::r12d);
