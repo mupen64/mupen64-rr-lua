@@ -1,0 +1,3148 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+
+#include "Common.hpp"
+#include "Core/API.hpp"
+#include "Core/Types.hpp"
+
+#include <Core/Core.hpp>
+#include <Core/Memory/Memory.hpp>
+#include <Core/R4300/BlockCache.hpp>
+#include <Core/R4300/Dynarec.hpp>
+#include <Core/R4300/Dynarec/Codegen.hpp>
+#include <Core/R4300/Interrupt.hpp>
+#include <Core/R4300/Interpreter/PureInterp.hpp>
+#include <Core/R4300/Macros.hpp>
+#include <Core/R4300/Precomp.hpp>
+#include <Core/R4300/R4300.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace
+{
+// Minimal MIPS R4300 instruction encoders for isolated dynarec verification.
+constexpr uint32_t mips_r(uint8_t op, uint8_t rs, uint8_t rt, uint8_t rd, uint8_t sa, uint8_t fn)
+{
+    return (uint32_t(op) << 26) | (uint32_t(rs) << 21) | (uint32_t(rt) << 16) | (uint32_t(rd) << 11) |
+           (uint32_t(sa) << 6) | uint32_t(fn);
+}
+
+constexpr uint32_t mips_i(uint8_t op, uint8_t rs, uint8_t rt, int16_t imm)
+{
+    return (uint32_t(op) << 26) | (uint32_t(rs) << 21) | (uint32_t(rt) << 16) | uint16_t(imm);
+}
+
+constexpr uint32_t mips_j(uint8_t op, uint32_t target)
+{
+    return (uint32_t(op) << 26) | ((target >> 2) & 0x03FFFFFFu);
+}
+
+constexpr uint32_t mips_fp(uint8_t fmt, uint8_t ft, uint8_t fs, uint8_t fd, uint8_t fn)
+{
+    return (17u << 26) | (uint32_t(fmt) << 21) | (uint32_t(ft) << 16) | (uint32_t(fs) << 11) | (uint32_t(fd) << 6) |
+           uint32_t(fn);
+}
+
+constexpr uint32_t NOP()
+{
+    return 0;
+}
+constexpr uint32_t SLL(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x00);
+}
+constexpr uint32_t SRL(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x02);
+}
+constexpr uint32_t SRA(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x03);
+}
+constexpr uint32_t SLLV(uint8_t rd, uint8_t rt, uint8_t rs)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x04);
+}
+constexpr uint32_t JR(uint8_t rs)
+{
+    return mips_r(0, rs, 0, 0, 0, 0x08);
+}
+constexpr uint32_t JALR(uint8_t rd, uint8_t rs)
+{
+    return mips_r(0, rs, 0, rd, 0, 0x09);
+}
+constexpr uint32_t MFHI(uint8_t rd)
+{
+    return mips_r(0, 0, 0, rd, 0, 0x10);
+}
+constexpr uint32_t MFLO(uint8_t rd)
+{
+    return mips_r(0, 0, 0, rd, 0, 0x12);
+}
+constexpr uint32_t MULT(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x18);
+}
+constexpr uint32_t ADD(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x20);
+}
+constexpr uint32_t ADDU(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x21);
+}
+constexpr uint32_t SUBU(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x23);
+}
+constexpr uint32_t AND(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x24);
+}
+constexpr uint32_t OR(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x25);
+}
+constexpr uint32_t XOR(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x26);
+}
+constexpr uint32_t NOR(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x27);
+}
+constexpr uint32_t SLT(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x2A);
+}
+constexpr uint32_t SLTU(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x2B);
+}
+constexpr uint32_t DADDU(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x2D);
+}
+constexpr uint32_t DSUBU(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, rd, 0, 0x2F);
+}
+constexpr uint32_t DSLL(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x38);
+}
+constexpr uint32_t DSRL(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x3A);
+}
+constexpr uint32_t DSRA(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x3B);
+}
+constexpr uint32_t DSLL32(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x3C);
+}
+constexpr uint32_t DSRL32(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x3E);
+}
+constexpr uint32_t DSRA32(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0, 0, rt, rd, sa, 0x3F);
+}
+
+constexpr uint32_t BLTZ(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x00, off);
+}
+constexpr uint32_t BGEZ(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x01, off);
+}
+constexpr uint32_t BLTZL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x02, off);
+}
+constexpr uint32_t BGEZL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x03, off);
+}
+constexpr uint32_t BLTZAL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x10, off);
+}
+constexpr uint32_t BGEZAL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x11, off);
+}
+
+constexpr uint32_t J_OP(uint32_t target)
+{
+    return mips_j(0x02, target);
+}
+constexpr uint32_t JAL_OP(uint32_t target)
+{
+    return mips_j(0x03, target);
+}
+constexpr uint32_t BEQ(uint8_t rs, uint8_t rt, int16_t off)
+{
+    return mips_i(0x04, rs, rt, off);
+}
+constexpr uint32_t BNE(uint8_t rs, uint8_t rt, int16_t off)
+{
+    return mips_i(0x05, rs, rt, off);
+}
+constexpr uint32_t BLEZ(uint8_t rs, int16_t off)
+{
+    return mips_i(0x06, rs, 0, off);
+}
+constexpr uint32_t BGTZ(uint8_t rs, int16_t off)
+{
+    return mips_i(0x07, rs, 0, off);
+}
+constexpr uint32_t ADDIU(uint8_t rt, uint8_t rs, int16_t imm)
+{
+    return mips_i(0x09, rs, rt, imm);
+}
+constexpr uint32_t SLTI(uint8_t rt, uint8_t rs, int16_t imm)
+{
+    return mips_i(0x0A, rs, rt, imm);
+}
+constexpr uint32_t SLTIU(uint8_t rt, uint8_t rs, int16_t imm)
+{
+    return mips_i(0x0B, rs, rt, imm);
+}
+constexpr uint32_t ANDI(uint8_t rt, uint8_t rs, uint16_t imm)
+{
+    return mips_i(0x0C, rs, rt, int16_t(imm));
+}
+constexpr uint32_t ORI(uint8_t rt, uint8_t rs, uint16_t imm)
+{
+    return mips_i(0x0D, rs, rt, int16_t(imm));
+}
+constexpr uint32_t XORI(uint8_t rt, uint8_t rs, uint16_t imm)
+{
+    return mips_i(0x0E, rs, rt, int16_t(imm));
+}
+constexpr uint32_t LUI(uint8_t rt, uint16_t imm)
+{
+    return mips_i(0x0F, 0, rt, int16_t(imm));
+}
+constexpr uint32_t BEQL(uint8_t rs, uint8_t rt, int16_t off)
+{
+    return mips_i(0x14, rs, rt, off);
+}
+constexpr uint32_t BNEL(uint8_t rs, uint8_t rt, int16_t off)
+{
+    return mips_i(0x15, rs, rt, off);
+}
+constexpr uint32_t DADDIU(uint8_t rt, uint8_t rs, int16_t imm)
+{
+    return mips_i(0x19, rs, rt, imm);
+}
+
+constexpr uint32_t LB(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x20, base, rt, off);
+}
+constexpr uint32_t LH(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x21, base, rt, off);
+}
+constexpr uint32_t LW(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x23, base, rt, off);
+}
+constexpr uint32_t LBU(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x24, base, rt, off);
+}
+constexpr uint32_t LHU(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x25, base, rt, off);
+}
+constexpr uint32_t LWU(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x27, base, rt, off);
+}
+constexpr uint32_t SB(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x28, base, rt, off);
+}
+constexpr uint32_t SH(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x29, base, rt, off);
+}
+constexpr uint32_t SW(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x2B, base, rt, off);
+}
+constexpr uint32_t LWC1(uint8_t ft, int16_t off, uint8_t base)
+{
+    return mips_i(0x31, base, ft, off);
+}
+constexpr uint32_t LDC1(uint8_t ft, int16_t off, uint8_t base)
+{
+    return mips_i(0x35, base, ft, off);
+}
+constexpr uint32_t LD(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x37, base, rt, off);
+}
+constexpr uint32_t SWC1(uint8_t ft, int16_t off, uint8_t base)
+{
+    return mips_i(0x39, base, ft, off);
+}
+constexpr uint32_t SDC1(uint8_t ft, int16_t off, uint8_t base)
+{
+    return mips_i(0x3D, base, ft, off);
+}
+constexpr uint32_t SD(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x3F, base, rt, off);
+}
+
+// COP1 instructions
+constexpr uint32_t MFC1(uint8_t rt, uint8_t fs)
+{
+    return mips_fp(0x00, rt, fs, 0, 0x00);
+}
+constexpr uint32_t DMFC1(uint8_t rt, uint8_t fs)
+{
+    return mips_fp(0x01, rt, fs, 0, 0x00);
+}
+constexpr uint32_t CFC1(uint8_t rt, uint8_t fs)
+{
+    return mips_fp(0x02, rt, fs, 0, 0x00);
+}
+constexpr uint32_t MTC1(uint8_t rt, uint8_t fs)
+{
+    return mips_fp(0x04, rt, fs, 0, 0x00);
+}
+constexpr uint32_t DMTC1(uint8_t rt, uint8_t fs)
+{
+    return mips_fp(0x05, rt, fs, 0, 0x00);
+}
+constexpr uint32_t CTC1(uint8_t rt, uint8_t fs)
+{
+    return mips_fp(0x06, rt, fs, 0, 0x00);
+}
+constexpr uint32_t BC1F(int16_t off)
+{
+    return mips_i(0x11, 0x08, 0x00, off);
+}
+constexpr uint32_t BC1T(int16_t off)
+{
+    return mips_i(0x11, 0x08, 0x01, off);
+}
+constexpr uint32_t BC1FL(int16_t off)
+{
+    return mips_i(0x11, 0x08, 0x02, off);
+}
+constexpr uint32_t BC1TL(int16_t off)
+{
+    return mips_i(0x11, 0x08, 0x03, off);
+}
+
+constexpr uint8_t FMT_S = 16;
+constexpr uint8_t FMT_D = 17;
+constexpr uint8_t FMT_W = 20;
+constexpr uint8_t FMT_L = 21;
+
+constexpr uint32_t FP_ADD(uint8_t fmt, uint8_t fd, uint8_t fs, uint8_t ft)
+{
+    return mips_fp(fmt, ft, fs, fd, 0x00);
+}
+constexpr uint32_t FP_SUB(uint8_t fmt, uint8_t fd, uint8_t fs, uint8_t ft)
+{
+    return mips_fp(fmt, ft, fs, fd, 0x01);
+}
+constexpr uint32_t FP_MUL(uint8_t fmt, uint8_t fd, uint8_t fs, uint8_t ft)
+{
+    return mips_fp(fmt, ft, fs, fd, 0x02);
+}
+constexpr uint32_t FP_DIV(uint8_t fmt, uint8_t fd, uint8_t fs, uint8_t ft)
+{
+    return mips_fp(fmt, ft, fs, fd, 0x03);
+}
+constexpr uint32_t FP_SQRT(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x04);
+}
+constexpr uint32_t FP_ABS(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x05);
+}
+constexpr uint32_t FP_MOV(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x06);
+}
+constexpr uint32_t FP_NEG(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x07);
+}
+constexpr uint32_t FP_ROUND_L(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x08);
+}
+constexpr uint32_t FP_TRUNC_L(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x09);
+}
+constexpr uint32_t FP_CEIL_L(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x0A);
+}
+constexpr uint32_t FP_FLOOR_L(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x0B);
+}
+constexpr uint32_t FP_ROUND_W(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x0C);
+}
+constexpr uint32_t FP_TRUNC_W(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x0D);
+}
+constexpr uint32_t FP_CEIL_W(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x0E);
+}
+constexpr uint32_t FP_FLOOR_W(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x0F);
+}
+constexpr uint32_t FP_CVT_S(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x20);
+}
+constexpr uint32_t FP_CVT_D(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x21);
+}
+constexpr uint32_t FP_CVT_W(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x24);
+}
+constexpr uint32_t FP_CVT_L(uint8_t fmt, uint8_t fd, uint8_t fs)
+{
+    return mips_fp(fmt, 0, fs, fd, 0x25);
+}
+constexpr uint32_t FP_CMP(uint8_t fmt, uint8_t fs, uint8_t ft, uint8_t cond)
+{
+    return mips_fp(fmt, ft, fs, 0, uint8_t(0x30 | cond));
+}
+
+constexpr uint32_t kEntryAddr = 0x80001000u;
+constexpr uint32_t kHaltPage = 0xBF00u;
+
+struct CpuSnapshot
+{
+    std::vector<int64_t *> wrapper_inputs;
+    std::array<int64_t, 32> reg{};
+    int64_t hi{};
+    int64_t lo{};
+    std::array<int64_t, 32> fpr64{};
+    int32_t fcr31{};
+    uint32_t count{};
+    std::vector<uint32_t> rdram_slice;
+    std::vector<unsigned char> code_from_capture{};
+    int32_t wrapper_body_offset{};
+};
+
+struct ProgramPlacement
+{
+    uint32_t addr;
+    std::vector<uint32_t> words;
+};
+
+enum class ExecEngine
+{
+    PureInterp,
+    CachedInterp,
+    Dynarec,
+};
+
+struct DynarecTestConfig
+{
+    uint32_t inspect_wrapper_at{};
+    uint32_t capture_code_at{};
+    bool fast_memory = true;
+    bool float_exception_emulation = false;
+    bool check_pure_interp = true;
+    bool check_count_vs_interp = true;
+    uint32_t rdram_check_base = 0x00010000u;
+    uint32_t rdram_check_words = 256;
+    std::array<int64_t, 32> initial_reg{};
+    std::vector<ProgramPlacement> initial_data{};
+};
+
+void halt_mmio_write()
+{
+    Core::R4300::g_state.stop = true;
+    Core::R4300::g_state.next_interrupt = 0;
+    if (Core::R4300::g_state.dynacore) Core::Dynarec::stop();
+}
+
+void append_halt(std::vector<uint32_t> &code, uint32_t /*base_addr*/)
+{
+    code.push_back(LUI(26, kHaltPage)); // $k0 = 0xBF000000
+    code.push_back(SW(0, 0, 26));       // triggers halt_mmio_write
+    code.push_back(NOP());
+}
+
+struct CoreTestEnv
+{
+    Core::CoreParams *previous_core = Core::g_params;
+    Core::CoreCfg cfg{};
+    Core::CoreParams params{};
+    Core::CoreCtx *ctx = nullptr;
+
+    CoreTestEnv()
+    {
+        cfg = {};
+        cfg.is_compiled_jump_enabled = 1;
+        cfg.float_exception_emulation = 0;
+        cfg.wii_vc_emulation = 0;
+        params = {};
+        params.cfg = &cfg;
+        params.log_trace = [](std::string_view) {};
+        params.log_info = [](std::string_view) {};
+        params.log_warn = [](std::string_view) {};
+        params.log_error = [](std::string_view) {};
+        params.input_get_keys = [](int32_t, Core::CoreButtons *) {};
+        params.input_set_keys = [](int32_t, Core::CoreButtons) {};
+        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<std::string> &, const char *,
+                                                 const char *, Core::CoreMessageTone) -> size_t { return 1; };
+        params.callbacks.core_executing_changed = [](bool) {};
+        Core::create(&params, &ctx);
+    }
+
+    ~CoreTestEnv()
+    {
+        // core_create installs a pointer to our stack-owned callbacks.
+        Core::g_params = previous_core;
+    }
+
+    CpuSnapshot run_once(
+        const std::vector<ProgramPlacement> &sections, const DynarecTestConfig &tcfg, ExecEngine engine)
+    {
+        cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
+        cfg.is_compiled_jump_enabled = 1;
+
+        Core::R4300::free_blocks();
+        Core::Memory::init();
+        Core::R4300::g_state.writemem[kHaltPage] = halt_mmio_write;
+
+        std::memset(Core::R4300::g_state.rdram, 0, 0x40000);
+        std::memset(Core::R4300::g_state.SP_DMEM, 0, sizeof(Core::R4300::g_state.SP_DMEM));
+
+        // Reset CPU state identically for all engines.
+        for (uint32_t i = 0; i < 32; ++i)
+        {
+            Core::R4300::g_state.reg[i] = tcfg.initial_reg[i];
+            Core::R4300::g_state.reg_cop0[i] = 0;
+            Core::R4300::g_state.reg_cop1_fgr_32[i] = 0;
+            Core::R4300::g_state.reg_cop1_fgr_64[i] = 0;
+            Core::R4300::g_state.reg_cop1_double[i] =
+                reinterpret_cast<double *>(&Core::R4300::g_state.reg_cop1_fgr_64[i]);
+            Core::R4300::g_state.reg_cop1_simple[i] =
+                reinterpret_cast<float *>(&Core::R4300::g_state.reg_cop1_fgr_64[i]);
+        }
+        Core::R4300::g_state.reg[0] = 0;
+        Core::R4300::g_state.hi = 0;
+        Core::R4300::g_state.lo = 0;
+        Core::R4300::g_state.FCR0 = 0x511;
+        Core::R4300::g_state.FCR31 = 0;
+        Core::R4300::g_state.rounding_mode = Core::R4300::MUP_ROUND_NEAREST;
+        Core::R4300::set_rounding(Core::R4300::MUP_ROUND_NEAREST);
+        Core::R4300::Status() = 0x34000000; // CU1 enabled, FR=1 (64-bit FPRs)
+        Core::R4300::Count() = 0x1000;
+        Core::R4300::g_state.delay_slot = 0;
+        Core::R4300::g_state.skip_jump = 0;
+        Core::R4300::g_state.dynarec_interp = false;
+        Core::R4300::g_state.beq_ignore_jmp = false;
+        Core::R4300::g_state.stop = false;
+        Core::R4300::g_state.fast_memory = tcfg.fast_memory;
+        Core::R4300::g_state.interpcore = (engine == ExecEngine::PureInterp);
+        Core::R4300::g_state.dynacore = (engine == ExecEngine::Dynarec) ? 1 : 0;
+
+        // Keep interrupts far in the future so only our explicit halt fires.
+        Core::Interrupt::init();
+        Core::R4300::g_state.next_interrupt = 0x70000000u;
+
+        // Boot stub at 0xA4000040 jumps to kEntryAddr without clobbering test registers.
+        const std::array<uint32_t, 4> boot = {
+            LUI(26, static_cast<uint16_t>(kEntryAddr >> 16)),
+            ORI(26, 26, static_cast<uint16_t>(kEntryAddr & 0xFFFFu)),
+            JR(26),
+            XOR(26, 26, 26),
+        };
+        for (size_t i = 0; i < boot.size(); ++i) Core::R4300::g_state.SP_DMEM[(0x40 / 4) + i] = boot[i];
+
+        for (const auto &data : tcfg.initial_data)
+        {
+            const uint32_t word_base = (data.addr & 0x7FFFFFu) >> 2;
+            for (size_t i = 0; i < data.words.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = data.words[i];
+        }
+        for (const auto &sec : sections)
+        {
+            const uint32_t word_base = (sec.addr & 0x7FFFFFu) >> 2;
+            for (size_t i = 0; i < sec.words.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = sec.words[i];
+        }
+
+        CpuSnapshot snap;
+        if (engine == ExecEngine::Dynarec)
+        {
+            Core::R4300::init_blocks();
+            Core::R4300::g_state.last_addr = 0xa4000040;
+            Core::Dynarec::start();
+            if (tcfg.inspect_wrapper_at)
+            {
+                auto *block = Core::R4300::g_state.blocks[tcfg.inspect_wrapper_at >> 12];
+                REQUIRE(block);
+                const auto &info = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].reg_cache_infos;
+                REQUIRE(info.need_map);
+                for (auto *input : info.needed_registers)
+                    if (input) snap.wrapper_inputs.push_back(input);
+            }
+            if (tcfg.capture_code_at)
+            {
+                auto *block = Core::R4300::g_state.blocks[tcfg.capture_code_at >> 12];
+                REQUIRE(block);
+                const auto offset = block->block[(tcfg.capture_code_at & 0xFFF) / 4].local_addr;
+                const auto end = block->block[((tcfg.capture_code_at & 0xFFF) + 8) / 4].local_addr;
+                if (tcfg.inspect_wrapper_at)
+                {
+                    const auto body = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].local_addr;
+                    snap.wrapper_body_offset = static_cast<int32_t>(body) - static_cast<int32_t>(offset);
+                }
+                REQUIRE(offset < end);
+                REQUIRE(end <= block->code_length);
+                snap.code_from_capture.assign(block->code + offset, block->code + end);
+            }
+            Core::R4300::free_blocks();
+        }
+        else if (engine == ExecEngine::CachedInterp)
+        {
+            Core::R4300::init_blocks();
+            Core::R4300::g_state.last_addr = 0xa4000040;
+            while (!Core::R4300::g_state.stop) Core::R4300::g_state.PC->ops();
+            Core::R4300::free_blocks();
+        }
+        else
+        {
+            Core::PureInterp::run();
+        }
+
+        std::memcpy(snap.reg.data(), Core::R4300::g_state.reg, sizeof(snap.reg));
+        snap.hi = Core::R4300::g_state.hi;
+        snap.lo = Core::R4300::g_state.lo;
+        std::memcpy(snap.fpr64.data(), Core::R4300::g_state.reg_cop1_fgr_64, sizeof(snap.fpr64));
+        snap.fcr31 = Core::R4300::g_state.FCR31;
+        snap.count = Core::R4300::Count();
+        const uint32_t word_base = (tcfg.rdram_check_base & 0x7FFFFFu) >> 2;
+        snap.rdram_slice.assign(
+            Core::R4300::g_state.rdram + word_base, Core::R4300::g_state.rdram + word_base + tcfg.rdram_check_words);
+        return snap;
+    }
+
+    static void check_snapshots(const CpuSnapshot &dyna, const CpuSnapshot &ref, bool check_count)
+    {
+        for (size_t i = 0; i < 32; ++i)
+        {
+            INFO("GPR $" << i);
+            CHECK(dyna.reg[i] == ref.reg[i]);
+        }
+        CHECK(dyna.hi == ref.hi);
+        CHECK(dyna.lo == ref.lo);
+        for (size_t i = 0; i < 32; ++i)
+        {
+            INFO("FPR $f" << i);
+            CHECK(dyna.fpr64[i] == ref.fpr64[i]);
+        }
+        CHECK(dyna.fcr31 == ref.fcr31);
+        if (check_count) CHECK(dyna.count == ref.count);
+        REQUIRE(dyna.rdram_slice.size() == ref.rdram_slice.size());
+        for (size_t i = 0; i < ref.rdram_slice.size(); ++i)
+        {
+            if (dyna.rdram_slice[i] != ref.rdram_slice[i])
+            {
+                INFO("RDRAM word offset " << i);
+                CHECK(dyna.rdram_slice[i] == ref.rdram_slice[i]);
+                break;
+            }
+        }
+    }
+
+    void verify_equivalent(const std::vector<ProgramPlacement> &sections, const DynarecTestConfig &tcfg = {})
+    {
+        const auto cached = run_once(sections, tcfg, ExecEngine::CachedInterp);
+        const auto dyna = run_once(sections, tcfg, ExecEngine::Dynarec);
+        {
+            INFO("vs CachedInterp");
+            check_snapshots(dyna, cached, tcfg.check_count_vs_interp);
+        }
+        if (tcfg.check_pure_interp)
+        {
+            const auto pure = run_once(sections, tcfg, ExecEngine::PureInterp);
+            INFO("vs PureInterp");
+            check_snapshots(dyna, pure, false);
+        }
+    }
+};
+} // namespace
+
+TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    std::vector<uint32_t> code;
+    constexpr uint8_t count = Core::R4300::reg_cache_struct::register_count;
+    for (uint8_t r = 1; r <= count; ++r)
+    {
+        cfg.initial_reg[r] = (int64_t{r} << 48) | 0xFFFF'FFF0;
+        code.push_back(DADDIU(r, r, 1));
+    }
+    cfg.initial_reg[count] = -3;
+    cfg.inspect_wrapper_at = kEntryAddr + count * 4;
+    // All slots are dirty on entry. The second iteration must reload the upper
+    // words too, including the values assigned to R13 and R14.
+    for (uint8_t r = 1; r <= count; ++r) code.push_back(DADDIU(r, r, r == count ? 1 : 0x100));
+    code.push_back(BNE(count, 0, -count - 1));
+    code.push_back(NOP());
+    append_halt(code, kEntryAddr);
+
+    const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+    const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, ref, true);
+    for (uint8_t r = 1; r <= count; ++r)
+    {
+        CAPTURE(r);
+        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[r]) == 1);
+    }
+}
+
+TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", "[dynarec][gpr][loop]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_reg[8] = 0x1234567880000000;
+    cfg.initial_reg[9] = 6;
+    cfg.initial_reg[10] = 0x76543210ABCDEF01;
+    cfg.inspect_wrapper_at = kEntryAddr + 3 * 4;
+    cfg.capture_code_at = kEntryAddr + 5 * 4;
+
+    std::vector<uint32_t> code = {
+        DADDIU(8, 8, 1),   // $t0 is live and dirty at the loop header.
+        DADDIU(10, 10, 1), // $t2 is live after the loop but unchanged in its body.
+        NOP(),
+        DADDIU(8, 8, 3), // loop header: both live values have compatible mappings.
+        ADDIU(9, 9, -1),
+        BNE(9, 0, -3),
+        NOP(),
+        DADDIU(10, 10, 7),
+    };
+    append_halt(code, kEntryAddr);
+
+    for (bool likely : {false, true})
+    {
+        CAPTURE(likely);
+        code[5] = likely ? BNEL(9, 0, -3) : BNE(9, 0, -3);
+        code[6] = likely ? DADDIU(8, 8, 1) : NOP();
+        const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(dyna, ref, !likely);
+        // Existing dynarec timing ends an annulled likely branch at the branch PC, not PC + 8.
+        if (likely) CHECK(dyna.count + 4 == ref.count);
+        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[8]) == 1);
+
+        // A direct JE/JMP rel32 must reach the mapped body, bypassing its external reload stub.
+        const auto &bytes = dyna.code_from_capture;
+        bool direct = false;
+        for (size_t i = 0; i + 5 <= bytes.size(); ++i)
+        {
+            if (i + 6 <= bytes.size() && bytes[i] == 0x0F && bytes[i + 1] == 0x84)
+            {
+                int32_t rel;
+                std::memcpy(&rel, bytes.data() + i + 2, sizeof(rel));
+                direct |= static_cast<int64_t>(i + 6) + rel == dyna.wrapper_body_offset;
+            }
+            if (bytes[i] == 0xE9)
+            {
+                int32_t rel;
+                std::memcpy(&rel, bytes.data() + i + 1, sizeof(rel));
+                direct |= static_cast<int64_t>(i + 5) + rel == dyna.wrapper_body_offset;
+            }
+        }
+        CHECK(direct);
+    }
+}
+
+TEST_CASE("x64 dynarec keeps LD and SD values intact across memory helpers", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_data = {{0x80010000, {0x89ABCDEF, 0x01234567, 0x76543210, 0xFEDCBA98}}};
+    cfg.initial_reg[16] = 0x1234567880010000;
+    cfg.initial_reg[17] = 0x11223344A4000100; // SP DMEM always calls the memory handlers.
+    std::vector<uint32_t> code = {
+        LD(1, 0, 16),
+        LD(2, 8, 16),
+        SD(1, 0, 17),
+        SD(2, 8, 17),
+        DADDIU(3, 1, -1),
+        LD(3, 8, 17),
+        SD(3, 16, 16),
+        LB(4, 0, 17),
+        LH(5, 0, 17),
+        LW(6, 0, 17),
+        LWU(7, 0, 17),
+        LD(17, 0, 17),
+        SD(17, 24, 16),
+        XOR(8, 16, 17),
+        SD(1, 32, 16),
+        SD(2, 40, 16),
+    };
+    append_halt(code, kEntryAddr);
+    for (bool fast : {true, false})
+    {
+        CAPTURE(fast);
+        cfg.fast_memory = fast;
+        env.verify_equivalent({{kEntryAddr, code}}, cfg);
+    }
+}
+
+TEST_CASE("x64 dynarec reports misaligned RDRAM and MMIO delay-slot accesses", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t exception_vector = 0x80000180;
+    std::vector<uint32_t> handler = {
+        mips_r(16, 0, 3, 13, 0, 0), // MFC0 $3, Cause
+        mips_r(16, 0, 4, 14, 0, 0), // MFC0 $4, EPC
+        mips_r(16, 0, 5, 8, 0, 0),  // MFC0 $5, BadVAddr
+    };
+    append_halt(handler, exception_vector);
+    for (bool fast : {true, false})
+    {
+        for (bool store : {true, false})
+        {
+            CAPTURE(fast, store);
+            DynarecTestConfig cfg;
+            cfg.fast_memory = fast;
+            cfg.initial_reg[16] = store ? 0xA4000100 : 0xA0010000;
+            std::vector<uint32_t> code = {
+                DADDIU(1, 0, 42),
+                BNE(1, 0, 2),
+                store ? SWC1(2, 2, 16) : LD(1, 4, 16),
+                DADDIU(1, 0, 99),
+            };
+            append_halt(code, kEntryAddr);
+            const auto dyna = env.run_once({{kEntryAddr, code}, {exception_vector, handler}}, cfg, ExecEngine::Dynarec);
+            CHECK(dyna.reg[1] == 42);
+            CHECK((static_cast<uint32_t>(dyna.reg[3]) & 0x8000007Cu) == (store ? 0x80000014u : 0x80000010u));
+            CHECK(dyna.reg[4] == static_cast<int32_t>(kEntryAddr + 4));
+            CHECK(dyna.reg[5] == static_cast<int32_t>(cfg.initial_reg[16] + (store ? 2 : 4)));
+        }
+    }
+}
+
+TEST_CASE("x64 dynarec handles uncached non-RDRAM stores and self-aliasing loads", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    for (bool fast : {true, false})
+    {
+        CAPTURE(fast);
+        DynarecTestConfig cfg;
+        cfg.fast_memory = fast;
+        cfg.initial_reg[16] = 0xA4000200; // SP_DMEM (non-RDRAM slow path)
+        cfg.initial_reg[17] = 0x80010000; // RDRAM fast path
+        cfg.initial_reg[18] = 0x1122334455667788LL;
+        cfg.initial_reg[19] = 0x00000000A4000200LL;
+        std::vector<uint32_t> code = {
+            // Store an uncached register directly to non-RDRAM, then reload into same base reg.
+            SW(18, 0, 16),
+            LW(1, 0, 16),
+            SW(19, 0, 17),
+            LW(17, 0, 17),
+            LW(2, 0, 17),
+            // Self-aliasing RDRAM load into register that already holds its address.
+            SW(18, 8, 16),
+            LW(16, 8, 16),
+        };
+        append_halt(code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, code}}, cfg);
+    }
+}
+
+TEST_CASE("x64 dynarec handles aliased shift counts and mixed word widths", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_reg[1] = -0x1234567776543211LL;
+    cfg.initial_reg[2] = 0x0000000080000001;
+    cfg.initial_reg[3] = 0x0000000100000021;
+    std::vector<uint32_t> code = {
+        DSLL(4, 1, 0),
+        DSRL(5, 1, 1),
+        DSRA(6, 1, 31),
+        DSLL32(7, 1, 0),
+        DSRL32(8, 1, 31),
+        DSRA32(9, 1, 31),
+        mips_r(0, 3, 1, 10, 0, 0x14), // DSLLV
+        mips_r(0, 3, 1, 11, 0, 0x16), // DSRLV
+        mips_r(0, 3, 1, 3, 0, 0x17),  // DSRAV, rd == rs
+        DADDIU(12, 0, 32),
+        SLLV(12, 2, 12),
+        DSUBU(13, 0, 1),
+        DSUBU(13, 2, 13),
+        ADDIU(14, 2, 0),
+        DADDIU(15, 2, 0),
+        ADDU(16, 1, 0),
+        SUBU(16, 0, 16),
+        ANDI(17, 1, 0xFFFF),
+        DADDU(18, 1, 2),
+        NOR(18, 0, 18),
+        XOR(19, 18, 14),
+        mips_r(16, 4, 2, 14, 0, 0),  // MTC0 EPC
+        mips_r(16, 0, 20, 14, 0, 0), // MFC0 EPC
+        MTC1(2, 4),
+        MFC1(21, 4),
+        DMTC1(1, 6),
+        DMFC1(22, 6),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, cfg);
+}
+
+TEST_CASE("x64 dynarec preserves full HI and LO across fixed register operations", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_reg[1] = 0x1234567880000001;
+    cfg.initial_reg[2] = -0x1234567800000001LL;
+    cfg.initial_reg[3] = 0x1234000000000000;
+    std::vector<uint32_t> code = {
+        mips_r(0, 1, 0, 0, 0, 0x11), // MTHI
+        mips_r(0, 2, 0, 0, 0, 0x13), // MTLO
+        mips_r(0, 2, 3, 0, 0, 0x1A), // DIV by zero leaves HI and LO unchanged in the interpreters.
+        MFHI(4),
+        MFLO(5),
+        mips_r(0, 1, 2, 0, 0, 0x1D), // DMULTU
+        MFHI(6),
+        MFLO(7),
+        mips_r(0, 1, 3, 0, 0, 0x1B), // DIVU by zero
+        MFHI(8),
+        MFLO(9),
+        ADDIU(10, 0, -7),
+        ADDIU(11, 0, 3),
+        mips_r(0, 10, 11, 0, 0, 0x1A),
+        MFHI(12),
+        MFLO(13),
+        mips_r(0, 2, 2, 0, 0, 0x19),
+        MFHI(14),
+        MFLO(15), // MULTU
+        mips_r(0, 1, 11, 0, 0, 0x1B),
+        MFHI(16),
+        MFLO(17),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, cfg);
+}
+
+TEST_CASE("x64 dynarec sign extends the wrapping word quotient on DIV overflow", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    std::vector<uint32_t> code = {
+        LUI(1, 0x8000),
+        ADDIU(2, 0, -1),
+        mips_r(0, 1, 2, 0, 0, 0x1A),
+        MFLO(3),
+        MFHI(4),
+    };
+    append_halt(code, kEntryAddr);
+    const auto result = env.run_once({{kEntryAddr, code}}, {}, ExecEngine::Dynarec);
+    CHECK(result.reg[3] == INT32_MIN);
+    CHECK(result.reg[4] == 0);
+}
+
+TEST_CASE("x64 dynarec discards writes to the zero register", "[dynarec][gpr]")
+{
+    CoreTestEnv env;
+    std::vector<uint32_t> code = {
+        ADDIU(1, 0, 7),
+        ADDIU(2, 0, 2),
+        mips_r(0, 1, 2, 0, 0, 0x22), // SUB
+        SLLV(3, 1, 0),
+        NOR(0, 1, 2),
+        SLLV(4, 2, 0),
+    };
+    append_halt(code, kEntryAddr);
+    const auto result = env.run_once({{kEntryAddr, code}}, {}, ExecEngine::Dynarec);
+    CHECK(result.reg[0] == 0);
+    CHECK(result.reg[3] == 7);
+    CHECK(result.reg[4] == 2);
+}
+
+TEST_CASE("x64 dynarec matches interpreter on loads, stores, and clean 64-bit base registers", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    // Place non-sign-extended 64-bit addresses in $s0/$s1 to verify using the low word
+    // for addressing never truncates 64-bit branch or ALU comparisons.
+    tcfg.initial_reg[16] = static_cast<int64_t>(0x0000000180010000ULL); // $s0 (upper 32 != 0xFFFFFFFF)
+    tcfg.initial_reg[17] = static_cast<int64_t>(0x0000000280010100ULL); // $s1
+    tcfg.initial_reg[18] = static_cast<int64_t>(0x0000000100000000ULL); // $s2 (low 32 == 0, full 64 != 0)
+    tcfg.initial_reg[19] = static_cast<int64_t>(0xFFFFFFFF80010000ULL); // $s3 (same low 32 as $s0, diff high)
+    tcfg.initial_data = {{0x80010000u, {0x12345678u, 0x89ABCDEFu, 0x8001000Cu, 0xCAFEBABEu}}};
+
+    std::vector<uint32_t> code = {
+        // Consecutive loads off $s0 (exercises cached clean base register)
+        LW(8, 0, 16),   // $t0 = 0x12345678
+        LWU(9, 4, 16),  // $t1 = 0x0000000089ABCDEF (zero-extended 64-bit)
+        LB(10, 0, 16),  // $t2 = 0x12
+        LB(11, 4, 16),  // $t3 = 0xFFFFFFFFFFFFFF89 (sign-extended)
+        LBU(12, 4, 16), // $t4 = 0x89
+        LH(13, 6, 16),  // $t5 = 0xFFFFFFFFFFFFCDEF
+        LHU(14, 6, 16), // $t6 = 0xCDEF
+        LD(15, 0, 16),  // $t7 = 0x1234567889ABCDEF
+
+        // Overlapping base == target load
+        LW(20, 8, 16), // $s4 = 0x8001000C
+        LW(20, 0, 20), // $s4 = 0xCAFEBABE
+
+        // Consecutive stores off $s1
+        SW(8, 0, 17),
+        SD(15, 8, 17),
+        SB(12, 16, 17),
+        SB(10, 17, 17),
+        SH(14, 18, 17),
+        SW(20, 20, 17),
+
+        // 64-bit comparisons on $s0/$s3/$s2 right after memory ops (clean in regcache)
+        ADDIU(21, 0, 0), // $s5 = bitmask of branch outcomes
+        BEQ(16, 19, 2),  // $s0 != $s3 in 64-bit! Must NOT take!
+        NOP(),
+        ORI(21, 21, 0x001), // must execute
+        BEQ(18, 0, 2),      // $s2 != 0 in 64-bit! Must NOT take!
+        NOP(),
+        ORI(21, 21, 0x002), // must execute
+        BNE(18, 0, 2),      // $s2 != 0 in 64-bit! MUST take!
+        NOP(),
+        ORI(21, 21, 0x004), // must be skipped
+        BLTZ(16, 2),        // $s0 > 0 in 64-bit (high=1)! Must NOT take!
+        NOP(),
+        ORI(21, 21, 0x008), // must execute
+        BGEZ(19, 2),        // $s3 < 0 in 64-bit (high=-1)! Must NOT take!
+        NOP(),
+        ORI(21, 21, 0x010), // must execute
+        BLEZ(16, 2),        // $s0 > 0! Must NOT take!
+        NOP(),
+        ORI(21, 21, 0x020), // must execute
+        BGTZ(18, 2),        // $s2 > 0! MUST take!
+        NOP(),
+        ORI(21, 21, 0x040), // must be skipped
+        DADDU(22, 16, 18),  // $s6 = 0x0000000280010000
+    };
+    append_halt(code, kEntryAddr);
+
+    SECTION("fast_memory = true")
+    {
+        tcfg.fast_memory = true;
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+    SECTION("fast_memory = false")
+    {
+        tcfg.fast_memory = false;
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec matches interpreter on cross-page jumps, calls, returns, and SMC", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.check_pure_interp = false; // executes from KSEG1 (0xA0006000) which PureInterp::prefetch doesn't map
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 64;
+
+    // 4 helper functions on 4 different 4KB pages to stress JumpCache & cross-page JAL_OUT / JR / B*_OUT.
+    constexpr uint32_t kFnA = 0x80002000u;
+    constexpr uint32_t kFnB = 0x80003040u;
+    constexpr uint32_t kFnC = 0x80004080u;
+    constexpr uint32_t kFnD = 0x800050C0u;
+    constexpr uint32_t kSmcPage = 0x80006000u;
+
+    // FnA: leaf adding $a0 * 3 + 1, returns via JR $ra
+    std::vector<uint32_t> fn_a = {
+        SLL(2, 4, 1),
+        ADDU(2, 2, 4),
+        JR(31),
+        ADDIU(2, 2, 1),
+    };
+
+    // FnB: calls FnA twice across pages and branches across page to FnC when $a0 is even
+    std::vector<uint32_t> fn_b = {
+        ADDIU(29, 29, -16),
+        SW(31, 0, 29),
+        SW(4, 4, 29),
+        JAL_OP(kFnA),
+        ADDIU(4, 4, 2),
+        SW(2, 8, 29),
+        LW(4, 4, 29),
+        ANDI(8, 4, 1),
+        BEQ(8, 0, static_cast<int16_t>((kFnC - (kFnB + 9 * 4)) >> 2)), // cross-page BEQ_OUT!
+        ADDIU(4, 2, 5),
+        JAL_OP(kFnD),
+        NOP(),
+        LW(8, 8, 29),
+        ADDU(2, 2, 8),
+        LW(31, 0, 29),
+        JR(31),
+        ADDIU(29, 29, 16),
+    };
+
+    // FnC: tail-jumps back into FnB's epilogue via J_OUT
+    std::vector<uint32_t> fn_c = {
+        ADDIU(2, 4, 17),
+        J_OP(kFnB + 12 * 4),
+        XOR(2, 2, 4),
+    };
+
+    // FnD: tests JALR and same-page JR
+    std::vector<uint32_t> fn_d = {
+        LUI(9, static_cast<uint16_t>((kFnD + 4 * 4) >> 16)),
+        ORI(9, 9, static_cast<uint16_t>((kFnD + 4 * 4) & 0xFFFFu)),
+        JR(9), // same-page JR
+        ADDIU(2, 4, 3),
+        JR(31),
+        ADDIU(2, 2, 7),
+    };
+
+    // SMC page: initially computes $v0 = $a0 + 10; later patched to $v0 = $a0 + 99
+    std::vector<uint32_t> smc_fn = {
+        ADDIU(2, 4, 10),
+        JR(31),
+        NOP(),
+    };
+
+    // Main loop at kEntryAddr: invokes FnB 30 times, tests SMC via KSEG0 and KSEG1 alias,
+    // and tests BLTZAL/BGEZAL with clean $ra in cache.
+    std::vector<uint32_t> main_code = {
+        LUI(29, 0x8001),
+        ORI(29, 29, 0x4000), // $sp = 0x80014000
+        LUI(16, 0x8001),     // $s0 = output buffer 0x80010000
+        ADDIU(17, 0, 0),     // $s1 = i = 0
+        ADDIU(18, 0, 30),    // $s2 = limit = 30
+        ADDIU(19, 0, 0),     // $s3 = accumulator
+        // loop (idx 6):
+        JAL_OP(kFnB),
+        OR(4, 17, 0),
+        ADDU(19, 19, 2),
+        SLL(8, 17, 2),
+        ADDU(8, 8, 16),
+        SW(2, 0, 8),
+        ADDIU(17, 17, 1),
+        BNE(17, 18, -8), // back to idx 6
+        NOP(),
+
+        // Execute SMC function before patching
+        JAL_OP(kSmcPage),
+        ADDIU(4, 0, 5),
+        SW(2, 128, 16), // expect 15
+
+        // Patch kSmcPage[0] via KSEG0 to ADDIU $v0, $a0, 99
+        LUI(8, static_cast<uint16_t>(kSmcPage >> 16)),
+        ORI(8, 8, static_cast<uint16_t>(kSmcPage & 0xFFFFu)),
+        LUI(9, static_cast<uint16_t>(ADDIU(2, 4, 99) >> 16)),
+        ORI(9, 9, static_cast<uint16_t>(ADDIU(2, 4, 99) & 0xFFFFu)),
+        SW(9, 0, 8),
+        JAL_OP(kSmcPage),
+        ADDIU(4, 0, 5),
+        SW(2, 132, 16), // expect 104
+
+        // Execute via KSEG1 alias (0xA0006000) so the alias page is also compiled,
+        // then patch via KSEG1 and call via KSEG0 to test cross-alias invalidation!
+        LUI(8, static_cast<uint16_t>((kSmcPage | 0x20000000u) >> 16)),
+        ORI(8, 8, static_cast<uint16_t>(kSmcPage & 0xFFFFu)),
+        JALR(31, 8),
+        ADDIU(4, 0, 5),
+        SW(2, 136, 16), // expect 104
+
+        LUI(8, static_cast<uint16_t>((kSmcPage | 0x20000000u) >> 16)),
+        ORI(8, 8, static_cast<uint16_t>(kSmcPage & 0xFFFFu)),
+        LUI(9, static_cast<uint16_t>(ADDIU(2, 4, 200) >> 16)),
+        ORI(9, 9, static_cast<uint16_t>(ADDIU(2, 4, 200) & 0xFFFFu)),
+        SW(9, 0, 8),
+        JAL_OP(kSmcPage),
+        ADDIU(4, 0, 5),
+        SW(2, 140, 16), // expect 205
+
+        // Read $ra as clean register via ADDU, then BGEZAL reading updated $ra in delay slot
+        ADDU(20, 31, 0),
+        BGEZAL(0, 2),
+        ADDU(21, 31, 0), // delay slot MUST see the new link address!
+        ADDIU(22, 0, 123),
+        SW(21, 144, 16),
+        // Normalize $ra to 32-bit sign-extended (PureInterp doesn't sign-extend $ra on BGEZAL)
+        ADDU(31, 31, 0),
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent(
+        {
+            {kEntryAddr, main_code},
+            {kFnA, fn_a},
+            {kFnB, fn_b},
+            {kFnC, fn_c},
+            {kFnD, fn_d},
+            {kSmcPage, smc_fn},
+        },
+        tcfg);
+}
+
+TEST_CASE("x64 dynarec matches interpreter on ALU, shifts, 32/64-bit bitwise, SLT, and likely branches", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    // Not-taken likely branches intentionally advance Count by 1 fewer instruction in dynarec.
+    tcfg.check_count_vs_interp = false;
+    // Include tricky 64-bit values alongside 32-bit sign-extended values.
+    tcfg.initial_reg[4] = static_cast<int64_t>(0x0000000080000000ULL); // $a0: positive 64-bit, bit 31 = 1
+    tcfg.initial_reg[5] = static_cast<int64_t>(0xFFFFFFFF80000000ULL); // $a1: INT32_MIN sign-extended
+    tcfg.initial_reg[6] = static_cast<int64_t>(0x0000000100000001ULL); // $a2: high=1, low=1
+    tcfg.initial_reg[7] = static_cast<int64_t>(0x0000000180000000ULL); // $a3: high=1, low=0x80000000
+
+    std::vector<uint32_t> code = {
+        // LUI + ORI + XORI + OR-as-move on 32-bit values
+        LUI(8, 0x8033),
+        ORI(8, 8, 0xB170),
+        XORI(9, 8, 0x5A5A),
+        ORI(10, 0, 0x1234),
+        XORI(11, 0, 0xABCD),
+        OR(12, 8, 0),  // move
+        AND(13, 8, 9), // 32-bit & 32-bit
+        OR(14, 8, 10),
+        XOR(15, 9, 11),
+        NOR(16, 8, 10),
+        NOR(17, 0, 0),
+
+        // Same ops on true 64-bit registers ($a0..$a3)
+        ORI(18, 4, 0x00FF),  // must preserve high=0!
+        XORI(19, 6, 0x00FF), // must preserve high=1!
+        AND(20, 6, 7),
+        OR(21, 4, 5),
+        XOR(22, 4, 7),
+        NOR(23, 6, 7),
+
+        // Shifts including sa=0 and rt=$zero
+        SLL(24, 4, 0), // sign-extends low 32 bits of $a0 -> 0xFFFFFFFF80000000!
+        SRL(25, 8, 0),
+        SRA(25, 8, 4),
+        SLL(27, 0, 5),
+
+        // SLT / SLTU / SLTI / SLTIU on 32-bit sign-extended values
+        LUI(28, 0x8001),
+        SLT(2, 8, 9),
+        SW(2, 0, 28),
+        SLTU(2, 8, 9),
+        SW(2, 4, 28),
+        SLTI(2, 8, -1),
+        SW(2, 8, 28),
+        SLTIU(2, 8, -1),
+        SW(2, 12, 28),
+        SLTI(2, 10, 0x1235),
+        SW(2, 16, 28),
+        SLTIU(2, 10, -1),
+        SW(2, 20, 28),
+
+        // SLT / SLTU / SLTI / SLTIU on true 64-bit values (including same-high, opposite bit-31!)
+        SLT(2, 6, 7),
+        SW(2, 24, 28),
+        SLT(2, 7, 6),
+        SW(2, 28, 28),
+        SLTU(2, 6, 7),
+        SW(2, 32, 28),
+        SLTU(2, 7, 6),
+        SW(2, 36, 28),
+        SLTIU(2, 4, -1),
+        SW(2, 40, 28),
+        SLTIU(2, 5, -1),
+        SW(2, 44, 28),
+        SLT(2, 5, 4),
+        SW(2, 48, 28),
+        SLT(2, 4, 5),
+        SW(2, 52, 28),
+        // $zero operand edge cases for SLT/SLTU/SLTI/SLTIU
+        SLT(2, 0, 8),
+        SW(2, 56, 28),
+        SLT(2, 8, 0),
+        SW(2, 60, 28),
+        SLTU(2, 0, 8),
+        SW(2, 64, 28),
+        SLTU(2, 8, 0),
+        SW(2, 68, 28),
+        SLTI(2, 0, -5),
+        SW(2, 72, 28),
+        SLTI(2, 0, 5),
+        SW(2, 76, 28),
+        SLTIU(2, 0, -5),
+        SW(2, 80, 28),
+        SLTIU(2, 0, 0),
+        SW(2, 84, 28),
+
+        // Branch likely (BEQL / BNEL) both taken and not-taken (delay slot annulment)
+        ADDIU(3, 0, 100),
+        BEQL(10, 10, 2), // taken: executes delay slot (+10)
+        ADDIU(3, 3, 10),
+        ADDIU(3, 3, 1000), // skipped
+        BNEL(10, 10, 2),   // NOT taken: annuls delay slot!
+        ADDIU(3, 3, 2000), // annulled!
+        ADDIU(3, 3, 5),    // executed -> $v1 = 115
+        SW(3, 88, 28),
+    };
+    append_halt(code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec matches interpreter on COP1 arithmetic, converts, compares, and live GPRs", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+
+    auto f32_bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+    auto d64_hi = [](double d) { return static_cast<uint32_t>(std::bit_cast<uint64_t>(d) >> 32); };
+    auto d64_lo = [](double d) { return static_cast<uint32_t>(std::bit_cast<uint64_t>(d) & 0xFFFFFFFFu); };
+
+    // N64 big-endian double in uint32_t rdram[]: high word at +0, low word at +4.
+    const double d0 = 3.75;
+    const double d1 = -1.5;
+    const double d2 = 9.0;
+    const double d_nan = std::bit_cast<double>(0x7FF8000000000001ULL);
+    const float f_nan = std::bit_cast<float>(0x7FC00001u);
+
+    tcfg.initial_data = {{
+        0x80010000u,
+        {
+            f32_bits(2.5f),
+            f32_bits(-4.25f),
+            f32_bits(16.0f),
+            f32_bits(f_nan),
+            d64_hi(d0),
+            d64_lo(d0),
+            d64_hi(d1),
+            d64_lo(d1),
+            d64_hi(d2),
+            d64_lo(d2),
+            d64_hi(d_nan),
+            d64_lo(d_nan),
+            0xFFFFFFF9u, // -7 (int32)
+            0x00000000u,
+            0x00000000u,
+            0x0000002Au, // +42 (int64)
+        },
+    }};
+
+    std::vector<uint32_t> code = {
+        // Keep $s0 (input base), $s1 (output base), $s2/$s3/$s4 (live dirty GPRs) across ALL COP1 ops!
+        LUI(16, 0x8001),
+        ORI(17, 16, 0x0100),
+        ADDIU(18, 0, 111),
+        ADDIU(19, 0, 222),
+        ADDIU(20, 0, 333),
+
+        // Single-precision loads, arithmetic, sign ops, sqrt, mov, stores
+        LWC1(0, 0, 16),          // $f0 = 2.5f
+        LWC1(2, 4, 16),          // $f2 = -4.25f
+        LWC1(4, 8, 16),          // $f4 = 16.0f
+        LWC1(6, 12, 16),         // $f6 = NaN
+        FP_ADD(FMT_S, 8, 0, 2),  // $f8 = -1.75f
+        FP_SUB(FMT_S, 10, 0, 2), // $f10 = 6.75f
+        FP_MUL(FMT_S, 12, 0, 2), // $f12 = -10.625f
+        FP_DIV(FMT_S, 14, 4, 0), // $f14 = 6.4f
+        FP_SQRT(FMT_S, 16, 4),   // $f16 = 4.0f
+        FP_ABS(FMT_S, 18, 2),    // $f18 = 4.25f
+        FP_NEG(FMT_S, 20, 0),    // $f20 = -2.5f
+        FP_MOV(FMT_S, 22, 12),   // $f22 = -10.625f
+        SWC1(8, 0, 17),
+        SWC1(10, 4, 17),
+        SWC1(12, 8, 17),
+        SWC1(14, 12, 17),
+        SWC1(16, 16, 17),
+        SWC1(18, 20, 17),
+        SWC1(20, 24, 17),
+        SWC1(22, 28, 17),
+
+        // Double-precision loads, arithmetic, sign ops, sqrt, mov, stores
+        LDC1(1, 16, 16),         // $f1 = 3.75
+        LDC1(3, 24, 16),         // $f3 = -1.5
+        LDC1(5, 32, 16),         // $f5 = 9.0
+        LDC1(7, 40, 16),         // $f7 = NaN
+        FP_ADD(FMT_D, 9, 1, 3),  // 2.25
+        FP_SUB(FMT_D, 11, 1, 3), // 5.25
+        FP_MUL(FMT_D, 13, 1, 3), // -5.625
+        FP_DIV(FMT_D, 15, 5, 1), // 2.4
+        FP_SQRT(FMT_D, 17, 5),   // 3.0
+        FP_ABS(FMT_D, 19, 3),    // 1.5
+        FP_NEG(FMT_D, 21, 1),    // -3.75
+        FP_MOV(FMT_D, 23, 13),   // -5.625
+        SDC1(9, 32, 17),
+        SDC1(11, 40, 17),
+        SDC1(13, 48, 17),
+        SDC1(15, 56, 17),
+        SDC1(17, 64, 17),
+        SDC1(19, 72, 17),
+        SDC1(21, 80, 17),
+        SDC1(23, 88, 17),
+
+        // Conversions (.S <-> .D <-> .W <-> .L and ROUND/TRUNC/CEIL/FLOOR)
+        FP_CVT_D(FMT_S, 24, 2),    // double(-4.25f)
+        FP_CVT_S(FMT_D, 25, 11),   // float(5.25)
+        FP_ROUND_W(FMT_S, 26, 8),  // round(-1.75f) = -2
+        FP_TRUNC_W(FMT_S, 27, 8),  // trunc(-1.75f) = -1
+        FP_CEIL_W(FMT_S, 28, 8),   // ceil(-1.75f) = -1
+        FP_FLOOR_W(FMT_S, 29, 8),  // floor(-1.75f) = -2
+        FP_ROUND_W(FMT_D, 30, 13), // round(-5.625) = -6
+        FP_FLOOR_L(FMT_D, 31, 13), // floor(-5.625) = -6 (int64)
+        LWC1(24, 48, 16),          // -7
+        FP_CVT_S(FMT_W, 24, 24),   // -7.0f
+        LDC1(25, 56, 16),          // +42 (int64)
+        FP_CVT_D(FMT_L, 25, 25),   // 42.0
+        SWC1(24, 96, 17),
+        SDC1(25, 104, 17),
+
+        // Transfers MFC1 / MTC1 / DMFC1 / DMTC1 / CFC1 / CTC1 while GPRs remain live
+        MFC1(8, 26),
+        MTC1(18, 26),
+        MFC1(9, 26),
+        DMFC1(10, 31),
+        DMTC1(10, 27),
+        CFC1(11, 31),
+        ADDIU(12, 0, 2), // RM = ceil
+        CTC1(12, 31),
+        FP_CVT_W(FMT_S, 28, 8), // ceil(-1.75f) = -1 using FCR31 rounding
+        CTC1(0, 31),            // restore RM = nearest
+        MFC1(13, 28),
+
+        // FP comparisons (.S and .D, ordered and unordered/NaN) + BC1T/BC1F/BC1TL/BC1FL
+        ADDIU(14, 0, 0), // bitmask of compare outcomes
+        // C.LT.S (2.5 < -4.25 -> false)
+        FP_CMP(FMT_S, 0, 2, 0x0C),
+        BC1F(2),
+        NOP(),
+        ORI(14, 14, 0x001),
+        // C.LT.S (-4.25 < 2.5 -> true)
+        FP_CMP(FMT_S, 2, 0, 0x0C),
+        BC1T(2),
+        NOP(),
+        ORI(14, 14, 0x002),
+        // C.EQ.S (NaN == NaN -> false!)
+        FP_CMP(FMT_S, 6, 6, 0x02),
+        BC1F(2),
+        NOP(),
+        ORI(14, 14, 0x004),
+        // C.UEQ.S (NaN ueq 2.5 -> true!)
+        FP_CMP(FMT_S, 6, 0, 0x03),
+        BC1T(2),
+        NOP(),
+        ORI(14, 14, 0x008),
+        // C.OLT.S (NaN olt 2.5 -> false!)
+        FP_CMP(FMT_S, 6, 0, 0x04),
+        BC1F(2),
+        NOP(),
+        ORI(14, 14, 0x010),
+        // C.ULT.S (NaN ult 2.5 -> true!)
+        FP_CMP(FMT_S, 6, 0, 0x05),
+        BC1T(2),
+        NOP(),
+        ORI(14, 14, 0x020),
+        // C.OLE.D (3.75 <= 3.75 -> true!)
+        FP_CMP(FMT_D, 1, 1, 0x06),
+        BC1T(2),
+        NOP(),
+        ORI(14, 14, 0x040),
+        // C.OLE.D (NaN <= 3.75 -> false!)
+        FP_CMP(FMT_D, 7, 1, 0x06),
+        BC1F(2),
+        NOP(),
+        ORI(14, 14, 0x080),
+        // C.ULE.D (NaN <= 3.75 -> true!)
+        FP_CMP(FMT_D, 7, 1, 0x07),
+        BC1TL(2),
+        ORI(14, 14, 0x100), // executes in BC1TL delay slot!
+        ORI(14, 14, 0x200), // skipped!
+        // C.UN.D (3.75 un -1.5 -> false!)
+        FP_CMP(FMT_D, 1, 3, 0x01),
+        BC1FL(2),
+        ORI(14, 14, 0x400), // executes in BC1FL delay slot!
+        ORI(14, 14, 0x800), // skipped!
+
+        // Verify live GPRs survived all COP1 ops intact!
+        ADDU(15, 18, 19),
+        ADDU(15, 15, 20), // 111 + 222 + 333 = 666
+        SW(15, 112, 17),
+        SW(14, 116, 17),
+    };
+    append_halt(code, kEntryAddr);
+
+    SECTION("fast_memory = true")
+    {
+        tcfg.fast_memory = true;
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+    SECTION("fast_memory = false")
+    {
+        tcfg.fast_memory = false;
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec matches interpreter on FP exception emulation normal and denormal paths", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.float_exception_emulation = true;
+
+    auto f32_bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+    tcfg.initial_data = {{
+        0x80010000u,
+        {
+            f32_bits(1.0e-20f),
+            f32_bits(-1.0e-20f), // product = -1e-40 -> denormal -> flushed to -0.0f!
+            f32_bits(3.5f),
+            f32_bits(-2.0f),
+        },
+    }};
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        ADDIU(17, 0, 777),
+        LWC1(0, 0, 16),
+        LWC1(2, 4, 16),
+        LWC1(4, 8, 16),
+        LWC1(6, 12, 16),
+        FP_MUL(FMT_S, 8, 0, 2),  // denormal result -> flushed to -0.0f
+        FP_ADD(FMT_S, 10, 4, 6), // 1.5f
+        FP_ABS(FMT_S, 12, 6),    // 2.0f
+        FP_NEG(FMT_S, 14, 4),    // -3.5f
+        SWC1(8, 16, 16),
+        SWC1(10, 20, 16),
+        SWC1(12, 24, 16),
+        SWC1(14, 28, 16),
+        SW(17, 32, 16),
+    };
+    append_halt(code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec matches interpreter on multi-page FP matrix-vector kernel and vr_recompile", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 128;
+
+    auto f32_bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+
+    // 4x4 matrix at 0x80010000 and 4-element vector at 0x80010040; output vector at 0x80010080.
+    std::vector<uint32_t> data(32, 0);
+    for (int i = 0; i < 16; ++i) data[i] = f32_bits(static_cast<float>((i % 5) - 2) * 0.5f + 0.25f);
+    for (int i = 0; i < 4; ++i) data[16 + i] = f32_bits(static_cast<float>(i + 1) * 1.25f);
+    tcfg.initial_data = {{0x80010000u, data}};
+
+    // Place dot4 on page 0x80002000 and scale_accum on page 0x80003000 to exercise
+    // hot cross-page calls, returns, live GPRs across COP1 ops, and branchless FP compares.
+    constexpr uint32_t kDot4 = 0x80002000u;
+    constexpr uint32_t kScaleAccum = 0x80003000u;
+
+    // dot4($a0 = row_ptr, $a1 = vec_ptr) -> $f0 = dot product, preserves live loop GPRs
+    std::vector<uint32_t> dot4 = {
+        MTC1(0, 0),     // $f0 = 0.0f
+        ADDIU(8, 0, 4), // $t0 = 4
+        // loop (idx 2):
+        LWC1(2, 0, 4), // $f2 = *row_ptr
+        LWC1(4, 0, 5), // $f4 = *vec_ptr
+        FP_MUL(FMT_S, 6, 2, 4),
+        FP_ADD(FMT_S, 0, 0, 6),
+        ADDIU(4, 4, 4),
+        ADDIU(5, 5, 4),
+        ADDIU(8, 8, -1),
+        BNE(8, 0, -8), // back to idx 2
+        NOP(),
+        JR(31),
+        NOP(),
+    };
+
+    // scale_accum($a0 = mat, $a1 = vec, $a2 = out, $a3 = iters):
+    // loops across pages, clamps negative dot products to 0 via C.LT.S + BC1F
+    std::vector<uint32_t> scale_accum = {
+        ADDIU(29, 29, -32),
+        SW(31, 0, 29),
+        SW(16, 4, 29),
+        SW(17, 8, 29),
+        SW(18, 12, 29),
+        SW(19, 16, 29),
+        OR(16, 4, 0), // $s0 = mat
+        OR(17, 5, 0), // $s1 = vec
+        OR(18, 6, 0), // $s2 = out
+        OR(19, 7, 0), // $s3 = iters
+        MTC1(0, 12),  // $f12 = 0.0f
+        // outer_loop (idx 11):
+        ADDIU(20, 0, 0), // $s4 = row = 0
+        ADDIU(21, 0, 4), // $s5 = 4
+        // row_loop (idx 13):
+        SLL(8, 20, 4),
+        ADDU(4, 16, 8),
+        OR(5, 17, 0),
+        JAL_OP(kDot4),
+        NOP(),
+        FP_CMP(FMT_S, 0, 12, 0x0C), // C.LT.S $f0, 0.0f
+        BC1F(2),
+        NOP(),
+        FP_ABS(FMT_S, 0, 0),
+        SLL(9, 20, 2),
+        ADDU(9, 18, 9),
+        SWC1(0, 0, 9),
+        ADDIU(20, 20, 1),
+        BNE(20, 21, -14), // back to idx 13
+        NOP(),
+        ADDIU(19, 19, -1),
+        BNE(19, 0, -19), // back to idx 11
+        NOP(),
+        LW(19, 16, 29),
+        LW(18, 12, 29),
+        LW(17, 8, 29),
+        LW(16, 4, 29),
+        LW(31, 0, 29),
+        JR(31),
+        ADDIU(29, 29, 32),
+    };
+
+    std::vector<uint32_t> main_code = {
+        LUI(29, 0x8001),
+        ORI(29, 29, 0x4000),
+        LUI(4, 0x8001),
+        ORI(5, 4, 0x0040),
+        ORI(6, 4, 0x0080),
+        ADDIU(7, 0, 50), // 50 iterations * 4 rows = 200 cross-page calls & returns
+        JAL_OP(kScaleAccum),
+        NOP(),
+        // Also exercise integer checksum over the output words
+        LUI(8, 0x8001),
+        ORI(8, 8, 0x0080),
+        LW(9, 0, 8),
+        LW(10, 4, 8),
+        LW(11, 8, 8),
+        LW(12, 12, 8),
+        XOR(13, 9, 10),
+        XOR(13, 13, 11),
+        XOR(13, 13, 12),
+        SW(13, 16, 8),
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent(
+        {
+            {kEntryAddr, main_code},
+            {kDot4, dot4},
+            {kScaleAccum, scale_accum},
+        },
+        tcfg);
+}
+
+TEST_CASE("x64 dynarec handles COP1 unusable exception and interrupt delivery across branches", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+
+    // General exception vector at 0x80000180: records Cause/EPC and dirty GPRs ($s0/$s1)
+    // that were live across the faulting COP1 instruction, then halts cleanly.
+    constexpr uint32_t kExcVector = 0x80000180u;
+    std::vector<uint32_t> exc_handler = {
+        LUI(8, 0x8001),
+        SW(16, 0, 8), // $s0 must have been written back by raise_cop1_unusable slow path!
+        SW(17, 4, 8), // $s1 must have been written back!
+    };
+    append_halt(exc_handler, kExcVector);
+
+    // Disable CU1 via MTC0 Status = 0, leave dirty GPRs $s0/$s1 live in cache, then run ADD.S.
+    constexpr uint32_t MTC0_STATUS = mips_r(16, 4, 9, 12, 0, 0); // mtc0 $t1, Status
+    std::vector<uint32_t> main_code = {
+        ADDIU(9, 0, 0),
+        MTC0_STATUS,
+        ADDIU(16, 0, 1234),     // dirty in regcache!
+        ADDIU(17, 0, 5678),     // dirty in regcache!
+        FP_ADD(FMT_S, 0, 0, 2), // must trap to 0x80000180 with $s0=1234, $s1=5678 visible!
+        ADDIU(16, 0, 9999),     // must NOT execute
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, main_code}, {kExcVector, exc_handler}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 8;
+
+    // Schedule a halt on an MMIO write that sets stop=true and next_interrupt=Count()+32
+    // (without calling dynarec_stop immediately), then execute a dirty ADDIU right before J_IDLE.
+    // The idle jump advances Count and triggers gen_interrupt -> dynarec_stop; the dirty GPR
+    // cached in EAX must survive intact rather than being clobbered with next_interrupt - Count.
+    constexpr uint32_t kArmStopPage = 0xBF01u;
+    const uint32_t idle_addr = kEntryAddr + 4u * 4u;
+    std::vector<uint32_t> code = {
+        LUI(26, kArmStopPage),
+        SW(0, 0, 26),        // arms stop + sets next_interrupt = Count() + 32
+        ADDIU(8, 0, 0x1234), // dirty $t0 allocated in EAX right before J_IDLE
+        ADDIU(9, 0, 0x5678), // dirty $t1
+        J_OP(idle_addr),     // compiles as J_IDLE (self-loop with NOP delay slot)
+        NOP(),
+    };
+
+    // Run dynarec directly with custom MMIO handler to verify $t0/$t1 aren't clobbered.
+    env.cfg.float_exception_emulation = 0;
+    env.cfg.is_compiled_jump_enabled = 1;
+    Core::R4300::free_blocks();
+    Core::Memory::init();
+    Core::R4300::g_state.writemem[kArmStopPage] = []() {
+        Core::R4300::g_state.stop = true;
+        Core::R4300::g_state.next_interrupt = Core::R4300::Count() + 32;
+    };
+    std::memset(Core::R4300::g_state.rdram, 0, 0x40000);
+    std::memset(Core::R4300::g_state.SP_DMEM, 0, sizeof(Core::R4300::g_state.SP_DMEM));
+    for (uint32_t i = 0; i < 32; ++i)
+    {
+        Core::R4300::g_state.reg[i] = 0;
+        Core::R4300::g_state.reg_cop0[i] = 0;
+    }
+    Core::R4300::Status() = 0x34000000;
+    Core::R4300::Count() = 0x1000;
+    Core::R4300::g_state.delay_slot = 0;
+    Core::R4300::g_state.skip_jump = 0;
+    Core::R4300::g_state.dynarec_interp = false;
+    Core::R4300::g_state.stop = false;
+    Core::R4300::g_state.fast_memory = true;
+    Core::R4300::g_state.interpcore = false;
+    Core::R4300::g_state.dynacore = 1;
+    Core::Interrupt::init();
+    Core::R4300::g_state.next_interrupt = 0x70000000u;
+
+    const std::array<uint32_t, 4> boot = {
+        LUI(26, static_cast<uint16_t>(kEntryAddr >> 16)),
+        ORI(26, 26, static_cast<uint16_t>(kEntryAddr & 0xFFFFu)),
+        JR(26),
+        XOR(26, 26, 26),
+    };
+    for (size_t i = 0; i < boot.size(); ++i) Core::R4300::g_state.SP_DMEM[(0x40 / 4) + i] = boot[i];
+    const uint32_t word_base = (kEntryAddr & 0x7FFFFFu) >> 2;
+    for (size_t i = 0; i < code.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = code[i];
+
+    Core::R4300::init_blocks();
+    Core::R4300::g_state.last_addr = 0xa4000040;
+    Core::Dynarec::start();
+    Core::R4300::free_blocks();
+
+    CHECK(Core::R4300::g_state.reg[8] == 0x1234);
+    CHECK(Core::R4300::g_state.reg[9] == 0x5678);
+}
+
+TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, SMC, and subblocks", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 32;
+
+    constexpr uint32_t kPage1 = kEntryAddr;         // 0x80001000 (caller)
+    constexpr uint32_t kPage1Sub = 0x80001800u;     // second subblock in caller page
+    constexpr uint32_t kPage1EndLoop = 0x80001FF0u; // ends with branch at 0x80001FFC
+    constexpr uint32_t kPage2 = 0x80002000u;        // target page with mid-block need_map entry
+    constexpr uint32_t kPage2Entry = 0x80002010u;   // mid-block entry (after live reg defs)
+    constexpr uint32_t kPage2Sub = 0x80002800u;     // second subblock in target page
+    constexpr uint32_t kPage3Smc = 0x80003000u;     // SMC target page (KSEG0 + KSEG1 alias)
+    constexpr uint32_t kPage4Branch = 0x80004000u;  // cross-page conditional branch target
+
+    auto branch_off = [](uint32_t from_addr, uint32_t to_addr) -> int16_t {
+        return static_cast<int16_t>(static_cast<int32_t>(to_addr - (from_addr + 4u)) >> 2);
+    };
+
+    // Page 2: starts at 0x80002000 (also serves as delay slot for branch at 0x80001FFC!).
+    // 0x80002000: ADDIU $s3, $s3, 1     (harmless delay slot + live $s3)
+    // 0x80002004: ADDIU $t4, $s0, 3     (caches $s0 and $t4)
+    // 0x80002008: ADDIU $t5, $t4, 5
+    // 0x8000200C: ADDIU $s1, $s1, 10
+    // 0x80002010: ADDIU $s1, $s1, 7     <-- kPage2Entry: jumping here tests need_map / jump_wrapper
+    // 0x80002014: ADDU  $s1, $s1, $t4   (uses $t4 from regcache if entered from 0x80002000!)
+    // 0x80002018: JR    $ra
+    // 0x8000201C: ADDIU $s2, $s2, 1
+    std::vector<uint32_t> page2 = {
+        ADDIU(19, 19, 1),
+        ADDIU(12, 16, 3),
+        ADDIU(13, 12, 5),
+        ADDIU(17, 17, 10),
+        ADDIU(17, 17, 7),
+        ADDU(17, 17, 12),
+        JR(31),
+        ADDIU(18, 18, 1),
+    };
+
+    // Second subblock in Page 2 (at 0x80002800): triggers dynarec_begin_block on Page 2
+    // while links into Page 2 are active.
+    std::vector<uint32_t> page2_sub = {
+        ADDIU(17, 17, 100),
+        JR(31),
+        ADDIU(18, 18, 2),
+    };
+
+    // Page 3 (0x80003000): self-modified via KSEG0 and later via KSEG1 alias (0xA0003000).
+    std::vector<uint32_t> page3_smc = {
+        ADDIU(20, 20, 1), // patched to ADDIU $s4, $s4, 17 (KSEG0), then ADDIU $s4, $s4, 257 (KSEG1)
+        JR(31),
+        ADDIU(20, 20, 2),
+    };
+
+    // Page 4 (0x80004000): cross-page branch target, jumps back to caller continuation via J_OUT.
+    std::vector<uint32_t> page4_branch;
+    // Filled after we know main's return label.
+
+    // Second subblock in Page 1 (at 0x80001800): triggers dynarec_begin_block on Page 1
+    // while links originating from Page 1 are active.
+    std::vector<uint32_t> page1_sub = {
+        ADDIU(21, 21, 55),
+        JR(31),
+        ADDIU(21, 21, 5),
+    };
+
+    // Page 1 end (0x80001FF0..0x80001FFC): loop ending with BNE_OUT at 0x80001FFC (page end - 4)
+    // whose delay slot is 0x80002000 (ADDIU $s3, $s3, 1) and whose target is 0x80001FF0 (same page!).
+    std::vector<uint32_t> page1_end = {
+        ADDIU(22, 22, -1),                                  // 0x80001FF0: $s6--
+        ADDIU(23, 23, 3),                                   // 0x80001FF4: $s7 += 3
+        NOP(),                                              // 0x80001FF8
+        BNE(22, 0, branch_off(0x80001FFCu, kPage1EndLoop)), // 0x80001FFC: BNE_OUT to 0x80001FF0
+    };
+
+    // Main code on Page 1 (0x80001000):
+    // $s0 (16) = loop counter, $s1 (17)..$s7 (23) = accumulators, $t0 (8) = result base 0x80010000.
+    std::vector<uint32_t> main_code;
+    auto cur_addr = [&]() -> uint32_t { return kPage1 + static_cast<uint32_t>(main_code.size()) * 4u; };
+
+    main_code.push_back(LUI(8, 0x8001));
+    main_code.push_back(ADDIU(16, 0, 12)); // $s0 = 12 iterations
+    main_code.push_back(ADDIU(12, 0, 9));  // $t4 = 9 (known value for mid-block entry)
+
+    // Set FCR31 condition bit true (1.0 == 1.0) so BC1T_OUT is taken.
+    main_code.push_back(LUI(9, 0x3F80));
+    main_code.push_back(MTC1(9, 0));
+    main_code.push_back(FP_CMP(FMT_S, 0, 0, 2)); // C.EQ.S $f0, $f0 -> true
+
+    const uint32_t loop_top = cur_addr();
+    // 1. JAL_OUT to Page 2 start (compiles Page 2 on iter 1, links on iter 2, direct E9 on iters 3..12)
+    main_code.push_back(JAL_OP(kPage2));
+    main_code.push_back(ADDIU(17, 17, 1));
+    // 2. JAL_OUT to mid-block entry kPage2Entry (need_map == true -> jump_wrapper)
+    main_code.push_back(JAL_OP(kPage2Entry));
+    main_code.push_back(NOP());
+    // 3. JAL_OUT to Page 3 SMC target
+    main_code.push_back(JAL_OP(kPage3Smc));
+    main_code.push_back(NOP());
+
+    // 4. Cross-page BC1T_OUT to Page 4 (which J_OUTs right back to after_bc1t)
+    const uint32_t bc1t_addr = cur_addr();
+    main_code.push_back(BC1T(branch_off(bc1t_addr, kPage4Branch)));
+    main_code.push_back(ADDIU(21, 21, 1));
+    const uint32_t after_bc1t = cur_addr();
+
+    // 5. On iteration 8: trigger subblock compilation in Page 1 and Page 2 (unlinks active links!)
+    main_code.push_back(ADDIU(9, 0, 8));
+    main_code.push_back(BNE(16, 9, 5));
+    main_code.push_back(NOP());
+    main_code.push_back(JAL_OP(kPage1Sub)); // same-page subblock in caller page
+    main_code.push_back(NOP());
+    main_code.push_back(JAL_OP(kPage2Sub)); // cross-page subblock in target page
+    main_code.push_back(NOP());
+
+    // 6. On iteration 6: KSEG0 SMC on Page 3 while JAL_OUT kPage3Smc is directly linked!
+    const uint32_t smc_word1 = ADDIU(20, 20, 17);
+    main_code.push_back(ADDIU(9, 0, 6));
+    main_code.push_back(BNE(16, 9, 5));
+    main_code.push_back(NOP());
+    main_code.push_back(LUI(10, 0x8000));
+    main_code.push_back(LUI(11, static_cast<uint16_t>(smc_word1 >> 16)));
+    main_code.push_back(ORI(11, 11, static_cast<uint16_t>(smc_word1 & 0xFFFFu)));
+    main_code.push_back(SW(11, 0x3000, 10));
+
+    // 7. On iteration 3: second KSEG0 SMC on Page 3 after re-linking to verify repeated invalidation/re-link.
+    const uint32_t smc_word2 = ADDIU(20, 20, 257);
+    main_code.push_back(ADDIU(9, 0, 3));
+    main_code.push_back(BNE(16, 9, 5));
+    main_code.push_back(NOP());
+    main_code.push_back(LUI(10, 0x8000));
+    main_code.push_back(LUI(11, static_cast<uint16_t>(smc_word2 >> 16)));
+    main_code.push_back(ORI(11, 11, static_cast<uint16_t>(smc_word2 & 0xFFFFu)));
+    main_code.push_back(SW(11, 0x3000, 10));
+
+    // Loop decrement + repeat
+    main_code.push_back(ADDIU(16, 16, -1));
+    const uint32_t loop_bne = cur_addr();
+    main_code.push_back(BNE(16, 0, branch_off(loop_bne, loop_top)));
+    main_code.push_back(NOP());
+
+    // 8. Exercise page-end branch at 0x80001FFC (4 iterations via BNE_OUT, then falls into kPage2 which JRs to $ra).
+    main_code.push_back(ADDIU(22, 0, 4));
+    main_code.push_back(JAL_OP(kPage1EndLoop));
+    main_code.push_back(NOP());
+
+    // Store all accumulators to RDRAM for verification.
+    main_code.push_back(SW(17, 0, 8));
+    main_code.push_back(SW(18, 4, 8));
+    main_code.push_back(SW(19, 8, 8));
+    main_code.push_back(SW(20, 12, 8));
+    main_code.push_back(SW(21, 16, 8));
+    main_code.push_back(SW(22, 20, 8));
+    main_code.push_back(SW(23, 24, 8));
+    append_halt(main_code, kPage1);
+
+    page4_branch = {
+        ADDIU(21, 21, 11),
+        J_OP(after_bc1t),
+        ADDIU(21, 21, 2),
+    };
+
+    env.verify_equivalent(
+        {
+            {kPage1, main_code},
+            {kPage1Sub, page1_sub},
+            {kPage1EndLoop, page1_end},
+            {kPage2, page2},
+            {kPage2Sub, page2_sub},
+            {kPage3Smc, page3_smc},
+            {kPage4Branch, page4_branch},
+        },
+        tcfg);
+
+    // Separate KSEG1-alias SMC check (vs CachedInterp; PureInterp does not fetch KSEG1):
+    // Compile both 0xA0003000 and 0x80003000, link JAL_OUT 0x80003000, then overwrite via 0xA0003000
+    // so only invalid_code[0xA0003] is set; the linked 0x80003000 site must detect the alias invalidation.
+    {
+        DynarecTestConfig alias_cfg;
+        alias_cfg.check_pure_interp = false;
+        alias_cfg.rdram_check_base = 0x00010000u;
+        alias_cfg.rdram_check_words = 8;
+
+        constexpr uint32_t kKseg0Fn = 0x80003000u;
+        const uint32_t patched_add = ADDIU(17, 17, 77);
+
+        std::vector<uint32_t> fn = {
+            ADDIU(17, 17, 5),
+            JR(31),
+            NOP(),
+        };
+
+        std::vector<uint32_t> driver = {
+            LUI(8, 0x8001),
+            // Compile KSEG1 alias page first (via JR) so blocks[0xA0003]->block[0].ops != NOTCOMPILED.
+            LUI(9, 0xA000),
+            ORI(9, 9, 0x3000),
+            JALR(31, 9),
+            NOP(),
+            // Call KSEG0 target in a 6-iteration loop via JAL_OUT so the direct E9 link is hot,
+            // then on iter 3 write new code to KSEG1 0xA0003000.
+            ADDIU(16, 0, 6),
+        };
+        const uint32_t alias_loop = kEntryAddr + static_cast<uint32_t>(driver.size()) * 4u;
+        driver.push_back(JAL_OP(kKseg0Fn));
+        driver.push_back(NOP());
+        driver.push_back(ADDIU(9, 0, 3));
+        driver.push_back(BNE(16, 9, 5));
+        driver.push_back(NOP());
+        driver.push_back(LUI(10, 0xA000));
+        driver.push_back(LUI(11, static_cast<uint16_t>(patched_add >> 16)));
+        driver.push_back(ORI(11, 11, static_cast<uint16_t>(patched_add & 0xFFFFu)));
+        driver.push_back(SW(11, 0x3000, 10));
+        driver.push_back(ADDIU(16, 16, -1));
+        const uint32_t alias_bne = kEntryAddr + static_cast<uint32_t>(driver.size()) * 4u;
+        driver.push_back(BNE(16, 0, branch_off(alias_bne, alias_loop)));
+        driver.push_back(NOP());
+        driver.push_back(SW(17, 0, 8));
+        append_halt(driver, kEntryAddr);
+
+        env.verify_equivalent({{kEntryAddr, driver}, {kKseg0Fn, fn}}, alias_cfg);
+    }
+}
+
+TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via jump_wrapper", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 32;
+
+    // Seed input floats at 0x80010000: [2.0f, 3.0f, 5.0f, 7.0f].
+    tcfg.initial_data = {
+        {0x80010000u, {0x40000000u, 0x40400000u, 0x40A00000u, 0x40E00000u}},
+    };
+
+    constexpr uint32_t kExcVector = 0x80000180u;
+    constexpr uint32_t kFpBlock = 0x80002000u;
+    constexpr uint32_t MFC0_CAUSE = mips_r(16, 0, 27, 13, 0, 0);  // mfc0 $k1, Cause
+    constexpr uint32_t MFC0_EPC = mips_r(16, 0, 26, 14, 0, 0);    // mfc0 $k0, EPC
+    constexpr uint32_t MTC0_STATUS = mips_r(16, 4, 27, 12, 0, 0); // mtc0 $k1, Status
+    constexpr uint32_t ERET_OP = mips_r(16, 16, 0, 0, 0, 0x18);
+
+    // Exception handler: logs (EPC, Cause) to 0x80010040 + $s7*8, increments $s7,
+    // re-enables CU1 (Status = 0x34000000, clearing EXL), and resumes faulting instruction via ERET.
+    std::vector<uint32_t> exc_handler = {
+        LUI(26, 0x8001),
+        ORI(26, 26, 0x0040),
+        SLL(27, 23, 3), // $k1 = $s7 * 8
+        ADDU(25, 26, 27),
+        MFC0_EPC,
+        SW(26, 0, 25),
+        MFC0_CAUSE,
+        SW(27, 4, 25),
+        ADDIU(23, 23, 1),
+        LUI(27, 0x3400),
+        MTC0_STATUS, // re-enable CU1 + FR=1, clear EXL
+        ERET_OP,
+        NOP(),
+    };
+
+    // Target FP block at 0x80002000:
+    // +0x00: LWC1  $f0, 0($s0)     (inline CU1 check)
+    // +0x04: LWC1  $f2, 4($s0)     (deduplicated -> need_cop1_check=true)
+    // +0x08: ADD.S $f4, $f0, $f2   (deduplicated -> need_cop1_check=true) <-- mid-run jump target!
+    // +0x0C: MUL.S $f4, $f4, $f2   (deduplicated -> need_cop1_check=true)
+    // +0x10: C.EQ.S $f4, $f4       (deduplicated -> need_cop1_check=true)
+    // +0x14: BC1T  +2              (deduplicated -> jumps to +0x20)
+    // +0x18:   ADD.S $f4, $f4, $f0 (delay slot of BC1T, deduplicated!)
+    // +0x1C: ADDIU $s5, $s5, 999   (skipped by BC1T)
+    // +0x20: SWC1  $f4, 16($s0)    (after branch: inline CU1 check)
+    // +0x24: ADDIU $s5, $s5, 13    (non-COP1 -> resets cop1_checked!) <-- jump target with CU1=0!
+    // +0x28: MUL.S $f6, $f4, $f0   (must emit inline CU1 check, so ADDIU runs BEFORE MUL.S traps!)
+    // +0x2C: SWC1  $f6, 20($s0)    (deduplicated)
+    // +0x30: JR    $ra
+    // +0x34: NOP
+    std::vector<uint32_t> fp_block = {
+        LWC1(0, 0, 16),
+        LWC1(2, 4, 16),
+        FP_ADD(FMT_S, 4, 0, 2),
+        FP_MUL(FMT_S, 4, 4, 2),
+        FP_CMP(FMT_S, 4, 4, 2), // C.EQ.S -> true
+        BC1T(2),
+        FP_ADD(FMT_S, 4, 4, 0),
+        ADDIU(21, 21, 999),
+        SWC1(4, 16, 16),
+        ADDIU(21, 21, 13),
+        FP_MUL(FMT_S, 6, 4, 0),
+        SWC1(6, 20, 16),
+        JR(31),
+        NOP(),
+    };
+
+    constexpr uint32_t MTC0_STATUS_T1 = mips_r(16, 4, 9, 12, 0, 0); // mtc0 $t1, Status
+    std::vector<uint32_t> main_code = {
+        LUI(16, 0x8001), // $s0 = 0x80010000
+        // 1. Call full FP block with CU1=1 so all deduplicated sites & jump_wrappers are compiled.
+        JAL_OP(kFpBlock),
+        NOP(),
+        // 2. Disable CU1 and jump directly into deduplicated ADD.S at kFpBlock + 0x08 via JAL_OUT.
+        //    jump_wrapper must catch CU1=0 with EPC == kFpBlock + 0x08, handler re-enables CU1 + ERET.
+        ADDIU(9, 0, 0),
+        MTC0_STATUS_T1,
+        JAL_OP(kFpBlock + 0x08u),
+        NOP(),
+        // 3. Disable CU1 and jump via JALR directly into deduplicated MUL.S at kFpBlock + 0x0C.
+        ADDIU(9, 0, 0),
+        MTC0_STATUS_T1,
+        LUI(10, static_cast<uint16_t>(kFpBlock >> 16)),
+        ORI(10, 10, 0x000Cu),
+        JALR(31, 10),
+        NOP(),
+        // 4. Disable CU1 and jump to non-COP1 ADDIU at kFpBlock + 0x24:
+        //    ADDIU must execute ($s5 += 13) without trapping, then MUL.S at +0x28 must trap!
+        ADDIU(9, 0, 0),
+        MTC0_STATUS_T1,
+        JAL_OP(kFpBlock + 0x24u),
+        NOP(),
+        // Save $s5 (ADDIU counter) and $s7 (exception count) to RDRAM.
+        SW(21, 24, 16),
+        SW(23, 28, 16),
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, main_code}, {kFpBlock, fp_block}, {kExcVector, exc_handler}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec intra-block liveness and clean-first eviction preserve all live values", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 32;
+
+    // Seed clean read-only inputs $s0..$s7 (regs 16..23) with full 64-bit patterns.
+    tcfg.initial_reg[16] = 0x0000000112345678LL;
+    tcfg.initial_reg[17] = -0x0000000287654321LL;
+    tcfg.initial_reg[18] = 0x000000000FEDCBA9LL;
+    tcfg.initial_reg[19] = 0x7FFFFFFF80000001LL;
+    tcfg.initial_reg[20] = 0x0000000500000007LL;
+    tcfg.initial_reg[21] = 0x0000000000000005LL; // shift amount
+    tcfg.initial_reg[22] = 0x123456789ABCDEF0LL;
+    tcfg.initial_reg[23] = 0x0000000013579BDFLL;
+
+    // Straight-line high-register-pressure block mixing >14 distinct GPRs (exceeding the 9 host GPRs),
+    // clean read-only inputs, dead dirty 32-bit and 64-bit temps overwritten later, fixed-register ops
+    // (SLLV/MULT), mid-block jump entry, and branch delay-slot overwrite.
+    std::vector<uint32_t> code;
+    auto cur_addr = [&]() -> uint32_t { return kEntryAddr + static_cast<uint32_t>(code.size()) * 4u; };
+
+    // Loop twice so both full straight-line entry and mid-block jump entry are exercised.
+    code.push_back(ADDIU(4, 0, 2)); // $a0 = 2 iterations
+    const uint32_t loop_start = cur_addr();
+
+    // Create dirty temps $at(1), $v0(2), $v1(3), $t0(8)..$t7(15) that die before being overwritten.
+    code.push_back(ADDIU(1, 16, 11)); // $at = $s0 + 11 (dirty)
+    code.push_back(ADDU(2, 17, 1));   // $v0 = $s1 + $at ($at is read as 2nd op, then DEAD!)
+    code.push_back(DADDU(8, 16, 22)); // $t0 = dirty 64-bit value (will be DEAD after next use)
+    code.push_back(DADDU(9, 8, 17));  // $t1 = dirty 64-bit value ($t0 DEAD after this!)
+    code.push_back(SLLV(10, 2, 21));  // $t2 = $v0 << $s5 (uses ECX; forces eviction!)
+    code.push_back(XOR(11, 10, 18));  // $t3 = $t2 ^ $s2 ($t2 DEAD after this!)
+    code.push_back(ADDU(12, 11, 19)); // $t4 = $t3 + $s3 ($t3 DEAD after this!)
+    code.push_back(SUBU(13, 12, 20)); // $t5 = $t4 - $s4 ($t4 DEAD after this!)
+    code.push_back(OR(14, 13, 23));   // $t6 = $t5 | $s7 ($t5 DEAD after this!)
+    code.push_back(MULT(14, 18));     // forces EAX/EDX eviction while $at,$t0,$t2,$t3,$t4,$t5 are dead!
+    code.push_back(MFLO(15));         // $t7 = lo
+    code.push_back(MFHI(3));          // $v1 = hi
+
+    // Mid-block jump target (for iter 2 test below): overwrites all the dead temps!
+    const uint32_t mid_overwrite = cur_addr();
+    code.push_back(ADDIU(1, 15, 3));  // overwrites $at
+    code.push_back(ADDU(8, 1, 3));    // overwrites $t0 (old 64-bit value is dead)
+    code.push_back(ADDU(10, 8, 14));  // overwrites $t2
+    code.push_back(ADDU(11, 10, 9));  // overwrites $t3 (reads $t1 low half, proving $t1 survived!)
+    code.push_back(ADDU(12, 11, 16)); // overwrites $t4
+    code.push_back(ADDU(13, 12, 17)); // overwrites $t5
+
+    // Accumulate into $a1(5) and 64-bit $a2(6) so every surviving reg is observable.
+    code.push_back(ADDU(5, 5, 13));
+    code.push_back(DADDU(6, 6, 9));
+
+    // Branch with delay slot overwriting $t3(11), followed by another overwrite of $t3 on fallthrough.
+    // On taken branch, delay-slot $t3 MUST survive (delay-slot live_after = ALL_REGS)!
+    code.push_back(ADDIU(4, 4, -1));
+    const uint32_t bne_addr = cur_addr();
+    code.push_back(BNE(4, 0, static_cast<int16_t>(static_cast<int32_t>(loop_start - (bne_addr + 4u)) >> 2)));
+    code.push_back(ADDIU(11, 5, 77)); // delay slot writes $t3 = $a1 + 77
+
+    // Fallthrough: save delay-slot $t3 FIRST before overwriting, proving it wasn't dropped!
+    code.push_back(ADDU(7, 11, 0));   // $a3 = $t3 from delay slot
+    code.push_back(ADDIU(11, 0, 99)); // overwrites $t3 on fallthrough
+
+    // Jump once into mid_overwrite (using $t4/$t5/$t6/$t7/$v1/$t1 already in memory) to verify jump_wrapper!
+    // Put $a0 = 1 in the delay slot so the loop decrements $a0 to 0 and exits immediately.
+    code.push_back(BNE(24, 0, 3)); // $t8 != 0 -> done
+    code.push_back(NOP());
+    code.push_back(ADDIU(24, 0, 1)); // $t8 = 1
+    code.push_back(J_OP(mid_overwrite));
+    code.push_back(ADDIU(4, 0, 1));
+
+    code.push_back(LUI(25, 0x8001));
+    code.push_back(SW(5, 0, 25));
+    code.push_back(SD(6, 8, 25));
+    code.push_back(SW(7, 16, 25));
+    code.push_back(SW(11, 20, 25));
+    code.push_back(SW(13, 24, 25));
+    append_halt(code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and jump_wrapper reloads", "[dynarec]")
+{
+    CoreTestEnv env;
+
+    // 1. High XMM register pressure (>16 live/evicted FPRs across xmm4..xmm15),
+    //    mixing .S/.D, LWC1/SWC1/LDC1/SDC1, MFC1/MTC1/DMFC1/DMTC1, CVT, and mid-block jump_wrapper reload.
+    {
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 64;
+
+        std::vector<uint32_t> seed_floats;
+        for (int i = 0; i < 16; ++i)
+        {
+            float v = 1.25f * static_cast<float>(i + 1) - 4.5f;
+            seed_floats.push_back(std::bit_cast<uint32_t>(v));
+        }
+        tcfg.initial_data = {{0x80010000u, seed_floats}};
+
+        std::vector<uint32_t> code;
+        auto cur_addr = [&]() -> uint32_t { return kEntryAddr + static_cast<uint32_t>(code.size()) * 4u; };
+
+        code.push_back(LUI(16, 0x8001)); // $s0 = 0x80010000
+        // Load 16 distinct single-precision FPRs ($f0..$f15) into the 12-slot XMM cache (forces eviction!).
+        for (uint8_t f = 0; f < 16; ++f) code.push_back(LWC1(f, static_cast<int16_t>(f * 4), 16));
+
+        // Perform chains touching all 16 FPRs (including $f0 direct slot, fd==fs in-place, fd==ft, and evictions).
+        code.push_back(FP_ADD(FMT_S, 0, 0, 1)); // $f0 += $f1 (in-place $f0)
+        code.push_back(FP_MUL(FMT_S, 2, 2, 3)); // $f2 *= $f3
+        code.push_back(FP_SUB(FMT_S, 4, 5, 4)); // $f4 = $f5 - $f4 (fd == ft)
+        code.push_back(FP_ADD(FMT_S, 6, 6, 7)); // $f6 += $f7
+        code.push_back(FP_MUL(FMT_S, 8, 8, 9)); // $f8 *= $f9
+        code.push_back(FP_ADD(FMT_S, 10, 10, 11));
+        code.push_back(FP_SUB(FMT_S, 12, 12, 13));
+        code.push_back(FP_MUL(FMT_S, 14, 14, 15));
+
+        // Mid-block jump target where $f0,$f2,$f4,$f6,$f8,$f10,$f12,$f14 are live in XMM cache!
+        const uint32_t mid_fp = cur_addr();
+        code.push_back(FP_ADD(FMT_S, 0, 0, 2));
+        code.push_back(FP_ADD(FMT_S, 4, 4, 6));
+        code.push_back(FP_ADD(FMT_S, 8, 8, 10));
+        code.push_back(FP_ADD(FMT_S, 12, 12, 14));
+        code.push_back(FP_ADD(FMT_S, 0, 0, 4));
+        code.push_back(FP_ADD(FMT_S, 8, 8, 12));
+        code.push_back(FP_ADD(FMT_S, 0, 0, 8));
+        code.push_back(FP_ABS(FMT_S, 1, 0));
+        code.push_back(FP_NEG(FMT_S, 3, 1));
+        code.push_back(FP_MOV(FMT_S, 5, 3));
+        code.push_back(FP_SQRT(FMT_S, 7, 1));
+        code.push_back(FP_CVT_D(FMT_S, 16, 7)); // float -> double $f16
+        code.push_back(FP_CVT_D(FMT_S, 18, 0)); // float -> double $f18
+        code.push_back(FP_ADD(FMT_D, 16, 16, 18));
+        code.push_back(FP_MUL(FMT_D, 20, 16, 18));
+        code.push_back(FP_CVT_S(FMT_D, 9, 20));   // double -> float $f9
+        code.push_back(FP_TRUNC_W(FMT_S, 11, 9)); // float -> int32 in $f11
+        code.push_back(MFC1(17, 11));             // XMM -> GPR
+        code.push_back(ADDIU(17, 17, 19));
+        code.push_back(MTC1(17, 13));            // GPR -> XMM
+        code.push_back(FP_CVT_S(FMT_W, 13, 13)); // int32 -> float in-place
+        code.push_back(DMFC1(18, 20));           // 64-bit XMM -> GPR
+        code.push_back(DMTC1(18, 22));           // 64-bit GPR -> XMM
+        code.push_back(SDC1(22, 64, 16));
+        code.push_back(LDC1(24, 64, 16));
+        code.push_back(FP_ADD(FMT_D, 24, 24, 16));
+        code.push_back(SDC1(24, 72, 16));
+        code.push_back(SWC1(0, 80, 16));
+        code.push_back(SWC1(5, 84, 16));
+        code.push_back(SWC1(9, 88, 16));
+        code.push_back(SWC1(13, 92, 16));
+
+        // Loop once into mid_fp via J to verify jump_wrapper reloads cached XMM registers!
+        code.push_back(BNE(19, 0, 3));
+        code.push_back(NOP());
+        code.push_back(ADDIU(19, 0, 1));
+        code.push_back(J_OP(mid_fp));
+        code.push_back(NOP());
+
+        append_halt(code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+
+    // 2. Status.FR=0 <-> FR=1 odd/even slot aliasing (LDC1/MFC1/MTC1/ADD.D/LWC1/SDC1).
+    {
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 32;
+
+        const double d1 = 3.141592653589793;
+        const double d2 = -2.718281828459045;
+        const uint64_t b1 = std::bit_cast<uint64_t>(d1);
+        const uint64_t b2 = std::bit_cast<uint64_t>(d2);
+        // N64 big-endian word order for LDC1: high word at +0, low word at +4.
+        tcfg.initial_data = {
+            {0x80010000u, {static_cast<uint32_t>(b1 >> 32), static_cast<uint32_t>(b1), static_cast<uint32_t>(b2 >> 32),
+                              static_cast<uint32_t>(b2), 0x3F800000u, 0x40400000u}}};
+
+        constexpr uint32_t MTC0_STATUS_T0 = mips_r(16, 4, 8, 12, 0, 0); // mtc0 $t0, Status
+        std::vector<uint32_t> code = {
+            LUI(16, 0x8001),
+            // Switch to FR=0 (CU1=1, FR=0 -> 0x30000000).
+            LUI(8, 0x3000),
+            MTC0_STATUS_T0,
+            // Load double $f0 (fgr_64[0]), then immediately read its low ($f0) and high ($f1) words via MFC1!
+            LDC1(0, 0, 16),
+            MFC1(17, 0), // must flush double $f0 and read low 32 bits
+            MFC1(18, 1), // must read high 32 bits of fgr_64[0]
+            // Flip sign bit in $f1 (upper 32 bits of double $f0 in FR=0!) via MTC1, then use double $f0!
+            LUI(9, 0x8000),
+            XOR(19, 18, 9),
+            MTC1(19, 1),
+            LDC1(2, 8, 16),
+            FP_ADD(FMT_D, 4, 0, 2), // must see negated $f0 from MTC1 $f1!
+            SDC1(4, 32, 16),
+            // Write two singles ($f6, $f7) and store as double $f6 (aliases both in FR=0!).
+            LWC1(6, 16, 16),
+            LWC1(7, 20, 16),
+            SDC1(6, 40, 16),
+            // Switch back to FR=1 (0x34000000): $f0 and $f1 are now independent 64-bit slots.
+            LUI(8, 0x3400),
+            MTC0_STATUS_T0,
+            LDC1(0, 0, 16),
+            MTC1(19, 1), // must NOT clobber double $f0 in FR=1!
+            FP_ADD(FMT_D, 2, 0, 0),
+            SDC1(2, 48, 16),
+            SW(17, 56, 16),
+            SW(18, 60, 16),
+        };
+        append_halt(code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+
+    // 3. float_exception_emulation raw-store visibility on NaN output (0.0f / 0.0f) + prior dirty FPR write-back.
+    {
+        DynarecTestConfig tcfg;
+        tcfg.float_exception_emulation = true;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 16;
+        tcfg.initial_data = {{0x80010000u, {0x00000000u, 0x3FC00000u, 0x40200000u}}}; // 0.0f, 1.5f, 2.5f
+
+        constexpr uint32_t kExcVector = 0x80000180u;
+        std::vector<uint32_t> exc_handler = {
+            LUI(8, 0x8001),
+            SWC1(4, 16, 8), // raw NaN result in $f4 must be visible!
+            SWC1(6, 20, 8), // prior dirty $f6 must have been written back!
+        };
+        append_halt(exc_handler, kExcVector);
+
+        std::vector<uint32_t> main_code = {
+            LUI(16, 0x8001),
+            LWC1(0, 0, 16),         // $f0 = 0.0f
+            LWC1(2, 4, 16),         // $f2 = 1.5f
+            LWC1(8, 8, 16),         // $f8 = 2.5f
+            FP_ADD(FMT_S, 6, 2, 8), // dirty $f6 = 4.0f in XMM cache
+            FP_DIV(FMT_S, 4, 0, 0), // 0.0f / 0.0f -> NaN -> fail_float_output (must expose raw NaN in $f4 & $f6!)
+            SWC1(6, 24, 16),        // must NOT execute
+        };
+        append_halt(main_code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, main_code}, {kExcVector, exc_handler}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec matches interpreter across all setcc branch and SLT conditions", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+
+    // Cover negative, zero, positive, and 64-bit sign/unsigned boundary inputs.
+    tcfg.initial_reg[1] = 0;
+    tcfg.initial_reg[2] = -1;
+    tcfg.initial_reg[3] = 1;
+    tcfg.initial_reg[4] = INT64_MIN;
+    tcfg.initial_reg[5] = INT64_MAX;
+    tcfg.initial_reg[6] = 0x00000000'FFFFFFFFLL;
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        // Exercise set_reg32_cc (set_reg8_cc + movzx) with signed and unsigned extremes.
+        SLT(8, 4, 5),   // INT64_MIN < INT64_MAX -> 1
+        SLT(9, 5, 4),   // INT64_MAX < INT64_MIN -> 0
+        SLTU(10, 5, 4), // INT64_MAX <u 0x8000... -> 1
+        SLTU(11, 2, 1), // -1 <u 0 -> 0
+        SLT(12, 2, 6),  // -1 < 0xFFFFFFFF -> 1
+        SLTU(13, 2, 6), // 0xFFFF... <u 0x0000FFFF... -> 0
+        SLTI(14, 2, 0), // -1 < 0 -> 1
+        SLTIU(15, 6, -1),
+
+        // Accumulate a bitmask using BLTZ/BGEZ/BLEZ/BGTZ/BEQ/BNE (exercises set_reg8_cc on branch_result_reg).
+        ADDIU(17, 0, 0),
+        BLTZ(4, 2),
+        NOP(),
+        ORI(17, 17, 0x01), // skipped if taken
+        ORI(17, 17, 0x02),
+        BGEZ(1, 2),
+        NOP(),
+        ORI(17, 17, 0x04), // skipped if taken
+        ORI(17, 17, 0x08),
+        BLEZ(1, 2),
+        NOP(),
+        ORI(17, 17, 0x10), // skipped if taken
+        ORI(17, 17, 0x20),
+        BGTZ(3, 2),
+        NOP(),
+        ORI(17, 17, 0x40), // skipped if taken
+        ORI(17, 17, 0x80),
+        BEQ(1, 0, 2),
+        NOP(),
+        ORI(17, 17, 0x100), // skipped if taken
+        ORI(17, 17, 0x200),
+        BNE(2, 3, 2),
+        NOP(),
+        ORI(17, 17, 0x400), // skipped if taken
+        ORI(17, 17, 0x800),
+
+        SW(8, 0, 16),
+        SW(9, 4, 16),
+        SW(10, 8, 16),
+        SW(11, 12, 16),
+        SW(12, 16, 16),
+        SW(13, 20, 16),
+        SW(14, 24, 16),
+        SW(15, 28, 16),
+        SW(17, 32, 16),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE(
+    "x64 dynarec keeps reused AsmJitCode clean across multiple blocks, slow paths, and wrappers", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.float_exception_emulation = true;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+    tcfg.initial_data = {{0x80010000u, {0x40000000u, 0x40400000u, 0x00000000u}}}; // 2.0f, 3.0f, 0.0f
+
+    constexpr uint32_t kBlockA = 0x80001000u;
+    constexpr uint32_t kBlockB = 0x80002000u;
+
+    // Block A: emits a .slow path (FP exception emulation enabled) and jumps to Block B.
+    std::vector<uint32_t> block_a = {
+        LUI(16, 0x8001),
+        LWC1(0, 0, 16),         // 2.0f
+        LWC1(2, 4, 16),         // 3.0f
+        FP_MUL(FMT_S, 4, 0, 2), // 6.0f (triggers SlowPath emission in Block A)
+        SWC1(4, 16, 16),
+        J_OP(kBlockB),
+        ADDIU(18, 0, 7),
+    };
+
+    // Block B: loops with dirty GPRs (exercises nested jump_wrapper AsmJitCode) with no .slow path of its own.
+    std::vector<uint32_t> block_b = {
+        ADDIU(19, 0, 0),
+        ADDIU(20, 0, 4),
+        // loop target:
+        DADDIU(19, 19, 10),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -3),
+        NOP(),
+        SW(19, 20, 16),
+        SW(18, 24, 16),
+    };
+    append_halt(block_b, kBlockB);
+
+    env.verify_equivalent({{kBlockA, block_a}, {kBlockB, block_b}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec resolves intra-block and cross-fragment interrupts and guest jumps", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+
+    // Exercise:
+    // 1. Forward + backward intra-fragment branches (both non-need_map direct Label jumps and need_map loop back-edge).
+    // 2. Interrupt delivery emitted in the first fragment (Label) and reused by a later fragment (patch_rel32).
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        ADDIU(8, 0, 0),  // accumulator
+        ADDIU(9, 0, 3),  // outer count
+        ADDIU(10, 0, 0), // skip flag
+        // Branch forward inside the same fragment (non-need_map target).
+        BEQ(10, 0, 2),
+        NOP(),
+        ADDIU(8, 8, 99), // skipped
+        // Target of forward branch & loop header (need_map target with live dirty GPRs).
+        DADDIU(8, 8, 5),
+        ADDIU(9, 9, -1),
+        BNE(9, 0, -3),
+        NOP(),
+        // Conditional branch to a later fragment in the same page.
+        ADDIU(11, 0, 1),
+        BNE(11, 0, 2),
+        NOP(),
+        ADDIU(8, 8, 77), // skipped
+        SW(8, 0, 16),
+        SW(9, 4, 16),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec sign-extension tracking preserves 64-bit values and mid-block entries", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+
+    // 1. Chained 32-bit sign-extended producers + 64-bit non-sign-extended inputs.
+    {
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 16;
+        tcfg.initial_reg[1] = static_cast<int64_t>(0x12345678'9ABCDEF0ULL);
+        tcfg.initial_reg[2] = static_cast<int64_t>(0x00000000'FFFFFFFFULL);
+        tcfg.initial_reg[3] = static_cast<int64_t>(0xFFFFFFFF'7FFFFFFFULL);
+
+        std::vector<uint32_t> code = {
+            LUI(16, 0x8001),
+            // Negative sign-extended chain (safe to elide movsxd).
+            LUI(8, 0x8000),
+            ADDIU(8, 8, 0x1234),
+            SLL(9, 8, 0),
+            ADDU(10, 9, 0),
+            SUBU(11, 10, 0),
+            ADDIU(12, 11, 0),
+            // Non-sign-extended 64-bit inputs (must still emit movsxd!).
+            SLL(13, 1, 0),
+            ADDIU(14, 2, 0),
+            ADDU(15, 3, 0),
+            SUBU(17, 1, 0),
+            SRA(18, 2, 0),
+            // Store full 64-bit results.
+            SD(8, 0, 16),
+            SD(12, 8, 16),
+            SD(13, 16, 16),
+            SD(14, 24, 16),
+            SD(15, 32, 16),
+            SD(17, 40, 16),
+            SD(18, 48, 16),
+        };
+        append_halt(code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+
+    // 2. Mid-block jump (jr) landing right on an instruction that elided movsxd,
+    //    with a non-sign-extended 64-bit value loaded into the register.
+    {
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 8;
+        tcfg.initial_reg[1] = 1; // take jump on entry
+        tcfg.initial_reg[2] = static_cast<int64_t>(0x00000000'80000001ULL);
+        constexpr uint32_t kMidBlockTarget = kEntryAddr + 4 * 6; // SLL(8, 8, 0)
+
+        std::vector<uint32_t> code = {
+            LUI(16, 0x8001),
+            LUI(8, 0x8000), // sign-extends $t0
+            BNE(1, 0, 2),   // jump over ADDIU to target? No, enter via JR below:
+            NOP(),
+            // Reachable path that skips the JR:
+            SLL(8, 8, 0),
+            ADDIU(8, 8, 0),
+            // kMidBlockTarget:
+            SLL(8, 8, 0),
+            SD(8, 0, 16),
+        };
+        append_halt(code, kEntryAddr);
+
+        // Indirect entry stub that sets non-sign-extended $t0 and jumps to kMidBlockTarget.
+        constexpr uint32_t kEntryStub = 0x80001000u;
+        std::vector<uint32_t> stub = {
+            DADDU(8, 2, 0), // $t0 = 0x00000000'80000001 (NOT sign-extended!)
+            LUI(17, static_cast<uint16_t>(kMidBlockTarget >> 16)),
+            ORI(17, 17, static_cast<uint16_t>(kMidBlockTarget & 0xFFFF)),
+            JR(17),
+            LUI(16, 0x8001),
+        };
+        env.verify_equivalent({{kEntryAddr, code}, {kEntryStub, stub}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec JumpCache invalidates on SMC and handles JR/JALR interrupt SlowPath", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+
+    // Target page (Block B) returns via JR $ra.
+    constexpr uint32_t kBlockB = 0x80002000u;
+    std::vector<uint32_t> block_b = {
+        ADDIU(8, 8, 1), // patched to ADDIU(8, 8, 42) via SW between calls
+        JR(31),
+        NOP(),
+    };
+
+    // Main block (Block A):
+    // 1. JALR to Block B (populates JumpCache for kBlockB).
+    // 2. Patch Block B's first instruction using SW (triggers dynarec_mem_invalidate -> epoch bump).
+    // 3. JALR to Block B again (must NOT hit stale JumpCache entry!).
+    std::vector<uint32_t> block_a = {
+        LUI(16, 0x8001),
+        ADDIU(8, 0, 0),
+        LUI(17, static_cast<uint16_t>(kBlockB >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(kBlockB & 0xFFFF)),
+        // Call 1: warms JumpCache for kBlockB (adds 1).
+        JALR(31, 17),
+        NOP(),
+        SW(8, 0, 16), // expect 1
+        // Patch first instruction of Block B to ADDIU(8, 8, 42).
+        LUI(18, static_cast<uint16_t>(ADDIU(8, 8, 42) >> 16)),
+        ORI(18, 18, static_cast<uint16_t>(ADDIU(8, 8, 42) & 0xFFFF)),
+        SW(18, 0, 17),
+        // Call 2: must see patched instruction (adds 42 -> 43).
+        JALR(31, 17),
+        NOP(),
+        SW(8, 4, 16), // expect 43
+    };
+    append_halt(block_a, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, block_a}, {kBlockB, block_b}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct loop reload stubs", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+    tcfg.initial_data = {{0x80010000u, {0x3F800000u, 0x40000000u}}}; // 1.0f, 2.0f
+
+    // Shared callee on a separate page: returns via JR $ra (exercises monomorphic + polymorphic IC).
+    constexpr uint32_t kCallee = 0x80002000u;
+    std::vector<uint32_t> callee = {
+        ADDIU(8, 8, 1),
+        JR(31),
+        NOP(),
+    };
+
+    // Alternate between two call sites twice to exercise both IC ways on hits.
+    // Then loop with dirty GPRs + dirty XMM FPR across a need_map loop header (inline direct-jmp stub).
+    std::vector<uint32_t> main_code = {
+        LUI(16, 0x8001),
+        ADDIU(8, 0, 0),
+        LUI(17, static_cast<uint16_t>(kCallee >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(kCallee & 0xFFFF)),
+        ADDIU(4, 0, 2),
+        // Call site 1:
+        JALR(31, 17),
+        NOP(),
+        // Call site 2:
+        JALR(31, 17),
+        NOP(),
+        ADDIU(4, 4, -1),
+        BNE(4, 0, -6),
+        NOP(),
+        SW(8, 8, 16), // expect 4
+        // Loop with live dirty GPR ($s3) and live dirty FPR ($f2):
+        LWC1(2, 0, 16), // $f2 = 1.0f
+        LWC1(4, 4, 16), // $f4 = 2.0f
+        ADDIU(19, 0, 4),
+        // Loop header (need_map with both GPR and XMM):
+        FP_ADD(FMT_S, 2, 2, 4), // $f2 += 2.0f
+        DADDIU(8, 8, 3),
+        ADDIU(19, 19, -1),
+        BNE(19, 0, -4),
+        NOP(),
+        SWC1(2, 16, 16), // expect 9.0f
+        SW(8, 20, 16),   // expect 14
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, main_code}, {kCallee, callee}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec handles nested JAL returns and a rewritten return address", "[dynarec][return]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    constexpr uint32_t outer = 0x80002000;
+    constexpr uint32_t inner = outer + 0x100;
+    std::vector<uint32_t> main = {
+        ADDIU(4, 0, 4),
+        JAL_OP(outer),
+        NOP(),
+        ADDIU(8, 8, 1),
+        ADDIU(9, 9, 1),
+        ADDIU(4, 4, -1),
+        BNE(4, 0, -6),
+        NOP(),
+    };
+    append_halt(main, kEntryAddr);
+
+    // On the last iteration, the outer callee returns one instruction past its link.
+    const std::vector<ProgramPlacement> programs = {
+        {kEntryAddr, main},
+        {outer, {DADDIU(16, 31, 0), JAL_OP(inner), NOP(), DADDIU(31, 16, 0), ADDIU(17, 4, -1), BNE(17, 0, 2), NOP(),
+                    ADDIU(31, 31, 4), JR(31), NOP()}},
+        {inner, {ADDIU(10, 10, 1), JR(31), ADDIU(31, 0, 0)}},
+    };
+
+    env.verify_equivalent(programs, cfg);
+    const auto result = env.run_once(programs, cfg, ExecEngine::Dynarec);
+    CHECK(result.reg[8] == 3);
+    CHECK(result.reg[9] == 4);
+    CHECK(result.reg[10] == 4);
+}
+
+TEST_CASE("x64 dynarec JAL returns see changes to the caller's code", "[dynarec][return][smc]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    constexpr uint32_t callee = 0x80002000;
+    constexpr uint32_t replacement = ADDIU(8, 8, 10);
+    std::vector<uint32_t> main = {
+        ADDIU(4, 0, 3),
+        JAL_OP(callee),
+        NOP(),
+        ADDIU(8, 8, 1),
+        ADDIU(4, 4, -1),
+        BNE(4, 0, -5),
+        NOP(),
+    };
+    append_halt(main, kEntryAddr);
+
+    cfg.initial_reg[16] = static_cast<int32_t>(kEntryAddr + 12);
+    cfg.initial_reg[17] = replacement;
+    const std::vector<ProgramPlacement> programs = {
+        {kEntryAddr, main},
+        {callee, {ADDIU(9, 4, -1), BNE(9, 0, 2), NOP(), SW(17, 0, 16), JR(31), NOP()}},
+    };
+    env.verify_equivalent(programs, cfg);
+    const auto result = env.run_once(programs, cfg, ExecEngine::Dynarec);
+    CHECK(result.reg[8] == 12);
+}
+
+TEST_CASE("x64 dynarec register jumps capture targets before delay slots", "[dynarec][asmjit]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 4;
+
+    constexpr uint32_t kCallee = 0x80002000u;
+    std::vector<uint32_t> callee = {
+        ADDIU(8, 8, 1),
+        JR(31),
+        ADDIU(31, 0, 0), // The jump target must already be captured.
+    };
+
+    std::vector<uint32_t> main_code = {
+        LUI(16, 0x8001),
+        ADDIU(8, 0, 0),
+        LUI(17, static_cast<uint16_t>(kCallee >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(kCallee & 0xFFFF)),
+        JALR(31, 17),
+        ADDIU(17, 0, 0), // The JALR target must already be captured too.
+        SW(8, 0, 16),
+    };
+    append_halt(main_code, kEntryAddr);
+
+    env.verify_equivalent({{kEntryAddr, main_code}, {kCallee, callee}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec write-protected RDRAM catches SMC across store sizes and KSEG1 aliases", "[dynarec][smc]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+
+    // Code page at KSEG0 0x80002000; we will patch it through KSEG1 alias 0xA0002000 and KSEG0.
+    constexpr uint32_t kTarget = 0x80002000u;
+    constexpr uint32_t kTargetAlias = 0xA0002000u;
+    std::vector<uint32_t> target_code = {
+        ADDIU(8, 8, 1), // slot 0: patched by SW via KSEG1 alias
+        ADDIU(9, 9, 1), // slot 1: patched by SB/SH via KSEG0
+        JR(31),
+        NOP(),
+    };
+
+    constexpr uint32_t kPatched0 = ADDIU(8, 8, 10);
+    constexpr uint32_t kPatched1 = ADDIU(9, 9, 25);
+
+    std::vector<uint32_t> main_code = {
+        LUI(16, 0x8001),
+        ADDIU(8, 0, 0),
+        ADDIU(9, 0, 0),
+        LUI(17, static_cast<uint16_t>(kTarget >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(kTarget & 0xFFFF)),
+        LUI(18, static_cast<uint16_t>(kTargetAlias >> 16)),
+        ORI(18, 18, static_cast<uint16_t>(kTargetAlias & 0xFFFF)),
+
+        // Call 1: execute original target_code (r8=1, r9=1).
+        JALR(31, 17),
+        NOP(),
+        SW(8, 0, 16),
+        SW(9, 4, 16),
+
+        // Patch slot 0 via KSEG1 alias SW (must fault + invalidate KSEG0 & KSEG1!).
+        LUI(19, static_cast<uint16_t>(kPatched0 >> 16)),
+        ORI(19, 19, static_cast<uint16_t>(kPatched0 & 0xFFFF)),
+        SW(19, 0, 18),
+
+        // Call 2: must see patched slot 0 (r8=11, r9=2).
+        JALR(31, 17),
+        NOP(),
+        SW(8, 8, 16),
+        SW(9, 12, 16),
+
+        // Patch slot 1 via KSEG0 SH + SB (tests sub-word write-fault retries).
+        LUI(20, static_cast<uint16_t>(kPatched1 >> 16)),
+        ORI(20, 20, static_cast<uint16_t>(kPatched1 & 0xFFFF)),
+        SH(20, 6, 17), // low halfword (N64 big-endian offset +2 from slot 1 at +4)
+        SRL(21, 20, 16),
+        SB(21, 5, 17),
+        SRL(21, 20, 24),
+        SB(21, 4, 17),
+
+        // Call 3: must see patched slot 0 AND slot 1 (r8=21, r9=27).
+        JALR(31, 17),
+        NOP(),
+        SW(8, 16, 16),
+        SW(9, 20, 16),
+
+        // Patch slot 0 via SWC1 (FP store write-fault retry).
+        LUI(22, static_cast<uint16_t>(ADDIU(8, 8, 7) >> 16)),
+        ORI(22, 22, static_cast<uint16_t>(ADDIU(8, 8, 7) & 0xFFFF)),
+        MTC1(22, 0),
+        SWC1(0, 0, 17),
+
+        // Call 4: must see SWC1-patched slot 0 (r8=28, r9=52).
+        JALR(31, 17),
+        NOP(),
+        SW(8, 24, 16),
+        SW(9, 28, 16),
+    };
+    append_halt(main_code, kEntryAddr);
+
+    // Compare against PureInterp (CachedInterp does not invalidate the KSEG0 alias on a KSEG1 write).
+    const auto pure = env.run_once({{kEntryAddr, main_code}, {kTarget, target_code}}, tcfg, ExecEngine::PureInterp);
+    const auto dyna = env.run_once({{kEntryAddr, main_code}, {kTarget, target_code}}, tcfg, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, pure, false);
+    CHECK(dyna.reg[8] == 28);
+    CHECK(dyna.reg[9] == 52);
+}
+
+TEST_CASE("x64 dynarec vr_recompile and per-page invalidation preserve page protection", "[dynarec][smc]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t kPageA = 0x80002000u;
+    constexpr uint32_t kPageB = 0x80003000u;
+    constexpr uint32_t kAliasMask = 0x20000000u;
+
+    // 1. Mark both pages valid and write-protected.
+    Core::R4300::g_state.invalid_code[kPageA >> 12] = 0;
+    Core::R4300::g_state.invalid_code[(kPageA ^ kAliasMask) >> 12] = 0;
+    Core::R4300::g_state.invalid_code[kPageB >> 12] = 0;
+    Core::R4300::g_state.invalid_code[(kPageB ^ kAliasMask) >> 12] = 0;
+    Core::Dynarec::protect_rdram_page(kPageA);
+    Core::Dynarec::protect_rdram_page(kPageB);
+
+    // 2. Per-page invalidation on kPageA invalidates both KSEG0 and KSEG1 aliases of kPageA
+    //    WITHOUT unprotecting or invalidating kPageB.
+    Core::Dynarec::invalidate_rdram_page(kPageA);
+    CHECK(Core::R4300::g_state.invalid_code[kPageA >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[(kPageA ^ kAliasMask) >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 0);
+    CHECK(Core::R4300::g_state.invalid_code[(kPageB ^ kAliasMask) >> 12] == 0);
+
+    // Writing to kPageB must still fault via VEH and invalidate both aliases of kPageB.
+    Core::R4300::g_state.rdram[(kPageB & 0x7FFFFFu) >> 2] = 0x12345678u;
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[(kPageB ^ kAliasMask) >> 12] == 1);
+
+    // 3. Re-protect both pages, then verify vr_recompile(UINT32_MAX) invalidates and unprotects all pages.
+    Core::R4300::g_state.invalid_code[kPageA >> 12] = 0;
+    Core::R4300::g_state.invalid_code[kPageB >> 12] = 0;
+    Core::Dynarec::protect_rdram_page(kPageA);
+    Core::Dynarec::protect_rdram_page(kPageB);
+
+    Core::R4300::recompile(UINT32_MAX);
+    CHECK(Core::R4300::g_state.invalid_code[kPageA >> 12] == 1);
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 1);
+
+    // Resetting kPageB's flag to 0 and writing proves RDRAM was genuinely unprotected by vr_recompile(UINT32_MAX).
+    Core::R4300::g_state.invalid_code[kPageB >> 12] = 0;
+    Core::R4300::g_state.rdram[(kPageB & 0x7FFFFFu) >> 2] = 0x89ABCDEFu;
+    CHECK(Core::R4300::g_state.invalid_code[kPageB >> 12] == 0);
+    Core::Dynarec::unprotect_all_rdram();
+}
+
+TEST_CASE("x64 dynarec coalesced update_count matches Count across exits and mid-run JR", "[dynarec][count]")
+{
+    CoreTestEnv env;
+
+    // Loop twice so iteration 2 jumps directly to run_start (0x8000100C) and executes the
+    // coalesced fast path. (On iteration 1, NOTCOMPILED interprets instruction 0 and jumps to 1.)
+    auto make_multi_branch = []() {
+        std::vector<uint32_t> code = {
+            LUI(16, 0x8001), // 0
+            BNE(10, 0, 17),  // 1: never taken ($r10==0); delay slot SW breaks run & sets at_leader at 3
+            SW(0, 0, 16),    // 2
+            // Coalesced run [3..11): 3 conditional branches with stateful delay slots.
+            LUI(16, 0x8001),           // 3 (run_start)
+            ADDIU(8, 0, 0),            // 4
+            BNE(1, 0, 11),             // 5 -> 17 (taken exit)
+            ADDIU(8, 8, 1),            // 6 (delay slot 1)
+            BNE(2, 0, 8),              // 7 -> 16 (taken exit)
+            ADDIU(8, 8, 2),            // 8 (delay slot 2)
+            BNE(3, 0, 5),              // 9 -> 15 (taken exit)
+            ADDIU(8, 8, 4),            // 10 (delay slot 3)
+            SW(8, 0, 16),              // 11 (breaks run after 10)
+            ADDIU(9, 9, -1),           // 12
+            BNE(9, 0, -11),            // 13 -> back to 3 (run_start)
+            NOP(),                     // 14
+            J_OP(kEntryAddr + 4 * 19), // 15 -> halt
+            NOP(),                     // 16
+            ADDIU(8, 8, 100),          // 17 (taken exit)
+            SW(8, 0, 16),              // 18
+        };
+        append_halt(code, kEntryAddr); // 19..
+        return code;
+    };
+
+    const auto code = make_multi_branch();
+    for (int mask = 0; mask < 8; ++mask)
+    {
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 4;
+        tcfg.initial_reg[1] = (mask & 1) ? 1 : 0;
+        tcfg.initial_reg[2] = (mask & 2) ? 1 : 0;
+        tcfg.initial_reg[3] = (mask & 4) ? 1 : 0;
+        tcfg.initial_reg[9] = 2;
+        CAPTURE(mask);
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+
+    // Indirect JR landing directly on branch 2 inside the multi-branch run.
+    // Place the stub on a separate page so it does not overwrite kEntryAddr.
+    {
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x00010000u;
+        tcfg.rdram_check_words = 4;
+        tcfg.initial_reg[9] = 2;
+        constexpr uint32_t kBranch2 = kEntryAddr + 4 * 7;
+        constexpr uint32_t kStub = 0x80002000u;
+        std::vector<uint32_t> stub = {
+            LUI(17, static_cast<uint16_t>(kBranch2 >> 16)),
+            ORI(17, 17, static_cast<uint16_t>(kBranch2 & 0xFFFF)),
+            ADDIU(8, 0, 50),
+            JR(17),
+            LUI(16, 0x8001),
+        };
+        std::vector<uint32_t> jr_code = {
+            LUI(16, 0x8001),           // 0
+            BNE(10, 0, 17),            // 1: never taken; SW breaks run & sets at_leader at 3
+            SW(0, 0, 16),              // 2
+            LUI(16, 0x8001),           // 3 (run_start)
+            ADDIU(8, 0, 0),            // 4
+            BNE(1, 0, 11),             // 5
+            ADDIU(8, 8, 1),            // 6
+            BNE(2, 0, 8),              // 7 (kBranch2)
+            ADDIU(8, 8, 2),            // 8
+            BNE(3, 0, 5),              // 9
+            ADDIU(8, 8, 4),            // 10
+            SW(8, 0, 16),              // 11
+            ADDIU(9, 9, -1),           // 12
+            BGTZ(9, 3),                // 13 -> if $r9 > 0, go to kStub (17)
+            NOP(),                     // 14
+            J_OP(kEntryAddr + 4 * 19), // 15 -> halt
+            NOP(),                     // 16
+            J_OP(kStub),               // 17 -> jumps to stub, which JRs into branch 2 (7)
+            NOP(),                     // 18
+        };
+        append_halt(jr_code, kEntryAddr);
+        env.verify_equivalent({{kEntryAddr, jr_code}, {kStub, stub}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec coalesced update_count skips block-end _OUT branches", "[dynarec][count]")
+{
+    CoreTestEnv env;
+
+    // Place a 2-branch sequence whose second branch sits at block.end - 4 (0x80001FFC),
+    // which prepare_block turns into BNE_OUT even though its target is inside [0x80001000, 0x80002000).
+    constexpr uint32_t kPage1 = 0x80001000u;
+    constexpr uint32_t kPage2 = 0x80002000u;
+    std::vector<uint32_t> tail = {
+        LUI(16, 0x8001), // 0x1FE8 (1018)
+        BNE(10, 0, 4),   // 0x1FEC (1019): sets at_leader at 0x1FF4
+        SW(0, 0, 16),    // 0x1FF0 (1020)
+        BNE(1, 0, -5),   // 0x1FF4 (1021): safe branch targeting 0x1FE4 (inside page 1)
+        ADDIU(8, 8, 1),  // 0x1FF8 (1022): delay slot
+        BNE(2, 0, -7),   // 0x1FFC (1023): block.end - 4 -> compiled as BNE_OUT!
+    };
+    std::vector<uint32_t> page2 = {
+        ADDIU(8, 8, 2),       // 0x2000: delay slot of 0x1FFC
+        SW(8, 0, 16),         // 0x2004
+        ADDIU(9, 9, -1),      // 0x2008
+        BNE(9, 0, 3),         // 0x200C -> jump back to 0x1FF4 via trampoline at 0x201C
+        NOP(),                // 0x2010
+        J_OP(kPage2 + 4 * 9), // 0x2014 -> halt
+        NOP(),                // 0x2018
+        J_OP(0x80001FF4u),    // 0x201C
+        NOP(),                // 0x2020
+    };
+    append_halt(page2, kPage2);
+
+    std::vector<uint32_t> entry = {
+        J_OP(0x80001FE8u),
+        NOP(),
+    };
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 4;
+    tcfg.initial_reg[9] = 2;
+    env.verify_equivalent({{kPage1, entry}, {0x80001FE8u, tail}, {kPage2, page2}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec coalesced update_count preserves last_addr across FIN_BLOCK fallthrough", "[dynarec][count]")
+{
+    CoreTestEnv env;
+
+    constexpr uint32_t kPage1 = 0x80001000u;
+    constexpr uint32_t kPage2 = 0x80002000u;
+
+    // Straight-line ALU ops at end of page 1 fall through FIN_BLOCK into page 2 without updating last_addr.
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        J_OP(0x80001FF8u),
+        NOP(),
+    };
+    std::vector<uint32_t> page1_tail = {
+        ADDIU(8, 8, 1), // 0x1FF8
+        ADDIU(8, 8, 2), // 0x1FFC -> FIN_BLOCK fallthrough to 0x2000
+    };
+    // Multi-branch run starting right at block.start (0x80002000).
+    std::vector<uint32_t> page2 = {
+        ADDIU(8, 8, 4),        // 0x2000
+        BNE(1, 0, 7),          // 0x2004
+        ADDIU(8, 8, 8),        // 0x2008
+        BNE(2, 0, 5),          // 0x200C
+        ADDIU(8, 8, 16),       // 0x2010
+        SW(8, 0, 16),          // 0x2014
+        ADDIU(9, 9, -1),       // 0x2018
+        BNE(9, 0, 3),          // 0x201C -> loop back to 0x1FF8 via trampoline at 0x202C
+        NOP(),                 // 0x2020
+        J_OP(kPage2 + 4 * 13), // 0x2024 -> halt
+        NOP(),                 // 0x2028
+        J_OP(0x80001FF8u),     // 0x202C
+        NOP(),                 // 0x2030
+    };
+    append_halt(page2, kPage2);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 4;
+    tcfg.initial_reg[9] = 2;
+    env.verify_equivalent({{kPage1, entry}, {0x80001FF8u, page1_tail}, {kPage2, page2}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound", "[dynarec][count]")
+{
+    CoreTestEnv env;
+
+    // Compile a block containing a coalesced run [3..10), then enter the compiled run's entry stub
+    // directly with Count() = 0xFFFFFFE0 and next_interrupt = 0x100 (unsigned Count() > next_interrupt,
+    // while signed (next_interrupt - Count()) == 0x120 > total_delta).
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),           // 0
+        BNE(10, 0, 11),            // 1: sets at_leader at 3
+        SW(0, 0, 16),              // 2
+        ADDIU(8, 0, 0),            // 3 (run_start)
+        BNE(1, 0, 7),              // 4
+        ADDIU(8, 8, 1),            // 5
+        BNE(2, 0, 5),              // 6
+        ADDIU(8, 8, 2),            // 7
+        SW(8, 0, 16),              // 8
+        J_OP(kEntryAddr + 4 * 11), // 9 -> halt
+        NOP(),                     // 10
+    };
+    append_halt(code, kEntryAddr);
+
+    // First verify the test block compiles a coalesced run, then inspect the entry guard bytes.
+    // On wraparound (Count()=0xFFFFFFE0, next_interrupt=0x100), the guard must reject the fast path
+    // with an unsigned comparison (`cmp r9d, r8d; jbe slow`) rather than a signed subtraction alone.
+    env.cfg.is_compiled_jump_enabled = 1;
+    Core::R4300::free_blocks();
+    Core::Memory::init();
+    Core::R4300::g_state.writemem[kHaltPage] = halt_mmio_write;
+    std::memset(Core::R4300::g_state.rdram, 0, 0x40000);
+    std::memset(Core::R4300::g_state.SP_DMEM, 0, sizeof(Core::R4300::g_state.SP_DMEM));
+    for (uint32_t i = 0; i < 32; ++i) Core::R4300::g_state.reg[i] = 0;
+    Core::R4300::Status() = 0x34000000;
+    Core::R4300::Count() = 0x1000;
+    Core::R4300::g_state.delay_slot = 0;
+    Core::R4300::g_state.skip_jump = 0;
+    Core::R4300::g_state.dynarec_interp = false;
+    Core::R4300::g_state.beq_ignore_jmp = false;
+    Core::R4300::g_state.stop = false;
+    Core::R4300::g_state.interpcore = false;
+    Core::R4300::g_state.dynacore = 1;
+    Core::Interrupt::init();
+    Core::R4300::g_state.next_interrupt = 0x70000000u;
+    const std::array<uint32_t, 4> boot = {
+        LUI(26, static_cast<uint16_t>(kEntryAddr >> 16)),
+        ORI(26, 26, static_cast<uint16_t>(kEntryAddr & 0xFFFFu)),
+        JR(26),
+        XOR(26, 26, 26),
+    };
+    for (size_t i = 0; i < boot.size(); ++i) Core::R4300::g_state.SP_DMEM[(0x40 / 4) + i] = boot[i];
+    const uint32_t word_base = (kEntryAddr & 0x7FFFFFu) >> 2;
+    for (size_t i = 0; i < code.size(); ++i) Core::R4300::g_state.rdram[word_base + i] = code[i];
+    Core::R4300::init_blocks();
+    Core::R4300::g_state.last_addr = 0xa4000040;
+    Core::Dynarec::start();
+
+    auto *blk = Core::R4300::g_state.blocks[kEntryAddr >> 12];
+    REQUIRE(blk != nullptr);
+    const auto entry_off = blk->block[3].local_addr;
+    // Expect:
+    //   45 8b 87 ... (mov r8d, [Count()])
+    //   45 8b 8f ... (mov r9d, [next_interrupt])
+    //   45 39 c1     (cmp r9d, r8d)
+    //   0f 86 ...    (jbe slow)
+    const unsigned char *p = blk->code + entry_off;
+    REQUIRE(entry_off + 24 <= blk->code_length);
+    CHECK(p[0] == 0x45);
+    CHECK(p[1] == 0x8b);
+    CHECK(p[14] == 0x45);
+    CHECK(p[15] == 0x39);
+    CHECK(p[16] == 0xc1);
+    CHECK(p[17] == 0x0f);
+    CHECK(p[18] == 0x86);
+    Core::R4300::free_blocks();
+}
+
+TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.capture_code_at = kEntryAddr;
+    cfg.initial_reg[1] = 7;
+    cfg.initial_reg[2] = 7;
+    for (auto op : {BEQ, BNE, BEQL, BNEL})
+    {
+        const auto branch = op(1, 2, 2);
+        CAPTURE(branch);
+        std::vector<uint32_t> code = {branch, NOP(), ADDIU(3, 0, 1), ADDIU(4, 0, 2)};
+        append_halt(code, kEntryAddr);
+        const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(dyna, ref, true);
+        const auto &bytes = dyna.code_from_capture;
+        for (const unsigned char cc : {0x94, 0x95})
+        {
+            const std::array<unsigned char, 4> setcc{0x41, 0x0F, cc, 0xC4};
+            CHECK(std::search(bytes.begin(), bytes.end(), setcc.begin(), setcc.end()) == bytes.end());
+        }
+    }
+}
+
+#endif

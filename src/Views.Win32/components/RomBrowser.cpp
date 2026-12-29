@@ -278,9 +278,9 @@ static void build_impl()
             entry.path = path.string();
             entry.size = len;
 
-            if (len > sizeof(CoreROMHeader))
+            if (len > sizeof(Core::CoreROMHeader))
             {
-                CoreROMHeader header{};
+                Core::CoreROMHeader header{};
                 fread(&header, sizeof(header), 1, f);
 
                 g_main_ctx.core_ctx->vr_byteswap((uint8_t *)&header);
@@ -478,7 +478,7 @@ notify(LPARAM lparam)
     return 0;
 }
 
-std::filesystem::path find_available_rom(const std::function<bool(const CoreROMHeader &)> &predicate)
+std::filesystem::path find_available_rom(const std::function<bool(const Core::CoreROMHeader &)> &predicate)
 {
     auto rom_paths = discover_roms();
     for (auto rom_path : rom_paths)
@@ -494,10 +494,10 @@ std::filesystem::path find_available_rom(const std::function<bool(const CoreROMH
         uint64_t len = ftell(f);
         fseek(f, 0, SEEK_SET);
 
-        if (len > sizeof(CoreROMHeader))
+        if (len > sizeof(Core::CoreROMHeader))
         {
-            auto header = (CoreROMHeader *)malloc(sizeof(CoreROMHeader));
-            fread(header, sizeof(CoreROMHeader), 1, f);
+            auto header = (Core::CoreROMHeader *)malloc(sizeof(Core::CoreROMHeader));
+            fread(header, sizeof(Core::CoreROMHeader), 1, f);
 
             g_main_ctx.core_ctx->vr_byteswap((uint8_t *)header);
 
@@ -517,7 +517,8 @@ std::filesystem::path find_available_rom(const std::function<bool(const CoreROMH
     return "";
 }
 
-std::vector<std::filesystem::path> find_available_roms(const std::function<bool(const CoreROMHeader &)> &predicate)
+std::vector<std::filesystem::path> find_available_roms(
+    const std::function<bool(const Core::CoreROMHeader &)> &predicate)
 {
     std::vector<std::filesystem::path> matching_roms;
     auto rom_paths = discover_roms();
@@ -534,10 +535,10 @@ std::vector<std::filesystem::path> find_available_roms(const std::function<bool(
         uint64_t len = ftell(f);
         fseek(f, 0, SEEK_SET);
 
-        if (len > sizeof(CoreROMHeader))
+        if (len > sizeof(Core::CoreROMHeader))
         {
-            auto header = (CoreROMHeader *)malloc(sizeof(CoreROMHeader));
-            fread(header, sizeof(CoreROMHeader), 1, f);
+            auto header = (Core::CoreROMHeader *)malloc(sizeof(Core::CoreROMHeader));
+            fread(header, sizeof(Core::CoreROMHeader), 1, f);
 
             g_main_ctx.core_ctx->vr_byteswap((uint8_t *)header);
 

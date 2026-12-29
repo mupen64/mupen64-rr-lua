@@ -234,7 +234,7 @@ void M64RRPlugin::config(HWND hwnd)
     else
     {
         DialogService::show_dialog(
-            std::format("'{}' has no configuration.", this->name()), "Plugin", CoreMessageTone::Error, hwnd);
+            std::format("'{}' has no configuration.", this->name()), "Plugin", Core::CoreMessageTone::Error, hwnd);
     }
 
     if (newly_initiated)
@@ -300,7 +300,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
     init->config_path = get_config_path;
     init->rcp_counter = g_main_ctx.core_ctx->rcp_counter;
     init->request_size = Main::request_size;
-    init->apply_input = [](uint8_t controller_index, CoreButtons buttons) {
+    init->apply_input = [](uint8_t controller_index, Core::CoreButtons buttons) {
         Messenger::broadcast<Messenger::Message::InputApplied>({controller_index, buttons});
     };
 
@@ -395,7 +395,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
         funcs.video_fb_get_frame_buffer_info = [](ZESpec::FBInfo *info) {
             if (!g_mupenrr_fb_info_fn) return;
 
-            CoreFBInfo buffers[6]{};
+            Core::CoreFBInfo buffers[6]{};
             g_mupenrr_fb_info_fn(buffers);
             for (size_t i = 0; i < 6; ++i)
                 info[i] = {buffers[i].addr, buffers[i].size, buffers[i].width, buffers[i].height};
@@ -425,7 +425,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
             process_event_on_gui_thread(
                 g_mupenrr_audio_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
         };
-        funcs.audio_ai_dacrate_changed = [](CoreSystemType system_type) {
+        funcs.audio_ai_dacrate_changed = [](Core::CoreSystemType system_type) {
             if (g_mupenrr_ai_dacrate_changed_fn) g_mupenrr_ai_dacrate_changed_fn(system_type);
         };
         funcs.audio_ai_len_changed = []() {
@@ -466,12 +466,12 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
         };
         funcs.input_controller_command = [](int32_t, uint8_t *) {};
         funcs.input_get_keys = [](int32_t controller, ZESpec::Buttons *keys) {
-            CoreButtons buttons{keys->value};
+            Core::CoreButtons buttons{keys->value};
             if (g_mupenrr_get_keys_fn) g_mupenrr_get_keys_fn(controller, &buttons);
             keys->value = buttons.value;
         };
         funcs.input_set_keys = [](int32_t controller, ZESpec::Buttons keys) {
-            CoreButtons buttons{keys.value};
+            Core::CoreButtons buttons{keys.value};
             if (g_mupenrr_set_keys_fn) g_mupenrr_set_keys_fn(controller, buttons);
         };
         funcs.input_read_controller = [](int32_t controller, unsigned char *command) {

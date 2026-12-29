@@ -240,7 +240,7 @@ static bool check_readscreen_available()
             g_config.capture_mode == Config::CaptureMode::Hybrid) &&
         !PluginUtil::mge_available())
     {
-        DialogService::show_dialog(readscreen_missing_msg, "Capture", CoreMessageTone::Error);
+        DialogService::show_dialog(readscreen_missing_msg, "Capture", Core::CoreMessageTone::Error);
         return false;
     }
 
@@ -277,8 +277,8 @@ static bool append_pending_video()
         if (!m_encoder->append_video(m_video_buf))
         {
             g_ctx.vis_since_last_input_poll = 0;
-            DialogService::show_dialog(
-                "Failed to append frame to video.\nPerhaps you ran out of memory?", "Capture", CoreMessageTone::Error);
+            DialogService::show_dialog("Failed to append frame to video.\nPerhaps you ran out of memory?", "Capture",
+                Core::CoreMessageTone::Error);
             return false;
         }
         --g_ctx.vis_since_last_input_poll;
@@ -299,7 +299,7 @@ bool stop_capture_impl()
     const bool video_ok = append_pending_video();
     if (!m_encoder->stop())
     {
-        DialogService::show_dialog("Failed to stop capturing.", "Capture", CoreMessageTone::Error);
+        DialogService::show_dialog("Failed to stop capturing.", "Capture", Core::CoreMessageTone::Error);
         return false;
     }
 
@@ -382,7 +382,7 @@ bool start_capture_sync(
         const auto &str = result.value();
         if (!str.empty())
         {
-            DialogService::show_dialog(str, "Capture", CoreMessageTone::Error);
+            DialogService::show_dialog(str, "Capture", Core::CoreMessageTone::Error);
         }
         return false;
     }
@@ -441,7 +441,7 @@ void vi()
         {
             g_ctx.write_failed = true;
             DialogService::show_dialog(
-                "Failed to append audio data.\nCapture will be stopped.", "Capture", CoreMessageTone::Error);
+                "Failed to append audio data.\nCapture will be stopped.", "Capture", Core::CoreMessageTone::Error);
             stop_capture();
             return;
         }
@@ -514,7 +514,7 @@ void core_executing_changed(bool value)
     {
         DialogService::show_dialog(
             "Changed to a ROM from a different region during capture.\r\nThe capture will be stopped.", "Capture",
-            CoreMessageTone::Error);
+            Core::CoreMessageTone::Error);
         stop_capture();
     }
 }

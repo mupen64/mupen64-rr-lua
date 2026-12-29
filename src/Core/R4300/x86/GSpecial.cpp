@@ -13,16 +13,16 @@
 #include <R4300/x86/Assemble.hpp>
 #include <R4300/x86/RegCache.hpp>
 
+namespace Core::Dynarec
+{
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
-using dynarec::emit;
-using dynarec::state_mem;
 using x86::gpd;
 
-void dynarec_emit_sll()
+void emit_sll()
 {
 #ifdef INTERPRET_SLL
-    dynarec_emit_interpreter_call((uint32_t)SLL, 0);
+    emit_interpreter_call((uint32_t)R4300::SLL, 0);
 #else
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -32,10 +32,10 @@ void dynarec_emit_sll()
 #endif
 }
 
-void dynarec_emit_srl()
+void emit_srl()
 {
 #ifdef INTERPRET_SRL
-    dynarec_emit_interpreter_call((uint32_t)SRL, 0);
+    emit_interpreter_call((uint32_t)R4300::SRL, 0);
 #else
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -45,10 +45,10 @@ void dynarec_emit_srl()
 #endif
 }
 
-void dynarec_emit_sra()
+void emit_sra()
 {
 #ifdef INTERPRET_SRA
-    dynarec_emit_interpreter_call((uint32_t)SRA, 0);
+    emit_interpreter_call((uint32_t)R4300::SRA, 0);
 #else
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -58,10 +58,10 @@ void dynarec_emit_sra()
 #endif
 }
 
-void dynarec_emit_sllv()
+void emit_sllv()
 {
 #ifdef INTERPRET_SLLV
-    dynarec_emit_interpreter_call((uint32_t)SLLV, 0);
+    emit_interpreter_call((uint32_t)R4300::SLLV, 0);
 #else
     int32_t rt, rd;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -85,10 +85,10 @@ void dynarec_emit_sllv()
 #endif
 }
 
-void dynarec_emit_srlv()
+void emit_srlv()
 {
 #ifdef INTERPRET_SRLV
-    dynarec_emit_interpreter_call((uint32_t)SRLV, 0);
+    emit_interpreter_call((uint32_t)R4300::SRLV, 0);
 #else
     int32_t rt, rd;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -112,10 +112,10 @@ void dynarec_emit_srlv()
 #endif
 }
 
-void dynarec_emit_srav()
+void emit_srav()
 {
 #ifdef INTERPRET_SRAV
-    dynarec_emit_interpreter_call((uint32_t)SRAV, 0);
+    emit_interpreter_call((uint32_t)R4300::SRAV, 0);
 #else
     int32_t rt, rd;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -139,47 +139,47 @@ void dynarec_emit_srav()
 #endif
 }
 
-void dynarec_emit_jr()
+void emit_jr()
 {
 #ifdef INTERPRET_JR
-    dynarec_emit_interpreter_call((uint32_t)JR, 1);
+    emit_interpreter_call((uint32_t)R4300::JR, 1);
 #else
-    static constexpr uint32_t precomp_instr_size = sizeof(precomp_instr);
+    static constexpr uint32_t precomp_instr_size = sizeof(R4300::precomp_instr);
     uint32_t diff = (uint32_t)(&g_recomp.dst->local_addr) - (uint32_t)(g_recomp.dst);
     uint32_t diff_need = (uint32_t)(&g_recomp.dst->reg_cache_infos.need_map) - (uint32_t)(g_recomp.dst);
     uint32_t diff_wrap = (uint32_t)(&g_recomp.dst->reg_cache_infos.jump_wrapper) - (uint32_t)(g_recomp.dst);
 
-    if (!dynarec_can_compile_jump())
+    if (!can_compile_jump())
     {
-        dynarec_emit_interpreter_call((uint32_t)JR, 1);
+        emit_interpreter_call((uint32_t)R4300::JR, 1);
         return;
     }
 
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
-    emit(Inst::kIdMov, state_mem(&g_r4300.local_rs, 4), x86::eax);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.local_rs, 4), x86::eax);
 
-    dynarec_emit_delay_slot();
+    emit_delay_slot();
 
-    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
-    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::eax);
+    emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.local_rs, 4));
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), x86::eax);
 
-    dynarec_emit_check_interrupt_reg();
+    emit_check_interrupt_reg();
 
-    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
+    emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.local_rs, 4));
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFF000));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start & 0xFFFFF000));
-    const auto in_block = dynarec::code_label();
-    dynarec::emit_short(Inst::kIdJe, in_block);
+    const auto in_block = code_label();
+    emit_short(Inst::kIdJe, in_block);
 
-    emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
-    emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.jump_to_address, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 4), (uint32_t)(g_recomp.dst + 1));
+    emit(Inst::kIdMov, x86::eax, (uint32_t)R4300::jump_to_func);
     emit(Inst::kIdCall, x86::eax);
 
-    dynarec::bind(in_block);
+    bind(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
@@ -188,12 +188,12 @@ void dynarec_emit_jr()
 
     emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
         1);
-    const auto direct_jump = dynarec::code_label();
-    dynarec::emit_short(Inst::kIdJne, direct_jump);
+    const auto direct_jump = code_label();
+    emit_short(Inst::kIdJne, direct_jump);
 
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
     emit(Inst::kIdJmp, x86::eax);
-    dynarec::bind(direct_jump);
+    bind(direct_jump);
 
     emit(Inst::kIdMov, x86::eax,
         x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));
@@ -203,28 +203,28 @@ void dynarec_emit_jr()
 #endif
 }
 
-void dynarec_emit_jalr()
+void emit_jalr()
 {
 #ifdef INTERPRET_JALR
-    dynarec_emit_interpreter_call((uint32_t)JALR, 0);
+    emit_interpreter_call((uint32_t)R4300::JALR, 0);
 #else
-    static constexpr uint32_t precomp_instr_size = sizeof(precomp_instr);
+    static constexpr uint32_t precomp_instr_size = sizeof(R4300::precomp_instr);
     uint32_t diff = (uint32_t)(&g_recomp.dst->local_addr) - (uint32_t)(g_recomp.dst);
     uint32_t diff_need = (uint32_t)(&g_recomp.dst->reg_cache_infos.need_map) - (uint32_t)(g_recomp.dst);
     uint32_t diff_wrap = (uint32_t)(&g_recomp.dst->reg_cache_infos.jump_wrapper) - (uint32_t)(g_recomp.dst);
 
-    if (!dynarec_can_compile_jump())
+    if (!can_compile_jump())
     {
-        dynarec_emit_interpreter_call((uint32_t)JALR, 1);
+        emit_interpreter_call((uint32_t)R4300::JALR, 1);
         return;
     }
 
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
-    emit(Inst::kIdMov, state_mem(&g_r4300.local_rs, 4), x86::eax);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.local_rs, 4), x86::eax);
 
-    dynarec_emit_delay_slot();
+    emit_delay_slot();
 
     emit(Inst::kIdMov, state_mem((uint32_t *)(g_recomp.dst - 1)->f.r.rd, 4), g_recomp.dst->addr + 4);
     if ((g_recomp.dst->addr + 4) & 0x80000000)
@@ -232,24 +232,24 @@ void dynarec_emit_jalr()
     else
         emit(Inst::kIdMov, state_mem(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 4), 0);
 
-    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
-    emit(Inst::kIdMov, state_mem(&g_r4300.last_addr, 4), x86::eax);
+    emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.local_rs, 4));
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), x86::eax);
 
-    dynarec_emit_check_interrupt_reg();
+    emit_check_interrupt_reg();
 
-    emit(Inst::kIdMov, x86::eax, state_mem(&g_r4300.local_rs, 4));
+    emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.local_rs, 4));
     mov_reg32_reg32(EBX, EAX);
     emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFFF000));
     emit(Inst::kIdCmp, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start & 0xFFFFF000));
-    const auto in_block = dynarec::code_label();
-    dynarec::emit_short(Inst::kIdJe, in_block);
+    const auto in_block = code_label();
+    emit_short(Inst::kIdJe, in_block);
 
-    emit(Inst::kIdMov, state_mem(&g_r4300.jump_to_address, 4), x86::ebx);
-    emit(Inst::kIdMov, state_mem(&g_r4300.PC, 4), (uint32_t)(g_recomp.dst + 1));
-    emit(Inst::kIdMov, x86::eax, (uint32_t)jump_to_func);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.jump_to_address, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 4), (uint32_t)(g_recomp.dst + 1));
+    emit(Inst::kIdMov, x86::eax, (uint32_t)R4300::jump_to_func);
     emit(Inst::kIdCall, x86::eax);
 
-    dynarec::bind(in_block);
+    bind(in_block);
 
     mov_reg32_reg32(EAX, EBX);
     emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
@@ -258,12 +258,12 @@ void dynarec_emit_jalr()
 
     emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
         1);
-    const auto direct_jump = dynarec::code_label();
-    dynarec::emit_short(Inst::kIdJne, direct_jump);
+    const auto direct_jump = code_label();
+    emit_short(Inst::kIdJne, direct_jump);
 
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
     emit(Inst::kIdJmp, x86::eax);
-    dynarec::bind(direct_jump);
+    bind(direct_jump);
 
     emit(Inst::kIdMov, x86::eax,
         x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));
@@ -273,47 +273,47 @@ void dynarec_emit_jalr()
 #endif
 }
 
-void dynarec_emit_syscall()
+void emit_syscall()
 {
 #ifdef INTERPRET_SYSCALL
-    dynarec_emit_interpreter_call((uint32_t)SYSCALL, 0);
+    emit_interpreter_call((uint32_t)R4300::SYSCALL, 0);
 #else
     free_all_registers();
     simplify_access();
-    emit(Inst::kIdMov, state_mem(&core_Cause, 4), 8 << 2);
-    dynarec_emit_interpreter_call((uint32_t)exception_general, 0);
+    emit(Inst::kIdMov, state_mem(&R4300::Cause(), 4), 8 << 2);
+    emit_interpreter_call((uint32_t)Exception::exception_general, 0);
 #endif
 }
 
-void dynarec_emit_sync()
+void emit_sync()
 {
 #ifdef LUA_BREAKPOINTSYNC_DYNA
 
 #endif
 }
 
-void dynarec_emit_mfhi()
+void emit_mfhi()
 {
 #ifdef INTERPRET_MFHI
-    dynarec_emit_interpreter_call((uint32_t)MFHI, 0);
+    emit_interpreter_call((uint32_t)R4300::MFHI, 0);
 #else
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uint32_t *)g_recomp.dst->f.r.rd);
-    int32_t hi1 = allocate_64_register1((uint32_t *)&g_r4300.hi);
-    int32_t hi2 = allocate_64_register2((uint32_t *)&g_r4300.hi);
+    int32_t hi1 = allocate_64_register1((uint32_t *)&R4300::g_state.hi);
+    int32_t hi2 = allocate_64_register2((uint32_t *)&R4300::g_state.hi);
 
     mov_reg32_reg32(rd1, hi1);
     mov_reg32_reg32(rd2, hi2);
 #endif
 }
 
-void dynarec_emit_mthi()
+void emit_mthi()
 {
 #ifdef INTERPRET_MTHI
-    dynarec_emit_interpreter_call((uint32_t)MTHI, 0);
+    emit_interpreter_call((uint32_t)R4300::MTHI, 0);
 #else
-    int32_t hi1 = allocate_64_register1_w((uint32_t *)&g_r4300.hi);
-    int32_t hi2 = allocate_64_register2_w((uint32_t *)&g_r4300.hi);
+    int32_t hi1 = allocate_64_register1_w((uint32_t *)&R4300::g_state.hi);
+    int32_t hi2 = allocate_64_register2_w((uint32_t *)&R4300::g_state.hi);
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
 
@@ -322,28 +322,28 @@ void dynarec_emit_mthi()
 #endif
 }
 
-void dynarec_emit_mflo()
+void emit_mflo()
 {
 #ifdef INTERPRET_MFLO
-    dynarec_emit_interpreter_call((uint32_t)MFLO, 0);
+    emit_interpreter_call((uint32_t)R4300::MFLO, 0);
 #else
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
     int32_t rd2 = allocate_64_register2_w((uint32_t *)g_recomp.dst->f.r.rd);
-    int32_t lo1 = allocate_64_register1((uint32_t *)&g_r4300.lo);
-    int32_t lo2 = allocate_64_register2((uint32_t *)&g_r4300.lo);
+    int32_t lo1 = allocate_64_register1((uint32_t *)&R4300::g_state.lo);
+    int32_t lo2 = allocate_64_register2((uint32_t *)&R4300::g_state.lo);
 
     mov_reg32_reg32(rd1, lo1);
     mov_reg32_reg32(rd2, lo2);
 #endif
 }
 
-void dynarec_emit_mtlo()
+void emit_mtlo()
 {
 #ifdef INTERPRET_MTLO
-    dynarec_emit_interpreter_call((uint32_t)MTLO, 0);
+    emit_interpreter_call((uint32_t)R4300::MTLO, 0);
 #else
-    int32_t lo1 = allocate_64_register1_w((uint32_t *)&g_r4300.lo);
-    int32_t lo2 = allocate_64_register2_w((uint32_t *)&g_r4300.lo);
+    int32_t lo1 = allocate_64_register1_w((uint32_t *)&R4300::g_state.lo);
+    int32_t lo2 = allocate_64_register2_w((uint32_t *)&R4300::g_state.lo);
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
 
@@ -352,10 +352,10 @@ void dynarec_emit_mtlo()
 #endif
 }
 
-void dynarec_emit_dsllv()
+void emit_dsllv()
 {
 #ifdef INTERPRET_DSLLV
-    dynarec_emit_interpreter_call((uint32_t)DSLLV, 0);
+    emit_interpreter_call((uint32_t)R4300::DSLLV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -372,11 +372,11 @@ void dynarec_emit_dsllv()
         emit(Inst::kIdShld, gpd(rd2), gpd(rd1), x86::cl);
         emit(Inst::kIdShl, gpd(rd1), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
+        const auto skip_upper_word = code_label();
+        emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(rd2, rd1);
         emit(Inst::kIdXor, gpd(rd1), gpd(rd1));
-        dynarec::bind(skip_upper_word);
+        bind(skip_upper_word);
     }
     else
     {
@@ -392,11 +392,11 @@ void dynarec_emit_dsllv()
         emit(Inst::kIdShld, gpd(temp2), gpd(temp1), x86::cl);
         emit(Inst::kIdShl, gpd(temp1), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
+        const auto skip_upper_word = code_label();
+        emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(temp2, temp1);
         emit(Inst::kIdXor, gpd(temp1), gpd(temp1));
-        dynarec::bind(skip_upper_word);
+        bind(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -404,10 +404,10 @@ void dynarec_emit_dsllv()
 #endif
 }
 
-void dynarec_emit_dsrlv()
+void emit_dsrlv()
 {
 #ifdef INTERPRET_DSRLV
-    dynarec_emit_interpreter_call((uint32_t)DSRLV, 0);
+    emit_interpreter_call((uint32_t)R4300::DSRLV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -424,11 +424,11 @@ void dynarec_emit_dsrlv()
         emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), x86::cl);
         emit(Inst::kIdShr, gpd(rd2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
+        const auto skip_upper_word = code_label();
+        emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(rd1, rd2);
         emit(Inst::kIdXor, gpd(rd2), gpd(rd2));
-        dynarec::bind(skip_upper_word);
+        bind(skip_upper_word);
     }
     else
     {
@@ -444,11 +444,11 @@ void dynarec_emit_dsrlv()
         emit(Inst::kIdShrd, gpd(temp1), gpd(temp2), x86::cl);
         emit(Inst::kIdShr, gpd(temp2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
+        const auto skip_upper_word = code_label();
+        emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(temp1, temp2);
         emit(Inst::kIdXor, gpd(temp2), gpd(temp2));
-        dynarec::bind(skip_upper_word);
+        bind(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -456,10 +456,10 @@ void dynarec_emit_dsrlv()
 #endif
 }
 
-void dynarec_emit_dsrav()
+void emit_dsrav()
 {
 #ifdef INTERPRET_DSRAV
-    dynarec_emit_interpreter_call((uint32_t)DSRAV, 0);
+    emit_interpreter_call((uint32_t)R4300::DSRAV, 0);
 #else
     int32_t rt1, rt2, rd1, rd2;
     allocate_register_manually(ECX, (uint32_t *)g_recomp.dst->f.r.rs);
@@ -476,11 +476,11 @@ void dynarec_emit_dsrav()
         emit(Inst::kIdShrd, gpd(rd1), gpd(rd2), x86::cl);
         emit(Inst::kIdSar, gpd(rd2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
+        const auto skip_upper_word = code_label();
+        emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(rd1, rd2);
         emit(Inst::kIdSar, gpd(rd2), 31);
-        dynarec::bind(skip_upper_word);
+        bind(skip_upper_word);
     }
     else
     {
@@ -496,11 +496,11 @@ void dynarec_emit_dsrav()
         emit(Inst::kIdShrd, gpd(temp1), gpd(temp2), x86::cl);
         emit(Inst::kIdSar, gpd(temp2), x86::cl);
         emit(Inst::kIdTest, x86::ecx, 0x20);
-        const auto skip_upper_word = dynarec::code_label();
-        dynarec::emit_short(Inst::kIdJe, skip_upper_word);
+        const auto skip_upper_word = code_label();
+        emit_short(Inst::kIdJe, skip_upper_word);
         mov_reg32_reg32(temp1, temp2);
         emit(Inst::kIdSar, gpd(temp2), 31);
-        dynarec::bind(skip_upper_word);
+        bind(skip_upper_word);
 
         mov_reg32_reg32(rd1, temp1);
         mov_reg32_reg32(rd2, temp2);
@@ -508,14 +508,14 @@ void dynarec_emit_dsrav()
 #endif
 }
 
-void dynarec_emit_mult()
+void emit_mult()
 {
 #ifdef INTERPRET_MULT
-    dynarec_emit_interpreter_call((uint32_t)MULT, 0);
+    emit_interpreter_call((uint32_t)R4300::MULT, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&R4300::g_state.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&R4300::g_state.hi, 0);
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
@@ -523,14 +523,14 @@ void dynarec_emit_mult()
 #endif
 }
 
-void dynarec_emit_multu()
+void emit_multu()
 {
 #ifdef INTERPRET_MULTU
-    dynarec_emit_interpreter_call((uint32_t)MULTU, 0);
+    emit_interpreter_call((uint32_t)R4300::MULTU, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&R4300::g_state.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&R4300::g_state.hi, 0);
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     mov_reg32_reg32(EAX, rs);
@@ -538,14 +538,14 @@ void dynarec_emit_multu()
 #endif
 }
 
-void dynarec_emit_div()
+void emit_div()
 {
 #ifdef INTERPRET_DIV
-    dynarec_emit_interpreter_call((uint32_t)DIV, 0);
+    emit_interpreter_call((uint32_t)R4300::DIV, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&R4300::g_state.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&R4300::g_state.hi, 0);
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     emit(Inst::kIdCmp, gpd(rt), 0);
@@ -556,14 +556,14 @@ void dynarec_emit_div()
 #endif
 }
 
-void dynarec_emit_divu()
+void emit_divu()
 {
 #ifdef INTERPRET_DIVU
-    dynarec_emit_interpreter_call((uint32_t)DIVU, 0);
+    emit_interpreter_call((uint32_t)R4300::DIVU, 0);
 #else
     int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uint32_t *)&g_r4300.lo, 0);
-    allocate_register_manually_w(EDX, (uint32_t *)&g_r4300.hi, 0);
+    allocate_register_manually_w(EAX, (uint32_t *)&R4300::g_state.lo, 0);
+    allocate_register_manually_w(EDX, (uint32_t *)&R4300::g_state.hi, 0);
     rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     emit(Inst::kIdCmp, gpd(rt), 0);
@@ -574,17 +574,17 @@ void dynarec_emit_divu()
 #endif
 }
 
-void dynarec_emit_dmultu()
+void emit_dmultu()
 {
 #ifdef INTERPRET_DMULTU
-    dynarec_emit_interpreter_call((uint32_t)DMULTU, 0);
+    emit_interpreter_call((uint32_t)R4300::DMULTU, 0);
 #else
     free_all_registers();
     simplify_access();
 
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
     emit(Inst::kIdMul, state_mem((uint32_t *)g_recomp.dst->f.r.rt, 4)); // EDX:EAX = temp1
-    emit(Inst::kIdMov, state_mem(&g_r4300.lo, 4), x86::eax);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.lo, 4), x86::eax);
 
     mov_reg32_reg32(EBX, EDX); // EBX = temp1>>32
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
@@ -598,7 +598,7 @@ void dynarec_emit_dmultu()
 
     emit(Inst::kIdAdd, x86::ebx, x86::eax);
     emit(Inst::kIdAdc, x86::ecx, 0); // ECX:EBX = result2
-    emit(Inst::kIdMov, state_mem((uint32_t *)(&g_r4300.lo) + 1, 4), x86::ebx);
+    emit(Inst::kIdMov, state_mem((uint32_t *)(&R4300::g_state.lo) + 1, 4), x86::ebx);
 
     mov_reg32_reg32(ESI, EDX); // ESI = temp3>>32
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)(g_recomp.dst->f.r.rs) + 1, 4));
@@ -608,16 +608,17 @@ void dynarec_emit_dmultu()
 
     emit(Inst::kIdAdd, x86::eax, x86::ecx);
     emit(Inst::kIdAdc, x86::edx, 0); // EDX:EAX = result3
-    emit(Inst::kIdMov, state_mem(&g_r4300.hi, 4), x86::eax);
-    emit(Inst::kIdMov, state_mem((uint32_t *)(&g_r4300.hi) + 1, 4), x86::edx);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.hi, 4), x86::eax);
+    emit(Inst::kIdMov, state_mem((uint32_t *)(&R4300::g_state.hi) + 1, 4), x86::edx);
 #endif
 }
 
-void dynarec_emit_add()
+void emit_add()
 {
 #ifdef INTERPRET_ADD
-    dynarec_emit_interpreter_call((uint32_t)ADD, 0);
+    emit_interpreter_call((uint32_t)R4300::ADD, 0);
 #else
+    if (g_recomp.dst->f.r.rd == R4300::g_state.reg) return;
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -638,10 +639,10 @@ void dynarec_emit_add()
 #endif
 }
 
-void dynarec_emit_addu()
+void emit_addu()
 {
 #ifdef INTERPRET_ADDU
-    dynarec_emit_interpreter_call((uint32_t)ADDU, 0);
+    emit_interpreter_call((uint32_t)R4300::ADDU, 0);
 #else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
@@ -663,11 +664,12 @@ void dynarec_emit_addu()
 #endif
 }
 
-void dynarec_emit_sub()
+void emit_sub()
 {
 #ifdef INTERPRET_SUB
-    dynarec_emit_interpreter_call((uint32_t)SUB, 0);
+    emit_interpreter_call((uint32_t)R4300::SUB, 0);
 #else
+    if (g_recomp.dst->f.r.rd == R4300::g_state.reg) return;
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -688,10 +690,10 @@ void dynarec_emit_sub()
 #endif
 }
 
-void dynarec_emit_subu()
+void emit_subu()
 {
 #ifdef INTERPRET_SUBU
-    dynarec_emit_interpreter_call((uint32_t)SUBU, 0);
+    emit_interpreter_call((uint32_t)R4300::SUBU, 0);
 #else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt = allocate_register((uint32_t *)g_recomp.dst->f.r.rt);
@@ -713,10 +715,10 @@ void dynarec_emit_subu()
 #endif
 }
 
-void dynarec_emit_and()
+void emit_and()
 {
 #ifdef INTERPRET_AND
-    dynarec_emit_interpreter_call((uint32_t)AND, 0);
+    emit_interpreter_call((uint32_t)R4300::AND, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -746,10 +748,10 @@ void dynarec_emit_and()
 #endif
 }
 
-void dynarec_emit_or()
+void emit_or()
 {
 #ifdef INTERPRET_OR
-    dynarec_emit_interpreter_call((uint32_t)OR, 0);
+    emit_interpreter_call((uint32_t)R4300::OR, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -779,10 +781,10 @@ void dynarec_emit_or()
 #endif
 }
 
-void dynarec_emit_xor()
+void emit_xor()
 {
 #ifdef INTERPRET_XOR
-    dynarec_emit_interpreter_call((uint32_t)XOR, 0);
+    emit_interpreter_call((uint32_t)R4300::XOR, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -812,10 +814,10 @@ void dynarec_emit_xor()
 #endif
 }
 
-void dynarec_emit_nor()
+void emit_nor()
 {
 #ifdef INTERPRET_NOR
-    dynarec_emit_interpreter_call((uint32_t)NOR, 0);
+    emit_interpreter_call((uint32_t)R4300::NOR, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -849,10 +851,10 @@ void dynarec_emit_nor()
 #endif
 }
 
-void dynarec_emit_slt()
+void emit_slt()
 {
 #ifdef INTERPRET_SLT
-    dynarec_emit_interpreter_call((uint32_t)SLT, 0);
+    emit_interpreter_call((uint32_t)R4300::SLT, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -861,28 +863,28 @@ void dynarec_emit_slt()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
-    const auto less = dynarec::code_label();
-    const auto greater = dynarec::code_label();
-    const auto low_word_less = dynarec::code_label();
-    const auto done = dynarec::code_label();
-    dynarec::emit_short(Inst::kIdJl, less);
-    dynarec::emit_short(Inst::kIdJne, greater);
+    const auto less = code_label();
+    const auto greater = code_label();
+    const auto low_word_less = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJl, less);
+    emit_short(Inst::kIdJne, greater);
     emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
-    dynarec::emit_short(Inst::kIdJl, low_word_less);
-    dynarec::bind(greater);
+    emit_short(Inst::kIdJl, low_word_less);
+    bind(greater);
     emit(Inst::kIdXor, gpd(rd), gpd(rd));
-    dynarec::emit_short(Inst::kIdJmp, done);
-    dynarec::bind(less);
-    dynarec::bind(low_word_less);
+    emit_short(Inst::kIdJmp, done);
+    bind(less);
+    bind(low_word_less);
     emit(Inst::kIdMov, gpd(rd), 1);
-    dynarec::bind(done);
+    bind(done);
 #endif
 }
 
-void dynarec_emit_sltu()
+void emit_sltu()
 {
 #ifdef INTERPRET_SLTU
-    dynarec_emit_interpreter_call((uint32_t)SLTU, 0);
+    emit_interpreter_call((uint32_t)R4300::SLTU, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -891,29 +893,30 @@ void dynarec_emit_sltu()
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
 
     emit(Inst::kIdCmp, gpd(rs2), gpd(rt2));
-    const auto less = dynarec::code_label();
-    const auto greater = dynarec::code_label();
-    const auto low_word_less = dynarec::code_label();
-    const auto done = dynarec::code_label();
-    dynarec::emit_short(Inst::kIdJb, less);
-    dynarec::emit_short(Inst::kIdJne, greater);
+    const auto less = code_label();
+    const auto greater = code_label();
+    const auto low_word_less = code_label();
+    const auto done = code_label();
+    emit_short(Inst::kIdJb, less);
+    emit_short(Inst::kIdJne, greater);
     emit(Inst::kIdCmp, gpd(rs1), gpd(rt1));
-    dynarec::emit_short(Inst::kIdJb, low_word_less);
-    dynarec::bind(greater);
+    emit_short(Inst::kIdJb, low_word_less);
+    bind(greater);
     emit(Inst::kIdXor, gpd(rd), gpd(rd));
-    dynarec::emit_short(Inst::kIdJmp, done);
-    dynarec::bind(less);
-    dynarec::bind(low_word_less);
+    emit_short(Inst::kIdJmp, done);
+    bind(less);
+    bind(low_word_less);
     emit(Inst::kIdMov, gpd(rd), 1);
-    dynarec::bind(done);
+    bind(done);
 #endif
 }
 
-void dynarec_emit_dadd()
+void emit_dadd()
 {
 #ifdef INTERPRET_DADD
-    dynarec_emit_interpreter_call((uint32_t)DADD, 0);
+    emit_interpreter_call((uint32_t)R4300::DADD, 0);
 #else
+    if (g_recomp.dst->f.r.rd == R4300::g_state.reg) return;
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
@@ -942,10 +945,10 @@ void dynarec_emit_dadd()
 #endif
 }
 
-void dynarec_emit_daddu()
+void emit_daddu()
 {
 #ifdef INTERPRET_DADDU
-    dynarec_emit_interpreter_call((uint32_t)DADDU, 0);
+    emit_interpreter_call((uint32_t)R4300::DADDU, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -975,11 +978,12 @@ void dynarec_emit_daddu()
 #endif
 }
 
-void dynarec_emit_dsub()
+void emit_dsub()
 {
 #ifdef INTERPRET_DSUB
-    dynarec_emit_interpreter_call((uint32_t)DSUB, 0);
+    emit_interpreter_call((uint32_t)R4300::DSUB, 0);
 #else
+    if (g_recomp.dst->f.r.rd == R4300::g_state.reg) return;
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1008,10 +1012,10 @@ void dynarec_emit_dsub()
 #endif
 }
 
-void dynarec_emit_dsubu()
+void emit_dsubu()
 {
 #ifdef INTERPRET_DSUBU
-    dynarec_emit_interpreter_call((uint32_t)DSUBU, 0);
+    emit_interpreter_call((uint32_t)R4300::DSUBU, 0);
 #else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rs);
@@ -1041,10 +1045,10 @@ void dynarec_emit_dsubu()
 #endif
 }
 
-void dynarec_emit_dsll()
+void emit_dsll()
 {
 #ifdef INTERPRET_DSLL
-    dynarec_emit_interpreter_call((uint32_t)DSLL, 0);
+    emit_interpreter_call((uint32_t)R4300::DSLL, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1063,10 +1067,10 @@ void dynarec_emit_dsll()
 #endif
 }
 
-void dynarec_emit_dsrl()
+void emit_dsrl()
 {
 #ifdef INTERPRET_DSRL
-    dynarec_emit_interpreter_call((uint32_t)DSRL, 0);
+    emit_interpreter_call((uint32_t)R4300::DSRL, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1085,10 +1089,10 @@ void dynarec_emit_dsrl()
 #endif
 }
 
-void dynarec_emit_dsra()
+void emit_dsra()
 {
 #ifdef INTERPRET_DSRA
-    dynarec_emit_interpreter_call((uint32_t)DSRA, 0);
+    emit_interpreter_call((uint32_t)R4300::DSRA, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
@@ -1107,10 +1111,10 @@ void dynarec_emit_dsra()
 #endif
 }
 
-void dynarec_emit_dsll32()
+void emit_dsll32()
 {
 #ifdef INTERPRET_DSLL32
-    dynarec_emit_interpreter_call((uint32_t)DSLL32, 0);
+    emit_interpreter_call((uint32_t)R4300::DSLL32, 0);
 #else
     int32_t rt1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -1122,10 +1126,10 @@ void dynarec_emit_dsll32()
 #endif
 }
 
-void dynarec_emit_dsrl32()
+void emit_dsrl32()
 {
 #ifdef INTERPRET_DSRL32
-    dynarec_emit_interpreter_call((uint32_t)DSRL32, 0);
+    emit_interpreter_call((uint32_t)R4300::DSRL32, 0);
 #else
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -1137,10 +1141,10 @@ void dynarec_emit_dsrl32()
 #endif
 }
 
-void dynarec_emit_dsra32()
+void emit_dsra32()
 {
 #ifdef INTERPRET_DSRA32
-    dynarec_emit_interpreter_call((uint32_t)DSRA32, 0);
+    emit_interpreter_call((uint32_t)R4300::DSRA32, 0);
 #else
     int32_t rt2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.r.rt);
     int32_t rd = allocate_register_w((uint32_t *)g_recomp.dst->f.r.rd);
@@ -1149,3 +1153,4 @@ void dynarec_emit_dsra32()
     emit(Inst::kIdSar, gpd(rd), static_cast<unsigned char>(g_recomp.dst->f.r.sa));
 #endif
 }
+} // namespace Core::Dynarec

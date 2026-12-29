@@ -173,29 +173,29 @@ std::filesystem::path get_st_with_slot_path(const size_t slot)
     return AppConfig::save_directory() / SavestateSlots::filename_for_slot(*g_main_ctx.core_ctx, slot);
 }
 
-void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
+void st_callback_wrapper(const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
 {
-    if (info.medium == CoreSTMedium::Memory)
+    if (info.medium == Core::CoreSTMedium::Memory)
     {
         return;
     }
 
-    if (info.medium == CoreSTMedium::Path)
+    if (info.medium == Core::CoreSTMedium::Path)
     {
         if (const auto slot =
                 SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
             switch (info.result)
             {
-            case CoreResult::Res_Ok:
-            case CoreResult::Res_Cancelled:
+            case Core::CoreResult::Res_Ok:
+            case Core::CoreResult::Res_Cancelled:
                 break;
             default: {
-                const bool saving = info.job == CoreSTJob::Save;
+                const bool saving = info.job == Core::CoreSTJob::Save;
                 DialogService::show_notification(saving ? ViewNotificationId::savestate_slot_save_failed
                                                         : ViewNotificationId::savestate_slot_load_failed,
                     std::format("Failed to {} slot {}", saving ? "save" : "load", *slot + 1), std::nullopt,
-                    CoreMessageTone::Error);
+                    Core::CoreMessageTone::Error);
                 break;
             }
             }
@@ -204,15 +204,15 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
         switch (info.result)
         {
-        case CoreResult::Res_Ok:
-        case CoreResult::Res_Cancelled:
+        case Core::CoreResult::Res_Ok:
+        case Core::CoreResult::Res_Cancelled:
             break;
         default: {
             const auto message =
                 std::format("Failed to {} {} (error code {}).\nVerify that the savestate is valid and accessible.",
-                    info.job == CoreSTJob::Save ? "save" : "load", info.params.path.filename().string(),
+                    info.job == Core::CoreSTJob::Save ? "save" : "load", info.params.path.filename().string(),
                     (int32_t)info.result);
-            DialogService::show_dialog(message, "Savestate", CoreMessageTone::Error);
+            DialogService::show_dialog(message, "Savestate", Core::CoreMessageTone::Error);
             break;
         }
         }
@@ -227,7 +227,7 @@ static std::wstring get_titlebar_text()
         text += std::format(L" - {}",
             IOUtils::to_wide_string(IOUtils::rom_name_to_string(g_main_ctx.core_ctx->vr_get_rom_header()->nom)));
 
-    if (g_main_ctx.core_ctx->vcr_get_task() != CoreVCRTask::Idle)
+    if (g_main_ctx.core_ctx->vcr_get_task() != Core::CoreVCRTask::Idle)
     {
         auto vcr_filename = g_main_ctx.core_ctx->vcr_get_path().filename();
         text += std::format(L" - {}", vcr_filename.wstring());
@@ -257,7 +257,7 @@ void on_script_started(std::filesystem::path value)
     });
 }
 
-void on_task_changed(CoreVCRTask value)
+void on_task_changed(Core::CoreVCRTask value)
 {
     g_main_ctx.dispatcher->invoke([=] {
         static auto previous_value = value;
@@ -634,7 +634,7 @@ void load_dropped_file(const std::filesystem::path &path)
         g_main_ctx.core_ctx->vr_wait_increment();
         ThreadPool::submit_task([path] {
             g_main_ctx.core_ctx->vr_wait_decrement();
-            g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+            g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
         });
         break;
     case DroppedFileType::Lua:
@@ -925,7 +925,7 @@ static void render_thread_proc(const std::stop_token &stop)
     PostMessage(g_main_ctx.hwnd, render_stopped_message, 0, 0);
 }
 
-static CoreResult init_core()
+static Core::CoreResult init_core()
 {
     g_main_ctx.core.cfg = &g_config.core;
     g_main_ctx.core.callbacks = {};
@@ -935,7 +935,7 @@ static CoreResult init_core()
         LuaRealmManager::instance().call_vi();
         if (CaptureManager::is_capturing()) CaptureManager::vi();
     };
-    g_main_ctx.core.callbacks.input = [](CoreButtons *input, int index) {
+    g_main_ctx.core.callbacks.input = [](Core::CoreButtons *input, int index) {
         LuaRealmManager::instance().call_input(input, index);
         if (CaptureManager::is_capturing()) CaptureManager::input();
     };
@@ -987,7 +987,7 @@ static CoreResult init_core()
     g_main_ctx.core.callbacks.current_sample_changed = [](int32_t value) {
         Messenger::broadcast<Messenger::Message::CurrentSampleChanged>(value);
     };
-    g_main_ctx.core.callbacks.task_changed = [](CoreVCRTask value) {
+    g_main_ctx.core.callbacks.task_changed = [](Core::CoreVCRTask value) {
         Messenger::broadcast<Messenger::Message::TaskChanged>(value);
     };
     g_main_ctx.core.callbacks.rerecords_changed = [](uint64_t value) {
@@ -1002,7 +1002,7 @@ static CoreResult init_core()
     g_main_ctx.core.callbacks.readonly_changed = [](bool value) {
         Messenger::broadcast<Messenger::Message::ReadonlyChanged>(value);
     };
-    g_main_ctx.core.callbacks.dacrate_changed = [](CoreSystemType value) {
+    g_main_ctx.core.callbacks.dacrate_changed = [](Core::CoreSystemType value) {
         Messenger::broadcast<Messenger::Message::DacrateChanged>(value);
     };
 
@@ -1023,18 +1023,18 @@ static CoreResult init_core()
     g_main_ctx.core.get_backups_directory = AppConfig::backup_directory;
     g_main_ctx.core.get_summercart_path = get_summercart_path;
     g_main_ctx.core.show_multiple_choice_dialog = [](std::string_view id, const std::vector<std::string> &choices,
-                                                      const char *str, const char *title, CoreMessageTone type) {
+                                                      const char *str, const char *title, Core::CoreMessageTone type) {
         return DialogService::show_multiple_choice_dialog(
             id, choices, str, title ? std::make_optional(title) : std::nullopt, type);
     };
     g_main_ctx.core.show_ask_dialog = [](std::string_view id, const char *str, const char *title, bool warning) {
         return DialogService::show_ask_dialog(id, str, title ? std::make_optional(title) : std::nullopt, warning);
     };
-    g_main_ctx.core.show_dialog = [](const char *str, const char *title, CoreMessageTone type) {
+    g_main_ctx.core.show_dialog = [](const char *str, const char *title, Core::CoreMessageTone type) {
         DialogService::show_dialog(str, title ? std::make_optional(title) : std::nullopt, type);
     };
     g_main_ctx.core.show_notification = [](std::string_view id, const char *str, const char *title,
-                                            CoreMessageTone tone) {
+                                            Core::CoreMessageTone tone) {
         DialogService::show_notification(id, str, title ? std::make_optional(title) : std::nullopt, tone);
     };
     g_main_ctx.core.copy_video = MGECompositor::copy_video;
@@ -1044,7 +1044,7 @@ static CoreResult init_core()
     g_main_ctx.core.st_pre_callback = st_callback_wrapper;
     g_main_ctx.core.get_plugin_names = PluginUtil::get_plugin_names;
 
-    const auto result = core_create(&g_main_ctx.core, &g_main_ctx.core_ctx);
+    const auto result = Core::create(&g_main_ctx.core, &g_main_ctx.core_ctx);
 
     PluginUtil::init();
 
@@ -1151,7 +1151,7 @@ static void prompt_for_movie_association()
     if (!register_file_association(movie_association, exe_path, *g_view_logger))
     {
         DialogService::show_dialog(
-            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", CoreMessageTone::Error);
+            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", Core::CoreMessageTone::Error);
         return;
     }
 
@@ -1159,7 +1159,7 @@ static void prompt_for_movie_association()
     {
         DialogService::show_dialog(
             "Could not open Windows Default Apps. Open it from Windows Settings and choose Mupen64 for .m64.",
-            "Mupen64 Movie Files", CoreMessageTone::Error);
+            "Mupen64 Movie Files", Core::CoreMessageTone::Error);
     }
 }
 
@@ -1258,7 +1258,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     std::filesystem::create_directories(AppConfig::backup_directory());
 
     const auto init_result = init_core();
-    if (init_result != CoreResult::Res_Ok)
+    if (init_result != Core::CoreResult::Res_Ok)
     {
         CoreUtils::show_error_dialog_for_result(init_result);
         return 1;

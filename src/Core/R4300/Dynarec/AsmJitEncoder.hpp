@@ -16,14 +16,14 @@
 #include <format>
 #include <span>
 
-namespace dynarec
+namespace Core::Dynarec
 {
 inline void check_asmjit(asmjit::Error error)
 {
     if (error == asmjit::Error{}) [[likely]]
         return;
 
-    g_core->log_error(std::format("[Dynarec] AsmJit error {}", static_cast<uint32_t>(error)));
+    g_params->log_error(std::format("[Dynarec] AsmJit error {}", static_cast<uint32_t>(error)));
     std::abort();
 }
 
@@ -121,4 +121,4 @@ template <typename... Operands> void emit(asmjit::InstId id, const Operands &...
     }
     append_code(instruction_encoder().encode(id, operands...));
 }
-} // namespace dynarec
+} // namespace Core::Dynarec

@@ -31,6 +31,8 @@
 #include <tuple>
 #include <vector>
 
+namespace Core::Cheats
+{
 static std::recursive_mutex cheats_mutex;
 static std::vector<CoreCheat> host_cheats;
 static std::stack<std::vector<CoreCheat>> cheat_stack;
@@ -45,7 +47,7 @@ static void update_active_cheat()
         std::ranges::any_of(cheats, [](const auto &cheat) { return cheat.active; }), std::memory_order_relaxed);
 }
 
-bool cht_compile(std::string_view code, CoreCheat &cheat)
+bool compile(std::string_view code, CoreCheat &cheat)
 {
     CoreCheat compiled_cheat{};
 
@@ -58,7 +60,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
     {
         if (line.size() < 13 || line[0] == '$' || line[0] == '-')
         {
-            g_core->log_info("[GS] Line skipped");
+            g_params->log_info("[GS] Line skipped");
             continue;
         }
 
@@ -83,14 +85,14 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
 
         if (serial)
         {
-            g_core->log_info(std::format("[GS] Compiling {} serial byte writes...", serial_count));
+            g_params->log_info(std::format("[GS] Compiling {} serial byte writes...", serial_count));
 
             for (size_t i = 0; i < serial_count; ++i)
             {
                 // Madghostek: warning, assumes that serial codes are writing bytes, which seems to match pj64
                 // Madghostek: if not, change WB to WW
                 compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                    core_rdram_store<uint8_t>(g_r4300.rdramb, address + serial_offset * i, val + serial_diff * i);
+                    rdram_store<uint8_t>(R4300::g_state.rdramb, address + serial_offset * i, val + serial_diff * i);
                     return true;
                 }));
             }
@@ -102,7 +104,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         {
             // Write byte
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                core_rdram_store<uint8_t>(g_r4300.rdramb, address, val & 0xFF);
+                rdram_store<uint8_t>(R4300::g_state.rdramb, address, val & 0xFF);
                 return true;
             }));
         }
@@ -110,7 +112,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         {
             // Write word
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                core_rdram_store<uint16_t>(g_r4300.rdramb, address, val);
+                rdram_store<uint16_t>(R4300::g_state.rdramb, address, val);
                 return true;
             }));
         }
@@ -120,7 +122,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
                 if (g_ctx.vr_get_gs_button())
                 {
-                    core_rdram_store<uint8_t>(g_r4300.rdramb, address, val & 0xFF);
+                    rdram_store<uint8_t>(R4300::g_state.rdramb, address, val & 0xFF);
                 }
                 return true;
             }));
@@ -131,7 +133,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
             compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
                 if (g_ctx.vr_get_gs_button())
                 {
-                    core_rdram_store<uint16_t>(g_r4300.rdramb, address, val);
+                    rdram_store<uint16_t>(R4300::g_state.rdramb, address, val);
                 }
                 return true;
             }));
@@ -140,25 +142,25 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         {
             // Byte equality comparison
             compiled_cheat.instructions.emplace_back(std::make_tuple(
-                true, [=] { return core_rdram_load<uint8_t>(g_r4300.rdramb, address) == (val & 0xFF); }));
+                true, [=] { return rdram_load<uint8_t>(R4300::g_state.rdramb, address) == (val & 0xFF); }));
         }
         else if (opcode == "D1")
         {
             // Word equality comparison
             compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return core_rdram_load<uint16_t>(g_r4300.rdramb, address) == val; }));
+                std::make_tuple(true, [=] { return rdram_load<uint16_t>(R4300::g_state.rdramb, address) == val; }));
         }
         else if (opcode == "D2")
         {
             // Byte inequality comparison
             compiled_cheat.instructions.emplace_back(std::make_tuple(
-                true, [=] { return core_rdram_load<uint8_t>(g_r4300.rdramb, address) != (val & 0xFF); }));
+                true, [=] { return rdram_load<uint8_t>(R4300::g_state.rdramb, address) != (val & 0xFF); }));
         }
         else if (opcode == "D3")
         {
             // Word inequality comparison
             compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return core_rdram_load<uint16_t>(g_r4300.rdramb, address) != val; }));
+                std::make_tuple(true, [=] { return rdram_load<uint16_t>(R4300::g_state.rdramb, address) != val; }));
         }
         else if (opcode == "50")
         {
@@ -170,7 +172,7 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
         }
         else
         {
-            g_core->log_error(std::format("[GS] Illegal instruction {}\n", opcode));
+            g_params->log_error(std::format("[GS] Illegal instruction {}\n", opcode));
             return false;
         }
     }
@@ -181,12 +183,12 @@ bool cht_compile(std::string_view code, CoreCheat &cheat)
     return true;
 }
 
-bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat> &cheats)
+bool read_from_file(const std::filesystem::path &path, std::vector<CoreCheat> &cheats)
 {
     std::ifstream file(path);
     if (!file.is_open())
     {
-        g_core->log_error(std::format("cht_read_from_file failed to open file {}", path.string()));
+        g_params->log_error(std::format("cht_read_from_file failed to open file {}", path.string()));
         return false;
     }
 
@@ -219,14 +221,14 @@ bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat
     {
         // We need to patch up the names since the cheats are reconstructed when compiling
         const auto name = cheat.name;
-        cht_compile(cheat.code, cheat);
+        compile(cheat.code, cheat);
         cheat.name = name;
     }
 
     return true;
 }
 
-std::string cht_serialize(bool include_core_cheats)
+std::string serialize(bool include_core_cheats)
 {
     std::scoped_lock lock(cheats_mutex);
 
@@ -247,37 +249,37 @@ std::string cht_serialize(bool include_core_cheats)
     return str;
 }
 
-void cht_get_override_stack(std::stack<std::vector<CoreCheat>> &stack)
+void get_override_stack(std::stack<std::vector<CoreCheat>> &stack)
 {
     std::scoped_lock lock(cheats_mutex);
 
     stack = cheat_stack;
 }
 
-void cht_get_list(std::vector<CoreCheat> &list)
+void get_list(std::vector<CoreCheat> &list)
 {
     std::scoped_lock lock(cheats_mutex);
 
     list = cheat_stack.empty() ? host_cheats : cheat_stack.top();
 }
 
-bool cht_has_active()
+bool has_active()
 {
     return has_active_cheat.load(std::memory_order_relaxed);
 }
 
-bool cht_has_override()
+bool has_override()
 {
     return has_cheat_override.load(std::memory_order_relaxed);
 }
 
-void cht_set_list(const std::vector<CoreCheat> &list)
+void set_list(const std::vector<CoreCheat> &list)
 {
     std::scoped_lock lock(cheats_mutex);
 
     if (!cheat_stack.empty())
     {
-        g_core->log_warn(std::format("cht_set_list ignored due to cheat stack not being empty"));
+        g_params->log_warn(std::format("cht_set_list ignored due to cheat stack not being empty"));
         return;
     }
 
@@ -285,17 +287,17 @@ void cht_set_list(const std::vector<CoreCheat> &list)
     update_active_cheat();
 }
 
-void cht_layer_push(const std::vector<CoreCheat> &cheats)
+void layer_push(const std::vector<CoreCheat> &cheats)
 {
     std::scoped_lock lock(cheats_mutex);
 
-    g_core->log_info(std::format("cht_layer_push pushing {} cheats", cheats.size()));
+    g_params->log_info(std::format("cht_layer_push pushing {} cheats", cheats.size()));
 
     cheat_stack.push(cheats);
     update_active_cheat();
 }
 
-void cht_layer_pop()
+void layer_pop()
 {
     std::scoped_lock lock(cheats_mutex);
 
@@ -306,7 +308,7 @@ void cht_layer_pop()
     }
 }
 
-void cht_execute()
+void execute()
 {
     std::scoped_lock lock(cheats_mutex);
 
@@ -330,3 +332,4 @@ void cht_execute()
         }
     }
 }
+} // namespace Core::Cheats

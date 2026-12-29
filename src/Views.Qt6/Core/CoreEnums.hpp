@@ -125,8 +125,8 @@ class QmlCoreResult : public QObject
     // NOLINTEND(readability-identifier-naming)
     Q_ENUM(Value)
 
-    static Value fromCore(::CoreResult result) { return (Value)(int)result; }
-    static ::CoreResult toCore(Value value) { return (::CoreResult)(int)value; }
+    static Value fromCore(::Core::CoreResult result) { return (Value)(int)result; }
+    static ::Core::CoreResult toCore(Value value) { return (::Core::CoreResult)(int)value; }
 
     static std::optional<std::pair<QAnyStringView, QAnyStringView>> messageCpp(Value value);
 
@@ -154,14 +154,14 @@ class QmlCoreMessageTone : public QObject
   public:
     enum Value
     {
-        Error = static_cast<int>(::CoreMessageTone::Error),
-        Warn = static_cast<int>(::CoreMessageTone::Warn),
-        Info = static_cast<int>(::CoreMessageTone::Info),
+        Error = static_cast<int>(::Core::CoreMessageTone::Error),
+        Warn = static_cast<int>(::Core::CoreMessageTone::Warn),
+        Info = static_cast<int>(::Core::CoreMessageTone::Info),
     };
     Q_ENUM(Value)
 
-    static Value fromCore(::CoreMessageTone result) { return (Value)(int)result; }
-    static ::CoreMessageTone toCore(Value value) { return (::CoreMessageTone)(int)value; }
+    static Value fromCore(::Core::CoreMessageTone result) { return (Value)(int)result; }
+    static ::Core::CoreMessageTone toCore(Value value) { return (::Core::CoreMessageTone)(int)value; }
 };
 
 /**
@@ -175,14 +175,14 @@ class QmlCoreSpeedMode : public QObject
   public:
     enum Value
     {
-        Normal = static_cast<int>(::CoreSpeedMode::Normal),
-        FastForward = static_cast<int>(::CoreSpeedMode::FastForward),
-        UltraFastForward = static_cast<int>(::CoreSpeedMode::UltraFastForward),
+        Normal = static_cast<int>(::Core::CoreSpeedMode::Normal),
+        FastForward = static_cast<int>(::Core::CoreSpeedMode::FastForward),
+        UltraFastForward = static_cast<int>(::Core::CoreSpeedMode::UltraFastForward),
     };
     Q_ENUM(Value)
 
-    static Value fromCore(::CoreSpeedMode result) { return (Value)(int)result; }
-    static ::CoreSpeedMode toCore(Value value) { return (::CoreSpeedMode)(int)value; }
+    static Value fromCore(::Core::CoreSpeedMode result) { return (Value)(int)result; }
+    static ::Core::CoreSpeedMode toCore(Value value) { return (::Core::CoreSpeedMode)(int)value; }
 };
 
 /**
@@ -196,9 +196,9 @@ class QmlVCRStartFrom : public QObject
   public:
     enum Value
     {
-        Snapshot = static_cast<int>(MOVIE_START_FROM_SNAPSHOT),
-        Nothing = static_cast<int>(MOVIE_START_FROM_NOTHING),
-        Eeprom = static_cast<int>(MOVIE_START_FROM_EEPROM),
+        Snapshot = static_cast<int>(Core::MOVIE_START_FROM_SNAPSHOT),
+        Nothing = static_cast<int>(Core::MOVIE_START_FROM_NOTHING),
+        Eeprom = static_cast<int>(Core::MOVIE_START_FROM_EEPROM),
     };
     Q_FLAG(Value)
 
@@ -217,16 +217,16 @@ class QmlCoreVCRTask : public QObject
   public:
     enum Value
     {
-        Idle = static_cast<int>(CoreVCRTask::Idle),
-        StartRecordingFromReset = static_cast<int>(CoreVCRTask::StartRecordingFromReset),
-        StartRecordingFromSnapshot = static_cast<int>(CoreVCRTask::StartRecordingFromSnapshot),
-        Recording = static_cast<int>(CoreVCRTask::Recording),
-        StartPlaybackFromReset = static_cast<int>(CoreVCRTask::StartPlaybackFromReset),
-        StartPlaybackFromSnapshot = static_cast<int>(CoreVCRTask::StartPlaybackFromSnapshot),
-        Playback = static_cast<int>(CoreVCRTask::Playback),
+        Idle = static_cast<int>(Core::CoreVCRTask::Idle),
+        StartRecordingFromReset = static_cast<int>(Core::CoreVCRTask::StartRecordingFromReset),
+        StartRecordingFromSnapshot = static_cast<int>(Core::CoreVCRTask::StartRecordingFromSnapshot),
+        Recording = static_cast<int>(Core::CoreVCRTask::Recording),
+        StartPlaybackFromReset = static_cast<int>(Core::CoreVCRTask::StartPlaybackFromReset),
+        StartPlaybackFromSnapshot = static_cast<int>(Core::CoreVCRTask::StartPlaybackFromSnapshot),
+        Playback = static_cast<int>(Core::CoreVCRTask::Playback),
     };
     Q_ENUM(Value)
 
-    static Value fromCore(::CoreVCRTask result) { return (Value)(int)result; }
-    static ::CoreVCRTask toCore(Value value) { return (::CoreVCRTask)(int)value; }
+    static Value fromCore(::Core::CoreVCRTask result) { return (Value)(int)result; }
+    static ::Core::CoreVCRTask toCore(Value value) { return (::Core::CoreVCRTask)(int)value; }
 };

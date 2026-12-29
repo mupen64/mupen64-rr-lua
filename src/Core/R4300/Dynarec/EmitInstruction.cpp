@@ -10,17 +10,19 @@
 
 #include <R4300/Ops.hpp>
 
-template <void (*Handler)(), int32_t Jump = 0> static void dynarec_emit_fallback()
+namespace Core::Dynarec
 {
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(Handler), Jump);
+template <void (*Handler)(), int32_t Jump = 0> static void emit_fallback()
+{
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(Handler), Jump);
 }
 
-void dynarec_emit_fin_block()
+void emit_fin_block()
 {
-    dynarec_emit_fallback<FIN_BLOCK>();
+    emit_fallback<R4300::FIN_BLOCK>();
 }
 
-void dynarec_emit_instruction(InstructionOpcode opcode)
+void emit_instruction(R4300::InstructionOpcode opcode)
 {
     static constexpr void (*emitters[])() = {
 #define OP(opcode, handler, emitter, format, zero) emitter,
@@ -30,6 +32,7 @@ void dynarec_emit_instruction(InstructionOpcode opcode)
 #undef BRANCH
 #undef OP
     };
-    static_assert(sizeof(emitters) / sizeof(*emitters) == static_cast<unsigned>(InstructionOpcode::Count));
+    static_assert(sizeof(emitters) / sizeof(*emitters) == static_cast<unsigned>(R4300::InstructionOpcode::Count));
     emitters[static_cast<unsigned>(opcode)]();
 }
+} // namespace Core::Dynarec

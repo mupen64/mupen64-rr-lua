@@ -70,15 +70,15 @@ RECT measure_subtitle(HDC dc, const ToastWindow &toast, int width, bool word_bre
 std::vector<HWND> toast_windows;
 
 // TODO: Move this into some util file. There's really no appropriate place in our codebase for this as it stands
-HICON icon_for_tone(const CoreMessageTone tone)
+HICON icon_for_tone(const Core::CoreMessageTone tone)
 {
     switch (tone)
     {
-    case CoreMessageTone::Error:
+    case Core::CoreMessageTone::Error:
         return LoadIcon(nullptr, IDI_ERROR);
-    case CoreMessageTone::Info:
+    case Core::CoreMessageTone::Info:
         return LoadIcon(nullptr, IDI_INFORMATION);
-    case CoreMessageTone::Warn:
+    case Core::CoreMessageTone::Warn:
     default:
         return LoadIcon(nullptr, IDI_WARNING);
     }

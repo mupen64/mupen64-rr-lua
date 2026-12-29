@@ -23,9 +23,22 @@ Third-Party Assets
 
 The following assets are licensed under GPL-2.0:
 
-- test/roms/m64p_test_rom.v64
+- tools/roms/m64p_test_rom.v64
 
 See https://github.com/mupen64plus/mupen64plus-rom.
+
+The following assets are licensed under the MIT License (with libdragon's open-source IPL3 under The Unlicense):
+
+- tools/roms/nemu64_test.z64 (license text: tools/roms/nemu64_test.LICENSE.txt)
+
+Built from https://github.com/thelemmy/nemu64-test at commit
+2084333b19399632d9f33a734b3c053392d60b65 (v3.0.0) using nust64 0.4.1
+(MIT License, https://github.com/rust-n64/nust64) with its default
+libdragon open-source IPL3 bootcode (The Unlicense).
+Runtime crate dependencies are MIT, BSD-2-Clause, or dual MIT/Apache-2.0:
+linked_list_allocator 0.10.6, spinning_top 0.2.5, arrayref 0.3.9,
+oorandom 11.1.5, arbitrary-int 2.1.1, bitbybit 2.0.0, num-traits 0.2.19,
+lock_api 0.4.14, scopeguard 1.2.0.
 
 The following assets are licensed under Apache License 2.0:
 

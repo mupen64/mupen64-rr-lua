@@ -224,7 +224,7 @@ void LuaRealmManager::call_vi()
     dispatch_core_callback([] { LuaRealmManager::instance().call_by_key(REG_ATVI); });
 }
 
-void LuaRealmManager::call_input(CoreButtons *input, int index)
+void LuaRealmManager::call_input(Core::CoreButtons *input, int index)
 {
     g_main_ctx.last_controller_data[index].store(*input);
     if (m_callback_counts[REG_ATINPUT] == 0) return;

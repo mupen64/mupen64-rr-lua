@@ -8,12 +8,15 @@
 
 #include <cstdint>
 
-void init_flashram();
-void flashram_command(uint32_t command);
-uint32_t flashram_status();
-void dma_read_flashram();
-void dma_write_flashram();
+namespace Core::FlashRAM
+{
+void init();
+void command(uint32_t command);
+uint32_t status();
+void dma_read();
+void dma_write();
 
-void save_flashram_infos(char *buf);
-void load_flashram_infos(char *buf);
-bool check_flashram_infos(const uint8_t *buf);
+void save_infos(char *buf);
+void load_infos(char *buf);
+bool check_infos(const uint8_t *buf);
+} // namespace Core::FlashRAM

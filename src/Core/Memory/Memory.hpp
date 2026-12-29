@@ -9,21 +9,47 @@
 #include <Core/Types.hpp>
 #include <R4300/R4300.hpp>
 
-#define S8 3
-#define S16 2
-#define Sh16 1
+namespace Core::Memory
+{
+inline constexpr int S8 = 3;
+inline constexpr int S16 = 2;
+inline constexpr int Sh16 = 1;
 
-int32_t init_memory();
+int32_t init();
 void sync_rdram_framebuffers();
 constexpr uint32_t addr_mask = 0x7FFFFF;
-#define read_word_in_memory() g_r4300.readmem[g_r4300.address >> 16]()
-#define read_byte_in_memory() g_r4300.readmemb[g_r4300.address >> 16]()
-#define read_hword_in_memory() g_r4300.readmemh[g_r4300.address >> 16]()
-#define read_dword_in_memory() g_r4300.readmemd[g_r4300.address >> 16]()
-#define write_word_in_memory() g_r4300.writemem[g_r4300.address >> 16]()
-#define write_byte_in_memory() g_r4300.writememb[g_r4300.address >> 16]()
-#define write_hword_in_memory() g_r4300.writememh[g_r4300.address >> 16]()
-#define write_dword_in_memory() g_r4300.writememd[g_r4300.address >> 16]()
+constexpr void read_word_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmem[state.address >> 16]();
+}
+constexpr void read_byte_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmemb[state.address >> 16]();
+}
+constexpr void read_hword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmemh[state.address >> 16]();
+}
+constexpr void read_dword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmemd[state.address >> 16]();
+}
+constexpr void write_word_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writemem[state.address >> 16]();
+}
+constexpr void write_byte_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writememb[state.address >> 16]();
+}
+constexpr void write_hword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writememh[state.address >> 16]();
+}
+constexpr void write_dword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writememd[state.address >> 16]();
+}
 
 void read_nothing();
 void read_nothingh();
@@ -195,3 +221,4 @@ void update_DPC();
  * \brief Checks whether the provided register contents are valid.
  */
 bool check_register_validity(const CoreSIReg *si_reg);
+} // namespace Core::Memory

@@ -10,7 +10,7 @@
 
 #include <cstdint>
 
-namespace dynarec
+namespace Core::Dynarec
 {
 class AsmJitCode
 {
@@ -62,4 +62,4 @@ class SlowPath
 };
 
 void reserve_code_buffer(size_t required);
-} // namespace dynarec
+} // namespace Core::Dynarec

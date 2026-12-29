@@ -85,11 +85,12 @@ void refresh()
     refresh_icons();
     const auto &core = g_main_ctx.core_ctx;
     const auto task = core->vcr_get_task();
-    const bool active = task != CoreVCRTask::Idle;
+    const bool active = task != Core::CoreVCRTask::Idle;
     const bool launched = core->vr_get_launched();
     int symbol = -1;
     std::string state, state_tip;
-    if (starting || state_pending || (active && task != CoreVCRTask::Recording && task != CoreVCRTask::Playback))
+    if (starting || state_pending ||
+        (active && task != Core::CoreVCRTask::Recording && task != Core::CoreVCRTask::Playback))
     {
         state = I18n::get().get("statusbar.state.loading");
         symbol = 4;
@@ -107,13 +108,13 @@ void refresh()
         symbol = 3;
         state_tip = I18n::get().get("statusbar.state.seeking.tooltip");
     }
-    else if (task == CoreVCRTask::Recording)
+    else if (task == Core::CoreVCRTask::Recording)
     {
         state = I18n::get().get("statusbar.state.recording");
         symbol = 2;
         state_tip = I18n::get().get("statusbar.state.recording.tooltip");
     }
-    else if (task == CoreVCRTask::Playback)
+    else if (task == Core::CoreVCRTask::Playback)
     {
         state = I18n::get().get("statusbar.state.playing");
         symbol = 1;
@@ -231,7 +232,7 @@ void refresh()
         ActionManager::invoke(capturing ? AppActions::VIDEO_CAPTURE_STOP : AppActions::VIDEO_CAPTURE_START);
     };
     auto &speed_part = parts[6];
-    const bool fast_forwarding = launched && core->vr_get_effective_speed_mode() != CoreSpeedMode::Normal;
+    const bool fast_forwarding = launched && core->vr_get_effective_speed_mode() != Core::CoreSpeedMode::Normal;
     const auto speed = g_config.core.fps_modifier / 100.0;
     std::string speed_detail;
     if (fast_forwarding)

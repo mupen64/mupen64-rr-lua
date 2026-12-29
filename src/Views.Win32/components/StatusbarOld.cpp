@@ -43,7 +43,7 @@ std::atomic_uint64_t rerecords{};
 
 std::string get_input_text()
 {
-    const CoreButtons b = g_main_ctx.last_controller_data[0].load();
+    const Core::CoreButtons b = g_main_ctx.last_controller_data[0].load();
 
     auto text = std::format("({}, {}) ", (int)b.x, (int)b.y);
     if (b.start) text += 'S';
@@ -78,13 +78,13 @@ std::string get_vcr_text()
 
     std::string text;
 
-    if (task != CoreVCRTask::Idle && core->vcr_get_warp_modify_status())
+    if (task != Core::CoreVCRTask::Idle && core->vcr_get_warp_modify_status())
     {
         const auto current_sample = core->vcr_get_seek_info().current_sample;
         text = std::format("Warping ({:.2f}%)",
             static_cast<double>(current_sample) / static_cast<double>(core->vcr_get_length_samples()) * 100.0);
     }
-    else if (task == CoreVCRTask::Recording || task == CoreVCRTask::Playback)
+    else if (task == Core::CoreVCRTask::Recording || task == Core::CoreVCRTask::Playback)
     {
         const auto sample =
             static_cast<int64_t>(core->vcr_get_seek_info().current_sample) - (g_config.vcr_0_index ? 1 : 0);
@@ -92,7 +92,7 @@ std::string get_vcr_text()
         if (sample >= 0)
         {
             const auto current_vi = core->vcr_get_current_vi();
-            text = task == CoreVCRTask::Recording
+            text = task == Core::CoreVCRTask::Recording
                        ? std::format("{} ({}) ", current_vi, sample)
                        : std::format("{} / {} ({} / {}) ", current_vi, core->vcr_get_length_vis(), sample,
                              core->vcr_get_length_samples());
@@ -101,8 +101,8 @@ std::string get_vcr_text()
 
     if (CaptureManager::is_capturing())
     {
-        text += task == CoreVCRTask::Idle ? std::format("{}", CaptureManager::get_video_frame())
-                                          : std::format("({})", CaptureManager::get_video_frame());
+        text += task == Core::CoreVCRTask::Idle ? std::format("{}", CaptureManager::get_video_frame())
+                                                : std::format("({})", CaptureManager::get_video_frame());
     }
 
     return text;
@@ -124,7 +124,8 @@ void refresh()
     text[Readonly] = g_config.core.vcr_readonly ? "Read-only" : "Read/write";
     text[VCR] = get_vcr_text();
     text[Input] = get_input_text();
-    if (core->vcr_get_task() != CoreVCRTask::Idle) text[Rerecords] = std::format("{} rr", format_short(rerecords));
+    if (core->vcr_get_task() != Core::CoreVCRTask::Idle)
+        text[Rerecords] = std::format("{} rr", format_short(rerecords));
     text[Slot] = std::format("Slot {}", g_config.st_slot + 1);
     text[MultiFrameAdvanceCount] = std::format("MFA {}x", g_config.multi_frame_advance_count);
 

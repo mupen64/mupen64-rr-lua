@@ -22,6 +22,8 @@
 #include "gDP.hpp"
 #include "3DMath.hpp"
 #include "DrawList.hpp"
+#include "F3D.hpp"
+#include "F3DEX2.hpp"
 #include "S2DEX.hpp"
 
 gSPInfo gSP;
@@ -412,6 +414,383 @@ void gSP_EndTask()
     emu_vtx_batches.clear();
     applied_mtx_ops = 0;
     projection_pending = false;
+}
+
+namespace
+{
+constexpr auto make_f3d_headless_table()
+{
+    std::array<u8, 256> t{};
+    t[F3D_DL] = 1;
+    t[F3D_ENDDL] = 2;
+    t[F3D_VTX] = 3;
+    t[F3D_MTX] = 4;
+    t[F3D_POPMTX] = 5;
+    t[F3D_MOVEWORD] = 6;
+    t[F3D_MOVEMEM] = 7;
+    t[F3D_CULLDL] = 8;
+    t[F3D_SETGEOMETRYMODE] = 9;
+    t[F3D_CLEARGEOMETRYMODE] = 10;
+    t[F3D_RDPHALF_1] = 11;
+    t[F3D_SPRITE2D_BASE] = 12;
+    t[G_TEXRECT] = 13;
+    t[G_TEXRECTFLIP] = 13;
+    t[G_RDPFULLSYNC] = 14;
+    return t;
+}
+
+constexpr auto make_f3dex2_headless_table()
+{
+    std::array<u8, 256> t{};
+    t[F3DEX2_DL] = 1;
+    t[F3DEX2_ENDDL] = 2;
+    t[F3DEX2_VTX] = 3;
+    t[F3DEX2_MTX] = 4;
+    t[F3DEX2_POPMTX] = 5;
+    t[F3DEX2_MOVEWORD] = 6;
+    t[F3DEX2_MOVEMEM] = 7;
+    t[F3DEX2_CULLDL] = 8;
+    t[F3DEX2_BRANCH_Z] = 9;
+    t[F3DEX2_GEOMETRYMODE] = 10;
+    t[F3DEX2_RDPHALF_1] = 11;
+    t[F3DEX2_LOAD_UCODE] = 12;
+    t[G_TEXRECT] = 13;
+    t[G_TEXRECTFLIP] = 13;
+    t[G_RDPFULLSYNC] = 14;
+    return t;
+}
+
+constexpr auto kF3DHeadlessOps = make_f3d_headless_table();
+constexpr auto kF3DEX2HeadlessOps = make_f3dex2_headless_table();
+} // namespace
+
+void gSP_RunF3DHeadless(const u8 *__restrict rdram, u32 rdram_size, size_t &command_count, bool ultra_fast_forward)
+{
+    if (rdram_size < 8) return;
+    const u32 pc_limit = rdram_size - 8;
+    const u32 pc_stack_limit = GBI.PCStackSize - 1;
+    u32 pci = RSP.PCi;
+    u32 pc = RSP.PC[pci];
+    u32 geom = gSP.geometryMode;
+    u32 half_1 = gDP.half_1;
+    bool proj_pending = projection_pending;
+    size_t count = 0;
+
+    while (pc <= pc_limit)
+    {
+        const u32 cur_pc = pc;
+        pc += 8;
+        ++count;
+
+        const u8 raw_op = (std::endian::native == std::endian::little) ? rdram[cur_pc + 3] : rdram[cur_pc];
+        const u8 op = kF3DHeadlessOps[raw_op];
+        if (!op) [[likely]]
+            continue;
+
+        u32 w0, w1;
+        std::memcpy(&w0, rdram + cur_pc, 4);
+        std::memcpy(&w1, rdram + cur_pc + 4, 4);
+
+        switch (op)
+        {
+        case 1: { // F3D_DL
+            const u32 push = (w0 >> 16) & 0xFF;
+            if (push == G_DL_PUSH)
+            {
+                const u32 addr = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (addr <= pc_limit && pci < pc_stack_limit)
+                {
+                    RSP.PC[pci] = pc;
+                    ++pci;
+                    pc = addr;
+                }
+            }
+            else if (push == G_DL_NOPUSH)
+            {
+                const u32 addr = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (addr <= pc_limit) pc = addr;
+            }
+            break;
+        }
+        case 2: // F3D_ENDDL
+            if (pci > 0)
+            {
+                --pci;
+                pc = RSP.PC[pci];
+            }
+            else
+            {
+                RSP.halt = TRUE;
+                goto done;
+            }
+            break;
+        case 3: { // F3D_VTX
+            const u32 n = ((w0 >> 20) & 0xF) + 1;
+            const u32 v0 = (w0 >> 16) & 0xF;
+            const u32 address = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+            if (address + sizeof(Vertex) * n <= rdram_size && v0 < 80 && n < 80 - v0)
+            {
+                emu_vtx_batches.push_back({address, static_cast<u32>(pending_mtx_ops.size()), static_cast<u8>(v0),
+                    static_cast<u8>(n), static_cast<u8>((geom & G_ZBUFFER) != 0), EmuVtxFormat::Standard});
+            }
+            break;
+        }
+        case 4: // F3D_MTX
+            if ((w0 & 0xFFFF) == 64)
+            {
+                const u32 address = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (address + 64 <= rdram_size)
+                {
+                    const u8 param = static_cast<u8>((w0 >> 16) & 0xFF);
+                    const u8 canon = ((param & G_MTX_PROJECTION) ? CANON_MTX_PROJECTION : 0) |
+                                     ((param & G_MTX_LOAD) ? CANON_MTX_LOAD : 0) |
+                                     ((param & G_MTX_PUSH) ? CANON_MTX_PUSH : 0);
+                    if (canon & CANON_MTX_PROJECTION) proj_pending = true;
+                    pending_mtx_ops.push_back({MatrixOpKind::Matrix, canon, 0, address});
+                }
+            }
+            break;
+        case 5: // F3D_POPMTX
+            pending_mtx_ops.push_back({MatrixOpKind::PopMatrix, 0, 1, 0});
+            break;
+        case 6: { // F3D_MOVEWORD
+            const u32 idx = w0 & 0xFF;
+            if (idx == G_MW_SEGMENT)
+            {
+                const u32 seg = ((w0 >> 8) & 0xFFFF) >> 2;
+                const u32 base = w1 & 0x00FFFFFF;
+                if (seg <= 0xF && base <= rdram_size - 1) gSP.segment[seg] = base;
+            }
+            else if (idx == G_MW_MATRIX)
+            {
+                const u32 where = (w0 >> 8) & 0xFFFF;
+                if (!(where & 0x3) && where <= 0x3C)
+                    pending_mtx_ops.push_back({MatrixOpKind::InsertMatrix, static_cast<u8>(where), 0, w1});
+            }
+            break;
+        }
+        case 7: // F3D_MOVEMEM
+            if (((w0 >> 16) & 0xFF) == G_MV_MATRIX_1)
+            {
+                const u32 address = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (address + 64 <= rdram_size) pending_mtx_ops.push_back({MatrixOpKind::ForceMatrix, 0, 0, address});
+                pc += 24;
+            }
+            break;
+        case 8: // F3D_CULLDL
+            RSP.PCi = pci;
+            RSP.PC[pci] = pc;
+            gSP.geometryMode = geom;
+            projection_pending = proj_pending;
+            gSPCullDisplayList((w0 & 0xFFFFFF) / 40, (w1 / 40) - 1);
+            if (RSP.halt) goto done;
+            pci = RSP.PCi;
+            pc = RSP.PC[pci];
+            break;
+        case 9: // F3D_SETGEOMETRYMODE
+            geom |= w1;
+            break;
+        case 10: // F3D_CLEARGEOMETRYMODE
+            geom &= ~w1;
+            break;
+        case 11: // F3D_RDPHALF_1
+            half_1 = w1;
+            break;
+        case 12: // F3D_SPRITE2D_BASE
+            pc += 8;
+            break;
+        case 13: // G_TEXRECT / G_TEXRECTFLIP
+            pc += 16;
+            if (ultra_fast_forward) count += 2;
+            break;
+        case 14: // G_RDPFULLSYNC
+            *MI_INTR |= MI_INTR_DP;
+            break;
+        }
+    }
+
+done:
+    RSP.PCi = pci;
+    RSP.PC[pci] = pc;
+    gSP.geometryMode = geom;
+    gDP.half_1 = half_1;
+    projection_pending = proj_pending;
+    command_count += count;
+}
+
+void gSP_RunF3DEX2Headless(
+    const u8 *__restrict rdram, u32 rdram_size, size_t &command_count, bool ultra_fast_forward, bool &switched_ucode)
+{
+    switched_ucode = false;
+    if (rdram_size < 8) return;
+    const u32 pc_limit = rdram_size - 8;
+    const u32 pc_stack_limit = GBI.PCStackSize - 1;
+    u32 pci = RSP.PCi;
+    u32 pc = RSP.PC[pci];
+    u32 geom = gSP.geometryMode;
+    u32 half_1 = gDP.half_1;
+    bool proj_pending = projection_pending;
+    size_t count = 0;
+
+    while (pc <= pc_limit)
+    {
+        const u32 cur_pc = pc;
+        pc += 8;
+        ++count;
+
+        const u8 raw_op = (std::endian::native == std::endian::little) ? rdram[cur_pc + 3] : rdram[cur_pc];
+        const u8 op = kF3DEX2HeadlessOps[raw_op];
+        if (!op) [[likely]]
+            continue;
+
+        u32 w0, w1;
+        std::memcpy(&w0, rdram + cur_pc, 4);
+        std::memcpy(&w1, rdram + cur_pc + 4, 4);
+
+        switch (op)
+        {
+        case 1: { // F3DEX2_DL
+            const u32 push = (w0 >> 16) & 0xFF;
+            if (push == G_DL_PUSH)
+            {
+                const u32 addr = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (addr <= pc_limit && pci < pc_stack_limit)
+                {
+                    RSP.PC[pci] = pc;
+                    ++pci;
+                    pc = addr;
+                }
+            }
+            else if (push == G_DL_NOPUSH)
+            {
+                const u32 addr = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (addr <= pc_limit) pc = addr;
+            }
+            break;
+        }
+        case 2: // F3DEX2_ENDDL
+            if (pci > 0)
+            {
+                --pci;
+                pc = RSP.PC[pci];
+            }
+            else
+            {
+                RSP.halt = TRUE;
+                goto done;
+            }
+            break;
+        case 3: { // F3DEX2_VTX
+            const u32 n = (w0 >> 12) & 0xFF;
+            const u32 v0 = ((w0 >> 1) & 0x7F) - n;
+            const u32 address = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+            if (address + sizeof(Vertex) * n <= rdram_size && v0 < 80 && n < 80 - v0 && n)
+            {
+                emu_vtx_batches.push_back({address, static_cast<u32>(pending_mtx_ops.size()), static_cast<u8>(v0),
+                    static_cast<u8>(n), static_cast<u8>((geom & G_ZBUFFER) != 0), EmuVtxFormat::Standard});
+            }
+            break;
+        }
+        case 4: { // F3DEX2_MTX
+            const u32 address = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+            if (address + 64 <= rdram_size)
+            {
+                const u8 param = static_cast<u8>((w0 & 0xFF) ^ G_MTX_PUSH);
+                const u8 canon = ((param & G_MTX_PROJECTION) ? CANON_MTX_PROJECTION : 0) |
+                                 ((param & G_MTX_LOAD) ? CANON_MTX_LOAD : 0) |
+                                 ((param & G_MTX_PUSH) ? CANON_MTX_PUSH : 0);
+                if (canon & CANON_MTX_PROJECTION) proj_pending = true;
+                pending_mtx_ops.push_back({MatrixOpKind::Matrix, canon, 0, address});
+            }
+            break;
+        }
+        case 5: // F3DEX2_POPMTX
+            pending_mtx_ops.push_back({MatrixOpKind::PopMatrix, 0, static_cast<u16>(w1 >> 6), 0});
+            break;
+        case 6: { // F3DEX2_MOVEWORD
+            const u32 idx = (w0 >> 16) & 0xFF;
+            if (idx == G_MW_SEGMENT)
+            {
+                const u32 seg = (w0 & 0xFFFF) >> 2;
+                const u32 base = w1 & 0x00FFFFFF;
+                if (seg <= 0xF && base <= rdram_size - 1) gSP.segment[seg] = base;
+            }
+            else if (idx == G_MW_MATRIX)
+            {
+                const u32 where = w0 & 0xFFFF;
+                if (!(where & 0x3) && where <= 0x3C)
+                    pending_mtx_ops.push_back({MatrixOpKind::InsertMatrix, static_cast<u8>(where), 0, w1});
+            }
+            break;
+        }
+        case 7: // F3DEX2_MOVEMEM
+            if ((w0 & 0xFF) == G_MV_MATRIX)
+            {
+                const u32 address = (gSP.segment[(w1 >> 24) & 0x0F] + (w1 & 0x00FFFFFF)) & 0x00FFFFFF;
+                if (address + 64 <= rdram_size) pending_mtx_ops.push_back({MatrixOpKind::ForceMatrix, 0, 0, address});
+                pc += 8;
+            }
+            break;
+        case 8: // F3DEX2_CULLDL
+            RSP.PCi = pci;
+            RSP.PC[pci] = pc;
+            gSP.geometryMode = geom;
+            projection_pending = proj_pending;
+            gSPCullDisplayList((w0 >> 1) & 0x7FFF, (w1 >> 1) & 0x7FFF);
+            if (RSP.halt) goto done;
+            pci = RSP.PCi;
+            pc = RSP.PC[pci];
+            break;
+        case 9: // F3DEX2_BRANCH_Z
+            RSP.PCi = pci;
+            RSP.PC[pci] = pc;
+            gSP.geometryMode = geom;
+            gDP.half_1 = half_1;
+            projection_pending = proj_pending;
+            gSPBranchLessZ(half_1, (w0 >> 1) & 0x7FF, static_cast<s32>(w1));
+            pci = RSP.PCi;
+            pc = RSP.PC[pci];
+            break;
+        case 10: // F3DEX2_GEOMETRYMODE
+            geom = (geom & (w0 & 0xFFFFFF)) | w1;
+            break;
+        case 11: // F3DEX2_RDPHALF_1
+            half_1 = w1;
+            break;
+        case 12: // F3DEX2_LOAD_UCODE
+            RSP.PCi = pci;
+            RSP.PC[pci] = pc;
+            gSP.geometryMode = geom;
+            gDP.half_1 = half_1;
+            projection_pending = proj_pending;
+            gSPLoadUcodeEx(w1, half_1, (w0 & 0xFFFF) + 1);
+            if (!RSP.halt && GBI.current && GBI.current->type != F3DEX2)
+            {
+                command_count += count;
+                switched_ucode = true;
+                return;
+            }
+            if (RSP.halt) goto done;
+            pci = RSP.PCi;
+            pc = RSP.PC[pci];
+            break;
+        case 13: // G_TEXRECT / G_TEXRECTFLIP
+            pc += 16;
+            if (ultra_fast_forward) count += 2;
+            break;
+        case 14: // G_RDPFULLSYNC
+            *MI_INTR |= MI_INTR_DP;
+            break;
+        }
+    }
+
+done:
+    RSP.PCi = pci;
+    RSP.PC[pci] = pc;
+    gSP.geometryMode = geom;
+    gDP.half_1 = half_1;
+    projection_pending = proj_pending;
+    command_count += count;
 }
 
 void gSPLoadUcodeEx(u32 uc_start, u32 uc_dstart, u16 uc_dsize)

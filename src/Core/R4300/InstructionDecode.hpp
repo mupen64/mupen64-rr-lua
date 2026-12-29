@@ -8,9 +8,11 @@
 
 #include <cstdint>
 
+namespace Core::R4300
+{
 struct precomp_instr;
 
-enum class InstructionOpcode : uint8_t
+enum class InstructionOpcode : uint16_t
 {
 #define OP(opcode, ...) opcode,
 #define BRANCH(opcode, ...) opcode, opcode##_IDLE, opcode##_OUT,
@@ -22,3 +24,4 @@ enum class InstructionOpcode : uint8_t
 
 InstructionOpcode identify_opcode(uint32_t word);
 InstructionOpcode decode_instruction(precomp_instr &instruction, uint32_t word);
+} // namespace Core::R4300

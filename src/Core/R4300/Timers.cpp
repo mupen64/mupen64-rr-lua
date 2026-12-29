@@ -22,6 +22,8 @@
 #include <Memory/Pif.hpp>
 #include <R4300/R4300.hpp>
 
+namespace Core::Timers
+{
 namespace
 {
 struct TimerInternal
@@ -35,10 +37,10 @@ struct TimerInternal
     time_point last_vi_time{};
     time_point last_frame_time{};
 
-    CoreTimerDelta frame_deltas[core_timer_max_deltas]{};
+    CoreTimerDelta frame_deltas[timer_max_deltas]{};
     std::mutex frame_deltas_mtx{};
 
-    CoreTimerDelta vi_deltas[core_timer_max_deltas]{};
+    CoreTimerDelta vi_deltas[timer_max_deltas]{};
     std::mutex vi_deltas_mtx{};
 };
 
@@ -71,11 +73,11 @@ static float get_rate_per_second_from_deltas(const std::span<CoreTimerDelta> &ti
     return 1000.0f / (sum / (float)count);
 }
 
-void timer_on_speed_modifier_changed()
+void on_speed_modifier_changed()
 {
-    const double max_vi_s = g_ctx.vr_get_vis_per_second(g_r4300.rom.header.Country_code);
+    const double max_vi_s = g_ctx.vr_get_vis_per_second(R4300::g_state.rom.header.Country_code);
     timer.max_vi_s_ms = std::chrono::duration<double, std::milli>(
-        1000.0 / (max_vi_s * static_cast<double>(g_core->cfg->fps_modifier) / 100));
+        1000.0 / (max_vi_s * static_cast<double>(g_params->cfg->fps_modifier) / 100));
 
     timer.last_frame_time = std::chrono::high_resolution_clock::now();
     timer.last_vi_time = std::chrono::high_resolution_clock::now();
@@ -93,24 +95,24 @@ void timer_on_speed_modifier_changed()
     timer.vi_deltas_ptr = 0;
 }
 
-void timer_new_frame()
+void new_frame()
 {
     const auto current_frame_time = std::chrono::high_resolution_clock::now();
 
     timer.frame_deltas_mtx.lock();
     timer.frame_deltas[timer.frame_deltas_ptr] = current_frame_time - timer.last_frame_time;
     timer.frame_deltas_mtx.unlock();
-    timer.frame_deltas_ptr = (timer.frame_deltas_ptr + 1) % core_timer_max_deltas;
+    timer.frame_deltas_ptr = (timer.frame_deltas_ptr + 1) % timer_max_deltas;
 
     timer.last_frame_time = std::chrono::high_resolution_clock::now();
 }
 
-static void timer_sleep(std::chrono::time_point<std::chrono::high_resolution_clock> &current_vi_time)
+static void sleep(std::chrono::time_point<std::chrono::high_resolution_clock> &current_vi_time)
 {
     // if we're playing game normally with no frame advance or ff and overstepping max time between frames,
     // we need to sleep to compensate the additional time
     const auto vi_time_diff = current_vi_time - timer.last_vi_time;
-    if (g_r4300.frame_advance_outstanding == 0 && vi_time_diff < timer.max_vi_s_ms)
+    if (R4300::g_state.frame_advance_outstanding == 0 && vi_time_diff < timer.max_vi_s_ms)
     {
         auto sleep_time = timer.max_vi_s_ms - vi_time_diff;
         if (sleep_time.count() > 0 && sleep_time < std::chrono::milliseconds(700))
@@ -133,32 +135,32 @@ static void timer_sleep(std::chrono::time_point<std::chrono::high_resolution_clo
         {
             // sleep time is unreasonable, log it and reset related state
             const auto casted = std::chrono::duration_cast<std::chrono::milliseconds>(sleep_time).count();
-            g_core->log_info(std::format("Invalid timer: %lld ms", casted));
+            g_params->log_info(std::format("Invalid timer: %lld ms", casted));
             sleep_time = sleep_time.zero();
         }
     }
 }
 
-void timer_new_vi()
+void new_vi()
 {
-    if (g_core->cfg->max_lag != 0 && g_r4300.lag_count >= g_core->cfg->max_lag)
+    if (g_params->cfg->max_lag != 0 && R4300::g_state.lag_count >= g_params->cfg->max_lag)
     {
-        g_core->callbacks.lag_limit_exceeded();
+        g_params->callbacks.lag_limit_exceeded();
     }
 
     auto current_vi_time = std::chrono::high_resolution_clock::now();
 
-    if (g_r4300.effective_speed_mode == CoreSpeedMode::Normal) timer_sleep(current_vi_time);
+    if (R4300::g_state.effective_speed_mode == CoreSpeedMode::Normal) sleep(current_vi_time);
 
     timer.vi_deltas_mtx.lock();
     timer.vi_deltas[timer.vi_deltas_ptr] = current_vi_time - timer.last_vi_time;
     timer.vi_deltas_mtx.unlock();
-    timer.vi_deltas_ptr = (timer.vi_deltas_ptr + 1) % core_timer_max_deltas;
+    timer.vi_deltas_ptr = (timer.vi_deltas_ptr + 1) % timer_max_deltas;
 
     timer.last_vi_time = std::chrono::high_resolution_clock::now();
 }
 
-void timer_get_timings(float &fps, float &vis)
+void get_timings(float &fps, float &vis)
 {
     timer.frame_deltas_mtx.lock();
     fps = get_rate_per_second_from_deltas(timer.frame_deltas);
@@ -169,7 +171,8 @@ void timer_get_timings(float &fps, float &vis)
     timer.vi_deltas_mtx.unlock();
 }
 
-time_point timer_last_frame_time()
+time_point last_frame_time()
 {
     return timer.last_frame_time;
 }
+} // namespace Core::Timers

@@ -23,7 +23,7 @@ namespace
 
 lua_Integer play(std::optional<std::string> path)
 {
-    if (!path) return static_cast<lua_Integer>(CoreResult::VCR_BadFile);
+    if (!path) return static_cast<lua_Integer>(Core::CoreResult::VCR_BadFile);
 
     // as on Windows, the movie plays read-only and failures aren't reported
     onGui([path = QString::fromStdString(*path)] {
@@ -31,14 +31,14 @@ lua_Integer play(std::optional<std::string> path)
         emu->setVcrReadonly(true);
         emu->vcrStartPlayback(path, QVariant(), QVariant(), false);
     });
-    return static_cast<lua_Integer>(CoreResult::Res_Ok);
+    return static_cast<lua_Integer>(Core::CoreResult::Res_Ok);
 }
 
 lua_Integer stop()
 {
     // vcr_stop_all always succeeds, so the result is known before the queued stop runs
     EmuContext::instance()->vcrStopAll();
-    return static_cast<lua_Integer>(CoreResult::Res_Ok);
+    return static_cast<lua_Integer>(Core::CoreResult::Res_Ok);
 }
 
 std::string getFilename()

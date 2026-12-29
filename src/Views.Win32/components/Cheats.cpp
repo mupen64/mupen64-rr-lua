@@ -174,7 +174,7 @@ void layout(HWND hwnd, DialogState &state)
     RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
 }
 
-void add_row(HWND hwnd, DialogState &state, const CoreCheat &cheat, bool expanded)
+void add_row(HWND hwnd, DialogState &state, const Core::CoreCheat &cheat, bool expanded)
 {
     Row row;
     row.expanded = expanded;
@@ -215,11 +215,11 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         state = new DialogState;
         SetWindowLongPtr(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
         WinDarkMode::attach(hwnd);
-        std::stack<std::vector<CoreCheat>> overrides;
+        std::stack<std::vector<Core::CoreCheat>> overrides;
         g_main_ctx.core_ctx->cht_get_override_stack(overrides);
         if (!overrides.empty())
             state->status = control(hwnd, "STATIC", "Read-only: Cheats are overridden by the core.", SS_OWNERDRAW);
-        std::vector<CoreCheat> cheats;
+        std::vector<Core::CoreCheat> cheats;
         g_main_ctx.core_ctx->cht_get_list(cheats);
         for (const auto &cheat : cheats) add_row(hwnd, *state, cheat, false);
         state->add = control(hwnd, "BUTTON", "", BS_PUSHBUTTON | BS_ICON | WS_TABSTOP);
@@ -332,7 +332,7 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
             const auto path = FilePicker::show_open_dialog("o_cheats", hwnd, "*.cht");
             if (path.empty()) return TRUE;
-            std::vector<CoreCheat> imported;
+            std::vector<Core::CoreCheat> imported;
             if (Cheats::import_file(path, &imported))
             {
                 for (const auto &cheat : imported) add_row(hwnd, *state, cheat, false);
@@ -347,12 +347,13 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             std::ofstream file(path, std::ios::binary);
             file << g_main_ctx.core_ctx->cht_serialize(true);
             file.close();
-            if (!file) DialogService::show_dialog("Could not write the cheat file.", "Cheats", CoreMessageTone::Error);
+            if (!file)
+                DialogService::show_dialog("Could not write the cheat file.", "Cheats", Core::CoreMessageTone::Error);
             return TRUE;
         }
         if (source == state->add)
         {
-            CoreCheat cheat;
+            Core::CoreCheat cheat;
             add_row(hwnd, *state, cheat, true);
             state->scroll = INT_MAX;
             layout(hwnd, *state);
@@ -361,17 +362,17 @@ INT_PTR CALLBACK dlgproc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         if (source == state->apply)
         {
-            std::vector<CoreCheat> cheats;
+            std::vector<Core::CoreCheat> cheats;
             for (auto &row : state->rows)
             {
-                CoreCheat compiled;
+                Core::CoreCheat compiled;
                 if (!g_main_ctx.core_ctx->cht_compile(get_window_text(row.code).value_or(""), compiled))
                 {
                     row.expanded = true;
                     set_heading_icon(row, *state);
                     layout(hwnd, *state);
                     DialogService::show_dialog("Cheat code could not be compiled.\r\nVerify that the syntax is correct",
-                        "Cheats", CoreMessageTone::Error);
+                        "Cheats", Core::CoreMessageTone::Error);
                     SetFocus(row.code);
                     return TRUE;
                 }
@@ -421,22 +422,22 @@ void Cheats::show()
     DialogBox(g_main_ctx.hinst, MAKEINTRESOURCE(IDD_CHEATS), g_main_ctx.hwnd, dlgproc);
 }
 
-bool Cheats::import_file(const std::filesystem::path &path, std::vector<CoreCheat> *imported)
+bool Cheats::import_file(const std::filesystem::path &path, std::vector<Core::CoreCheat> *imported)
 {
     auto *core = g_main_ctx.core_ctx;
     if (core->cht_has_override())
     {
         DialogService::show_dialog(
-            "Cheats cannot be changed while they are overridden by the core.", "Cheats", CoreMessageTone::Error);
+            "Cheats cannot be changed while they are overridden by the core.", "Cheats", Core::CoreMessageTone::Error);
         return false;
     }
-    std::vector<CoreCheat> loaded;
+    std::vector<Core::CoreCheat> loaded;
     if (!core->cht_read_from_file(path, loaded))
     {
-        DialogService::show_dialog("Could not read the cheat file.", "Cheats", CoreMessageTone::Error);
+        DialogService::show_dialog("Could not read the cheat file.", "Cheats", Core::CoreMessageTone::Error);
         return false;
     }
-    std::vector<CoreCheat> cheats;
+    std::vector<Core::CoreCheat> cheats;
     core->cht_get_list(cheats);
     cheats.insert(cheats.end(), loaded.begin(), loaded.end());
     core->cht_set_list(cheats);

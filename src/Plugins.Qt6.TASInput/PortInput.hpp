@@ -33,7 +33,7 @@ inline constexpr uint32_t STICK_X_SHIFT = 16;
 inline constexpr uint32_t STICK_Y_SHIFT = 24;
 inline constexpr uint32_t STICK_MASK = 0xFFu << STICK_X_SHIFT | 0xFFu << STICK_Y_SHIFT;
 
-static_assert(sizeof(CoreButtons) == sizeof(uint32_t));
+static_assert(sizeof(Core::CoreButtons) == sizeof(uint32_t));
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 
 /**
@@ -47,7 +47,7 @@ class PortInput
     // ============================================
 
     /** @brief Replaces the whole input. */
-    void set(CoreButtons buttons);
+    void set(Core::CoreButtons buttons);
 
     /** @brief Presses or releases a button, leaving the rest of the input as it is. */
     void setButton(uint32_t button, bool pressed);
@@ -59,7 +59,7 @@ class PortInput
     void setAutofire(uint32_t button, bool enabled);
 
     /** @brief Toggles the autofire buttons, then returns the input. Call once per controller poll. */
-    CoreButtons poll();
+    Core::CoreButtons poll();
 
     /** @brief Whether poll() toggles any buttons. */
     bool hasAutofire() const;
@@ -77,7 +77,7 @@ class PortInput
     [[nodiscard]] bool requestUpdate();
 
     /** @brief Completes the requested update and returns the input to show. */
-    CoreButtons takeUpdate();
+    Core::CoreButtons takeUpdate();
 
   private:
     // CoreButtons::value; an integer, so that single buttons can be changed with bitwise operations

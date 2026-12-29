@@ -250,7 +250,7 @@ Plugin::~Plugin()
     if (m_module && !FreeLibrary(m_module))
     {
         DialogService::show_dialog(
-            std::format("Failed to free library {}.", (void *)m_module), "Core", CoreMessageTone::Error);
+            std::format("Failed to free library {}.", (void *)m_module), "Core", Core::CoreMessageTone::Error);
     }
 }
 
@@ -379,7 +379,7 @@ void PluginUtil::start_plugins()
     g_main_ctx.core.video_get_video_size = g_plugin_funcs.video_get_video_size;
     g_main_ctx.core.video_fb_read = g_plugin_funcs.video_fb_read;
     g_main_ctx.core.video_fb_write = g_plugin_funcs.video_fb_write;
-    g_main_ctx.core.video_fb_get_frame_buffer_info = [](CoreFBInfo info[6]) {
+    g_main_ctx.core.video_fb_get_frame_buffer_info = [](Core::CoreFBInfo info[6]) {
         ZESpec::FBInfo z_fb[6]{};
         g_plugin_funcs.video_fb_get_frame_buffer_info(z_fb);
 
@@ -398,12 +398,12 @@ void PluginUtil::start_plugins()
     g_main_ctx.core.audio_process_alist = g_plugin_funcs.audio_process_alist;
 
     g_main_ctx.core.input_controller_command = g_plugin_funcs.input_controller_command;
-    g_main_ctx.core.input_get_keys = [](int32_t controller, CoreButtons *keys) {
+    g_main_ctx.core.input_get_keys = [](int32_t controller, Core::CoreButtons *keys) {
         ZESpec::Buttons z_keys{};
         g_plugin_funcs.input_get_keys(controller, &z_keys);
         keys->value = z_keys.value;
     };
-    g_main_ctx.core.input_set_keys = [](int32_t controller, CoreButtons keys) {
+    g_main_ctx.core.input_set_keys = [](int32_t controller, Core::CoreButtons keys) {
         ZESpec::Buttons z_keys{keys.value};
         g_plugin_funcs.input_set_keys(controller, z_keys);
     };

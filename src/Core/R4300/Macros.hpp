@@ -7,6 +7,7 @@
 #pragma once
 
 #include <R4300/R4300.hpp>
+#include <R4300/Precomp.hpp>
 
 #include <cstdint>
 #include <cstring>
@@ -19,70 +20,297 @@
 #include <float.h>
 #endif
 
-#define sign_extended(a) a = (int64_t)((int32_t)a)
-#define sign_extendedb(a) a = (int64_t)((char)a)
-#define sign_extendedh(a) a = (int64_t)((int16_t)a)
+namespace Core::R4300
+{
+template <typename Integer> constexpr void sign_extended(Integer &value)
+{
+    value = static_cast<int64_t>(static_cast<int32_t>(value));
+}
 
-#define core_rrt *g_r4300.PC->f.r.rt
-#define core_rrd *g_r4300.PC->f.r.rd
-#define core_rfs g_r4300.PC->f.r.nrd
-#define core_rrs *g_r4300.PC->f.r.rs
-#define core_rsa g_r4300.PC->f.r.sa
-#define core_irt *g_r4300.PC->f.i.rt
-#define core_ioffset g_r4300.PC->f.i.immediate
-#define core_iimmediate g_r4300.PC->f.i.immediate
-#define core_lsaddr (g_r4300.PC - 1)->f.i.immediate + (*(g_r4300.PC - 1)->f.i.rs)
-#define core_lsrt *(g_r4300.PC - 1)->f.i.rt
-#define core_irs *g_r4300.PC->f.i.rs
-#define core_ibase *g_r4300.PC->f.i.rs
-#define core_jinst_index g_r4300.PC->f.j.inst_index
-#define core_lfbase g_r4300.PC->f.lf.base
-#define core_lfft g_r4300.PC->f.lf.ft
-#define core_lfoffset g_r4300.PC->f.lf.offset
-#define core_lslfaddr (g_r4300.PC - 1)->f.lf.offset + g_r4300.reg[(g_r4300.PC - 1)->f.lf.base]
-#define core_lslfft (g_r4300.PC - 1)->f.lf.ft
-#define core_cfft g_r4300.PC->f.cf.ft
-#define core_cffs g_r4300.PC->f.cf.fs
-#define core_cffd g_r4300.PC->f.cf.fd
+constexpr void sign_extendedb(int64_t &value)
+{
+    value = static_cast<char>(value);
+}
 
-#define rrt32 *((int32_t *)g_r4300.PC->f.r.rt)
-#define rrd32 *((int32_t *)g_r4300.PC->f.r.rd)
-#define rrs32 *((int32_t *)g_r4300.PC->f.r.rs)
-#define irs32 *((int32_t *)g_r4300.PC->f.i.rs)
-#define irt32 *((int32_t *)g_r4300.PC->f.i.rt)
+constexpr void sign_extendedh(int64_t &value)
+{
+    value = static_cast<int16_t>(value);
+}
 
-// cop0 macros
-#define core_Index g_r4300.reg_cop0[0]
-#define core_Random g_r4300.reg_cop0[1]
-#define core_EntryLo0 g_r4300.reg_cop0[2]
-#define core_EntryLo1 g_r4300.reg_cop0[3]
-#define core_Context g_r4300.reg_cop0[4]
-#define core_PageMask g_r4300.reg_cop0[5]
-#define core_Wired g_r4300.reg_cop0[6]
-#define core_BadVAddr g_r4300.reg_cop0[8]
-#define core_Count g_r4300.reg_cop0[9]
-#define core_EntryHi g_r4300.reg_cop0[10]
-#define core_Compare g_r4300.reg_cop0[11]
-#define core_Status g_r4300.reg_cop0[12]
-#define core_Cause g_r4300.reg_cop0[13]
-#define core_EPC g_r4300.reg_cop0[14]
-#define core_PRevID g_r4300.reg_cop0[15]
-#define core_Config_cop0 g_r4300.reg_cop0[16]
-#define core_LLAddr g_r4300.reg_cop0[17]
-#define core_WatchLo g_r4300.reg_cop0[18]
-#define core_WatchHi g_r4300.reg_cop0[19]
-#define core_XContext g_r4300.reg_cop0[20]
-#define core_PErr g_r4300.reg_cop0[26]
-#define core_CacheErr g_r4300.reg_cop0[27]
-#define core_TagLo g_r4300.reg_cop0[28]
-#define core_TagHi g_r4300.reg_cop0[29]
-#define core_ErrorEPC g_r4300.reg_cop0[30]
+constexpr auto &rrt(const R4300State &state = g_state)
+{
+    return *state.PC->f.r.rt;
+}
+
+constexpr auto &rrd(const R4300State &state = g_state)
+{
+    return *state.PC->f.r.rd;
+}
+
+constexpr auto &rfs(const R4300State &state = g_state)
+{
+    return state.PC->f.r.nrd;
+}
+
+constexpr auto &rrs(const R4300State &state = g_state)
+{
+    return *state.PC->f.r.rs;
+}
+
+constexpr auto &rsa(const R4300State &state = g_state)
+{
+    return state.PC->f.r.sa;
+}
+
+constexpr auto &irt(const R4300State &state = g_state)
+{
+    return *state.PC->f.i.rt;
+}
+
+constexpr auto &iimmediate(const R4300State &state = g_state)
+{
+    return state.PC->f.i.immediate;
+}
+
+constexpr int64_t lsaddr(const R4300State &state = g_state)
+{
+    return (state.PC - 1)->f.i.immediate + (*(state.PC - 1)->f.i.rs);
+}
+
+constexpr auto &lsrt(const R4300State &state = g_state)
+{
+    return *(state.PC - 1)->f.i.rt;
+}
+
+constexpr auto &irs(const R4300State &state = g_state)
+{
+    return *state.PC->f.i.rs;
+}
+
+constexpr auto &jinst_index(const R4300State &state = g_state)
+{
+    return state.PC->f.j.inst_index;
+}
+
+constexpr auto &lfbase(const R4300State &state = g_state)
+{
+    return state.PC->f.lf.base;
+}
+
+constexpr auto &lfft(const R4300State &state = g_state)
+{
+    return state.PC->f.lf.ft;
+}
+
+constexpr auto &lfoffset(const R4300State &state = g_state)
+{
+    return state.PC->f.lf.offset;
+}
+
+constexpr int64_t lslfaddr(const R4300State &state = g_state)
+{
+    return (state.PC - 1)->f.lf.offset + state.reg[(state.PC - 1)->f.lf.base];
+}
+
+constexpr auto &lslfft(const R4300State &state = g_state)
+{
+    return (state.PC - 1)->f.lf.ft;
+}
+
+constexpr auto &cfft(const R4300State &state = g_state)
+{
+    return state.PC->f.cf.ft;
+}
+
+constexpr auto &cffs(const R4300State &state = g_state)
+{
+    return state.PC->f.cf.fs;
+}
+
+constexpr auto &cffd(const R4300State &state = g_state)
+{
+    return state.PC->f.cf.fd;
+}
+
+inline auto &rrt32()
+{
+    return *reinterpret_cast<int32_t *>(g_state.PC->f.r.rt);
+}
+
+inline auto &rrd32()
+{
+    return *reinterpret_cast<int32_t *>(g_state.PC->f.r.rd);
+}
+
+inline auto &rrs32()
+{
+    return *reinterpret_cast<int32_t *>(g_state.PC->f.r.rs);
+}
+
+inline auto &irs32()
+{
+    return *reinterpret_cast<int32_t *>(g_state.PC->f.i.rs);
+}
+
+inline auto &irt32()
+{
+    return *reinterpret_cast<int32_t *>(g_state.PC->f.i.rt);
+}
+
+// COP0 registers
+constexpr uint32_t &Index()
+{
+    return g_state.reg_cop0[0];
+}
+
+constexpr uint32_t &Random()
+{
+    return g_state.reg_cop0[1];
+}
+
+constexpr uint32_t &EntryLo0()
+{
+    return g_state.reg_cop0[2];
+}
+
+constexpr uint32_t &EntryLo1()
+{
+    return g_state.reg_cop0[3];
+}
+
+constexpr uint32_t &Context()
+{
+    return g_state.reg_cop0[4];
+}
+
+constexpr uint32_t &PageMask()
+{
+    return g_state.reg_cop0[5];
+}
+
+constexpr uint32_t &Wired()
+{
+    return g_state.reg_cop0[6];
+}
+
+constexpr uint32_t &BadVAddr()
+{
+    return g_state.reg_cop0[8];
+}
+
+constexpr uint32_t &Count()
+{
+    return g_state.reg_cop0[9];
+}
+
+constexpr uint32_t &EntryHi()
+{
+    return g_state.reg_cop0[10];
+}
+
+constexpr uint32_t &Compare()
+{
+    return g_state.reg_cop0[11];
+}
+
+constexpr uint32_t &Status()
+{
+    return g_state.reg_cop0[12];
+}
+
+constexpr uint32_t &Cause()
+{
+    return g_state.reg_cop0[13];
+}
+
+constexpr uint32_t &EPC()
+{
+    return g_state.reg_cop0[14];
+}
+
+constexpr uint32_t &PRevID()
+{
+    return g_state.reg_cop0[15];
+}
+
+constexpr uint32_t &Config_cop0()
+{
+    return g_state.reg_cop0[16];
+}
+
+constexpr uint32_t &LLAddr()
+{
+    return g_state.reg_cop0[17];
+}
+
+constexpr uint32_t &WatchLo()
+{
+    return g_state.reg_cop0[18];
+}
+
+constexpr uint32_t &WatchHi()
+{
+    return g_state.reg_cop0[19];
+}
+
+constexpr uint32_t &XContext()
+{
+    return g_state.reg_cop0[20];
+}
+
+constexpr uint32_t &PErr()
+{
+    return g_state.reg_cop0[26];
+}
+
+constexpr uint32_t &CacheErr()
+{
+    return g_state.reg_cop0[27];
+}
+
+constexpr uint32_t &TagLo()
+{
+    return g_state.reg_cop0[28];
+}
+
+constexpr uint32_t &TagHi()
+{
+    return g_state.reg_cop0[29];
+}
+
+constexpr uint32_t &ErrorEPC()
+{
+    return g_state.reg_cop0[30];
+}
 
 constexpr uint32_t cop1_usable_mask = 1u << 29;
+constexpr uint32_t fcr31_write_mask = 0x0183FFFFu;
+constexpr uint32_t cop0_wired_write_mask = 0x0000003Fu;
+constexpr uint32_t cop0_status_write_mask = 0xFF54FFFFu;
+constexpr uint32_t cop0_status_preserve_mask = 0x00200000u; // TS is read-only (cleared only by reset)
+constexpr uint32_t cop0_cause_write_mask = 0x00000300u;     // IP1:IP0 only
+constexpr uint32_t cop0_config_write_mask = 0x0F00800Fu;    // EP, BE, CU, K0
+constexpr uint32_t cop0_perr_write_mask = 0x000000FFu;
+
+constexpr bool is_cop0_64bit_reg(uint32_t reg)
+{
+    return reg == 4 || reg == 8 || reg == 10 || reg == 14 || reg == 20 || reg == 30;
+}
+
+inline uint64_t cop0_get_64(uint32_t reg)
+{
+    return (static_cast<uint64_t>(g_state.reg_cop0_hi[reg]) << 32) | g_state.reg_cop0[reg];
+}
+
+inline void cop0_set_64(uint32_t reg, uint64_t value)
+{
+    g_state.reg_cop0[reg] = static_cast<uint32_t>(value);
+    g_state.reg_cop0_hi[reg] = static_cast<uint32_t>(value >> 32);
+}
 
 inline int32_t check_cop1_unusable()
 {
-    if (core_Status & cop1_usable_mask) [[likely]]
+    if (Status() & cop1_usable_mask) [[likely]]
         return 0;
     raise_cop1_unusable();
     return 1;
@@ -90,11 +318,11 @@ inline int32_t check_cop1_unusable()
 
 #if defined(_M_X64) || defined(__x86_64__)
 // A full page starts with 1024 five-byte calls and a shared footer.
-#define CODE_BLOCK_SIZE 8192
+inline constexpr int CODE_BLOCK_SIZE = 8192;
 #else
-#define CODE_BLOCK_SIZE 81920
+inline constexpr int CODE_BLOCK_SIZE = 81920;
 #endif
-#define JUMP_TABLE_SIZE 1000
+inline constexpr int JUMP_TABLE_SIZE = 1000;
 
 #if defined(_M_X64) || defined(__x86_64__)
 
@@ -113,7 +341,7 @@ constexpr int32_t MUP_ROUND_FLOOR = 0x63F;
 
 #endif
 
-inline void set_rounding(int32_t mode = g_r4300.rounding_mode)
+inline void set_rounding(int32_t mode = g_state.rounding_mode)
 {
 #if defined(_M_X64) || defined(__x86_64__)
     std::fesetround(mode);
@@ -230,3 +458,4 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
 #endif
     if constexpr (Mode != use_current_rounding) set_rounding();
 }
+} // namespace Core::R4300

@@ -38,7 +38,7 @@ QPointer<TASInputUIManager> g_ext_ui_manager = nullptr;
 
 namespace
 {
-QVariantMap buttonsToJSObject(CoreButtons buttons)
+QVariantMap buttonsToJSObject(Core::CoreButtons buttons)
 {
     return QVariantMap{
         {"btnDR", QVariant::fromValue(buttons.dr)},
@@ -69,7 +69,7 @@ void queueInputUpdate(int32_t index)
     QMetaObject::invokeMethod(
         g_ext_ui_manager.get(),
         [index] {
-            const CoreButtons buttons = g_port_inputs[index].takeUpdate();
+            const Core::CoreButtons buttons = g_port_inputs[index].takeUpdate();
             if (g_ui_manager) g_ui_manager->replaceInput(index, buttonsToJSObject(buttons));
         },
         Qt::QueuedConnection);
@@ -107,7 +107,7 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         {
             controllers[i].present = 0;
             controllers[i].raw = 0;
-            controllers[i].plugin = CoreControllerExtension::None;
+            controllers[i].plugin = Core::CoreControllerExtension::None;
         }
 
         controllers[0].present = 1;
@@ -178,12 +178,12 @@ void M64RRReadController(int32_t controller, unsigned char *command)
 }
 
 // The core holds its VCR lock during these, which the UI thread may be waiting for, so never wait for that thread here.
-void M64RRGetKeys(int32_t index, CoreButtons *buttons)
+void M64RRGetKeys(int32_t index, Core::CoreButtons *buttons)
 {
     *buttons = g_port_inputs[index].poll();
     if (g_port_inputs[index].hasAutofire()) queueInputUpdate(index);
 }
-void M64RRSetKeys(int32_t index, CoreButtons buttons)
+void M64RRSetKeys(int32_t index, Core::CoreButtons buttons)
 {
     g_port_inputs[index].set(buttons);
     queueInputUpdate(index);

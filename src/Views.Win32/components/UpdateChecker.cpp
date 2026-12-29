@@ -169,7 +169,8 @@ void show_connectivity_error(bool manual)
     if (manual)
     {
         DialogService::show_notification(ViewNotificationId::update_check_failed,
-            "Failed to fetch update information. Please try again later.", "Update Error", CoreMessageTone::Error);
+            "Failed to fetch update information. Please try again later.", "Update Error",
+            Core::CoreMessageTone::Error);
     }
 }
 
@@ -224,7 +225,7 @@ void check(bool manual)
         if (manual)
         {
             DialogService::show_notification(ViewNotificationId::update_already_current, "You are already up-to-date.",
-                "Already up-to-date", CoreMessageTone::Info);
+                "Already up-to-date", Core::CoreMessageTone::Info);
         }
 
         return;
@@ -234,7 +235,7 @@ show_prompt:
 
     const auto result = DialogService::show_multiple_choice_dialog(VIEW_DLG_UPDATE_DIALOG,
         {"Update Now", "Show Changelog", "Skip Version", "Remind Me Later"},
-        std::format("Mupen64 {} is available for download.", version), "Update Available", CoreMessageTone::Info);
+        std::format("Mupen64 {} is available for download.", version), "Update Available", Core::CoreMessageTone::Info);
 
     switch (result)
     {

@@ -12,27 +12,59 @@
 #include <R4300/Macros.hpp>
 #include <cstdint>
 
-// Unused, this seems to be handled in pure_interp.c prefetch()
-void address_error_exception()
+namespace Core::Exception
 {
-    critical_stop("address_error_exception");
+static uint32_t exception_vector(bool tlb_refill)
+{
+    const uint32_t base = (R4300::Status() & (1u << 22)) ? 0xBFC00200u : 0x80000000u; // Status.BEV
+    return tlb_refill ? base : (base + 0x180u);
+}
+
+static void set_bad_address_regs(uint32_t address)
+{
+    const uint64_t badvaddr = static_cast<uint64_t>(static_cast<int32_t>(address));
+    R4300::cop0_set_64(8, badvaddr);
+    const uint64_t ctx = (R4300::cop0_get_64(4) & 0xFFFFFFFFFF800000ULL) | ((badvaddr >> 9) & 0x00000000007FFFF0ULL);
+    R4300::cop0_set_64(4, ctx);
+    const uint64_t xctx = (R4300::cop0_get_64(20) & 0xFFFFFFFE00000000ULL) |
+                          ((badvaddr >> 31) & 0x0000000180000000ULL) | ((badvaddr >> 9) & 0x000000007FFFFFF0ULL);
+    R4300::cop0_set_64(20, xctx);
+    const uint64_t entry_hi =
+        (badvaddr & 0xC00000FFFFFFE000ULL) | (static_cast<uint64_t>(R4300::g_state.reg_cop0[10]) & 0xFFu);
+    R4300::cop0_set_64(10, entry_hi);
+}
+
+void address_error_exception(uint32_t address, int32_t w)
+{
+    if (!R4300::g_state.dynacore && w != 2) R4300::update_count();
+    const uint32_t exc_code = (w == 1) ? (5u << 2) : (4u << 2); // AdES / AdEL
+    // Preserve Cause.BD (if EXL=1) and Cause.IP; clear Cause.CE.
+    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | exc_code;
+    set_bad_address_regs(address);
+    if (w == 2 && !(R4300::Status() & 0x2u))
+    {
+        R4300::cop0_set_64(14, static_cast<uint64_t>(static_cast<int32_t>(address)));
+        R4300::Cause() &= 0x7FFFFFFFu;
+        R4300::Status() |= 0x2u;
+    }
+    exception_general();
 }
 
 // Unused, an TLB entry is marked as invalid
 void TLB_invalid_exception()
 {
-    if (g_r4300.delay_slot)
+    if (R4300::g_state.delay_slot)
     {
-        g_r4300.skip_jump = 1;
-        critical_stop("Delay Slot - TLB refill exception");
+        R4300::g_state.skip_jump = 1;
+        R4300::critical_stop("Delay Slot - TLB refill exception");
     }
-    critical_stop("TLB invalid exception");
+    R4300::critical_stop("TLB invalid exception");
 }
 
 // Unused, 64-bit miss (is this even used on n64?)
 void XTLB_refill_exception(uint64_t addresse)
 {
-    critical_stop("XTLB refill exception");
+    R4300::critical_stop("XTLB refill exception");
 }
 
 // Means no such virtual->physical translation exists
@@ -40,97 +72,84 @@ void TLB_refill_exception(uint32_t address, int32_t w)
 {
     int32_t usual_handler = 0, i;
     // g_core->log_error("TLB_refill_exception:{:#06x}\n", address);
-    if (!g_r4300.dynacore && w != 2) update_count();
-    if (w == 1)
-        core_Cause = (3 << 2);
-    else
-        core_Cause = (2 << 2);
-    core_BadVAddr = address;
-    core_Context = (core_Context & 0xFF80000F) | ((address >> 9) & 0x007FFFF0);
-    core_EntryHi = address & 0xFFFFE000;
-    if (core_Status & 0x2) // Test de EXL
+    if (!R4300::g_state.dynacore && w != 2) R4300::update_count();
+    const uint32_t exc_code = (w == 1) ? (3u << 2) : (2u << 2);
+    // Preserve Cause.BD (if EXL=1) and Cause.IP; clear Cause.CE.
+    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | exc_code;
+    set_bad_address_regs(address);
+    if (R4300::Status() & 0x2u) // EXL=1: do not modify EPC, Cause.BD, or Status.EXL
     {
-        if (g_r4300.interpcore)
-            g_pure_interpreter.address = 0x80000180;
+        const uint32_t vector = exception_vector(false);
+        if (R4300::g_state.interpcore)
+            PureInterp::g_state.address = vector;
         else
-            jump_to(0x80000180);
-        if (g_r4300.delay_slot == 1 || g_r4300.delay_slot == 3)
-            core_Cause |= 0x80000000;
-        else
-            core_Cause &= 0x7FFFFFFF;
+            R4300::jump_to(vector);
     }
     else
     {
-        if (!g_r4300.interpcore)
+        if (!R4300::g_state.interpcore)
         {
             if (w != 2)
-                core_EPC = g_r4300.PC->addr;
+                R4300::EPC() = R4300::g_state.PC->addr;
             else
-                core_EPC = address;
+                R4300::EPC() = address;
         }
         else
-            core_EPC = g_pure_interpreter.address;
+            R4300::EPC() = PureInterp::g_state.address;
 
-        core_Cause &= ~0x80000000;
-        core_Status |= 0x2; // EXL=1
+        if (w != 2) R4300::EPC() -= 4;
+
+        if (R4300::g_state.delay_slot == 1 || R4300::g_state.delay_slot == 3)
+        {
+            R4300::Cause() |= 0x80000000u;
+            R4300::EPC() -= 4;
+        }
+        else
+        {
+            R4300::Cause() &= 0x7FFFFFFFu;
+        }
+        R4300::g_state.reg_cop0_hi[14] = (R4300::EPC() & 0x80000000u) ? 0xFFFFFFFFu : 0u;
+        R4300::Status() |= 0x2u; // EXL=1
 
         if (address >= 0x80000000 && address < 0xc0000000) usual_handler = 1;
+        const uint32_t asid = R4300::EntryHi() & 0xFFu;
         for (i = 0; i < 32; i++)
         {
-            if (/*tlb_e[i].v_even &&*/ address >= g_r4300.tlb_e[i].start_even && address <= g_r4300.tlb_e[i].end_even)
-                usual_handler = 1;
-            if (/*tlb_e[i].v_odd &&*/ address >= g_r4300.tlb_e[i].start_odd && address <= g_r4300.tlb_e[i].end_odd)
-                usual_handler = 1;
+            const auto &e = R4300::g_state.tlb_e[i];
+            if (!e.g && e.asid != asid) continue;
+            if (e.v_even && address >= e.start_even && address <= e.end_even) usual_handler = 1;
+            if (e.v_odd && address >= e.start_odd && address <= e.end_odd) usual_handler = 1;
         }
-        if (usual_handler)
-        {
-            if (g_r4300.interpcore)
-                g_pure_interpreter.address = 0x80000180;
-            else
-                jump_to(0x80000180);
-        }
+        const uint32_t vector = exception_vector(!usual_handler);
+        if (R4300::g_state.interpcore)
+            PureInterp::g_state.address = vector;
         else
-        {
-            if (g_r4300.interpcore)
-                g_pure_interpreter.address = 0x80000000;
-            else
-                jump_to(0x80000000);
-        }
+            R4300::jump_to(vector);
     }
-    if (g_r4300.delay_slot == 1 || g_r4300.delay_slot == 3)
-    {
-        core_Cause |= 0x80000000;
-        core_EPC -= 4;
-    }
-    else
-    {
-        core_Cause &= 0x7FFFFFFF;
-    }
-    if (w != 2) core_EPC -= 4;
 
-    if (g_r4300.interpcore)
-        g_r4300.last_addr = g_pure_interpreter.address;
+    if (R4300::g_state.interpcore)
+        R4300::g_state.last_addr = PureInterp::g_state.address;
     else
-        g_r4300.last_addr = g_r4300.PC->addr;
+        R4300::g_state.last_addr = R4300::g_state.PC->addr;
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_r4300.dynacore)
+    if (R4300::g_state.dynacore)
     {
-        dynarec_jump();
-        if (!g_r4300.dynarec_interp) g_r4300.delay_slot = 0;
+        Dynarec::jump();
+        if (!R4300::g_state.dynarec_interp) R4300::g_state.delay_slot = 0;
     }
 #endif
 
-    if (!g_r4300.dynacore || g_r4300.dynarec_interp)
+    if (!R4300::g_state.dynacore || R4300::g_state.dynarec_interp)
     {
-        g_r4300.dynarec_interp = 0;
-        if (g_r4300.delay_slot)
+        R4300::g_state.dynarec_interp = 0;
+        if (R4300::g_state.delay_slot)
         {
-            if (g_pure_interpreter.address)
-                g_r4300.skip_jump = g_pure_interpreter.address;
+            if (PureInterp::g_state.address)
+                R4300::g_state.skip_jump = PureInterp::g_state.address;
             else
-                g_r4300.skip_jump = g_r4300.PC->addr;
-            g_r4300.next_interrupt = 0;
+                R4300::g_state.skip_jump = R4300::g_state.PC->addr;
+            R4300::g_state.next_interrupt = 0;
         }
     }
 }
@@ -138,77 +157,78 @@ void TLB_refill_exception(uint32_t address, int32_t w)
 // Unused, aka TLB modified Exception, entry is not writable
 void TLB_mod_exception()
 {
-    critical_stop("TLB mod exception");
+    R4300::critical_stop("TLB mod exception");
 }
 
 // Unused
 void integer_overflow_exception()
 {
-    critical_stop("integer overflow exception");
+    R4300::critical_stop("integer overflow exception");
 }
 
 // Unused, handled somewhere else
 void coprocessor_unusable_exception()
 {
-    critical_stop("coprocessor_unusable_exception");
+    R4300::critical_stop("coprocessor_unusable_exception");
 }
 
 // General handler, passes execution to default n64 handler
 void exception_general()
 {
-    update_count();
-    // EXL bit, 1 = exception level
-    core_Status |= 2;
-
-    // Exception return address
-    if (!g_r4300.interpcore)
-        core_EPC = g_r4300.PC->addr;
-    else
-        core_EPC = g_pure_interpreter.address;
-
-    // g_core->log_error("exception, Cause: {:#06x} EPC: {:#06x} \n", Cause, EPC);
-
-    // Highest bit of Cause tells if exception has been executed in branch delay slot
-    // delay_slot seems to always be 0 or 1, why is there reference to 3 ?
-    // if delay_slot, arrange the registers as it should be on n64 (emu uses a variable)
-    if (g_r4300.delay_slot == 1 || g_r4300.delay_slot == 3)
+    R4300::update_count();
+    if (!(R4300::Status() & 0x2u))
     {
-        core_Cause |= 0x80000000;
-        core_EPC -= 4;
+        // Exception return address
+        if (!R4300::g_state.interpcore)
+            R4300::EPC() = R4300::g_state.PC->addr;
+        else
+            R4300::EPC() = PureInterp::g_state.address;
+
+        // Highest bit of Cause tells if exception has been executed in branch delay slot
+        if (R4300::g_state.delay_slot == 1 || R4300::g_state.delay_slot == 3)
+        {
+            R4300::Cause() |= 0x80000000u;
+            R4300::EPC() -= 4;
+        }
+        else
+        {
+            R4300::Cause() &= 0x7FFFFFFFu;
+        }
+        R4300::g_state.reg_cop0_hi[14] = (R4300::EPC() & 0x80000000u) ? 0xFFFFFFFFu : 0u;
+
+        // EXL bit, 1 = exception level
+        R4300::Status() |= 0x2u;
+    }
+
+    const uint32_t vector = exception_vector(false);
+    if (R4300::g_state.interpcore)
+    {
+        PureInterp::g_state.address = vector;
+        R4300::g_state.last_addr = PureInterp::g_state.address;
     }
     else
     {
-        core_Cause &= 0x7FFFFFFF; // make sure its cleared?
-    }
-
-    // exception handler is always at 0x80000180, continue there
-    if (g_r4300.interpcore)
-    {
-        g_pure_interpreter.address = 0x80000180;
-        g_r4300.last_addr = g_pure_interpreter.address;
-    }
-    else
-    {
-        jump_to(0x80000180);
-        g_r4300.last_addr = g_r4300.PC->addr;
+        R4300::jump_to(vector);
+        R4300::g_state.last_addr = R4300::g_state.PC->addr;
     }
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_r4300.dynacore)
+    if (R4300::g_state.dynacore)
     {
-        dynarec_jump();
-        if (!g_r4300.dynarec_interp) g_r4300.delay_slot = 0;
+        Dynarec::jump();
+        if (!R4300::g_state.dynarec_interp) R4300::g_state.delay_slot = 0;
     }
 #endif
-    if (!g_r4300.dynacore || g_r4300.dynarec_interp)
+    if (!R4300::g_state.dynacore || R4300::g_state.dynarec_interp)
     {
-        g_r4300.dynarec_interp = 0;
-        if (g_r4300.delay_slot)
+        R4300::g_state.dynarec_interp = 0;
+        if (R4300::g_state.delay_slot)
         {
-            if (g_r4300.interpcore)
-                g_r4300.skip_jump = g_pure_interpreter.address;
+            if (R4300::g_state.interpcore)
+                R4300::g_state.skip_jump = PureInterp::g_state.address;
             else
-                g_r4300.skip_jump = g_r4300.PC->addr;
-            g_r4300.next_interrupt = 0;
+                R4300::g_state.skip_jump = R4300::g_state.PC->addr;
+            R4300::g_state.next_interrupt = 0;
         }
     }
 }
+} // namespace Core::Exception

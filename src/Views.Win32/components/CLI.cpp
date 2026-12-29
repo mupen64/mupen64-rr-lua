@@ -110,7 +110,7 @@ static void load_st()
         return;
     }
 
-    g_main_ctx.core_ctx->st_do_file(cli_params.st.c_str(), CoreSTJob::Load, nullptr, false);
+    g_main_ctx.core_ctx->st_do_file(cli_params.st.c_str(), Core::CoreSTJob::Load, nullptr, false);
 }
 
 static void start_lua()
@@ -173,7 +173,7 @@ static void on_movie_playback_stop()
     }
 }
 
-static void on_task_changed(CoreVCRTask value)
+static void on_task_changed(Core::CoreVCRTask value)
 {
     static auto previous_value = value;
 
@@ -221,7 +221,7 @@ static void on_app_ready()
     start_rom();
 }
 
-static void on_dacrate_changed(CoreSystemType)
+static void on_dacrate_changed(Core::CoreSystemType)
 {
     ++cli_state.dacrate_change_count;
 
@@ -288,7 +288,7 @@ void CLI::init()
     {
         DialogService::show_dialog(
             "Both -st and -m64 options specified in CLI parameters.\nThe -st option will be dropped.", "CLI",
-            CoreMessageTone::Error);
+            Core::CoreMessageTone::Error);
         cli_params.st.clear();
     }
 
@@ -296,7 +296,7 @@ void CLI::init()
     {
         DialogService::show_dialog(
             "Movie loop is not allowed when closing on movie end is enabled.\nThe movie loop option will be disabled.",
-            "CLI", CoreMessageTone::Warn);
+            "CLI", Core::CoreMessageTone::Warn);
         g_config.core.is_movie_loop_enabled = false;
     }
 
@@ -305,17 +305,17 @@ void CLI::init()
     const auto &movie_path = cli_state.rom_is_movie ? cli_params.rom : cli_params.m64;
     if (!movie_path.empty())
     {
-        CoreVCRMovieHeader hdr{};
+        Core::CoreVCRMovieHeader hdr{};
         g_main_ctx.core_ctx->vcr_parse_header(movie_path, &hdr);
-        cli_state.is_movie_from_start = hdr.start_flags & MOVIE_START_FROM_NOTHING;
+        cli_state.is_movie_from_start = hdr.start_flags & Core::MOVIE_START_FROM_NOTHING;
     }
 
     log_cli_params(cli_params);
 }
 
-CoreSpeedMode CLI::desired_speed_mode()
+Core::CoreSpeedMode CLI::desired_speed_mode()
 {
-    if (!cli_params.avi.empty()) return CoreSpeedMode::FastForward;
-    if (cli_params.parity_check) return CoreSpeedMode::UltraFastForward;
-    return CoreSpeedMode::Normal;
+    if (!cli_params.avi.empty()) return Core::CoreSpeedMode::FastForward;
+    if (cli_params.parity_check) return Core::CoreSpeedMode::UltraFastForward;
+    return Core::CoreSpeedMode::Normal;
 }

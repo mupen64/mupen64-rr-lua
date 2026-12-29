@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+namespace Core
+{
 /**
  * An enum containing results that can be returned by the core.
  */
@@ -366,7 +368,7 @@ struct CoreCfg
 typedef std::common_type_t<std::chrono::duration<int64_t, std::ratio<1, 1000000000>>,
     std::chrono::duration<int64_t, std::ratio<1, 1000000000>>>
     CoreTimerDelta;
-constexpr uint8_t core_timer_max_deltas = 60;
+constexpr uint8_t timer_max_deltas = 60;
 
 struct CoreRDRAMReg
 {
@@ -582,9 +584,18 @@ enum
     MOVIE_START_FROM_EEPROM = (1 << 2),
 };
 
-#define CONTROLLER_X_PRESENT(x) (1 << (x))
-#define CONTROLLER_X_MEMPAK(x) (1 << ((x) + 4))
-#define CONTROLLER_X_RUMBLE(x) (1 << ((x) + 8))
+constexpr int controller_present_mask(int index)
+{
+    return 1 << index;
+}
+constexpr int controller_mempak_mask(int index)
+{
+    return 1 << (index + 4);
+}
+constexpr int controller_rumble_mask(int index)
+{
+    return 1 << (index + 8);
+}
 
 #pragma pack(push, 1)
 /**
@@ -950,3 +961,4 @@ enum class CoreMessageTone
 };
 
 #pragma endregion
+} // namespace Core

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 
 #include "Disasm.hpp"
@@ -18,6 +19,8 @@
 #include <R4300/Precomp.hpp>
 #include "R4300/BlockCache.hpp"
 
+namespace Core::Tracelog
+{
 namespace
 {
 struct TracelogInternal
@@ -32,7 +35,7 @@ struct TracelogInternal
 TracelogInternal g_tracelogi;
 } // namespace
 
-bool tl_active()
+bool active()
 {
     return g_tracelogi.enabled;
 }
@@ -55,134 +58,120 @@ void write_buf()
 void log_bin(uint32_t pc, uint32_t w)
 {
     char *&p = g_tracelogi.cursor;
-    INSTDECODE decode;
+    Disasm::INSTDECODE decode;
     // little endian
-#define HEX8(n)                                                                                                        \
-    *(uint32_t *)p = n;                                                                                                \
-    p += 4
+    const auto write_value = [&p](uint32_t value) {
+        std::memcpy(p, &value, sizeof(value));
+        p += sizeof(value);
+    };
+    const auto write_cpu = [&](int32_t index) { write_value(R4300::g_state.reg[index]); };
+    const auto write_fpu = [&](int32_t index) {
+        uint32_t bits;
+        std::memcpy(&bits, R4300::g_state.reg_cop1_simple[index], sizeof(bits));
+        write_value(bits);
+    };
 
-    DecodeInstruction(w, &decode);
-    HEX8(pc);
-    HEX8(w);
-    INSTOPERAND &o = decode.operand;
-    // n�͌ォ��f�R�[�h����΂킩��
-#define REGCPU(n) HEX8(g_r4300.reg[n])
-#define REGCPU2(n, m)                                                                                                  \
-    REGCPU(n);                                                                                                         \
-    REGCPU(m);
-    // 10�i��
-#define REGFPU(n) HEX8(*(uint32_t *)g_r4300.reg_cop1_simple[n])
-#define REGFPU2(n, m)                                                                                                  \
-    REGFPU(n);                                                                                                         \
-    REGFPU(m)
-#define NONE                                                                                                           \
-    *(uint32_t *)p = 0;                                                                                                \
-    p += 4
-#define NONE2                                                                                                          \
-    NONE;                                                                                                              \
-    NONE
-
+    Disasm::DecodeInstruction(w, &decode);
+    write_value(pc);
+    write_value(w);
+    Disasm::INSTOPERAND &o = decode.operand;
     switch (decode.format)
     {
-    case INSTF_NONE:
-        NONE2;
+    case Disasm::INSTF_NONE:
+        write_value(0);
+        write_value(0);
         break;
-    case INSTF_J:
-    case INSTF_0BRANCH:
-        NONE2;
+    case Disasm::INSTF_J:
+    case Disasm::INSTF_0BRANCH:
+        write_value(0);
+        write_value(0);
         break;
-    case INSTF_LUI:
-        NONE2;
+    case Disasm::INSTF_LUI:
+        write_value(0);
+        write_value(0);
         break;
-    case INSTF_1BRANCH:
-    case INSTF_JR:
-    case INSTF_ISIGN:
-    case INSTF_IUNSIGN:
-        REGCPU(o.i.rs);
-        NONE;
+    case Disasm::INSTF_1BRANCH:
+    case Disasm::INSTF_JR:
+    case Disasm::INSTF_ISIGN:
+    case Disasm::INSTF_IUNSIGN:
+        write_cpu(o.i.rs);
+        write_value(0);
         break;
-    case INSTF_2BRANCH:
-        REGCPU2(o.i.rs, o.i.rt);
+    case Disasm::INSTF_2BRANCH:
+        write_cpu(o.i.rs);
+        write_cpu(o.i.rt);
         break;
-    case INSTF_ADDRW:
-        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
-        REGCPU(o.i.rt);
+    case Disasm::INSTF_ADDRW:
+        write_value(R4300::g_state.reg[o.i.rs] + (int16_t)o.i.immediate);
+        write_cpu(o.i.rt);
         break;
-    case INSTF_ADDRR:
-        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
-        NONE;
+    case Disasm::INSTF_ADDRR:
+        write_value(R4300::g_state.reg[o.i.rs] + (int16_t)o.i.immediate);
+        write_value(0);
         break;
-    case INSTF_LFW:
-        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
-        REGFPU(o.lf.ft);
+    case Disasm::INSTF_LFW:
+        write_value(R4300::g_state.reg[o.lf.base] + (int16_t)o.lf.offset);
+        write_fpu(o.lf.ft);
         break;
-    case INSTF_LFR:
-        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
-        NONE;
+    case Disasm::INSTF_LFR:
+        write_value(R4300::g_state.reg[o.lf.base] + (int16_t)o.lf.offset);
+        write_value(0);
         break;
-    case INSTF_R1:
-        REGCPU(o.r.rd);
-        NONE;
+    case Disasm::INSTF_R1:
+        write_cpu(o.r.rd);
+        write_value(0);
         break;
-    case INSTF_R2:
-        REGCPU2(o.i.rs, o.i.rt);
+    case Disasm::INSTF_R2:
+        write_cpu(o.i.rs);
+        write_cpu(o.i.rt);
         break;
-    case INSTF_R3:
-        REGCPU2(o.i.rs, o.i.rt);
+    case Disasm::INSTF_R3:
+        write_cpu(o.i.rs);
+        write_cpu(o.i.rt);
         break;
-    case INSTF_MTC0:
-    case INSTF_MTC1:
-    case INSTF_SA:
-        REGCPU(o.r.rt);
-        NONE;
+    case Disasm::INSTF_MTC0:
+    case Disasm::INSTF_MTC1:
+    case Disasm::INSTF_SA:
+        write_cpu(o.r.rt);
+        write_value(0);
         break;
-    case INSTF_R2F:
-        REGFPU(o.cf.fs);
-        NONE;
+    case Disasm::INSTF_R2F:
+        write_fpu(o.cf.fs);
+        write_value(0);
         break;
-    case INSTF_R3F:
-    case INSTF_C:
-        REGFPU2(o.cf.fs, o.cf.ft);
+    case Disasm::INSTF_R3F:
+    case Disasm::INSTF_C:
+        write_fpu(o.cf.fs);
+        write_fpu(o.cf.ft);
         break;
-    case INSTF_MFC0:
-        NONE2;
+    case Disasm::INSTF_MFC0:
+        write_value(0);
+        write_value(0);
         break;
-    case INSTF_MFC1:
-        REGFPU(((uint8_t)o.r.rs));
-        NONE;
+    case Disasm::INSTF_MFC1:
+        write_fpu(((uint8_t)o.r.rs));
+        write_value(0);
         break;
-    case INSTF_COUNT:
+    case Disasm::INSTF_COUNT:
         break;
     }
     write_buf();
-#undef HEX8
-#undef REGCPU
-#undef REGFPU
-#undef REGCPU2
-#undef REGFPU2
 }
 
 void log(uint32_t pc, uint32_t w)
 {
     char *&p = g_tracelogi.cursor;
-    INSTDECODE decode;
+    Disasm::INSTDECODE decode;
     const char *const x = "0123456789abcdef";
-#define HEX8(n)                                                                                                        \
-    p[0] = x[(uint32_t)(n) >> 28 & 0xF];                                                                               \
-    p[1] = x[(uint32_t)(n) >> 24 & 0xF];                                                                               \
-    p[2] = x[(uint32_t)(n) >> 20 & 0xF];                                                                               \
-    p[3] = x[(uint32_t)(n) >> 16 & 0xF];                                                                               \
-    p[4] = x[(uint32_t)(n) >> 12 & 0xF];                                                                               \
-    p[5] = x[(uint32_t)(n) >> 8 & 0xF];                                                                                \
-    p[6] = x[(uint32_t)(n) >> 4 & 0xF];                                                                                \
-    p[7] = x[(uint32_t)(n) & 0xF];                                                                                     \
-    p += 8;
+    const auto write_hex = [&p, x](uint32_t value) {
+        for (int shift = 28; shift >= 0; shift -= 4) *p++ = x[(value >> shift) & 0xF];
+    };
 
-    DecodeInstruction(w, &decode);
-    HEX8(pc);
+    Disasm::DecodeInstruction(w, &decode);
+    write_hex(pc);
     *(p++) = ':';
     *(p++) = ' ';
-    HEX8(w);
+    write_hex(w);
     *(p++) = ' ';
     const char *ps = p;
     if (w == 0x00000000)
@@ -193,176 +182,169 @@ void log(uint32_t pc, uint32_t w)
     }
     else
     {
-        for (const char *q = GetOpecodeString(&decode); *q; q++)
+        for (const char *q = Disasm::GetOpecodeString(&decode); *q; q++)
         {
             *(p++) = *q;
         }
         *(p++) = ' ';
-        p = GetOperandString(p, &decode, pc);
+        p = Disasm::GetOperandString(p, &decode, pc);
     }
     for (int32_t i = p - ps + 3; i < 24; i += 4)
     {
         *(p++) = '\t';
     }
     *(p++) = ';';
-    INSTOPERAND &o = decode.operand;
-#define REGCPU(n)                                                                                                      \
-    if ((n) != 0)                                                                                                      \
-    {                                                                                                                  \
-        for (const char *l = CPURegisterName[n]; *l; l++)                                                              \
-        {                                                                                                              \
-            *(p++) = *l;                                                                                               \
-        }                                                                                                              \
-        *(p++) = '=';                                                                                                  \
-        HEX8(g_r4300.reg[n]);                                                                                          \
-    }
-#define REGCPU2(n, m)                                                                                                  \
-    REGCPU(n);                                                                                                         \
-    if ((n) != (m) && (m) != 0)                                                                                        \
-    {                                                                                                                  \
-        C;                                                                                                             \
-        REGCPU(m);                                                                                                     \
-    }
-    // 10�i��
-#define REGFPU(n)                                                                                                      \
-    *(p++) = 'f';                                                                                                      \
-    *(p++) = x[(n) / 10];                                                                                              \
-    *(p++) = x[(n) % 10];                                                                                              \
-    *(p++) = '=';                                                                                                      \
-    p += snprintf(p, sizeof(g_tracelogi.buffer) - (p - g_tracelogi.buffer), "%f", *g_r4300.reg_cop1_simple[n])
-#define REGFPU2(n, m)                                                                                                  \
-    REGFPU(n);                                                                                                         \
-    if ((n) != (m))                                                                                                    \
-    {                                                                                                                  \
-        C;                                                                                                             \
-        REGFPU(m);                                                                                                     \
-    }
-#define C *(p++) = ','
+    Disasm::INSTOPERAND &o = decode.operand;
+    const auto write_cpu = [&](int32_t index) {
+        if (index == 0) return;
+        for (const char *name = Disasm::CPURegisterName[index]; *name; ++name) *p++ = *name;
+        *p++ = '=';
+        write_hex(R4300::g_state.reg[index]);
+    };
+    const auto write_cpu_pair = [&](int32_t first, int32_t second) {
+        write_cpu(first);
+        if (first != second && second != 0)
+        {
+            *p++ = ',';
+            write_cpu(second);
+        }
+    };
+    const auto write_fpu = [&](int32_t index) {
+        *p++ = 'f';
+        *p++ = x[index / 10];
+        *p++ = x[index % 10];
+        *p++ = '=';
+        p += snprintf(
+            p, sizeof(g_tracelogi.buffer) - (p - g_tracelogi.buffer), "%f", *R4300::g_state.reg_cop1_simple[index]);
+    };
+    const auto write_fpu_pair = [&](int32_t first, int32_t second) {
+        write_fpu(first);
+        if (first != second)
+        {
+            *p++ = ',';
+            write_fpu(second);
+        }
+    };
 
-    if (g_r4300.delay_slot)
+    if (R4300::g_state.delay_slot)
     {
         *(p++) = '#';
     }
     switch (decode.format)
     {
-    case INSTF_NONE:
+    case Disasm::INSTF_NONE:
         break;
-    case INSTF_J:
-    case INSTF_0BRANCH:
+    case Disasm::INSTF_J:
+    case Disasm::INSTF_0BRANCH:
         break;
-    case INSTF_LUI:
+    case Disasm::INSTF_LUI:
         break;
-    case INSTF_1BRANCH:
-    case INSTF_JR:
-    case INSTF_ISIGN:
-    case INSTF_IUNSIGN:
-        REGCPU(o.i.rs);
+    case Disasm::INSTF_1BRANCH:
+    case Disasm::INSTF_JR:
+    case Disasm::INSTF_ISIGN:
+    case Disasm::INSTF_IUNSIGN:
+        write_cpu(o.i.rs);
         break;
-    case INSTF_2BRANCH:
-        REGCPU2(o.i.rs, o.i.rt);
+    case Disasm::INSTF_2BRANCH:
+        write_cpu_pair(o.i.rs, o.i.rt);
         break;
-    case INSTF_ADDRW:
-        REGCPU(o.i.rt);
+    case Disasm::INSTF_ADDRW:
+        write_cpu(o.i.rt);
         if (o.i.rt != 0)
         {
-            C;
+            *p++ = ',';
         }
-    case INSTF_ADDRR:
+    case Disasm::INSTF_ADDRR:
         *(p++) = '@';
         *(p++) = '=';
-        HEX8(g_r4300.reg[o.i.rs] + (int16_t)o.i.immediate);
+        write_hex(R4300::g_state.reg[o.i.rs] + (int16_t)o.i.immediate);
         break;
-    case INSTF_LFW:
-        REGFPU(o.lf.ft);
-        C;
-    case INSTF_LFR:
+    case Disasm::INSTF_LFW:
+        write_fpu(o.lf.ft);
+        *p++ = ',';
+    case Disasm::INSTF_LFR:
         *(p++) = '@';
         *(p++) = '=';
-        HEX8(g_r4300.reg[o.lf.base] + (int16_t)o.lf.offset);
+        write_hex(R4300::g_state.reg[o.lf.base] + (int16_t)o.lf.offset);
         break;
-    case INSTF_R1:
-        REGCPU(o.r.rd);
+    case Disasm::INSTF_R1:
+        write_cpu(o.r.rd);
         break;
-    case INSTF_R2:
-        REGCPU2(o.i.rs, o.i.rt);
+    case Disasm::INSTF_R2:
+        write_cpu_pair(o.i.rs, o.i.rt);
         break;
-    case INSTF_R3:
-        REGCPU2(o.i.rs, o.i.rt);
+    case Disasm::INSTF_R3:
+        write_cpu_pair(o.i.rs, o.i.rt);
         break;
-    case INSTF_MTC0:
-    case INSTF_MTC1:
-    case INSTF_SA:
-        REGCPU(o.r.rt);
+    case Disasm::INSTF_MTC0:
+    case Disasm::INSTF_MTC1:
+    case Disasm::INSTF_SA:
+        write_cpu(o.r.rt);
         break;
-    case INSTF_R2F:
-        REGFPU(o.cf.fs);
+    case Disasm::INSTF_R2F:
+        write_fpu(o.cf.fs);
         break;
-    case INSTF_R3F:
-    case INSTF_C:
-        REGFPU2(o.cf.fs, o.cf.ft);
+    case Disasm::INSTF_R3F:
+    case Disasm::INSTF_C:
+        write_fpu_pair(o.cf.fs, o.cf.ft);
         break;
-    case INSTF_MFC0:
+    case Disasm::INSTF_MFC0:
         break;
-    case INSTF_MFC1:
-        REGFPU(((uint8_t)o.r.rs));
+    case Disasm::INSTF_MFC1:
+        write_fpu(((uint8_t)o.r.rs));
         break;
-    case INSTF_COUNT:
+    case Disasm::INSTF_COUNT:
         break;
     }
     *(p++) = '\n';
 
     write_buf();
-#undef HEX8
-#undef REGCPU
-#undef REGFPU
-#undef REGCPU2
-#undef REGFPU2
-#undef C
 }
 
-void tracelog_log_pure()
+void log_pure()
 {
     if (!g_tracelogi.use_binary)
     {
-        log(g_pure_interpreter.address, g_r4300.vr_op);
+        log(PureInterp::g_state.address, R4300::g_state.vr_op);
     }
     else
     {
-        log_bin(g_pure_interpreter.address, g_r4300.vr_op);
+        log_bin(PureInterp::g_state.address, R4300::g_state.vr_op);
     }
 }
 
-void tracelog_log_interp_ops()
+void log_interp_ops()
 {
     if (g_tracelogi.enabled)
     {
         if (!g_tracelogi.use_binary)
         {
-            log(g_r4300.PC->addr, g_r4300.PC->src);
+            log(R4300::g_state.PC->addr, R4300::g_state.PC->src);
         }
         else
         {
-            log_bin(g_r4300.PC->addr, g_r4300.PC->src);
+            log_bin(R4300::g_state.PC->addr, R4300::g_state.PC->src);
         }
     }
-    g_r4300.PC->s_ops();
+    R4300::g_state.PC->s_ops();
 }
 
-void tl_start(std::filesystem::path path, bool binary, bool append)
+void start(std::filesystem::path path, bool binary, bool append)
 {
     g_tracelogi.use_binary = binary;
     IOUtils::path_fopen_s(g_tracelogi.log_file, path, "wb");
 
     g_tracelogi.enabled = true;
-    if (g_r4300.interpcore == 0)
+    if (R4300::g_state.interpcore == 0)
     {
-        vr_recompile(UINT32_MAX);
+        R4300::recompile(UINT32_MAX);
     }
 }
 
-void tl_stop()
+void stop()
 {
     g_tracelogi.enabled = false;
     flush_buf();
     fclose(g_tracelogi.log_file);
 }
+} // namespace Core::Tracelog

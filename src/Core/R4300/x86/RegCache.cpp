@@ -10,10 +10,10 @@
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/Dynarec/RegCache.hpp>
 
+namespace Core::Dynarec
+{
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
-using dynarec::emit;
-using dynarec::state_mem;
 using x86::gpd;
 
 namespace
@@ -23,8 +23,8 @@ constexpr int32_t cache_registers[] = {EAX, ECX, EDX, EBX, EBP, ESI, EDI};
 struct RegisterCacheInternal
 {
     uint32_t *reg_content[8]{};
-    precomp_instr *last_access[8]{};
-    precomp_instr *free_since[8]{};
+    R4300::precomp_instr *last_access[8]{};
+    R4300::precomp_instr *free_since[8]{};
     bool dirty[8]{};
     int8_t r64[8]{};
     uint32_t *r0{};
@@ -33,22 +33,21 @@ struct RegisterCacheInternal
 RegisterCacheInternal g_reg_cachei;
 } // namespace
 
-void init_cache(precomp_instr *start)
+void init_cache(R4300::precomp_instr *start)
 {
-    dynarec_init_register_cache(all_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
-    g_reg_cachei.r0 = (uint32_t *)g_r4300.reg;
+    init_register_cache(all_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, start);
+    g_reg_cachei.r0 = (uint32_t *)R4300::g_state.reg;
 }
 
 void free_all_registers()
 {
-    dynarec_flush_register_cache(
-        all_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register);
+    flush_register_cache(all_registers, g_reg_cachei.last_access, g_reg_cachei.free_since, g_recomp.dst, free_register);
 }
 
 // this function frees a specific X86 GPR
 void free_register(int32_t reg)
 {
-    precomp_instr *last;
+    R4300::precomp_instr *last;
 
     if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.r64[reg] != -1 &&
         (int32_t)g_reg_cachei.reg_content[reg] != (int32_t)g_reg_cachei.reg_content[g_reg_cachei.r64[reg]] - 4)
@@ -109,12 +108,12 @@ void free_register(int32_t reg)
 
 int32_t lru_register()
 {
-    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access);
+    return least_recently_used_register(cache_registers, g_reg_cachei.last_access);
 }
 
 int32_t lru_register_exc1(int32_t exc1)
 {
-    return dynarec_least_recently_used_register(cache_registers, g_reg_cachei.last_access, exc1);
+    return least_recently_used_register(cache_registers, g_reg_cachei.last_access, exc1);
 }
 
 // this function finds a register to put the data contained in addr,
@@ -133,7 +132,7 @@ int32_t allocate_register(uint32_t *addr)
         {
             if (g_reg_cachei.last_access[i] != NULL && g_reg_cachei.reg_content[i] == addr)
             {
-                precomp_instr *last = g_reg_cachei.last_access[i] + 1;
+                R4300::precomp_instr *last = g_reg_cachei.last_access[i] + 1;
 
                 while (last <= g_recomp.dst)
                 {
@@ -302,7 +301,7 @@ int32_t allocate_register_w(uint32_t *addr)
     {
         if (g_reg_cachei.last_access[i] != NULL && g_reg_cachei.reg_content[i] == addr)
         {
-            precomp_instr *last = g_reg_cachei.last_access[i] + 1;
+            R4300::precomp_instr *last = g_reg_cachei.last_access[i] + 1;
 
             while (last <= g_recomp.dst)
             {
@@ -492,7 +491,7 @@ void set_64_register_state(int32_t reg1, int32_t reg2, uint32_t *addr, int32_t d
 void lock_register(int32_t reg)
 {
     free_register(reg);
-    g_reg_cachei.last_access[reg] = (precomp_instr *)0xFFFFFFFF;
+    g_reg_cachei.last_access[reg] = (R4300::precomp_instr *)0xFFFFFFFF;
     g_reg_cachei.reg_content[reg] = NULL;
 }
 
@@ -505,7 +504,7 @@ void force_32(int32_t reg)
 {
     if (g_reg_cachei.r64[reg] != -1)
     {
-        precomp_instr *last = g_reg_cachei.last_access[reg] + 1;
+        R4300::precomp_instr *last = g_reg_cachei.last_access[reg] + 1;
 
         while (last <= g_recomp.dst)
         {
@@ -542,7 +541,7 @@ void allocate_register_manually(int32_t reg, uint32_t *addr)
 
     if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.reg_content[reg] == addr)
     {
-        precomp_instr *last = g_reg_cachei.last_access[reg] + 1;
+        R4300::precomp_instr *last = g_reg_cachei.last_access[reg] + 1;
 
         while (last <= g_recomp.dst)
         {
@@ -581,7 +580,7 @@ void allocate_register_manually(int32_t reg, uint32_t *addr)
     {
         if (g_reg_cachei.last_access[i] != NULL && g_reg_cachei.reg_content[i] == addr)
         {
-            precomp_instr *last = g_reg_cachei.last_access[i] + 1;
+            R4300::precomp_instr *last = g_reg_cachei.last_access[i] + 1;
 
             while (last <= g_recomp.dst)
             {
@@ -635,7 +634,7 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load)
 
     if (g_reg_cachei.last_access[reg] != NULL && g_reg_cachei.reg_content[reg] == addr)
     {
-        precomp_instr *last = g_reg_cachei.last_access[reg] + 1;
+        R4300::precomp_instr *last = g_reg_cachei.last_access[reg] + 1;
 
         while (last <= g_recomp.dst)
         {
@@ -678,7 +677,7 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load)
     {
         if (g_reg_cachei.last_access[i] != NULL && g_reg_cachei.reg_content[i] == addr)
         {
-            precomp_instr *last = g_reg_cachei.last_access[i] + 1;
+            R4300::precomp_instr *last = g_reg_cachei.last_access[i] + 1;
 
             while (last <= g_recomp.dst)
             {
@@ -725,11 +724,11 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load)
     }
 }
 
-static void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
+static void build_wrapper(R4300::precomp_instr *instr, unsigned char *code, R4300::precomp_block *block)
 {
     DynarecAssemblerScope scope{true};
-    g_dynarec.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
-    dynarec::AsmJitCode wrapper;
+    g_state.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
+    AsmJitCode wrapper;
 
     emit(Inst::kIdMov, x86::eax, state_mem(&block->code, 4));
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>(instr->local_addr));
@@ -745,7 +744,7 @@ static void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_blo
     wrapper.finish();
 }
 
-void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
+void build_wrappers(R4300::precomp_instr *instr, int32_t start, int32_t end, R4300::precomp_block *block)
 {
     int32_t i, reg;
     ;
@@ -767,6 +766,7 @@ void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_bl
 void simplify_access()
 {
     int32_t i;
-    g_recomp.dst->local_addr = dynarec::current_code_length();
+    g_recomp.dst->local_addr = current_code_length();
     for (i = 0; i < 8; i++) g_recomp.dst->reg_cache_infos.needed_registers[i] = NULL;
 }
+} // namespace Core::Dynarec

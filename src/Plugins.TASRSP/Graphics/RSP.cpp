@@ -66,7 +66,7 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
 {
     if (!gDP.loadTile) Graphics_Reset();
     graphics_plugin = plugin;
-    const bool ultra_fast_forward = plugin->get_effective_speed_mode() == CoreSpeedMode::UltraFastForward;
+    const bool ultra_fast_forward = plugin->get_effective_speed_mode() == Core::CoreSpeedMode::UltraFastForward;
     const bool record = draw_sink != nullptr && !ultra_fast_forward;
     if (record) VI_UpdateSize();
 
@@ -107,188 +107,13 @@ void Graphics_Process(M64RRSpec::PluginInit *plugin)
 
     if (!record && GBI.current && GBI.current->type == F3D)
     {
-        while (!RSP.halt)
-        {
-            auto &pc = RSP.PC[RSP.PCi];
-            if (pc > RDRAMSize - 8) break;
-
-            const u32 w0 = *reinterpret_cast<const u32 *>(rdram + pc);
-            const u32 w1 = *reinterpret_cast<const u32 *>(rdram + pc + 4);
-            pc += 8;
-            const u32 opcode = w0 >> 24;
-            ++command_count;
-
-            switch (opcode)
-            {
-            case F3D_DL: {
-                const u32 push = (w0 >> 16) & 0xFF;
-                if (push == G_DL_PUSH)
-                {
-                    const u32 addr = RSP_SegmentToPhysical(w1);
-                    if (addr + 8 <= RDRAMSize && RSP.PCi < (GBI.PCStackSize - 1)) RSP.PC[++RSP.PCi] = addr;
-                }
-                else if (push == G_DL_NOPUSH)
-                {
-                    const u32 addr = RSP_SegmentToPhysical(w1);
-                    if (addr + 8 <= RDRAMSize) pc = addr;
-                }
-                break;
-            }
-            case F3D_ENDDL:
-                if (RSP.PCi > 0)
-                    --RSP.PCi;
-                else
-                    RSP.halt = TRUE;
-                break;
-            case F3D_VTX:
-                gSPVertex(w1, ((w0 >> 20) & 0xF) + 1, (w0 >> 16) & 0xF);
-                break;
-            case F3D_MTX:
-                if ((w0 & 0xFFFF) == 64) gSPMatrix(w1, (w0 >> 16) & 0xFF);
-                break;
-            case F3D_POPMTX:
-                gSPPopMatrix(w1);
-                break;
-            case F3D_MOVEWORD: {
-                const u32 idx = w0 & 0xFF;
-                if (idx == G_MW_SEGMENT)
-                {
-                    const s32 seg = ((w0 >> 8) & 0xFFFF) >> 2;
-                    const u32 base = w1 & 0x00FFFFFF;
-                    if (seg <= 0xF && base <= RDRAMSize - 1) gSP.segment[seg] = base;
-                }
-                else if (idx == G_MW_MATRIX)
-                    gSPInsertMatrix((w0 >> 8) & 0xFFFF, w1);
-                break;
-            }
-            case F3D_MOVEMEM:
-                if (((w0 >> 16) & 0xFF) == G_MV_MATRIX_1)
-                {
-                    gSPForceMatrix(w1);
-                    pc += 24;
-                }
-                break;
-            case F3D_CULLDL:
-                gSPCullDisplayList((w0 & 0xFFFFFF) / 40, (w1 / 40) - 1);
-                break;
-            case F3D_SETGEOMETRYMODE:
-                gSP.geometryMode |= w1;
-                break;
-            case F3D_CLEARGEOMETRYMODE:
-                gSP.geometryMode &= ~w1;
-                break;
-            case F3D_RDPHALF_1:
-                gDP.half_1 = w1;
-                break;
-            case F3D_SPRITE2D_BASE:
-                pc += 8;
-                break;
-            case G_TEXRECT:
-            case G_TEXRECTFLIP:
-                pc += 16;
-                if (ultra_fast_forward) command_count += 2;
-                break;
-            case G_RDPFULLSYNC:
-                *MI_INTR |= MI_INTR_DP;
-                break;
-            default:
-                break;
-            }
-        }
+        gSP_RunF3DHeadless(rdram, RDRAMSize, command_count, ultra_fast_forward);
     }
     else if (!record && GBI.current && GBI.current->type == F3DEX2)
     {
-        while (!RSP.halt)
-        {
-            auto &pc = RSP.PC[RSP.PCi];
-            if (pc > RDRAMSize - 8) break;
-
-            const u32 w0 = *reinterpret_cast<const u32 *>(rdram + pc);
-            const u32 w1 = *reinterpret_cast<const u32 *>(rdram + pc + 4);
-            pc += 8;
-            const u32 opcode = w0 >> 24;
-            ++command_count;
-
-            switch (opcode)
-            {
-            case F3DEX2_DL: {
-                const u32 push = (w0 >> 16) & 0xFF;
-                if (push == G_DL_PUSH)
-                {
-                    const u32 addr = RSP_SegmentToPhysical(w1);
-                    if (addr + 8 <= RDRAMSize && RSP.PCi < (GBI.PCStackSize - 1)) RSP.PC[++RSP.PCi] = addr;
-                }
-                else if (push == G_DL_NOPUSH)
-                {
-                    const u32 addr = RSP_SegmentToPhysical(w1);
-                    if (addr + 8 <= RDRAMSize) pc = addr;
-                }
-                break;
-            }
-            case F3DEX2_ENDDL:
-                if (RSP.PCi > 0)
-                    --RSP.PCi;
-                else
-                    RSP.halt = TRUE;
-                break;
-            case F3DEX2_VTX: {
-                const u32 n = (w0 >> 12) & 0xFF;
-                gSPVertex(w1, n, ((w0 >> 1) & 0x7F) - n);
-                break;
-            }
-            case F3DEX2_MTX:
-                gSPMatrix(w1, (w0 & 0xFF) ^ G_MTX_PUSH);
-                break;
-            case F3DEX2_POPMTX:
-                gSPPopMatrixN(0, w1 >> 6);
-                break;
-            case F3DEX2_MOVEWORD: {
-                const u32 idx = (w0 >> 16) & 0xFF;
-                if (idx == G_MW_SEGMENT)
-                {
-                    const s32 seg = (w0 & 0xFFFF) >> 2;
-                    const u32 base = w1 & 0x00FFFFFF;
-                    if (seg <= 0xF && base <= RDRAMSize - 1) gSP.segment[seg] = base;
-                }
-                else if (idx == G_MW_MATRIX)
-                    gSPInsertMatrix(w0 & 0xFFFF, w1);
-                break;
-            }
-            case F3DEX2_MOVEMEM:
-                if ((w0 & 0xFF) == G_MV_MATRIX)
-                {
-                    gSPForceMatrix(w1);
-                    pc += 8;
-                }
-                break;
-            case F3DEX2_CULLDL:
-                gSPCullDisplayList((w0 >> 1) & 0x7FFF, (w1 >> 1) & 0x7FFF);
-                break;
-            case F3DEX2_BRANCH_Z:
-                gSPBranchLessZ(gDP.half_1, (w0 >> 1) & 0x7FF, static_cast<s32>(w1));
-                break;
-            case F3DEX2_GEOMETRYMODE:
-                gSP.geometryMode = (gSP.geometryMode & (w0 & 0xFFFFFF)) | w1;
-                break;
-            case F3DEX2_RDPHALF_1:
-                gDP.half_1 = w1;
-                break;
-            case F3DEX2_LOAD_UCODE:
-                gSPLoadUcodeEx(w1, gDP.half_1, (w0 & 0xFFFF) + 1);
-                if (!RSP.halt && GBI.current && GBI.current->type != F3DEX2) goto generic_loop;
-                break;
-            case G_TEXRECT:
-            case G_TEXRECTFLIP:
-                pc += 16;
-                if (ultra_fast_forward) command_count += 2;
-                break;
-            case G_RDPFULLSYNC:
-                *MI_INTR |= MI_INTR_DP;
-                break;
-            default:
-                break;
-            }
-        }
+        bool switched_ucode = false;
+        gSP_RunF3DEX2Headless(rdram, RDRAMSize, command_count, ultra_fast_forward, switched_ucode);
+        if (switched_ucode) goto generic_loop;
     }
     else
     {

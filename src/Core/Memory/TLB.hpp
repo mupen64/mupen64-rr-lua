@@ -8,7 +8,9 @@
 
 #include <cstdint>
 
-typedef struct _tlb
+namespace Core::TLB
+{
+struct Entry
 {
     int16_t mask;
     int32_t vpn2;
@@ -31,8 +33,9 @@ typedef struct _tlb
     uint32_t start_odd;
     uint32_t end_odd;
     uint32_t phys_odd;
-} tlb;
+};
 
 void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writable);
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w);
 int32_t probe_nop(uint32_t address);
+} // namespace Core::TLB

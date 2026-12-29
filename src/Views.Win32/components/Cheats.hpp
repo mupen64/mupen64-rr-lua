@@ -23,5 +23,5 @@ void show();
 /**
  * \brief Appends cheats from a file to the current cheat list.
  */
-bool import_file(const std::filesystem::path &path, std::vector<CoreCheat> *imported = nullptr);
+bool import_file(const std::filesystem::path &path, std::vector<Core::CoreCheat> *imported = nullptr);
 } // namespace Cheats

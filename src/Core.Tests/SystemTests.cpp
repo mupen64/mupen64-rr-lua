@@ -1,0 +1,640 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "Common.hpp"
+#include "Core/API.hpp"
+#include "Core/Plugin.hpp"
+#include "Core/Types.hpp"
+
+#include <Core/Core.hpp>
+#include <Core/R4300/Interpreter/PureInterp.hpp>
+#include <Core/R4300/Precomp.hpp>
+#include <Core/R4300/R4300.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace BuiltinTAS::TASRSP
+{
+void M64RRProcessEvent(M64RRSpec::Event);
+uint32_t M64RRDoRSPCycles(uint32_t);
+} // namespace BuiltinTAS::TASRSP
+
+namespace
+{
+struct CoreMode
+{
+    const char *name;
+    int32_t core_type;
+};
+
+struct SpeedModeCase
+{
+    const char *name;
+    Core::CoreSpeedMode speed_mode;
+};
+
+constexpr CoreMode kCoreModes[] = {
+    {"Cached Interpreter", 0},
+    {"Pure Interpreter", 2},
+#if defined(MUPEN64RR_ENABLE_DYNAREC)
+    {"Dynarec", 1},
+#endif
+};
+
+constexpr SpeedModeCase kSpeedModes[] = {
+    {"Normal", Core::CoreSpeedMode::Normal},
+    {"UltraFastForward", Core::CoreSpeedMode::UltraFastForward},
+};
+
+// Minimal MIPS III encoders used to build the self-contained ISViewer smoke-test ROM.
+constexpr uint32_t mips_r(uint8_t op, uint8_t rs, uint8_t rt, uint8_t rd, uint8_t sa, uint8_t fn)
+{
+    return (uint32_t(op) << 26) | (uint32_t(rs) << 21) | (uint32_t(rt) << 16) | (uint32_t(rd) << 11) |
+           (uint32_t(sa) << 6) | uint32_t(fn);
+}
+
+constexpr uint32_t mips_i(uint8_t op, uint8_t rs, uint8_t rt, uint16_t imm)
+{
+    return (uint32_t(op) << 26) | (uint32_t(rs) << 21) | (uint32_t(rt) << 16) | uint32_t(imm);
+}
+
+constexpr uint32_t mips_j(uint8_t op, uint32_t target)
+{
+    return (uint32_t(op) << 26) | ((target >> 2) & 0x03FFFFFFu);
+}
+
+constexpr uint8_t kZero = 0;
+constexpr uint8_t kT0 = 8;
+constexpr uint8_t kT1 = 9;
+constexpr uint8_t kT2 = 10;
+constexpr uint8_t kT3 = 11;
+constexpr uint8_t kT4 = 12;
+constexpr uint8_t kT5 = 13;
+
+constexpr uint32_t nop()
+{
+    return 0;
+}
+constexpr uint32_t lui(uint8_t rt, uint16_t imm)
+{
+    return mips_i(0x0F, 0, rt, imm);
+}
+constexpr uint32_t ori(uint8_t rt, uint8_t rs, uint16_t imm)
+{
+    return mips_i(0x0D, rs, rt, imm);
+}
+constexpr uint32_t or_r(uint8_t rd, uint8_t rs, uint8_t rt)
+{
+    return mips_r(0x00, rs, rt, rd, 0, 0x25);
+}
+constexpr uint32_t dsll32(uint8_t rd, uint8_t rt, uint8_t sa)
+{
+    return mips_r(0x00, 0, rt, rd, sa, 0x3C);
+}
+constexpr uint32_t lw(uint8_t rt, uint16_t off, uint8_t base)
+{
+    return mips_i(0x23, base, rt, off);
+}
+constexpr uint32_t sb(uint8_t rt, uint16_t off, uint8_t base)
+{
+    return mips_i(0x28, base, rt, off);
+}
+constexpr uint32_t sh(uint8_t rt, uint16_t off, uint8_t base)
+{
+    return mips_i(0x29, base, rt, off);
+}
+constexpr uint32_t sw(uint8_t rt, uint16_t off, uint8_t base)
+{
+    return mips_i(0x2B, base, rt, off);
+}
+constexpr uint32_t sd(uint8_t rt, uint16_t off, uint8_t base)
+{
+    return mips_i(0x3F, base, rt, off);
+}
+constexpr uint32_t bne(uint8_t rs, uint8_t rt, int16_t off)
+{
+    return mips_i(0x05, rs, rt, static_cast<uint16_t>(off));
+}
+constexpr uint32_t j_abs(uint32_t target)
+{
+    return mips_j(0x02, target);
+}
+
+void write_be32(std::vector<uint8_t> &buf, size_t offset, uint32_t value)
+{
+    buf[offset] = static_cast<uint8_t>(value >> 24);
+    buf[offset + 1] = static_cast<uint8_t>(value >> 16);
+    buf[offset + 2] = static_cast<uint8_t>(value >> 8);
+    buf[offset + 3] = static_cast<uint8_t>(value);
+}
+
+// Generates a minimal big-endian .z64 ROM whose code runs directly from SP_DMEM at 0xA4000040.
+// It verifies ISViewer 32-bit readback, exercises SB/SH/SW/SD writes, flushes output, and spins.
+std::filesystem::path create_isviewer_smoke_rom(const std::filesystem::path &dir)
+{
+    std::vector<uint8_t> rom(0x10000, 0);
+    // Standard big-endian .z64 PI header.
+    rom[0] = 0x80;
+    rom[1] = 0x37;
+    rom[2] = 0x12;
+    rom[3] = 0x40;
+    constexpr const char kName[] = "ISVIEWER SMOKE";
+    std::memcpy(rom.data() + 0x20, kName, sizeof(kName) - 1);
+    rom[0x3E] = 'E';
+
+    std::vector<uint32_t> code;
+    constexpr uint32_t kBasePC = 0xA4000040u;
+
+    code.push_back(lui(kT0, 0xB3FF));
+
+    // Write magic "IS64" to 0xB3FF0000 and read it back via LW.
+    code.push_back(lui(kT1, 0x4953));
+    code.push_back(ori(kT1, kT1, 0x3634));
+    code.push_back(sw(kT1, 0x00, kT0));
+    code.push_back(lw(kT2, 0x00, kT0));
+
+    const size_t bne_idx = code.size();
+    code.push_back(0); // Patched to jump to fail label on mismatch.
+    code.push_back(nop());
+
+    // SB: "OK" at +0x20, +0x21
+    code.push_back(ori(kT3, kZero, 'O'));
+    code.push_back(sb(kT3, 0x20, kT0));
+    code.push_back(ori(kT3, kZero, 'K'));
+    code.push_back(sb(kT3, 0x21, kT0));
+
+    // SH: "SH" at +0x22
+    code.push_back(ori(kT3, kZero, 0x5348));
+    code.push_back(sh(kT3, 0x22, kT0));
+
+    // SW: "SW34" at +0x24
+    code.push_back(lui(kT3, 0x5357));
+    code.push_back(ori(kT3, kT3, 0x3334));
+    code.push_back(sw(kT3, 0x24, kT0));
+
+    // SD: "SD5678!\n" at +0x28
+    code.push_back(lui(kT4, 0x5344));
+    code.push_back(ori(kT4, kT4, 0x3536));
+    code.push_back(dsll32(kT4, kT4, 0));
+    code.push_back(lui(kT5, 0x3738));
+    code.push_back(ori(kT5, kT5, 0x210A));
+    code.push_back(or_r(kT4, kT4, kT5));
+    code.push_back(sd(kT4, 0x28, kT0));
+
+    // Flush 16 bytes from 0xB3FF0020..0xB3FF002F.
+    code.push_back(ori(kT3, kZero, 16));
+    code.push_back(sw(kT3, 0x14, kT0));
+
+    const size_t spin_idx = code.size();
+    code.push_back(j_abs(kBasePC + static_cast<uint32_t>(spin_idx * 4)));
+    code.push_back(nop());
+
+    const size_t fail_idx = code.size();
+    code[bne_idx] = bne(kT1, kT2, static_cast<int16_t>(fail_idx - (bne_idx + 1)));
+
+    // Fail path: write "FAIL\n" and flush.
+    code.push_back(lui(kT3, 0x4641));
+    code.push_back(ori(kT3, kT3, 0x494C));
+    code.push_back(sw(kT3, 0x20, kT0));
+    code.push_back(ori(kT3, kZero, '\n'));
+    code.push_back(sb(kT3, 0x24, kT0));
+    code.push_back(ori(kT3, kZero, 5));
+    code.push_back(sw(kT3, 0x14, kT0));
+    code.push_back(j_abs(kBasePC + static_cast<uint32_t>(spin_idx * 4)));
+    code.push_back(nop());
+
+    for (size_t i = 0; i < code.size(); ++i)
+    {
+        write_be32(rom, 0x40 + i * 4, code[i]);
+    }
+
+    const auto rom_path = dir / "isviewer_smoke.z64";
+    std::ofstream out(rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    return rom_path;
+}
+
+std::optional<std::string> get_env_var(const char *name)
+{
+#if defined(_WIN32)
+    char *value = nullptr;
+    size_t len = 0;
+    if (_dupenv_s(&value, &len, name) != 0 || value == nullptr)
+    {
+        return std::nullopt;
+    }
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    if (const char *value = std::getenv(name); value != nullptr)
+    {
+        return std::string(value);
+    }
+    return std::nullopt;
+#endif
+}
+
+std::optional<std::pair<int64_t, int64_t>> parse_nemu64_summary(std::string_view output)
+{
+    const auto parse_after = [output](std::string_view key) -> std::optional<int64_t> {
+        const size_t pos = output.rfind(key);
+        if (pos == std::string_view::npos)
+        {
+            return std::nullopt;
+        }
+        const char *begin = output.data() + pos + key.size();
+        const char *end = output.data() + output.size();
+        while (begin < end && *begin == ' ')
+        {
+            ++begin;
+        }
+        int64_t value = 0;
+        const auto [ptr, ec] = std::from_chars(begin, end, value);
+        if (ec != std::errc{})
+        {
+            return std::nullopt;
+        }
+        return value;
+    };
+
+    const auto tests = parse_after("Tests:");
+    const auto failed = parse_after("Failed:");
+    if (!tests || !failed)
+    {
+        return std::nullopt;
+    }
+    return std::make_pair(*tests, *failed);
+}
+
+struct RunResult
+{
+    Core::CoreResult start_result{};
+    bool matched{};
+    std::string output;
+};
+
+struct HeadlessCoreFixture
+{
+    static inline std::atomic<uint64_t> s_next_id{0};
+    static inline HeadlessCoreFixture *s_active_fixture{};
+
+    std::filesystem::path temp_dir;
+    std::string config_dir_utf8;
+    Core::CoreCfg cfg{};
+    Core::CoreParams params{};
+    M64RRSpec::PluginInit rsp_init{};
+    bool rsp_rom_opened{};
+    Core::CoreCtx *ctx{};
+    Core::CoreParams *prev_core{};
+
+    std::atomic<bool> critical_error{false};
+    std::mutex output_mutex;
+    std::condition_variable output_cv;
+    std::string output;
+    std::string logs;
+
+    void append_log(std::string_view prefix, std::string_view msg)
+    {
+        constexpr size_t kMaxLogBytes = 16 * 1024;
+        std::lock_guard lock(output_mutex);
+        if (logs.size() >= kMaxLogBytes)
+        {
+            return;
+        }
+        logs.append(prefix).append(msg).append("\n");
+    }
+
+    static void rsp_log_trace(const char *) {}
+
+    static void rsp_log_info(const char *msg)
+    {
+        if (s_active_fixture && msg) s_active_fixture->append_log("[RSP  ] ", msg);
+    }
+
+    static void rsp_log_warn(const char *msg)
+    {
+        if (s_active_fixture && msg) s_active_fixture->append_log("[RSPW ] ", msg);
+    }
+
+    static void rsp_log_error(const char *msg)
+    {
+        if (s_active_fixture && msg) s_active_fixture->append_log("[RSPE ] ", msg);
+    }
+
+    static Core::CoreSpeedMode rsp_get_effective_speed_mode()
+    {
+        return s_active_fixture && s_active_fixture->ctx ? s_active_fixture->ctx->vr_get_effective_speed_mode()
+                                                         : Core::CoreSpeedMode::Normal;
+    }
+
+    static size_t rsp_config_path(char *data, size_t len)
+    {
+        if (!s_active_fixture) return 0;
+        const auto &dir = s_active_fixture->config_dir_utf8;
+        const size_t required = dir.size() + 1;
+        if (!data) return required;
+        if (len < required) return 0;
+        std::memcpy(data, dir.c_str(), required);
+        return required;
+    }
+
+    void close_rsp_rom()
+    {
+        if (!rsp_rom_opened) return;
+        BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed});
+        rsp_rom_opened = false;
+    }
+
+    HeadlessCoreFixture()
+    {
+        const uint64_t id = s_next_id.fetch_add(1);
+        temp_dir = std::filesystem::temp_directory_path() / ("mupen64rr_systest_" + std::to_string(id));
+        std::filesystem::create_directories(temp_dir);
+        config_dir_utf8 = temp_dir.string();
+        s_active_fixture = this;
+
+        cfg = {};
+        cfg.cpu_cf = 1;
+        cfg.rom_cache_size = 0;
+        cfg.allow_ultra_fast_forward = 1;
+
+        params = {};
+        params.cfg = &cfg;
+        params.load_plugins = [] { return true; };
+        params.initiate_plugins = [this] {
+            rsp_init.rom = Core::R4300::g_state.rom.data;
+            BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened});
+            rsp_rom_opened = true;
+        };
+        params.log_info = [this](std::string_view msg) { append_log("[INFO] ", msg); };
+        params.log_warn = [this](std::string_view msg) { append_log("[WARN] ", msg); };
+        params.log_error = [this](std::string_view msg) { append_log("[ERR ] ", msg); };
+        params.show_dialog = [this](const char *str, const char *title, Core::CoreMessageTone tone) {
+            append_log("[DLG ] ", std::string(title ? title : "") + ": " + (str ? str : ""));
+            if (tone == Core::CoreMessageTone::Error)
+            {
+                critical_error.store(true);
+                output_cv.notify_all();
+            }
+        };
+        params.get_saves_directory = [this] { return temp_dir; };
+        params.get_backups_directory = [this] { return temp_dir; };
+        params.get_summercart_directory = [this] { return temp_dir; };
+        params.get_summercart_path = [this] { return temp_dir / "sc.vhd"; };
+        params.submit_task = [](const std::function<void()> &) {};
+        params.video_process_rdp_list = [] {};
+        params.video_show_cfb = [] {};
+        params.video_vi_status_changed = [] {};
+        params.video_vi_width_changed = [] {};
+        params.video_get_video_size = [](int32_t *w, int32_t *h) {
+            if (w) *w = 320;
+            if (h) *h = 240;
+        };
+        params.audio_ai_dacrate_changed = [](Core::CoreSystemType) {};
+        params.audio_ai_len_changed = [] {};
+        params.audio_ai_read_length = []() -> uint32_t { return 0; };
+        params.audio_process_alist = [] {};
+        params.input_controller_command = [](int32_t, unsigned char *) {};
+        params.input_get_keys = [](int32_t, Core::CoreButtons *keys) {
+            if (keys) keys->value = 0;
+        };
+        params.input_set_keys = [](int32_t, Core::CoreButtons) {};
+        params.input_read_controller = [](int32_t, unsigned char *) {};
+        params.rsp_do_rsp_cycles = BuiltinTAS::TASRSP::M64RRDoRSPCycles;
+
+        params.callbacks = {};
+        params.callbacks.isviewer_output = [this](std::string_view text) {
+            std::lock_guard lock(output_mutex);
+            output.append(text);
+            output_cv.notify_all();
+        };
+
+        prev_core = Core::g_params;
+        REQUIRE(Core::create(&params, &ctx) == Core::CoreResult::Res_Ok);
+
+        rsp_init.rom = Core::R4300::g_state.rom.data;
+        rsp_init.rdram = reinterpret_cast<uint8_t *>(ctx->rdram);
+        rsp_init.dmem = reinterpret_cast<uint8_t *>(ctx->sp_dmem);
+        rsp_init.imem = reinterpret_cast<uint8_t *>(ctx->sp_imem);
+        rsp_init.rdram_register = ctx->rdram_register;
+        rsp_init.mi_register = ctx->mi_register;
+        rsp_init.pi_register = ctx->pi_register;
+        rsp_init.sp_register = ctx->sp_register;
+        rsp_init.rsp_register = ctx->rsp_register;
+        rsp_init.si_register = ctx->si_register;
+        rsp_init.vi_register = ctx->vi_register;
+        rsp_init.ri_register = ctx->ri_register;
+        rsp_init.ai_register = ctx->ai_register;
+        rsp_init.dpc_register = ctx->dpc_register;
+        rsp_init.dps_register = ctx->dps_register;
+        rsp_init.rcp_counter = ctx->rcp_counter;
+        rsp_init.log_trace = rsp_log_trace;
+        rsp_init.log_info = rsp_log_info;
+        rsp_init.log_warn = rsp_log_warn;
+        rsp_init.log_error = rsp_log_error;
+        rsp_init.get_effective_speed_mode = rsp_get_effective_speed_mode;
+        rsp_init.config_path = rsp_config_path;
+        rsp_init.apply_input = [](uint8_t, Core::CoreButtons) {};
+
+        BuiltinTAS::TASRSP::M64RRProcessEvent(M64RRSpec::Event{
+            .initiate =
+                {
+                    .type = M64RRSpec::Event::Type::Initiate,
+                    .init = &rsp_init,
+                },
+        });
+    }
+
+    ~HeadlessCoreFixture()
+    {
+        if (ctx && Core::R4300::g_state.emu_launched)
+        {
+            (void)ctx->vr_close_rom(true);
+        }
+        close_rsp_rom();
+        s_active_fixture = nullptr;
+        Core::g_params = prev_core;
+        std::error_code ec;
+        std::filesystem::remove_all(temp_dir, ec);
+    }
+
+    RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, Core::CoreSpeedMode speed_mode,
+        std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout)
+    {
+        cfg.core_type = core_type;
+        ctx->vr_set_speed_mode(speed_mode);
+        critical_error.store(false);
+        {
+            std::lock_guard lock(output_mutex);
+            output.clear();
+            logs.clear();
+        }
+
+        // Work around core_start() not clearing tlb_lut_w between runs.
+        std::memset(Core::R4300::g_state.tlb_lut_w, 0, sizeof(Core::R4300::g_state.tlb_lut_w));
+
+        RunResult result{};
+        result.start_result = ctx->vr_start_rom(rom_path);
+        if (result.start_result != Core::CoreResult::Res_Ok)
+        {
+            return result;
+        }
+
+        {
+            std::unique_lock lock(output_mutex);
+            result.matched = output_cv.wait_for(lock, timeout, [this, end_marker, wait_for_newline] {
+                if (critical_error.load())
+                {
+                    return true;
+                }
+                const size_t pos = output.find(end_marker);
+                if (pos == std::string::npos)
+                {
+                    return false;
+                }
+                return !wait_for_newline || output.find('\n', pos) != std::string::npos;
+            });
+            if (critical_error.load())
+            {
+                result.matched = false;
+            }
+            result.output = output;
+        }
+
+        if (!result.matched)
+        {
+            const uint32_t pc = Core::R4300::g_state.interpcore
+                                    ? Core::PureInterp::g_state.address
+                                    : (Core::R4300::g_state.PC ? Core::R4300::g_state.PC->addr : 0u);
+            std::lock_guard lock(output_mutex);
+            logs.append("[TIMEOUT] pc=").append(std::to_string(pc)).append(" (hex ");
+            char buf[256];
+            std::snprintf(buf, sizeof(buf), "0x%08X", pc);
+            logs.append(buf);
+            std::snprintf(buf, sizeof(buf),
+                "), count=0x%08X, next_int=0x%08X, pi_status=0x%08X, pi_dram=0x%08X, pi_cart=0x%08X, pi_wr=0x%08X, "
+                "ri_sel=0x%08X, executing=%d\n",
+                Core::R4300::g_state.reg_cop0[9], Core::R4300::g_state.next_interrupt,
+                Core::R4300::g_state.pi_register.read_pi_status_reg, Core::R4300::g_state.pi_register.pi_dram_addr_reg,
+                Core::R4300::g_state.pi_register.pi_cart_addr_reg, Core::R4300::g_state.pi_register.pi_wr_len_reg,
+                Core::R4300::g_state.ri_register.ri_select, int(Core::R4300::g_state.core_executing));
+            logs.append(buf);
+            std::snprintf(buf, sizeof(buf), "  cop0 status=0x%08X cause=0x%08X epc=0x%08X\n",
+                Core::R4300::g_state.reg_cop0[12], Core::R4300::g_state.reg_cop0[13],
+                Core::R4300::g_state.reg_cop0[14]);
+            logs.append(buf);
+            logs.append("  isv[0x20..0x40]: ");
+            for (size_t i = 0x20; i < 0x40; ++i)
+            {
+                std::snprintf(buf, sizeof(buf), "%02X", Core::R4300::g_state.isviewer.memory[i]);
+                logs.append(buf);
+            }
+            logs.append("\n");
+            for (const auto *ev = Core::R4300::g_state.interrupts.queue; ev != nullptr; ev = ev->next)
+            {
+                std::snprintf(buf, sizeof(buf), "  ev type=%u count=0x%08X\n", ev->type, ev->count);
+                logs.append(buf);
+            }
+        }
+
+        (void)ctx->vr_close_rom(true);
+        close_rsp_rom();
+        return result;
+    }
+};
+} // namespace
+
+TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores", "[system][isviewer]")
+{
+    const auto rom_path = create_isviewer_smoke_rom(temp_dir);
+
+    for (const auto &mode : kCoreModes)
+    {
+        SECTION(mode.name)
+        {
+            const auto result = run_rom_until(
+                rom_path, mode.core_type, Core::CoreSpeedMode::Normal, "\n", false, std::chrono::seconds(5));
+            INFO("Core: " << mode.name);
+            INFO("Output: [" << result.output << "]");
+            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+            REQUIRE(result.matched);
+            REQUIRE(result.output == "OKSHSW34SD5678!\n");
+        }
+    }
+}
+
+TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", "[system][nemu64-test]")
+{
+    std::string rom_path_str;
+    if (auto env_path = get_env_var("MUPEN64RR_NEMU64_TEST_ROM"); env_path && !env_path->empty())
+    {
+        rom_path_str = std::move(*env_path);
+    }
+#if defined(MUPEN64RR_NEMU64_TEST_ROM)
+    else
+    {
+        rom_path_str = MUPEN64RR_NEMU64_TEST_ROM;
+    }
+#endif
+
+    if (rom_path_str.empty())
+    {
+        SKIP("Set MUPEN64RR_NEMU64_TEST_ROM (CMake option or env var) to run nemu64-test");
+    }
+
+    const std::filesystem::path rom_path(rom_path_str);
+    REQUIRE(std::filesystem::exists(rom_path));
+
+    auto timeout = std::chrono::seconds(60);
+    if (auto env_timeout = get_env_var("MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS"); env_timeout && !env_timeout->empty())
+    {
+        int64_t seconds = 0;
+        const auto [ptr, ec] = std::from_chars(env_timeout->data(), env_timeout->data() + env_timeout->size(), seconds);
+        if (ec == std::errc{} && seconds > 0)
+        {
+            timeout = std::chrono::seconds(seconds);
+        }
+    }
+
+    for (const auto &mode : kCoreModes)
+    {
+        for (const auto &speed : kSpeedModes)
+        {
+            SECTION(std::string(mode.name) + " (" + speed.name + ")")
+            {
+                const auto result = run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout);
+                INFO("Core: " << mode.name);
+                INFO("Speed mode: " << speed.name);
+                INFO("Output:\n" << result.output);
+                INFO("Logs:\n" << logs);
+                REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+                REQUIRE(result.matched);
+
+                const auto summary = parse_nemu64_summary(result.output);
+                REQUIRE(summary.has_value());
+                CHECK(summary->first > 0);
+                CHECK(summary->second == 0);
+            }
+        }
+    }
+}

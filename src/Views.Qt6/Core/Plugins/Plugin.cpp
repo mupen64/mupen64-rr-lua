@@ -95,7 +95,8 @@ void Plugin::initCommon()
     m_process_event = (M64RRSpec::PtrProcessEvent)loadSymbol("M64RRProcessEvent");
 }
 
-void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void(M64RRSpec::PluginInit *)> &postInit)
+void Plugin::initiate(
+    Core::CoreCtx *ctx, Core::CoreParams &params, const std::function<void(M64RRSpec::PluginInit *)> &postInit)
 {
     if (!m_process_event) return;
 
@@ -145,7 +146,7 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_init_data->config_path = getConfigPath;
 
     m_init_data->request_size = nullptr;
-    m_init_data->apply_input = [](uint8_t, CoreButtons) {};
+    m_init_data->apply_input = [](uint8_t, Core::CoreButtons) {};
 
     if (postInit) postInit(m_init_data.get());
 
@@ -159,7 +160,7 @@ void Plugin::initiate(CoreCtx *ctx, CoreParams &params, const std::function<void
     m_process_event(initEvent);
 }
 
-void Plugin::bindFunctions(CoreParams &params)
+void Plugin::bindFunctions(Core::CoreParams &params)
 {
     switch (m_type)
     {
@@ -220,7 +221,7 @@ PluginSet::PluginSet(Plugin &&video, Plugin &&audio, Plugin &&input, Plugin &&rs
 {
 }
 
-void PluginSet::initiatePlugins(CoreCtx *ctx, CoreParams &params)
+void PluginSet::initiatePlugins(Core::CoreCtx *ctx, Core::CoreParams &params)
 {
     CoreUtil::clearPluginFuncs(params);
 
@@ -256,7 +257,7 @@ void PluginSet::initiatePlugins(CoreCtx *ctx, CoreParams &params)
     m_rsp.initiate(ctx, params);
 }
 
-void PluginSet::emuStarted(CoreParams &params)
+void PluginSet::emuStarted(Core::CoreParams &params)
 {
     const auto openedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomOpened};
 
@@ -271,7 +272,7 @@ void PluginSet::emuStarted(CoreParams &params)
     m_rsp.sendEvent(openedEvent);
 }
 
-void PluginSet::emuStopped(CoreParams &params)
+void PluginSet::emuStopped(Core::CoreParams &params)
 {
     const auto closedEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed};
     const auto shutdownEvent = M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown};

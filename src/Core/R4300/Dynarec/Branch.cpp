@@ -11,581 +11,613 @@
 
 #include <cstdint>
 
-bool dynarec_can_compile_jump()
+namespace Core::Dynarec
+{
+bool can_compile_jump()
 {
     const auto addr = g_recomp.dst->addr;
     const bool crosses_mapped_page = (addr & 0xFFF) == 0xFFC && (addr < 0x80000000 || addr >= 0xC0000000);
-    return g_core->cfg->is_compiled_jump_enabled && !crosses_mapped_page;
+    return g_params->cfg->is_compiled_jump_enabled && !crosses_mapped_page;
 }
 
 template <void (*Fallback)(), void (*...Emit)()> static void emit_branch()
 {
-    if (!dynarec_can_compile_jump())
+    if (!can_compile_jump())
     {
-        dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
         return;
     }
     (Emit(), ...);
 }
 
-void dynarec_emit_bc1f()
+template <void (*Fallback)(), LocalBranchKind Kind, bool Likely> static void emit_local_branch_op()
+{
+#if defined(_M_X64) || defined(__x86_64__)
+    if (can_compile_jump())
+        emit_local_branch(Kind, Likely);
+    else
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
+#else
+    auto emit_cmp = [] {
+        if constexpr (Kind == LocalBranchKind::Eq)
+            emit_beq_test();
+        else if constexpr (Kind == LocalBranchKind::Ne)
+            emit_bne_test();
+        else if constexpr (Kind == LocalBranchKind::LtZero)
+            emit_bltz_test();
+        else if constexpr (Kind == LocalBranchKind::GeZero)
+            emit_bgez_test();
+        else if constexpr (Kind == LocalBranchKind::LeZero)
+            emit_blez_test();
+        else if constexpr (Kind == LocalBranchKind::GtZero)
+            emit_bgtz_test();
+        else if constexpr (Kind == LocalBranchKind::Bc1f)
+            emit_bc1f_test();
+        else if constexpr (Kind == LocalBranchKind::Bc1t)
+            emit_bc1t_test();
+    };
+    if (!can_compile_jump())
+    {
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
+        return;
+    }
+    if constexpr (Kind == LocalBranchKind::Bc1f || Kind == LocalBranchKind::Bc1t) emit_check_cop1_unusable();
+    emit_cmp();
+    if constexpr (Likely)
+    {
+        flush_registers();
+        emit_likely_branch_test();
+    }
+    else
+    {
+        emit_delay_slot();
+        emit_branch_test();
+    }
+#endif
+}
+
+void emit_bc1f()
 {
 #ifdef INTERPRET_BC1F
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1F), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1F), 1);
 #else
-    emit_branch<BC1F, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1f_test, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test>();
+    emit_local_branch_op<R4300::BC1F, LocalBranchKind::Bc1f, false>();
 #endif
 }
 
-void dynarec_emit_bc1f_out()
+void emit_bc1f_out()
 {
 #ifdef INTERPRET_BC1F_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1F_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1F_OUT), 1);
 #else
-    emit_branch<BC1F_OUT, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1f_test, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BC1F_OUT, emit_check_cop1_unusable, emit_bc1f_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bc1f_idle()
+void emit_bc1f_idle()
 {
 #ifdef INTERPRET_BC1F_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1F_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1F_IDLE), 1);
 #else
-    emit_branch<BC1F_IDLE, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1f_test, dynarec_emit_branch_test_idle,
-        dynarec_emit_bc1f>();
+    emit_branch<R4300::BC1F_IDLE, emit_check_cop1_unusable, emit_bc1f_test, emit_branch_test_idle, emit_bc1f>();
 #endif
 }
 
-void dynarec_emit_bc1t()
+void emit_bc1t()
 {
 #ifdef INTERPRET_BC1T
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1T), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1T), 1);
 #else
-    emit_branch<BC1T, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1t_test, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test>();
+    emit_local_branch_op<R4300::BC1T, LocalBranchKind::Bc1t, false>();
 #endif
 }
 
-void dynarec_emit_bc1t_out()
+void emit_bc1t_out()
 {
 #ifdef INTERPRET_BC1T_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1T_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1T_OUT), 1);
 #else
-    emit_branch<BC1T_OUT, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1t_test, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BC1T_OUT, emit_check_cop1_unusable, emit_bc1t_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bc1t_idle()
+void emit_bc1t_idle()
 {
 #ifdef INTERPRET_BC1T_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1T_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1T_IDLE), 1);
 #else
-    emit_branch<BC1T_IDLE, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1t_test, dynarec_emit_branch_test_idle,
-        dynarec_emit_bc1t>();
+    emit_branch<R4300::BC1T_IDLE, emit_check_cop1_unusable, emit_bc1t_test, emit_branch_test_idle, emit_bc1t>();
 #endif
 }
 
-void dynarec_emit_bc1fl()
+void emit_bc1fl()
 {
 #ifdef INTERPRET_BC1FL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1FL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1FL), 1);
 #else
-    emit_branch<BC1FL, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1f_test, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BC1FL, LocalBranchKind::Bc1f, true>();
 #endif
 }
 
-void dynarec_emit_bc1fl_out()
+void emit_bc1fl_out()
 {
 #ifdef INTERPRET_BC1FL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1FL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1FL_OUT), 1);
 #else
-    emit_branch<BC1FL_OUT, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1f_test, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BC1FL_OUT, emit_check_cop1_unusable, emit_bc1f_test, flush_registers,
+        emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bc1fl_idle()
+void emit_bc1fl_idle()
 {
 #ifdef INTERPRET_BC1FL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1FL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1FL_IDLE), 1);
 #else
-    emit_branch<BC1FL_IDLE, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1f_test, dynarec_emit_branch_test_idle,
-        dynarec_emit_bc1fl>();
+    emit_branch<R4300::BC1FL_IDLE, emit_check_cop1_unusable, emit_bc1f_test, emit_branch_test_idle, emit_bc1fl>();
 #endif
 }
 
-void dynarec_emit_bc1tl()
+void emit_bc1tl()
 {
 #ifdef INTERPRET_BC1TL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1TL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1TL), 1);
 #else
-    emit_branch<BC1TL, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1t_test, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BC1TL, LocalBranchKind::Bc1t, true>();
 #endif
 }
 
-void dynarec_emit_bc1tl_out()
+void emit_bc1tl_out()
 {
 #ifdef INTERPRET_BC1TL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1TL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1TL_OUT), 1);
 #else
-    emit_branch<BC1TL_OUT, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1t_test, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BC1TL_OUT, emit_check_cop1_unusable, emit_bc1t_test, flush_registers,
+        emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bc1tl_idle()
+void emit_bc1tl_idle()
 {
 #ifdef INTERPRET_BC1TL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BC1TL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BC1TL_IDLE), 1);
 #else
-    emit_branch<BC1TL_IDLE, dynarec_emit_check_cop1_unusable, dynarec_emit_bc1t_test, dynarec_emit_branch_test_idle,
-        dynarec_emit_bc1tl>();
+    emit_branch<R4300::BC1TL_IDLE, emit_check_cop1_unusable, emit_bc1t_test, emit_branch_test_idle, emit_bc1tl>();
 #endif
 }
-void dynarec_emit_bltz()
+void emit_bltz()
 {
 #ifdef INTERPRET_BLTZ
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZ), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZ), 1);
 #else
-    emit_branch<BLTZ, dynarec_emit_bltz_test, dynarec_emit_delay_slot, dynarec_emit_branch_test>();
+    emit_local_branch_op<R4300::BLTZ, LocalBranchKind::LtZero, false>();
 #endif
 }
 
-void dynarec_emit_bltz_out()
+void emit_bltz_out()
 {
 #ifdef INTERPRET_BLTZ_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZ_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZ_OUT), 1);
 #else
-    emit_branch<BLTZ_OUT, dynarec_emit_bltz_test, dynarec_emit_delay_slot, dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BLTZ_OUT, emit_bltz_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bltz_idle()
+void emit_bltz_idle()
 {
 #ifdef INTERPRET_BLTZ_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZ_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZ_IDLE), 1);
 #else
-    emit_branch<BLTZ_IDLE, dynarec_emit_bltz_test, dynarec_emit_branch_test_idle, dynarec_emit_bltz>();
+    emit_branch<R4300::BLTZ_IDLE, emit_bltz_test, emit_branch_test_idle, emit_bltz>();
 #endif
 }
 
-void dynarec_emit_bgez()
+void emit_bgez()
 {
 #ifdef INTERPRET_BGEZ
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZ), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZ), 1);
 #else
-    emit_branch<BGEZ, dynarec_emit_bgez_test, dynarec_emit_delay_slot, dynarec_emit_branch_test>();
+    emit_local_branch_op<R4300::BGEZ, LocalBranchKind::GeZero, false>();
 #endif
 }
 
-void dynarec_emit_bgez_out()
+void emit_bgez_out()
 {
 #ifdef INTERPRET_BGEZ_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZ_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZ_OUT), 1);
 #else
-    emit_branch<BGEZ_OUT, dynarec_emit_bgez_test, dynarec_emit_delay_slot, dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BGEZ_OUT, emit_bgez_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bgez_idle()
+void emit_bgez_idle()
 {
 #ifdef INTERPRET_BGEZ_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZ_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZ_IDLE), 1);
 #else
-    emit_branch<BGEZ_IDLE, dynarec_emit_bgez_test, dynarec_emit_branch_test_idle, dynarec_emit_bgez>();
+    emit_branch<R4300::BGEZ_IDLE, emit_bgez_test, emit_branch_test_idle, emit_bgez>();
 #endif
 }
 
-void dynarec_emit_bltzl()
+void emit_bltzl()
 {
 #ifdef INTERPRET_BLTZL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZL), 1);
 #else
-    emit_branch<BLTZL, dynarec_emit_bltz_test, dynarec_flush_registers, dynarec_emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BLTZL, LocalBranchKind::LtZero, true>();
 #endif
 }
 
-void dynarec_emit_bltzl_out()
+void emit_bltzl_out()
 {
 #ifdef INTERPRET_BLTZL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZL_OUT), 1);
 #else
-    emit_branch<BLTZL_OUT, dynarec_emit_bltz_test, dynarec_flush_registers, dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BLTZL_OUT, emit_bltz_test, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bltzl_idle()
+void emit_bltzl_idle()
 {
 #ifdef INTERPRET_BLTZL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZL_IDLE), 1);
 #else
-    emit_branch<BLTZL_IDLE, dynarec_emit_bltz_test, dynarec_emit_branch_test_idle, dynarec_emit_bltzl>();
+    emit_branch<R4300::BLTZL_IDLE, emit_bltz_test, emit_branch_test_idle, emit_bltzl>();
 #endif
 }
 
-void dynarec_emit_bgezl()
+void emit_bgezl()
 {
 #ifdef INTERPRET_BGEZL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZL), 1);
 #else
-    emit_branch<BGEZL, dynarec_emit_bgez_test, dynarec_flush_registers, dynarec_emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BGEZL, LocalBranchKind::GeZero, true>();
 #endif
 }
 
-void dynarec_emit_bgezl_out()
+void emit_bgezl_out()
 {
 #ifdef INTERPRET_BGEZL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZL_OUT), 1);
 #else
-    emit_branch<BGEZL_OUT, dynarec_emit_bgez_test, dynarec_flush_registers, dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BGEZL_OUT, emit_bgez_test, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bgezl_idle()
+void emit_bgezl_idle()
 {
 #ifdef INTERPRET_BGEZL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZL_IDLE), 1);
 #else
-    emit_branch<BGEZL_IDLE, dynarec_emit_bgez_test, dynarec_emit_branch_test_idle, dynarec_emit_bgezl>();
+    emit_branch<R4300::BGEZL_IDLE, emit_bgez_test, emit_branch_test_idle, emit_bgezl>();
 #endif
 }
 
-void dynarec_emit_bltzal()
+void emit_bltzal()
 {
 #ifdef INTERPRET_BLTZAL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZAL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZAL), 1);
 #else
-    emit_branch<BLTZAL, dynarec_emit_bltz_test, dynarec_emit_branchlink, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test>();
+    emit_branch<R4300::BLTZAL, emit_bltz_test, emit_branchlink, emit_delay_slot, emit_branch_test>();
 #endif
 }
 
-void dynarec_emit_bltzal_out()
+void emit_bltzal_out()
 {
 #ifdef INTERPRET_BLTZAL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZAL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZAL_OUT), 1);
 #else
-    emit_branch<BLTZAL_OUT, dynarec_emit_bltz_test, dynarec_emit_branchlink, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BLTZAL_OUT, emit_bltz_test, emit_branchlink, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bltzal_idle()
+void emit_bltzal_idle()
 {
 #ifdef INTERPRET_BLTZAL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZAL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZAL_IDLE), 1);
 #else
-    emit_branch<BLTZAL_IDLE, dynarec_emit_bltz_test, dynarec_emit_branchlink, dynarec_emit_branch_test_idle,
-        dynarec_emit_bltzal>();
+    emit_branch<R4300::BLTZAL_IDLE, emit_bltz_test, emit_branchlink, emit_branch_test_idle, emit_bltzal>();
 #endif
 }
 
-void dynarec_emit_bgezal()
+void emit_bgezal()
 {
 #ifdef INTERPRET_BGEZAL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZAL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZAL), 1);
 #else
-    emit_branch<BGEZAL, dynarec_emit_bgez_test, dynarec_emit_branchlink, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test>();
+    emit_branch<R4300::BGEZAL, emit_bgez_test, emit_branchlink, emit_delay_slot, emit_branch_test>();
 #endif
 }
 
-void dynarec_emit_bgezal_out()
+void emit_bgezal_out()
 {
 #ifdef INTERPRET_BGEZAL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZAL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZAL_OUT), 1);
 #else
-    emit_branch<BGEZAL_OUT, dynarec_emit_bgez_test, dynarec_emit_branchlink, dynarec_emit_delay_slot,
-        dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BGEZAL_OUT, emit_bgez_test, emit_branchlink, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bgezal_idle()
+void emit_bgezal_idle()
 {
 #ifdef INTERPRET_BGEZAL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZAL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZAL_IDLE), 1);
 #else
-    emit_branch<BGEZAL_IDLE, dynarec_emit_bgez_test, dynarec_emit_branchlink, dynarec_emit_branch_test_idle,
-        dynarec_emit_bgezal>();
+    emit_branch<R4300::BGEZAL_IDLE, emit_bgez_test, emit_branchlink, emit_branch_test_idle, emit_bgezal>();
 #endif
 }
 
-void dynarec_emit_bltzall()
+void emit_bltzall()
 {
 #ifdef INTERPRET_BLTZALL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZALL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZALL), 1);
 #else
-    emit_branch<BLTZALL, dynarec_emit_bltz_test, dynarec_emit_branchlink, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test>();
+    emit_branch<R4300::BLTZALL, emit_bltz_test, emit_branchlink, flush_registers, emit_likely_branch_test>();
 #endif
 }
 
-void dynarec_emit_bltzall_out()
+void emit_bltzall_out()
 {
 #ifdef INTERPRET_BLTZALL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZALL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZALL_OUT), 1);
 #else
-    emit_branch<BLTZALL_OUT, dynarec_emit_bltz_test, dynarec_emit_branchlink, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BLTZALL_OUT, emit_bltz_test, emit_branchlink, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bltzall_idle()
+void emit_bltzall_idle()
 {
 #ifdef INTERPRET_BLTZALL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLTZALL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLTZALL_IDLE), 1);
 #else
-    emit_branch<BLTZALL_IDLE, dynarec_emit_bltz_test, dynarec_emit_branchlink, dynarec_emit_branch_test_idle,
-        dynarec_emit_bltzall>();
+    emit_branch<R4300::BLTZALL_IDLE, emit_bltz_test, emit_branchlink, emit_branch_test_idle, emit_bltzall>();
 #endif
 }
 
-void dynarec_emit_bgezall()
+void emit_bgezall()
 {
 #ifdef INTERPRET_BGEZALL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZALL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZALL), 1);
 #else
-    emit_branch<BGEZALL, dynarec_emit_bgez_test, dynarec_emit_branchlink, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test>();
+    emit_branch<R4300::BGEZALL, emit_bgez_test, emit_branchlink, flush_registers, emit_likely_branch_test>();
 #endif
 }
 
-void dynarec_emit_bgezall_out()
+void emit_bgezall_out()
 {
 #ifdef INTERPRET_BGEZALL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZALL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZALL_OUT), 1);
 #else
-    emit_branch<BGEZALL_OUT, dynarec_emit_bgez_test, dynarec_emit_branchlink, dynarec_flush_registers,
-        dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BGEZALL_OUT, emit_bgez_test, emit_branchlink, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bgezall_idle()
+void emit_bgezall_idle()
 {
 #ifdef INTERPRET_BGEZALL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGEZALL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGEZALL_IDLE), 1);
 #else
-    emit_branch<BGEZALL_IDLE, dynarec_emit_bgez_test, dynarec_emit_branchlink, dynarec_emit_branch_test_idle,
-        dynarec_emit_bgezall>();
+    emit_branch<R4300::BGEZALL_IDLE, emit_bgez_test, emit_branchlink, emit_branch_test_idle, emit_bgezall>();
 #endif
 }
-void dynarec_emit_beq()
+template <void (*Fallback)(), bool NotEqual, bool Likely> static void emit_local_equality()
+{
+    emit_local_branch_op<Fallback, NotEqual ? LocalBranchKind::Ne : LocalBranchKind::Eq, Likely>();
+}
+
+void emit_beq()
 {
 #ifdef INTERPRET_BEQ
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BEQ), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQ), 1);
 #else
-    emit_branch<BEQ, dynarec_emit_beq_test, dynarec_emit_delay_slot, dynarec_emit_branch_test>();
+    emit_local_equality<R4300::BEQ, false, false>();
 #endif
 }
 
-void dynarec_emit_beq_out()
+void emit_beq_out()
 {
 #ifdef INTERPRET_BEQ_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BEQ_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQ_OUT), 1);
 #else
-    emit_branch<BEQ_OUT, dynarec_emit_beq_test, dynarec_emit_delay_slot, dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BEQ_OUT, emit_beq_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_beq_idle()
+void emit_beq_idle()
 {
 #ifdef INTERPRET_BEQ_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BEQ_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQ_IDLE), 1);
 #else
-    emit_branch<BEQ_IDLE, dynarec_emit_beq_test, dynarec_emit_branch_test_idle, dynarec_emit_beq>();
+    emit_branch<R4300::BEQ_IDLE, emit_beq_test, emit_branch_test_idle, emit_beq>();
 #endif
 }
 
-void dynarec_emit_bne()
+void emit_bne()
 {
 #ifdef INTERPRET_BNE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BNE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNE), 1);
 #else
-    emit_branch<BNE, dynarec_emit_bne_test, dynarec_emit_delay_slot, dynarec_emit_branch_test>();
+    emit_local_equality<R4300::BNE, true, false>();
 #endif
 }
 
-void dynarec_emit_bne_out()
+void emit_bne_out()
 {
 #ifdef INTERPRET_BNE_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BNE_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNE_OUT), 1);
 #else
-    emit_branch<BNE_OUT, dynarec_emit_bne_test, dynarec_emit_delay_slot, dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BNE_OUT, emit_bne_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bne_idle()
+void emit_bne_idle()
 {
 #ifdef INTERPRET_BNE_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BNE_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNE_IDLE), 1);
 #else
-    emit_branch<BNE_IDLE, dynarec_emit_bne_test, dynarec_emit_branch_test_idle, dynarec_emit_bne>();
+    emit_branch<R4300::BNE_IDLE, emit_bne_test, emit_branch_test_idle, emit_bne>();
 #endif
 }
 
-void dynarec_emit_blez()
+void emit_blez()
 {
 #ifdef INTERPRET_BLEZ
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLEZ), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZ), 1);
 #else
-    emit_branch<BLEZ, dynarec_emit_blez_test, dynarec_emit_delay_slot, dynarec_emit_branch_test>();
+    emit_local_branch_op<R4300::BLEZ, LocalBranchKind::LeZero, false>();
 #endif
 }
 
-void dynarec_emit_blez_out()
+void emit_blez_out()
 {
 #ifdef INTERPRET_BLEZ_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLEZ_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZ_OUT), 1);
 #else
-    emit_branch<BLEZ_OUT, dynarec_emit_blez_test, dynarec_emit_delay_slot, dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BLEZ_OUT, emit_blez_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_blez_idle()
+void emit_blez_idle()
 {
 #ifdef INTERPRET_BLEZ_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLEZ_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZ_IDLE), 1);
 #else
-    emit_branch<BLEZ_IDLE, dynarec_emit_blez_test, dynarec_emit_branch_test_idle, dynarec_emit_blez>();
+    emit_branch<R4300::BLEZ_IDLE, emit_blez_test, emit_branch_test_idle, emit_blez>();
 #endif
 }
 
-void dynarec_emit_bgtz()
+void emit_bgtz()
 {
 #ifdef INTERPRET_BGTZ
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGTZ), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZ), 1);
 #else
-    emit_branch<BGTZ, dynarec_emit_bgtz_test, dynarec_emit_delay_slot, dynarec_emit_branch_test>();
+    emit_local_branch_op<R4300::BGTZ, LocalBranchKind::GtZero, false>();
 #endif
 }
 
-void dynarec_emit_bgtz_out()
+void emit_bgtz_out()
 {
 #ifdef INTERPRET_BGTZ_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGTZ_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZ_OUT), 1);
 #else
-    emit_branch<BGTZ_OUT, dynarec_emit_bgtz_test, dynarec_emit_delay_slot, dynarec_emit_branch_test_out>();
+    emit_branch<R4300::BGTZ_OUT, emit_bgtz_test, emit_delay_slot, emit_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bgtz_idle()
+void emit_bgtz_idle()
 {
 #ifdef INTERPRET_BGTZ_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGTZ_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZ_IDLE), 1);
 #else
-    emit_branch<BGTZ_IDLE, dynarec_emit_bgtz_test, dynarec_emit_branch_test_idle, dynarec_emit_bgtz>();
+    emit_branch<R4300::BGTZ_IDLE, emit_bgtz_test, emit_branch_test_idle, emit_bgtz>();
 #endif
 }
 
-void dynarec_emit_beql()
+void emit_beql()
 {
 #ifdef INTERPRET_BEQL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BEQL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQL), 1);
 #else
-    emit_branch<BEQL, dynarec_emit_beq_test, dynarec_flush_registers, dynarec_emit_likely_branch_test>();
+    emit_local_equality<R4300::BEQL, false, true>();
 #endif
 }
 
-void dynarec_emit_beql_out()
+void emit_beql_out()
 {
 #ifdef INTERPRET_BEQL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BEQL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQL_OUT), 1);
 #else
-    emit_branch<BEQL_OUT, dynarec_emit_beq_test, dynarec_flush_registers, dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BEQL_OUT, emit_beq_test, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_beql_idle()
+void emit_beql_idle()
 {
 #ifdef INTERPRET_BEQL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BEQL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BEQL_IDLE), 1);
 #else
-    emit_branch<BEQL_IDLE, dynarec_emit_beq_test, dynarec_emit_branch_test_idle, dynarec_emit_beql>();
+    emit_branch<R4300::BEQL_IDLE, emit_beq_test, emit_branch_test_idle, emit_beql>();
 #endif
 }
 
-void dynarec_emit_bnel()
+void emit_bnel()
 {
 #ifdef INTERPRET_BNEL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BNEL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNEL), 1);
 #else
-    emit_branch<BNEL, dynarec_emit_bne_test, dynarec_flush_registers, dynarec_emit_likely_branch_test>();
+    emit_local_equality<R4300::BNEL, true, true>();
 #endif
 }
 
-void dynarec_emit_bnel_out()
+void emit_bnel_out()
 {
 #ifdef INTERPRET_BNEL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BNEL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNEL_OUT), 1);
 #else
-    emit_branch<BNEL_OUT, dynarec_emit_bne_test, dynarec_flush_registers, dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BNEL_OUT, emit_bne_test, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bnel_idle()
+void emit_bnel_idle()
 {
 #ifdef INTERPRET_BNEL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BNEL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BNEL_IDLE), 1);
 #else
-    emit_branch<BNEL_IDLE, dynarec_emit_bne_test, dynarec_emit_branch_test_idle, dynarec_emit_bnel>();
+    emit_branch<R4300::BNEL_IDLE, emit_bne_test, emit_branch_test_idle, emit_bnel>();
 #endif
 }
 
-void dynarec_emit_blezl()
+void emit_blezl()
 {
 #ifdef INTERPRET_BLEZL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLEZL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZL), 1);
 #else
-    emit_branch<BLEZL, dynarec_emit_blez_test, dynarec_flush_registers, dynarec_emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BLEZL, LocalBranchKind::LeZero, true>();
 #endif
 }
 
-void dynarec_emit_blezl_out()
+void emit_blezl_out()
 {
 #ifdef INTERPRET_BLEZL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLEZL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZL_OUT), 1);
 #else
-    emit_branch<BLEZL_OUT, dynarec_emit_blez_test, dynarec_flush_registers, dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BLEZL_OUT, emit_blez_test, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_blezl_idle()
+void emit_blezl_idle()
 {
 #ifdef INTERPRET_BLEZL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BLEZL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BLEZL_IDLE), 1);
 #else
-    emit_branch<BLEZL_IDLE, dynarec_emit_blez_test, dynarec_emit_branch_test_idle, dynarec_emit_blezl>();
+    emit_branch<R4300::BLEZL_IDLE, emit_blez_test, emit_branch_test_idle, emit_blezl>();
 #endif
 }
 
-void dynarec_emit_bgtzl()
+void emit_bgtzl()
 {
 #ifdef INTERPRET_BGTZL
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGTZL), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZL), 1);
 #else
-    emit_branch<BGTZL, dynarec_emit_bgtz_test, dynarec_flush_registers, dynarec_emit_likely_branch_test>();
+    emit_local_branch_op<R4300::BGTZL, LocalBranchKind::GtZero, true>();
 #endif
 }
 
-void dynarec_emit_bgtzl_out()
+void emit_bgtzl_out()
 {
 #ifdef INTERPRET_BGTZL_OUT
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGTZL_OUT), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZL_OUT), 1);
 #else
-    emit_branch<BGTZL_OUT, dynarec_emit_bgtz_test, dynarec_flush_registers, dynarec_emit_likely_branch_test_out>();
+    emit_branch<R4300::BGTZL_OUT, emit_bgtz_test, flush_registers, emit_likely_branch_test_out>();
 #endif
 }
 
-void dynarec_emit_bgtzl_idle()
+void emit_bgtzl_idle()
 {
 #ifdef INTERPRET_BGTZL_IDLE
-    dynarec_emit_interpreter_call(reinterpret_cast<uintptr_t>(BGTZL_IDLE), 1);
+    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::BGTZL_IDLE), 1);
 #else
-    emit_branch<BGTZL_IDLE, dynarec_emit_bgtz_test, dynarec_emit_branch_test_idle, dynarec_emit_bgtzl>();
+    emit_branch<R4300::BGTZL_IDLE, emit_bgtz_test, emit_branch_test_idle, emit_bgtzl>();
 #endif
 }
+} // namespace Core::Dynarec

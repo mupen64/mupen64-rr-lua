@@ -17,7 +17,7 @@ struct SimpleROMInfo
 {
     std::string path;
     size_t size;
-    CoreROMHeader header;
+    Core::CoreROMHeader header;
 };
 
 /**
@@ -41,14 +41,15 @@ LRESULT notify(LPARAM lparam);
  * \param predicate A predicate which determines if the rom matches
  * \return The rom's path, or an empty string if no rom was found
  */
-std::filesystem::path find_available_rom(const std::function<bool(const CoreROMHeader &)> &predicate);
+std::filesystem::path find_available_rom(const std::function<bool(const Core::CoreROMHeader &)> &predicate);
 
 /**
  * \brief Finds ROMs from the available ROM list which match the predicate
  * \param predicate A predicate which determines if the rom matches
  * \return The rom paths.
  */
-std::vector<std::filesystem::path> find_available_roms(const std::function<bool(const CoreROMHeader &)> &predicate);
+std::vector<std::filesystem::path> find_available_roms(
+    const std::function<bool(const Core::CoreROMHeader &)> &predicate);
 
 /**
  * \brief Gets the list of discovered ROMs. This list is cached and updated when the rombrowser is built.

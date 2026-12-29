@@ -21,6 +21,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace Core::Debug
+{
 namespace
 {
 struct Breakpoint
@@ -47,7 +49,7 @@ static constexpr size_t breakpoint_filter_index(uintptr_t address)
     return (address >> 2) & 0xFFFF;
 }
 
-void dbg_call_breakpoints_and_wait(const CoreDbgCPUState &state)
+void call_breakpoints_and_wait(const CoreDbgCPUState &state)
 {
     if (g_dbg.breakpoint_count == 0) return;
 
@@ -63,7 +65,7 @@ void dbg_call_breakpoints_and_wait(const CoreDbgCPUState &state)
     for (const auto &bp : bps_copy) bp.callback(state);
 }
 
-CoreBreakpointId dbg_add_breakpoint(uintptr_t address, const CoreBreakpointCallback &callback)
+CoreBreakpointId add_breakpoint(uintptr_t address, const CoreBreakpointCallback &callback)
 {
     std::unique_lock lock(g_dbg.mtx);
     CoreBreakpointId id = g_dbg.next_breakpoint_id++;
@@ -73,7 +75,7 @@ CoreBreakpointId dbg_add_breakpoint(uintptr_t address, const CoreBreakpointCallb
     return id;
 }
 
-void dbg_remove_breakpoint(const CoreBreakpointId &id)
+void remove_breakpoint(const CoreBreakpointId &id)
 {
     std::unique_lock lock(g_dbg.mtx);
     for (auto &[address, bps] : g_dbg.breakpoints)
@@ -89,18 +91,19 @@ void dbg_remove_breakpoint(const CoreBreakpointId &id)
     }
 }
 
-std::string dbg_disassemble(const CoreDbgCPUState &state)
+std::string disassemble(const CoreDbgCPUState &state)
 {
-    INSTDECODE decode;
-    DecodeInstruction(state.opcode, &decode);
+    Disasm::INSTDECODE decode;
+    Disasm::DecodeInstruction(state.opcode, &decode);
 
     char buf[120]{};
     char *ptr = buf;
-    const char *op = GetOpecodeString(&decode);
+    const char *op = Disasm::GetOpecodeString(&decode);
     while (*op) *ptr++ = *op++;
     *ptr++ = ' ';
 
-    GetOperandString(ptr, &decode, state.address);
+    Disasm::GetOperandString(ptr, &decode, state.address);
 
     return std::string(buf);
 }
+} // namespace Core::Debug

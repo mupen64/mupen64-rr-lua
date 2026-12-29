@@ -6,4 +6,7 @@
 
 #pragma once
 
-void cached_interpreter();
+namespace Core::CachedInterp
+{
+void run();
+} // namespace Core::CachedInterp

@@ -32,8 +32,7 @@
 #endif
 
 #ifdef MUPEN64RR_BUILD_QT6
-// forward-declared for Qt6
-class QQuickWindow;
+#include <QQuickWindow>
 #endif
 
 namespace M64RRSpec
@@ -103,17 +102,17 @@ extern "C"
         uint8_t *dmem;
         uint8_t *imem;
 
-        CoreRDRAMReg *rdram_register;
-        CoreMIPSReg *mi_register;
-        CorePIReg *pi_register;
-        CoreSPReg *sp_register;
-        CoreRSPReg *rsp_register;
-        CoreSIReg *si_register;
-        CoreVIReg *vi_register;
-        CoreRIReg *ri_register;
-        CoreAIReg *ai_register;
-        CoreDPCReg *dpc_register;
-        CoreDPSReg *dps_register;
+        Core::CoreRDRAMReg *rdram_register;
+        Core::CoreMIPSReg *mi_register;
+        Core::CorePIReg *pi_register;
+        Core::CoreSPReg *sp_register;
+        Core::CoreRSPReg *rsp_register;
+        Core::CoreSIReg *si_register;
+        Core::CoreVIReg *vi_register;
+        Core::CoreRIReg *ri_register;
+        Core::CoreAIReg *ai_register;
+        Core::CoreDPCReg *dpc_register;
+        Core::CoreDPSReg *dps_register;
 
         /**
          * \brief Logs the specified message at the trace level.
@@ -139,7 +138,7 @@ extern "C"
          * \brief Gets the effective speed mode.
          * \return The current effective speed mode.
          */
-        CoreSpeedMode (*get_effective_speed_mode)();
+        Core::CoreSpeedMode (*get_effective_speed_mode)();
 
         /**
          * @brief Gets the path to the configuration directory, as a UTF-8 string.
@@ -170,7 +169,7 @@ extern "C"
          * \param controller_index The index of the controller that received the input.
          * \param buttons The input that was applied to the controller.
          */
-        void (*apply_input)(uint8_t controller_index, CoreButtons buttons);
+        void (*apply_input)(uint8_t controller_index, Core::CoreButtons buttons);
 
         PluginInit() = default;
         PluginInit(const PluginInit &) = delete;
@@ -214,7 +213,7 @@ extern "C"
         {
             Type type;
             // Write into these controllers to configure them.
-            CoreController *controllers; // [4]
+            Core::CoreController *controllers; // [4]
         };
 
         struct InitializeDisplayEvent
@@ -251,13 +250,13 @@ extern "C"
 
     typedef void(CALL *PtrFBRead)(uint32_t addr);
     typedef void(CALL *PtrFBWrite)(uint32_t addr, uint32_t size);
-    typedef void(CALL *PtrFBGetFrameBufferInfo)(CoreFBInfo info[6]);
+    typedef void(CALL *PtrFBGetFrameBufferInfo)(Core::CoreFBInfo info[6]);
 
-    typedef void(CALL *PtrAIDacrateChanged)(CoreSystemType system_type);
+    typedef void(CALL *PtrAIDacrateChanged)(Core::CoreSystemType system_type);
     typedef void(CALL *PtrAILenChanged)();
 
-    typedef void(CALL *PtrGetKeys)(int32_t index, CoreButtons *buttons);
-    typedef void(CALL *PtrSetKeys)(int32_t index, CoreButtons buttons);
+    typedef void(CALL *PtrGetKeys)(int32_t index, Core::CoreButtons *buttons);
+    typedef void(CALL *PtrSetKeys)(int32_t index, Core::CoreButtons buttons);
     typedef void(CALL *PtrReadController)(int32_t controller, unsigned char *command);
 
     typedef uint32_t(CALL *PtrDoRSPCycles)(uint32_t);
@@ -269,10 +268,13 @@ extern "C"
 
 #ifdef PLUGIN_NAMESPACE
 namespace PLUGIN_NAMESPACE
-#else
-extern "C"
-#endif
 {
+#else
+namespace M64RRSpec
+{
+extern "C"
+{
+#endif
 // ReSharper disable CppInconsistentNaming
 
 /**
@@ -348,13 +350,13 @@ EXPORT void CALL M64RRFBWrite(uint32_t addr, uint32_t size);
  * \brief Retrieves information about up to six framebuffers.
  * \param info The array to receive framebuffer information.
  */
-EXPORT void CALL M64RRFBGetFrameBufferInfo(::CoreFBInfo info[6]);
+EXPORT void CALL M64RRFBGetFrameBufferInfo(::Core::CoreFBInfo info[6]);
 
 /**
  * \brief Called when the audio DAC rate changes.
  * \param system_type The system type.
  */
-EXPORT void CALL M64RRAIDacrateChanged(::CoreSystemType system_type);
+EXPORT void CALL M64RRAIDacrateChanged(::Core::CoreSystemType system_type);
 
 /**
  * \brief Called when the audio length changes.
@@ -368,14 +370,14 @@ EXPORT void CALL M64RRAILenChanged(void);
  * \param controller The controller index.
  * \param keys The buttons to be filled in.
  */
-EXPORT void CALL M64RRGetKeys(int32_t index, ::CoreButtons *buttons);
+EXPORT void CALL M64RRGetKeys(int32_t index, ::Core::CoreButtons *buttons);
 
 /**
  * \brief Notifies the plugin that the keys for the specified controller have changed.
  * \param controller The controller index.
  * \param keys The buttons to be set.
  */
-EXPORT void CALL M64RRSetKeys(int32_t index, ::CoreButtons buttons);
+EXPORT void CALL M64RRSetKeys(int32_t index, ::Core::CoreButtons buttons);
 
 /**
  * \brief Notifies the plugin of a controller command.
@@ -394,6 +396,10 @@ EXPORT uint32_t CALL M64RRDoRSPCycles(uint32_t cycles);
 
 // ReSharper restore CppInconsistentNaming
 }
+
+#ifndef PLUGIN_NAMESPACE
+} // namespace M64RRSpec
+#endif
 
 #endif
 

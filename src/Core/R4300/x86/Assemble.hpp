@@ -10,32 +10,34 @@
 
 #include <cstdint>
 
-#define EAX 0
-#define ECX 1
-#define EDX 2
-#define EBX 3
-#define ESP 4
-#define EBP 5
-#define ESI 6
-#define EDI 7
+namespace Core::Dynarec
+{
+inline constexpr int EAX = 0;
+inline constexpr int ECX = 1;
+inline constexpr int EDX = 2;
+inline constexpr int EBX = 3;
+inline constexpr int ESP = 4;
+inline constexpr int EBP = 5;
+inline constexpr int ESI = 6;
+inline constexpr int EDI = 7;
 
-#define AX 0
-#define CX 1
-#define DX 2
-#define BX 3
-#define SP 4
-#define BP 5
-#define SI 6
-#define DI 7
+inline constexpr int AX = 0;
+inline constexpr int CX = 1;
+inline constexpr int DX = 2;
+inline constexpr int BX = 3;
+inline constexpr int SP = 4;
+inline constexpr int BP = 5;
+inline constexpr int SI = 6;
+inline constexpr int DI = 7;
 
-#define AL 0
-#define CL 1
-#define DL 2
-#define BL 3
-#define AH 4
-#define CH 5
-#define DH 6
-#define BH 7
+inline constexpr int AL = 0;
+inline constexpr int CL = 1;
+inline constexpr int DL = 2;
+inline constexpr int BL = 3;
+inline constexpr int AH = 4;
+inline constexpr int CH = 5;
+inline constexpr int DH = 6;
+inline constexpr int BH = 7;
 
 void debug();
 
@@ -66,11 +68,9 @@ int32_t jbe_rj(unsigned char saut = 0);
 int32_t jp_rj(unsigned char saut = 0);
 int32_t jae_rj(unsigned char saut = 0);
 
-namespace dynarec
-{
 inline asmjit::x86::Gpb byte_reg(int32_t id)
 {
     // IDs 4 through 7 select the legacy high-byte registers in this backend.
     return id < 4 ? asmjit::x86::Gpb(asmjit::x86::gpb(id)) : asmjit::x86::Gpb(asmjit::x86::gpb_hi(id - 4));
 }
-} // namespace dynarec
+} // namespace Core::Dynarec

@@ -63,8 +63,8 @@ bool confirm_user_exit()
     }
 
     const std::tuple<bool, std::string_view> messages[] = {
-        {g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording, "Recording"},
-        {g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Playback, "Playback"},
+        {g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording, "Recording"},
+        {g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Playback, "Playback"},
         {CaptureManager::is_capturing(), "Capture"}, {g_main_ctx.core_ctx->tl_active(), "Trace logging"}};
 
     std::vector<std::string_view> active_messages;
@@ -101,12 +101,12 @@ bool confirm_user_exit()
 
 void AppActions::update_core_fast_forward()
 {
-    CoreSpeedMode effective_speed_mode = CoreSpeedMode::Normal;
+    Core::CoreSpeedMode effective_speed_mode = Core::CoreSpeedMode::Normal;
 
-    if (g_main_ctx.fast_forward) effective_speed_mode = CoreSpeedMode::FastForward;
+    if (g_main_ctx.fast_forward) effective_speed_mode = Core::CoreSpeedMode::FastForward;
 
     const auto cli_desired_speed_mode = CLI::desired_speed_mode();
-    if (cli_desired_speed_mode != CoreSpeedMode::Normal) effective_speed_mode = cli_desired_speed_mode;
+    if (cli_desired_speed_mode != Core::CoreSpeedMode::Normal) effective_speed_mode = cli_desired_speed_mode;
 
     g_main_ctx.core_ctx->vr_set_speed_mode(effective_speed_mode);
 }
@@ -123,7 +123,7 @@ void AppActions::load_rom_from_path(const std::filesystem::path &path)
 
 static void stub()
 {
-    DialogService::show_dialog("ActionManager::stub", "Stub", CoreMessageTone::Error);
+    DialogService::show_dialog("ActionManager::stub", "Stub", Core::CoreMessageTone::Error);
 }
 
 #pragma region File
@@ -177,7 +177,7 @@ static void close_rom()
 static void reset_rom()
 {
     const bool reset_will_continue_recording =
-        g_config.core.is_reset_recording_enabled && g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording;
+        g_config.core.is_reset_recording_enabled && g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording;
 
     if (!reset_will_continue_recording && !confirm_user_exit()) return;
 
@@ -349,7 +349,7 @@ static void move_savestate_row(int direction)
     ActionManager::notify_display_name_changed(AppActions::APP + ".emulation.*");
 }
 
-static void queue_slot_job(int slot, CoreSTJob job)
+static void queue_slot_job(int slot, Core::CoreSTJob job)
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
@@ -366,12 +366,12 @@ static void save_slot()
         slot = savestate_row_offset() + (slot + 1) % SavestateSlots::slots_per_row;
         set_save_slot(slot);
     }
-    queue_slot_job(slot, CoreSTJob::Save);
+    queue_slot_job(slot, Core::CoreSTJob::Save);
 }
 
 static void load_slot()
 {
-    queue_slot_job(g_config.st_slot, CoreSTJob::Load);
+    queue_slot_job(g_config.st_slot, Core::CoreSTJob::Load);
 }
 
 static void save_state_as()
@@ -387,7 +387,7 @@ static void save_state_as()
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
         g_main_ctx.core_ctx->vr_wait_decrement();
-        (void)g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Save, nullptr, false);
+        (void)g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Save, nullptr, false);
     });
 }
 
@@ -404,7 +404,7 @@ static void load_state_as()
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
         g_main_ctx.core_ctx->vr_wait_decrement();
-        (void)g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+        (void)g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
     });
 }
 
@@ -419,26 +419,26 @@ static void undo_load_state()
 
         if (buf.empty())
         {
-            DialogService::show_notification(
-                ViewNotificationId::undo_load_unavailable, "No load to undo", std::nullopt, CoreMessageTone::Warn);
+            DialogService::show_notification(ViewNotificationId::undo_load_unavailable, "No load to undo", std::nullopt,
+                Core::CoreMessageTone::Warn);
             return;
         }
 
         (void)g_main_ctx.core_ctx->st_do_memory(
-            buf, CoreSTJob::Load,
-            [](const CoreSTCallbackInfo &info, auto) {
-                if (info.result == CoreResult::Res_Ok)
+            buf, Core::CoreSTJob::Load,
+            [](const Core::CoreSTCallbackInfo &info, auto) {
+                if (info.result == Core::CoreResult::Res_Ok)
                 {
                     return;
                 }
 
-                if (info.result == CoreResult::Res_Cancelled)
+                if (info.result == Core::CoreResult::Res_Cancelled)
                 {
                     return;
                 }
 
-                DialogService::show_notification(
-                    ViewNotificationId::undo_load_failed, "Failed to undo load", std::nullopt, CoreMessageTone::Error);
+                DialogService::show_notification(ViewNotificationId::undo_load_failed, "Failed to undo load",
+                    std::nullopt, Core::CoreMessageTone::Error);
             },
             false);
     });
@@ -709,7 +709,7 @@ static void show_ram_start()
     const auto str = std::format("The RAM start is {}.\r\nHow would you like to proceed?", ram_start_str);
 
     const auto result = DialogService::show_multiple_choice_dialog(
-        VIEW_DLG_RAMSTART, {"Copy STROOP config line", "Close"}, str, "Core Information", CoreMessageTone::Info);
+        VIEW_DLG_RAMSTART, {"Copy STROOP config line", "Close"}, str, "Core Information", Core::CoreMessageTone::Info);
 
     if (result == 0)
     {
@@ -873,7 +873,7 @@ static void show_about_dialog()
                      "\r\n"
                      "Mupen64 maintainers, contributors, and original authors (Hacktarux, ShadowPrince, linker).";
     const auto result = DialogService::show_multiple_choice_dialog(
-        VIEW_DLG_ABOUT, {"Website", "OK"}, msg, "About", CoreMessageTone::Info);
+        VIEW_DLG_ABOUT, {"Website", "OK"}, msg, "About", Core::CoreMessageTone::Info);
 
     if (result == 0)
     {
@@ -937,15 +937,15 @@ static bool disable_when_emu_launched()
 
 static bool enable_when_emu_launched_and_vcr_active()
 {
-    return g_main_ctx.core_ctx->vr_get_launched() && g_main_ctx.core_ctx->vcr_get_task() != CoreVCRTask::Idle;
+    return g_main_ctx.core_ctx->vr_get_launched() && g_main_ctx.core_ctx->vcr_get_task() != Core::CoreVCRTask::Idle;
 }
 
 static bool enable_during_playback()
 {
     const auto task = g_main_ctx.core_ctx->vcr_get_task();
     return g_main_ctx.core_ctx->vr_get_launched() &&
-           (task == CoreVCRTask::Playback || task == CoreVCRTask::StartPlaybackFromReset ||
-               task == CoreVCRTask::StartPlaybackFromSnapshot);
+           (task == Core::CoreVCRTask::Playback || task == Core::CoreVCRTask::StartPlaybackFromReset ||
+               task == Core::CoreVCRTask::StartPlaybackFromSnapshot);
 }
 
 static bool enable_when_emu_launched_and_capturing()
@@ -1159,15 +1159,15 @@ void AppActions::add()
         const int32_t save_key = i < 9 ? '1' + i : '0';
         const int32_t load_key = VK_F1 + i;
 
-        const auto do_work = [=](const CoreSTJob job) {
+        const auto do_work = [=](const Core::CoreSTJob job) {
             const auto slot = savestate_row_offset() + i;
             set_save_slot(slot);
             queue_slot_job(slot, job);
         };
 
-        const auto save = [=] { do_work(CoreSTJob::Save); };
+        const auto save = [=] { do_work(Core::CoreSTJob::Save); };
 
-        const auto load = [=] { do_work(CoreSTJob::Load); };
+        const auto load = [=] { do_work(Core::CoreSTJob::Load); };
 
         auto visual_slot = i + 1;
         const auto save_path = std::vformat(SAVE_SLOT_X, std::make_format_args(visual_slot));

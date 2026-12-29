@@ -20,7 +20,8 @@ namespace LuaCore::Dialogs
 static int show_notification(lua_State *L)
 {
     static const char *const types[] = {"error", "warn", "info", nullptr};
-    static constexpr CoreMessageTone tones[] = {CoreMessageTone::Error, CoreMessageTone::Warn, CoreMessageTone::Info};
+    static constexpr Core::CoreMessageTone tones[] = {
+        Core::CoreMessageTone::Error, Core::CoreMessageTone::Warn, Core::CoreMessageTone::Info};
 
     const auto type = luaL_checkoption(L, 3, "warn", types);
     luaL_checkstring(L, 1);

@@ -27,7 +27,7 @@ template <class T, bool n64Order = true> T readGeneric(uint32_t addr)
     {
         throw std::runtime_error("Core or RDRAM not available");
     }
-    auto val = core_rdram_load<T, n64Order>((uint8_t *)ctx->rdram, addr);
+    auto val = Core::rdram_load<T, n64Order>((uint8_t *)ctx->rdram, addr);
     if (!val.has_value())
     {
         throw std::runtime_error("address out of bounds");
@@ -42,7 +42,7 @@ template <class T, bool n64Order = true> void writeGeneric(uint32_t addr, T val)
     {
         throw std::runtime_error("Core or RDRAM not available");
     }
-    bool ok = core_rdram_store<T, n64Order>((uint8_t *)ctx->rdram, addr, val);
+    bool ok = Core::rdram_store<T, n64Order>((uint8_t *)ctx->rdram, addr, val);
     if (!ok)
     {
         throw std::runtime_error("address out of bounds");

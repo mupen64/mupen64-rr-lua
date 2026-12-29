@@ -32,7 +32,7 @@ inline constexpr auto movie_association_id = "VIEW_DLG_MOVIE_ASSOCIATION";
  * function will return the last choice.
  */
 size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::string> &choices, std::string_view str,
-    std::optional<std::string_view> title = std::nullopt, CoreMessageTone type = CoreMessageTone::Warn,
+    std::optional<std::string_view> title = std::nullopt, Core::CoreMessageTone type = Core::CoreMessageTone::Warn,
     void *hwnd = nullptr, std::optional<std::string_view> details = std::nullopt);
 
 /**
@@ -57,7 +57,7 @@ bool show_ask_dialog(std::string_view id, std::string_view str, std::optional<st
  * \param hwnd The parent window. If nullptr, the main window will be used.
  */
 void show_dialog(std::string_view str, std::optional<std::string_view> title = std::nullopt,
-    CoreMessageTone type = CoreMessageTone::Warn, void *hwnd = nullptr);
+    Core::CoreMessageTone type = Core::CoreMessageTone::Warn, void *hwnd = nullptr);
 
 /**
  * \brief Shows a non-modal notification to the user.
@@ -68,5 +68,5 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title = s
  * \param subtitle Optional smaller text shown below the content.
  */
 void show_notification(std::string_view id, std::string str, std::optional<std::string> title = std::nullopt,
-    CoreMessageTone type = CoreMessageTone::Warn, std::optional<std::string> subtitle = std::nullopt);
+    Core::CoreMessageTone type = Core::CoreMessageTone::Warn, std::optional<std::string> subtitle = std::nullopt);
 } // namespace DialogService

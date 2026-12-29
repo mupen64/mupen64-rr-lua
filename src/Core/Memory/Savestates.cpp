@@ -40,6 +40,8 @@
 #include <mutex>
 #include <vector>
 
+namespace Core::Savestates
+{
 constexpr auto rdram_device_manuf_new_fix_bit = (1U << 31);
 
 /// Represents a task to be performed by the savestate system.
@@ -62,6 +64,9 @@ struct SavestateTask
 
     bool pure{};
     bool undo_point{};
+    bool include_screenshot{true};
+    std::vector<uint8_t> reusable_buffer{};
+    std::function<void(CoreResult result, std::vector<uint8_t> &&buffer)> move_callback{};
 };
 
 // The task vector mutex. Locked when accessing the task vector.
@@ -82,9 +87,9 @@ constexpr size_t max_file_size = max_state_size + 2 * 1024 * 1024;
 
 struct SavestateTail
 {
-    std::vector<SavedInterrupt> events;
+    std::vector<Interrupt::SavedInterrupt> events;
     bool movie_active{};
-    vcr_freeze_info freeze{};
+    VCR::freeze_info freeze{};
     int32_t width{};
     int32_t height{};
     std::span<const uint8_t> pixels;
@@ -103,15 +108,16 @@ static CoreResult parse_tail(std::span<const uint8_t> bytes, SavestateTail &tail
     bool has_vi = false;
     for (;;)
     {
-        SavedInterrupt event{};
+        Interrupt::SavedInterrupt event{};
         if (!read(event.type)) return invalid;
         if (event.type == -1) break;
         // Leave space for the SI interrupt that saving may enqueue on resume.
-        if (tail.events.size() >= R4300State::InterruptState::pool_size - 1) return CoreResult::ST_EventQueueTooLong;
-        if (event.type < VI_INT || event.type > DP_INT || !std::has_single_bit(static_cast<uint32_t>(event.type)) ||
-            !read(event.count))
+        if (tail.events.size() >= R4300::R4300State::InterruptState::pool_size - 1)
+            return CoreResult::ST_EventQueueTooLong;
+        if (event.type < Interrupt::VI_INT || event.type > Interrupt::DP_INT ||
+            !std::has_single_bit(static_cast<uint32_t>(event.type)) || !read(event.count))
             return invalid;
-        has_vi |= event.type == VI_INT;
+        has_vi |= event.type == Interrupt::VI_INT;
         tail.events.push_back(event);
     }
     // The scheduler needs a recurring VI event to keep the queue populated.
@@ -155,7 +161,7 @@ static bool valid_registers(std::span<const uint8_t> state)
 {
     CoreSIReg si;
     std::memcpy(&si, state.data() + 0xDC, sizeof(si));
-    if (!check_register_validity(&si) || !check_flashram_infos(state.data() + 0x8021F0)) return false;
+    if (!Memory::check_register_validity(&si) || !FlashRAM::check_infos(state.data() + 0x8021F0)) return false;
 
     const auto word = [&](size_t offset) {
         uint32_t value;
@@ -178,77 +184,78 @@ static bool valid_registers(std::span<const uint8_t> state)
 std::vector<uint8_t> g_undo_savestate;
 void get_paths_for_task(const SavestateTask &task, std::filesystem::path &st_path, std::filesystem::path &sd_path)
 {
-    sd_path = g_core->get_saves_directory() / IOUtils::rom_name_to_path_component((const char *)g_r4300.rom.header.nom);
+    sd_path = g_params->get_saves_directory() /
+              IOUtils::rom_name_to_path_component((const char *)R4300::g_state.rom.header.nom);
     sd_path.replace_extension(".vhd");
 }
 
 void load_memory_from_buffer(const uint8_t *p)
 {
-    sync_rdram_framebuffers();
-    MiscHelpers::memread(&p, &g_r4300.rdram_register, sizeof(CoreRDRAMReg));
-    if (g_r4300.rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
+    Memory::sync_rdram_framebuffers();
+    MiscHelpers::memread(&p, &R4300::g_state.rdram_register, sizeof(CoreRDRAMReg));
+    if (R4300::g_state.rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
     {
-        g_r4300.rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
-        g_r4300.savestate_resume.skip_dma = true;                                     // tell dma.c to skip it
+        R4300::g_state.rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
+        R4300::g_state.savestate_resume.skip_dma = true;                                     // tell dma.c to skip it
     }
-    MiscHelpers::memread(&p, &g_r4300.MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::memread(&p, &g_r4300.pi_register, sizeof(CorePIReg));
-    MiscHelpers::memread(&p, &g_r4300.sp_register, sizeof(CoreSPReg));
-    MiscHelpers::memread(&p, &g_r4300.rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::memread(&p, &g_r4300.si_register, sizeof(CoreSIReg));
-    MiscHelpers::memread(&p, &g_r4300.vi_register, sizeof(CoreVIReg));
-    MiscHelpers::memread(&p, &g_r4300.ri_register, sizeof(CoreRIReg));
-    MiscHelpers::memread(&p, &g_r4300.ai_register, sizeof(CoreAIReg));
-    MiscHelpers::memread(&p, &g_r4300.dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::memread(&p, &g_r4300.dps_register, sizeof(CoreDPSReg));
+    MiscHelpers::memread(&p, &R4300::g_state.MI_register, sizeof(CoreMIPSReg));
+    MiscHelpers::memread(&p, &R4300::g_state.pi_register, sizeof(CorePIReg));
+    MiscHelpers::memread(&p, &R4300::g_state.sp_register, sizeof(CoreSPReg));
+    MiscHelpers::memread(&p, &R4300::g_state.rsp_register, sizeof(CoreRSPReg));
+    MiscHelpers::memread(&p, &R4300::g_state.si_register, sizeof(CoreSIReg));
+    MiscHelpers::memread(&p, &R4300::g_state.vi_register, sizeof(CoreVIReg));
+    MiscHelpers::memread(&p, &R4300::g_state.ri_register, sizeof(CoreRIReg));
+    MiscHelpers::memread(&p, &R4300::g_state.ai_register, sizeof(CoreAIReg));
+    MiscHelpers::memread(&p, &R4300::g_state.dpc_register, sizeof(CoreDPCReg));
+    MiscHelpers::memread(&p, &R4300::g_state.dps_register, sizeof(CoreDPSReg));
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    dynarec_unprotect_all_rdram();
+    Dynarec::unprotect_all_rdram();
 #endif
-    MiscHelpers::memread(&p, g_r4300.rdram, 0x800000);
-    MiscHelpers::memread(&p, g_r4300.SP_DMEM, 0x1000);
-    MiscHelpers::memread(&p, g_r4300.SP_IMEM, 0x1000);
-    MiscHelpers::memread(&p, g_r4300.PIF_RAM, 0x40);
+    MiscHelpers::memread(&p, R4300::g_state.rdram, 0x800000);
+    MiscHelpers::memread(&p, R4300::g_state.SP_DMEM, 0x1000);
+    MiscHelpers::memread(&p, R4300::g_state.SP_IMEM, 0x1000);
+    MiscHelpers::memread(&p, R4300::g_state.PIF_RAM, 0x40);
 
     char buf[4 * 32];
     MiscHelpers::memread(&p, buf, 24);
-    load_flashram_infos(buf);
+    FlashRAM::load_infos(buf);
 
-    MiscHelpers::memread(&p, g_r4300.tlb_lut_r, 0x100000);
-    MiscHelpers::memread(&p, g_r4300.tlb_lut_w, 0x100000);
+    MiscHelpers::memread(&p, R4300::g_state.tlb_lut_r, 0x100000);
+    MiscHelpers::memread(&p, R4300::g_state.tlb_lut_w, 0x100000);
 
     int32_t llbit;
     MiscHelpers::memread(&p, &llbit, sizeof(llbit));
-    g_r4300.llbit = llbit != 0;
-    MiscHelpers::memread(&p, g_r4300.reg, 32 * 8);
+    R4300::g_state.llbit = llbit != 0;
+    MiscHelpers::memread(&p, R4300::g_state.reg, 32 * 8);
     for (int32_t i = 0; i < 32; i++)
     {
-        MiscHelpers::memread(&p, g_r4300.reg_cop0 + i, 4);
+        MiscHelpers::memread(&p, R4300::g_state.reg_cop0 + i, 4);
         MiscHelpers::memread(&p, buf, 4); // for compatibility with old versions purpose
     }
-    MiscHelpers::memread(&p, &g_r4300.lo, 8);
-    MiscHelpers::memread(&p, &g_r4300.hi, 8);
-    MiscHelpers::memread(&p, g_r4300.reg_cop1_fgr_64, 32 * 8);
-    MiscHelpers::memread(&p, &g_r4300.FCR0, 4);
-    MiscHelpers::memread(&p, &g_r4300.FCR31, 4);
-    MiscHelpers::memread(&p, g_r4300.tlb_e, 32 * sizeof(tlb));
-    if (!g_r4300.dynacore && g_r4300.interpcore)
-        MiscHelpers::memread(&p, &g_pure_interpreter.address, 4);
+    MiscHelpers::memread(&p, &R4300::g_state.lo, 8);
+    MiscHelpers::memread(&p, &R4300::g_state.hi, 8);
+    MiscHelpers::memread(&p, R4300::g_state.reg_cop1_fgr_64, 32 * 8);
+    MiscHelpers::memread(&p, &R4300::g_state.FCR0, 4);
+    MiscHelpers::memread(&p, &R4300::g_state.FCR31, 4);
+    MiscHelpers::memread(&p, R4300::g_state.tlb_e, 32 * sizeof(TLB::Entry));
+    if (!R4300::g_state.dynacore && R4300::g_state.interpcore)
+        MiscHelpers::memread(&p, &PureInterp::g_state.address, 4);
     else
     {
         uint32_t target_addr;
         MiscHelpers::memread(&p, &target_addr, 4);
-        for (char &i : g_r4300.invalid_code) i = 1;
+        for (char &i : R4300::g_state.invalid_code) i = 1;
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        dynarec_free_blocks();
+        Dynarec::free_blocks();
 #endif
-        jump_to(target_addr)
+        R4300::jump_to(target_addr);
     }
 
-    MiscHelpers::memread(&p, &g_r4300.next_interrupt, 4);
-    MiscHelpers::memread(&p, &g_r4300.next_vi, 4);
+    MiscHelpers::memread(&p, &R4300::g_state.next_interrupt, 4);
+    MiscHelpers::memread(&p, &R4300::g_state.next_vi, 4);
     int32_t vi_field;
     MiscHelpers::memread(&p, &vi_field, sizeof(vi_field));
-    g_r4300.vi_field = vi_field != 0;
+    R4300::g_state.vi_field = vi_field != 0;
 }
 
 /**
@@ -257,78 +264,82 @@ void load_memory_from_buffer(const uint8_t *p)
  * not be performed.
  * \return The generated savestate buffer.
  */
-static std::vector<uint8_t> generate_savestate(bool pure)
+static std::vector<uint8_t> generate_savestate(
+    bool pure, bool include_screenshot = true, std::vector<uint8_t> &&reusable_buffer = {})
 {
-    sync_rdram_framebuffers();
-    std::vector<uint8_t> b;
+    Memory::sync_rdram_framebuffers();
+    std::vector<uint8_t> b = std::move(reusable_buffer);
+    b.clear();
 
-    b.reserve(0xB624F0);
+    if (b.capacity() < 0xB624F0) b.reserve(0xB624F0);
 
     memset(g_flashram_buf, 0, sizeof(g_flashram_buf));
 
-    vcr_freeze_info freeze{};
-    uint32_t movie_active = pure ? 0 : vcr_freeze(freeze);
+    VCR::freeze_info freeze{};
+    uint32_t movie_active = pure ? 0 : VCR::freeze(freeze);
 
     // NOTE: Some savestates don't have an SI interrupt in the queue, which means that a dma_si_read call which should
     // have happened prior to the save didn't happen. In that case, we "finish up" the dma by performing its final part
     // manually.
-    if (!pure && get_event(SI_INT) == 0 && check_register_validity(&g_r4300.si_register))
+    if (!pure && Interrupt::get_event(Interrupt::SI_INT) == 0 &&
+        Memory::check_register_validity(&R4300::g_state.si_register))
     {
-        g_core->log_warn("[ST] Finishing up DMA...");
+        g_params->log_warn("[ST] Finishing up DMA...");
         for (size_t i = 0; i < 64 / 4; i++)
-            g_r4300.rdram[g_r4300.si_register.si_dram_addr / 4 + i] = std::byteswap(g_r4300.PIF_RAM[i]);
-        update_count();
-        add_interrupt_event(SI_INT, 0x900);
-        g_r4300.savestate_resume.skip_dma = true;
+            R4300::g_state.rdram[R4300::g_state.si_register.si_dram_addr / 4 + i] =
+                std::byteswap(R4300::g_state.PIF_RAM[i]);
+        R4300::update_count();
+        Interrupt::add_interrupt_event(Interrupt::SI_INT, 0x900);
+        R4300::g_state.savestate_resume.skip_dma = true;
     }
 
     // NOTE: This saving needs to be done **after** the fixing block, as it is now. See previous regression in
     // f9d58f639c798cbc26bbb808b1c3dbd834ffe2d9.
-    save_flashram_infos(g_flashram_buf);
+    FlashRAM::save_infos(g_flashram_buf);
 
-    MiscHelpers::vecwrite(b, g_r4300.rom.md5, 32);
-    MiscHelpers::vecwrite(b, &g_r4300.rdram_register, sizeof(CoreRDRAMReg));
-    MiscHelpers::vecwrite(b, &g_r4300.MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::vecwrite(b, &g_r4300.pi_register, sizeof(CorePIReg));
-    MiscHelpers::vecwrite(b, &g_r4300.sp_register, sizeof(CoreSPReg));
-    MiscHelpers::vecwrite(b, &g_r4300.rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::vecwrite(b, &g_r4300.si_register, sizeof(CoreSIReg));
-    MiscHelpers::vecwrite(b, &g_r4300.vi_register, sizeof(CoreVIReg));
-    MiscHelpers::vecwrite(b, &g_r4300.ri_register, sizeof(CoreRIReg));
-    MiscHelpers::vecwrite(b, &g_r4300.ai_register, sizeof(CoreAIReg));
-    MiscHelpers::vecwrite(b, &g_r4300.dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::vecwrite(b, &g_r4300.dps_register, sizeof(CoreDPSReg));
-    MiscHelpers::vecwrite(b, g_r4300.rdram, 0x800000);
-    MiscHelpers::vecwrite(b, g_r4300.SP_DMEM, 0x1000);
-    MiscHelpers::vecwrite(b, g_r4300.SP_IMEM, 0x1000);
-    MiscHelpers::vecwrite(b, g_r4300.PIF_RAM, 0x40);
+    MiscHelpers::vecwrite(b, R4300::g_state.rom.md5, 32);
+    MiscHelpers::vecwrite(b, &R4300::g_state.rdram_register, sizeof(CoreRDRAMReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.MI_register, sizeof(CoreMIPSReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.pi_register, sizeof(CorePIReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.sp_register, sizeof(CoreSPReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.rsp_register, sizeof(CoreRSPReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.si_register, sizeof(CoreSIReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.vi_register, sizeof(CoreVIReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.ri_register, sizeof(CoreRIReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.ai_register, sizeof(CoreAIReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.dpc_register, sizeof(CoreDPCReg));
+    MiscHelpers::vecwrite(b, &R4300::g_state.dps_register, sizeof(CoreDPSReg));
+    MiscHelpers::vecwrite(b, R4300::g_state.rdram, 0x800000);
+    MiscHelpers::vecwrite(b, R4300::g_state.SP_DMEM, 0x1000);
+    MiscHelpers::vecwrite(b, R4300::g_state.SP_IMEM, 0x1000);
+    MiscHelpers::vecwrite(b, R4300::g_state.PIF_RAM, 0x40);
     MiscHelpers::vecwrite(b, g_flashram_buf, 24);
-    MiscHelpers::vecwrite(b, g_r4300.tlb_lut_r, 0x100000);
-    MiscHelpers::vecwrite(b, g_r4300.tlb_lut_w, 0x100000);
-    const int32_t llbit = g_r4300.llbit;
+    MiscHelpers::vecwrite(b, R4300::g_state.tlb_lut_r, 0x100000);
+    MiscHelpers::vecwrite(b, R4300::g_state.tlb_lut_w, 0x100000);
+    const int32_t llbit = R4300::g_state.llbit;
     MiscHelpers::vecwrite(b, &llbit, sizeof(llbit));
-    MiscHelpers::vecwrite(b, g_r4300.reg, 32 * 8);
+    MiscHelpers::vecwrite(b, R4300::g_state.reg, 32 * 8);
     for (size_t i = 0; i < 32; i++)
     {
         // 8 bytes per register for compatibility with old versions
-        const uint64_t value = g_r4300.reg_cop0[i];
+        const uint64_t value = R4300::g_state.reg_cop0[i];
         MiscHelpers::vecwrite(b, &value, 8);
     }
-    MiscHelpers::vecwrite(b, &g_r4300.lo, 8);
-    MiscHelpers::vecwrite(b, &g_r4300.hi, 8);
-    MiscHelpers::vecwrite(b, g_r4300.reg_cop1_fgr_64, 32 * 8);
-    MiscHelpers::vecwrite(b, &g_r4300.FCR0, 4);
-    MiscHelpers::vecwrite(b, &g_r4300.FCR31, 4);
-    MiscHelpers::vecwrite(b, g_r4300.tlb_e, 32 * sizeof(tlb));
-    if (!g_r4300.dynacore && g_r4300.interpcore)
-        MiscHelpers::vecwrite(b, &g_pure_interpreter.address, 4);
+    MiscHelpers::vecwrite(b, &R4300::g_state.lo, 8);
+    MiscHelpers::vecwrite(b, &R4300::g_state.hi, 8);
+    MiscHelpers::vecwrite(b, R4300::g_state.reg_cop1_fgr_64, 32 * 8);
+    MiscHelpers::vecwrite(b, &R4300::g_state.FCR0, 4);
+    MiscHelpers::vecwrite(b, &R4300::g_state.FCR31, 4);
+    MiscHelpers::vecwrite(b, R4300::g_state.tlb_e, 32 * sizeof(TLB::Entry));
+    if (!R4300::g_state.dynacore && R4300::g_state.interpcore)
+        MiscHelpers::vecwrite(b, &PureInterp::g_state.address, 4);
     else
-        MiscHelpers::vecwrite(b, &g_r4300.PC->addr, 4);
-    MiscHelpers::vecwrite(b, &g_r4300.next_interrupt, 4);
-    MiscHelpers::vecwrite(b, &g_r4300.next_vi, 4);
-    const int32_t vi_field = g_r4300.vi_field;
+        MiscHelpers::vecwrite(b, &R4300::g_state.PC->addr, 4);
+    MiscHelpers::vecwrite(b, &R4300::g_state.next_interrupt, 4);
+    MiscHelpers::vecwrite(b, &R4300::g_state.next_vi, 4);
+    const int32_t vi_field = R4300::g_state.vi_field;
     MiscHelpers::vecwrite(b, &vi_field, sizeof(vi_field));
-    save_eventqueue_infos(b);
+    Interrupt::save_eventqueue_infos(b);
 
     if (!pure)
     {
@@ -343,18 +354,19 @@ static std::vector<uint8_t> generate_savestate(bool pure)
             MiscHelpers::vecwrite(b, freeze.input_buffer.data(), freeze.input_buffer.size() * sizeof(CoreButtons));
         }
 
-        if (g_core->mge_available() && g_core->cfg->st_screenshot)
+        if (include_screenshot && g_params->mge_available() && g_params->cfg->st_screenshot)
         {
             int32_t width;
             int32_t height;
-            g_core->video_get_video_size(&width, &height);
-            g_core->log_trace(std::format("Writing screen buffer to savestate, width: {}, height: {}", width, height));
+            g_params->video_get_video_size(&width, &height);
+            g_params->log_trace(
+                std::format("Writing screen buffer to savestate, width: {}, height: {}", width, height));
 
             constexpr size_t header_size = sizeof(screen_section) + sizeof(width) + sizeof(height);
             if (width <= 0 || height <= 0 || b.size() > max_state_size - header_size ||
                 static_cast<size_t>(width) > (max_state_size - header_size - b.size()) / 4 / height)
             {
-                g_core->log_warn("[ST] Skipping invalid or oversized screenshot.");
+                g_params->log_warn("[ST] Skipping invalid or oversized screenshot.");
                 return b;
             }
 
@@ -363,22 +375,24 @@ static std::vector<uint8_t> generate_savestate(bool pure)
             MiscHelpers::vecwrite(b, &height, sizeof(height));
             const auto offset = b.size();
             b.resize(offset + static_cast<size_t>(width) * height * 4);
-            g_core->copy_video(b.data() + offset);
+            g_params->copy_video(b.data() + offset);
         }
     }
 
     return b;
 }
 
-void savestates_save_immediate_impl(const SavestateTask &task)
+void savestates_save_immediate_impl(SavestateTask &task)
 {
     // TODO: Reimplement timing
 
-    auto st = generate_savestate(task.pure);
+    auto st = generate_savestate(task.pure, task.include_screenshot, std::move(task.reusable_buffer));
     if (st.size() > max_state_size)
     {
         if (task.undo_point)
             g_undo_savestate.clear();
+        else if (task.move_callback)
+            task.move_callback(CoreResult::ST_FileWriteError, {});
         else
             task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_FileWriteError,
                               .job = task.job,
@@ -390,7 +404,14 @@ void savestates_save_immediate_impl(const SavestateTask &task)
     if (task.undo_point)
     {
         g_undo_savestate = std::move(st);
-        g_core->callbacks.save_state();
+        g_params->callbacks.save_state();
+        return;
+    }
+
+    if (task.move_callback)
+    {
+        task.move_callback(CoreResult::Res_Ok, std::move(st));
+        g_params->callbacks.save_state();
         return;
     }
 
@@ -400,9 +421,9 @@ void savestates_save_immediate_impl(const SavestateTask &task)
         std::filesystem::path new_st_path = task.params.path;
         std::filesystem::path new_sd_path = "";
         get_paths_for_task(task, new_st_path, new_sd_path);
-        if (g_core->cfg->use_summercart) save_summercart(new_sd_path);
+        if (g_params->cfg->use_summercart) Summercart::save(new_sd_path);
 
-        const auto compressor = g_core->cfg->st_lz4 ? MiscHelpers::Compressor::Lz4 : MiscHelpers::Compressor::Gzip;
+        const auto compressor = g_params->cfg->st_lz4 ? MiscHelpers::Compressor::Lz4 : MiscHelpers::Compressor::Gzip;
         const auto compressed = MiscHelpers::compress(compressor, st);
 
         if (compressed.empty())
@@ -430,7 +451,7 @@ void savestates_save_immediate_impl(const SavestateTask &task)
     task.callback(
         CoreSTCallbackInfo{.result = CoreResult::Res_Ok, .job = task.job, .medium = task.medium, .params = task.params},
         st);
-    g_core->callbacks.save_state();
+    g_params->callbacks.save_state();
 }
 
 void savestates_load_immediate_impl(const SavestateTask &task)
@@ -476,9 +497,9 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     char md5[33] = {0};
     std::memcpy(md5, state.data(), 32);
 
-    if (!task.ignore_warnings && memcmp(md5, g_r4300.rom.md5, 32))
+    if (!task.ignore_warnings && memcmp(md5, R4300::g_state.rom.md5, 32))
     {
-        auto result = g_core->show_ask_dialog(CORE_DLG_ST_HASH_MISMATCH,
+        auto result = g_params->show_ask_dialog(CORE_DLG_ST_HASH_MISMATCH,
             std::format("The savestate was created on a rom with hash {}, but is being loaded on another rom.\r\nThe "
                         "emulator may crash. Are you sure you want to continue?",
                 md5)
@@ -497,9 +518,9 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
     if (tail.movie_active)
     {
-        const auto code = vcr_unfreeze(tail.freeze);
+        const auto code = VCR::unfreeze(tail.freeze);
 
-        if (!task.ignore_warnings && code != CoreResult::Res_Ok && vcr_get_task() != CoreVCRTask::Idle)
+        if (!task.ignore_warnings && code != CoreResult::Res_Ok && VCR::get_task() != CoreVCRTask::Idle)
         {
             std::string err_str = "Failed to restore movie, ";
             switch (code)
@@ -520,7 +541,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
             err_str += " Loading the savestate might desynchronize the movie.\r\nAre you sure you want to continue?";
 
             const auto result =
-                g_core->show_ask_dialog(CORE_DLG_ST_UNFREEZE_WARNING, err_str.c_str(), "Savestate", true);
+                g_params->show_ask_dialog(CORE_DLG_ST_UNFREEZE_WARNING, err_str.c_str(), "Savestate", true);
             if (!result)
             {
                 task.callback(CoreSTCallbackInfo{.result = CoreResult::Res_Cancelled,
@@ -535,9 +556,9 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     else
     {
         if (!task.ignore_warnings &&
-            (vcr_get_task() == CoreVCRTask::Recording || vcr_get_task() == CoreVCRTask::Playback))
+            (VCR::get_task() == CoreVCRTask::Recording || VCR::get_task() == CoreVCRTask::Playback))
         {
-            const auto result = g_core->show_ask_dialog(CORE_DLG_ST_NOT_FROM_MOVIE,
+            const auto result = g_params->show_ask_dialog(CORE_DLG_ST_NOT_FROM_MOVIE,
                 "The savestate is not from a movie. Loading it might desynchronize the "
                 "movie.\r\nAre you sure you want to continue?",
                 "Savestate", true);
@@ -553,30 +574,30 @@ void savestates_load_immediate_impl(const SavestateTask &task)
         }
     }
 
-    if (g_core->cfg->use_summercart)
+    if (g_params->cfg->use_summercart)
     {
         auto path = task.params.path;
         std::filesystem::path sd_path;
         get_paths_for_task(task, path, sd_path);
-        load_summercart(sd_path);
+        Summercart::load(sd_path);
     }
-    g_r4300.savestate_resume.skip_dma = false;
-    load_eventqueue_infos(tail.events);
+    R4300::g_state.savestate_resume.skip_dma = false;
+    Interrupt::load_eventqueue_infos(tail.events);
     load_memory_from_buffer(state.data() + 32);
     AudioStream::reset();
 
-    if (!tail.pixels.empty() && g_core->mge_available() && !vcr_is_seeking())
+    if (!tail.pixels.empty() && g_params->mge_available() && !VCR::is_seeking())
     {
         int32_t width, height;
-        g_core->video_get_video_size(&width, &height);
+        g_params->video_get_video_size(&width, &height);
         if (width == tail.width && height == tail.height)
         {
             std::vector<uint8_t> video(tail.pixels.begin(), tail.pixels.end());
-            g_core->load_screen(video.data());
+            g_params->load_screen(video.data());
         }
     }
 
-    g_core->callbacks.load_state();
+    g_params->callbacks.load_state();
     task.callback(
         CoreSTCallbackInfo{.result = CoreResult::Res_Ok, .job = task.job, .medium = task.medium, .params = task.params},
         decompressed_buf);
@@ -584,10 +605,12 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     // legacy .st fix, makes BEQ instruction ignore jump, because .st writes new address explictly.
     // This should cause issues anyway but libultra seems to be flexible (this means there's a chance it fails).
     // For safety, load .sts in dynarec because it completely avoids this issue by being differently coded
-    const auto address = !g_r4300.dynacore && g_r4300.interpcore ? g_pure_interpreter.address : g_r4300.PC->addr;
-    g_r4300.savestate_resume.legacy_input_pending = address == 0x80000180;
-    if (g_r4300.savestate_resume.legacy_input_pending && !g_r4300.dynacore) g_r4300.beq_ignore_jmp = true;
-    g_r4300.last_addr = address;
+    const auto address =
+        !R4300::g_state.dynacore && R4300::g_state.interpcore ? PureInterp::g_state.address : R4300::g_state.PC->addr;
+    R4300::g_state.savestate_resume.legacy_input_pending = address == 0x80000180;
+    if (R4300::g_state.savestate_resume.legacy_input_pending && !R4300::g_state.dynacore)
+        R4300::g_state.beq_ignore_jmp = true;
+    R4300::g_state.last_addr = address;
 }
 
 /**
@@ -596,7 +619,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 void savestates_simplify_tasks()
 {
     std::scoped_lock lock(g_task_mutex);
-    g_core->log_info("[ST] Simplifying task queue...");
+    g_params->log_info("[ST] Simplifying task queue...");
 
     std::vector<size_t> duplicate_indicies{};
 
@@ -620,7 +643,7 @@ void savestates_simplify_tasks()
 
             if (other_task.medium == CoreSTMedium::Path && task.params.path == other_task.params.path)
             {
-                g_core->log_trace(std::format("[ST] Found duplicate slot task at index {}", j));
+                g_params->log_trace(std::format("[ST] Found duplicate slot task at index {}", j));
                 duplicate_indicies.push_back(j);
             }
         }
@@ -638,13 +661,13 @@ void savestates_warn_if_load_after_save()
     std::scoped_lock lock(g_task_mutex);
 
     bool encountered_load = false;
-    for (const auto &task : g_tasks)
+    for (auto &task : g_tasks)
     {
         if (task.job == CoreSTJob::Save && encountered_load)
         {
             // tood
-            g_core->log_warn("[ST] A savestate save task is scheduled after a load task. This may cause "
-                             "unexpected behavior for the caller.");
+            g_params->log_warn("[ST] A savestate save task is scheduled after a load task. This may cause "
+                               "unexpected behavior for the caller.");
             break;
         }
 
@@ -661,9 +684,9 @@ void savestates_warn_if_load_after_save()
 void savestates_log_tasks()
 {
     std::scoped_lock lock(g_task_mutex);
-    g_core->log_info("[ST] Begin task dump");
+    g_params->log_info("[ST] Begin task dump");
     savestates_warn_if_load_after_save();
-    for (const auto &task : g_tasks)
+    for (auto &task : g_tasks)
     {
         std::string job_str = (task.job == CoreSTJob::Save) ? "Save" : "Load";
         std::string medium_str;
@@ -679,9 +702,9 @@ void savestates_log_tasks()
             medium_str = "Unknown";
             break;
         }
-        g_core->log_info(std::format("[ST] \tTask: Job = {}, Medium = {}", job_str, medium_str));
+        g_params->log_info(std::format("[ST] \tTask: Job = {}, Medium = {}", job_str, medium_str));
     }
-    g_core->log_info("[ST] End task dump");
+    g_params->log_info("[ST] End task dump");
 }
 
 /**
@@ -690,7 +713,7 @@ void savestates_log_tasks()
  */
 void savestates_create_undo_point()
 {
-    if (!g_core->cfg->st_undo_load)
+    if (!g_params->cfg->st_undo_load)
     {
         return;
     }
@@ -700,11 +723,11 @@ void savestates_create_undo_point()
 
     if (!queue_contains_load)
     {
-        g_core->log_trace("[ST] Skipping undo point creation: no load in queue.");
+        g_params->log_trace("[ST] Skipping undo point creation: no load in queue.");
         return;
     }
 
-    g_core->log_trace("[ST] Inserting undo point creation into task queue...");
+    g_params->log_trace("[ST] Inserting undo point creation into task queue...");
 
     const SavestateTask task = {
         .job = CoreSTJob::Save,
@@ -716,7 +739,7 @@ void savestates_create_undo_point()
     g_tasks.insert(g_tasks.begin(), task);
 }
 
-void st_do_work()
+void do_work()
 {
     std::scoped_lock lock(g_task_mutex);
 
@@ -730,9 +753,9 @@ void st_do_work()
     savestates_simplify_tasks();
     savestates_log_tasks();
 
-    for (const auto &task : g_tasks)
+    for (auto &task : g_tasks)
     {
-        g_core->log_info(std::format("---------- Savestate {}:", (task.job == CoreSTJob::Save) ? "save" : "load"));
+        g_params->log_info(std::format("---------- Savestate {}:", (task.job == CoreSTJob::Save) ? "save" : "load"));
 
         if (task.job == CoreSTJob::Save)
         {
@@ -743,18 +766,18 @@ void st_do_work()
             savestates_load_immediate_impl(task);
         }
 
-        g_core->log_warn("[ST] INTERRUPT QUEUE AT END OF ST TASK:");
-        print_queue();
+        g_params->log_warn("[ST] INTERRUPT QUEUE AT END OF ST TASK:");
+        Interrupt::print_queue();
     }
     g_tasks.clear();
-    g_core->st_pending_changed(false);
+    g_params->st_pending_changed(false);
 }
 
-void st_on_core_stop()
+void on_core_stop()
 {
     std::scoped_lock lock(g_task_mutex);
     g_tasks.clear();
-    g_core->st_pending_changed(false);
+    g_params->st_pending_changed(false);
     g_undo_savestate.clear();
 }
 
@@ -763,17 +786,17 @@ void st_on_core_stop()
  */
 bool can_push_work()
 {
-    return g_r4300.core_executing;
+    return R4300::g_state.core_executing;
 }
 
-bool st_do_file(
+bool do_file(
     const std::filesystem::path &path, const CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings)
 {
     std::scoped_lock lock(g_task_mutex);
 
     if (!can_push_work())
     {
-        g_core->log_trace("[ST] do_file: Can't enqueue work.");
+        g_params->log_trace("[ST] do_file: Can't enqueue work.");
         if (callback)
         {
             callback(CoreSTCallbackInfo{.result = CoreResult::ST_CoreNotLaunched,
@@ -786,7 +809,7 @@ bool st_do_file(
     }
 
     auto internal_callback_wrapper = [=](const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
-        g_core->st_pre_callback(info, buffer);
+        g_params->st_pre_callback(info, buffer);
         if (callback)
         {
             callback(info, buffer);
@@ -801,19 +824,19 @@ bool st_do_file(
         .ignore_warnings = ignore_warnings,
     };
 
-    g_core->st_pending_changed(true);
+    g_params->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }
 
-bool st_do_memory(
+bool do_memory(
     const std::vector<uint8_t> &buffer, const CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings)
 {
     std::scoped_lock lock(g_task_mutex);
 
     if (!can_push_work())
     {
-        g_core->log_trace("[ST] do_memory: Can't enqueue work.");
+        g_params->log_trace("[ST] do_memory: Can't enqueue work.");
         if (callback)
         {
             callback(CoreSTCallbackInfo{.result = CoreResult::ST_CoreNotLaunched,
@@ -826,7 +849,7 @@ bool st_do_memory(
     }
 
     auto internal_callback_wrapper = [=](const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
-        g_core->st_pre_callback(info, buffer);
+        g_params->st_pre_callback(info, buffer);
         if (callback)
         {
             callback(info, buffer);
@@ -841,19 +864,43 @@ bool st_do_memory(
         .ignore_warnings = ignore_warnings,
     };
 
-    g_core->st_pending_changed(true);
+    g_params->st_pending_changed(true);
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }
 
-void st_get_undo_savestate(std::vector<uint8_t> &buffer)
+bool do_memory_save_move(std::vector<uint8_t> &&reusable_buffer, bool include_screenshot,
+    std::function<void(CoreResult result, std::vector<uint8_t> &&buffer)> callback)
+{
+    std::scoped_lock lock(g_task_mutex);
+
+    if (!can_push_work())
+    {
+        g_params->log_trace("[ST] do_memory_save_move: Can't enqueue work.");
+        if (callback) callback(CoreResult::ST_CoreNotLaunched, {});
+        return false;
+    }
+
+    SavestateTask task{};
+    task.job = CoreSTJob::Save;
+    task.medium = CoreSTMedium::Memory;
+    task.include_screenshot = include_screenshot;
+    task.reusable_buffer = std::move(reusable_buffer);
+    task.move_callback = std::move(callback);
+
+    g_params->st_pending_changed(true);
+    g_tasks.insert(g_tasks.begin(), std::move(task));
+    return true;
+}
+
+void get_undo_savestate(std::vector<uint8_t> &buffer)
 {
     std::scoped_lock lock(g_task_mutex);
     buffer.clear();
     buffer = g_undo_savestate;
 }
 
-bool st_sync_hash(const std::function<void(uint64_t hash)> &callback)
+bool sync_hash(const std::function<void(uint64_t hash)> &callback)
 {
     std::scoped_lock lock(g_task_mutex);
     if (!can_push_work()) return false;
@@ -874,3 +921,4 @@ bool st_sync_hash(const std::function<void(uint64_t hash)> &callback)
     g_tasks.insert(g_tasks.begin(), task);
     return true;
 }
+} // namespace Core::Savestates

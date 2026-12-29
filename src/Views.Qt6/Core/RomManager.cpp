@@ -46,7 +46,7 @@ RomData::RomData(const std::filesystem::path &path, uintmax_t size, const std::f
     // read ROM header
     {
         auto file = std::ifstream{path, std::ios::binary};
-        file.read((char *)&m_rawHeader, sizeof(CoreROMHeader));
+        file.read((char *)&m_rawHeader, sizeof(Core::CoreROMHeader));
     }
     // perform endianness correction
     vrByteswap((uint8_t *)&m_rawHeader);

@@ -22,5 +22,5 @@ class LuaSavestateReply : public QObject
 
   signals:
     /** @brief The job finished; `buffer` is only valid during emission. */
-    void finished(CoreResult result, const std::vector<uint8_t> &buffer);
+    void finished(Core::CoreResult result, const std::vector<uint8_t> &buffer);
 };

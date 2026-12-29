@@ -13,28 +13,31 @@
 
 #include <Core/API.hpp>
 
-void cht_execute();
+namespace Core::Cheats
+{
+void execute();
 
-bool cht_compile(std::string_view code, CoreCheat &cheat);
-void cht_get_override_stack(std::stack<std::vector<CoreCheat>> &stack);
-void cht_get_list(std::vector<CoreCheat> &list);
-bool cht_has_active();
-bool cht_has_override();
-void cht_set_list(const std::vector<CoreCheat> &list);
+bool compile(std::string_view code, CoreCheat &cheat);
+void get_override_stack(std::stack<std::vector<CoreCheat>> &stack);
+void get_list(std::vector<CoreCheat> &list);
+bool has_active();
+bool has_override();
+void set_list(const std::vector<CoreCheat> &list);
 
 /**
  * \brief Pushes the specified cheat collection layer onto the execution stack.
  * This overrides the current execution list with the one provided until the cht_layer_pop function is called; the
  * topmost layer is always used.
  */
-void cht_layer_push(const std::vector<CoreCheat> &);
+void layer_push(const std::vector<CoreCheat> &);
 
 /**
  * \brief Pops the current cheat collection layer from the execution stack. If the stack is empty, the host-provided
  * cheat collection is used.
  */
-void cht_layer_pop();
+void layer_pop();
 
-bool cht_read_from_file(const std::filesystem::path &path, std::vector<CoreCheat> &cheats);
+bool read_from_file(const std::filesystem::path &path, std::vector<CoreCheat> &cheats);
 
-std::string cht_serialize(bool include_core_cheats = false);
+std::string serialize(bool include_core_cheats = false);
+} // namespace Core::Cheats
