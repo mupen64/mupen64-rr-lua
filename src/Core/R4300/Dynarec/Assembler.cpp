@@ -56,12 +56,4 @@ std::span<DynarecJump> jumps()
 {
     return {jump_entries, static_cast<std::size_t>(jump_count)};
 }
-
-void adjust_jump_offsets(int32_t body_start, int32_t bytes_saved)
-{
-    const auto entries = jumps();
-    for (auto jump = entries.rbegin(); jump != entries.rend() && jump->pc_addr >= static_cast<uint32_t>(body_start);
-        ++jump)
-        jump->pc_addr -= bytes_saved;
-}
 } // namespace Core::Dynarec

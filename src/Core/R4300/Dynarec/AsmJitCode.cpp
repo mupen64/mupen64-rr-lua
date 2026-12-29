@@ -6,6 +6,7 @@
 
 #include "AsmJitCode.hpp"
 
+#include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 
 #include <cassert>
@@ -103,8 +104,7 @@ void AsmJitCode::activate()
     m_start = g_state.assembler.code_length;
     m_slow_section = nullptr;
     m_code.reset(asmjit::ResetPolicy::kSoft);
-    check_asmjit(m_code.init(asmjit::Environment(host_arch)));
-    check_asmjit(m_code.attach(&m_assembler));
+    init_code_holder(m_code, m_assembler, host_arch);
     g_active_code = this;
     m_active = true;
 }

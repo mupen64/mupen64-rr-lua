@@ -20,5 +20,4 @@ struct DynarecJump
 void init_jumps(void *block_table, int32_t count);
 void add_jump(uint32_t pc_addr, uint32_t mi_addr);
 std::span<DynarecJump> jumps();
-void adjust_jump_offsets(int32_t body_start, int32_t bytes_saved);
 } // namespace Core::Dynarec

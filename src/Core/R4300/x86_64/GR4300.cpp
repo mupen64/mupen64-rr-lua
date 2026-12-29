@@ -936,18 +936,6 @@ static void emit_check_interrupt_out(uint32_t addr)
     call_reg64(EAX);
 }
 
-void emit_interrupt_delivery()
-{
-    // Use R13 (callee-saved, free after register flush) so branch_result_reg (R12) survives.
-    emit(Inst::kIdPop, x86::r13);
-    emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.last_addr, 4));
-    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
-    call_reg64(EAX);
-    emit(Inst::kIdJmp, x86::r13);
-}
-
 // RCX points to the instruction and RDX points to the block.
 static void emit_jump_to_slot()
 {
@@ -1252,7 +1240,7 @@ void emit_register_jump(bool returns_via_ra)
         const auto next = code_label();
         emit(Inst::kIdCmp, x86::ptr(x86::r8, offset), x86::rax);
         emit_short(Inst::kIdJne, next);
-        emit(Inst::kIdJmp, x86::ptr(x86::r8, offset + offsetof(InlineJumpCacheEntry, target)));
+        emit(Inst::kIdJmp, x86::qword_ptr(x86::r8, offset + offsetof(InlineJumpCacheEntry, target)));
         bind(next);
     }
     emit(Inst::kIdJmp, ic_miss);
@@ -1784,7 +1772,14 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     bind(loop_fast);
 
     const auto saved_snap = save_cache_state();
-    restore_cache_state(entry_snap);
+    // Date entry values before the body, so the allocator can't mistake them for operands of the current instruction.
+    auto loop_snap = entry_snap;
+    auto *const before_loop = block->block + taken_idx - 1;
+    for (auto *&access : loop_snap.last_access)
+        if (access) access = before_loop;
+    for (auto *&access : loop_snap.xmm_last_access)
+        if (access) access = before_loop;
+    restore_cache_state(loop_snap);
     set_cache_metadata_suppressed(true);
     g_codegeni.loop_countdown_addr = taken;
     g_codegeni.loop_countdown_in_delay_slot = false;
@@ -1794,7 +1789,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         g_recomp.dst = &block->block[i];
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[i]);
         begin_instruction_cop1_state();
-        emit_instruction(R4300::identify_opcode(g_recomp.src));
+        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
     }
 
     g_recomp.dst = branch;
@@ -1816,7 +1811,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
         g_codegeni.loop_countdown_in_delay_slot = true;
         begin_instruction_cop1_state();
-        emit_instruction(R4300::identify_opcode(g_recomp.src));
+        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
         g_codegeni.loop_countdown_in_delay_slot = false;
     }
 
@@ -1831,7 +1826,10 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     }
     else
     {
+        // The original loop body expects its entry mapping, so reload it from the written-back values.
         write_back_registers_for_call();
+        restore_cache_state(entry_snap);
+        reload_registers_after_call();
         emit(Inst::kIdSub, x86::r12d, static_cast<int32_t>(body_delta));
         emit(Inst::kIdMov, x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
         emit(Inst::kIdSub, x86::r10d, x86::r12d);
@@ -1874,7 +1872,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
         g_codegeni.loop_countdown_in_delay_slot = true;
         begin_instruction_cop1_state();
-        emit_instruction(R4300::identify_opcode(g_recomp.src));
+        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
         g_codegeni.loop_countdown_in_delay_slot = false;
     }
     write_back_registers_for_call();

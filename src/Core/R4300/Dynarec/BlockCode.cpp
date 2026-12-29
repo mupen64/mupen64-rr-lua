@@ -171,7 +171,6 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     init_cache(block.block);
 
 #if defined(_M_X64) || defined(__x86_64__)
-    block.interrupt_delivery_offset = 0;
     const auto stub_size = emit_not_compiled_stubs(block.block, length);
     for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
 #else

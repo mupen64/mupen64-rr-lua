@@ -997,6 +997,94 @@ TEST_CASE("x64 dynarec discards writes to the zero register", "[dynarec][gpr]")
     CHECK(result.reg[4] == 2);
 }
 
+TEST_CASE("x64 dynarec discards zero register writes in cloned countdown loops", "[dynarec][gpr][loop]")
+{
+    struct Variant
+    {
+        const char *name;
+        uint32_t body;
+        uint32_t branch;
+        uint32_t delay_slot;
+    };
+    const Variant variants[] = {
+        {"NOP in body", NOP(), BNE(9, 0, -6), DADDIU(12, 12, 1)},
+        {"register write in body", ADDU(0, 8, 9), BNE(9, 0, -6), DADDIU(12, 12, 1)},
+        {"immediate write in body", ADDIU(0, 0, 77), BNE(9, 0, -6), DADDIU(12, 12, 1)},
+        {"write in delay slot", NOP(), BNE(9, 0, -6), ADDU(0, 8, 9)},
+        {"write in likely delay slot", NOP(), BNEL(9, 0, -6), ADDU(0, 8, 9)},
+    };
+
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.initial_reg[8] = 5;
+    cfg.initial_reg[9] = 6;
+
+    for (const auto &variant : variants)
+    {
+        CAPTURE(variant.name);
+        std::vector<uint32_t> code = {
+            DADDIU(8, 8, 1), // $t0 must be live and dirty at the loop header for the loop to be cloned.
+            DADDIU(8, 8, 3), // loop header
+            variant.body,
+            ADDU(10, 10, 0),
+            OR(11, 11, 0),
+            ADDIU(9, 9, -1),
+            variant.branch,
+            variant.delay_slot,
+            ADDU(13, 0, 0),
+        };
+        append_halt(code, kEntryAddr);
+        const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+        for (int32_t reg = 0; reg < 32; ++reg)
+        {
+            CAPTURE(reg);
+            CHECK(dyna.reg[reg] == ref.reg[reg]);
+        }
+    }
+}
+
+TEST_CASE("x64 dynarec preserves registers when leaving cloned countdown loops", "[dynarec][gpr][loop]")
+{
+    struct Variant
+    {
+        const char *name;
+        uint32_t setup;
+        std::array<uint32_t, 2> body;
+        uint32_t delay_slot;
+    };
+    const Variant variants[] = {
+        {"register layout changes in the clone", ADDIU(11, 12, 16), {ADDIU(9, 1, 4), OR(4, 3, 6)}, DADDU(15, 2, 13)},
+        {"operand is evicted in the clone", SLLV(8, 12, 5), {DADDU(4, 9, 13), DADDU(7, 11, 2)}, ADDU(6, 8, 3)},
+    };
+
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    for (int32_t reg = 1; reg < 28; ++reg) cfg.initial_reg[reg] = reg;
+    cfg.initial_reg[28] = 4; // loop counter
+
+    for (const auto &variant : variants)
+    {
+        CAPTURE(variant.name);
+        std::vector<uint32_t> code = {
+            variant.setup,
+            variant.body[0], // loop header
+            variant.body[1],
+            ADDIU(28, 28, -1),
+            BNE(28, 0, -4),
+            variant.delay_slot,
+        };
+        append_halt(code, kEntryAddr);
+        const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+        for (int32_t reg = 0; reg < 32; ++reg)
+        {
+            CAPTURE(reg);
+            CHECK(dyna.reg[reg] == ref.reg[reg]);
+        }
+    }
+}
+
 TEST_CASE("x64 dynarec matches interpreter on loads, stores, and clean 64-bit base registers", "[dynarec]")
 {
     CoreTestEnv env;

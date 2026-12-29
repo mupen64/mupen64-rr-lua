@@ -24,6 +24,7 @@
 #include <thread>
 
 #include <Common/IOUtils.hpp>
+#include <Core/Memory/Savestates.hpp>
 #include <Core/R4300/VCR.hpp>
 #include <Core/R4300/R4300.hpp>
 #include <vector>
@@ -422,13 +423,14 @@ TEST_CASE_METHOD(VcrFixture, "seek_savestate_eviction_uses_the_oldest_eligible_s
         CHECK_FALSE(is_vcr_lock_held());
         evicted_samples.push_back(sample);
     };
-    const auto st_do_memory = g_core_ctx->st_do_memory;
-    g_core_ctx->st_do_memory = [](const auto &, Core::CoreSTJob, const auto &, bool) { return true; };
+    // Savestates are only queued while the core is executing.
+    Core::R4300::g_state.core_executing = true;
 
     Core::CoreButtons input{};
     Core::VCR::on_controller_poll(0, &input);
 
-    g_core_ctx->st_do_memory = st_do_memory;
+    Core::R4300::g_state.core_executing = false;
+    Core::Savestates::on_core_stop();
     g_core_params.callbacks = {};
     CHECK(Core::VCR::g_state.seek_savestates == expected_savestates);
     CHECK(evicted_samples == expected_evictions);
