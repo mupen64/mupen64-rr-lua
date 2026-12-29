@@ -36,6 +36,9 @@
 
 #include <Painter/PaintCommandBuffer.hpp>
 #include <Painter/PaintTextLayout.hpp>
+#include "LuaUtils.hpp"
+
+using LuaInternal::LuaOptional;
 
 namespace
 {
@@ -49,11 +52,6 @@ constexpr const char *current_painter_key = "__lua_current_painter";
 {
     throw std::runtime_error(message);
 }
-
-// Arguments arrive as stack-based sol types. Tables nested in them must be referenced, as sol pops what it reads
-// out of a table.
-// An optional argument. sol::optional would take a value of the wrong type as absent.
-template <typename T> using OptionalArg = std::variant<sol::lua_nil_t, T>;
 
 template <typename Object>
 using TableFor = std::conditional_t<sol::is_stack_based_v<Object>, sol::stack_table, sol::table>;
@@ -222,7 +220,7 @@ PaintStyle checkPaint(const sol::stack_object &value)
     fail(std::format("unknown painter gradient type '{}'", *type));
 }
 
-PaintStrokeParams checkStroke(const OptionalArg<sol::stack_table> &style)
+PaintStrokeParams checkStroke(const LuaOptional<sol::stack_table> &style)
 {
     PaintStrokeParams params{
         .width = 1,
@@ -435,7 +433,7 @@ struct TextHitTestOptions
 };
 
 /** @brief Parses hit test options, applying their layout settings to `params`. */
-TextHitTestOptions checkHitTestOptions(const OptionalArg<sol::stack_table> &arg, PaintTextParams &params)
+TextHitTestOptions checkHitTestOptions(const LuaOptional<sol::stack_table> &arg, PaintTextParams &params)
 {
     TextHitTestOptions options;
     params.align = QCanvasPainter::TextAlign::Left;
@@ -545,9 +543,9 @@ void luaQuadraticTo(Self self, State L, double cx, double cy, double x, double y
 }
 
 void luaArc(Self self, State L, double x, double y, double radius, double startAngle, double endAngle,
-    const OptionalArg<bool> &ccw)
+    const LuaOptional<bool> &ccw)
 {
-    self.buffer(L).arc({x, y}, radius, startAngle, endAngle, ccw == OptionalArg<bool>(true));
+    self.buffer(L).arc({x, y}, radius, startAngle, endAngle, ccw == LuaOptional<bool>(true));
 }
 
 LuaPainterMatrix luaGetTransform(Self self, State L)
@@ -571,7 +569,7 @@ void luaClip(Self self, State L, const sol::stack_table &rect)
     buffer.addClip(checkRect(rect));
 }
 
-void luaStroke(Self self, State L, const sol::stack_object &paint, const OptionalArg<sol::stack_table> &style)
+void luaStroke(Self self, State L, const sol::stack_object &paint, const LuaOptional<sol::stack_table> &style)
 {
     auto &buffer = self.buffer(L);
     const PaintStyle parsed = checkPaint(paint);
@@ -629,7 +627,7 @@ void luaPolygon(Self self, State L, const sol::stack_table &points)
 }
 
 void luaImage(Self self, State L, const LuaPainterImage &image, const sol::stack_table &destination,
-    const OptionalArg<sol::stack_table> &options)
+    const LuaOptional<sol::stack_table> &options)
 {
     PaintCommandBuffer &buffer = self.buffer(L);
     const PaintImageId id = image.id(self.surface());

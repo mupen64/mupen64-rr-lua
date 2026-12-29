@@ -53,7 +53,7 @@ Config.ListPage {
         }
     }
 
-    Config.HotkeyDialog {
+    HotkeyDialog {
         id: diaHotkey
         manager: root.actions
     }

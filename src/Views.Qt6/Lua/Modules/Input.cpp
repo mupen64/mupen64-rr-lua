@@ -190,7 +190,7 @@ sol::stack_table get(sol::this_state L)
     return result;
 }
 
-sol::stack_table diff(sol::this_state L, std::variant<sol::lua_nil_t, sol::stack_table> t1, sol::stack_table t2)
+sol::stack_table diff(sol::this_state L, LuaOptional<sol::stack_table> t1, sol::stack_table t2)
 {
     sol::stack_table result{L, sol::new_table{}};
     if (auto *lhs = std::get_if<sol::stack_table>(&t1))

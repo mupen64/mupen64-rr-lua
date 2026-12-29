@@ -7,6 +7,8 @@ SPDX-License-Identifier: GPL-2.0-or-later
 qt_add_library(Mupen64RR_Views_Qt6_Actions STATIC)
 qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
     URI "Mupen64.Actions"
+    IMPORTS
+        TARGET Mupen64RR_Views_Qt6_Components
     SOURCES
         "ActionHelpers.hpp"
         "ActionScope.hpp"
@@ -38,6 +40,7 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Actions
         "ActionMenu.qml"
         "ActionMenuBar.qml"
         "ActionMenuItem.qml"
+        "HotkeyDialog.qml"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Actions PUBLIC cxx_std_23)
 target_include_directories(Mupen64RR_Views_Qt6_Actions PUBLIC ".")

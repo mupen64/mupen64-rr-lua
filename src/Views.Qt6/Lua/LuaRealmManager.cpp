@@ -19,7 +19,7 @@ using namespace std::chrono_literals;
 // How long to wait for the next displayed frame before the paint timer takes over.
 static constexpr auto FRAME_TIMEOUT = 100ms;
 
-LuaRealmManager::LuaRealmManager(QObject *parent) : QObject(parent), m_paintTimer(this)
+LuaRealmManager::LuaRealmManager(QObject *parent) : QObject(parent), m_actions(this), m_paintTimer(this)
 {
     m_paintTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_paintTimer, &QTimer::timeout, this, &LuaRealmManager::onPaintTimeout);
@@ -66,7 +66,7 @@ void LuaRealmManager::start(LuaRealm *realm, const QString &path, bool trusted)
     m_realms.push_back(realm);
     updatePaintTimer();
 
-    if (const auto result = realm->start(path, trusted); !result)
+    if (const auto result = realm->start(path, trusted, &m_actions); !result)
     {
         realm->startFailed(result.error());
         realm->stop();

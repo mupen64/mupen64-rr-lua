@@ -13,6 +13,7 @@ import Mupen64.Actions
 import Mupen64.Components
 
 // Records a shortcut for one action, or resets it to its defaults, asking first if that conflicts.
+// Can also record a combo without an action, see prompt().
 DialogBase {
     id: dialog
 
@@ -26,12 +27,22 @@ DialogBase {
     property list<string> pendingConflicts
     readonly property bool resolving: pendingConflicts.length > 0
 
+    // whether the dialog was opened by prompt(), and the headline shown in place of the action's name
+    property bool prompting
+    property string caption
+
+    // A combo was recorded for prompt(), or the hotkey was cleared if it's empty; the dialog stays open.
+    signal promptAnswered(combo: string)
+    // The dialog was closed while prompting; also follows an answer, once the dialog is closed.
+    signal promptClosed
+
     readonly property string currentCombo: action?.shortcuts[0]?.combo ?? ""
     readonly property string currentText: action?.shortcuts[0]?.displayText ?? ""
 
     //% "Bind a Hotkey"
     title: qsTrId("dialogs.hotkey.title")
     windowResizable: false
+    standardButtons: Dialog.Cancel
 
     function bind(action: EmuAction) {
         dialog.action = action;
@@ -52,12 +63,30 @@ DialogBase {
         dialog.open();
     }
 
+    // Asks for a combo without changing any action; close the dialog to accept an answer.
+    function prompt(caption: string) {
+        dialog.caption = caption;
+        dialog.prompting = true;
+        dialog.open();
+    }
+
     function apply(combo: string) {
+        if (dialog.prompting) {
+            dialog.promptAnswered(combo);
+            // still open, so the combo wasn't accepted
+            if (dialog.prompting)
+                recorder.reset();
+            return;
+        }
         dialog.manager.setShortcut(dialog.action, combo);
         dialog.close();
     }
 
     function record(combo: string) {
+        if (dialog.prompting) {
+            dialog.apply(combo);
+            return;
+        }
         if (combo === dialog.currentCombo) {
             dialog.close();
             return;
@@ -109,6 +138,10 @@ DialogBase {
         dialog.pendingConflicts = [];
         dialog.pendingReset = false;
         dialog.action = null;
+        if (dialog.prompting) {
+            dialog.prompting = false;
+            dialog.promptClosed();
+        }
     }
 
     contentItem: ColumnLayout {
@@ -118,11 +151,13 @@ DialogBase {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             font.bold: true
-            text: dialog.action?.text ?? ""
+            textFormat: Text.PlainText
+            text: dialog.prompting ? dialog.caption : dialog.action?.text ?? ""
         }
         Label {
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
+            visible: !dialog.prompting
             text: {
                 //% "(none)"
                 const none = qsTrId("misc.no-hotkey");
@@ -189,8 +224,6 @@ DialogBase {
     }
 
     footer: DialogButtonBox {
-        standardButtons: DialogButtonBox.Cancel
-
         Button {
             visible: !dialog.resolving
             //% "Clear Hotkey"

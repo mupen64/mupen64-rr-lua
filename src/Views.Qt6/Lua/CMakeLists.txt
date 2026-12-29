@@ -12,9 +12,11 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         TARGET Mupen64RR_Views_Qt6_Core
         TARGET Mupen64RR_Views_Qt6_Utils
     SOURCES
+        "LuaActionRegistry.hpp"
         "LuaConsoleBinder.hpp"
         "LuaHandlerList.hpp"
         "LuaHandlerList.cpp"
+        "LuaHotkey.hpp"
         "LuaScript.hpp"
         "LuaScriptManager.hpp"
         "LuaRealm.hpp"
@@ -27,17 +29,21 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         "Painter/LuaWindowHost.hpp"
         "Resources.hpp"
 
+        "Modules/Action.cpp"
         "Modules/Clipboard.cpp"
         "Modules/Debugger.cpp"
         "Modules/Emu.cpp"
         "Modules/Global.cpp"
+        "Modules/Hotkey.cpp"
         "Modules/Input.cpp"
         "Modules/Joypad.cpp"
         "Modules/Memory.cpp"
         "Modules/Movie.cpp"
         "Modules/Painter.cpp"
         "Modules/Savestate.cpp"
+        "LuaActionRegistry.cpp"
         "LuaConsoleBinder.cpp"
+        "LuaHotkey.cpp"
         "LuaScript.cpp"
         "LuaScriptManager.cpp"
         "LuaInternal.cpp"
@@ -56,6 +62,7 @@ target_link_libraries(Mupen64RR_Views_Qt6_Lua PUBLIC
     Mupen64RR_Common
     Mupen64RR_Common_Views
     Mupen64RR_Core
+    Mupen64RR_Views_Qt6_Actions
     Mupen64RR_Views_Qt6_Core
     Mupen64RR_Views_Qt6_Utils
 

@@ -5,11 +5,15 @@
  */
 #pragma once
 
+#include <memory>
 #include <variant>
+#include <vector>
 
 #include <QList>
 #include <QObject>
 #include <QPointer>
+
+#include "Models/EmuShortcut.hpp"
 
 class EmuAction;
 class EmuActionManager;
@@ -34,6 +38,19 @@ class EmuShortcutTracker : public QObject
     bool isSuspended() const;
     /** @brief Suspending releases all held shortcuts first. */
     void setSuspended(bool suspended);
+
+    /**
+     * @brief Makes shortcuts ignore presses until unlock(), replacing any previous lock; held ones still release.
+     * @param only Locks only shortcuts that conflict with these; if empty, locks all of them.
+     * @note Independent of setSuspended().
+     */
+    void lock(std::vector<std::unique_ptr<EmuShortcut>> only = {});
+    /** @brief Removes the lock; does nothing if there is none. */
+    void unlock();
+    /** @brief Whether any shortcuts are locked. */
+    bool isLocked() const;
+    /** @brief The shortcuts passed to lock(); empty if all or none are locked. */
+    const std::vector<std::unique_ptr<EmuShortcut>> &lockedShortcuts() const;
 
     /** @brief Releases every held shortcut, e.g. when the application loses focus. */
     void releaseAll();
@@ -60,6 +77,9 @@ class EmuShortcutTracker : public QObject
     bool handleMousePress(QWindow *window, QMouseEvent *event);
     bool handleMouseRelease(QMouseEvent *event);
 
+    /** @brief Whether the lock covers a shortcut. */
+    bool isShortcutLocked(const EmuShortcut &shortcut) const;
+
     /** @brief Whether a key event comes from the same physical key as a held shortcut. */
     static bool isSameKey(const HeldShortcut &held, const QKeyEvent &event);
     /** @brief Presses an action; returns false if it didn't trigger. */
@@ -70,4 +90,8 @@ class EmuShortcutTracker : public QObject
     QPointer<EmuActionManager> m_manager;
     QList<HeldShortcut> m_held;
     bool m_suspended{false};
+
+    // TODO: track locks per script, so that a script's lock ends when it stops without undoing another's.
+    bool m_locked{false};
+    std::vector<std::unique_ptr<EmuShortcut>> m_lockedShortcuts;
 };

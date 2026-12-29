@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -22,12 +23,14 @@
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
+#include <Common.Views/Hotkey.hpp>
 #include <Common/StrUtils.hpp>
 
 #include <EmuDisplay.hpp>
 
 #include "LuaHandlerList.hpp"
 
+class LuaActionRegistry;
 class LuaWindow;
 
 /**
@@ -50,6 +53,9 @@ enum class LuaEvent : uint8_t
     //
     NumKeys,
 };
+
+/** @brief Receives the answer to `hotkey.prompt`; nothing if it was cancelled. */
+using LuaHotkeyPromise = std::promise<std::optional<Hotkey>>;
 
 /**
  * @brief One run of a script: its Lua state and everything that lives and dies with it.
@@ -78,11 +84,12 @@ class LuaRealm : public QObject
      * @brief Sets up the Lua state and runs the script's top level. Call at most once.
      * @param path The script file.
      * @param trusted Whether the script is exempt from the sandbox.
+     * @param actions Holds the actions the script adds; must outlive the realm's Lua state.
      * @return The error if the script failed; call stop() after reporting it. Calling `stop()` in Lua isn't an error.
      */
-    std::expected<void, QString> start(const QString &path, bool trusted);
+    std::expected<void, QString> start(const QString &path, bool trusted, LuaActionRegistry *actions);
 
-    /** @brief Runs the `atstop` handlers, closes the script's windows and frees the Lua state. */
+    /** @brief Runs the `atstop` handlers, closes the script's windows, removes its actions and frees the Lua state. */
     void stop();
 
     /** @brief Stops the script once the current Lua call returns, without reporting the error that unwinds it. */
@@ -133,6 +140,12 @@ class LuaRealm : public QObject
     /** @brief Calls a pending callback with the top `nargs` values on the Lua stack, then pops them. */
     void invokePendingCallback(uint64_t id, int nargs);
 
+    // Actions
+    // ============================================
+
+    /** @brief The registry shared by all scripts, or null before start(). */
+    LuaActionRegistry *actions() const { return m_actions; }
+
     // Windows
     // ============================================
 
@@ -162,6 +175,11 @@ class LuaRealm : public QObject
   signals:
     /** @brief The script printed text, or one of its handlers failed. */
     void printed(const QString &text);
+    /**
+     * @brief The script called `hotkey.prompt` and is waiting for `answer`; emitted on the GUI thread.
+     * @note Dropping `answer` cancels the prompt.
+     */
+    void hotkeyPromptRequested(const QString &caption, const std::shared_ptr<LuaHotkeyPromise> &answer);
     /** @brief The script's top level finished; emitted by LuaRealmManager. */
     void started();
     /** @brief The script couldn't be started; emitted by LuaRealmManager, which then stops the realm. */
@@ -195,6 +213,7 @@ class LuaRealm : public QObject
     // Set while a window's handlers run, as painter.get_target_fps() and set_target_fps() apply to that window.
     LuaWindow *m_activeWindow{};
     QPointer<EmuDisplay> m_mainDisplay;
+    LuaActionRegistry *m_actions{};
 
     bool m_started{false};
     bool m_running{false};

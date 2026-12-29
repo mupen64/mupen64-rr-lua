@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include <QObject>
 #include <QPointer>
@@ -65,6 +66,14 @@ class LuaScript : public QObject
     /** @brief Marks the script as stopped and stops it once its current handler returns. */
     Q_INVOKABLE void stop();
     Q_INVOKABLE void restart();
+    /**
+     * @brief Answers the script's hotkey prompt, if it has one.
+     * @param combo A combo in EmuShortcut's form; empty if the hotkey was cleared.
+     * @return Whether the prompt is over; false if Lua can't represent the combo, so the prompt should stay open.
+     */
+    Q_INVOKABLE bool answerHotkeyPrompt(const QString &combo);
+    /** @brief Cancels the script's hotkey prompt, if it has one. */
+    Q_INVOKABLE void cancelHotkeyPrompt();
     Q_INVOKABLE void clearLogs();
     Q_INVOKABLE void appendLog(QStringView text);
 
@@ -77,6 +86,10 @@ class LuaScript : public QObject
     void errorOccurred(QStringView error);
     void started();
     void stopped();
+    /** @brief The script wants the user to enter a hotkey, and waits for the answer. */
+    void hotkeyPromptRequested(const QString &caption);
+    /** @brief The hotkey prompt was cancelled, by the user or because the script is stopping. */
+    void hotkeyPromptCancelled();
 
   private:
     /** @brief Marks the script as not running; its realm may still be stopping. */
@@ -90,6 +103,8 @@ class LuaScript : public QObject
     void onRealmStartFailed(const QString &error);
     void onRealmStoppingWithEmu();
     void onRealmStopped();
+    /** @brief Keeps `answer` and requests a prompt, or cancels it at once if scripts can no longer run. */
+    void onHotkeyPromptRequested(const QString &caption, const std::shared_ptr<LuaHotkeyPromise> &answer);
 
     // The current run's realm. Belongs to the realm manager on the Lua thread, so only use it to identify the run.
     QPointer<LuaRealm> m_realm;
@@ -97,6 +112,8 @@ class LuaScript : public QObject
     // Identifies the current run; changes with every start and stop.
     uint64_t m_run{0};
     bool m_restartsWithEmu{false};
+    // Set while the script waits for a hotkey prompt.
+    std::shared_ptr<LuaHotkeyPromise> m_hotkeyAnswer;
     QPointer<EmuDisplay> m_mainDisplay;
 
     QString m_path;

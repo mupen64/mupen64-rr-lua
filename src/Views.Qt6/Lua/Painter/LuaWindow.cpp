@@ -23,6 +23,7 @@
 #include <string_view>
 #include <utility>
 
+#include <ActionScope.hpp>
 #include <EmuDisplay.hpp>
 #include <Painter/PaintSurface.hpp>
 
@@ -356,6 +357,7 @@ sol::stack_object LuaWindow::luaCreate(sol::this_state L, const sol::stack_table
         auto *host = new LuaWindowHost(mainDisplay ? mainDisplay->window() : nullptr, minimizable, maximizable);
         host->setClosable(closable);
         host->setTitle(title);
+        ActionScope::setScope(host, "window.lua." + title);
         host->setClientSize(size);
         if (!side.empty()) host->placeBeside(side);
         host->show();

@@ -26,7 +26,7 @@
 namespace LuaInternal
 {
 
-inline constexpr const char *REALM_KEY = "__lua_realm";
+inline constexpr const char *REALM_KEY = "__mupen_lua_realm";
 
 /**
  * @brief Retrieves the LuaRealm owning the given Lua state.
@@ -101,5 +101,15 @@ void registerPainterAPIs(sol::state_view &lua);
  * @brief Registers the `input` table.
  */
 void registerInputAPIs(sol::state_view &lua);
+
+/**
+ * @brief Registers the `action` table.
+ */
+void registerActionAPIs(sol::state_view &lua);
+
+/**
+ * @brief Registers the `hotkey` table.
+ */
+void registerHotkeyAPIs(sol::state_view &lua);
 
 } // namespace LuaInternal

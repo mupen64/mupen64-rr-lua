@@ -11,6 +11,8 @@
 
 #include <QTransform>
 
+#include "LuaUtils.hpp"
+
 #include <lua.hpp>
 #include <sol/sol.hpp>
 
@@ -54,13 +56,13 @@ class LuaPainter
 
     /** @brief `painter.measure_text`. See `api.lua`. */
     static sol::table luaMeasureText(sol::this_state L, std::string_view text, const sol::stack_table &style,
-        const std::variant<sol::lua_nil_t, sol::stack_table> &constraints);
+        const LuaInternal::LuaOptional<sol::stack_table> &constraints);
     /** @brief `painter.hittest_text_position`. See `api.lua`. */
     static sol::table luaHitTestTextPosition(sol::this_state L, std::string_view text, double x, double y,
-        const sol::stack_table &style, const std::variant<sol::lua_nil_t, sol::stack_table> &options);
+        const sol::stack_table &style, const LuaInternal::LuaOptional<sol::stack_table> &options);
     /** @brief `painter.hittest_text_index`. See `api.lua`. */
     static sol::table luaHitTestTextIndex(sol::this_state L, std::string_view text, lua_Integer index,
-        const sol::stack_table &style, const std::variant<sol::lua_nil_t, sol::stack_table> &options);
+        const sol::stack_table &style, const LuaInternal::LuaOptional<sol::stack_table> &options);
 
     /** @brief Registers the `Painter` and `PainterMatrix3x2` types. */
     static void registerType(sol::state_view &lua);
