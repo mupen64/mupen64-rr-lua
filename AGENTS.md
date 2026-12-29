@@ -5,6 +5,7 @@ Full contribution rules live in `CONTRIBUTING.md`; this file is a quick brief fo
 
 ## Build
 
+- If the user already has a CMake configuration loaded and hasn't specified otherwise, don't reconfigure, just build.
 - CMake + Ninja + clang. Use a configure preset from `CMakePresets.json`, then build:
   - Linux (core + Qt frontend): `cmake --preset sys-linux && cmake --build build`
   - Windows (core + Win32 frontend): `vcpkg-win64-x64` (run from a Visual Studio developer console)

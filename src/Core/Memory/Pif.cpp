@@ -22,6 +22,7 @@
 #include <Memory/Savestates.hpp>
 #include <Cheats.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Timers.hpp>
 #include <R4300/VCR.hpp>
 #include <Memory/ParityChecker.hpp>
 
@@ -500,6 +501,7 @@ void update_read()
                             }
                         }
 
+                        const bool was_paused = R4300::g_state.emu_paused;
                         while (R4300::g_state.emu_paused && !R4300::g_state.stop)
                         {
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -511,6 +513,8 @@ void update_read()
                                 Savestates::do_work();
                             }
                         }
+
+                        if (was_paused && R4300::g_state.frame_advance_outstanding == 0) Timers::on_resumed();
                     }
                     if (stAllowed)
                     {

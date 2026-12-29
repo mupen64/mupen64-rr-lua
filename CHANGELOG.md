@@ -29,6 +29,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added more built-in 16:9 resolutions to TASVideo.
 - Overhauled the statusbar.
 - Overhauled the cheat dialog (with new import/export buttons).
+- Overhauled the ROM country icons in the rombrowser.
 - Improved command palette search.
 - Improved the layout of the movie recording/playback dialog.
 - Replaced on/off option item text in the config dialog and command palette with checkboxes.
@@ -72,6 +73,9 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed multi-line subtitles in toasts causing them to fill the window horizontally.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed inconsistent capitalization of option item names.
+- Fixed the FPS and VI/s counters fluctuating excessively, especially during fast-forward and after unpausing.
+- Fixed emulation running slightly below full speed when some frames take too long to emulate.
+- Fixed very low speed modifiers (below about 3%) causing emulation to run at unlimited speed.
 
 ## ⚡ Performance
 

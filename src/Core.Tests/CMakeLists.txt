@@ -22,6 +22,7 @@ add_executable(Mupen64RR_Core_Tests
     "VRTests.cpp"
 )
 mupen64rr_copy_vcpkg_deps(Mupen64RR_Core_Tests)
+mupen64rr_copy_mingw_runtime(Mupen64RR_Core_Tests)
 mupen64rr_reuse_common_pch(Mupen64RR_Core_Tests)
 target_compile_features(Mupen64RR_Core_Tests PRIVATE cxx_std_26)
 set_target_properties(Mupen64RR_Core_Tests PROPERTIES
