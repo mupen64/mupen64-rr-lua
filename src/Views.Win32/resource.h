@@ -171,6 +171,7 @@
 #define IDR_REGION_NL 10207
 #define IDR_REGION_SE 10208
 #define IDR_REGION_US 10209
+#define IDC_SETTINGS_MORE 10210
 
 // Next default values for new objects
 //

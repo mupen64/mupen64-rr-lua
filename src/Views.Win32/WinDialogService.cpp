@@ -32,8 +32,9 @@
 
 namespace
 {
-const std::vector<std::string> ALWAYS_LOUD_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_ABOUT};
-const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_ABOUT};
+const std::vector<std::string> ALWAYS_LOUD_IDS = {
+    VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
+const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
 } // namespace
 
 namespace DialogService
