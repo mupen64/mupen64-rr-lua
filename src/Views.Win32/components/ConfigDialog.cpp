@@ -8,6 +8,7 @@
 #include "Common.Views/OptionItem.hpp"
 #include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Common/IOUtils.hpp"
 #include "Common/StrUtils.hpp"
 #include "Core/Types.hpp"
 #include "Main.hpp"
@@ -63,9 +64,11 @@ struct TabContext
     std::unordered_map<size_t, size_t> item_index_map;
 };
 
+static constexpr auto ROM_OPEN_REASON = "The ROM needs to be closed before changing this option";
+
 static std::optional<std::string> readonly_when_emu_running()
 {
-    if (g_main_ctx.core_ctx->vr_get_core_executing()) return "The ROM needs to be closed before changing this option";
+    if (g_main_ctx.core_ctx->vr_get_core_executing()) return ROM_OPEN_REASON;
     return std::nullopt;
 }
 
@@ -1095,21 +1098,19 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         HMENU h_menu = CreatePopupMenu();
         AppendMenu(h_menu, MF_STRING | (readonly ? MF_DISABLED : MF_ENABLED), 1, "Reset to default");
         AppendMenu(h_menu, MF_STRING, 2, "More info...");
-        AppendMenu(h_menu, MF_SEPARATOR, 100, "");
         switch (option_item.type)
         {
         case OptionItem::Type::Hotkey:
-            AppendMenu(h_menu, MF_STRING, 4, "Clear");
             AppendMenu(h_menu, MF_SEPARATOR, 100, "");
+            AppendMenu(h_menu, MF_STRING, 4, "Clear");
             break;
         case OptionItem::Type::Folder:
-            AppendMenu(h_menu, MF_STRING, 5, "Show in Explorer");
             AppendMenu(h_menu, MF_SEPARATOR, 100, "");
+            AppendMenu(h_menu, MF_STRING, 5, "Show in Explorer");
             break;
         default:
             break;
         }
-        AppendMenu(h_menu, MF_STRING, 3, "Reset all to default");
 
         const int offset = TrackPopupMenuEx(
             h_menu, TPM_RETURNCMD | TPM_NONOTIFY, GET_X_LPARAM(l_param), GET_Y_LPARAM(l_param), hwnd, 0);
@@ -1136,43 +1137,6 @@ INT_PTR CALLBACK generic_tab_proc(const HWND hwnd, const UINT message, const WPA
         case 5: {
             const auto path = std::get<std::filesystem::path>(option_item.current_value.get());
             ShellExecuteW(hwnd, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            break;
-        }
-        case 3: {
-            // If some settings can't be changed, we'll bail
-            bool can_all_be_changed = true;
-
-            for (const auto &item : g_option_items)
-            {
-                if (!item.get_readonly_reason().has_value()) continue;
-
-                can_all_be_changed = false;
-                break;
-            }
-
-            if (!can_all_be_changed)
-            {
-                DialogService::show_dialog("Some settings can't be reset, as they are currently read-only. Try again "
-                                           "with emulation stopped.\nNo changes have been made to the settings.",
-                    "Reset all to default", Core::CoreMessageTone::Warn, hwnd);
-                break;
-            }
-
-            const auto result = DialogService::show_ask_dialog(VIEW_DLG_RESET_SETTINGS,
-                "Reset all settings to their default values?\nThis will reset settings on all pages.",
-                "Reset all to default", false, hwnd);
-
-            if (!result)
-            {
-                break;
-            }
-
-            for (auto &v : g_option_items)
-            {
-                v.reset_to_default();
-            }
-
-            ListView_RedrawItems(ctx->lv_hwnd, 0, ListView_GetItemCount(ctx->lv_hwnd));
             break;
         }
         default:
@@ -1412,11 +1376,136 @@ static std::vector<OptionGroup> generate_hotkey_groups(size_t base_id)
     return groups;
 }
 
+static void reset_all_settings(const HWND sheet)
+{
+    std::vector<std::string> reasons;
+    const auto add_reason = [&](const std::optional<std::string> &reason) {
+        if (reason && !std::ranges::contains(reasons, *reason)) reasons.push_back(*reason);
+    };
+
+    for (const auto &item : g_option_items)
+    {
+        add_reason(item.get_readonly_reason());
+    }
+
+    if (g_main_ctx.core_ctx->vr_get_launched()) add_reason(ROM_OPEN_REASON);
+
+    if (!reasons.empty())
+    {
+        std::string message = "The settings can't be reset:\n";
+        for (const auto &reason : reasons)
+        {
+            message += std::format("\n- {}", reason);
+        }
+        DialogService::show_dialog(message, "Reset all settings", Core::CoreMessageTone::Warn, sheet);
+        return;
+    }
+
+    const auto result = DialogService::show_ask_dialog(VIEW_DLG_RESET_ALL_SETTINGS,
+        "Reset all settings to their default values?\nThis includes hotkeys, plugin selections, recent files and "
+        "trusted Lua scripts. It can't be undone.",
+        "Reset all settings", true, sheet);
+
+    if (!result)
+    {
+        return;
+    }
+
+    Config config = AppConfig::default_config();
+
+    config.hotkeys = g_config.inital_hotkeys;
+    config.inital_hotkeys = g_config.inital_hotkeys;
+
+    g_config = std::move(config);
+    g_prev_config = g_config;
+
+    PropSheet_PressButton(sheet, PSBTN_CANCEL);
+}
+
+static void show_more_menu(const HWND sheet)
+{
+    constexpr int OPEN_CONFIG_FOLDER = 1;
+    constexpr int RESET_ALL = 2;
+
+    RECT rect{};
+    GetWindowRect(GetDlgItem(sheet, IDC_SETTINGS_MORE), &rect);
+
+    const HMENU h_menu = CreatePopupMenu();
+    AppendMenu(h_menu, MF_STRING, OPEN_CONFIG_FOLDER, "Open config folder");
+    AppendMenu(h_menu, MF_STRING, RESET_ALL, "Reset all settings");
+
+    const int choice = TrackPopupMenuEx(h_menu, TPM_RETURNCMD | TPM_NONOTIFY, rect.left, rect.bottom, sheet, nullptr);
+
+    DestroyMenu(h_menu);
+
+    switch (choice)
+    {
+    case OPEN_CONFIG_FOLDER:
+        ShellExecuteW(sheet, L"open", IOUtils::config_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case RESET_ALL:
+        reset_all_settings(sheet);
+        break;
+    default:
+        break;
+    }
+}
+
+static LRESULT CALLBACK prop_sheet_subclass_proc(
+    HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
+{
+    switch (msg)
+    {
+    case WM_COMMAND:
+        if (LOWORD(wparam) == IDC_SETTINGS_MORE)
+        {
+            show_more_menu(hwnd);
+            return 0;
+        }
+        break;
+    case WM_NOTIFY: {
+        const auto header = reinterpret_cast<LPNMHDR>(lparam);
+        if (header->idFrom == IDC_SETTINGS_MORE && header->code == BCN_DROPDOWN)
+        {
+            show_more_menu(hwnd);
+            return 0;
+        }
+        break;
+    }
+    case WM_NCDESTROY:
+        RemoveWindowSubclass(hwnd, prop_sheet_subclass_proc, id);
+        break;
+    default:
+        break;
+    }
+
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
+}
+
+static void create_prop_sheet_buttons(const HWND sheet)
+{
+    RECT ok_rect{};
+    GetWindowRect(GetDlgItem(sheet, IDOK), &ok_rect);
+    MapWindowPoints(HWND_DESKTOP, sheet, reinterpret_cast<LPPOINT>(&ok_rect), 2);
+
+    RECT tab_rect{};
+    GetWindowRect(PropSheet_GetTabControl(sheet), &tab_rect);
+    MapWindowPoints(HWND_DESKTOP, sheet, reinterpret_cast<LPPOINT>(&tab_rect), 2);
+
+    const auto button = CreateWindowEx(0, WC_BUTTON, "More...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_SPLITBUTTON,
+        tab_rect.left, ok_rect.top, ok_rect.right - ok_rect.left, ok_rect.bottom - ok_rect.top, sheet,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SETTINGS_MORE)), g_main_ctx.hinst, nullptr);
+    SendMessage(button, WM_SETFONT, SendMessage(GetDlgItem(sheet, IDOK), WM_GETFONT, 0, 0), FALSE);
+
+    SetWindowSubclass(sheet, prop_sheet_subclass_proc, 0, 0);
+}
+
 static int CALLBACK prop_sheet_callback(HWND hwnd, UINT msg, LPARAM lparam)
 {
     switch (msg)
     {
     case PSCB_INITIALIZED: {
+        create_prop_sheet_buttons(hwnd);
         WinDarkMode::attach(hwnd);
         break;
     }

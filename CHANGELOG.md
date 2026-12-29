@@ -15,6 +15,8 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added `memory.readqword2`, `memory.writeqword2`, `memory.readdouble2`, and `memory.writedouble2`.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
+- Added a "More..." button to the config dialog with "Open config folder" and "Reset all settings" options.
+- Removed the "Reset all to default" context menu option from the config dialog in favor of the "Reset all settings" option.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
 - Added seek string format help to the Seeker dialog.
 - Added a drag-and-drop overlay to inform about supported file types.

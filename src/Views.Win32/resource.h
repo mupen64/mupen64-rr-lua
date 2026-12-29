@@ -166,6 +166,7 @@
 #define IDC_PARAMETER_PALETTE_NEXT 10191
 #define IDC_TOAST_SUBTITLE 10192
 #define IDC_TOAST_SILENCE 10193
+#define IDC_SETTINGS_MORE 10194
 
 // Next default values for new objects
 //

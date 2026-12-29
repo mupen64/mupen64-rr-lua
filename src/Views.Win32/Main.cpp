@@ -1167,7 +1167,6 @@ std::unordered_map<std::string, size_t> get_silent_mode_dialog_choices()
 {
     return {
         {VIEW_DLG_MOVIE_OVERWRITE_WARNING, 0},
-        {VIEW_DLG_RESET_SETTINGS, 0},
         {VIEW_DLG_RESET_PLUGIN_SETTINGS, 0},
         {VIEW_DLG_LAG_EXCEEDED, 0},
         {VIEW_DLG_CLOSE_ROM_WARNING, 0},
