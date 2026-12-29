@@ -155,6 +155,8 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
         "R4300/Dynarec/AsmJitCode.hpp"
         "R4300/Dynarec/AsmJitCode.cpp"
         "R4300/Dynarec/AsmJitEncoder.hpp"
+        "R4300/Dynarec/AsmJitErrorHandler.hpp"
+        "R4300/Dynarec/AsmJitErrorHandler.cpp"
         "R4300/Dynarec/Assembler.hpp"
         "R4300/Dynarec/Assembler.cpp"
         "R4300/Dynarec/BlockCode.cpp"

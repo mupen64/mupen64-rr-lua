@@ -107,8 +107,6 @@ void debug();
 
 void reserve_code(size_t required);
 
-void call_interrupt_delivery();
-void emit_interrupt_delivery();
 void mov_reg64_imm64(int32_t reg32, uintptr_t imm64);
 void set_reg8_cc(int32_t reg, X64Condition condition);
 void set_reg32_cc(int32_t reg, X64Condition condition);

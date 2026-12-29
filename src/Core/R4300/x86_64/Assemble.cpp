@@ -24,7 +24,6 @@
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <format>
-#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -37,14 +36,7 @@ using x86::gpd;
 using x86::gpq;
 namespace Inst = x86::Inst;
 
-namespace
-{
-std::vector<int32_t> g_interrupt_delivery_calls;
-std::optional<asmjit::Label> g_interrupt_delivery_label;
-} // namespace
-
 static void patch_rel32(int32_t disp_pos, int32_t target);
-static void finalize_interrupt_delivery(R4300::precomp_block *block);
 
 void reserve_code_buffer(size_t required)
 {
@@ -54,8 +46,6 @@ void reserve_code_buffer(size_t required)
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
 {
     invalidate_jump_cache();
-    g_interrupt_delivery_calls.clear();
-    g_interrupt_delivery_label.reset();
     init_jumps(block_jumps_table, block_jumps_number);
 }
 
@@ -65,16 +55,7 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
 {
     const auto hot_start = static_cast<int32_t>(block->code_length);
     const auto hot_end = current_code_length();
-    const bool had_interrupt_delivery = block->interrupt_delivery_offset != 0;
     build_wrappers(dest, start, end, block);
-    if (g_interrupt_delivery_label)
-    {
-        emit(Inst::kIdUd2);
-        block->interrupt_delivery_offset = current_code_length();
-        bind(*g_interrupt_delivery_label);
-        g_interrupt_delivery_label.reset();
-        emit_interrupt_delivery();
-    }
     const auto text_end = current_code_length();
     if (auto *code = AsmJitCode::active())
     {
@@ -82,7 +63,6 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
         code->deactivate();
     }
     const auto after_asmjit = g_state.assembler.code_length;
-    finalize_interrupt_delivery(block);
     const auto coalesced_start = g_state.assembler.code_length;
     emit_coalesced_entry_stubs(dest, block);
     const auto coalesced_end = g_state.assembler.code_length;
@@ -186,17 +166,6 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
                 std::format("dynarec_{:08x}_{}", instrs[i].addr, op));
         }
 
-        if (!had_interrupt_delivery && block->interrupt_delivery_offset > 0)
-        {
-            const auto id_end =
-                (block->interrupt_delivery_offset >= hot_end && block->interrupt_delivery_offset < text_end)
-                    ? text_end
-                    : coalesced_start;
-            if (id_end > block->interrupt_delivery_offset)
-                perf_map_record_in_buffer(block->code, static_cast<size_t>(block->interrupt_delivery_offset),
-                    static_cast<size_t>(id_end - block->interrupt_delivery_offset),
-                    std::format("dynarec_interrupt_delivery_{:08x}", static_cast<uint32_t>(block->start)));
-        }
         if (after_asmjit > text_end)
             perf_map_record_in_buffer(block->code, static_cast<size_t>(text_end),
                 static_cast<size_t>(after_asmjit - text_end),
@@ -489,37 +458,6 @@ static void patch_rel32(int32_t disp_pos, int32_t target)
 {
     const int32_t rel = target - (disp_pos + 4);
     std::memcpy(*g_state.assembler.inst_pointer + disp_pos, &rel, sizeof(rel));
-}
-
-void call_interrupt_delivery()
-{
-    if (g_recomp.dst_block && !g_recomp.dst_block->interrupt_delivery_offset && active_assembler())
-    {
-        if (!g_interrupt_delivery_label) g_interrupt_delivery_label = code_label();
-        emit(Inst::kIdCall, *g_interrupt_delivery_label);
-        return;
-    }
-
-    // This stub can live in an earlier fragment of the same executable block.
-    // Patch these block-relative calls after placing the new fragment.
-    call_near_rj(0);
-    g_interrupt_delivery_calls.push_back(current_code_length() - sizeof(int32_t));
-}
-
-static void finalize_interrupt_delivery(R4300::precomp_block *block)
-{
-    auto &calls = g_interrupt_delivery_calls;
-    if (calls.empty()) return;
-
-    if (!block->interrupt_delivery_offset)
-    {
-        emit(Inst::kIdUd2);
-        block->interrupt_delivery_offset = g_state.assembler.code_length;
-        emit_interrupt_delivery();
-    }
-
-    for (const int32_t call : calls) patch_rel32(call, block->interrupt_delivery_offset);
-    calls.clear();
 }
 
 void je_near(uint32_t mi_addr)

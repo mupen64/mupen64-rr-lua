@@ -936,18 +936,6 @@ static void emit_check_interrupt_out(uint32_t addr)
     call_reg64(EAX);
 }
 
-void emit_interrupt_delivery()
-{
-    // Use R13 (callee-saved, free after register flush) so branch_result_reg (R12) survives.
-    emit(Inst::kIdPop, x86::r13);
-    emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.last_addr, 4));
-    emit(Inst::kIdMov, state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-    mov_reg64_imm64(EAX, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
-    call_reg64(EAX);
-    emit(Inst::kIdJmp, x86::r13);
-}
-
 // RCX points to the instruction and RDX points to the block.
 static void emit_jump_to_slot()
 {
