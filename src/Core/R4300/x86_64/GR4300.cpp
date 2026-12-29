@@ -1794,7 +1794,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         g_recomp.dst = &block->block[i];
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[i]);
         begin_instruction_cop1_state();
-        emit_instruction(R4300::identify_opcode(g_recomp.src));
+        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
     }
 
     g_recomp.dst = branch;
@@ -1816,7 +1816,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
         g_codegeni.loop_countdown_in_delay_slot = true;
         begin_instruction_cop1_state();
-        emit_instruction(R4300::identify_opcode(g_recomp.src));
+        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
         g_codegeni.loop_countdown_in_delay_slot = false;
     }
 
@@ -1874,7 +1874,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
         g_codegeni.loop_countdown_in_delay_slot = true;
         begin_instruction_cop1_state();
-        emit_instruction(R4300::identify_opcode(g_recomp.src));
+        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
         g_codegeni.loop_countdown_in_delay_slot = false;
     }
     write_back_registers_for_call();
