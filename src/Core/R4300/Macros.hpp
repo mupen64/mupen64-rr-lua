@@ -381,12 +381,8 @@ inline int32_t check_cop1_unusable()
     return 1;
 }
 
-#if defined(_M_X64) || defined(__x86_64__)
 // A full page starts with 1024 five-byte calls and a shared footer.
 inline constexpr int CODE_BLOCK_SIZE = 8192;
-#else
-inline constexpr int CODE_BLOCK_SIZE = 81920;
-#endif
 inline constexpr int JUMP_TABLE_SIZE = 1000;
 
 #if defined(_M_X64) || defined(__x86_64__)
@@ -398,7 +394,7 @@ constexpr int32_t MUP_ROUND_FLOOR = FE_DOWNWARD;
 
 #else
 
-// The 32-bit recompiler loads these words directly with FLDCW.
+// x87 control words, which set_rounding loads with FLDCW.
 constexpr int32_t MUP_ROUND_TRUNC = 0xE3F;
 constexpr int32_t MUP_ROUND_NEAREST = 0x23F;
 constexpr int32_t MUP_ROUND_CEIL = 0xA3F;
@@ -469,7 +465,7 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
     }
     std::memcpy(dest, &result, sizeof(result));
 #elif defined(_MSC_VER)
-    // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
+    // x86-32 has no SSE conversion to int64, and set_rounding only affects the x87.
     if constexpr (Mode != use_current_rounding) set_rounding(Mode);
     if constexpr (single)
     {
@@ -503,7 +499,7 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
         }
     }
 #else
-    // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
+    // x86-32 has no SSE conversion to int64, and set_rounding only affects the x87.
     if constexpr (Mode != use_current_rounding) set_rounding(Mode);
     if constexpr (single)
     {

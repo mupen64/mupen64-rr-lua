@@ -760,14 +760,18 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Enum,
         .group_id = core_group.id,
         .name = "Type",
-        .tooltip =
-            "The core type to utilize for emulation.\nInterpreter - Slow and relatively accurate\nDynamic Recompiler "
-            "- Fast, possibly less accurate, and only for x86 processors\nPure Interpreter - Very slow and accurate",
+        .tooltip = "The core type to utilize for emulation.\nInterpreter - Slow and relatively accurate\n"
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+                   "Dynamic Recompiler - Fast, possibly less accurate\n"
+#endif
+                   "Pure Interpreter - Very slow and accurate",
         GENPROPS(int32_t, core.core_type),
         .possible_values =
             {
                 std::make_pair("Interpreter", 0),
+#ifdef MUPEN64RR_ENABLE_DYNAREC
                 std::make_pair("Dynamic Recompiler", 1),
+#endif
                 std::make_pair("Pure Interpreter", 2),
             },
         .get_readonly_reason = readonly_when_emu_running,
@@ -888,6 +892,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Whether to delay audio interrupts.",
         GENPROPS(bool, core.is_audio_delay_enabled),
     });
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
@@ -905,6 +910,7 @@ std::vector<OptionGroup> get_static_option_groups()
         GENPROPS(bool, core.c_eq_s_nan_accurate),
         .get_readonly_reason = readonly_when_emu_running,
     });
+#endif
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,

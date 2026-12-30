@@ -37,21 +37,4 @@ inline void flush_register_cache(std::span<const int32_t> registers, R4300::prec
         }
     }
 }
-
-inline int32_t least_recently_used_register(
-    std::span<const int32_t> registers, R4300::precomp_instr *const *last_access, int32_t excluded = -1)
-{
-    uintptr_t oldest = UINTPTR_MAX;
-    int32_t result = registers.front();
-    for (const int32_t reg : registers)
-    {
-        const auto access = reinterpret_cast<uintptr_t>(last_access[reg]);
-        if (reg != excluded && access < oldest)
-        {
-            oldest = access;
-            result = reg;
-        }
-    }
-    return result;
-}
 } // namespace Core::Dynarec

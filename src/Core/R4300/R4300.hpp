@@ -256,6 +256,8 @@ CoreSpeedMode get_effective_speed_mode();
 void set_speed_mode(CoreSpeedMode mode);
 bool get_gs_button();
 void set_gs_button(bool value);
+/** Whether the configured core type is the dynamic recompiler, and it exists in this build. */
+bool uses_dynarec();
 bool is_ceqs_effectively_accurate();
 
 inline void jump_to(uint32_t address)

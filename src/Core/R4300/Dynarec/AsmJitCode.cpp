@@ -19,11 +19,7 @@ namespace Inst = asmjit::x86::Inst;
 
 namespace
 {
-#if defined(_M_X64) || defined(__x86_64__)
 constexpr asmjit::Arch host_arch = asmjit::Arch::kX64;
-#else
-constexpr asmjit::Arch host_arch = asmjit::Arch::kX86;
-#endif
 
 AsmJitCode *g_active_code{};
 std::optional<AsmJitCode> g_block_code;

@@ -39,14 +39,6 @@ template <typename Assembler> asmjit::Label new_label(Assembler &assembler)
         return assembler.newLabel();
 }
 
-template <typename Assembler> void rewind_encoder(Assembler &assembler)
-{
-    if constexpr (requires { assembler.set_offset(0); })
-        check_asmjit(assembler.set_offset(0));
-    else
-        check_asmjit(assembler.setOffset(0));
-}
-
 template <typename Assembler> unsigned char *encoder_data(Assembler &assembler)
 {
     if constexpr (requires { assembler.buffer_data(); })

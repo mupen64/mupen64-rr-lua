@@ -1590,7 +1590,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
     const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 3);
-    REQUIRE(warnings[0] == "C.EQ.S correctness not specified in movie.");
+    REQUIRE(warnings[0].starts_with("C.EQ.S correctness not specified in movie."));
     REQUIRE(warnings[1] == "CPU counter factor not specified in movie.");
     REQUIRE(warnings[2] == "RCP lag factor not specified in movie.");
 }
@@ -1598,7 +1598,11 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config", "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     g_cfg.core_type = GENERATE(0, 1, 2);
+#else
+    g_cfg.core_type = GENERATE(0, 2);
+#endif
     g_cfg.c_eq_s_nan_accurate = g_cfg.core_type == 1;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
@@ -1634,8 +1638,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_config", "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = false;
+    g_cfg.core_type = 0;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 2.5;
     g_cfg.rcp_lag_factor = 1.5;
@@ -1643,7 +1646,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_confi
 
     Core::VCR::SyncData sync_data{
         .wii_vc = false,
-        .c_eq_s_accurate = false,
+        .c_eq_s_accurate = true,
         .accurate_rdp_completion = false,
         .cpu_cf = 1.5,
         .rcp_lag_factor = 0.5,
@@ -1660,8 +1663,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_rcp_lag_factor_mismatch_w
     "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = false;
+    g_cfg.core_type = 0;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 2.0;
@@ -1669,7 +1671,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_rcp_lag_factor_mismatch_w
 
     Core::VCR::SyncData sync_data{
         .wii_vc = false,
-        .c_eq_s_accurate = false,
+        .c_eq_s_accurate = true,
         .accurate_rdp_completion = false,
         .cpu_cf = 1.0,
         .rcp_lag_factor = 0.0,

@@ -12,7 +12,6 @@
 #include <R4300/Macros.hpp>
 #include <R4300/R4300.hpp>
 
-#if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
@@ -22,10 +21,6 @@
 #include <csignal>
 #include <sys/mman.h>
 #endif
-#elif defined(_M_IX86) || defined(__i386__)
-#include <R4300/x86/Assemble.hpp>
-#include <R4300/x86/RegCache.hpp>
-#endif
 
 #include <array>
 #include <cstdlib>
@@ -33,7 +28,6 @@
 
 namespace Core::Dynarec
 {
-#if defined(_M_X64) || defined(__x86_64__)
 namespace
 {
 constexpr size_t rdram_page_size = 0x1000;
@@ -125,7 +119,6 @@ void ensure_rdram_fault_handler()
     g_fault_handler_installed = true;
 }
 } // namespace
-#endif
 
 RecompState g_recomp;
 DynarecState g_state;
@@ -171,27 +164,8 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     init_assembler(nullptr, 0);
     init_cache(block.block);
 
-#if defined(_M_X64) || defined(__x86_64__)
     const auto stub_size = emit_not_compiled_stubs(block.block, length);
     for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
-#else
-    static int32_t stub_code_length = 0;
-    if (new_block)
-    {
-        for (int32_t i = 0; i < length; ++i)
-        {
-            g_recomp.dst = &block.block[i];
-            emit_not_compiled();
-        }
-        stub_code_length = g_state.assembler.code_length;
-    }
-    else
-    {
-        g_state.assembler.code_length = stub_code_length;
-        const auto stub_size = length ? stub_code_length / length : 0;
-        for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
-    }
-#endif
 
     for (int32_t i = 0; i < length; ++i) block.block[i].entry_addr = block.block[i].local_addr;
 
@@ -200,14 +174,12 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
     finish_assembler(&block.jumps_table, &block.jumps_number);
-#if defined(_M_X64) || defined(__x86_64__)
     if (perf_map_enabled())
     {
         perf_map_record_in_buffer(block.code, 0, static_cast<size_t>(block.code_length),
             std::format("dynarec_not_compiled_stubs_{:08x}", static_cast<uint32_t>(block.start)));
         perf_map_flush();
     }
-#endif
     g_params->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
         block.start, length, block.code_length, block.max_code_length));
 }
@@ -222,37 +194,28 @@ void begin_block(
     init_assembler(block.jumps_table, block.jumps_number);
     init_cache(block.block + start);
     begin_asmjit_block();
-#if defined(_M_X64) || defined(__x86_64__)
     analyze_block_liveness(source, block, start, end);
     analyze_block_coalesced_counts(source, block, start, end);
-#endif
 }
 
 void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
 {
-#if defined(_M_X64) || defined(__x86_64__)
     resolve_fallthrough(instruction.addr);
-#endif
     g_recomp.dst = &instruction;
     g_recomp.src = word;
     instruction.local_addr = current_code_length();
-#if defined(_M_X64) || defined(__x86_64__)
     if (perf_map_enabled()) instruction.src = word;
     begin_instruction_cop1_state();
     record_entry_dirty_registers();
     begin_coalesced_instruction(instruction);
-#endif
 }
 
 void begin_delay_slot_instruction()
 {
-#if defined(_M_X64) || defined(__x86_64__)
     if (perf_map_enabled() && g_recomp.dst) g_recomp.dst->src = g_recomp.src;
     begin_instruction_cop1_state();
-#endif
 }
 
-#if defined(_M_X64) || defined(__x86_64__)
 void emit_standalone_delay_slot(R4300::precomp_instr &instruction, uint32_t word, R4300::InstructionOpcode opcode)
 {
     init_cache(&instruction);
@@ -262,13 +225,10 @@ void emit_standalone_delay_slot(R4300::precomp_instr &instruction, uint32_t word
     emit_coalesced_run_entry(instruction.addr + 4);
     jmp(instruction.addr + 4);
 }
-#endif
 
 void emit_block_end(R4300::precomp_instr &instruction)
 {
-#if defined(_M_X64) || defined(__x86_64__)
     resolve_fallthrough(instruction.addr);
-#endif
     g_recomp.dst = &instruction;
     instruction.local_addr = current_code_length();
     emit_fin_block();
@@ -276,16 +236,12 @@ void emit_block_end(R4300::precomp_instr &instruction)
 
 void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots)
 {
-#if defined(_M_X64) || defined(__x86_64__)
     clear_block_liveness();
-#endif
     free_all_registers();
     const auto previous_length = block.code_length;
     const auto body_end = current_code_length();
     finalize_code(block.block, start, end, &block);
-#if defined(_M_X64) || defined(__x86_64__)
     clear_block_coalesced_counts();
-#endif
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
     finish_assembler(&block.jumps_table, &block.jumps_number);
@@ -300,9 +256,8 @@ void flush_registers()
     free_all_registers();
 }
 
-void protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
+void protect_rdram_page(uint32_t guest_addr)
 {
-#if defined(_M_X64) || defined(__x86_64__)
     if ((guest_addr & 0xDF800000u) != 0x80000000u) return;
 
     const auto page_idx = static_cast<size_t>((guest_addr & 0x7FF000u) >> 12);
@@ -318,12 +273,10 @@ void protect_rdram_page([[maybe_unused]] uint32_t guest_addr)
 #endif
     g_rdram_protected[page_idx] = true;
     g_any_rdram_protected = true;
-#endif
 }
 
-void invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
+void invalidate_rdram_page(uint32_t guest_addr)
 {
-#if defined(_M_X64) || defined(__x86_64__)
     if ((guest_addr & 0xDF800000u) == 0x80000000u)
     {
         const auto page_idx = static_cast<size_t>((guest_addr & 0x7FF000u) >> 12);
@@ -343,12 +296,10 @@ void invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
         R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
     }
     invalidate_jump_cache();
-#endif
 }
 
 void unprotect_all_rdram()
 {
-#if defined(_M_X64) || defined(__x86_64__)
     if (!g_any_rdram_protected) return;
 #ifdef _WIN32
     DWORD old_protect{};
@@ -358,14 +309,11 @@ void unprotect_all_rdram()
 #endif
     g_rdram_protected.fill(false);
     g_any_rdram_protected = false;
-#endif
 }
 
 void free_blocks()
 {
-#if defined(_M_X64) || defined(__x86_64__)
     unprotect_all_rdram();
     invalidate_jump_cache();
-#endif
 }
 } // namespace Core::Dynarec

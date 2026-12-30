@@ -10,24 +10,19 @@
 
 namespace Core::R4300
 {
-// The interpreters and dynarecs share these records. Keep their per-host
-// layout independent of the assembler and code generation interfaces.
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+// The interpreters and the dynarec share these records. Keep their layout
+// independent of the assembler and code generation interfaces.
 struct reg_cache_struct
 {
-#if defined(_M_X64) || defined(__x86_64__)
     static constexpr int32_t register_count = 9;
     static constexpr int32_t xmm_register_count = 12;
     int64_t *needed_registers[register_count]; // One full guest value per cached host register.
     uint8_t needed_xmm[xmm_register_count];    // 0=none, 1..32=single(0..31), 33..64=double(0..31)
     inline int64_t *&needed_register(int32_t host);
-#elif defined(_M_IX86) || defined(__i386__)
-    void *needed_registers[8];
-    void *&needed_register(int32_t host) { return needed_registers[host]; }
-#endif
-#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
     bool need_cop1_check;
-#endif
 };
+#endif
 
 struct precomp_instr
 {
@@ -77,7 +72,9 @@ struct precomp_instr
     // Offset of the code for entering the block at this instruction, which loads these registers first.
     uint32_t entry_addr;
     uint32_t src;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     reg_cache_struct reg_cache_infos;
+#endif
     void (*s_ops)();
 };
 

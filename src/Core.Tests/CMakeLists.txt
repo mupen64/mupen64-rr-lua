@@ -36,9 +36,6 @@ target_link_libraries(Mupen64RR_Core_Tests PRIVATE
     Mupen64RR_Core__TestIncludes
     Mupen64RR_Plugins_TASRSP
 )
-if (MUPEN64RR_ENABLE_DYNAREC)
-    target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_ENABLE_DYNAREC")
-endif()
 if (MUPEN64RR_NEMU64_TEST_ROM)
     target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_NEMU64_TEST_ROM=\"${MUPEN64RR_NEMU64_TEST_ROM}\"")
 endif()

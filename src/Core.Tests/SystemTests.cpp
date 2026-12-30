@@ -70,17 +70,11 @@ constexpr SyncSetting kSyncSettings[] = {
 };
 constexpr uint32_t kSyncSettingCombinations = 1u << std::size(kSyncSettings);
 
-#if defined(_M_X64) || defined(__x86_64__)
-#define DYNAREC_NAME "Dynarec x64"
-#else
-#define DYNAREC_NAME "Dynarec x86"
-#endif
-
 constexpr CoreMode kCoreModes[] = {
     {"Cached Interpreter", 0},
     {"Pure Interpreter", 2},
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
-    {DYNAREC_NAME, 1},
+    {"Dynarec x64", 1},
 #endif
 };
 

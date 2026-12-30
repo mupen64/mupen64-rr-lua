@@ -38,27 +38,11 @@ static std::mutex page_size_map_lock;
 static std::unordered_map<void *, size_t> page_alloc_sizes;
 #endif
 
-// Buffers that have been superseded by realloc_exec but cannot be freed yet because
-// emitted code may still contain absolute pointers into them (jump targets, call
-// destinations, thunks). They are freed en masse when the emulator core shuts down.
-// This is safe because:
-//  - Each buffer is small (typically 80KB-128KB)
-//  - The number of superseded buffers is bounded by the number of block recompilations
-//  - Old code from a superseded buffer is never entered: once a block is recompiled,
-//    all execution paths redirect to the new buffer
-static std::vector<void *> deferred_free_list;
-static std::mutex deferred_free_mutex;
-
 namespace
 {
 constexpr size_t code_slab_size = 1024 * 1024;
 constexpr size_t code_alignment = 16;
 constexpr size_t slab_alignment = 64 * 1024;
-#if defined(_M_X64) || defined(__x86_64__)
-constexpr bool use_code_arena = true;
-#else
-constexpr bool use_code_arena = false;
-#endif
 
 using ExecutableMapping = std::unique_ptr<unsigned char, decltype([](unsigned char *ptr) { free_exec(ptr); })>;
 
@@ -96,8 +80,6 @@ unsigned char *alloc_code_range(size_t size)
 
 unsigned char *alloc_dynarec_code(size_t size)
 {
-    if constexpr (!use_code_arena) return static_cast<unsigned char *>(malloc_exec(size));
-
     auto *code = alloc_code_range(size);
     if (code)
     {
@@ -136,13 +118,7 @@ unsigned char *grow_dynarec_code(unsigned char *ptr, size_t oldsize, size_t news
         return code;
     }
 
-    return static_cast<unsigned char *>(realloc_exec(ptr, oldsize, newsize));
-}
-
-void free_dynarec_code(unsigned char *ptr)
-{
-    if constexpr (!use_code_arena)
-        if (ptr) free_exec(ptr);
+    return nullptr;
 }
 
 DynarecCodeArenaStats release_dynarec_code_arena()
@@ -204,28 +180,6 @@ void release(void *ptr)
     free_exec(ptr);
 }
 
-void *realloc_exec(void *ptr, size_t oldsize, size_t newsize)
-{
-    void *block = malloc_exec(newsize);
-    if (block != NULL)
-    {
-        size_t copysize;
-        copysize = (oldsize < newsize) ? oldsize : newsize;
-        memcpy(block, ptr, copysize);
-    }
-    // DO NOT free the old buffer here. Emitted code (thunks, wrappers, call
-    // targets) may contain absolute pointers computed against the *old* base
-    // address. Freeing the old buffer would decommit those pages, and subsequent
-    // execution through those pointers would hit non-executable memory.
-    //
-    // Instead, defer the free until core shutdown.
-    {
-        std::scoped_lock lock(deferred_free_mutex);
-        deferred_free_list.push_back(ptr);
-    }
-    return block;
-}
-
 void free_exec(void *ptr)
 {
 #ifdef _WIN32
@@ -245,17 +199,5 @@ void free_exec(void *ptr)
 #else
 #error "free_exec not implemented for this platform"
 #endif
-}
-
-void free_all_deferred_exec_buffers()
-{
-    std::scoped_lock lock(deferred_free_mutex);
-
-    for (void *ptr : deferred_free_list)
-    {
-        free_exec(ptr);
-    }
-    deferred_free_list.clear();
-    deferred_free_list.shrink_to_fit();
 }
 } // namespace Core::Alloc

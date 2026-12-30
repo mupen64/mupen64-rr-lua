@@ -384,6 +384,11 @@ static void config_patch(Config &cfg)
         cfg.rombrowser_column_widths = AppConfig::default_config().rombrowser_column_widths;
     }
 
+#ifndef MUPEN64RR_ENABLE_DYNAREC
+    // The config can come from a build that has the dynamic recompiler.
+    if (cfg.core.core_type == 1) cfg.core.core_type = 0;
+#endif
+
     // Causes too many issues
     if (cfg.core.seek_savestate_interval == 1)
     {

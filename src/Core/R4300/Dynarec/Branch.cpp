@@ -35,48 +35,10 @@ template <void (*Fallback)(), void (*...Emit)()> static void emit_branch()
 
 template <void (*Fallback)(), LocalBranchKind Kind, bool Likely> static void emit_local_branch_op()
 {
-#if defined(_M_X64) || defined(__x86_64__)
     if (can_compile_jump())
         emit_local_branch(Kind, Likely);
     else
         emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
-#else
-    auto emit_cmp = [] {
-        if constexpr (Kind == LocalBranchKind::Eq)
-            emit_beq_test();
-        else if constexpr (Kind == LocalBranchKind::Ne)
-            emit_bne_test();
-        else if constexpr (Kind == LocalBranchKind::LtZero)
-            emit_bltz_test();
-        else if constexpr (Kind == LocalBranchKind::GeZero)
-            emit_bgez_test();
-        else if constexpr (Kind == LocalBranchKind::LeZero)
-            emit_blez_test();
-        else if constexpr (Kind == LocalBranchKind::GtZero)
-            emit_bgtz_test();
-        else if constexpr (Kind == LocalBranchKind::Bc1f)
-            emit_bc1f_test();
-        else if constexpr (Kind == LocalBranchKind::Bc1t)
-            emit_bc1t_test();
-    };
-    if (!can_compile_jump())
-    {
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(Fallback), 1);
-        return;
-    }
-    if constexpr (Kind == LocalBranchKind::Bc1f || Kind == LocalBranchKind::Bc1t) emit_check_cop1_unusable();
-    emit_cmp();
-    if constexpr (Likely)
-    {
-        flush_registers();
-        emit_likely_branch_test();
-    }
-    else
-    {
-        emit_delay_slot();
-        emit_branch_test();
-    }
-#endif
 }
 
 void emit_bc1f()

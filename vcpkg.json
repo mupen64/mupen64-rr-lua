@@ -6,7 +6,7 @@
     },
     {
       "name": "asmjit",
-      "platform": "x64 | x86"
+      "platform": "x64"
     },
     "catch2",
     "libdeflate",

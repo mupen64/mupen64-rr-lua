@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+#ifdef MUPEN64RR_ENABLE_DYNAREC
 
 #include "Common.hpp"
 #include "Core/API.hpp"

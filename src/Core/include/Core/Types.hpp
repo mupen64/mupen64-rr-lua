@@ -223,10 +223,14 @@ struct CoreCfg
     /// The currently selected core type
     /// <para/>
     /// 0 - Cached Interpreter
-    /// 1 - Dynamic Recompiler
+    /// 1 - Dynamic Recompiler (treated as 0 in builds without `MUPEN64RR_ENABLE_DYNAREC`)
     /// 2 - Pure Interpreter
     /// </summary>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     int32_t core_type = 1;
+#else
+    int32_t core_type = 0;
+#endif
 
     /// <summary>
     /// The target FPS modifier as a percentage

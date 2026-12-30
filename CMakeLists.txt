@@ -14,9 +14,14 @@ project(mupen64-rr
 # Options
 # ===========================================
 
-# The dynarec only supports x86 and x86_64; building for any other
-# architecture (e.g. ARM64) errors out (see src/Core/CMakeLists.txt).
-set(MUPEN64RR_ENABLE_DYNAREC ON CACHE BOOL "If on, enables the dynamic recompiler.")
+# The dynarec only supports x86_64, other architectures always build without it.
+set(MUPEN64RR_ENABLE_DYNAREC ON CACHE BOOL "If on, enables the dynamic recompiler (x86_64 only).")
+# With Clang, the compile triplet determines the architecture instead of CMAKE_SYSTEM_PROCESSOR.
+if(MUPEN64RR_ENABLE_DYNAREC AND NOT (CMAKE_SIZEOF_VOID_P EQUAL 8
+    AND "${CMAKE_C_COMPILER_TARGET} ${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(amd64|x86_64)-| (AMD64|amd64|x86_64)$"))
+    message(STATUS "The dynamic recompiler only supports x86_64, building without it")
+    set(MUPEN64RR_ENABLE_DYNAREC OFF)
+endif()
 
 # The Windows view can, of course, only be compiled on Windows.
 # This is in place to allow future frontends to be written separately.

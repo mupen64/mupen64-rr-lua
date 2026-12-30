@@ -45,7 +45,7 @@ sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter
 
 Find equivalent packages for your distro as needed.
 
-With the dynarec enabled, CMake also needs the AsmJit development package (`libasmjit-dev` on Ubuntu or `asmjit-devel` on Fedora). For a local AsmJit installation, add its prefix to `CMAKE_PREFIX_PATH`.
+With the dynarec enabled (x86_64 only), CMake also needs the AsmJit development package (`libasmjit-dev` on Ubuntu or `asmjit-devel` on Fedora). For a local AsmJit installation, add its prefix to `CMAKE_PREFIX_PATH`.
 
 ### vcpkg + manual Qt install
 

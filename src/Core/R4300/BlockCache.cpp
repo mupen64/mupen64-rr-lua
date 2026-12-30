@@ -17,9 +17,7 @@
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
 #include <R4300/Dynarec/Codegen.hpp>
-#if defined(_M_X64) || defined(__x86_64__)
 #include <R4300/x86_64/Assemble.hpp>
-#endif
 #endif
 
 #include <algorithm>
@@ -134,7 +132,7 @@ bool can_leave_page(const precomp_block &block)
 // Whether branches can target the part of a block that lies in other pages.
 static bool has_local_code_in_other_pages()
 {
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     return g_state.dynacore != 0;
 #else
     return false;
@@ -186,7 +184,7 @@ bool is_local_address(const precomp_block &block, uint32_t addr)
 static void invalidate_block(uint32_t page)
 {
     g_state.invalid_code[page] = 1;
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     // Code only notices changes when it leaves its block, which it no longer does at the end of the page.
     auto *block = g_state.blocks[page];
     if (g_state.dynacore && block && block->code_end > block->end) Dynarec::redirect_local_jumps(*block);
@@ -264,7 +262,7 @@ void init_block(precomp_block &block)
     {
         auto &instruction = block.block[i];
         if (new_block) instruction.addr = block.start + i * 4;
-#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+#ifdef MUPEN64RR_ENABLE_DYNAREC
         instruction.reg_cache_infos.need_cop1_check = false;
 #endif
         instruction.ops = NOTCOMPILED;
@@ -342,7 +340,6 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     const bool emit_code = g_state.dynacore != 0;
     if (emit_code) Dynarec::begin_block(*block, start, end, source);
-#if defined(_M_X64) || defined(__x86_64__)
     // Branches contain a copy of their delay slot. The copies for entering it on its own are rarely used, so they get
     // emitted after the rest of the code, which lets branches fall through to the instruction after their delay slot.
     struct StandaloneDelaySlot
@@ -352,7 +349,6 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
     };
     std::vector<StandaloneDelaySlot> standalone_delay_slots;
     const precomp_instr *last_delay_slot = nullptr;
-#endif
 #endif
 
     int32_t i = start;
@@ -368,20 +364,17 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 
         const bool delay_slot_nop = source[i + 1] == 0;
         instruction.addr = block->start + i * 4;
-#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+#ifdef MUPEN64RR_ENABLE_DYNAREC
         instruction.reg_cache_infos.need_cop1_check = false;
 #endif
         const auto opcode = prepare_instruction(instruction, source[i], *block, delay_slot_nop);
         auto *trace_instruction = &instruction;
         uint32_t trace_word = source[i];
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        bool emit_later = false;
-#if defined(_M_X64) || defined(__x86_64__)
-        emit_later = &instruction == last_delay_slot && is_standalone_delay_slot(opcode);
+        const bool emit_later = &instruction == last_delay_slot && is_standalone_delay_slot(opcode);
         // Runs already have an entry for every instruction inside of them.
         if (emit_later && !Dynarec::is_coalesced_interior_instruction(instruction.addr))
             standalone_delay_slots.push_back({i, opcode});
-#endif
         if (emit_code && !emit_later)
         {
             g_delay_slot.source = source + i;
@@ -392,9 +385,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
             // A branch emitter can advance the active instruction to its delay slot.
             trace_instruction = Dynarec::g_recomp.dst;
             trace_word = Dynarec::g_recomp.src;
-#if defined(_M_X64) || defined(__x86_64__)
             if (trace_instruction != &instruction) last_delay_slot = trace_instruction;
-#endif
         }
 #else
         (void)opcode;
@@ -427,7 +418,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
         const auto add_block_end = [&](int32_t index) {
             auto &instruction = block->block[index];
             instruction.addr = block->start + index * 4;
-#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
+#ifdef MUPEN64RR_ENABLE_DYNAREC
             instruction.reg_cache_infos.need_cop1_check = false;
 #endif
             instruction.ops = FIN_BLOCK;
@@ -440,10 +431,8 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     else if (emit_code)
         Dynarec::emit_link_subblock();
-#if defined(_M_X64) || defined(__x86_64__)
     for (const auto &[index, opcode] : standalone_delay_slots)
         Dynarec::emit_standalone_delay_slot(block->block[index], source[index], opcode);
-#endif
     if (emit_code) Dynarec::finish_block(*block, addr, start, i, guest_slots);
 #endif
 }
@@ -462,7 +451,6 @@ void free_blocks()
                 Alloc::release(g_state.blocks[i]->block);
                 g_state.blocks[i]->block = NULL;
             }
-            Alloc::free_dynarec_code(g_state.blocks[i]->code);
             if (g_state.blocks[i]->jumps_table)
             {
                 free(g_state.blocks[i]->jumps_table);
@@ -480,11 +468,6 @@ void free_blocks()
             arena.slabs, arena.mapped_bytes, arena.block_buffers, arena.live_bytes, arena.retired_bytes,
             arena.in_place_growths, arena.relocations));
     }
-
-    // Free any buffers that were superseded by realloc_exec but kept alive
-    // because emitted code might still reference them. Safe now that no
-    // dynarec code is executing.
-    Alloc::free_all_deferred_exec_buffers();
 }
 
 static uint32_t block_physical_address(uint32_t addr)
@@ -560,9 +543,7 @@ void compile_delay_slot()
     g_recomp.src = *++R4300::g_delay_slot.source;
     auto &instruction = *++g_recomp.dst;
     instruction.addr = (g_recomp.dst - 1)->addr + 4;
-#if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
     instruction.reg_cache_infos.need_cop1_check = false;
-#endif
     auto opcode = R4300::decode_instruction(instruction, g_recomp.src);
     R4300::g_delay_slot.standalone = R4300::is_standalone_delay_slot(opcode);
     if (R4300::is_jump(opcode))

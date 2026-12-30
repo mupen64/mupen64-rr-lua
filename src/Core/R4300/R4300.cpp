@@ -98,10 +98,18 @@ static inline void check_memory()
     }
 }
 
+bool uses_dynarec()
+{
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    return g_params->cfg->core_type == 1;
+#else
+    return false;
+#endif
+}
+
 bool is_ceqs_effectively_accurate()
 {
-    if (g_params->cfg->core_type != 1) return true;
-    return g_params->cfg->c_eq_s_nan_accurate;
+    return !uses_dynarec() || g_params->cfg->c_eq_s_nan_accurate;
 }
 
 static std::filesystem::path get_save_path(const std::string_view extension)
@@ -2146,10 +2154,6 @@ void core_start()
 
     switch (g_state.dynacore)
     {
-#if !defined(MUPEN64RR_ENABLE_DYNAREC)
-    case 1:
-        g_params->log_info("dynarec is disabled, switching to cached interpreter");
-#endif
     case 0:
         CachedInterp::run();
         break;
@@ -2255,11 +2259,10 @@ void emu_thread(std::stop_token stop_token)
 
         const uint32_t core_type = g_params->cfg->core_type;
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        constexpr uint8_t default_core_type = 1;
+        g_state.dynacore = core_type <= 2 ? static_cast<uint8_t>(core_type) : 1;
 #else
-        constexpr uint8_t default_core_type = 0;
+        g_state.dynacore = core_type == 2 ? 2 : 0;
 #endif
-        g_state.dynacore = core_type <= 2 ? static_cast<uint8_t>(core_type) : default_core_type;
 
         g_params->callbacks.emu_launched_changed(true);
         g_params->callbacks.emu_starting_changed(false);
