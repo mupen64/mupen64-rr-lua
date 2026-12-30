@@ -523,4 +523,19 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
 #endif
     if constexpr (Mode != use_current_rounding) set_rounding();
 }
+
+// Runs the delay slot of a branch in the cached interpreter. If it jumped elsewhere, the branch gets abandoned, like
+// when exceptions occur. COMPAT: On hardware, the jump in the delay slot also uses the first instruction at the target
+// of the branch as its own delay slot. SM64 and its decomp hacks don't have jumps in delay slots.
+inline void run_delay_slot()
+{
+    const auto *next = g_state.PC + 1;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
+    if (g_state.PC == next || g_state.skip_jump || g_state.beq_ignore_jmp) [[likely]]
+        return;
+
+    g_state.skip_jump = g_state.PC->addr;
+    g_state.next_interrupt = 0;
+}
 } // namespace Core::R4300

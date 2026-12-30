@@ -79,6 +79,10 @@ constexpr uint32_t JR(uint8_t rs)
 {
     return mips_r(0, rs, 0, 0, 0, 0x08);
 }
+constexpr uint32_t J(uint32_t target)
+{
+    return (0x02u << 26) | ((target >> 2) & 0x03FFFFFF);
+}
 constexpr uint32_t JALR(uint8_t rd, uint8_t rs)
 {
     return mips_r(0, rs, 0, rd, 0, 0x09);
@@ -1725,6 +1729,31 @@ TEST_CASE("ERET in a delay slot takes precedence over the branch", "[dynarec]")
     const auto result = env.run_once({{kEntryAddr, code}, {return_addr, returned}}, tcfg, engine);
     CHECK(result.reg[9] == 0);
     CHECK(result.reg[10] == 2);
+}
+
+TEST_CASE("Cached interpreter follows a jump in the delay slot of another jump", "[dynarec]")
+{
+    constexpr uint32_t outer_target = kEntryAddr + 0x400;
+    constexpr uint32_t inner_target = 0x80002800u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const uint32_t outer = GENERATE(J(outer_target), JR(8));
+    const std::vector<uint32_t> code = {
+        LUI(8, outer_target >> 16),
+        ORI(8, 8, outer_target & 0xFFFF),
+        outer,
+        J(inner_target),
+        NOP(),
+    };
+    std::vector<uint32_t> wrong = {ADDIU(9, 9, 0x100)};
+    append_halt(wrong, outer_target);
+    std::vector<uint32_t> right = {ADDIU(9, 9, 1)};
+    append_halt(right, inner_target);
+
+    CAPTURE(outer);
+    const auto result = env.run_once(
+        {{kEntryAddr, code}, {outer_target, wrong}, {inner_target, right}}, tcfg, ExecEngine::CachedInterp);
+    CHECK(result.reg[9] == 1);
 }
 
 TEST_CASE("signaling float comparisons with a NaN jump to the exception handler", "[dynarec][fpu]")

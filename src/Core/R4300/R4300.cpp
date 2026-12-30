@@ -310,8 +310,7 @@ void FIN_BLOCK()
 void J()
 {
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
@@ -327,8 +326,7 @@ void J_OUT()
 {
     g_state.jump_target = (g_state.PC->addr & 0xF0000000) | (g_state.PC->f.j.inst_index << 2);
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump) jump_to(g_state.jump_target);
@@ -352,8 +350,7 @@ void JAL()
     // The delay slot already sees the new link register.
     g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
@@ -371,8 +368,7 @@ void JAL_OUT()
     g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.jump_target = (g_state.PC->addr & 0xF0000000) | (g_state.PC->f.j.inst_index << 2);
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump) jump_to(g_state.jump_target);
@@ -396,8 +392,7 @@ void BEQ()
     g_state.local_rs = irs();
     g_state.local_rt = irt();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (g_state.local_rs == g_state.local_rt && !g_state.skip_jump && !g_state.beq_ignore_jmp)
@@ -412,8 +407,7 @@ void BEQ_OUT()
     g_state.local_rt = irt();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs == g_state.local_rt)
@@ -443,8 +437,7 @@ void BNE()
     g_state.local_rs = irs();
     g_state.local_rt = irt();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (g_state.local_rs != g_state.local_rt && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -458,8 +451,7 @@ void BNE_OUT()
     g_state.local_rt = irt();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs != g_state.local_rt)
@@ -488,8 +480,7 @@ void BLEZ()
 {
     g_state.local_rs = irs();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (g_state.local_rs <= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -502,8 +493,7 @@ void BLEZ_OUT()
     g_state.local_rs = irs();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs <= 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -531,8 +521,7 @@ void BGTZ()
 {
     g_state.local_rs = irs();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (g_state.local_rs > 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -545,8 +534,7 @@ void BGTZ_OUT()
     g_state.local_rs = irs();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs > 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -637,8 +625,7 @@ void BEQL()
     if (irs() == irt())
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -658,8 +645,7 @@ void BEQL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -694,8 +680,7 @@ void BNEL()
     if (irs() != irt())
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -715,8 +700,7 @@ void BNEL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -751,8 +735,7 @@ void BLEZL()
     if (irs() <= 0)
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -772,8 +755,7 @@ void BLEZL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -808,8 +790,7 @@ void BGTZL()
     if (irs() > 0)
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
@@ -829,8 +810,7 @@ void BGTZL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
