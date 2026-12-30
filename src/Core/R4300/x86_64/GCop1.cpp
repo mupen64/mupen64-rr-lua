@@ -202,80 +202,56 @@ static inline bool emit_float_exception_fallback(void (*op)())
 
 // CTC1 ported to native JIT: writes FCR31 + sets the SSE rounding mode (MXCSR), the x64
 // analogue of x86's fldcw path. (Was interpreted only because the old #else used x87 fldcw.)
-// #define INTERPRET_CTC1
 
 void emit_mfc1()
 {
     auto &a = assembler();
-#ifdef INTERPRET_MFC1
-    emit_interpreter_call((uintptr_t)R4300::MFC1, 0);
-#else
     emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
     const Xmm src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Single);
     const x86::Gp rt = allocate_register_w(g_recomp.dst->f.r.rt);
     a.movd(rt.r32(), src_xmm);
     a.movsxd(rt, rt.r32());
-#endif
 }
 
 void emit_dmfc1()
 {
-#ifdef INTERPRET_DMFC1
-    emit_interpreter_call((uintptr_t)R4300::DMFC1, 0);
-#else
     emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
     const Xmm src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Double);
     const x86::Gp rt = allocate_register_w(g_recomp.dst->f.r.rt);
     assembler().movq(rt, src_xmm);
-#endif
 }
 
 void emit_cfc1()
 {
-#ifdef INTERPRET_CFC1
-    emit_interpreter_call((uintptr_t)R4300::CFC1, 0);
-#else
     emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
     const x86::Gp rt = allocate_register_w(g_recomp.dst->f.r.rt);
     assembler().movsxd(rt, state_mem(g_recomp.dst->f.r.nrd == 31 ? static_cast<void *>(&R4300::g_state.FCR31)
                                                                  : static_cast<void *>(&R4300::g_state.FCR0),
                                4));
-#endif
 }
 
 void emit_mtc1()
 {
-#ifdef INTERPRET_MTC1
-    emit_interpreter_call((uintptr_t)R4300::MTC1, 0);
-#else
     emit_check_cop1_unusable();
     const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Single);
     assembler().movd(dst_xmm, rt.r32());
-#endif
 }
 
 void emit_dmtc1()
 {
-#ifdef INTERPRET_DMTC1
-    emit_interpreter_call((uintptr_t)R4300::DMTC1, 0);
-#else
     emit_check_cop1_unusable();
     const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Double);
     assembler().movq(dst_xmm, rt);
-#endif
 }
 
 void emit_ctc1()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CTC1
-    emit_interpreter_call((uintptr_t)R4300::CTC1, 0);
-#else
     emit_check_cop1_unusable();
 
     if (g_recomp.dst->f.r.nrd != 31) return;
@@ -309,7 +285,6 @@ void emit_ctc1()
     a.jne(slow);
     const SlowPath path{slow};
     emit_slow_path_call(reinterpret_cast<uintptr_t>(R4300::check_fcr31_exception));
-#endif
 }
 
 // COP1 branch conditions
@@ -332,19 +307,7 @@ void emit_bc1t_test()
 
 // SSE emitters for COP1 .S — ADD/SUB/MUL/DIV,
 // ABS/NEG/MOV (bit ops), all C.cond.S compares, CVT_D_S, SQRT, and the float->int
-// conversions (cvt*2si / cvtsi2* / sqrtsd, MXCSR swap for round/ceil/floor). INTERPRET_* left
-// commented out below.
-// #define INTERPRET_SQRT_S
-// #define INTERPRET_ROUND_L_S
-// #define INTERPRET_TRUNC_L_S
-// #define INTERPRET_CEIL_L_S
-// #define INTERPRET_FLOOR_L_S
-// #define INTERPRET_ROUND_W_S
-// #define INTERPRET_TRUNC_W_S
-// #define INTERPRET_CEIL_W_S
-// #define INTERPRET_FLOOR_W_S
-// #define INTERPRET_CVT_W_S
-// #define INTERPRET_CVT_L_S
+// conversions (cvt*2si / cvtsi2* / sqrtsd, MXCSR swap for round/ceil/floor).
 // Signaling C.cond.S compares raise fail_float_input on NaN, gated on float_exception_emulation.
 
 enum class FpComparePred
@@ -455,46 +418,27 @@ template <typename Float> static void emit_binary(asmjit::InstId op)
 
 void emit_add_s()
 {
-#ifdef INTERPRET_ADD_S
-    emit_interpreter_call((uintptr_t)R4300::ADD_S, 0);
-#else
     emit_binary<float>(Inst::kIdAddss);
-#endif
 }
 
 void emit_sub_s()
 {
-#ifdef INTERPRET_SUB_S
-    emit_interpreter_call((uintptr_t)R4300::SUB_S, 0);
-#else
     emit_binary<float>(Inst::kIdSubss);
-#endif
 }
 
 void emit_mul_s()
 {
-#ifdef INTERPRET_MUL_S
-    emit_interpreter_call((uintptr_t)R4300::MUL_S, 0);
-#else
     emit_binary<float>(Inst::kIdMulss);
-#endif
 }
 
 void emit_div_s()
 {
-#ifdef INTERPRET_DIV_S
-    emit_interpreter_call((uintptr_t)R4300::DIV_S, 0);
-#else
     emit_binary<float>(Inst::kIdDivss);
-#endif
 }
 
 void emit_sqrt_s()
 {
     auto &a = assembler();
-#ifdef INTERPRET_SQRT_S
-    emit_interpreter_call((uintptr_t)R4300::SQRT_S, 0);
-#else
     // sqrt in DOUBLE then narrow: interpreter does (float)sqrt((double)fs), not sqrtf.
     emit_check_cop1_unusable();
     const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
@@ -505,24 +449,16 @@ void emit_sqrt_s()
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
     a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<float>(dst_xmm);
-#endif
 }
 
 void emit_abs_s()
 {
-#ifdef INTERPRET_ABS_S
-    emit_interpreter_call((uintptr_t)R4300::ABS_S, 0);
-#else
     emit_check_cop1_unusable();
     gen_sign<float>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, false);
-#endif
 }
 
 void emit_mov_s()
 {
-#ifdef INTERPRET_MOV_S
-    emit_interpreter_call((uintptr_t)R4300::MOV_S, 0);
-#else
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
@@ -530,17 +466,12 @@ void emit_mov_s()
     const Xmm fs_xmm = allocate_fpr(fs, FprWidth::Single);
     const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
     assembler().movaps(dst_xmm, fs_xmm);
-#endif
 }
 
 void emit_neg_s()
 {
-#ifdef INTERPRET_NEG_S
-    emit_interpreter_call((uintptr_t)R4300::NEG_S, 0);
-#else
     emit_check_cop1_unusable();
     gen_sign<float>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, true);
-#endif
 }
 
 static void emit_convert_s_to_int(asmjit::InstId convert, bool word, std::optional<uint32_t> rounding = std::nullopt)
@@ -561,90 +492,55 @@ static void emit_convert_s_to_int(asmjit::InstId convert, bool word, std::option
 
 void emit_round_l_s()
 {
-#ifdef INTERPRET_ROUND_L_S
-    emit_interpreter_call((uintptr_t)R4300::ROUND_L_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::ROUND_L_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, false, 0x0000);
-#endif
 }
 
 void emit_trunc_l_s()
 {
-#ifdef INTERPRET_TRUNC_L_S
-    emit_interpreter_call((uintptr_t)R4300::TRUNC_L_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::TRUNC_L_S)) return;
     emit_convert_s_to_int(Inst::kIdCvttss2si, false);
-#endif
 }
 
 void emit_ceil_l_s()
 {
-#ifdef INTERPRET_CEIL_L_S
-    emit_interpreter_call((uintptr_t)R4300::CEIL_L_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::CEIL_L_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, false, 0x4000);
-#endif
 }
 
 void emit_floor_l_s()
 {
-#ifdef INTERPRET_FLOOR_L_S
-    emit_interpreter_call((uintptr_t)R4300::FLOOR_L_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::FLOOR_L_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, false, 0x2000);
-#endif
 }
 
 void emit_round_w_s()
 {
-#ifdef INTERPRET_ROUND_W_S
-    emit_interpreter_call((uintptr_t)R4300::ROUND_W_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::ROUND_W_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, true, 0x0000);
-#endif
 }
 
 void emit_trunc_w_s()
 {
-#ifdef INTERPRET_TRUNC_W_S
-    emit_interpreter_call((uintptr_t)R4300::TRUNC_W_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::TRUNC_W_S)) return;
     emit_convert_s_to_int(Inst::kIdCvttss2si, true);
-#endif
 }
 
 void emit_ceil_w_s()
 {
-#ifdef INTERPRET_CEIL_W_S
-    emit_interpreter_call((uintptr_t)R4300::CEIL_W_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::CEIL_W_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, true, 0x4000);
-#endif
 }
 
 void emit_floor_w_s()
 {
-#ifdef INTERPRET_FLOOR_W_S
-    emit_interpreter_call((uintptr_t)R4300::FLOOR_W_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::FLOOR_W_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, true, 0x2000);
-#endif
 }
 
 void emit_cvt_d_s()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CVT_D_S
-    emit_interpreter_call((uintptr_t)R4300::CVT_D_S, 0);
-#else
     // float -> double widening (cvtss2sd). No output check (widening is exact).
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
@@ -660,199 +556,116 @@ void emit_cvt_d_s()
     a.cvtss2sd(x86::xmm0, fs_xmm);
     const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
     a.movaps(dst_xmm, x86::xmm0);
-#endif
 }
 
 void emit_cvt_w_s()
 {
-#ifdef INTERPRET_CVT_W_S
-    emit_interpreter_call((uintptr_t)R4300::CVT_W_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::CVT_W_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, true);
-#endif
 }
 
 void emit_cvt_l_s()
 {
-#ifdef INTERPRET_CVT_L_S
-    emit_interpreter_call((uintptr_t)R4300::CVT_L_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::CVT_L_S)) return;
     emit_convert_s_to_int(Inst::kIdCvtss2si, false);
-#endif
 }
 
 void emit_c_f_s()
 {
-#ifdef INTERPRET_C_F_S
-    emit_interpreter_call((uintptr_t)R4300::C_F_S, 0);
-#else
     emit_check_cop1_unusable();
     assembler().and_(state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
-#endif
 }
 
 void emit_c_un_s()
 {
-#ifdef INTERPRET_C_UN_S
-    emit_interpreter_call((uintptr_t)R4300::C_UN_S, 0);
-#else
     emit_ccond_branchless<float>(FpComparePred::Unordered, false);
-#endif
 }
 
 void emit_c_eq_s()
 {
-#ifdef INTERPRET_C_EQ_S
-    emit_interpreter_call((uintptr_t)R4300::C_EQ_S, 0);
-#else
     // COMPAT: On hardware, comparing a NaN is always false. The legacy dynarec treated it as true, so movies recorded
     // with it might desync with the accurate behaviour if the game compares a NaN.
     emit_ccond_branchless<float>(FpComparePred::Equal, g_params->cfg->c_eq_s_nan_accurate != 0);
-#endif
 }
 
 void emit_c_ueq_s()
 {
-#ifdef INTERPRET_C_UEQ_S
-    emit_interpreter_call((uintptr_t)R4300::C_UEQ_S, 0);
-#else
     emit_ccond_branchless<float>(FpComparePred::Equal, false);
-#endif
 }
 
 void emit_c_olt_s()
 {
-#ifdef INTERPRET_C_OLT_S
-    emit_interpreter_call((uintptr_t)R4300::C_OLT_S, 0);
-#else
     emit_ccond_branchless<float>(FpComparePred::Below, true);
-#endif
 }
 
 void emit_c_ult_s()
 {
-#ifdef INTERPRET_C_ULT_S
-    emit_interpreter_call((uintptr_t)R4300::C_ULT_S, 0);
-#else
     emit_ccond_branchless<float>(FpComparePred::Below, false);
-#endif
 }
 
 void emit_c_ole_s()
 {
-#ifdef INTERPRET_C_OLE_S
-    emit_interpreter_call((uintptr_t)R4300::C_OLE_S, 0);
-#else
     emit_ccond_branchless<float>(FpComparePred::BelowEq, true);
-#endif
 }
 
 void emit_c_ule_s()
 {
-#ifdef INTERPRET_C_ULE_S
-    emit_interpreter_call((uintptr_t)R4300::C_ULE_S, 0);
-#else
     emit_ccond_branchless<float>(FpComparePred::BelowEq, false);
-#endif
 }
 
 void emit_c_sf_s()
 {
-#ifdef INTERPRET_C_SF_S
-    emit_interpreter_call((uintptr_t)R4300::C_SF_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_SF_S)) return;
     emit_ccond_sig_clear_s(); // C = 0 (signaling false)
-#endif
 }
 
 void emit_c_ngle_s()
 {
-#ifdef INTERPRET_C_NGLE_S
-    emit_interpreter_call((uintptr_t)R4300::C_NGLE_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGLE_S)) return;
     emit_ccond_sig_clear_s(); // interpreter clears unconditionally (C = 0)
-#endif
 }
 
 void emit_c_seq_s()
 {
-#ifdef INTERPRET_C_SEQ_S
-    emit_interpreter_call((uintptr_t)R4300::C_SEQ_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_SEQ_S)) return;
     emit_ccond_branchless<float>(FpComparePred::Equal, true);
-#endif
 }
 
 void emit_c_ngl_s()
 {
-#ifdef INTERPRET_C_NGL_S
-    emit_interpreter_call((uintptr_t)R4300::C_NGL_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGL_S)) return;
     emit_ccond_branchless<float>(FpComparePred::Equal, true);
-#endif
 }
 
 void emit_c_lt_s()
 {
-#ifdef INTERPRET_C_LT_S
-    emit_interpreter_call((uintptr_t)R4300::C_LT_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_LT_S)) return;
     emit_ccond_branchless<float>(FpComparePred::Below, true);
-#endif
 }
 
 void emit_c_nge_s()
 {
-#ifdef INTERPRET_C_NGE_S
-    emit_interpreter_call((uintptr_t)R4300::C_NGE_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGE_S)) return;
     emit_ccond_branchless<float>(FpComparePred::Below, true);
-#endif
 }
 
 void emit_c_le_s()
 {
-#ifdef INTERPRET_C_LE_S
-    emit_interpreter_call((uintptr_t)R4300::C_LE_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_LE_S)) return;
     emit_ccond_branchless<float>(FpComparePred::BelowEq, true);
-#endif
 }
 
 void emit_c_ngt_s()
 {
-#ifdef INTERPRET_C_NGT_S
-    emit_interpreter_call((uintptr_t)R4300::C_NGT_S, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGT_S)) return;
     emit_ccond_branchless<float>(FpComparePred::BelowEq, true);
-#endif
 }
 
 // Double-precision operations
 
 // SSE emitters for COP1 .D — ADD/SUB/MUL/DIV,
 // SQRT, ABS/NEG/MOV (bit ops), all C.cond.D compares, CVT_S_D, and the float->int
-// conversions (cvt*2si, MXCSR swap for round/ceil/floor). INTERPRET_* left commented out below.
-// #define INTERPRET_ROUND_L_D
-// #define INTERPRET_TRUNC_L_D
-// #define INTERPRET_CEIL_L_D
-// #define INTERPRET_FLOOR_L_D
-// #define INTERPRET_ROUND_W_D
-// #define INTERPRET_TRUNC_W_D
-// #define INTERPRET_CEIL_W_D
-// #define INTERPRET_FLOOR_W_D
-// #define INTERPRET_CVT_W_D
-// #define INTERPRET_CVT_L_D
+// conversions (cvt*2si, MXCSR swap for round/ceil/floor).
 // Signaling C.cond.D compares raise fail_float_input on NaN, gated on float_exception_emulation.
 
 static void emit_ccond_sig_clear_d()
@@ -863,46 +676,27 @@ static void emit_ccond_sig_clear_d()
 
 void emit_add_d()
 {
-#ifdef INTERPRET_ADD_D
-    emit_interpreter_call((uintptr_t)R4300::ADD_D, 0);
-#else
     emit_binary<double>(Inst::kIdAddsd);
-#endif
 }
 
 void emit_sub_d()
 {
-#ifdef INTERPRET_SUB_D
-    emit_interpreter_call((uintptr_t)R4300::SUB_D, 0);
-#else
     emit_binary<double>(Inst::kIdSubsd);
-#endif
 }
 
 void emit_mul_d()
 {
-#ifdef INTERPRET_MUL_D
-    emit_interpreter_call((uintptr_t)R4300::MUL_D, 0);
-#else
     emit_binary<double>(Inst::kIdMulsd);
-#endif
 }
 
 void emit_div_d()
 {
-#ifdef INTERPRET_DIV_D
-    emit_interpreter_call((uintptr_t)R4300::DIV_D, 0);
-#else
     emit_binary<double>(Inst::kIdDivsd);
-#endif
 }
 
 void emit_sqrt_d()
 {
     auto &a = assembler();
-#ifdef INTERPRET_SQRT_D
-    emit_interpreter_call((uintptr_t)R4300::SQRT_D, 0);
-#else
     // sqrt(double) is unambiguously double precision -> sqrtsd (bit-exact).
     emit_check_cop1_unusable();
     const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
@@ -911,24 +705,16 @@ void emit_sqrt_d()
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
     a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<double>(dst_xmm);
-#endif
 }
 
 void emit_abs_d()
 {
-#ifdef INTERPRET_ABS_D
-    emit_interpreter_call((uintptr_t)R4300::ABS_D, 0);
-#else
     emit_check_cop1_unusable();
     gen_sign<double>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, false);
-#endif
 }
 
 void emit_mov_d()
 {
-#ifdef INTERPRET_MOV_D
-    emit_interpreter_call((uintptr_t)R4300::MOV_D, 0);
-#else
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
@@ -936,17 +722,12 @@ void emit_mov_d()
     const Xmm fs_xmm = allocate_fpr(fs, FprWidth::Double);
     const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
     assembler().movaps(dst_xmm, fs_xmm);
-#endif
 }
 
 void emit_neg_d()
 {
-#ifdef INTERPRET_NEG_D
-    emit_interpreter_call((uintptr_t)R4300::NEG_D, 0);
-#else
     emit_check_cop1_unusable();
     gen_sign<double>(g_recomp.dst->f.cf.fs, g_recomp.dst->f.cf.fd, true);
-#endif
 }
 
 static void emit_convert_d_to_int(asmjit::InstId convert, bool word, std::optional<uint32_t> rounding = std::nullopt)
@@ -972,74 +753,42 @@ static void emit_convert_d_to_int(asmjit::InstId convert, bool word, std::option
 
 void emit_round_l_d()
 {
-#ifdef INTERPRET_ROUND_L_D
-    emit_interpreter_call((uintptr_t)R4300::ROUND_L_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, false, 0x0000);
-#endif
 }
 
 void emit_trunc_l_d()
 {
-#ifdef INTERPRET_TRUNC_L_D
-    emit_interpreter_call((uintptr_t)R4300::TRUNC_L_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvttsd2si, false);
-#endif
 }
 
 void emit_ceil_l_d()
 {
-#ifdef INTERPRET_CEIL_L_D
-    emit_interpreter_call((uintptr_t)R4300::CEIL_L_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, false, 0x4000);
-#endif
 }
 
 void emit_floor_l_d()
 {
-#ifdef INTERPRET_FLOOR_L_D
-    emit_interpreter_call((uintptr_t)R4300::FLOOR_L_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, false, 0x2000);
-#endif
 }
 
 void emit_round_w_d()
 {
-#ifdef INTERPRET_ROUND_W_D
-    emit_interpreter_call((uintptr_t)R4300::ROUND_W_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, true, 0x0000);
-#endif
 }
 
 void emit_trunc_w_d()
 {
-#ifdef INTERPRET_TRUNC_W_D
-    emit_interpreter_call((uintptr_t)R4300::TRUNC_W_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvttsd2si, true);
-#endif
 }
 
 void emit_ceil_w_d()
 {
-#ifdef INTERPRET_CEIL_W_D
-    emit_interpreter_call((uintptr_t)R4300::CEIL_W_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, true, 0x4000);
-#endif
 }
 
 void emit_floor_w_d()
 {
-#ifdef INTERPRET_FLOOR_W_D
-    emit_interpreter_call((uintptr_t)R4300::FLOOR_W_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, true, 0x2000);
-#endif
 }
 
 static void emit_narrow_d_to_s(const Xmm &dst_xmm, const Xmm &src_xmm)
@@ -1061,9 +810,6 @@ static void emit_narrow_d_to_s(const Xmm &dst_xmm, const Xmm &src_xmm)
 void emit_cvt_s_d()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CVT_S_D
-    emit_interpreter_call((uintptr_t)R4300::CVT_S_D, 0);
-#else
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
@@ -1080,246 +826,153 @@ void emit_cvt_s_d()
     const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
     a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<float>(dst_xmm);
-#endif
 }
 
 void emit_cvt_w_d()
 {
-#ifdef INTERPRET_CVT_W_D
-    emit_interpreter_call((uintptr_t)R4300::CVT_W_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, true);
-#endif
 }
 
 void emit_cvt_l_d()
 {
-#ifdef INTERPRET_CVT_L_D
-    emit_interpreter_call((uintptr_t)R4300::CVT_L_D, 0);
-#else
     emit_convert_d_to_int(Inst::kIdCvtsd2si, false);
-#endif
 }
 
 void emit_c_f_d()
 {
-#ifdef INTERPRET_C_F_D
-    emit_interpreter_call((uintptr_t)R4300::C_F_D, 0);
-#else
     emit_check_cop1_unusable();
     assembler().and_(state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
-#endif
 }
 
 void emit_c_un_d()
 {
-#ifdef INTERPRET_C_UN_D
-    emit_interpreter_call((uintptr_t)R4300::C_UN_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::Unordered, false);
-#endif
 }
 
 void emit_c_eq_d()
 {
-#ifdef INTERPRET_C_EQ_D
-    emit_interpreter_call((uintptr_t)R4300::C_EQ_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::Equal, true);
-#endif
 }
 
 void emit_c_ueq_d()
 {
-#ifdef INTERPRET_C_UEQ_D
-    emit_interpreter_call((uintptr_t)R4300::C_UEQ_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::Equal, false);
-#endif
 }
 
 void emit_c_olt_d()
 {
-#ifdef INTERPRET_C_OLT_D
-    emit_interpreter_call((uintptr_t)R4300::C_OLT_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::Below, true);
-#endif
 }
 
 void emit_c_ult_d()
 {
-#ifdef INTERPRET_C_ULT_D
-    emit_interpreter_call((uintptr_t)R4300::C_ULT_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::Below, false);
-#endif
 }
 
 void emit_c_ole_d()
 {
-#ifdef INTERPRET_C_OLE_D
-    emit_interpreter_call((uintptr_t)R4300::C_OLE_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::BelowEq, true);
-#endif
 }
 
 void emit_c_ule_d()
 {
-#ifdef INTERPRET_C_ULE_D
-    emit_interpreter_call((uintptr_t)R4300::C_ULE_D, 0);
-#else
     emit_ccond_branchless<double>(FpComparePred::BelowEq, false);
-#endif
 }
 
 void emit_c_sf_d()
 {
-#ifdef INTERPRET_C_SF_D
-    emit_interpreter_call((uintptr_t)R4300::C_SF_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_SF_D)) return;
     emit_ccond_sig_clear_d(); // C = 0 (signaling false)
-#endif
 }
 
 void emit_c_ngle_d()
 {
-#ifdef INTERPRET_C_NGLE_D
-    emit_interpreter_call((uintptr_t)R4300::C_NGLE_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGLE_D)) return;
     emit_ccond_sig_clear_d(); // interpreter clears unconditionally (C = 0)
-#endif
 }
 
 void emit_c_seq_d()
 {
-#ifdef INTERPRET_C_SEQ_D
-    emit_interpreter_call((uintptr_t)R4300::C_SEQ_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_SEQ_D)) return;
     emit_ccond_branchless<double>(FpComparePred::Equal, true);
-#endif
 }
 
 void emit_c_ngl_d()
 {
-#ifdef INTERPRET_C_NGL_D
-    emit_interpreter_call((uintptr_t)R4300::C_NGL_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGL_D)) return;
     emit_ccond_branchless<double>(FpComparePred::Equal, true);
-#endif
 }
 
 void emit_c_lt_d()
 {
-#ifdef INTERPRET_C_LT_D
-    emit_interpreter_call((uintptr_t)R4300::C_LT_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_LT_D)) return;
     emit_ccond_branchless<double>(FpComparePred::Below, true);
-#endif
 }
 
 void emit_c_nge_d()
 {
-#ifdef INTERPRET_C_NGE_D
-    emit_interpreter_call((uintptr_t)R4300::C_NGE_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGE_D)) return;
     emit_ccond_branchless<double>(FpComparePred::Below, true);
-#endif
 }
 
 void emit_c_le_d()
 {
-#ifdef INTERPRET_C_LE_D
-    emit_interpreter_call((uintptr_t)R4300::C_LE_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_LE_D)) return;
     emit_ccond_branchless<double>(FpComparePred::BelowEq, true);
-#endif
 }
 
 void emit_c_ngt_d()
 {
-#ifdef INTERPRET_C_NGT_D
-    emit_interpreter_call((uintptr_t)R4300::C_NGT_D, 0);
-#else
     if (emit_float_exception_fallback(R4300::C_NGT_D)) return;
     emit_ccond_branchless<double>(FpComparePred::BelowEq, true);
-#endif
 }
 
 // Word conversions
 
 // int->float converts ported to native SSE (cvtsi2ss / cvtsi2sd).
-// #define INTERPRET_CVT_S_W
-// #define INTERPRET_CVT_D_W
 
 void emit_cvt_s_w()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CVT_S_W
-    emit_interpreter_call((uintptr_t)R4300::CVT_S_W, 0);
-#else
     emit_check_cop1_unusable();
     const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
     a.movd(x86::r8d, fs_xmm);
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
     a.cvtsi2ss(dst_xmm, x86::r8d);
-#endif
 }
 
 void emit_cvt_d_w()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CVT_D_W
-    emit_interpreter_call((uintptr_t)R4300::CVT_D_W, 0);
-#else
     emit_check_cop1_unusable();
     const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
     a.movd(x86::r8d, fs_xmm);
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
     a.cvtsi2sd(dst_xmm, x86::r8d);
-#endif
 }
 
 // Long conversions
 
 // int64->float converts ported to native SSE (cvtsi2ss / cvtsi2sd, 64-bit source).
-// #define INTERPRET_CVT_S_L
-// #define INTERPRET_CVT_D_L
 
 void emit_cvt_s_l()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CVT_S_L
-    emit_interpreter_call((uintptr_t)R4300::CVT_S_L, 0);
-#else
     emit_check_cop1_unusable();
     const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
     a.movq(x86::r8, fs_xmm);
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
     a.cvtsi2ss(dst_xmm, x86::r8);
-#endif
 }
 
 void emit_cvt_d_l()
 {
     auto &a = assembler();
-#ifdef INTERPRET_CVT_D_L
-    emit_interpreter_call((uintptr_t)R4300::CVT_D_L, 0);
-#else
     emit_check_cop1_unusable();
     const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
     a.movq(x86::r8, fs_xmm);
     const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
     a.cvtsi2sd(dst_xmm, x86::r8);
-#endif
 }
 
 } // namespace Core::Dynarec

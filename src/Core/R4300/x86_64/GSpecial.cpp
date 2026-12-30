@@ -54,28 +54,17 @@ static void emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = fa
 
 void emit_sll()
 {
-#ifdef INTERPRET_SLL
-    emit_interpreter_call((uintptr_t)R4300::SLL, 0);
-#else
     emit_shift_imm32(Inst::kIdShl);
-#endif
 }
 
 void emit_srl()
 {
-#ifdef INTERPRET_SRL
-    emit_interpreter_call((uintptr_t)R4300::SRL, 0);
-#else
     emit_shift_imm32(Inst::kIdShr, true);
-#endif
 }
 
 void emit_sra()
 {
     auto &a = assembler();
-#ifdef INTERPRET_SRA
-    emit_interpreter_call((uintptr_t)R4300::SRA, 0);
-#else
     const auto result = g_recomp.dst->f.r.rd;
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
@@ -96,7 +85,6 @@ void emit_sra()
     mov_reg64_reg64(x86::r8, rt);
     a.sar(x86::r8, sa);
     a.movsxd(rd, x86::r8d);
-#endif
 }
 
 static void emit_shift_var32(asmjit::InstId shift)
@@ -122,28 +110,17 @@ static void emit_shift_var32(asmjit::InstId shift)
 
 void emit_sllv()
 {
-#ifdef INTERPRET_SLLV
-    emit_interpreter_call((uintptr_t)R4300::SLLV, 0);
-#else
     emit_shift_var32(Inst::kIdShl);
-#endif
 }
 
 void emit_srlv()
 {
-#ifdef INTERPRET_SRLV
-    emit_interpreter_call((uintptr_t)R4300::SRLV, 0);
-#else
     emit_shift_var32(Inst::kIdShr);
-#endif
 }
 
 void emit_srav()
 {
     auto &a = assembler();
-#ifdef INTERPRET_SRAV
-    emit_interpreter_call((uintptr_t)R4300::SRAV, 0);
-#else
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
         const auto rd = allocate_register_w(g_recomp.dst->f.r.rd);
@@ -162,14 +139,10 @@ void emit_srav()
     a.sar(x86::r8, x86::cl);
     a.mov(x86::rcx, x86::r9);
     a.movsxd(rd, x86::r8d);
-#endif
 }
 
 void emit_jr()
 {
-#ifdef INTERPRET_JR
-    emit_interpreter_call((uintptr_t)R4300::JR, 1);
-#else
     if (!can_compile_jump())
     {
         emit_interpreter_call((uintptr_t)R4300::JR, 1);
@@ -183,14 +156,10 @@ void emit_jr()
     mov_reg32_reg32(x86::rbx, x86::r12);
 
     emit_register_jump(returns_via_ra);
-#endif
 }
 
 void emit_jalr()
 {
-#ifdef INTERPRET_JALR
-    emit_interpreter_call((uintptr_t)R4300::JALR, 0);
-#else
     if (!can_compile_jump())
     {
         emit_interpreter_call((uintptr_t)R4300::JALR, 1);
@@ -205,7 +174,6 @@ void emit_jalr()
     mov_reg32_reg32(x86::rbx, x86::r12);
 
     emit_register_jump(false);
-#endif
 }
 
 void emit_syscall()
@@ -222,46 +190,30 @@ void emit_sync()
 
 void emit_mfhi()
 {
-#ifdef INTERPRET_MFHI
-    emit_interpreter_call((uintptr_t)R4300::MFHI, 0);
-#else
     const x86::Gp hi = allocate_register(&R4300::g_state.hi);
     const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
     mov_reg64_reg64(rd, hi);
-#endif
 }
 
 void emit_mthi()
 {
-#ifdef INTERPRET_MTHI
-    emit_interpreter_call((uintptr_t)R4300::MTHI, 0);
-#else
     const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
     const x86::Gp hi = allocate_register_w(&R4300::g_state.hi);
     mov_reg64_reg64(hi, rs);
-#endif
 }
 
 void emit_mflo()
 {
-#ifdef INTERPRET_MFLO
-    emit_interpreter_call((uintptr_t)R4300::MFLO, 0);
-#else
     const x86::Gp lo = allocate_register(&R4300::g_state.lo);
     const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
     mov_reg64_reg64(rd, lo);
-#endif
 }
 
 void emit_mtlo()
 {
-#ifdef INTERPRET_MTLO
-    emit_interpreter_call((uintptr_t)R4300::MTLO, 0);
-#else
     const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
     const x86::Gp lo = allocate_register_w(&R4300::g_state.lo);
     mov_reg64_reg64(lo, rs);
-#endif
 }
 
 static void emit_shift_var64(asmjit::InstId shift)
@@ -286,36 +238,21 @@ static void emit_shift_var64(asmjit::InstId shift)
 
 void emit_dsllv()
 {
-#ifdef INTERPRET_DSLLV
-    emit_interpreter_call((uintptr_t)R4300::DSLLV, 0);
-#else
     emit_shift_var64(Inst::kIdShl);
-#endif
 }
 
 void emit_dsrlv()
 {
-#ifdef INTERPRET_DSRLV
-    emit_interpreter_call((uintptr_t)R4300::DSRLV, 0);
-#else
     emit_shift_var64(Inst::kIdShr);
-#endif
 }
 
 void emit_dsrav()
 {
-#ifdef INTERPRET_DSRAV
-    emit_interpreter_call((uintptr_t)R4300::DSRAV, 0);
-#else
     emit_shift_var64(Inst::kIdSar);
-#endif
 }
 
 void emit_mult()
 {
-#ifdef INTERPRET_MULT
-    emit_interpreter_call((uintptr_t)R4300::MULT, 0);
-#else
     // See R4300::mult_word.
     auto &a = assembler();
     allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
@@ -329,14 +266,10 @@ void emit_mult()
     mov_reg64_reg64(x86::rdx, x86::rax);
     a.sar(x86::rdx, 32);
     a.movsxd(x86::rax, x86::eax);
-#endif
 }
 
 void emit_multu()
 {
-#ifdef INTERPRET_MULTU
-    emit_interpreter_call((uintptr_t)R4300::MULTU, 0);
-#else
     auto &a = assembler();
     allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
     allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
@@ -346,7 +279,6 @@ void emit_multu()
     a.mul(rt.r32());
     a.movsxd(x86::rax, x86::eax);
     a.movsxd(x86::rdx, x86::edx);
-#endif
 }
 
 static void emit_div32(bool is_signed)
@@ -398,34 +330,22 @@ static void emit_div32(bool is_signed)
 
 void emit_div()
 {
-#ifdef INTERPRET_DIV
-    emit_interpreter_call((uintptr_t)R4300::DIV, 0);
-#else
     emit_div32(true);
-#endif
 }
 
 void emit_divu()
 {
-#ifdef INTERPRET_DIVU
-    emit_interpreter_call((uintptr_t)R4300::DIVU, 0);
-#else
     emit_div32(false);
-#endif
 }
 
 void emit_dmultu()
 {
-#ifdef INTERPRET_DMULTU
-    emit_interpreter_call((uintptr_t)R4300::DMULTU, 0);
-#else
     allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
     allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
     const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
     const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
     mov_reg64_reg64(x86::rax, rs);
     assembler().mul(rt);
-#endif
 }
 
 static void emit_add32()
@@ -465,20 +385,12 @@ static void emit_add32()
 
 void emit_add()
 {
-#ifdef INTERPRET_ADD
-    emit_interpreter_call((uintptr_t)R4300::ADD, 0);
-#else
     emit_trapping_alu_reg(Inst::kIdAdd, false);
-#endif
 }
 
 void emit_addu()
 {
-#ifdef INTERPRET_ADDU
-    emit_interpreter_call((uintptr_t)R4300::ADDU, 0);
-#else
     emit_add32();
-#endif
 }
 
 static void emit_sub32()
@@ -588,56 +500,32 @@ template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
 
 void emit_sub()
 {
-#ifdef INTERPRET_SUB
-    emit_interpreter_call((uintptr_t)R4300::SUB, 0);
-#else
     emit_trapping_alu_reg(Inst::kIdSub, false);
-#endif
 }
 
 void emit_subu()
 {
-#ifdef INTERPRET_SUBU
-    emit_interpreter_call((uintptr_t)R4300::SUBU, 0);
-#else
     emit_sub32();
-#endif
 }
 
 void emit_and()
 {
-#ifdef INTERPRET_AND
-    emit_interpreter_call((uintptr_t)R4300::AND, 0);
-#else
     gen_alu64<Alu64::And>(Inst::kIdAnd);
-#endif
 }
 
 void emit_or()
 {
-#ifdef INTERPRET_OR
-    emit_interpreter_call((uintptr_t)R4300::OR, 0);
-#else
     gen_alu64<Alu64::Or>(Inst::kIdOr);
-#endif
 }
 
 void emit_xor()
 {
-#ifdef INTERPRET_XOR
-    emit_interpreter_call((uintptr_t)R4300::XOR, 0);
-#else
     gen_alu64<Alu64::Xor>(Inst::kIdXor);
-#endif
 }
 
 void emit_nor()
 {
-#ifdef INTERPRET_NOR
-    emit_interpreter_call((uintptr_t)R4300::NOR, 0);
-#else
     gen_alu64<Alu64::Nor>(Inst::kIdOr);
-#endif
 }
 
 static void emit_slt_reg(x86::CondCode condition)
@@ -686,56 +574,32 @@ static void emit_slt_reg(x86::CondCode condition)
 
 void emit_slt()
 {
-#ifdef INTERPRET_SLT
-    emit_interpreter_call((uintptr_t)R4300::SLT, 0);
-#else
     emit_slt_reg(x86::CondCode::kSignedLT);
-#endif
 }
 
 void emit_sltu()
 {
-#ifdef INTERPRET_SLTU
-    emit_interpreter_call((uintptr_t)R4300::SLTU, 0);
-#else
     emit_slt_reg(x86::CondCode::kUnsignedLT);
-#endif
 }
 
 void emit_dadd()
 {
-#ifdef INTERPRET_DADD
-    emit_interpreter_call((uintptr_t)R4300::DADD, 0);
-#else
     emit_trapping_alu_reg(Inst::kIdAdd, true);
-#endif
 }
 
 void emit_daddu()
 {
-#ifdef INTERPRET_DADDU
-    emit_interpreter_call((uintptr_t)R4300::DADDU, 0);
-#else
     gen_alu64<Alu64::Add>(Inst::kIdAdd);
-#endif
 }
 
 void emit_dsub()
 {
-#ifdef INTERPRET_DSUB
-    emit_interpreter_call((uintptr_t)R4300::DSUB, 0);
-#else
     emit_trapping_alu_reg(Inst::kIdSub, true);
-#endif
 }
 
 void emit_dsubu()
 {
-#ifdef INTERPRET_DSUBU
-    emit_interpreter_call((uintptr_t)R4300::DSUBU, 0);
-#else
     gen_alu64<Alu64::Subtract>(Inst::kIdSub);
-#endif
 }
 
 static void emit_shift_imm64(asmjit::InstId shift, uint8_t extra_shift)
@@ -758,55 +622,31 @@ static void emit_shift_imm64(asmjit::InstId shift, uint8_t extra_shift)
 
 void emit_dsll()
 {
-#ifdef INTERPRET_DSLL
-    emit_interpreter_call((uintptr_t)R4300::DSLL, 0);
-#else
     emit_shift_imm64(Inst::kIdShl, 0);
-#endif
 }
 
 void emit_dsrl()
 {
-#ifdef INTERPRET_DSRL
-    emit_interpreter_call((uintptr_t)R4300::DSRL, 0);
-#else
     emit_shift_imm64(Inst::kIdShr, 0);
-#endif
 }
 
 void emit_dsra()
 {
-#ifdef INTERPRET_DSRA
-    emit_interpreter_call((uintptr_t)R4300::DSRA, 0);
-#else
     emit_shift_imm64(Inst::kIdSar, 0);
-#endif
 }
 
 void emit_dsll32()
 {
-#ifdef INTERPRET_DSLL32
-    emit_interpreter_call((uintptr_t)R4300::DSLL32, 0);
-#else
     emit_shift_imm64(Inst::kIdShl, 32);
-#endif
 }
 
 void emit_dsrl32()
 {
-#ifdef INTERPRET_DSRL32
-    emit_interpreter_call((uintptr_t)R4300::DSRL32, 0);
-#else
     emit_shift_imm64(Inst::kIdShr, 32);
-#endif
 }
 
 void emit_dsra32()
 {
-#ifdef INTERPRET_DSRA32
-    emit_interpreter_call((uintptr_t)R4300::DSRA32, 0);
-#else
     emit_shift_imm64(Inst::kIdSar, 32);
-#endif
 }
 } // namespace Core::Dynarec

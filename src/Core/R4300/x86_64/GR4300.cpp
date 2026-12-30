@@ -1362,9 +1362,6 @@ void emit_nop()
 
 void emit_j()
 {
-#ifdef INTERPRET_J
-    emit_interpreter_call((uintptr_t)R4300::J, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -1378,14 +1375,10 @@ void emit_j()
 
     emit_check_interrupt_out(naddr);
     jmp(naddr);
-#endif
 }
 
 void emit_j_out()
 {
-#ifdef INTERPRET_J_OUT
-    emit_interpreter_call((uintptr_t)R4300::J_OUT, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -1398,7 +1391,6 @@ void emit_j_out()
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
     emit_jump_out_to(naddr);
-#endif
 }
 
 static void emit_idle_count_advance()
@@ -1418,9 +1410,6 @@ static void emit_idle_count_advance()
 
 void emit_j_idle()
 {
-#ifdef INTERPRET_J_IDLE
-    emit_interpreter_call((uintptr_t)R4300::J_IDLE, 1);
-#else
     if (!can_compile_jump())
     {
         emit_interpreter_call((uintptr_t)R4300::J_IDLE, 1);
@@ -1429,7 +1418,6 @@ void emit_j_idle()
 
     emit_idle_count_advance();
     emit_j();
-#endif
 }
 
 static std::optional<asmjit::Label> emit_shadow_push(uint32_t return_pc)
@@ -1453,9 +1441,6 @@ static std::optional<asmjit::Label> emit_shadow_push(uint32_t return_pc)
 
 void emit_jal()
 {
-#ifdef INTERPRET_JAL
-    emit_interpreter_call((uintptr_t)R4300::JAL, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -1479,14 +1464,10 @@ void emit_jal()
         bind(*stub);
         emit_fallthrough(return_pc);
     }
-#endif
 }
 
 void emit_jal_out()
 {
-#ifdef INTERPRET_JAL_OUT
-    emit_interpreter_call((uintptr_t)R4300::JAL_OUT, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -1510,14 +1491,10 @@ void emit_jal_out()
         bind(*stub);
         emit_fallthrough(return_pc);
     }
-#endif
 }
 
 void emit_jal_idle()
 {
-#ifdef INTERPRET_JAL_IDLE
-    emit_interpreter_call((uintptr_t)R4300::JAL_IDLE, 1);
-#else
     if (!can_compile_jump())
     {
         emit_interpreter_call((uintptr_t)R4300::JAL_IDLE, 1);
@@ -1526,7 +1503,6 @@ void emit_jal_idle()
 
     emit_idle_count_advance();
     emit_jal();
-#endif
 }
 
 static void emit_equality_flags()
@@ -2280,20 +2256,12 @@ static void emit_add_imm32()
 
 void emit_addi()
 {
-#ifdef INTERPRET_ADDI
-    emit_interpreter_call((uintptr_t)R4300::ADDI, 0);
-#else
     emit_trapping_add_imm(false);
-#endif
 }
 
 void emit_addiu()
 {
-#ifdef INTERPRET_ADDIU
-    emit_interpreter_call((uintptr_t)R4300::ADDIU, 0);
-#else
     emit_add_imm32();
-#endif
 }
 
 static void emit_slt_imm(x86::CondCode condition)
@@ -2316,28 +2284,17 @@ static void emit_slt_imm(x86::CondCode condition)
 
 void emit_slti()
 {
-#ifdef INTERPRET_SLTI
-    emit_interpreter_call((uintptr_t)R4300::SLTI, 0);
-#else
     emit_slt_imm(x86::CondCode::kSignedLT);
-#endif
 }
 
 void emit_sltiu()
 {
-#ifdef INTERPRET_SLTIU
-    emit_interpreter_call((uintptr_t)R4300::SLTIU, 0);
-#else
     emit_slt_imm(x86::CondCode::kUnsignedLT);
-#endif
 }
 
 void emit_andi()
 {
     auto &a = assembler();
-#ifdef INTERPRET_ANDI
-    emit_interpreter_call((uintptr_t)R4300::ANDI, 0);
-#else
     const auto result = g_recomp.dst->f.i.rt;
     const auto imm = static_cast<uint16_t>(g_recomp.dst->f.i.immediate);
     if (g_recomp.dst->f.i.rs == R4300::g_state.reg || !imm)
@@ -2351,7 +2308,6 @@ void emit_andi()
     const auto rt = allocate_register_w(result);
     mov_reg32_reg32(rt, rs);
     a.and_(rt.r32(), static_cast<int32_t>(imm));
-#endif
 }
 
 static void emit_add_imm64()
@@ -2392,30 +2348,18 @@ static void emit_bitwise_imm(uint16_t imm, asmjit::InstId instruction)
 
 void emit_ori()
 {
-#ifdef INTERPRET_ORI
-    emit_interpreter_call((uintptr_t)R4300::ORI, 0);
-#else
     emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), x86::Inst::kIdOr);
-#endif
 }
 
 void emit_xori()
 {
-#ifdef INTERPRET_XORI
-    emit_interpreter_call((uintptr_t)R4300::XORI, 0);
-#else
     emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), x86::Inst::kIdXor);
-#endif
 }
 
 void emit_lui()
 {
-#ifdef INTERPRET_LUI
-    emit_interpreter_call((uintptr_t)R4300::LUI, 0);
-#else
     const auto rt = allocate_register_w(g_recomp.dst->f.i.rt);
     mov_reg64_imm32(rt, static_cast<int32_t>(static_cast<uint32_t>(g_recomp.dst->f.i.immediate) << 16));
-#endif
 }
 
 void emit_likely_branch_test()
@@ -2451,20 +2395,12 @@ void emit_likely_branch_test_out()
 
 void emit_daddi()
 {
-#ifdef INTERPRET_DADDI
-    emit_interpreter_call((uintptr_t)R4300::DADDI, 0);
-#else
     emit_trapping_add_imm(true);
-#endif
 }
 
 void emit_daddiu()
 {
-#ifdef INTERPRET_DADDIU
-    emit_interpreter_call((uintptr_t)R4300::DADDIU, 0);
-#else
     emit_add_imm64();
-#endif
 }
 
 // R8 holds the guest address. R9 holds the handler pointer on the table path.
@@ -2837,83 +2773,47 @@ static void emit_integer_store(MemorySize size)
 
 void emit_lb()
 {
-#ifdef INTERPRET_LB
-    emit_interpreter_call((uintptr_t)R4300::LB, 0);
-#else
     emit_integer_load(MemorySize::Byte, true);
-#endif
 }
 
 void emit_lh()
 {
-#ifdef INTERPRET_LH
-    emit_interpreter_call((uintptr_t)R4300::LH, 0);
-#else
     emit_integer_load(MemorySize::Half, true);
-#endif
 }
 
 void emit_lw()
 {
-#ifdef INTERPRET_LW
-    emit_interpreter_call((uintptr_t)R4300::LW, 0);
-#else
     emit_integer_load(MemorySize::Word, true);
-#endif
 }
 
 void emit_lbu()
 {
-#ifdef INTERPRET_LBU
-    emit_interpreter_call((uintptr_t)R4300::LBU, 0);
-#else
     emit_integer_load(MemorySize::Byte, false);
-#endif
 }
 
 void emit_lhu()
 {
-#ifdef INTERPRET_LHU
-    emit_interpreter_call((uintptr_t)R4300::LHU, 0);
-#else
     emit_integer_load(MemorySize::Half, false);
-#endif
 }
 
 void emit_lwu()
 {
-#ifdef INTERPRET_LWU
-    emit_interpreter_call((uintptr_t)R4300::LWU, 0);
-#else
     emit_integer_load(MemorySize::Word, false);
-#endif
 }
 
 void emit_sb()
 {
-#ifdef INTERPRET_SB
-    emit_interpreter_call((uintptr_t)R4300::SB, 0);
-#else
     emit_integer_store(MemorySize::Byte);
-#endif
 }
 
 void emit_sh()
 {
-#ifdef INTERPRET_SH
-    emit_interpreter_call((uintptr_t)R4300::SH, 0);
-#else
     emit_integer_store(MemorySize::Half);
-#endif
 }
 
 void emit_sw()
 {
-#ifdef INTERPRET_SW
-    emit_interpreter_call((uintptr_t)R4300::SW, 0);
-#else
     emit_integer_store(MemorySize::Word);
-#endif
 }
 
 void emit_jump_cop1_unusable()
@@ -3151,20 +3051,12 @@ static void emit_fp_store(bool is_double)
 
 void emit_lwc1()
 {
-#ifdef INTERPRET_LWC1
-    emit_interpreter_call((uintptr_t)R4300::LWC1, 0);
-#else
     emit_fp_load(false);
-#endif
 }
 
 void emit_ldc1()
 {
-#ifdef INTERPRET_LDC1
-    emit_interpreter_call((uintptr_t)R4300::LDC1, 0);
-#else
     emit_fp_load(true);
-#endif
 }
 
 void emit_cache()
@@ -3173,37 +3065,21 @@ void emit_cache()
 
 void emit_ld()
 {
-#ifdef INTERPRET_LD
-    emit_interpreter_call((uintptr_t)R4300::LD, 0);
-#else
     emit_integer_load(MemorySize::Doubleword, false);
-#endif
 }
 
 void emit_swc1()
 {
-#ifdef INTERPRET_SWC1
-    emit_interpreter_call((uintptr_t)R4300::SWC1, 0);
-#else
     emit_fp_store(false);
-#endif
 }
 
 void emit_sdc1()
 {
-#ifdef INTERPRET_SDC1
-    emit_interpreter_call((uintptr_t)R4300::SDC1, 0);
-#else
     emit_fp_store(true);
-#endif
 }
 
 void emit_sd()
 {
-#ifdef INTERPRET_SD
-    emit_interpreter_call((uintptr_t)R4300::SD, 0);
-#else
     emit_integer_store(MemorySize::Doubleword);
-#endif
 }
 } // namespace Core::Dynarec

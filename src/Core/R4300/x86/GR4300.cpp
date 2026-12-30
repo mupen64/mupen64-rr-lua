@@ -175,9 +175,6 @@ void emit_nop()
 
 void emit_j()
 {
-#ifdef INTERPRET_J
-    emit_interpreter_call((uint32_t)R4300::J, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -192,14 +189,10 @@ void emit_j()
     emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), naddr);
     emit_check_interrupt((uint32_t)&R4300::g_state.actual->block[(naddr - R4300::g_state.actual->start) / 4]);
     jmp(naddr);
-#endif
 }
 
 void emit_j_out()
 {
-#ifdef INTERPRET_J_OUT
-    emit_interpreter_call((uint32_t)R4300::J_OUT, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -217,14 +210,10 @@ void emit_j_out()
     emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, x86::eax, (uint32_t)R4300::jump_to_func);
     emit(Inst::kIdCall, x86::eax);
-#endif
 }
 
 void emit_j_idle()
 {
-#ifdef INTERPRET_J_IDLE
-    emit_interpreter_call((uint32_t)R4300::J_IDLE, 1);
-#else
     if (!can_compile_jump())
     {
         emit_interpreter_call((uint32_t)R4300::J_IDLE, 1);
@@ -242,14 +231,10 @@ void emit_j_idle()
     bind(skip_count_update);
 
     emit_j();
-#endif
 }
 
 void emit_jal()
 {
-#ifdef INTERPRET_JAL
-    emit_interpreter_call((uint32_t)R4300::JAL, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -273,14 +258,10 @@ void emit_jal()
     emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), naddr);
     emit_check_interrupt((uint32_t)&R4300::g_state.actual->block[(naddr - R4300::g_state.actual->start) / 4]);
     jmp(naddr);
-#endif
 }
 
 void emit_jal_out()
 {
-#ifdef INTERPRET_JAL_OUT
-    emit_interpreter_call((uint32_t)R4300::JAL_OUT, 1);
-#else
     uint32_t naddr;
 
     if (!can_compile_jump())
@@ -307,14 +288,10 @@ void emit_jal_out()
     emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, x86::eax, (uint32_t)R4300::jump_to_func);
     emit(Inst::kIdCall, x86::eax);
-#endif
 }
 
 void emit_jal_idle()
 {
-#ifdef INTERPRET_JAL_IDLE
-    emit_interpreter_call((uint32_t)R4300::JAL_IDLE, 1);
-#else
     if (!can_compile_jump())
     {
         emit_interpreter_call((uint32_t)R4300::JAL_IDLE, 1);
@@ -332,7 +309,6 @@ void emit_jal_idle()
     bind(skip_count_update);
 
     emit_jal();
-#endif
 }
 
 void emit_beq_test()
@@ -701,36 +677,25 @@ void emit_bgtz_test()
 
 void emit_addi()
 {
-#ifdef INTERPRET_ADDI
-    emit_interpreter_call((uint32_t)R4300::ADDI, 0);
-#else
     if (g_recomp.dst->f.i.rt == R4300::g_state.reg) return;
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
 
     mov_reg32_reg32(rt, rs);
     emit(Inst::kIdAdd, gpd(rt), static_cast<int32_t>((int32_t)g_recomp.dst->f.i.immediate));
-#endif
 }
 
 void emit_addiu()
 {
-#ifdef INTERPRET_ADDIU
-    emit_interpreter_call((uint32_t)R4300::ADDIU, 0);
-#else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
 
     mov_reg32_reg32(rt, rs);
     emit(Inst::kIdAdd, gpd(rt), static_cast<int32_t>((int32_t)g_recomp.dst->f.i.immediate));
-#endif
 }
 
 void emit_slti()
 {
-#ifdef INTERPRET_SLTI
-    emit_interpreter_call((uint32_t)R4300::SLTI, 0);
-#else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
@@ -752,14 +717,10 @@ void emit_slti()
     bind(low_word_less);
     emit(Inst::kIdMov, gpd(rt), 1);
     bind(done);
-#endif
 }
 
 void emit_sltiu()
 {
-#ifdef INTERPRET_SLTIU
-    emit_interpreter_call((uint32_t)R4300::SLTIU, 0);
-#else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
@@ -781,27 +742,19 @@ void emit_sltiu()
     bind(low_word_less);
     emit(Inst::kIdMov, gpd(rt), 1);
     bind(done);
-#endif
 }
 
 void emit_andi()
 {
-#ifdef INTERPRET_ANDI
-    emit_interpreter_call((uint32_t)R4300::ANDI, 0);
-#else
     int32_t rs = allocate_register((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
 
     mov_reg32_reg32(rt, rs);
     emit(Inst::kIdAnd, gpd(rt), static_cast<int32_t>((uint16_t)g_recomp.dst->f.i.immediate));
-#endif
 }
 
 void emit_ori()
 {
-#ifdef INTERPRET_ORI
-    emit_interpreter_call((uint32_t)R4300::ORI, 0);
-#else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.i.rt);
@@ -810,14 +763,10 @@ void emit_ori()
     mov_reg32_reg32(rt1, rs1);
     mov_reg32_reg32(rt2, rs2);
     emit(Inst::kIdOr, gpd(rt1), static_cast<int32_t>((uint16_t)g_recomp.dst->f.i.immediate));
-#endif
 }
 
 void emit_xori()
 {
-#ifdef INTERPRET_XORI
-    emit_interpreter_call((uint32_t)R4300::XORI, 0);
-#else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.i.rt);
@@ -826,18 +775,13 @@ void emit_xori()
     mov_reg32_reg32(rt1, rs1);
     mov_reg32_reg32(rt2, rs2);
     emit(Inst::kIdXor, gpd(rt1), static_cast<int32_t>((uint16_t)g_recomp.dst->f.i.immediate));
-#endif
 }
 
 void emit_lui()
 {
-#ifdef INTERPRET_LUI
-    emit_interpreter_call((uint32_t)R4300::LUI, 0);
-#else
     int32_t rt = allocate_register_w((uint32_t *)g_recomp.dst->f.i.rt);
 
     emit(Inst::kIdMov, gpd(rt), (uint32_t)g_recomp.dst->f.i.immediate << 16);
-#endif
 }
 
 void emit_likely_branch_test()
@@ -882,9 +826,6 @@ void emit_likely_branch_test_out()
 
 void emit_daddi()
 {
-#ifdef INTERPRET_DADDI
-    emit_interpreter_call((uint32_t)R4300::DADDI, 0);
-#else
     if (g_recomp.dst->f.i.rt == R4300::g_state.reg) return;
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
@@ -895,14 +836,10 @@ void emit_daddi()
     mov_reg32_reg32(rt2, rs2);
     emit(Inst::kIdAdd, gpd(rt1), static_cast<int32_t>(g_recomp.dst->f.i.immediate));
     emit(Inst::kIdAdc, gpd(rt2), static_cast<int32_t>((int32_t)g_recomp.dst->f.i.immediate >> 31));
-#endif
 }
 
 void emit_daddiu()
 {
-#ifdef INTERPRET_DADDIU
-    emit_interpreter_call((uint32_t)R4300::DADDIU, 0);
-#else
     int32_t rs1 = allocate_64_register1((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rs2 = allocate_64_register2((uint32_t *)g_recomp.dst->f.i.rs);
     int32_t rt1 = allocate_64_register1_w((uint32_t *)g_recomp.dst->f.i.rt);
@@ -912,14 +849,10 @@ void emit_daddiu()
     mov_reg32_reg32(rt2, rs2);
     emit(Inst::kIdAdd, gpd(rt1), static_cast<int32_t>(g_recomp.dst->f.i.immediate));
     emit(Inst::kIdAdc, gpd(rt2), static_cast<int32_t>((int32_t)g_recomp.dst->f.i.immediate >> 31));
-#endif
 }
 
 void emit_lb()
 {
-#ifdef INTERPRET_LB
-    emit_interpreter_call((uint32_t)R4300::LB, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -962,14 +895,10 @@ void emit_lb()
     bind(memory_done);
 
     if (write_rt) set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
-#endif
 }
 
 void emit_lh()
 {
-#ifdef INTERPRET_LH
-    emit_interpreter_call((uint32_t)R4300::LH, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -1012,14 +941,10 @@ void emit_lh()
     bind(memory_done);
 
     if (write_rt) set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
-#endif
 }
 
 void emit_lw()
 {
-#ifdef INTERPRET_LW
-    emit_interpreter_call((uint32_t)R4300::LW, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -1061,14 +986,10 @@ void emit_lw()
     bind(memory_done);
 
     if (write_rt) set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
-#endif
 }
 
 void emit_lbu()
 {
-#ifdef INTERPRET_LBU
-    emit_interpreter_call((uint32_t)R4300::LBU, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -1115,14 +1036,10 @@ void emit_lbu()
         emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFF));
         set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
     }
-#endif
 }
 
 void emit_lhu()
 {
-#ifdef INTERPRET_LHU
-    emit_interpreter_call((uint32_t)R4300::LHU, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -1169,14 +1086,10 @@ void emit_lhu()
         emit(Inst::kIdAnd, x86::eax, static_cast<int32_t>(0xFFFF));
         set_register_state(EAX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
     }
-#endif
 }
 
 void emit_lwu()
 {
-#ifdef INTERPRET_LWU
-    emit_interpreter_call((uint32_t)R4300::LWU, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -1222,14 +1135,10 @@ void emit_lwu()
         emit(Inst::kIdXor, x86::ebx, x86::ebx);
         set_64_register_state(EAX, EBX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
     }
-#endif
 }
 
 void emit_sb()
 {
-#ifdef INTERPRET_SB
-    emit_interpreter_call((uint32_t)R4300::SB, 0);
-#else
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
@@ -1292,14 +1201,10 @@ void emit_sb()
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)R4300::g_state.invalid_code), 1), 1);
     bind(page_invalid);
     bind(already_uncompiled);
-#endif
 }
 
 void emit_sh()
 {
-#ifdef INTERPRET_SH
-    emit_interpreter_call((uint32_t)R4300::SH, 0);
-#else
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
@@ -1362,14 +1267,10 @@ void emit_sh()
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)R4300::g_state.invalid_code), 1), 1);
     bind(page_invalid);
     bind(already_uncompiled);
-#endif
 }
 
 void emit_sw()
 {
-#ifdef INTERPRET_SW
-    emit_interpreter_call((uint32_t)R4300::SW, 0);
-#else
     free_all_registers();
     simplify_access();
     emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
@@ -1430,7 +1331,6 @@ void emit_sw()
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)R4300::g_state.invalid_code), 1), 1);
     bind(page_invalid);
     bind(already_uncompiled);
-#endif
 }
 
 void emit_check_cop1_unusable()
@@ -1448,9 +1348,6 @@ void emit_check_cop1_unusable()
 
 void emit_lwc1()
 {
-#ifdef INTERPRET_LWC1
-    emit_interpreter_call((uint32_t)R4300::LWC1, 0);
-#else
     emit_check_cop1_unusable();
 
     emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.reg[g_recomp.dst->f.lf.base], 4));
@@ -1490,14 +1387,10 @@ void emit_lwc1()
     emit(Inst::kIdMov, x86::ebx, state_mem(&R4300::g_state.reg_cop1_simple[g_recomp.dst->f.lf.ft], 4));
     emit(Inst::kIdMov, x86::dword_ptr(x86::ebx), x86::eax);
     bind(memory_done);
-#endif
 }
 
 void emit_ldc1()
 {
-#ifdef INTERPRET_LDC1
-    emit_interpreter_call((uint32_t)R4300::LDC1, 0);
-#else
     emit_check_cop1_unusable();
 
     emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.reg[g_recomp.dst->f.lf.base], 4));
@@ -1535,7 +1428,6 @@ void emit_ldc1()
     emit(Inst::kIdMov, x86::dword_ptr(x86::ebx), x86::eax);
     emit(Inst::kIdMov, x86::ptr(x86::ebx, 4, 4), x86::ecx);
     bind(memory_done);
-#endif
 }
 
 void emit_cache()
@@ -1544,9 +1436,6 @@ void emit_cache()
 
 void emit_ld()
 {
-#ifdef INTERPRET_LD
-    emit_interpreter_call((uint32_t)R4300::LD, 0);
-#else
     const bool write_rt = g_recomp.dst->f.i.rt != R4300::g_state.reg;
     void *const load_dst =
         write_rt ? static_cast<void *>(g_recomp.dst->f.i.rt) : static_cast<void *>(&R4300::g_state.read_temp);
@@ -1593,14 +1482,10 @@ void emit_ld()
     bind(memory_done);
 
     if (write_rt) set_64_register_state(EAX, ECX, (uint32_t *)g_recomp.dst->f.i.rt, 1);
-#endif
 }
 
 void emit_swc1()
 {
-#ifdef INTERPRET_SWC1
-    emit_interpreter_call((uint32_t)R4300::SWC1, 0);
-#else
     emit_check_cop1_unusable();
 
     emit(Inst::kIdMov, x86::edx, state_mem(&R4300::g_state.reg_cop1_simple[g_recomp.dst->f.lf.ft], 4));
@@ -1662,14 +1547,10 @@ void emit_swc1()
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)R4300::g_state.invalid_code), 1), 1);
     bind(page_invalid);
     bind(already_uncompiled);
-#endif
 }
 
 void emit_sdc1()
 {
-#ifdef INTERPRET_SDC1
-    emit_interpreter_call((uint32_t)R4300::SDC1, 0);
-#else
     emit_check_cop1_unusable();
 
     emit(Inst::kIdMov, x86::esi, state_mem(&R4300::g_state.reg_cop1_double[g_recomp.dst->f.lf.ft], 4));
@@ -1734,14 +1615,10 @@ void emit_sdc1()
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)R4300::g_state.invalid_code), 1), 1);
     bind(page_invalid);
     bind(already_uncompiled);
-#endif
 }
 
 void emit_sd()
 {
-#ifdef INTERPRET_SD
-    emit_interpreter_call((uint32_t)R4300::SD, 0);
-#else
     free_all_registers();
     simplify_access();
 
@@ -1806,6 +1683,5 @@ void emit_sd()
     emit(Inst::kIdMov, x86::ptr(x86::ecx, static_cast<int32_t>((uint32_t)R4300::g_state.invalid_code), 1), 1);
     bind(page_invalid);
     bind(already_uncompiled);
-#endif
 }
 } // namespace Core::Dynarec
