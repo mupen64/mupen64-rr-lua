@@ -178,7 +178,8 @@ struct CodegenInternal
     // Address that the last emitted branch continues at, unless the next instruction already is at that address.
     std::optional<uint32_t> pending_fallthrough;
     uint32_t loop_countdown_addr{};
-    bool loop_countdown_in_delay_slot{};
+    // Whether slow paths have to set the delay_slot flag, because the fast path leaves it unset.
+    bool delay_slot_flag_pending{};
 };
 
 CodegenInternal g_codegeni;
@@ -526,7 +527,7 @@ void clear_block_coalesced_counts()
     g_codegeni.block_source = nullptr;
     g_codegeni.pending_fallthrough.reset();
     g_codegeni.loop_countdown_addr = 0;
-    g_codegeni.loop_countdown_in_delay_slot = false;
+    g_codegeni.delay_slot_flag_pending = false;
 }
 
 static int32_t fused_mem_op_size(R4300::InstructionOpcode op)
@@ -944,17 +945,25 @@ void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block
     for (const auto &run : g_codegeni.fused_mem_runs) emit_range(run.start_addr, run.end_addr);
 }
 
-void emit_delay_slot()
+static bool is_loop_fast_safe_opcode(R4300::InstructionOpcode op);
+
+// The flag is only visible to helpers. Most instructions just call them in slow paths, which can set it themselves.
+static void emit_flagged_delay_slot()
 {
     auto &a = assembler();
-    const bool nop = delay_slot_is_nop();
-    if (!nop) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
+    const bool pending = is_loop_fast_safe_opcode(R4300::identify_opcode(delay_slot_word()));
+    if (!pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
+    g_codegeni.delay_slot_flag_pending = pending;
     compile_delay_slot();
+    g_codegeni.delay_slot_flag_pending = false;
+    if (!pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 0);
+}
 
+void emit_delay_slot()
+{
+    emit_flagged_delay_slot();
     free_all_registers();
     if (!g_codegeni.active_run) emit_update_count(g_recomp.dst->addr + 4);
-
-    if (!nop) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 0);
 }
 
 void emit_ni()
@@ -1599,22 +1608,24 @@ static void emit_selected_exit(uint32_t taken, uint32_t fallthrough)
     emit_fallthrough(fallthrough);
 }
 
-static void emit_loop_call_sync_before()
+static void emit_call_sync_before()
 {
     auto &a = assembler();
-    if (!g_codegeni.loop_countdown_addr) return;
-    a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
-    a.sub(x86::r10d, x86::r12d);
-    a.mov(state_mem(&R4300::Count(), 4), x86::r10d);
-    a.mov(state_mem(&R4300::g_state.last_addr, 4), g_codegeni.loop_countdown_addr);
-    if (g_codegeni.loop_countdown_in_delay_slot) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
+    if (g_codegeni.loop_countdown_addr)
+    {
+        a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
+        a.sub(x86::r10d, x86::r12d);
+        a.mov(state_mem(&R4300::Count(), 4), x86::r10d);
+        a.mov(state_mem(&R4300::g_state.last_addr, 4), g_codegeni.loop_countdown_addr);
+    }
+    if (g_codegeni.delay_slot_flag_pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
 }
 
-static void emit_loop_call_sync_after()
+static void emit_call_sync_after()
 {
     auto &a = assembler();
+    if (g_codegeni.delay_slot_flag_pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 0);
     if (!g_codegeni.loop_countdown_addr) return;
-    if (g_codegeni.loop_countdown_in_delay_slot) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 0);
     // Clamp remaining cycles to 0 if the call scheduled an interrupt at or before Count().
     a.xor_(x86::r10d, x86::r10d);
     a.mov(x86::r12d, state_mem(&R4300::g_state.next_interrupt, 4));
@@ -1853,7 +1864,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     restore_cache_state(loop_snap);
     set_cache_metadata_suppressed(true);
     g_codegeni.loop_countdown_addr = taken;
-    g_codegeni.loop_countdown_in_delay_slot = false;
+    g_codegeni.delay_slot_flag_pending = false;
 
     for (int32_t i = taken_idx; i < branch_idx; ++i)
     {
@@ -1876,10 +1887,10 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     {
         g_recomp.dst = &block->block[branch_idx + 1];
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
-        g_codegeni.loop_countdown_in_delay_slot = true;
+        g_codegeni.delay_slot_flag_pending = true;
         begin_instruction_cop1_state();
         emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
-        g_codegeni.loop_countdown_in_delay_slot = false;
+        g_codegeni.delay_slot_flag_pending = false;
     }
 
     const auto interrupt_sync = code_label();
@@ -1937,10 +1948,10 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     {
         g_recomp.dst = &block->block[branch_idx + 1];
         g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
-        g_codegeni.loop_countdown_in_delay_slot = true;
+        g_codegeni.delay_slot_flag_pending = true;
         begin_instruction_cop1_state();
         emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
-        g_codegeni.loop_countdown_in_delay_slot = false;
+        g_codegeni.delay_slot_flag_pending = false;
     }
     write_back_registers_for_call();
     a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
@@ -1961,7 +1972,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     emit_fallthrough(fallthrough);
 
     g_codegeni.loop_countdown_addr = 0;
-    g_codegeni.loop_countdown_in_delay_slot = false;
+    g_codegeni.delay_slot_flag_pending = false;
     set_cache_metadata_suppressed(false);
     g_recomp.dst = saved_dst;
     g_recomp.src = saved_src;
@@ -2123,9 +2134,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         }
     }
 
-    if (!nop) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
-    compile_delay_slot();
-    if (!nop) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 0);
+    emit_flagged_delay_slot();
 
     if (taken < branch->addr && taken >= g_recomp.dst_block->start && !is_coalesced_interior_instruction(taken))
     {
@@ -2519,14 +2528,14 @@ static uint8_t alignment_mask_for(MemorySize size)
 static void emit_address_error_slow_path(bool is_store)
 {
     write_back_registers_for_call();
-    emit_loop_call_sync_before();
+    emit_call_sync_before();
     mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
     assembler().mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
     mov_reg64_imm64(
         x86::rax, reinterpret_cast<uintptr_t>(is_store ? raise_address_error_store : raise_address_error_load));
     call_reg64(x86::rax);
     reload_registers_after_call();
-    emit_loop_call_sync_after();
+    emit_call_sync_after();
 }
 
 static void emit_alignment_check(uint8_t align_mask, bool is_store)
@@ -2686,13 +2695,13 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
         emit_slow_memory_prelude(
             handlers, base, g_recomp.dst->f.i.immediate, size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
-        emit_loop_call_sync_before();
+        emit_call_sync_before();
         mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         mov_m64_imm64(&R4300::g_state.rdword, reinterpret_cast<uintptr_t>(load_dst));
         emit_memory_handler_call(handlers);
         reload_registers_after_call(write_target ? target : nullptr);
-        emit_loop_call_sync_after();
+        emit_call_sync_after();
 
         if (write_target)
         {
@@ -2787,7 +2796,7 @@ static void emit_integer_store(MemorySize size)
         emit_slow_memory_prelude(
             handlers, base, g_recomp.dst->f.i.immediate, size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
-        emit_loop_call_sync_before();
+        emit_call_sync_before();
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         switch (size)
         {
@@ -2809,7 +2818,7 @@ static void emit_integer_store(MemorySize size)
         mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
         emit_memory_handler_call(handlers);
         reload_registers_after_call();
-        emit_loop_call_sync_after();
+        emit_call_sync_after();
         if (has_addr_err)
         {
             a.jmp(path.continuation());
@@ -2917,12 +2926,12 @@ void emit_jump_cop1_unusable()
 void emit_slow_path_call(uintptr_t function)
 {
     write_back_registers_for_call();
-    emit_loop_call_sync_before();
+    emit_call_sync_before();
     mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
     mov_reg64_imm64(x86::rax, function);
     call_reg64(x86::rax);
     reload_registers_after_call();
-    emit_loop_call_sync_after();
+    emit_call_sync_after();
 }
 
 void emit_check_cop1_unusable()
@@ -3025,7 +3034,7 @@ static void emit_fp_load(bool is_double)
         emit_slow_memory_prelude(
             handlers, base, g_recomp.dst->f.lf.offset, size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
-        emit_loop_call_sync_before();
+        emit_call_sync_before();
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         if (is_double)
@@ -3039,7 +3048,7 @@ static void emit_fp_load(bool is_double)
         }
         emit_memory_handler_call(handlers);
         reload_registers_after_call();
-        emit_loop_call_sync_after();
+        emit_call_sync_after();
         if (is_double)
         {
             a.mov(x86::r10, state_mem(fpr_slot, 8));
@@ -3107,7 +3116,7 @@ static void emit_fp_store(bool is_double)
         emit_slow_memory_prelude(
             handlers, base, g_recomp.dst->f.lf.offset, size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
-        emit_loop_call_sync_before();
+        emit_call_sync_before();
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         a.mov(x86::r10, state_mem(fpr_slot, 8));
@@ -3123,7 +3132,7 @@ static void emit_fp_store(bool is_double)
         }
         emit_memory_handler_call(handlers);
         reload_registers_after_call();
-        emit_loop_call_sync_after();
+        emit_call_sync_after();
         if (has_addr_err)
         {
             a.jmp(path.continuation());

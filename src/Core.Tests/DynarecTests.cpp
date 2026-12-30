@@ -3563,6 +3563,47 @@ TEST_CASE("x64 dynarec enters delay slots on their own", "[dynarec][branch][coun
     }
 }
 
+TEST_CASE("x64 dynarec reports exceptions in delay slots of every kind of branch", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t vector = 0x80000180u;
+    const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
+    const uint32_t slot = GENERATE(as<uint32_t>{}, ADD(10, 1, 1), LW(10, 2, 16), SH(1, 1, 16), LWC1(2, 0, 16),
+        FP_ADD(FMT_S, 0, 2, 4), mips_r(0, 0, 0, 0, 0, 0x0C));
+    const uint32_t branch = GENERATE(as<uint32_t>{}, BEQ(0, 0, 4), BNE(0, 0, 4), BNEL(1, 0, 4),
+        JAL_OP(kEntryAddr + 4 * 10), JAL_OP(0x80002000u), JR(17));
+    CAPTURE(slot, branch);
+
+    std::vector<uint32_t> code = {
+        LUI(1, 0x7FFF),             // 0
+        LUI(16, 0x8001),            // 1
+        LUI(17, 0x8000),            // 2
+        ORI(17, 17, 0x1028),        // 3
+        mips_r(16, 4, 0, 12, 0, 0), // 4: disables COP1
+        branch,                     // 5
+        slot,                       // 6
+        ADDIU(12, 0, 1),            // 7
+        NOP(),                      // 8
+        NOP(),                      // 9
+        ADDIU(13, 0, 1),            // 10
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> callee = {ADDIU(14, 0, 1)};
+    append_halt(callee, 0x80002000u);
+    std::vector<uint32_t> handler = {mfc0(20, 13), mfc0(21, 14), SW(20, 0, 16), SW(21, 4, 16)};
+    append_halt(handler, vector);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 8;
+    env.verify_equivalent({{kEntryAddr, code}, {0x80002000u, callee}, {vector, handler}}, tcfg);
+    // The branch delay bit and the address of the branch.
+    const auto dyna =
+        env.run_once({{kEntryAddr, code}, {0x80002000u, callee}, {vector, handler}}, tcfg, ExecEngine::Dynarec);
+    CHECK((dyna.rdram_slice[0] & 0x80000000u) != 0);
+    CHECK(dyna.rdram_slice[1] == kEntryAddr + 4 * 5);
+    CHECK(Core::R4300::g_state.delay_slot == 0);
+}
+
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
 {
     CoreTestEnv env;

@@ -424,6 +424,11 @@ bool delay_slot_is_nop()
     return R4300::g_delay_slot.nop;
 }
 
+uint32_t delay_slot_word()
+{
+    return static_cast<uint32_t>(R4300::g_delay_slot.source[1]);
+}
+
 void compile_delay_slot()
 {
     g_recomp.src = *++R4300::g_delay_slot.source;

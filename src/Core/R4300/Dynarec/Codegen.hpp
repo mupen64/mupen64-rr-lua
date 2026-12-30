@@ -79,6 +79,8 @@ void emit_interpreter_call(uintptr_t addr, int32_t jump);
 
 void compile_delay_slot();
 bool delay_slot_is_nop();
+/** Gets the instruction in the delay slot of the current instruction. */
+uint32_t delay_slot_word();
 
 void emit_update_system(int32_t type);
 void emit_bnel();
