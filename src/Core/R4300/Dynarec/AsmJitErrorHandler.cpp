@@ -7,7 +7,7 @@
 #include "AsmJitErrorHandler.hpp"
 
 #include <Core.hpp>
-#include <R4300/Dynarec/AsmJitEncoder.hpp>
+#include <R4300/Dynarec/AsmJitCompat.hpp>
 
 #include <cstdint>
 #include <cstdlib>
@@ -18,23 +18,6 @@ namespace Core::Dynarec
 namespace
 {
 AsmJitErrorHandler g_error_handler;
-
-template <typename Code> void set_error_handler(Code &code, asmjit::ErrorHandler &handler)
-{
-    if constexpr (requires { code.set_error_handler(&handler); })
-        code.set_error_handler(&handler);
-    else
-        code.setErrorHandler(&handler);
-}
-
-template <typename Assembler> void enable_validation(Assembler &assembler)
-{
-    constexpr auto options = asmjit::DiagnosticOptions::kValidateAssembler;
-    if constexpr (requires { assembler.add_diagnostic_options(options); })
-        assembler.add_diagnostic_options(options);
-    else
-        assembler.addDiagnosticOptions(options);
-}
 } // namespace
 
 void AsmJitErrorHandler::handle_error(

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <R4300/Precomp.hpp>
+#include <R4300/Dynarec/AsmJitCompat.hpp>
 
 #include <cstdint>
 
@@ -26,24 +27,24 @@ void discard_loop_registers();
 bool prepare_loop_link(R4300::precomp_instr &target);
 void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
-int32_t allocate_fpr(uint8_t fpr, FprWidth width);
-int32_t allocate_fpr_w(uint8_t fpr, FprWidth width);
-int32_t reserve_fpr_w(uint8_t fpr, FprWidth width);
-void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width);
-void mark_fpr_dirty(int32_t xmm);
+Xmm allocate_fpr(uint8_t fpr, FprWidth width);
+Xmm allocate_fpr_w(uint8_t fpr, FprWidth width);
+Xmm reserve_fpr_w(uint8_t fpr, FprWidth width);
+void commit_fpr_w(const Xmm &xmm, uint8_t fpr, FprWidth width);
+void mark_fpr_dirty(const Xmm &xmm);
 void flush_aliasing_fprs(uint8_t fpr, FprWidth width);
 void free_all_registers();
-void free_register(int32_t reg);
+void free_register(const asmjit::x86::Gp &reg);
 // Every cached GPR, HI and LO holds its architectural 64-bit value.
 // Word producers must extend their result before the next instruction.
-int32_t allocate_register(int64_t *addr);
-int32_t allocate_register_w(int64_t *addr);
-int32_t reserve_register_w(int64_t *addr);
-void commit_register_w(int32_t host, int64_t *addr);
+asmjit::x86::Gp allocate_register(int64_t *addr);
+asmjit::x86::Gp allocate_register_w(int64_t *addr);
+asmjit::x86::Gp reserve_register_w(int64_t *addr);
+void commit_register_w(const asmjit::x86::Gp &reg, int64_t *addr);
 void build_wrapper(R4300::precomp_instr *, R4300::precomp_block *);
 void build_wrappers(R4300::precomp_instr *, int32_t, int32_t, R4300::precomp_block *);
-void allocate_register_manually(int32_t reg, int64_t *addr);
-void allocate_register_manually_w(int32_t reg, int64_t *addr, bool load);
+void allocate_register_manually(const asmjit::x86::Gp &reg, int64_t *addr);
+void allocate_register_manually_w(const asmjit::x86::Gp &reg, int64_t *addr, bool load);
 void simplify_access();
 void write_back_registers_for_call();
 void reload_registers_after_call(const int64_t *overwritten = nullptr);

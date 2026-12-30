@@ -30,10 +30,6 @@ namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
 using Dynarec::emit;
 using Dynarec::state_mem;
-using x86::gpd;
-#if defined(_M_X64) || defined(__x86_64__)
-using x86::gpq;
-#endif
 #endif
 
 void MFC0()
@@ -246,8 +242,8 @@ static void emit_cop0_set_pc(precomp_instr *instr)
 static void emit_cop0_call(void (*helper)())
 {
 #if defined(_M_X64) || defined(__x86_64__)
-    Dynarec::mov_reg64_imm64(Dynarec::EAX, reinterpret_cast<uintptr_t>(helper));
-    Dynarec::call_reg64(Dynarec::EAX);
+    Dynarec::mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(helper));
+    Dynarec::call_reg64(x86::rax);
 #else
     emit(Inst::kIdMov, x86::eax, reinterpret_cast<uintptr_t>(helper));
     emit(Inst::kIdCall, x86::eax);
@@ -266,19 +262,28 @@ template <asmjit::InstId instruction> static auto emit_cop0_jump()
 namespace Core::Dynarec
 {
 namespace Inst = R4300::Inst;
-using R4300::gpd;
+
+/** Gets the 32-bit form of an allocated register. */
 #if defined(_M_X64) || defined(__x86_64__)
-using R4300::gpq;
+static asmjit::x86::Gp low_word(const asmjit::x86::Gp &reg)
+{
+    return reg.r32();
+}
+#else
+static asmjit::x86::Gp low_word(int32_t reg)
+{
+    return asmjit::x86::gpd(reg);
+}
 #endif
 
 void emit_mfc0()
 {
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
-    const int32_t rt = allocate_register_w(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
+    const auto rt = allocate_register_w(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
 #if defined(_M_X64) || defined(__x86_64__)
-    emit(Inst::kIdMovsxd, gpq(rt), state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
+    emit(Inst::kIdMovsxd, rt, state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
 #else
-    emit(Inst::kIdMov, gpd(rt), state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
+    emit(Inst::kIdMov, low_word(rt), state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
 #endif
 }
 
@@ -292,8 +297,8 @@ void emit_dmfc0()
         emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::DMFC0), 0);
         return;
     }
-    const int32_t rt = allocate_register_w(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
-    emit(Inst::kIdMov, gpd(rt), state_mem(&R4300::g_state.reg_cop0[nrd], 4));
+    const auto rt = allocate_register_w(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
+    emit(Inst::kIdMov, low_word(rt), state_mem(&R4300::g_state.reg_cop0[nrd], 4));
 #else
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::DMFC0), 0);
 #endif
@@ -301,18 +306,18 @@ void emit_dmfc0()
 
 static void emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
-    const int32_t rt = allocate_register(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
-    const int32_t value = allocate_register(0);
+    const auto rt = allocate_register(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
+    const auto value = allocate_register(0);
     mov_reg32_reg32(value, rt);
-    emit(Inst::kIdAnd, gpd(value), static_cast<int32_t>(mask));
+    emit(Inst::kIdAnd, low_word(value), static_cast<int32_t>(mask));
     if (preserve)
     {
         emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(preserve));
-        emit(Inst::kIdOr, state_mem(target, 4), gpd(value));
+        emit(Inst::kIdOr, state_mem(target, 4), low_word(value));
     }
     else
     {
-        emit(Inst::kIdMov, state_mem(target, 4), gpd(value));
+        emit(Inst::kIdMov, state_mem(target, 4), low_word(value));
     }
     free_register(value);
 }
@@ -360,8 +365,8 @@ void emit_mtc0()
     case 18: // WatchLo
     case 19: // WatchHi
     {
-        const int32_t source = allocate_register(reinterpret_cast<R4300::CacheAddress>(rt));
-        emit(Inst::kIdMov, state_mem(target, 4), gpd(source));
+        const auto source = allocate_register(reinterpret_cast<R4300::CacheAddress>(rt));
+        emit(Inst::kIdMov, state_mem(target, 4), low_word(source));
         break;
     }
     case 16: // Config

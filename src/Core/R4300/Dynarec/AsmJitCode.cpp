@@ -6,11 +6,11 @@
 
 #include "AsmJitCode.hpp"
 
+#include <R4300/Dynarec/AsmJitCompat.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 
 #include <cassert>
-#include <cstdlib>
 #include <optional>
 
 namespace Core::Dynarec
@@ -27,63 +27,6 @@ constexpr asmjit::Arch host_arch = asmjit::Arch::kX86;
 
 AsmJitCode *g_active_code{};
 std::optional<AsmJitCode> g_block_code;
-
-template <typename Assembler> asmjit::Section *current_section(const Assembler &assembler)
-{
-    if constexpr (requires { assembler.current_section(); })
-        return assembler.current_section();
-    else
-        return assembler.currentSection();
-}
-
-template <typename Code> asmjit::Section *text_section(Code &code)
-{
-    if constexpr (requires { code.text_section(); })
-        return code.text_section();
-    else
-        return code.textSection();
-}
-
-template <typename Code> asmjit::Section *new_slow_section(Code &code)
-{
-    asmjit::Section *section{};
-    constexpr auto flags = asmjit::SectionFlags::kExecutable;
-    if constexpr (requires { code.text_section(); })
-    {
-        const auto create = [&]<typename Out, typename... Args>(asmjit::Error (Code::*method)(Out, Args...) noexcept) {
-            return (code.*method)(Out(section), ".slow", SIZE_MAX, flags, 1, 0);
-        };
-        check_asmjit(create(&Code::new_section));
-    }
-    else
-        check_asmjit(code.newSection(&section, ".slow", SIZE_MAX, flags));
-    return section;
-}
-
-template <typename Code> size_t flatten_code(Code &code)
-{
-    check_asmjit(code.flatten());
-    if constexpr (requires { code.resolve_cross_section_fixups(); })
-    {
-        check_asmjit(code.resolve_cross_section_fixups());
-        if (code.has_unresolved_fixups()) std::abort();
-        return code.code_size();
-    }
-    else
-    {
-        check_asmjit(code.resolveUnresolvedLinks());
-        if (code.hasUnresolvedLinks()) std::abort();
-        return code.codeSize();
-    }
-}
-
-template <typename Code> void copy_code(Code &code, unsigned char *destination, size_t size)
-{
-    if constexpr (requires { code.copy_flattened_data(destination, size); })
-        check_asmjit(code.copy_flattened_data(destination, size));
-    else
-        check_asmjit(code.copyFlattenedData(destination, size));
-}
 } // namespace
 
 AsmJitCode::AsmJitCode()
@@ -105,6 +48,8 @@ void AsmJitCode::activate()
     m_slow_section = nullptr;
     m_code.reset(asmjit::ResetPolicy::kSoft);
     init_code_holder(m_code, m_assembler, host_arch);
+    // AsmJit 1.25 keeps the previous fragment's size across a soft reset, which would pad this one.
+    clear_virtual_size(text_section(m_code));
     g_active_code = this;
     m_active = true;
 }
@@ -133,6 +78,14 @@ int32_t AsmJitCode::code_length() const
 {
     const auto base = m_slow_section && current_section(m_assembler) == m_slow_section ? 0 : m_start;
     return static_cast<int32_t>(base + m_assembler.offset());
+}
+
+asmjit::Label AsmJitCode::label_at(uint32_t offset)
+{
+    assert(static_cast<int32_t>(offset) >= m_start);
+    const auto label = new_label(m_assembler);
+    bind_text_label(m_code, label, offset - m_start);
+    return label;
 }
 
 void AsmJitCode::finish()
@@ -169,6 +122,12 @@ void begin_asmjit_block()
         g_block_code.emplace();
     else
         g_block_code->activate();
+}
+
+void end_asmjit_block()
+{
+    g_block_code->finish();
+    g_block_code->deactivate();
 }
 
 asmjit::Label code_label()

@@ -19,6 +19,7 @@
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec.hpp>
+#include <R4300/Dynarec/AsmJitCompat.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>

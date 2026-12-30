@@ -24,19 +24,26 @@
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
 #include <format>
-#include <span>
 #include <unordered_map>
 #include <vector>
 
 namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
-using x86::gpb;
-using x86::gpd;
 using x86::gpq;
 namespace Inst = x86::Inst;
 
 static void patch_rel32(int32_t disp_pos, int32_t target);
+
+// Emits a jump whose target is filled in later by patch_rel32(), and returns the position of its displacement.
+static int32_t emit_patchable_jump(asmjit::InstId id)
+{
+    auto &a = assembler();
+    const auto next = code_label();
+    a.long_().emit(id, next);
+    a.bind(next);
+    return current_code_length() - static_cast<int32_t>(sizeof(int32_t));
+}
 
 void reserve_code_buffer(size_t required)
 {
@@ -49,7 +56,7 @@ void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
     init_jumps(block_jumps_table, block_jumps_number);
 }
 
-constexpr auto jump_stub_reg = EDX;
+constexpr auto jump_stub_reg = x86::rdx;
 
 void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
 {
@@ -57,15 +64,14 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
     const auto hot_end = current_code_length();
     build_wrappers(dest, start, end, block);
     const auto text_end = current_code_length();
-    if (auto *code = AsmJitCode::active())
-    {
-        code->finish();
-        code->deactivate();
-    }
-    const auto after_asmjit = g_state.assembler.code_length;
-    const auto coalesced_start = g_state.assembler.code_length;
+    end_asmjit_block();
+    const auto after_asmjit = current_code_length();
+
+    begin_asmjit_block();
+    auto &a = assembler();
+    const auto coalesced_start = current_code_length();
     emit_coalesced_entry_stubs(dest, block);
-    const auto coalesced_end = g_state.assembler.code_length;
+    const auto coalesced_end = current_code_length();
 
     struct PendingMapEntry
     {
@@ -76,24 +82,33 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
     const bool record_map = perf_map_enabled();
     std::vector<PendingMapEntry> inline_wrapper_entries;
 
+    struct JumpPatch
+    {
+        int32_t disp_pos;
+        int32_t target;
+    };
+    std::vector<JumpPatch> patches;
+    patches.reserve(jumps().size());
+
+    // Revisit every jump in the block, since this fragment may have compiled the target of an older one.
     std::unordered_map<uint32_t, int32_t> inline_wrappers;
     for (const auto &jump : jumps())
     {
         auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
         if (!target.reg_cache_infos.need_map || is_coalesced_interior_instruction(jump.mi_addr))
         {
-            patch_rel32(jump.pc_addr, target.local_addr);
+            patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target.local_addr)});
             continue;
         }
         if (target.reg_cache_infos.need_cop1_check)
         {
-            patch_rel32(jump.pc_addr, g_state.assembler.code_length);
+            patches.push_back({static_cast<int32_t>(jump.pc_addr), current_code_length()});
             mov_reg64_imm64(jump_stub_reg, reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper));
-            emit(Inst::kIdJmp, gpq(jump_stub_reg));
+            a.jmp(jump_stub_reg);
             continue;
         }
 
-        const auto wrapper_start = g_state.assembler.code_length;
+        const auto wrapper_start = current_code_length();
         auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, wrapper_start);
         if (inserted)
         {
@@ -101,42 +116,41 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
             // to target.local_addr, avoiding the cold jump_wrapper hop and both indirect jumps.
             for (const auto host : cache_registers)
             {
-                if (auto *source = target.reg_cache_infos.needed_register(host))
-                    emit(Inst::kIdMov, gpq(host), state_mem(source, 8));
+                if (auto *source = target.reg_cache_infos.needed_register(host)) a.mov(gpq(host), state_mem(source, 8));
             }
             for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
             {
                 const uint8_t encoded = target.reg_cache_infos.needed_xmm[slot];
                 if (!encoded) continue;
-                const int32_t xmm = xmm_cache_first + slot;
+                const Xmm xmm = x86::xmm(xmm_cache_first + slot);
                 const bool is_double = encoded > 32;
                 const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
                 if (fpr == 0)
                 {
                     if (is_double)
-                        emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
+                        a.movsd(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
                     else
-                        emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
+                        a.movss(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
                 }
                 else if (is_double)
                 {
-                    emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
-                    emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
+                    a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
+                    a.movsd(xmm, x86::qword_ptr(x86::r10));
                 }
                 else
                 {
-                    emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
-                    emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
+                    a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
+                    a.movss(xmm, x86::dword_ptr(x86::r10));
                 }
             }
-            const auto rel = static_cast<int32_t>(target.local_addr) - (g_state.assembler.code_length + 5);
-            append_code(instruction_encoder().encode_relative(Inst::kIdJmp, rel));
+            patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(target.local_addr)});
             if (record_map)
-                inline_wrapper_entries.push_back(
-                    {wrapper_start, g_state.assembler.code_length - wrapper_start, jump.mi_addr});
+                inline_wrapper_entries.push_back({wrapper_start, current_code_length() - wrapper_start, jump.mi_addr});
         }
-        patch_rel32(jump.pc_addr, it->second);
+        patches.push_back({static_cast<int32_t>(jump.pc_addr), it->second});
     }
+    end_asmjit_block();
+    for (const auto &patch : patches) patch_rel32(patch.disp_pos, patch.target);
 
     if (record_map && block->code)
     {
@@ -155,7 +169,7 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
                 instrs.push_back({loc, static_cast<uint32_t>(dest[i].addr), dest[i].src});
         }
         std::sort(instrs.begin(), instrs.end(),
-            [](const InstrRange &a, const InstrRange &b) { return a.local_addr < b.local_addr; });
+            [](const InstrRange &lhs, const InstrRange &rhs) { return lhs.local_addr < rhs.local_addr; });
         for (size_t i = 0; i < instrs.size(); ++i)
         {
             const uint32_t next = (i + 1 < instrs.size()) ? instrs[i + 1].local_addr : static_cast<uint32_t>(hot_end);
@@ -211,42 +225,16 @@ void reserve_code(size_t required)
         grow_buffer(required);
 }
 
-void append_code(std::span<const unsigned char> bytes)
-{
-    if (auto *assembler = active_assembler())
-    {
-        check_asmjit(assembler->embed(bytes.data(), bytes.size()));
-        return;
-    }
-
-    const auto pos = g_state.assembler.code_length;
-    reserve_code(static_cast<size_t>(pos) + bytes.size());
-    std::memcpy(*g_state.assembler.inst_pointer + pos, bytes.data(), bytes.size());
-    g_state.assembler.code_length = pos + static_cast<int32_t>(bytes.size());
-}
-
 uintptr_t get_base()
 {
     return reinterpret_cast<uintptr_t>(&R4300::g_state.reg[16]);
 }
 
-AsmJitEncoder &instruction_encoder()
-{
-    static AsmJitEncoder encoder{asmjit::Arch::kX64};
-    return encoder;
-}
-
 namespace
 {
-template <typename Displacement> void emit_relative(asmjit::InstId id, Displacement displacement)
-{
-    append_code(instruction_encoder().encode_relative(id, displacement));
-}
-
 void emit_guest_jump(asmjit::InstId id, uint32_t guest_addr)
 {
-    emit_relative(id, int32_t{0});
-    add_jump(current_code_length() - sizeof(int32_t), guest_addr);
+    add_jump(emit_patchable_jump(id), guest_addr);
 }
 
 int64_t base_displacement(uintptr_t addr)
@@ -262,26 +250,22 @@ x86::Mem state_mem(const void *addr, uint32_t size)
     const auto disp = base_displacement(address);
     if (disp >= INT32_MIN && disp <= INT32_MAX) return x86::ptr(x86::r15, static_cast<int32_t>(disp), size);
 
-    emit(Inst::kIdMov, x86::r11, address);
+    assembler().mov(x86::r11, address);
     return x86::ptr(x86::r11, 0, size);
 }
 
-x86::Mem indexed_mem(uintptr_t addr, int32_t index, uint32_t size, uint32_t shift, int32_t scratch)
+x86::Mem indexed_mem(uintptr_t addr, const x86::Gp &index, uint32_t size, uint32_t shift, const x86::Gp &scratch)
 {
+    auto &a = assembler();
     const auto disp = base_displacement(addr);
-    if (index != ESP && disp >= INT32_MIN && disp <= INT32_MAX)
-        return x86::ptr(x86::r15, gpq(index), shift, static_cast<int32_t>(disp), size);
+    if (index != x86::rsp && disp >= INT32_MIN && disp <= INT32_MAX)
+        return x86::ptr(x86::r15, index, shift, static_cast<int32_t>(disp), size);
 
-    emit(Inst::kIdMov, gpq(scratch), addr);
-    if (shift) return x86::ptr(gpq(scratch), gpq(index), shift, 0, size);
+    a.mov(scratch, addr);
+    if (shift) return x86::ptr(scratch, index, shift, 0, size);
 
-    emit(Inst::kIdAdd, gpq(scratch), gpq(index));
-    return x86::ptr(gpq(scratch), 0, size);
-}
-
-void call_near_rj(uint32_t rel32)
-{
-    emit_relative(Inst::kIdCall, rel32);
+    a.add(scratch, index);
+    return x86::ptr(scratch, 0, size);
 }
 
 void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
@@ -290,6 +274,7 @@ void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
     const DynarecAssemblerScope scope{true};
     g_state.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
     AsmJitCode wrapper;
+    auto &a = assembler();
     const auto entry = code_label();
     bind(entry);
 
@@ -298,54 +283,53 @@ void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
 
     if (instr->reg_cache_infos.need_cop1_check)
     {
-        emit(Inst::kIdTest, state_mem(reinterpret_cast<const unsigned char *>(&R4300::Status()) + 3, 1),
+        a.test(state_mem(reinterpret_cast<const unsigned char *>(&R4300::Status()) + 3, 1),
             static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
         const auto cop1_ok = code_label();
-        emit_short(Inst::kIdJne, cop1_ok);
-        emit(Inst::kIdLea, x86::r10, x86::ptr(entry, -wrapper_offset));
-        emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 8), x86::r10);
+        a.short_().jne(cop1_ok);
+        a.lea(x86::r10, x86::ptr(entry, -wrapper_offset));
+        a.mov(state_mem(&R4300::g_state.PC, 8), x86::r10);
         emit_jump_cop1_unusable();
         bind(cop1_ok);
     }
 
     for (const auto host : cache_registers)
     {
-        if (auto *source = instr->reg_cache_infos.needed_register(host))
-            emit(Inst::kIdMov, gpq(host), state_mem(source, 8));
+        if (auto *source = instr->reg_cache_infos.needed_register(host)) a.mov(gpq(host), state_mem(source, 8));
     }
 
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
         const uint8_t encoded = instr->reg_cache_infos.needed_xmm[slot];
         if (!encoded) continue;
-        const int32_t xmm = xmm_cache_first + slot;
+        const Xmm xmm = x86::xmm(xmm_cache_first + slot);
         const bool is_double = encoded > 32;
         const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
         if (fpr == 0)
         {
             if (is_double)
-                emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
+                a.movsd(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
             else
-                emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
+                a.movss(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
         }
         else if (is_double)
         {
-            emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
-            emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
+            a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
+            a.movsd(xmm, x86::qword_ptr(x86::r10));
         }
         else
         {
-            emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
-            emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
+            a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
+            a.movss(xmm, x86::dword_ptr(x86::r10));
         }
     }
 
-    emit(Inst::kIdMov, x86::r10, state_mem(&block->code, 8));
+    a.mov(x86::r10, state_mem(&block->code, 8));
 
     constexpr int32_t local_addr_offset = offsetof(R4300::precomp_instr, local_addr);
-    emit(Inst::kIdMov, x86::r11d, x86::dword_ptr(entry, local_addr_offset - wrapper_offset));
-    emit(Inst::kIdAdd, x86::r10, x86::r11);
-    emit(Inst::kIdJmp, x86::r10);
+    a.mov(x86::r11d, x86::dword_ptr(entry, local_addr_offset - wrapper_offset));
+    a.add(x86::r10, x86::r11);
+    a.jmp(x86::r10);
 
     assert(g_state.assembler.code_length <= g_state.assembler.max_code_length);
     wrapper.finish();
@@ -354,104 +338,36 @@ void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
             std::format("dynarec_wrapper_{:08x}", static_cast<uint32_t>(instr->addr)));
 }
 
-void cmp_reg64_imm32(int32_t reg64, int32_t imm32)
+void cmp_reg64_imm32(const x86::Gp &reg, int32_t imm32)
 {
+    auto &a = assembler();
     if (imm32 == 0)
-        emit(Inst::kIdTest, gpq(reg64), gpq(reg64));
+        a.test(reg, reg);
     else
-        emit(Inst::kIdCmp, gpq(reg64), imm32);
+        a.cmp(reg, imm32);
 }
 
-void mov_reg64_imm32(int32_t reg64, int32_t imm32)
+void mov_reg64_imm32(const x86::Gp &reg, int32_t imm32)
 {
+    auto &a = assembler();
     if (!imm32)
-        emit(Inst::kIdXor, gpd(reg64), gpd(reg64));
+        a.xor_(reg.r32(), reg.r32());
     else if (imm32 > 0)
-        emit(Inst::kIdMov, gpd(reg64), static_cast<uint32_t>(imm32));
+        a.mov(reg.r32(), static_cast<uint32_t>(imm32));
     else
-        emit(Inst::kIdMov, gpq(reg64), imm32);
+        a.mov(reg, imm32);
 }
 
-void mov_reg64_reg64(int32_t dst, int32_t src)
+void mov_reg64_reg64(const x86::Gp &dst, const x86::Gp &src)
 {
-    if (dst != src) emit(Inst::kIdMov, gpq(dst), gpq(src));
+    if (dst != src) assembler().mov(dst, src);
 }
 
-void add_reg64_imm32(int32_t reg, int32_t imm32)
+void set_reg32_cc(const x86::Gp &reg, x86::CondCode condition)
 {
-    if (imm32) emit(Inst::kIdAdd, gpq(reg), imm32);
-}
-
-void or_reg64_imm32(int32_t reg, int32_t imm32)
-{
-    if (imm32) emit(Inst::kIdOr, gpq(reg), imm32);
-}
-
-void xor_reg64_imm32(int32_t reg, int32_t imm32)
-{
-    if (imm32) emit(Inst::kIdXor, gpq(reg), imm32);
-}
-
-void shl_reg64_imm8(int32_t reg, uint8_t imm8)
-{
-    if (imm8) emit(Inst::kIdShl, gpq(reg), imm8);
-}
-
-void shr_reg64_imm8(int32_t reg, uint8_t imm8)
-{
-    if (imm8) emit(Inst::kIdShr, gpq(reg), imm8);
-}
-
-void sar_reg64_imm8(int32_t reg, uint8_t imm8)
-{
-    if (imm8) emit(Inst::kIdSar, gpq(reg), imm8);
-}
-
-void set_reg8_cc(int32_t reg, X64Condition condition)
-{
-    const auto cc = static_cast<x86::CondCode>(static_cast<uint8_t>(condition) & 0xF);
-    if (auto *assembler = active_assembler())
-    {
-        check_asmjit(assembler->set(cc, gpb(reg)));
-        return;
-    }
-    auto &encoder = instruction_encoder();
-    check_asmjit(encoder.begin().set(cc, gpb(reg)));
-    append_code(encoder.bytes());
-}
-
-void set_reg32_cc(int32_t reg, X64Condition condition)
-{
-    set_reg8_cc(reg, condition);
-    emit(Inst::kIdMovzx, gpd(reg), gpb(reg));
-}
-
-void cmp_reg32_imm8(int32_t reg32, unsigned char imm8)
-{
-    if (!imm8)
-    {
-        emit(Inst::kIdTest, gpd(reg32), gpd(reg32));
-        return;
-    }
-    emit(Inst::kIdCmp, gpd(reg32), static_cast<int8_t>(imm8));
-}
-
-void cmp_reg32_imm32(int32_t reg32, uint32_t imm32)
-{
-    if (!imm32)
-    {
-        emit(Inst::kIdTest, gpd(reg32), gpd(reg32));
-        return;
-    }
-    emit(Inst::kIdCmp, gpd(reg32), static_cast<int32_t>(imm32));
-}
-
-void test_reg32_imm32(int32_t reg32, uint32_t imm32)
-{
-    if (imm32 <= 0x7F)
-        emit(Inst::kIdTest, gpb(reg32), imm32);
-    else
-        emit(Inst::kIdTest, gpd(reg32), imm32);
+    auto &a = assembler();
+    a.set(condition, reg.r8());
+    a.movzx(reg.r32(), reg.r8());
 }
 
 static void patch_rel32(int32_t disp_pos, int32_t target)
@@ -465,83 +381,49 @@ void je_near(uint32_t mi_addr)
     emit_guest_jump(Inst::kIdJe, mi_addr);
 }
 
-void jl_near(uint32_t mi_addr)
+void mov_reg64_imm64(const x86::Gp &reg, uintptr_t imm64)
 {
-    emit_guest_jump(Inst::kIdJl, mi_addr);
-}
-
-void jne_near(uint32_t mi_addr)
-{
-    emit_guest_jump(Inst::kIdJne, mi_addr);
-}
-
-void jge_near(uint32_t mi_addr)
-{
-    emit_guest_jump(Inst::kIdJge, mi_addr);
-}
-
-void jg_near(uint32_t mi_addr)
-{
-    emit_guest_jump(Inst::kIdJg, mi_addr);
-}
-
-void jle_near(uint32_t mi_addr)
-{
-    emit_guest_jump(Inst::kIdJle, mi_addr);
-}
-
-void mov_reg64_imm64(int32_t reg32, uintptr_t imm64)
-{
+    auto &a = assembler();
     if (imm64 <= UINT32_MAX)
-        emit(Inst::kIdMov, gpd(reg32), static_cast<uint32_t>(imm64));
+        a.mov(reg.r32(), static_cast<uint32_t>(imm64));
     else if (static_cast<int64_t>(imm64) == static_cast<int32_t>(imm64))
-        emit(Inst::kIdMov, gpq(reg32), static_cast<int32_t>(imm64));
+        a.mov(reg, static_cast<int32_t>(imm64));
     else if (const auto disp = base_displacement(imm64); disp >= INT32_MIN && disp <= INT32_MAX)
-        emit(Inst::kIdLea, gpq(reg32), x86::ptr(x86::r15, static_cast<int32_t>(disp)));
+        a.lea(reg, x86::ptr(x86::r15, static_cast<int32_t>(disp)));
     else
-        emit(Inst::kIdMov, gpq(reg32), imm64);
+        a.mov(reg, imm64);
 }
 
-void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp)
+void lea_reg32_reg32_imm32(const x86::Gp &dst, const x86::Gp &base, int32_t disp)
 {
     if (disp)
-        emit(Inst::kIdLea, gpd(dst), x86::ptr(gpq(base), disp));
+        assembler().lea(dst.r32(), x86::ptr(base, disp));
     else
         mov_reg32_reg32(dst, base);
 }
 
-void cmp_eax_imm32(uint32_t imm32)
-{
-    cmp_reg32_imm32(EAX, imm32);
-}
-
-void cmp_rax_imm64(uintptr_t imm64)
-{
-    mov_reg64_imm64(R11, imm64);
-    emit(Inst::kIdCmp, x86::rax, x86::r11);
-}
-
 void mov_m64_imm64(void *_m64, uintptr_t imm64)
 {
+    auto &a = assembler();
     if (static_cast<int64_t>(imm64) == static_cast<int32_t>(imm64))
     {
-        emit(Inst::kIdMov, state_mem(_m64, 8), static_cast<int32_t>(imm64));
+        a.mov(state_mem(_m64, 8), static_cast<int32_t>(imm64));
         return;
     }
 
-    mov_reg64_imm64(EAX, imm64);
-    emit(Inst::kIdMov, state_mem(_m64, 8), x86::rax);
+    mov_reg64_imm64(x86::rax, imm64);
+    a.mov(state_mem(_m64, 8), x86::rax);
 }
 
 void je_loop_body(uint32_t offset)
 {
     // Both endpoints are in the same already-laid-out text fragment.
-    emit_relative(Inst::kIdJe, static_cast<int32_t>(offset) - current_code_length() - 6);
+    assembler().je(AsmJitCode::active()->label_at(offset));
 }
 
 void jmp_loop_body(uint32_t offset)
 {
-    emit_relative(Inst::kIdJmp, static_cast<int32_t>(offset) - current_code_length() - 5);
+    assembler().jmp(AsmJitCode::active()->label_at(offset));
 }
 
 void jmp(uint32_t mi_addr)
@@ -549,34 +431,29 @@ void jmp(uint32_t mi_addr)
     emit_guest_jump(Inst::kIdJmp, mi_addr);
 }
 
-void call_reg64(uint32_t reg32)
+void call_reg64(const x86::Gp &reg)
 {
+    auto &a = assembler();
     // Preserve R11 and align the stack before publishing the callee's return slot.
-    emit(Inst::kIdPush, x86::r11);
-    emit(Inst::kIdLea, x86::rcx, x86::ptr(x86::rsp, -8));
-    emit(Inst::kIdMov, state_mem(&g_state.runtime.return_address, 8), x86::rcx);
-    emit(Inst::kIdCall, gpq(reg32));
-    emit(Inst::kIdPop, x86::r11);
+    a.push(x86::r11);
+    a.lea(x86::rcx, x86::ptr(x86::rsp, -8));
+    a.mov(state_mem(&g_state.runtime.return_address, 8), x86::rcx);
+    a.call(reg);
+    a.pop(x86::r11);
 }
 
 void call_shared_helper(const unsigned char *const *entry)
 {
+    auto &a = assembler();
     // Keep the same stack layout as call_reg64. The helper publishes the return slot.
-    emit(Inst::kIdPush, x86::r11);
-    emit(Inst::kIdCall, state_mem(entry, 8));
-    emit(Inst::kIdPop, x86::r11);
+    a.push(x86::r11);
+    a.call(state_mem(entry, 8));
+    a.pop(x86::r11);
 }
 
-void mov_reg32_reg32(uint32_t reg1, uint32_t reg2)
+void mov_reg32_reg32(const x86::Gp &dst, const x86::Gp &src)
 {
-    if (reg1 != reg2) emit(Inst::kIdMov, gpd(reg1), gpd(reg2));
+    if (dst != src) assembler().mov(dst.r32(), src.r32());
 }
 
-void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision)
-{
-    if (single_precision)
-        emit(Inst::kIdUcomiss, x86::xmm(xmm), state_mem(value, 4));
-    else
-        emit(Inst::kIdUcomisd, x86::xmm(xmm), state_mem(value, 8));
-}
 } // namespace Core::Dynarec

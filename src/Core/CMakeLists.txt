@@ -154,6 +154,7 @@ if (${MUPEN64RR_ENABLE_DYNAREC})
     target_sources(Mupen64RR_Core PRIVATE
         "R4300/Dynarec/AsmJitCode.hpp"
         "R4300/Dynarec/AsmJitCode.cpp"
+        "R4300/Dynarec/AsmJitCompat.hpp"
         "R4300/Dynarec/AsmJitEncoder.hpp"
         "R4300/Dynarec/AsmJitErrorHandler.hpp"
         "R4300/Dynarec/AsmJitErrorHandler.cpp"

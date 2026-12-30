@@ -25,6 +25,8 @@ class AsmJitCode
     [[nodiscard]] asmjit::x86::Assembler &assembler() { return m_assembler; }
     [[nodiscard]] asmjit::Section *slow_section();
     [[nodiscard]] int32_t code_length() const;
+    /** Creates a label at an offset in the block's code that this fragment has already emitted. */
+    [[nodiscard]] asmjit::Label label_at(uint32_t offset);
     void activate();
     void deactivate();
     void finish();
@@ -40,6 +42,8 @@ class AsmJitCode
 };
 
 void begin_asmjit_block();
+/** Writes the code emitted since begin_asmjit_block() to the block's buffer. */
+void end_asmjit_block();
 asmjit::Label code_label();
 void bind(const asmjit::Label &label);
 void emit_short(asmjit::InstId id, const asmjit::Label &target);

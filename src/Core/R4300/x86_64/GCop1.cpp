@@ -21,8 +21,6 @@ namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
-using x86::gpd;
-using x86::gpq;
 
 // COP1 emission helpers
 
@@ -40,10 +38,10 @@ static void emit_call_noret(void (*fn)())
 {
     write_back_registers_for_call();
     mov_m64_imm64((void *)(&R4300::g_state.PC), (uintptr_t)(g_recomp.dst));
-    mov_reg64_imm64(EAX, (uintptr_t)fn);
-    call_reg64(EAX);
+    mov_reg64_imm64(x86::rax, (uintptr_t)fn);
+    call_reg64(x86::rax);
     // COMPAT: Trap if exception dispatch returns to the faulting JIT instruction.
-    emit(Inst::kIdUd2);
+    assembler().ud2();
 }
 
 alignas(16) static constexpr uint32_t sse_abs_mask_s[16 / sizeof(uint32_t)] = {0x7FFFFFFF};
@@ -57,34 +55,36 @@ template <typename Float> static constexpr FprWidth fpr_width = single<Float> ? 
 
 template <typename Float> static constexpr auto fp_compare = single<Float> ? Inst::kIdUcomiss : Inst::kIdUcomisd;
 
-template <typename Float> static void gen_abs(int32_t xmm)
+template <typename Float> static void gen_abs(const Xmm &xmm)
 {
+    auto &a = assembler();
     const void *mask = single<Float> ? (const void *)&sse_abs_mask_s : (const void *)&sse_abs_mask_d;
-    emit(Inst::kIdMovaps, x86::xmm(2), x86::xmm(xmm));
-    emit(Inst::kIdAndps, x86::xmm(2), state_mem(mask, 16)); // xmm2 = |x|
+    a.movaps(x86::xmm2, xmm);
+    a.andps(x86::xmm2, state_mem(mask, 16)); // xmm2 = |x|
 }
 
-template <typename Float> static void gen_compare_abs(int32_t xmm)
+template <typename Float> static void gen_compare_abs(const Xmm &xmm)
 {
     gen_abs<Float>(xmm);
     const void *largest_denormal =
         single<Float> ? (const void *)&R4300::largest_denormal_float : (const void *)&R4300::largest_denormal_double;
     // COMPAT: The comparison uses the current MXCSR, including denormals-are-zero.
-    ucomis_xmm_mem(2, largest_denormal, single<Float>);
+    assembler().emit(fp_compare<Float>, x86::xmm2, state_mem(largest_denormal, sizeof(Float)));
 }
 
-template <typename Float> static void gencheck_input(int32_t xmm)
+template <typename Float> static void gencheck_input(const Xmm &xmm)
 {
+    auto &a = assembler();
     gen_compare_abs<Float>(xmm);
     const auto valid = code_label();
     const auto invalid = code_label();
-    emit_short(Inst::kIdJa, valid); // Normal or infinity.
+    a.short_().ja(valid); // Normal or infinity.
 
-    emit(Inst::kIdXorps, x86::xmm(3), x86::xmm(3));
-    emit(fp_compare<Float>, x86::xmm(2), x86::xmm(3));
-    emit(Inst::kIdJp, invalid);     // NaN.
-    emit_short(Inst::kIdJe, valid); // Either sign of zero.
-    emit(Inst::kIdJmp, invalid);    // Denormal.
+    a.xorps(x86::xmm3, x86::xmm3);
+    a.emit(fp_compare<Float>, x86::xmm2, x86::xmm3);
+    a.jp(invalid);        // NaN.
+    a.short_().je(valid); // Either sign of zero.
+    a.jmp(invalid);       // Denormal.
     bind(valid);
 
     const SlowPath path{invalid};
@@ -94,18 +94,19 @@ template <typename Float> static void gencheck_input(int32_t xmm)
 // COMPAT: When float_exception_emulation raises fail_float_output on NaN, the raw result
 // is already in the dirty cached dst_xmm, so dynarec_emit_call_noret's write-back makes
 // the raw result visible in fd before raising the exception.
-template <typename Float> static void finish_checked_fp_store(int32_t dst_xmm)
+template <typename Float> static void finish_checked_fp_store(const Xmm &dst_xmm)
 {
+    auto &a = assembler();
     if (!g_params->cfg->float_exception_emulation) return;
 
     gen_compare_abs<Float>(dst_xmm);
     const auto normal = code_label();
     const auto nan = code_label();
-    emit_short(Inst::kIdJa, normal); // Normal or infinity.
-    emit(Inst::kIdJp, nan);
+    a.short_().ja(normal); // Normal or infinity.
+    a.jp(nan);
 
     const void *mask = single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d;
-    emit(Inst::kIdAndps, x86::xmm(dst_xmm), state_mem(mask, 16)); // Flush denormals to zero and keep the sign bit.
+    a.andps(dst_xmm, state_mem(mask, 16)); // Flush denormals to zero and keep the sign bit.
     bind(normal);
 
     const SlowPath path{nan};
@@ -114,7 +115,8 @@ template <typename Float> static void finish_checked_fp_store(int32_t dst_xmm)
 
 template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool negate)
 {
-    const int32_t fs_xmm = allocate_fpr(fs, fpr_width<Float>);
+    auto &a = assembler();
+    const Xmm fs_xmm = allocate_fpr(fs, fpr_width<Float>);
     if (g_params->cfg->float_exception_emulation) gencheck_input<Float>(fs_xmm);
 
     const void *mask = negate ? (single<Float> ? (const void *)&sse_sign_mask_s : (const void *)&sse_sign_mask_d)
@@ -123,9 +125,9 @@ template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool nega
     if (fd == fs && (negate || !g_params->cfg->float_exception_emulation))
     {
         if (negate)
-            emit(Inst::kIdXorps, x86::xmm(fs_xmm), state_mem(mask, 16));
+            a.xorps(fs_xmm, state_mem(mask, 16));
         else
-            emit(Inst::kIdAndps, x86::xmm(fs_xmm), state_mem(mask, 16));
+            a.andps(fs_xmm, state_mem(mask, 16));
         mark_fpr_dirty(fs_xmm);
         return;
     }
@@ -133,34 +135,34 @@ template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool nega
     const bool no_alias = single<Float> ? fd != fs : (fd >> 1) != (fs >> 1);
     if (no_alias && !g_params->cfg->float_exception_emulation)
     {
-        const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
-        emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        const Xmm dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+        a.movaps(dst_xmm, fs_xmm);
         if (negate)
-            emit(Inst::kIdXorps, x86::xmm(dst_xmm), state_mem(mask, 16));
+            a.xorps(dst_xmm, state_mem(mask, 16));
         else
-            emit(Inst::kIdAndps, x86::xmm(dst_xmm), state_mem(mask, 16));
+            a.andps(dst_xmm, state_mem(mask, 16));
         return;
     }
 
-    int32_t result = 0;
+    Xmm result = x86::xmm0;
     if (negate)
     {
-        emit(Inst::kIdMovaps, x86::xmm(0), x86::xmm(fs_xmm));
-        emit(Inst::kIdXorps, x86::xmm(0), state_mem(mask, 16));
+        a.movaps(x86::xmm0, fs_xmm);
+        a.xorps(x86::xmm0, state_mem(mask, 16));
     }
     else if (g_params->cfg->float_exception_emulation)
     {
         // The input check already computed |fs| in xmm2 when enabled.
-        result = 2;
+        result = x86::xmm2;
     }
     else
     {
-        emit(Inst::kIdMovaps, x86::xmm(0), x86::xmm(fs_xmm));
-        emit(Inst::kIdAndps, x86::xmm(0), state_mem(mask, 16));
+        a.movaps(x86::xmm0, fs_xmm);
+        a.andps(x86::xmm0, state_mem(mask, 16));
     }
 
-    const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(result));
+    const Xmm dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+    a.movaps(dst_xmm, result);
 }
 
 // ROUND/CEIL/FLOOR: temporarily force the SSE rounding mode (MXCSR RC bits 13-14), then a
@@ -169,22 +171,23 @@ template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool nega
 // Uses only R10 + R11 fallback + memory, so R8/R9 and all cached GPRs survive across a convert.
 static void emit_mxcsr_set_round(uint32_t rc_bits)
 {
-    emit(Inst::kIdStmxcsr, state_mem(&g_saved_mxcsr, 4)); // save the current (FCR31) mode
-    emit(Inst::kIdMov, x86::r10d, state_mem(&g_saved_mxcsr, 4));
-    emit(Inst::kIdAnd, x86::r10d, static_cast<int32_t>(~0x6000u)); // clear the RC field
-    if (rc_bits) emit(Inst::kIdOr, x86::r10d, static_cast<int32_t>(rc_bits));
-    emit(Inst::kIdMov, state_mem(&g_scratch_mxcsr, 4), x86::r10d);
-    emit(Inst::kIdLdmxcsr, state_mem(&g_scratch_mxcsr, 4)); // apply the fixed rounding mode
+    auto &a = assembler();
+    a.stmxcsr(state_mem(&g_saved_mxcsr, 4)); // save the current (FCR31) mode
+    a.mov(x86::r10d, state_mem(&g_saved_mxcsr, 4));
+    a.and_(x86::r10d, static_cast<int32_t>(~0x6000u)); // clear the RC field
+    if (rc_bits) a.or_(x86::r10d, static_cast<int32_t>(rc_bits));
+    a.mov(state_mem(&g_scratch_mxcsr, 4), x86::r10d);
+    a.ldmxcsr(state_mem(&g_scratch_mxcsr, 4)); // apply the fixed rounding mode
 }
 static void emit_mxcsr_restore()
 {
     // COMPAT: Restore the entire MXCSR, including the exception flags from before the conversion.
-    emit(Inst::kIdLdmxcsr, state_mem(&g_saved_mxcsr, 4));
+    assembler().ldmxcsr(state_mem(&g_saved_mxcsr, 4));
 }
 
 static void emit_fcr31_clear_c()
 {
-    emit(Inst::kIdAnd, state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
+    assembler().and_(state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
 }
 
 static inline bool emit_float_exception_fallback(void (*op)())
@@ -203,15 +206,16 @@ static inline bool emit_float_exception_fallback(void (*op)())
 
 void emit_mfc1()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_MFC1
     emit_interpreter_call((uintptr_t)R4300::MFC1, 0);
 #else
     emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
-    const int32_t src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Single);
-    const int32_t rt = allocate_register_w(g_recomp.dst->f.r.rt);
-    emit(Inst::kIdMovd, gpd(rt), x86::xmm(src_xmm));
-    emit(Inst::kIdMovsxd, gpq(rt), gpd(rt));
+    const Xmm src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Single);
+    const x86::Gp rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    a.movd(rt.r32(), src_xmm);
+    a.movsxd(rt, rt.r32());
 #endif
 }
 
@@ -222,9 +226,9 @@ void emit_dmfc1()
 #else
     emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
-    const int32_t src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Double);
-    const int32_t rt = allocate_register_w(g_recomp.dst->f.r.rt);
-    emit(Inst::kIdMovq, gpq(rt), x86::xmm(src_xmm));
+    const Xmm src_xmm = allocate_fpr(g_recomp.dst->f.r.nrd, FprWidth::Double);
+    const x86::Gp rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    assembler().movq(rt, src_xmm);
 #endif
 }
 
@@ -235,11 +239,10 @@ void emit_cfc1()
 #else
     emit_check_cop1_unusable();
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
-    const int32_t rt = allocate_register_w(g_recomp.dst->f.r.rt);
-    emit(Inst::kIdMovsxd, gpq(rt),
-        state_mem(g_recomp.dst->f.r.nrd == 31 ? static_cast<void *>(&R4300::g_state.FCR31)
-                                              : static_cast<void *>(&R4300::g_state.FCR0),
-            4));
+    const x86::Gp rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    assembler().movsxd(rt, state_mem(g_recomp.dst->f.r.nrd == 31 ? static_cast<void *>(&R4300::g_state.FCR31)
+                                                                 : static_cast<void *>(&R4300::g_state.FCR0),
+                               4));
 #endif
 }
 
@@ -249,9 +252,9 @@ void emit_mtc1()
     emit_interpreter_call((uintptr_t)R4300::MTC1, 0);
 #else
     emit_check_cop1_unusable();
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Single);
-    emit(Inst::kIdMovd, x86::xmm(dst_xmm), gpd(rt));
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Single);
+    assembler().movd(dst_xmm, rt.r32());
 #endif
 }
 
@@ -261,44 +264,45 @@ void emit_dmtc1()
     emit_interpreter_call((uintptr_t)R4300::DMTC1, 0);
 #else
     emit_check_cop1_unusable();
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Double);
-    emit(Inst::kIdMovq, x86::xmm(dst_xmm), gpq(rt));
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.r.nrd, FprWidth::Double);
+    assembler().movq(dst_xmm, rt);
 #endif
 }
 
 void emit_ctc1()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CTC1
     emit_interpreter_call((uintptr_t)R4300::CTC1, 0);
 #else
     emit_check_cop1_unusable();
 
     if (g_recomp.dst->f.r.nrd != 31) return;
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    mov_reg32_reg32(R8, rt);
-    emit(Inst::kIdAnd, x86::r8d, static_cast<int32_t>(R4300::fcr31_write_mask));
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.FCR31, 4), x86::r8d);
-    emit(Inst::kIdAnd, x86::r8d, 3); // R8 = FCR31 & 3 = N64 rounding mode
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    mov_reg32_reg32(x86::r8, rt);
+    a.and_(x86::r8d, static_cast<int32_t>(R4300::fcr31_write_mask));
+    a.mov(state_mem(&R4300::g_state.FCR31, 4), x86::r8d);
+    a.and_(x86::r8d, 3); // R8 = FCR31 & 3 = N64 rounding mode
 
     // Keep the interpreter's rounding mode in sync (interpreter/savestate paths).
-    mov_reg32_reg32(R9, R8);
-    emit(Inst::kIdShl, x86::r9d, 2);
-    emit(Inst::kIdMov, x86::r10d, indexed_mem(reinterpret_cast<uintptr_t>(g_n64_rounding_modes), R9, 4));
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.rounding_mode, 4), x86::r10d);
+    mov_reg32_reg32(x86::r9, x86::r8);
+    a.shl(x86::r9d, 2);
+    a.mov(x86::r10d, indexed_mem(reinterpret_cast<uintptr_t>(g_n64_rounding_modes), x86::r9, 4));
+    a.mov(state_mem(&R4300::g_state.rounding_mode, 4), x86::r10d);
 
     // Set MXCSR rounding (bits 13-14) from the N64 mode in R8:
     // N64 {0=near,1=zero,2=+inf,3=-inf} -> MXCSR RC {0=near,3=zero,2=+inf,1=-inf} = (4-m)&3.
-    emit(Inst::kIdMov, x86::r9d, 4);
-    emit(Inst::kIdSub, x86::r9d, x86::r8d);
-    emit(Inst::kIdAnd, x86::r9d, 3);
-    emit(Inst::kIdShl, x86::r9d, 13);
-    emit(Inst::kIdStmxcsr, state_mem(&g_scratch_mxcsr, 4));
-    emit(Inst::kIdMov, x86::r10d, state_mem(&g_scratch_mxcsr, 4));
-    emit(Inst::kIdAnd, x86::r10d, static_cast<int32_t>(~0x6000u));
-    emit(Inst::kIdOr, x86::r10d, x86::r9d);
-    emit(Inst::kIdMov, state_mem(&g_scratch_mxcsr, 4), x86::r10d);
-    emit(Inst::kIdLdmxcsr, state_mem(&g_scratch_mxcsr, 4));
+    a.mov(x86::r9d, 4);
+    a.sub(x86::r9d, x86::r8d);
+    a.and_(x86::r9d, 3);
+    a.shl(x86::r9d, 13);
+    a.stmxcsr(state_mem(&g_scratch_mxcsr, 4));
+    a.mov(x86::r10d, state_mem(&g_scratch_mxcsr, 4));
+    a.and_(x86::r10d, static_cast<int32_t>(~0x6000u));
+    a.or_(x86::r10d, x86::r9d);
+    a.mov(state_mem(&g_scratch_mxcsr, 4), x86::r10d);
+    a.ldmxcsr(state_mem(&g_scratch_mxcsr, 4));
 #endif
 }
 
@@ -306,14 +310,16 @@ void emit_ctc1()
 
 void emit_bc1f_test()
 {
-    emit(Inst::kIdTest, state_mem(&R4300::g_state.FCR31, 4), 0x800000);
-    set_reg8_cc(branch_result_reg, X64Condition::Equal);
+    auto &a = assembler();
+    a.test(state_mem(&R4300::g_state.FCR31, 4), 0x800000);
+    a.set(x86::CondCode::kEqual, branch_result_reg.r8());
 }
 
 void emit_bc1t_test()
 {
-    emit(Inst::kIdTest, state_mem(&R4300::g_state.FCR31, 4), 0x800000);
-    set_reg8_cc(branch_result_reg, X64Condition::NotEqual);
+    auto &a = assembler();
+    a.test(state_mem(&R4300::g_state.FCR31, 4), 0x800000);
+    a.set(x86::CondCode::kNotEqual, branch_result_reg.r8());
 }
 
 // Single-precision operations
@@ -345,54 +351,52 @@ enum class FpComparePred
 
 template <typename Float> static void emit_ccond_branchless(FpComparePred pred, bool require_ordered)
 {
+    auto &a = assembler();
     emit_check_cop1_unusable();
 
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, fpr_width<Float>);
-    const int32_t ft_xmm = allocate_fpr(g_recomp.dst->f.cf.ft, fpr_width<Float>);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, fpr_width<Float>);
+    const Xmm ft_xmm = allocate_fpr(g_recomp.dst->f.cf.ft, fpr_width<Float>);
 
     // For ordered < and <=, swap operands to use seta/setae (both return 0 on NaN without a separate setnp).
     const bool swap_ordered = require_ordered && (pred == FpComparePred::Below || pred == FpComparePred::BelowEq);
     const bool need_setnp = require_ordered && !swap_ordered;
 
     // Zero R8 (and R9 if ordered) before ucomis* so setcc writes bit 0 without clobbering flags.
-    emit(Inst::kIdXor, x86::r8d, x86::r8d);
-    if (need_setnp) emit(Inst::kIdXor, x86::r9d, x86::r9d);
+    a.xor_(x86::r8d, x86::r8d);
+    if (need_setnp) a.xor_(x86::r9d, x86::r9d);
 
     if (swap_ordered)
-        emit(fp_compare<Float>, x86::xmm(ft_xmm), x86::xmm(fs_xmm));
+        a.emit(fp_compare<Float>, ft_xmm, fs_xmm);
     else
-        emit(fp_compare<Float>, x86::xmm(fs_xmm), x86::xmm(ft_xmm));
+        a.emit(fp_compare<Float>, fs_xmm, ft_xmm);
 
     switch (pred)
     {
     case FpComparePred::Unordered:
-        emit(Inst::kIdSetp, x86::r8b);
+        a.setp(x86::r8b);
         break;
     case FpComparePred::Equal:
-        set_reg8_cc(R8, X64Condition::Equal);
+        a.sete(x86::r8b);
         break;
     case FpComparePred::Below:
-        if (swap_ordered)
-            emit(Inst::kIdSeta, x86::r8b);
-        else
-            set_reg8_cc(R8, X64Condition::Below);
+        a.set(swap_ordered ? x86::CondCode::kUnsignedGT : x86::CondCode::kUnsignedLT, x86::r8b);
         break;
     case FpComparePred::BelowEq:
-        emit(swap_ordered ? Inst::kIdSetae : Inst::kIdSetbe, x86::r8b);
+        a.set(swap_ordered ? x86::CondCode::kUnsignedGE : x86::CondCode::kUnsignedLE, x86::r8b);
         break;
     }
 
     if (need_setnp)
     {
-        emit(Inst::kIdSetnp, x86::r9b);
-        emit(Inst::kIdAnd, x86::r8d, x86::r9d);
+        a.setnp(x86::r9b);
+        a.and_(x86::r8d, x86::r9d);
     }
 
-    emit(Inst::kIdShl, x86::r8d, 23);
-    emit(Inst::kIdMov, x86::r9d, state_mem(&R4300::g_state.FCR31, 4));
-    emit(Inst::kIdAnd, x86::r9d, static_cast<int32_t>(~0x800000u));
-    emit(Inst::kIdOr, x86::r9d, x86::r8d);
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.FCR31, 4), x86::r9d);
+    a.shl(x86::r8d, 23);
+    a.mov(x86::r9d, state_mem(&R4300::g_state.FCR31, 4));
+    a.and_(x86::r9d, static_cast<int32_t>(~0x800000u));
+    a.or_(x86::r9d, x86::r8d);
+    a.mov(state_mem(&R4300::g_state.FCR31, 4), x86::r9d);
 }
 
 static void emit_ccond_sig_clear_s()
@@ -403,13 +407,14 @@ static void emit_ccond_sig_clear_s()
 
 template <typename Float> static void emit_binary(asmjit::InstId op)
 {
+    auto &a = assembler();
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t ft = g_recomp.dst->f.cf.ft;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
 
-    const int32_t fs_xmm = allocate_fpr(fs, fpr_width<Float>);
-    const int32_t ft_xmm = allocate_fpr(ft, fpr_width<Float>);
+    const Xmm fs_xmm = allocate_fpr(fs, fpr_width<Float>);
+    const Xmm ft_xmm = allocate_fpr(ft, fpr_width<Float>);
     if (g_params->cfg->float_exception_emulation)
     {
         gencheck_input<Float>(fs_xmm);
@@ -418,7 +423,7 @@ template <typename Float> static void emit_binary(asmjit::InstId op)
 
     if (fd == fs)
     {
-        emit(op, x86::xmm(fs_xmm), x86::xmm(ft_xmm));
+        a.emit(op, fs_xmm, ft_xmm);
         mark_fpr_dirty(fs_xmm);
         finish_checked_fp_store<Float>(fs_xmm);
         return;
@@ -428,17 +433,17 @@ template <typename Float> static void emit_binary(asmjit::InstId op)
         single<Float> ? (fd == fs || fd == ft) : ((fd >> 1) == (fs >> 1) || (fd >> 1) == (ft >> 1));
     if (!dst_aliases_inputs)
     {
-        const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
-        emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
-        emit(op, x86::xmm(dst_xmm), x86::xmm(ft_xmm));
+        const Xmm dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+        a.movaps(dst_xmm, fs_xmm);
+        a.emit(op, dst_xmm, ft_xmm);
         finish_checked_fp_store<Float>(dst_xmm);
         return;
     }
 
-    emit(Inst::kIdMovaps, x86::xmm(0), x86::xmm(fs_xmm));
-    emit(op, x86::xmm(0), x86::xmm(ft_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    a.movaps(x86::xmm0, fs_xmm);
+    a.emit(op, x86::xmm0, ft_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(fd, fpr_width<Float>);
+    a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<Float>(dst_xmm);
 }
 
@@ -480,18 +485,19 @@ void emit_div_s()
 
 void emit_sqrt_s()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_SQRT_S
     emit_interpreter_call((uintptr_t)R4300::SQRT_S, 0);
 #else
     // sqrt in DOUBLE then narrow: interpreter does (float)sqrt((double)fs), not sqrtf.
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
     if (g_params->cfg->float_exception_emulation) gencheck_input<float>(fs_xmm);
-    emit(Inst::kIdCvtss2sd, x86::xmm(0), x86::xmm(fs_xmm));
-    emit(Inst::kIdSqrtsd, x86::xmm(0), x86::xmm(0));   // xmm0 = sqrt(xmm0)
-    emit(Inst::kIdCvtsd2ss, x86::xmm(0), x86::xmm(0)); // xmm0 = (float)xmm0
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    a.cvtss2sd(x86::xmm0, fs_xmm);
+    a.sqrtsd(x86::xmm0, x86::xmm0);   // xmm0 = sqrt(xmm0)
+    a.cvtsd2ss(x86::xmm0, x86::xmm0); // xmm0 = (float)xmm0
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<float>(dst_xmm);
 #endif
 }
@@ -515,9 +521,9 @@ void emit_mov_s()
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
     if (fd == fs) return;
-    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Single);
-    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+    const Xmm fs_xmm = allocate_fpr(fs, FprWidth::Single);
+    const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
+    assembler().movaps(dst_xmm, fs_xmm);
 #endif
 }
 
@@ -533,17 +539,18 @@ void emit_neg_s()
 
 static void emit_convert_s_to_int(asmjit::InstId convert, bool word, std::optional<uint32_t> rounding = std::nullopt)
 {
+    auto &a = assembler();
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
     if (rounding) emit_mxcsr_set_round(*rounding);
     const x86::Gp dst = word ? x86::Gp(x86::r9d) : x86::Gp(x86::r9);
-    emit(convert, dst, x86::xmm(fs_xmm));
+    a.emit(convert, dst, fs_xmm);
     if (rounding) emit_mxcsr_restore();
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, word ? FprWidth::Single : FprWidth::Double);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, word ? FprWidth::Single : FprWidth::Double);
     if (word)
-        emit(Inst::kIdMovd, x86::xmm(dst_xmm), x86::r9d);
+        a.movd(dst_xmm, x86::r9d);
     else
-        emit(Inst::kIdMovq, x86::xmm(dst_xmm), x86::r9);
+        a.movq(dst_xmm, x86::r9);
 }
 
 void emit_round_l_s()
@@ -628,6 +635,7 @@ void emit_floor_w_s()
 
 void emit_cvt_d_s()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CVT_D_S
     emit_interpreter_call((uintptr_t)R4300::CVT_D_S, 0);
 #else
@@ -635,17 +643,17 @@ void emit_cvt_d_s()
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
-    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Single);
+    const Xmm fs_xmm = allocate_fpr(fs, FprWidth::Single);
     if (g_params->cfg->float_exception_emulation) gencheck_input<float>(fs_xmm);
     if ((fd >> 1) != (fs >> 1))
     {
-        const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
-        emit(Inst::kIdCvtss2sd, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
+        a.cvtss2sd(dst_xmm, fs_xmm);
         return;
     }
-    emit(Inst::kIdCvtss2sd, x86::xmm(0), x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    a.cvtss2sd(x86::xmm0, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
+    a.movaps(dst_xmm, x86::xmm0);
 #endif
 }
 
@@ -675,7 +683,7 @@ void emit_c_f_s()
     emit_interpreter_call((uintptr_t)R4300::C_F_S, 0);
 #else
     emit_check_cop1_unusable();
-    emit(Inst::kIdAnd, state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
+    assembler().and_(state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
 #endif
 }
 
@@ -883,16 +891,17 @@ void emit_div_d()
 
 void emit_sqrt_d()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_SQRT_D
     emit_interpreter_call((uintptr_t)R4300::SQRT_D, 0);
 #else
     // sqrt(double) is unambiguously double precision -> sqrtsd (bit-exact).
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
     if (g_params->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
-    emit(Inst::kIdSqrtsd, x86::xmm(0), x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    a.sqrtsd(x86::xmm0, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<double>(dst_xmm);
 #endif
 }
@@ -916,9 +925,9 @@ void emit_mov_d()
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
     if (fd == fs) return;
-    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Double);
-    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+    const Xmm fs_xmm = allocate_fpr(fs, FprWidth::Double);
+    const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Double);
+    assembler().movaps(dst_xmm, fs_xmm);
 #endif
 }
 
@@ -934,22 +943,23 @@ void emit_neg_d()
 
 static void emit_convert_d_to_int(asmjit::InstId convert, bool word, std::optional<uint32_t> rounding = std::nullopt)
 {
+    auto &a = assembler();
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
     if (g_params->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
     if (rounding) emit_mxcsr_set_round(*rounding);
 
     // COMPAT: Native .D-to-integer conversions keep SSE's indefinite value on overflow,
     // even with float exception emulation enabled.
     const x86::Gp dst = word ? x86::Gp(x86::r9d) : x86::Gp(x86::r9);
-    emit(convert, dst, x86::xmm(fs_xmm));
+    a.emit(convert, dst, fs_xmm);
 
     if (rounding) emit_mxcsr_restore();
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, word ? FprWidth::Single : FprWidth::Double);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, word ? FprWidth::Single : FprWidth::Double);
     if (word)
-        emit(Inst::kIdMovd, x86::xmm(dst_xmm), x86::r9d);
+        a.movd(dst_xmm, x86::r9d);
     else
-        emit(Inst::kIdMovq, x86::xmm(dst_xmm), x86::r9);
+        a.movq(dst_xmm, x86::r9);
 }
 
 void emit_round_l_d()
@@ -1026,6 +1036,7 @@ void emit_floor_w_d()
 
 void emit_cvt_s_d()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CVT_S_D
     emit_interpreter_call((uintptr_t)R4300::CVT_S_D, 0);
 #else
@@ -1039,18 +1050,18 @@ void emit_cvt_s_d()
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
-    const int32_t fs_xmm = allocate_fpr(fs, FprWidth::Double);
+    const Xmm fs_xmm = allocate_fpr(fs, FprWidth::Double);
     if (g_params->cfg->float_exception_emulation) gencheck_input<double>(fs_xmm);
     if ((fd >> 1) != (fs >> 1))
     {
-        const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
-        emit(Inst::kIdCvtsd2ss, x86::xmm(dst_xmm), x86::xmm(fs_xmm));
+        const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
+        a.cvtsd2ss(dst_xmm, fs_xmm);
         finish_checked_fp_store<float>(dst_xmm);
         return;
     }
-    emit(Inst::kIdCvtsd2ss, x86::xmm(0), x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
-    emit(Inst::kIdMovaps, x86::xmm(dst_xmm), x86::xmm(0));
+    a.cvtsd2ss(x86::xmm0, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
+    a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<float>(dst_xmm);
 #endif
 }
@@ -1079,7 +1090,7 @@ void emit_c_f_d()
     emit_interpreter_call((uintptr_t)R4300::C_F_D, 0);
 #else
     emit_check_cop1_unusable();
-    emit(Inst::kIdAnd, state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
+    assembler().and_(state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));
 #endif
 }
 
@@ -1234,27 +1245,29 @@ void emit_c_ngt_d()
 
 void emit_cvt_s_w()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CVT_S_W
     emit_interpreter_call((uintptr_t)R4300::CVT_S_W, 0);
 #else
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
-    emit(Inst::kIdMovd, x86::r8d, x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
-    emit(Inst::kIdCvtsi2ss, x86::xmm(dst_xmm), x86::r8d);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    a.movd(x86::r8d, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    a.cvtsi2ss(dst_xmm, x86::r8d);
 #endif
 }
 
 void emit_cvt_d_w()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CVT_D_W
     emit_interpreter_call((uintptr_t)R4300::CVT_D_W, 0);
 #else
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
-    emit(Inst::kIdMovd, x86::r8d, x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
-    emit(Inst::kIdCvtsi2sd, x86::xmm(dst_xmm), x86::r8d);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Single);
+    a.movd(x86::r8d, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    a.cvtsi2sd(dst_xmm, x86::r8d);
 #endif
 }
 
@@ -1266,27 +1279,29 @@ void emit_cvt_d_w()
 
 void emit_cvt_s_l()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CVT_S_L
     emit_interpreter_call((uintptr_t)R4300::CVT_S_L, 0);
 #else
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
-    emit(Inst::kIdMovq, x86::r8, x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
-    emit(Inst::kIdCvtsi2ss, x86::xmm(dst_xmm), x86::r8);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    a.movq(x86::r8, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Single);
+    a.cvtsi2ss(dst_xmm, x86::r8);
 #endif
 }
 
 void emit_cvt_d_l()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_CVT_D_L
     emit_interpreter_call((uintptr_t)R4300::CVT_D_L, 0);
 #else
     emit_check_cop1_unusable();
-    const int32_t fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
-    emit(Inst::kIdMovq, x86::r8, x86::xmm(fs_xmm));
-    const int32_t dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
-    emit(Inst::kIdCvtsi2sd, x86::xmm(dst_xmm), x86::r8);
+    const Xmm fs_xmm = allocate_fpr(g_recomp.dst->f.cf.fs, FprWidth::Double);
+    a.movq(x86::r8, fs_xmm);
+    const Xmm dst_xmm = allocate_fpr_w(g_recomp.dst->f.cf.fd, FprWidth::Double);
+    a.cvtsi2sd(dst_xmm, x86::r8);
 #endif
 }
 

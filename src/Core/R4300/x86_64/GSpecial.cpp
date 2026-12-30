@@ -19,38 +19,37 @@ namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
-using x86::gpd;
-using x86::gpq;
 
 static void emit_capture_register_jump_target()
 {
     if (g_recomp.dst->f.r.rs == R4300::g_state.reg)
-        emit(Inst::kIdXor, x86::r12d, x86::r12d);
+        assembler().xor_(x86::r12d, x86::r12d);
     else
-        mov_reg64_reg64(R12, allocate_register(g_recomp.dst->f.r.rs));
+        mov_reg64_reg64(x86::r12, allocate_register(g_recomp.dst->f.r.rs));
 }
 
 static void emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = false)
 {
+    auto &a = assembler();
     const auto result = g_recomp.dst->f.r.rd;
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
         const auto rd = allocate_register_w(result);
-        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t rd = allocate_register_w(result);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = allocate_register_w(result);
     const uint8_t sa = g_recomp.dst->f.r.sa & 31;
     if (!sa)
     {
-        emit(Inst::kIdMovsxd, gpq(rd), gpd(rt));
+        a.movsxd(rd, rt.r32());
         return;
     }
     mov_reg32_reg32(rd, rt);
-    emit(shift, gpd(rd), sa);
-    if (!always_non_negative) emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
+    a.emit(shift, rd.r32(), sa);
+    if (!always_non_negative) a.movsxd(rd, rd.r32());
 }
 
 void emit_sll()
@@ -73,6 +72,7 @@ void emit_srl()
 
 void emit_sra()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_SRA
     emit_interpreter_call((uintptr_t)R4300::SRA, 0);
 #else
@@ -80,42 +80,43 @@ void emit_sra()
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
         const auto rd = allocate_register_w(result);
-        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t rd = allocate_register_w(result);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = allocate_register_w(result);
     const uint8_t sa = g_recomp.dst->f.r.sa & 31;
     if (!sa)
     {
-        emit(Inst::kIdMovsxd, gpq(rd), gpd(rt));
+        a.movsxd(rd, rt.r32());
         return;
     }
     // VR4300 SRA shifts the full 64-bit source before sign-extending bit 31.
-    mov_reg64_reg64(R8, rt);
-    emit(Inst::kIdSar, x86::r8, sa);
-    emit(Inst::kIdMovsxd, gpq(rd), x86::r8d);
+    mov_reg64_reg64(x86::r8, rt);
+    a.sar(x86::r8, sa);
+    a.movsxd(rd, x86::r8d);
 #endif
 }
 
 static void emit_shift_var32(asmjit::InstId shift)
 {
-    allocate_register_manually(ECX, g_recomp.dst->f.r.rs);
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t rd = allocate_register_w(g_recomp.dst->f.r.rd);
+    auto &a = assembler();
+    allocate_register_manually(x86::rcx, g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
 
-    if (rd != ECX)
+    if (rd != x86::rcx)
     {
         mov_reg32_reg32(rd, rt);
-        emit(shift, gpd(rd), x86::cl);
-        emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
+        a.emit(shift, rd.r32(), x86::cl);
+        a.movsxd(rd, rd.r32());
     }
     else
     {
-        mov_reg32_reg32(R8, rt);
-        emit(shift, x86::r8d, x86::cl);
-        emit(Inst::kIdMovsxd, gpq(rd), x86::r8d);
+        mov_reg32_reg32(x86::r8, rt);
+        a.emit(shift, x86::r8d, x86::cl);
+        a.movsxd(rd, x86::r8d);
     }
 }
 
@@ -139,27 +140,28 @@ void emit_srlv()
 
 void emit_srav()
 {
+    auto &a = assembler();
 #ifdef INTERPRET_SRAV
     emit_interpreter_call((uintptr_t)R4300::SRAV, 0);
 #else
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
         const auto rd = allocate_register_w(g_recomp.dst->f.r.rd);
-        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
     // VR4300 SRAV shifts the full 64-bit source by (rs & 31) before sign-extending bit 31.
-    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t rd = allocate_register_w(g_recomp.dst->f.r.rd);
-    mov_reg64_reg64(R8, rt);
-    emit(Inst::kIdMov, x86::r9, x86::rcx);
-    mov_reg32_reg32(ECX, rs);
-    emit(Inst::kIdAnd, x86::ecx, 0x1F);
-    emit(Inst::kIdSar, x86::r8, x86::cl);
-    emit(Inst::kIdMov, x86::rcx, x86::r9);
-    emit(Inst::kIdMovsxd, gpq(rd), x86::r8d);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
+    mov_reg64_reg64(x86::r8, rt);
+    a.mov(x86::r9, x86::rcx);
+    mov_reg32_reg32(x86::rcx, rs);
+    a.and_(x86::ecx, 0x1F);
+    a.sar(x86::r8, x86::cl);
+    a.mov(x86::rcx, x86::r9);
+    a.movsxd(rd, x86::r8d);
 #endif
 }
 
@@ -178,7 +180,7 @@ void emit_jr()
     emit_capture_register_jump_target();
 
     emit_delay_slot();
-    mov_reg32_reg32(EBX, R12);
+    mov_reg32_reg32(x86::rbx, x86::r12);
 
     emit_register_jump(returns_via_ra);
 #endif
@@ -198,7 +200,7 @@ void emit_jalr()
     emit_capture_register_jump_target();
 
     emit_delay_slot();
-    mov_reg32_reg32(EBX, R12);
+    mov_reg32_reg32(x86::rbx, x86::r12);
 
     if (auto *link = (g_recomp.dst - 1)->f.r.rd; link != R4300::g_state.reg)
         mov_m64_imm64(link, static_cast<int32_t>(g_recomp.dst->addr + 4));
@@ -214,7 +216,7 @@ void emit_syscall()
 #else
     free_all_registers();
     simplify_access();
-    emit(Inst::kIdMov, state_mem(&R4300::Cause(), 4), 8 << 2);
+    assembler().mov(state_mem(&R4300::Cause(), 4), 8 << 2);
     emit_interpreter_call((uintptr_t)Exception::exception_general, 0);
 #endif
 }
@@ -231,8 +233,8 @@ void emit_mfhi()
 #ifdef INTERPRET_MFHI
     emit_interpreter_call((uintptr_t)R4300::MFHI, 0);
 #else
-    const int32_t hi = allocate_register(&R4300::g_state.hi);
-    const int32_t rd = allocate_register_w(g_recomp.dst->f.r.rd);
+    const x86::Gp hi = allocate_register(&R4300::g_state.hi);
+    const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
     mov_reg64_reg64(rd, hi);
 #endif
 }
@@ -242,8 +244,8 @@ void emit_mthi()
 #ifdef INTERPRET_MTHI
     emit_interpreter_call((uintptr_t)R4300::MTHI, 0);
 #else
-    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
-    const int32_t hi = allocate_register_w(&R4300::g_state.hi);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp hi = allocate_register_w(&R4300::g_state.hi);
     mov_reg64_reg64(hi, rs);
 #endif
 }
@@ -253,8 +255,8 @@ void emit_mflo()
 #ifdef INTERPRET_MFLO
     emit_interpreter_call((uintptr_t)R4300::MFLO, 0);
 #else
-    const int32_t lo = allocate_register(&R4300::g_state.lo);
-    const int32_t rd = allocate_register_w(g_recomp.dst->f.r.rd);
+    const x86::Gp lo = allocate_register(&R4300::g_state.lo);
+    const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
     mov_reg64_reg64(rd, lo);
 #endif
 }
@@ -264,28 +266,29 @@ void emit_mtlo()
 #ifdef INTERPRET_MTLO
     emit_interpreter_call((uintptr_t)R4300::MTLO, 0);
 #else
-    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
-    const int32_t lo = allocate_register_w(&R4300::g_state.lo);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp lo = allocate_register_w(&R4300::g_state.lo);
     mov_reg64_reg64(lo, rs);
 #endif
 }
 
 static void emit_shift_var64(asmjit::InstId shift)
 {
-    allocate_register_manually(ECX, g_recomp.dst->f.r.rs);
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t rd = allocate_register_w(g_recomp.dst->f.r.rd);
+    auto &a = assembler();
+    allocate_register_manually(x86::rcx, g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = allocate_register_w(g_recomp.dst->f.r.rd);
 
-    if (rd != ECX)
+    if (rd != x86::rcx)
     {
         mov_reg64_reg64(rd, rt);
-        emit(shift, gpq(rd), x86::cl);
+        a.emit(shift, rd, x86::cl);
     }
     else
     {
-        mov_reg64_reg64(R8, rt);
-        emit(shift, x86::r8, x86::cl);
-        mov_reg64_reg64(rd, R8);
+        mov_reg64_reg64(x86::r8, rt);
+        a.emit(shift, x86::r8, x86::cl);
+        mov_reg64_reg64(rd, x86::r8);
     }
 }
 
@@ -318,14 +321,15 @@ void emit_dsrav()
 
 static void emit_mult32(asmjit::InstId multiply)
 {
-    allocate_register_manually_w(EAX, &R4300::g_state.lo, false);
-    allocate_register_manually_w(EDX, &R4300::g_state.hi, false);
-    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    mov_reg32_reg32(EAX, rs);
-    emit(multiply, gpd(rt));
-    emit(Inst::kIdMovsxd, x86::rax, x86::eax);
-    emit(Inst::kIdMovsxd, x86::rdx, x86::edx);
+    auto &a = assembler();
+    allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
+    allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    mov_reg32_reg32(x86::rax, rs);
+    a.emit(multiply, rt.r32());
+    a.movsxd(x86::rax, x86::eax);
+    a.movsxd(x86::rdx, x86::edx);
 }
 
 void emit_mult()
@@ -348,48 +352,49 @@ void emit_multu()
 
 static void emit_div32(bool is_signed)
 {
-    allocate_register_manually_w(EAX, &R4300::g_state.lo, false);
-    allocate_register_manually_w(EDX, &R4300::g_state.hi, false);
-    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    emit(Inst::kIdTest, gpd(rt), gpd(rt));
+    auto &a = assembler();
+    allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
+    allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    a.test(rt.r32(), rt.r32());
     const auto nonzero = code_label();
-    emit_short(Inst::kIdJne, nonzero);
-    mov_reg32_reg32(EDX, rs);
-    emit(Inst::kIdMov, x86::eax, -1);
+    a.short_().jne(nonzero);
+    mov_reg32_reg32(x86::rdx, rs);
+    a.mov(x86::eax, -1);
     if (is_signed)
     {
-        emit(Inst::kIdTest, x86::edx, x86::edx);
+        a.test(x86::edx, x86::edx);
         const auto pos = code_label();
-        emit_short(Inst::kIdJns, pos);
-        emit(Inst::kIdMov, x86::eax, 1);
+        a.short_().jns(pos);
+        a.mov(x86::eax, 1);
         bind(pos);
     }
     const auto extend = code_label();
-    emit_short(Inst::kIdJmp, extend);
+    a.short_().jmp(extend);
     bind(nonzero);
-    mov_reg32_reg32(EAX, rs);
+    mov_reg32_reg32(x86::rax, rs);
     if (is_signed)
     {
         // IDIV faults for INT32_MIN / -1. NEG gives the wrapping word result.
-        cmp_reg32_imm32(rt, -1);
+        a.cmp(rt.r32(), -1);
         const auto divide = code_label();
-        emit_short(Inst::kIdJne, divide);
-        emit(Inst::kIdNeg, x86::eax);
-        emit(Inst::kIdXor, x86::edx, x86::edx);
-        emit_short(Inst::kIdJmp, extend);
+        a.short_().jne(divide);
+        a.neg(x86::eax);
+        a.xor_(x86::edx, x86::edx);
+        a.short_().jmp(extend);
         bind(divide);
-        emit(Inst::kIdCdq);
-        emit(Inst::kIdIdiv, gpd(rt));
+        a.cdq();
+        a.idiv(rt.r32());
     }
     else
     {
-        emit(Inst::kIdXor, x86::edx, x86::edx);
-        emit(Inst::kIdDiv, gpd(rt));
+        a.xor_(x86::edx, x86::edx);
+        a.div(rt.r32());
     }
     bind(extend);
-    emit(Inst::kIdMovsxd, x86::rax, x86::eax);
-    emit(Inst::kIdMovsxd, x86::rdx, x86::edx);
+    a.movsxd(x86::rax, x86::eax);
+    a.movsxd(x86::rdx, x86::edx);
 }
 
 void emit_div()
@@ -415,17 +420,18 @@ void emit_dmultu()
 #ifdef INTERPRET_DMULTU
     emit_interpreter_call((uintptr_t)R4300::DMULTU, 0);
 #else
-    allocate_register_manually_w(EAX, &R4300::g_state.lo, false);
-    allocate_register_manually_w(EDX, &R4300::g_state.hi, false);
-    const int32_t rs = allocate_register(g_recomp.dst->f.r.rs);
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    mov_reg64_reg64(EAX, rs);
-    emit(Inst::kIdMul, gpq(rt));
+    allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
+    allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    mov_reg64_reg64(x86::rax, rs);
+    assembler().mul(rt);
 #endif
 }
 
 static void emit_add32()
 {
+    auto &a = assembler();
     auto *rs = g_recomp.dst->f.r.rs;
     auto *rt = g_recomp.dst->f.r.rt;
     const auto result = g_recomp.dst->f.r.rd;
@@ -436,12 +442,12 @@ static void emit_add32()
         if (source == R4300::g_state.reg)
         {
             const auto rd = allocate_register_w(result);
-            emit(Inst::kIdXor, gpd(rd), gpd(rd));
+            a.xor_(rd.r32(), rd.r32());
         }
         else
         {
             const auto input = allocate_register(source);
-            emit(Inst::kIdMovsxd, gpq(allocate_register_w(result)), gpd(input));
+            a.movsxd(allocate_register_w(result), input.r32());
         }
         return;
     }
@@ -450,12 +456,12 @@ static void emit_add32()
     const auto right = allocate_register(rt);
     const auto rd = allocate_register_w(result);
     if (rd == left)
-        emit(Inst::kIdAdd, gpd(rd), gpd(right));
+        a.add(rd.r32(), right.r32());
     else if (rd == right)
-        emit(Inst::kIdAdd, gpd(rd), gpd(left));
+        a.add(rd.r32(), left.r32());
     else
-        emit(Inst::kIdLea, gpd(rd), x86::ptr(gpq(left), gpq(right)));
-    emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
+        a.lea(rd.r32(), x86::ptr(left, right));
+    a.movsxd(rd, rd.r32());
 }
 
 void emit_add()
@@ -478,6 +484,7 @@ void emit_addu()
 
 static void emit_sub32()
 {
+    auto &a = assembler();
     auto *rs = g_recomp.dst->f.r.rs;
     auto *rt = g_recomp.dst->f.r.rt;
     const auto result = g_recomp.dst->f.r.rd;
@@ -485,14 +492,14 @@ static void emit_sub32()
     if (rs == rt)
     {
         const auto rd = allocate_register_w(result);
-        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
     if (rt == R4300::g_state.reg)
     {
         const auto left = allocate_register(rs);
-        emit(Inst::kIdMovsxd, gpq(allocate_register_w(result)), gpd(left));
+        a.movsxd(allocate_register_w(result), left.r32());
         return;
     }
 
@@ -501,17 +508,17 @@ static void emit_sub32()
     {
         const auto rd = allocate_register_w(result);
         mov_reg32_reg32(rd, right);
-        emit(Inst::kIdNeg, gpd(rd));
-        emit(Inst::kIdMovsxd, gpq(rd), gpd(rd));
+        a.neg(rd.r32());
+        a.movsxd(rd, rd.r32());
         return;
     }
 
     const auto left = allocate_register(rs);
     const auto rd = allocate_register_w(result);
-    const auto output = rd == right ? R10 : rd;
+    const x86::Gp output = rd == right ? x86::Gp(x86::r10) : rd;
     mov_reg32_reg32(output, left);
-    emit(Inst::kIdSub, gpd(output), gpd(right));
-    emit(Inst::kIdMovsxd, gpq(rd), gpd(output));
+    a.sub(output.r32(), right.r32());
+    a.movsxd(rd, output.r32());
 }
 
 enum class Alu64
@@ -526,6 +533,7 @@ enum class Alu64
 
 template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
 {
+    auto &a = assembler();
     auto *left = g_recomp.dst->f.r.rs;
     auto *right = g_recomp.dst->f.r.rt;
     auto *result = g_recomp.dst->f.r.rd;
@@ -549,7 +557,7 @@ template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
         const auto rt = allocate_register(right);
         const auto rd = allocate_register_w(result);
         mov_reg64_reg64(rd, rt);
-        emit(Inst::kIdNeg, gpq(rd));
+        a.neg(rd);
         return;
     }
 
@@ -558,25 +566,25 @@ template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
     {
         const auto rd = allocate_register_w(result);
         mov_reg64_reg64(rd, rs);
-        if constexpr (op == Alu64::Nor) emit(Inst::kIdNot, gpq(rd));
+        if constexpr (op == Alu64::Nor) a.not_(rd);
         return;
     }
 
     const auto rt = allocate_register(right);
     const auto rd = allocate_register_w(result);
     if (op == Alu64::Add && rd != rs)
-        emit(Inst::kIdLea, gpq(rd), x86::ptr(gpq(rs), gpq(rt)));
+        a.lea(rd, x86::ptr(rs, rt));
     else if (op == Alu64::Subtract && rd == rt)
     {
-        emit(Inst::kIdNeg, gpq(rd));
-        emit(Inst::kIdAdd, gpq(rd), gpq(rs));
+        a.neg(rd);
+        a.add(rd, rs);
     }
     else
     {
         mov_reg64_reg64(rd, rs);
-        emit(instruction, gpq(rd), gpq(rt));
+        a.emit(instruction, rd, rt);
     }
-    if constexpr (op == Alu64::Nor) emit(Inst::kIdNot, gpq(rd));
+    if constexpr (op == Alu64::Nor) a.not_(rd);
 }
 
 void emit_sub()
@@ -633,45 +641,47 @@ void emit_nor()
 #endif
 }
 
-static void emit_slt_reg(X64Condition condition)
+static void emit_slt_reg(x86::CondCode condition)
 {
+    auto &a = assembler();
     auto *rs = g_recomp.dst->f.r.rs;
     auto *rt = g_recomp.dst->f.r.rt;
     const auto result = g_recomp.dst->f.r.rd;
     if (rs == rt)
     {
         const auto rd = allocate_register_w(result);
-        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
     if (rt == R4300::g_state.reg)
     {
-        if (condition == X64Condition::Below)
+        if (condition == x86::CondCode::kUnsignedLT)
         {
             const auto rd_reg = allocate_register_w(result);
-            emit(Inst::kIdXor, gpd(rd_reg), gpd(rd_reg)); // unsigned x < 0 is always false
+            a.xor_(rd_reg.r32(), rd_reg.r32()); // unsigned x < 0 is always false
             return;
         }
         const auto rs_reg = allocate_register(rs);
         const auto rd_reg = allocate_register_w(result);
-        emit(Inst::kIdTest, gpq(rs_reg), gpq(rs_reg));
-        set_reg32_cc(rd_reg, X64Condition::Less);
+        a.test(rs_reg, rs_reg);
+        set_reg32_cc(rd_reg, x86::CondCode::kSignedLT);
         return;
     }
     if (rs == R4300::g_state.reg)
     {
         const auto rt_reg = allocate_register(rt);
         const auto rd_reg = allocate_register_w(result);
-        emit(Inst::kIdTest, gpq(rt_reg), gpq(rt_reg));
-        set_reg32_cc(rd_reg, condition == X64Condition::Less ? X64Condition::Greater : X64Condition::NotEqual);
+        a.test(rt_reg, rt_reg);
+        set_reg32_cc(
+            rd_reg, condition == x86::CondCode::kSignedLT ? x86::CondCode::kSignedGT : x86::CondCode::kNotEqual);
         return;
     }
 
     const auto rs_reg = allocate_register(rs);
     const auto rt_reg = allocate_register(rt);
     const auto rd_reg = allocate_register_w(result);
-    emit(Inst::kIdCmp, gpq(rs_reg), gpq(rt_reg));
+    a.cmp(rs_reg, rt_reg);
     set_reg32_cc(rd_reg, condition);
 }
 
@@ -680,7 +690,7 @@ void emit_slt()
 #ifdef INTERPRET_SLT
     emit_interpreter_call((uintptr_t)R4300::SLT, 0);
 #else
-    emit_slt_reg(X64Condition::Less);
+    emit_slt_reg(x86::CondCode::kSignedLT);
 #endif
 }
 
@@ -689,7 +699,7 @@ void emit_sltu()
 #ifdef INTERPRET_SLTU
     emit_interpreter_call((uintptr_t)R4300::SLTU, 0);
 #else
-    emit_slt_reg(X64Condition::Below);
+    emit_slt_reg(x86::CondCode::kUnsignedLT);
 #endif
 }
 
@@ -731,21 +741,22 @@ void emit_dsubu()
 #endif
 }
 
-static void emit_shift_imm64(void (*shift)(int32_t, uint8_t), uint8_t extra_shift)
+static void emit_shift_imm64(asmjit::InstId shift, uint8_t extra_shift)
 {
+    auto &a = assembler();
     const auto result = g_recomp.dst->f.r.rd;
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
-        const int32_t rd = allocate_register_w(result);
-        emit(Inst::kIdXor, gpd(rd), gpd(rd));
+        const x86::Gp rd = allocate_register_w(result);
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
-    const int32_t rt = allocate_register(g_recomp.dst->f.r.rt);
-    const int32_t rd = allocate_register_w(result);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = allocate_register_w(result);
     mov_reg64_reg64(rd, rt);
     const uint8_t sa = static_cast<uint8_t>((g_recomp.dst->f.r.sa & 31) + extra_shift);
-    if (sa) shift(rd, sa);
+    if (sa) a.emit(shift, rd, sa);
 }
 
 void emit_dsll()
@@ -753,7 +764,7 @@ void emit_dsll()
 #ifdef INTERPRET_DSLL
     emit_interpreter_call((uintptr_t)R4300::DSLL, 0);
 #else
-    emit_shift_imm64(shl_reg64_imm8, 0);
+    emit_shift_imm64(Inst::kIdShl, 0);
 #endif
 }
 
@@ -762,7 +773,7 @@ void emit_dsrl()
 #ifdef INTERPRET_DSRL
     emit_interpreter_call((uintptr_t)R4300::DSRL, 0);
 #else
-    emit_shift_imm64(shr_reg64_imm8, 0);
+    emit_shift_imm64(Inst::kIdShr, 0);
 #endif
 }
 
@@ -771,7 +782,7 @@ void emit_dsra()
 #ifdef INTERPRET_DSRA
     emit_interpreter_call((uintptr_t)R4300::DSRA, 0);
 #else
-    emit_shift_imm64(sar_reg64_imm8, 0);
+    emit_shift_imm64(Inst::kIdSar, 0);
 #endif
 }
 
@@ -780,7 +791,7 @@ void emit_dsll32()
 #ifdef INTERPRET_DSLL32
     emit_interpreter_call((uintptr_t)R4300::DSLL32, 0);
 #else
-    emit_shift_imm64(shl_reg64_imm8, 32);
+    emit_shift_imm64(Inst::kIdShl, 32);
 #endif
 }
 
@@ -789,7 +800,7 @@ void emit_dsrl32()
 #ifdef INTERPRET_DSRL32
     emit_interpreter_call((uintptr_t)R4300::DSRL32, 0);
 #else
-    emit_shift_imm64(shr_reg64_imm8, 32);
+    emit_shift_imm64(Inst::kIdShr, 32);
 #endif
 }
 
@@ -798,7 +809,7 @@ void emit_dsra32()
 #ifdef INTERPRET_DSRA32
     emit_interpreter_call((uintptr_t)R4300::DSRA32, 0);
 #else
-    emit_shift_imm64(sar_reg64_imm8, 32);
+    emit_shift_imm64(Inst::kIdSar, 32);
 #endif
 }
 } // namespace Core::Dynarec

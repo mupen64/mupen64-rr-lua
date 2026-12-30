@@ -18,7 +18,6 @@
 namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
-namespace Inst = x86::Inst;
 using x86::gpd;
 using x86::gpq;
 
@@ -65,47 +64,49 @@ bool fpr_slots_may_alias(uint8_t n1, FprWidth w1, uint8_t n2, FprWidth w2)
     return (n1 >> 1) == (n2 >> 1);
 }
 
-void emit_load_fpr_to_xmm(int32_t xmm, uint8_t fpr, FprWidth width)
+void emit_load_fpr_to_xmm(const Xmm &xmm, uint8_t fpr, FprWidth width)
 {
+    auto &a = assembler();
     if (fpr == 0)
     {
         if (width == FprWidth::Double)
-            emit(Inst::kIdMovsd, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
+            a.movsd(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
         else
-            emit(Inst::kIdMovss, x86::xmm(xmm), state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
+            a.movss(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
         return;
     }
     if (width == FprWidth::Double)
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
-        emit(Inst::kIdMovsd, x86::xmm(xmm), x86::qword_ptr(x86::r10));
+        a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
+        a.movsd(xmm, x86::qword_ptr(x86::r10));
     }
     else
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
-        emit(Inst::kIdMovss, x86::xmm(xmm), x86::dword_ptr(x86::r10));
+        a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
+        a.movss(xmm, x86::dword_ptr(x86::r10));
     }
 }
 
-void emit_store_xmm_to_fpr(int32_t xmm, uint8_t fpr, FprWidth width)
+void emit_store_xmm_to_fpr(const Xmm &xmm, uint8_t fpr, FprWidth width)
 {
+    auto &a = assembler();
     if (fpr == 0)
     {
         if (width == FprWidth::Double)
-            emit(Inst::kIdMovsd, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8), x86::xmm(xmm));
+            a.movsd(state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8), xmm);
         else
-            emit(Inst::kIdMovss, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4), x86::xmm(xmm));
+            a.movss(state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4), xmm);
         return;
     }
     if (width == FprWidth::Double)
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
-        emit(Inst::kIdMovsd, x86::qword_ptr(x86::r10), x86::xmm(xmm));
+        a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
+        a.movsd(x86::qword_ptr(x86::r10), xmm);
     }
     else
     {
-        emit(Inst::kIdMov, x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
-        emit(Inst::kIdMovss, x86::dword_ptr(x86::r10), x86::xmm(xmm));
+        a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
+        a.movss(x86::dword_ptr(x86::r10), xmm);
     }
 }
 
@@ -133,7 +134,8 @@ void free_fpr_slot(int32_t slot)
 
     if (g_reg_cachei.xmm_dirty[slot])
     {
-        emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        emit_store_xmm_to_fpr(
+            x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
         g_reg_cachei.xmm_dirty[slot] = false;
     }
     g_reg_cachei.xmm_last_access[slot] = nullptr;
@@ -452,7 +454,7 @@ void flush_aliasing_fprs(uint8_t fpr, FprWidth width)
     }
 }
 
-int32_t allocate_fpr(uint8_t fpr, FprWidth width)
+Xmm allocate_fpr(uint8_t fpr, FprWidth width)
 {
     flush_aliasing_fprs(fpr, width);
 
@@ -468,7 +470,7 @@ int32_t allocate_fpr(uint8_t fpr, FprWidth width)
                     instr->reg_cache_infos.needed_xmm[slot] = encoded;
             }
             g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
-            return xmm_cache_first + slot;
+            return x86::xmm(xmm_cache_first + slot);
         }
     }
 
@@ -489,11 +491,11 @@ int32_t allocate_fpr(uint8_t fpr, FprWidth width)
     g_reg_cachei.xmm_fpr[slot] = fpr;
     g_reg_cachei.xmm_width[slot] = width;
     g_reg_cachei.xmm_dirty[slot] = false;
-    emit_load_fpr_to_xmm(xmm_cache_first + slot, fpr, width);
-    return xmm_cache_first + slot;
+    emit_load_fpr_to_xmm(x86::xmm(xmm_cache_first + slot), fpr, width);
+    return x86::xmm(xmm_cache_first + slot);
 }
 
-int32_t allocate_fpr_w(uint8_t fpr, FprWidth width)
+Xmm allocate_fpr_w(uint8_t fpr, FprWidth width)
 {
     flush_aliasing_fprs(fpr, width);
 
@@ -509,7 +511,7 @@ int32_t allocate_fpr_w(uint8_t fpr, FprWidth width)
             }
             g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
             g_reg_cachei.xmm_dirty[slot] = true;
-            return xmm_cache_first + slot;
+            return x86::xmm(xmm_cache_first + slot);
         }
     }
 
@@ -530,28 +532,28 @@ int32_t allocate_fpr_w(uint8_t fpr, FprWidth width)
     g_reg_cachei.xmm_fpr[slot] = fpr;
     g_reg_cachei.xmm_width[slot] = width;
     g_reg_cachei.xmm_dirty[slot] = true;
-    return xmm_cache_first + slot;
+    return x86::xmm(xmm_cache_first + slot);
 }
 
-int32_t reserve_fpr_w(uint8_t fpr, FprWidth width)
+Xmm reserve_fpr_w(uint8_t fpr, FprWidth width)
 {
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
         if (g_reg_cachei.xmm_last_access[slot] && g_reg_cachei.xmm_fpr[slot] == fpr &&
             g_reg_cachei.xmm_width[slot] == width)
         {
-            return xmm_cache_first + slot;
+            return x86::xmm(xmm_cache_first + slot);
         }
     }
 
     const int32_t slot = pick_victim_xmm();
     if (g_reg_cachei.xmm_last_access[slot]) free_fpr_slot(slot);
-    return xmm_cache_first + slot;
+    return x86::xmm(xmm_cache_first + slot);
 }
 
-void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width)
+void commit_fpr_w(const Xmm &xmm, uint8_t fpr, FprWidth width)
 {
-    const int32_t slot = xmm - xmm_cache_first;
+    const int32_t slot = static_cast<int32_t>(xmm.id()) - xmm_cache_first;
     assert(slot >= 0 && slot < xmm_cache_count);
     if (g_reg_cachei.xmm_last_access[slot])
     {
@@ -578,9 +580,9 @@ void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width)
     g_reg_cachei.xmm_dirty[slot] = true;
 }
 
-void mark_fpr_dirty(int32_t xmm)
+void mark_fpr_dirty(const Xmm &xmm)
 {
-    const int32_t slot = xmm - xmm_cache_first;
+    const int32_t slot = static_cast<int32_t>(xmm.id()) - xmm_cache_first;
     if (slot >= 0 && slot < xmm_cache_count && g_reg_cachei.xmm_last_access[slot])
     {
         g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
@@ -683,7 +685,7 @@ bool prepare_loop_link(R4300::precomp_instr &target)
         if (!(spill & (1u << host))) continue;
         record_wrapper_input(host, g_reg_cachei.reg_content[host]);
         g_reg_cachei.last_access[host] = g_recomp.dst;
-        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
+        assembler().mov(state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
         g_reg_cachei.dirty[host] = false;
     }
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
@@ -693,7 +695,8 @@ bool prepare_loop_link(R4300::precomp_instr &target)
         for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
             instr->reg_cache_infos.needed_xmm[slot] = encoded;
         g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
-        emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        emit_store_xmm_to_fpr(
+            x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
         g_reg_cachei.xmm_dirty[slot] = false;
     }
     return true;
@@ -707,7 +710,7 @@ void write_back_registers_for_call()
 
         record_wrapper_input(host, g_reg_cachei.reg_content[host]);
         g_reg_cachei.last_access[host] = g_recomp.dst;
-        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
+        assembler().mov(state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
     }
 
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
@@ -721,7 +724,8 @@ void write_back_registers_for_call()
                 instr->reg_cache_infos.needed_xmm[slot] = encoded;
         }
         g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
-        emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        emit_store_xmm_to_fpr(
+            x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
     }
 }
 
@@ -732,13 +736,14 @@ void reload_registers_after_call(const int64_t *overwritten)
         if (!g_reg_cachei.last_access[host]) continue;
         if (!g_reg_cachei.reg_content[host] || g_reg_cachei.reg_content[host] == overwritten) continue;
 
-        emit(Inst::kIdMov, gpq(host), state_mem(g_reg_cachei.reg_content[host], 8));
+        assembler().mov(gpq(host), state_mem(g_reg_cachei.reg_content[host], 8));
     }
 
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
         if (!g_reg_cachei.xmm_last_access[slot]) continue;
-        emit_load_fpr_to_xmm(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        emit_load_fpr_to_xmm(
+            x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
     }
 }
 
@@ -747,14 +752,14 @@ static void free_register_impl(int32_t reg, bool allow_dead_drop)
     const bool spill = g_reg_cachei.last_access[reg] && g_reg_cachei.dirty[reg] &&
                        !(allow_dead_drop && is_reg_dead_before_current(reg));
     record_wrapper_input(reg, spill ? g_reg_cachei.reg_content[reg] : nullptr);
-    if (spill) emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[reg], 8), gpq(reg));
+    if (spill) assembler().mov(state_mem(g_reg_cachei.reg_content[reg], 8), gpq(reg));
     g_reg_cachei.last_access[reg] = nullptr;
     g_reg_cachei.free_since[reg] = g_recomp.dst + 1;
 }
 
-void free_register(int32_t reg)
+void free_register(const x86::Gp &reg)
 {
-    free_register_impl(reg, true);
+    free_register_impl(static_cast<int32_t>(reg.id()), true);
 }
 
 enum class Access
@@ -766,6 +771,7 @@ enum class Access
 
 static int32_t acquire_register(int64_t *addr, Access access, int32_t fixed = -1)
 {
+    auto &a = assembler();
     const bool load = access != Access::Write;
     bool dirty = access != Access::Read;
     assert(!dirty || (addr && addr != R4300::g_state.reg));
@@ -788,8 +794,8 @@ static int32_t acquire_register(int64_t *addr, Access access, int32_t fixed = -1
                 return host;
             }
 
-            free_register(fixed);
-            if (load) mov_reg64_reg64(fixed, host);
+            free_register_impl(fixed, true);
+            if (load) a.mov(gpq(fixed), gpq(host));
             g_reg_cachei.last_access[host] = nullptr;
             g_reg_cachei.free_since[host] = g_recomp.dst + 1;
             g_reg_cachei.last_access[fixed] = g_recomp.dst;
@@ -800,45 +806,46 @@ static int32_t acquire_register(int64_t *addr, Access access, int32_t fixed = -1
     }
 
     const int32_t host = fixed < 0 ? pick_victim_register() : fixed;
-    free_register(host);
+    free_register_impl(host, true);
     g_reg_cachei.last_access[host] = g_recomp.dst;
     g_reg_cachei.reg_content[host] = addr;
     g_reg_cachei.dirty[host] = dirty;
     if (load && addr)
     {
         if (addr == R4300::g_state.reg)
-            emit(Inst::kIdXor, gpd(host), gpd(host));
+            a.xor_(gpd(host), gpd(host));
         else
-            emit(Inst::kIdMov, gpq(host), state_mem(addr, 8));
+            a.mov(gpq(host), state_mem(addr, 8));
     }
     return host;
 }
 
-int32_t allocate_register(int64_t *addr)
+x86::Gp allocate_register(int64_t *addr)
 {
-    return acquire_register(addr, Access::Read);
+    return gpq(acquire_register(addr, Access::Read));
 }
 
-int32_t allocate_register_w(int64_t *addr)
+x86::Gp allocate_register_w(int64_t *addr)
 {
-    return acquire_register(addr, Access::Write);
+    return gpq(acquire_register(addr, Access::Write));
 }
 
-int32_t reserve_register_w(int64_t *addr)
+x86::Gp reserve_register_w(int64_t *addr)
 {
     assert(addr && addr != R4300::g_state.reg);
     for (const int32_t host : cache_registers)
     {
-        if (g_reg_cachei.last_access[host] && g_reg_cachei.reg_content[host] == addr) return host;
+        if (g_reg_cachei.last_access[host] && g_reg_cachei.reg_content[host] == addr) return gpq(host);
     }
 
     const int32_t host = pick_victim_register();
-    free_register(host);
-    return host;
+    free_register_impl(host, true);
+    return gpq(host);
 }
 
-void commit_register_w(int32_t host, int64_t *addr)
+void commit_register_w(const x86::Gp &reg, int64_t *addr)
 {
+    const auto host = static_cast<int32_t>(reg.id());
     assert(addr && addr != R4300::g_state.reg);
     if (g_reg_cachei.last_access[host])
     {
@@ -847,7 +854,7 @@ void commit_register_w(int32_t host, int64_t *addr)
     }
     else
     {
-        free_register(host);
+        free_register_impl(host, true);
     }
 
     g_reg_cachei.last_access[host] = g_recomp.dst;
@@ -855,14 +862,14 @@ void commit_register_w(int32_t host, int64_t *addr)
     g_reg_cachei.dirty[host] = true;
 }
 
-void allocate_register_manually(int32_t reg, int64_t *addr)
+void allocate_register_manually(const x86::Gp &reg, int64_t *addr)
 {
-    acquire_register(addr, Access::Read, reg);
+    acquire_register(addr, Access::Read, static_cast<int32_t>(reg.id()));
 }
 
-void allocate_register_manually_w(int32_t reg, int64_t *addr, bool load)
+void allocate_register_manually_w(const x86::Gp &reg, int64_t *addr, bool load)
 {
-    acquire_register(addr, load ? Access::ReadWrite : Access::Write, reg);
+    acquire_register(addr, load ? Access::ReadWrite : Access::Write, static_cast<int32_t>(reg.id()));
 }
 
 void build_wrappers(R4300::precomp_instr *instr, int32_t start, int32_t end, R4300::precomp_block *block)
@@ -978,13 +985,14 @@ void emit_match_cache_state_spills(const CacheStateSnapshot &target)
     {
         if (!g_reg_cachei.last_access[host] || !g_reg_cachei.dirty[host]) continue;
         if (target.last_access[host] && target.dirty[host]) continue;
-        emit(Inst::kIdMov, state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
+        assembler().mov(state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
     }
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
         if (!g_reg_cachei.xmm_last_access[slot] || !g_reg_cachei.xmm_dirty[slot]) continue;
         if (target.xmm_last_access[slot] && target.xmm_dirty[slot]) continue;
-        emit_store_xmm_to_fpr(xmm_cache_first + slot, g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        emit_store_xmm_to_fpr(
+            x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
     }
 }
 } // namespace Core::Dynarec
