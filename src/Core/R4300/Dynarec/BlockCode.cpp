@@ -6,14 +6,11 @@
 
 #include "Codegen.hpp"
 
-#include <Alloc.hpp>
 #include <Core.hpp>
 #include <R4300/BlockCache.hpp>
-#include <R4300/Macros.hpp>
 #include <R4300/R4300.hpp>
 
 #include <R4300/x86_64/Assemble.hpp>
-#include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <R4300/x86_64/RegisterPlan.hpp>
 #ifdef _WIN32
@@ -23,12 +20,12 @@
 #include <sys/mman.h>
 #endif
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
-#include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Core::Dynarec
@@ -145,87 +142,12 @@ DynarecAssemblerScope::~DynarecAssemblerScope()
     *m_saved.inst_pointer = m_code;
 }
 
-void reserve_entry_points(R4300::precomp_block &block, int32_t count)
-{
-    if (count <= block.entry_point_count) return;
-    auto *const entry_points =
-        static_cast<uint32_t *>(realloc(block.entry_points, static_cast<size_t>(count) * sizeof(uint32_t)));
-    if (!entry_points)
-    {
-        g_params->log_error(std::format("[Dynarec] Failed to allocate entry points for block {:#010x}", block.start));
-        std::abort();
-    }
-    std::fill(entry_points + block.entry_point_count, entry_points + count, 0);
-    block.entry_points = entry_points;
-    block.entry_point_count = count;
-}
-
-void init_block_code(R4300::precomp_block &block, int32_t length)
-{
-    reserve_entry_points(block, length + R4300::block_end_slots);
-    if (!block.code)
-    {
-        block.code = Alloc::alloc_dynarec_code(R4300::CODE_BLOCK_SIZE);
-        if (!block.code)
-        {
-            g_params->log_error(
-                std::format("[Dynarec] Failed to allocate code buffer for block {:#010x}", block.start));
-            std::abort();
-        }
-        g_state.assembler.max_code_length = R4300::CODE_BLOCK_SIZE;
-    }
-    else
-    {
-        g_state.assembler.max_code_length = block.max_code_length;
-    }
-    g_state.assembler.code_length = 0;
-    g_state.assembler.inst_pointer = &block.code;
-
-    free(block.jumps_table);
-    block.jumps_table = nullptr;
-    init_assembler(nullptr, 0);
-
-    emit_not_compiled_stubs(static_cast<uint32_t>(block.start), length);
-    for (int32_t i = 0; i < length; ++i) block.entry_points[i] = static_cast<uint32_t>(i * not_compiled_stub_size);
-
-    block.code_length = g_state.assembler.code_length;
-    block.max_code_length = g_state.assembler.max_code_length;
-    finish_assembler(&block.jumps_table, &block.jumps_number);
-    if (perf_map_enabled())
-    {
-        perf_map_record_in_buffer(block.code, 0, static_cast<size_t>(block.code_length),
-            std::format("dynarec_not_compiled_stubs_{:08x}", static_cast<uint32_t>(block.start)));
-        perf_map_flush();
-    }
-    g_params->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
-        block.start, length, block.code_length, block.max_code_length));
-}
-
 static void begin_block(R4300::precomp_block &block)
 {
     g_recomp.dst_block = &block;
-    g_state.assembler.code_length = block.code_length;
-    g_state.assembler.max_code_length = block.max_code_length;
-    g_state.assembler.inst_pointer = &block.code;
-    init_assembler(block.jumps_table, block.jumps_number);
+    init_assembler();
     set_current_registers({});
     begin_asmjit_block();
-}
-
-static void finish_block(
-    R4300::precomp_block &block, uint32_t addr, int32_t guest_slots, std::span<RegisterMap> entries)
-{
-    const auto previous_length = block.code_length;
-    const auto body_end = current_code_length();
-    finalize_code(block, entries);
-    clear_block_coalesced_counts();
-    block.code_length = g_state.assembler.code_length;
-    block.max_code_length = g_state.assembler.max_code_length;
-    finish_assembler(&block.jumps_table, &block.jumps_number);
-    g_params->log_trace(std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} appended_bytes={} "
-                                    "body_bytes={} finalization_bytes={} code_bytes={} capacity_bytes={}",
-        block.start, addr, guest_slots, block.code_length - previous_length, body_end - previous_length,
-        g_state.assembler.code_length - body_end, block.code_length, block.max_code_length));
 }
 
 static void select_instruction(int32_t index)
@@ -297,8 +219,11 @@ static std::vector<R4300::InstructionOpcode> decode_fragment()
     return opcodes;
 }
 
-void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
+// Compiles one of the block's ranges.
+static void compile_range(R4300::precomp_block &block, const int32_t *source, size_t range_index, bool restored)
 {
+    const auto range = block.ranges[range_index];
+    const auto [start, end, ends_block] = std::tuple{range.start, range.end, range.ends_block};
     begin_block(block);
     g_fragment.block = &block;
     g_fragment.source = source;
@@ -344,9 +269,34 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
         emit_coalesced_run_entry(next);
         jmp(next);
     }
-    finish_block(block, static_cast<uint32_t>(block.start) + start * 4, end - start, entries);
+    const auto body_size = current_code_length();
+    finalize_code(block, range_index, entries, restored);
+    clear_block_coalesced_counts();
+    g_params->log_trace(std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} body_bytes={} "
+                                    "code_bytes={} restored={}",
+        block.start, static_cast<uint32_t>(block.start) + start * 4, end - start, body_size,
+        g_state.assembler.code_length, restored));
     g_recomp = {};
     g_fragment = {};
+}
+
+void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
+{
+    block.ranges.push_back({start, end, ends_block, block.code_end, nullptr});
+    compile_range(block, source, block.ranges.size() - 1, false);
+}
+
+bool restore_fragment(R4300::precomp_block &block, int32_t index)
+{
+    size_t range = block.ranges.size() - 1;
+    while (index < block.ranges[range].start || index >= block.ranges[range].slot_end()) --range;
+
+    const auto *source = R4300::find_source(block, static_cast<uint32_t>(block.start));
+    if (!source) return false;
+    const auto code_end = std::exchange(block.code_end, block.ranges[range].code_end);
+    compile_range(block, source, range, true);
+    block.code_end = code_end;
+    return true;
 }
 
 R4300::InstructionOpcode delay_slot_opcode()

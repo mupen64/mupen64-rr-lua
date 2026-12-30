@@ -6,11 +6,13 @@
 
 #pragma once
 
+#include <R4300/Dynarec/CodeCache.hpp>
 #include <R4300/InstructionDecode.hpp>
 #include <R4300/Precomp.hpp>
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <span>
 #include <vector>
@@ -150,6 +152,8 @@ struct Fragment
     std::vector<uint32_t> code_offsets;
     // Includes the delay slot of the last instruction, if that lies behind the end.
     std::vector<InstructionPlan> plans;
+    // The caches of the register jumps, which the code points to.
+    std::deque<InlineJumpCache> inline_caches;
 
     [[nodiscard]] R4300::precomp_instr &instruction(int32_t index)
     {

@@ -13,6 +13,7 @@
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
+#include <R4300/Dynarec/CodeCache.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/InstructionDecode.hpp>
 #include <R4300/x86_64/Assemble.hpp>
@@ -44,13 +45,17 @@ struct JumpDispatcher
     const unsigned char *after_interrupt;
     const unsigned char *link_out;
     const unsigned char *fallback;
+    const unsigned char *same_page;
 };
 
-struct JumpLinkRequest
+// What the dispatcher passes to the helpers that look up its target.
+struct JumpRequest
 {
     uint32_t target_addr{};
+    // The page that the jump is in, for jumps that stay in it.
+    R4300::precomp_block *page{};
+    InlineJumpCache *site{};
     unsigned char *patch_end{};
-    unsigned char *far_trampoline{};
     const unsigned char *resolved_target{};
 };
 
@@ -72,20 +77,6 @@ static_assert(offsetof(JumpCacheEntry, target) == 8);
 
 constexpr uint32_t jump_cache_size = 4096;
 constexpr uint32_t jump_cache_offset_mask = (jump_cache_size - 1) << 4;
-
-struct alignas(16) InlineJumpCacheEntry
-{
-    uint64_t key{};
-    const unsigned char *target{};
-};
-static_assert(sizeof(InlineJumpCacheEntry) == 16);
-static_assert(offsetof(InlineJumpCacheEntry, target) == 8);
-
-struct alignas(16) InlineJumpCache
-{
-    std::array<InlineJumpCacheEntry, 2> ways{};
-};
-static_assert(sizeof(InlineJumpCache) == 32);
 
 struct ShadowReturn
 {
@@ -156,9 +147,8 @@ struct CodegenInternal
     uint64_t esi{};
     uint64_t edi{};
     std::optional<JumpDispatcher> dispatcher;
-    JumpLinkRequest link_request{};
+    JumpRequest request{};
     std::vector<PatchedJumpLink> patched_links;
-    std::deque<InlineJumpCache> inline_caches;
     std::array<ShadowReturn, shadow_return_capacity> shadow_returns{};
     uint32_t shadow_return_top{}; // Byte offset immediately above the newest entry.
     std::vector<CoalescedCountRun> coalesced_runs;
@@ -341,81 +331,88 @@ void invalidate_jump_cache()
     if (++g_jump_cache.epoch == 0)
     {
         std::memset(g_jump_cache.entries, 0, sizeof(g_jump_cache.entries));
-        for (auto &site : g_codegeni.inline_caches) site = {};
+        clear_inline_caches();
         g_jump_cache.epoch = 1;
     }
 }
 
 static void resolve_and_link_out()
 {
-    g_codegeni.link_request.resolved_target = nullptr;
+    g_codegeni.request.resolved_target = nullptr;
     if (R4300::g_state.skip_jump) return;
 
-    const uint32_t target = g_codegeni.link_request.target_addr;
+    const uint32_t target = g_codegeni.request.target_addr;
     const uint32_t page = target >> 12;
     const uint32_t alias_page = (target ^ 0x20000000u) >> 12;
     if (R4300::g_state.invalid_code[page] || R4300::g_state.invalid_code[alias_page]) return;
 
     const R4300::precomp_block *block = R4300::g_state.blocks[page];
-    if (!block || !block->code) return;
+    if (!block) return;
 
-    const auto entry_point = block->entry_points[(target & 0xFFF) >> 2];
-    if (entry_point < not_compiled_stubs_size) return;
+    const unsigned char *resolved = find_code(*block, target);
+    if (!resolved) return;
 
-    const unsigned char *resolved = block->code + entry_point;
-
-    unsigned char *patch_end = g_codegeni.link_request.patch_end;
+    unsigned char *patch_end = g_codegeni.request.patch_end;
     unsigned char *patch_addr = patch_end - 5;
     assert(patch_addr[0] == 0xE8);
-
-    const auto next_rip = reinterpret_cast<intptr_t>(patch_end);
-    int64_t disp = reinterpret_cast<intptr_t>(resolved) - next_rip;
-    if (disp < INT32_MIN || disp > INT32_MAX)
-    {
-        unsigned char *trampoline = g_codegeni.link_request.far_trampoline;
-        std::memcpy(trampoline + 6, &resolved, sizeof(resolved));
-        disp = reinterpret_cast<intptr_t>(trampoline) - next_rip;
-        assert(disp >= INT32_MIN && disp <= INT32_MAX);
-    }
 
     PatchedJumpLink link{patch_addr, {}};
     std::memcpy(link.original_bytes.data(), patch_addr, link.original_bytes.size());
     g_codegeni.patched_links.push_back(link);
 
-    const auto rel32 = static_cast<int32_t>(disp);
+    // All code is in the code cache, so it's in range.
+    const auto rel32 = static_cast<int32_t>(resolved - patch_end);
     unsigned char patched[5];
     patched[0] = 0xE9;
     std::memcpy(patched + 1, &rel32, sizeof(rel32));
     std::memcpy(patch_addr, patched, sizeof(patched));
 
-    g_codegeni.link_request.resolved_target = resolved;
+    g_codegeni.request.resolved_target = resolved;
 }
 
-void emit_not_compiled_stubs(uint32_t start, int32_t count)
+static bool can_cache_jump(uint32_t target)
 {
-    begin_asmjit_block();
-    auto &a = assembler();
-    const auto dispatch = code_label();
-    const auto first_return = code_label();
-    for (int32_t i = 0; i < count; ++i)
-    {
-        a.call(dispatch);
-        if (i == 0) bind(first_return);
-    }
+    constexpr uint32_t alias_bit = 0x20000000;
+    if ((target & ~alias_bit) - 0x80000000u >= sizeof(R4300::g_state.rdram) || (target & 3)) return false;
+    return !R4300::g_state.invalid_code[target >> 12] && !R4300::g_state.invalid_code[(target ^ alias_bit) >> 12];
+}
 
-    bind(dispatch);
-    a.pop(x86::rax);
-    a.lea(x86::rcx, x86::ptr(first_return));
-    a.sub(x86::eax, x86::ecx);
-    // Multiplies by the inverse of the stub size, which turns the offset of a stub into the one of its instruction.
-    static_assert(not_compiled_stub_size * 0xCCCCCCCDu == 1);
-    a.imul(x86::eax, x86::eax, static_cast<int32_t>(0xCCCCCCCDu * 4));
-    a.add(x86::eax, start);
-    emit_set_pc(x86::eax);
-    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(enter_not_compiled));
-    call_reg64(x86::rax);
-    a.ud2();
-    end_asmjit_block();
+static void cache_jump(uint32_t target, const unsigned char *code)
+{
+    // Has to match emit_jump_cache_offset().
+    const auto offset = ((target << 2) ^ (target >> 10)) & jump_cache_offset_mask;
+    g_jump_cache.entries[offset / sizeof(JumpCacheEntry)] = {target, g_jump_cache.epoch, code};
+}
+
+// Looks up a target that isn't in the jump cache.
+static void resolve_jump_miss()
+{
+    g_codegeni.request.resolved_target = nullptr;
+    const uint32_t target = g_codegeni.request.target_addr;
+    if (!can_cache_jump(target)) return;
+
+    const R4300::precomp_block *block = R4300::g_state.blocks[target >> 12];
+    if (!block) return;
+
+    const unsigned char *code = find_code(*block, target);
+    if (!code) return;
+    cache_jump(target, code);
+    g_codegeni.request.resolved_target = code;
+}
+
+// Looks up a target in the page of the jump, which gets used even if the page is outdated.
+static void resolve_same_page_jump()
+{
+    auto &page = *g_codegeni.request.page;
+    const uint32_t target = g_codegeni.request.target_addr;
+    const unsigned char *code = find_code(page, target);
+    if (!code)
+    {
+        resume_at(page, (target & 0xFFF) / 4);
+        return;
+    }
+    if (can_cache_jump(target)) cache_jump(target, code);
+    g_codegeni.request.resolved_target = code;
 }
 
 // Continues at an address after a branch. Has to be the last thing that the branch emits.
@@ -943,16 +940,6 @@ static void emit_check_interrupt_out(uint32_t addr)
     call_reg64(x86::rax);
 }
 
-// RDX points to the block and EBX has an address in its page. Leaves the offset of the entry point in EAX.
-static void emit_load_entry_point()
-{
-    auto &a = assembler();
-    mov_reg32_reg32(x86::rax, x86::rbx);
-    a.and_(x86::eax, static_cast<int32_t>(0xFFC));
-    a.add(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, entry_points), 8));
-    a.mov(x86::eax, x86::ptr(x86::rax, 0, 4));
-}
-
 static void emit_dispatch_interrupt_check()
 {
     auto &a = assembler();
@@ -981,7 +968,7 @@ static void emit_jump_cache_offset(const x86::Gp &dst_reg, const x86::Gp &scratc
 
 static JumpDispatcher build_jump_dispatcher()
 {
-    constexpr int32_t initial_size = 1024;
+    constexpr int32_t initial_size = 4096;
     auto *code = static_cast<unsigned char *>(Alloc::malloc_exec(initial_size));
     if (!code) return {};
 
@@ -997,9 +984,7 @@ static JumpDispatcher build_jump_dispatcher()
     emit_dispatch_interrupt_check();
     const auto after_interrupt = current_code_length();
 
-    constexpr uint32_t alias_bit = 0x20000000;
     const auto entries_base = reinterpret_cast<uintptr_t>(g_jump_cache.entries);
-    const auto invalid_code_base = reinterpret_cast<uintptr_t>(R4300::g_state.invalid_code);
 
     a.cmp(state_mem(&R4300::g_state.skip_jump, 4), 0);
     a.jne(fallback_entry);
@@ -1007,15 +992,23 @@ static JumpDispatcher build_jump_dispatcher()
     // Fast path: probe the L2-resident direct-mapped jump cache.
     // Page invalidations bump g_jump_cache.epoch (see dynarec_mem_invalidate / check_memory / init_blocks),
     // so an epoch + guest_addr match avoids touching invalid_code[] on every hit.
-    emit_jump_cache_offset(x86::rax, x86::rcx);
-    mov_reg64_imm64(x86::r10, entries_base);
-    a.add(x86::r10, x86::rax);
-    a.cmp(x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, guest_addr)), 4), x86::ebx);
-    a.short_().jne(cache_miss);
-    a.mov(x86::edx, state_mem(&g_jump_cache.epoch, 4));
-    a.cmp(x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, epoch)), 4), x86::edx);
-    a.short_().jne(cache_miss);
-    a.mov(x86::r10, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, target)), 8));
+    const auto emit_probe = [&](const asmjit::Label &miss) {
+        emit_jump_cache_offset(x86::rax, x86::rcx);
+        mov_reg64_imm64(x86::r10, entries_base);
+        a.add(x86::r10, x86::rax);
+        a.cmp(x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, guest_addr)), 4), x86::ebx);
+        a.short_().jne(miss);
+        a.mov(x86::edx, state_mem(&g_jump_cache.epoch, 4));
+        a.cmp(x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, epoch)), 4), x86::edx);
+        a.short_().jne(miss);
+        a.mov(x86::r10, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, target)), 8));
+    };
+    const auto emit_lookup = [&](void (*lookup)()) {
+        a.mov(state_mem(&g_codegeni.request.target_addr, 4), x86::ebx);
+        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(lookup));
+        call_reg64(x86::rax);
+    };
+    emit_probe(cache_miss);
     a.jmp(fill_site);
 
     // Cache miss path: full lookup + populate JumpCache for subsequent hits.
@@ -1023,39 +1016,13 @@ static JumpDispatcher build_jump_dispatcher()
     bind(cache_miss);
     const auto cache_miss_off = current_code_length();
 
-    mov_reg32_reg32(x86::rax, x86::rbx);
-    a.and_(x86::eax, static_cast<int32_t>(~alias_bit));
-    a.sub(x86::eax, static_cast<int32_t>(0x80000000));
-    a.cmp(x86::eax, static_cast<int32_t>(sizeof(R4300::g_state.rdram)));
-    a.jae(fallback_entry);
-
-    a.test(x86::bl, 3);
-    a.jne(fallback_entry);
-
-    mov_reg32_reg32(x86::rax, x86::rbx);
-    a.shr(x86::eax, 12);
-    a.mov(x86::dl, indexed_mem(invalid_code_base, x86::rax, 1));
-    mov_reg32_reg32(x86::rcx, x86::rax);
-    a.xor_(x86::ecx, static_cast<int32_t>(alias_bit >> 12));
-    a.or_(x86::dl, indexed_mem(invalid_code_base, x86::rcx, 1));
-    a.jne(fallback_entry);
-
-    a.mov(x86::rdx, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.blocks), x86::rax, 8, 3, x86::r10));
-    a.test(x86::rdx, x86::rdx);
+    a.mov(state_mem(&g_codegeni.request.site, 8), x86::r8);
+    emit_lookup(resolve_jump_miss);
+    a.mov(x86::r8, state_mem(&g_codegeni.request.site, 8));
+    a.mov(x86::r10, state_mem(&g_codegeni.request.resolved_target, 8));
+    a.test(x86::r10, x86::r10);
     a.je(fallback_entry);
-
-    // Blocks without any code count as invalid, so this one has entry points.
-    emit_load_entry_point();
-    a.cmp(x86::eax, not_compiled_stubs_size);
-    a.jb(fallback_entry);
-    a.mov(x86::r10, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
-    a.add(x86::r10, x86::rax);
-
-    emit_jump_cache_offset(x86::rax, x86::rcx);
-    a.mov(indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), x86::rax, 4), x86::ebx);
     a.mov(x86::edx, state_mem(&g_jump_cache.epoch, 4));
-    a.mov(indexed_mem(entries_base + offsetof(JumpCacheEntry, epoch), x86::rax, 4), x86::edx);
-    a.mov(indexed_mem(entries_base + offsetof(JumpCacheEntry, target), x86::rax, 8), x86::r10);
     bind(fill_site);
     a.test(x86::r8, x86::r8);
     const auto skip_ic_fill = code_label();
@@ -1069,14 +1036,21 @@ static JumpDispatcher build_jump_dispatcher()
     bind(skip_ic_fill);
     a.jmp(x86::r10);
 
+    // Register jumps that stay in their page don't care about skip_jump.
+    a.align(asmjit::AlignMode::kCode, 16);
+    const auto same_page = current_code_length();
+    const auto same_page_miss = code_label();
+    emit_probe(same_page_miss);
+    a.jmp(x86::r10);
+    bind(same_page_miss);
+    emit_lookup(resolve_same_page_jump);
+    a.jmp(state_mem(&g_codegeni.request.resolved_target, 8));
+
     a.align(asmjit::AlignMode::kCode, 16);
     const auto link_out = current_code_length();
-    a.mov(state_mem(&g_codegeni.link_request.target_addr, 4), x86::ebx);
-    a.mov(state_mem(&g_codegeni.link_request.patch_end, 8), x86::r13);
-    a.mov(state_mem(&g_codegeni.link_request.far_trampoline, 8), x86::r9);
-    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(resolve_and_link_out));
-    call_reg64(x86::rax);
-    a.mov(x86::rax, state_mem(&g_codegeni.link_request.resolved_target, 8));
+    a.mov(state_mem(&g_codegeni.request.patch_end, 8), x86::r13);
+    emit_lookup(resolve_and_link_out);
+    a.mov(x86::rax, state_mem(&g_codegeni.request.resolved_target, 8));
     a.test(x86::rax, x86::rax);
     a.short_().je(fallback_entry);
     a.jmp(x86::rax);
@@ -1098,8 +1072,10 @@ static JumpDispatcher build_jump_dispatcher()
     {
         const auto dispatcher_end = g_state.assembler.code_length;
         perf_map_record(code, static_cast<size_t>(cache_miss_off), "dynarec_jump_dispatcher");
-        perf_map_record(code + cache_miss_off, static_cast<size_t>(link_out - cache_miss_off),
+        perf_map_record(code + cache_miss_off, static_cast<size_t>(same_page - cache_miss_off),
             "dynarec_jump_dispatcher_cache_miss");
+        perf_map_record(
+            code + same_page, static_cast<size_t>(link_out - same_page), "dynarec_jump_dispatcher_same_page");
         perf_map_record(code + link_out, static_cast<size_t>(fallback - link_out), "dynarec_jump_dispatcher_link_out");
         perf_map_record(
             code + fallback, static_cast<size_t>(dispatcher_text_end - fallback), "dynarec_jump_dispatcher_fallback");
@@ -1108,7 +1084,7 @@ static JumpDispatcher build_jump_dispatcher()
                 "dynarec_jump_dispatcher_slow");
         perf_map_flush();
     }
-    return {code, code + after_interrupt, code + link_out, code + fallback};
+    return {code, code + after_interrupt, code + link_out, code + fallback, code + same_page};
 }
 
 static void emit_dispatch_jump(bool check_interrupt)
@@ -1187,24 +1163,26 @@ void emit_register_jump(bool returns_via_ra)
 
     // Code in DMEM can have been overwritten since the block was compiled, so always look it up again.
     const auto cross_page = code_label();
+    auto &dispatcher = g_codegeni.dispatcher;
+    if (!dispatcher) dispatcher = build_jump_dispatcher();
     // The same goes for code in other pages, which can outlive the page that the block starts in.
-    if (g_recomp.dst_block->start != 0xa4000000 && g_recomp.dst->addr < g_recomp.dst_block->end)
+    if (g_recomp.dst_block->start != 0xa4000000 && g_recomp.dst->addr < g_recomp.dst_block->end &&
+        dispatcher->same_page)
     {
         mov_reg32_reg32(x86::rax, x86::rbx);
         a.shr(x86::eax, 12);
         a.cmp(x86::eax, g_recomp.dst_block->start >> 12);
         a.short_().jne(cross_page);
 
-        // Same-page jumps can index the originating block directly.
-        mov_reg64_imm64(x86::rdx, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
-        emit_load_entry_point();
-        a.add(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
+        // Same-page jumps use the originating block, whether it's outdated or not.
+        mov_m64_imm64(&g_codegeni.request.page, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
+        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(dispatcher->same_page));
         a.jmp(x86::rax);
     }
 
     bind(cross_page);
     // 2-way per-site inline cache: keep both return addresses hot at shared callees.
-    auto &ic = g_codegeni.inline_caches.emplace_back();
+    auto &ic = g_fragment.inline_caches.emplace_back();
     const auto ic_miss = code_label();
     mov_reg64_imm64(x86::r8, reinterpret_cast<uintptr_t>(&ic));
     a.cmp(state_mem(&R4300::g_state.skip_jump, 4), 0);
@@ -1252,17 +1230,10 @@ static void emit_jump_out_to(uint32_t target)
 
     // Unlinked site: resolve and patch the 5-byte call to a direct jmp.
     const SlowPath path{link};
-    const auto trampoline = code_label();
     a.pop(x86::r13);
     a.mov(x86::ebx, target);
     a.mov(x86::r14d, static_cast<uint32_t>(g_recomp.dst->addr) + 4);
-    a.lea(x86::r9, x86::ptr(trampoline));
     a.jmp(state_mem(&dispatcher->link_out, 8));
-
-    // The runtime linker fills in the pointer immediately following the indirect jump.
-    bind(trampoline);
-    a.jmp(x86::qword_ptr(x86::rip));
-    check_asmjit(a.embed_uint64(0));
 }
 
 void emit_check_interrupt_reg() // addr is in EAX

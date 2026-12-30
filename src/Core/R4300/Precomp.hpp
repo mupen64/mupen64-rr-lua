@@ -8,6 +8,12 @@
 
 #include <bitset>
 #include <cstdint>
+#include <vector>
+
+namespace Core::Dynarec
+{
+struct CodeFragment;
+}
 
 namespace Core::R4300
 {
@@ -71,6 +77,22 @@ inline constexpr int32_t max_block_slots = page_slots + page_slots / 4 - 1;
 // Every block ends with up to two FIN_BLOCK instructions, since a branch at its end can skip the first one.
 inline constexpr int32_t block_end_slots = 2;
 
+/** Instructions that have been compiled into one piece of code. Only used by the dynarec. */
+struct CompiledRange
+{
+    int32_t start;
+    int32_t end;
+    // Whether the code is followed by instructions that look up the next block.
+    bool ends_block;
+    // The block's code_end while compiling, which decides where branches go.
+    uintptr_t code_end;
+    // Null once the code has expired.
+    Dynarec::CodeFragment *fragment;
+
+    /** Gets the end of the instructions that the code can be entered at. */
+    [[nodiscard]] int32_t slot_end() const { return end + (ends_block ? block_end_slots : 0); }
+};
+
 /**
  * The code of a page. Code that runs into the following pages gets compiled as a part of the block it started in, so
  * the instructions there can exist in multiple blocks. Changing a page therefore also invalidates the blocks that run
@@ -80,10 +102,13 @@ struct precomp_block
 {
     // The decoded instructions. Only the cached interpreter has them, the dynarec just decodes them while compiling.
     precomp_instr *block;
-    // Offsets of the code for entering the block at each instruction, which first loads the guest registers that the
-    // compiled instruction expects. Only exists in the dynarec.
-    uint32_t *entry_points;
-    int32_t entry_point_count;
+    // The compiled ranges, with the newest last. Only used by the dynarec.
+    std::vector<CompiledRange> ranges;
+    // The instructions that the block can be entered at without interpreting them, even if their code has expired. Only
+    // used by the dynarec.
+    std::bitset<max_block_slots + block_end_slots> compiled;
+    // Set while the jumps inside of the outdated block look up their targets again.
+    bool redirected;
     // The instructions of the page that code has been compiled from, including code of other blocks. Only used by the
     // dynarec, since the cached interpreter keeps track of this in the instructions.
     std::bitset<page_slots> compiled_words;
@@ -95,11 +120,6 @@ struct precomp_block
     uintptr_t source_end;
     // Set once a change to another page has invalidated the block, so that it doesn't happen over and over.
     bool stays_in_page;
-    unsigned char *code;
-    uint32_t code_length;
-    uint32_t max_code_length;
-    void *jumps_table;
-    int32_t jumps_number;
     uint64_t hash;
 };
 } // namespace Core::R4300

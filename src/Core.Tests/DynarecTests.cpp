@@ -14,6 +14,7 @@
 #include <Core/Memory/Memory.hpp>
 #include <Core/R4300/BlockCache.hpp>
 #include <Core/R4300/Dynarec.hpp>
+#include <Core/R4300/Dynarec/CodeCache.hpp>
 #include <Core/R4300/Dynarec/Codegen.hpp>
 #include <Core/R4300/Interrupt.hpp>
 #include <Core/R4300/Interpreter/PureInterp.hpp>
@@ -481,24 +482,54 @@ enum class ExecEngine
     Dynarec,
 };
 
+// Gets the newest code that has been compiled for an instruction.
+const Core::Dynarec::CodeFragment &fragment_at(const Core::R4300::precomp_block &block, uint32_t index)
+{
+    for (auto it = block.ranges.rbegin(); it != block.ranges.rend(); ++it)
+    {
+        if (static_cast<int32_t>(index) < it->start || static_cast<int32_t>(index) >= it->slot_end()) continue;
+        REQUIRE(it->fragment);
+        return *it->fragment;
+    }
+    FAIL("No code for instruction " << index);
+    std::abort();
+}
+
+uint32_t entry_offset(const Core::Dynarec::CodeFragment &fragment, uint32_t index)
+{
+    return fragment.entry_points.at(index - static_cast<uint32_t>(fragment.start));
+}
+
 // Finds the code of an instruction, skipping the wrapper that loads its registers if there's one. Wrappers end with a
 // jump back to that code, and are followed by either the next one or the end of the code.
-uint32_t find_body(const Core::R4300::precomp_block &block, uint32_t index)
+uint32_t find_body(const Core::Dynarec::CodeFragment &fragment, uint32_t index)
 {
     constexpr uint32_t jump_size = 5;
-    const uint32_t entry = block.entry_points[index];
-    uint32_t end = block.code_length;
-    for (int32_t i = 0; i < block.entry_point_count; ++i)
-        if (block.entry_points[i] > entry) end = std::min(end, block.entry_points[i]);
-    if (end < entry + jump_size || block.code[end - jump_size] != 0xE9) return entry;
+    const uint32_t entry = entry_offset(fragment, index);
+    uint32_t end = fragment.size;
+    for (const uint32_t other : fragment.entry_points)
+        if (other > entry) end = std::min(end, other);
+    if (end < entry + jump_size || fragment.code[end - jump_size] != 0xE9) return entry;
     int32_t displacement;
-    std::memcpy(&displacement, block.code + end - sizeof(displacement), sizeof(displacement));
+    std::memcpy(&displacement, fragment.code + end - sizeof(displacement), sizeof(displacement));
     const auto target = end + static_cast<uint32_t>(displacement);
     return target < entry ? target : entry;
 }
 
+// Shrinks the code cache, so that code keeps expiring.
+struct ScopedCodeCache
+{
+    explicit ScopedCodeCache(size_t size) { Core::Dynarec::reset_code_cache(size); }
+    ~ScopedCodeCache() { Core::Dynarec::reset_code_cache(); }
+
+    ScopedCodeCache(const ScopedCodeCache &) = delete;
+    ScopedCodeCache &operator=(const ScopedCodeCache &) = delete;
+};
+
 struct DynarecTestConfig
 {
+    // Leaves the blocks and their code behind for inspecting them.
+    bool keep_blocks = false;
     uint32_t inspect_wrapper_at{};
     uint32_t capture_code_at{};
     bool fast_memory = true;
@@ -645,24 +676,27 @@ struct CoreTestEnv
                 auto *block = Core::R4300::g_state.blocks[tcfg.inspect_wrapper_at >> 12];
                 REQUIRE(block);
                 const auto index = (tcfg.inspect_wrapper_at & 0xFFF) / 4;
-                REQUIRE(find_body(*block, index) != block->entry_points[index]);
+                const auto &fragment = fragment_at(*block, index);
+                REQUIRE(find_body(fragment, index) != entry_offset(fragment, index));
             }
             if (tcfg.capture_code_at)
             {
                 auto *block = Core::R4300::g_state.blocks[tcfg.capture_code_at >> 12];
                 REQUIRE(block);
-                const auto offset = find_body(*block, (tcfg.capture_code_at & 0xFFF) / 4);
-                const auto end = find_body(*block, ((tcfg.capture_code_at & 0xFFF) + 8) / 4);
+                const auto index = (tcfg.capture_code_at & 0xFFF) / 4;
+                const auto &fragment = fragment_at(*block, index);
+                const auto offset = find_body(fragment, index);
+                const auto end = find_body(fragment, index + 2);
                 if (tcfg.inspect_wrapper_at)
                 {
-                    const auto body = find_body(*block, (tcfg.inspect_wrapper_at & 0xFFF) / 4);
+                    const auto body = find_body(fragment, (tcfg.inspect_wrapper_at & 0xFFF) / 4);
                     snap.wrapper_body_offset = static_cast<int32_t>(body) - static_cast<int32_t>(offset);
                 }
                 REQUIRE(offset < end);
-                REQUIRE(end <= block->code_length);
-                snap.code_from_capture.assign(block->code + offset, block->code + end);
+                REQUIRE(end <= fragment.size);
+                snap.code_from_capture.assign(fragment.code + offset, fragment.code + end);
             }
-            Core::R4300::free_blocks();
+            if (!tcfg.keep_blocks) Core::R4300::free_blocks();
         }
         else if (engine == ExecEngine::CachedInterp)
         {
@@ -3479,14 +3513,15 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
 
     auto *blk = Core::R4300::g_state.blocks[kEntryAddr >> 12];
     REQUIRE(blk != nullptr);
-    const auto entry_off = find_body(*blk, 3);
+    const auto &fragment = fragment_at(*blk, 3);
+    const auto entry_off = find_body(fragment, 3);
     // Expect:
     //   45 8b 87 ... (mov r8d, [Count()])
     //   45 8b 8f ... (mov r9d, [next_interrupt])
     //   45 39 c1     (cmp r9d, r8d)
     //   0f 86 ...    (jbe slow)
-    const unsigned char *p = blk->code + entry_off;
-    REQUIRE(entry_off + 24 <= blk->code_length);
+    const unsigned char *p = fragment.code + entry_off;
+    REQUIRE(entry_off + 24 <= fragment.size);
     CHECK(p[0] == 0x45);
     CHECK(p[1] == 0x8b);
     CHECK(p[14] == 0x45);
@@ -3913,6 +3948,7 @@ TEST_CASE("x64 dynarec loads the registers of a loop when entering it behind the
 TEST_CASE("Code that runs into the next page sees changes to that page", "[dynarec][page][smc]")
 {
     CoreTestEnv env;
+    const ScopedCodeCache cache{GENERATE(Core::Dynarec::code_cache_size, size_t{16} * 1024)};
     constexpr uint32_t function = 0x80001FF8u;
     constexpr uint32_t patched = 0x80002004u;
 
@@ -4002,6 +4038,7 @@ TEST_CASE("x64 dynarec runs loops and functions across multiple pages", "[dynare
 TEST_CASE("x64 dynarec leaves outdated code when it branches into another page", "[dynarec][page][smc]")
 {
     CoreTestEnv env;
+    const ScopedCodeCache cache{GENERATE(Core::Dynarec::code_cache_size, size_t{16} * 1024)};
     // The code replaces an instruction in a later page of its own function, and then branches to it.
     constexpr uint32_t function = 0x80002FE0u;
     const uint32_t target = GENERATE(0x80003010u, 0x80004010u);
@@ -4291,6 +4328,210 @@ TEST_CASE("x64 dynarec runs branches whose delay slot is in the next page", "[dy
         const auto dyna = env.run_once({{kEntryAddr, code}, {function, callee}}, cfg, ExecEngine::Dynarec);
         CoreTestEnv::check_snapshots(dyna, ref, false);
     }
+}
+
+namespace
+{
+uint32_t g_compiled_fragments{};
+uint32_t g_restored_fragments{};
+
+void count_compiled_fragments(std::string_view message)
+{
+    if (!message.starts_with("[Dynarec] compiled")) return;
+    ++g_compiled_fragments;
+    if (message.ends_with("restored=true")) ++g_restored_fragments;
+}
+
+// Gets the target of the rel32 of a jump.
+const unsigned char *jump_target(const unsigned char *displacement)
+{
+    int32_t rel;
+    std::memcpy(&rel, displacement, sizeof(rel));
+    return displacement + sizeof(rel) + rel;
+}
+} // namespace
+
+TEST_CASE("x64 dynarec behaves the same while its code keeps expiring", "[dynarec][code-cache]")
+{
+    CoreTestEnv env;
+    env.params.log_trace = count_compiled_fragments;
+
+    constexpr uint32_t function_count = 6;
+    constexpr auto function_addr = [](uint32_t index) { return 0x80002000u + index * 0x1000u; };
+    constexpr uint32_t leaf = 0x80008100u;
+    // Its loop and its return are in the next page.
+    constexpr uint32_t spanning = 0x80009FE0u;
+
+    std::vector<ProgramPlacement> sections;
+    for (uint32_t i = 0; i < function_count; ++i)
+    {
+        std::vector<uint32_t> code = {
+            // Annulled likely branches count differently when they're interpreted, so entering this one tells apart
+            // whether it counts as compiled.
+            BNEL(0, 0, 2),
+            ADDIU(8, 8, 1000),
+            ADDIU(8, 8, static_cast<int16_t>(i + 1)),
+            OR(25, 31, 0),
+        };
+        for (uint8_t j = 0; j < 40; ++j) code.push_back(ADDU(10 + j % 6, 10 + (j + 1) % 6, 8));
+        code.insert(code.end(), {
+                                    ADDIU(16, 0, 3),
+                                    // loop:
+                                    ADDIU(16, 16, -1),
+                                    BEQL(16, 8, 1),
+                                    ADDIU(9, 9, 100),
+                                    BNE(16, 0, -4),
+                                    ADDU(9, 9, 16),
+                                    JAL_OP(leaf),
+                                    NOP(),
+                                    JAL_OP(i % 2 ? spanning : leaf + 8),
+                                    NOP(),
+                                    JR(25),
+                                    XOR(10, 10, 9),
+                                });
+        sections.push_back({function_addr(i), code});
+    }
+    sections.push_back({leaf, {BNEL(0, 0, 2), ADDIU(11, 11, 1000), ADDIU(11, 11, 1), BEQL(0, 8, 1), ADDIU(11, 11, 2000),
+                                  JR(31), ADDIU(12, 12, 1)}});
+    std::vector<uint32_t> spanning_code = {
+        ADDIU(17, 0, 3),
+        // loop:
+        ADDIU(17, 17, -1),
+    };
+    for (int j = 0; j < 12; ++j) spanning_code.push_back(ADDIU(13, 13, 1));
+    spanning_code.insert(spanning_code.end(), {BNE(17, 0, -14), NOP(), JR(31), ADDIU(14, 14, 1)});
+    sections.push_back({spanning, spanning_code});
+
+    std::vector<uint32_t> entry = {ADDIU(20, 0, 40)};
+    const auto loop = entry.size();
+    for (uint32_t i = 0; i < function_count; ++i) entry.insert(entry.end(), {JAL_OP(function_addr(i)), NOP()});
+    for (uint32_t i = 0; i < function_count; i += 2)
+    {
+        // Calls through registers, and into the middle of functions.
+        const uint32_t target = function_addr(i);
+        entry.insert(entry.end(), {LUI(21, static_cast<uint16_t>(target >> 16)),
+                                      ORI(21, 21, static_cast<uint16_t>(target & 0xFFFF)), JALR(31, 21), NOP()});
+    }
+    entry.push_back(ADDIU(20, 20, -1));
+    entry.push_back(
+        BNE(20, 0, static_cast<int16_t>(static_cast<int32_t>(loop) - static_cast<int32_t>(entry.size()) - 1)));
+    entry.push_back(NOP());
+    append_halt(entry, kEntryAddr);
+    // Ends the fragment, which would cover the rest of the page otherwise.
+    entry.insert(entry.end(), {JR(31), NOP()});
+    sections.push_back({kEntryAddr, entry});
+
+    const DynarecTestConfig tcfg;
+    const auto cached = env.run_once(sections, tcfg, ExecEngine::CachedInterp);
+    g_compiled_fragments = 0;
+    const auto full = env.run_once(sections, tcfg, ExecEngine::Dynarec);
+    const auto full_compiled = g_compiled_fragments;
+    // Compiled code counts annulled branches differently than the interpreter, so only the registers match it.
+    CoreTestEnv::check_snapshots(full, cached, false);
+
+    for (const size_t size : {size_t{12} * 1024, size_t{16} * 1024, size_t{24} * 1024})
+    {
+        CAPTURE(size);
+        const ScopedCodeCache cache{size};
+        g_compiled_fragments = 0;
+        g_restored_fragments = 0;
+        const auto tiny = env.run_once(sections, tcfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(tiny, full, true);
+        CHECK(g_restored_fragments > 0);
+        CHECK(g_compiled_fragments == full_compiled + g_restored_fragments);
+    }
+}
+
+TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cache]")
+{
+    using Core::Dynarec::CodeFragment;
+    CoreTestEnv env;
+    const ScopedCodeCache cache{64 * 1024};
+
+    constexpr uint32_t callee = 0x80002000u;
+    constexpr uint32_t big = 0x80003000u;
+    constexpr uint32_t caller = 0x80004000u;
+    constexpr uint32_t local_target = 0x80005100u;
+    constexpr uint32_t local_jump = 0x80005000u;
+    constexpr uint32_t filler = 0x80006000u;
+
+    std::vector<uint32_t> entry = {JAL_OP(callee), NOP(), JAL_OP(big), NOP(), JAL_OP(local_target), NOP(),
+        JAL_OP(filler), NOP(), J_OP(caller), NOP()};
+    std::vector<uint32_t> big_code;
+    for (int i = 0; i < 600; ++i) big_code.push_back(ADDU(10, 10, 11));
+    big_code.insert(big_code.end(), {JR(31), NOP()});
+    std::vector<uint32_t> caller_code = {
+        ADDIU(20, 0, 3), JAL_OP(callee), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()};
+    append_halt(caller_code, caller);
+    std::vector<uint32_t> filler_code(200, ADDU(12, 12, 11));
+    filler_code.insert(filler_code.end(), {JR(31), NOP()});
+
+    DynarecTestConfig tcfg;
+    tcfg.keep_blocks = true;
+    env.run_once({{kEntryAddr, entry}, {callee, {ADDIU(8, 8, 1), ADDIU(8, 8, 2), JR(31), NOP()}}, {big, big_code},
+                     {caller, caller_code}, {local_target, {ADDIU(9, 9, 1), ADDIU(9, 9, 2), JR(31), NOP()}},
+                     {local_jump, {J_OP(local_target + 4), NOP()}}, {filler, filler_code}},
+        tcfg, ExecEngine::Dynarec);
+
+    const auto block = [](uint32_t addr) -> auto & { return *Core::R4300::g_state.blocks[addr >> 12]; };
+    const auto code = [&](uint32_t addr) { return Core::Dynarec::find_code(block(addr), addr); };
+    int32_t next_filler = 0;
+    const auto compile_filler = [&] { Core::R4300::recompile(filler + 4 * (next_filler++ % 8)); };
+
+    SECTION("direct links into other pages")
+    {
+        const auto &fragment = fragment_at(block(caller), 1);
+        const auto *const target = code(callee);
+        REQUIRE(target);
+        const unsigned char *site = nullptr;
+        for (uint32_t i = 0; i + 5 <= fragment.size; ++i)
+            if (fragment.code[i] == 0xE9 && jump_target(fragment.code + i + 1) == target) site = fragment.code + i;
+        REQUIRE(site);
+
+        for (int i = 0; i < 100 && code(callee); ++i) compile_filler();
+        REQUIRE_FALSE(code(callee));
+        // The caller is newer, so it's still there.
+        REQUIRE(code(caller + 4));
+        CHECK(site[0] == 0xE8);
+    }
+
+    SECTION("local jumps of newer code")
+    {
+        auto &page = block(local_jump);
+        REQUIRE(code(local_target + 4));
+        // Puts some distance between the target and the jump, so that only the former expires at first.
+        for (int i = 0; i < 6; ++i) compile_filler();
+        Core::R4300::recompile(local_jump);
+        const auto &fragment = fragment_at(page, 0);
+        const auto found = std::ranges::find(fragment.jumps, local_target + 4, &Core::Dynarec::DynarecJump::mi_addr);
+        REQUIRE(found != fragment.jumps.end());
+        const auto &jump = *found;
+        REQUIRE(jump.into);
+        CHECK(jump_target(fragment.code + jump.pc_addr) == code(local_target + 4));
+
+        // The entry of the function got interpreted, so only the rest of it has code.
+        for (int i = 0; i < 100 && code(local_target + 4); ++i) compile_filler();
+        REQUIRE_FALSE(code(local_target + 4));
+        REQUIRE(code(local_jump));
+        CHECK_FALSE(jump.into);
+        CHECK(jump_target(fragment.code + jump.pc_addr) == fragment.code + jump.exit);
+        // Expiring the code doesn't make its instructions count as never compiled.
+        CHECK(page.compiled[(local_target + 4 - local_jump) / 4]);
+    }
+
+    // Whatever is left in the cache only jumps to code that still exists.
+    for (const CodeFragment &fragment : Core::Dynarec::code_fragments())
+    {
+        for (const auto &jump : fragment.jumps)
+        {
+            const auto *const target = jump_target(fragment.code + jump.pc_addr);
+            if (!jump.into)
+                CHECK(target == fragment.code + jump.exit);
+            else
+                CHECK((target >= jump.into->code && target < jump.into->code + jump.into->size));
+        }
+    }
+    Core::R4300::free_blocks();
 }
 
 #endif

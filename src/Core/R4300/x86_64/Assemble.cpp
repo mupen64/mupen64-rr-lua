@@ -18,11 +18,11 @@
 #include <Core.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Dynarec/Assembler.hpp>
+#include <R4300/Dynarec/CodeCache.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
-#include <Alloc.hpp>
 #include <format>
 #include <span>
 #include <unordered_map>
@@ -45,15 +45,23 @@ static int32_t emit_patchable_jump(asmjit::InstId id)
     return current_code_length() - static_cast<int32_t>(sizeof(int32_t));
 }
 
+namespace
+{
+// Code gets emitted here first, since its size is needed for placing it in the code cache.
+std::vector<unsigned char> g_scratch(64 * 1024);
+unsigned char *g_scratch_code{};
+} // namespace
+
 void reserve_code_buffer(size_t required)
 {
     reserve_code(required);
 }
 
-void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
+void init_assembler()
 {
-    invalidate_jump_cache();
-    init_jumps(block_jumps_table, block_jumps_number);
+    g_scratch_code = g_scratch.data();
+    g_state.assembler = {.max_code_length = static_cast<int32_t>(g_scratch.size()), .inst_pointer = &g_scratch_code};
+    init_jumps();
 }
 
 // Sets the zero flag if COP1 isn't usable.
@@ -64,26 +72,6 @@ static void emit_cop1_usable_test()
         static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
 }
 
-static void leave_block()
-{
-    R4300::jump_to(static_cast<uint32_t>(R4300::g_state.PC->addr));
-}
-
-// NOTE: This can run inside of the write fault handler, so it must not allocate.
-void redirect_local_jumps(R4300::precomp_block &block)
-{
-    const auto *entries = static_cast<const DynarecJump *>(block.jumps_table);
-    for (int32_t i = 0; i < block.jumps_number; ++i)
-    {
-        const auto &jump = entries[i];
-        const auto target = jump.mi_addr < block.end
-                                ? static_cast<int32_t>((jump.mi_addr - block.start) / 4) * not_compiled_stub_size
-                                : static_cast<int32_t>(jump.exit);
-        const int32_t rel = target - static_cast<int32_t>(jump.pc_addr + 4);
-        std::memcpy(block.code + jump.pc_addr, &rel, sizeof(rel));
-    }
-}
-
 void emit_fin_block()
 {
     emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
@@ -92,11 +80,10 @@ void emit_fin_block()
     assembler().ud2();
 }
 
-void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries)
+void finalize_code(R4300::precomp_block &block, size_t range, std::span<RegisterMap> entries, bool restored)
 {
     const auto start = g_fragment.start;
     const auto end = start + static_cast<int32_t>(entries.size());
-    const auto hot_start = static_cast<int32_t>(block.code_length);
     const auto hot_end = current_code_length();
     end_asmjit_block();
     const auto after_asmjit = current_code_length();
@@ -122,30 +109,33 @@ void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries)
         int32_t target;
     };
     std::vector<JumpPatch> patches;
-    patches.reserve(jumps().size() + static_cast<size_t>(end - start));
+    patches.reserve(static_cast<size_t>(end - start));
 
-    // Targets in other pages need code for looking them up again. The others can use the stubs of the block.
+    // Jumps need somewhere to go while their target has no code.
     std::unordered_map<uint32_t, uint32_t> exits;
     for (auto &jump : jumps())
     {
-        if (jump.mi_addr < block.end || jump.exit) continue;
         const auto [it, inserted] = exits.emplace(jump.mi_addr, current_code_length());
         if (inserted)
         {
             emit_set_pc(jump.mi_addr);
-            mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(leave_block));
+            mov_m64_imm64(&g_state.runtime.block, reinterpret_cast<uintptr_t>(&block));
+            mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(leave_fragment));
             call_reg64(x86::rax);
             a.ud2();
         }
         jump.exit = it->second;
     }
 
+    CodeFragment fragment{.page = &block, .range = range, .start = start};
+    fragment.entry_points.resize(entries.size());
+
     // Code can only be entered at any instruction once the registers that it expects have been loaded.
     for (int32_t i = start; i < end; ++i)
     {
         const auto addr = static_cast<uint32_t>(g_fragment.instruction(i).addr);
         const auto code_offset = g_fragment.code_offset(i);
-        auto &entry_point = block.entry_points[i];
+        auto &entry_point = fragment.entry_points[static_cast<size_t>(i - start)];
         const auto &registers = entries[static_cast<size_t>(i - start)];
         entry_point = code_offset;
         if (registers.empty() && !registers.cop1_checked) continue;
@@ -165,17 +155,16 @@ void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries)
         patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(code_offset)});
         if (record_map) wrapper_entries.push_back({wrapper_start, current_code_length() - wrapper_start, addr});
     }
-
-    // Revisit every jump in the block, since this fragment may have compiled the target of an older one.
-    for (const auto &jump : jumps())
-    {
-        const auto target = block.entry_points[(jump.mi_addr - block.start) / 4];
-        patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target)});
-    }
     end_asmjit_block();
     for (const auto &patch : patches) patch_rel32(patch.disp_pos, patch.target);
 
-    if (record_map && block.code)
+    fragment.jumps.assign(jumps().begin(), jumps().end());
+    fragment.inline_caches = std::move(g_fragment.inline_caches);
+    const auto *const code = insert_fragment(std::move(fragment),
+        {*g_state.assembler.inst_pointer, static_cast<size_t>(g_state.assembler.code_length)}, restored)
+                                 .code;
+
+    if (record_map)
     {
         struct InstrRange
         {
@@ -188,7 +177,7 @@ void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries)
         for (int32_t i = start; i < end; ++i)
         {
             const auto loc = g_fragment.code_offset(i);
-            if (static_cast<int32_t>(loc) >= hot_start && static_cast<int32_t>(loc) < hot_end)
+            if (static_cast<int32_t>(loc) < hot_end)
                 instrs.push_back({loc, static_cast<uint32_t>(g_fragment.instruction(i).addr),
                     static_cast<uint32_t>(g_fragment.source[i])});
         }
@@ -200,53 +189,44 @@ void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries)
             if (next <= instrs[i].local_addr) continue;
             const auto op =
                 instrs[i].src == 0 ? std::string_view{"NOP"} : opcode_name(R4300::identify_opcode(instrs[i].src));
-            perf_map_record_in_buffer(block.code, instrs[i].local_addr, next - instrs[i].local_addr,
+            perf_map_record(code + instrs[i].local_addr, next - instrs[i].local_addr,
                 std::format("dynarec_{:08x}_{}", instrs[i].addr, op));
         }
 
         if (after_asmjit > hot_end)
-            perf_map_record_in_buffer(block.code, static_cast<size_t>(hot_end),
-                static_cast<size_t>(after_asmjit - hot_end),
+            perf_map_record(code + hot_end, static_cast<size_t>(after_asmjit - hot_end),
                 std::format("dynarec_slow_{:08x}", static_cast<uint32_t>(block.start)));
         if (coalesced_end > coalesced_start)
-            perf_map_record_in_buffer(block.code, static_cast<size_t>(coalesced_start),
-                static_cast<size_t>(coalesced_end - coalesced_start),
+            perf_map_record(code + coalesced_start, static_cast<size_t>(coalesced_end - coalesced_start),
                 std::format("dynarec_coalesced_stubs_{:08x}", static_cast<uint32_t>(block.start)));
         for (const auto &entry : wrapper_entries)
-            perf_map_record_in_buffer(block.code, static_cast<size_t>(entry.offset), static_cast<size_t>(entry.size),
+            perf_map_record(code + entry.offset, static_cast<size_t>(entry.size),
                 std::format("dynarec_wrapper_{:08x}", entry.addr));
         perf_map_flush();
     }
-    invalidate_jump_cache();
 }
 
 void debug()
 {
 }
 
-static void grow_buffer(size_t required)
+void reserve_code(size_t required)
 {
-    constexpr auto capacity_limit = static_cast<size_t>(INT32_MAX);
-    const auto old_size = static_cast<size_t>(g_state.assembler.max_code_length);
-    const auto new_size = std::max(required, std::min(old_size + old_size / 2, capacity_limit));
-    const auto old_buffer = *g_state.assembler.inst_pointer;
-    auto *new_buffer = new_size <= capacity_limit ? Alloc::grow_dynarec_code(old_buffer, old_size, new_size) : nullptr;
-    if (!new_buffer)
+    if (required <= static_cast<size_t>(g_state.assembler.max_code_length)) [[likely]]
+        return;
+
+    // The buffers of the shared helpers can't grow.
+    const auto size = std::max(required, g_scratch.size() * 2);
+    if (g_state.assembler.inst_pointer != &g_scratch_code || size > INT32_MAX)
     {
         g_params->log_error(
             std::format("[Dynarec] FATAL: code buffer growth failed (code_length={}, max_code_length={})",
                 g_state.assembler.code_length, g_state.assembler.max_code_length));
-        abort();
+        std::abort();
     }
-    if (perf_map_enabled()) perf_map_relocate(old_buffer, new_buffer);
-    *g_state.assembler.inst_pointer = new_buffer;
-    g_state.assembler.max_code_length = static_cast<int32_t>(new_size);
-}
-
-void reserve_code(size_t required)
-{
-    if (required > static_cast<size_t>(g_state.assembler.max_code_length)) [[unlikely]]
-        grow_buffer(required);
+    g_scratch.resize(size);
+    g_scratch_code = g_scratch.data();
+    g_state.assembler.max_code_length = static_cast<int32_t>(size);
 }
 
 uintptr_t get_base()

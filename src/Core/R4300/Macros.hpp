@@ -382,10 +382,6 @@ inline int32_t check_cop1_unusable()
     return 1;
 }
 
-// A full page starts with 1024 five-byte calls and a shared footer.
-inline constexpr int CODE_BLOCK_SIZE = 8192;
-inline constexpr int JUMP_TABLE_SIZE = 1000;
-
 #if defined(_M_X64) || defined(__x86_64__)
 
 constexpr int32_t MUP_ROUND_TRUNC = FE_TOWARDZERO;

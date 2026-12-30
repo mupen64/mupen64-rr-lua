@@ -1,0 +1,231 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#include "CodeCache.hpp"
+
+#include <Alloc.hpp>
+#include <Core.hpp>
+#include <R4300/Dynarec/Assembler.hpp>
+#include <R4300/Precomp.hpp>
+#include <R4300/x86_64/Assemble.hpp>
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <format>
+#include <ranges>
+#include <span>
+#include <utility>
+
+namespace Core::Dynarec
+{
+namespace
+{
+constexpr size_t code_alignment = 16;
+
+// In the order of the ring, with the oldest first.
+std::deque<CodeFragment> g_fragments;
+unsigned char *g_cache{};
+size_t g_capacity = code_cache_size;
+size_t g_write_offset{};
+
+void patch_jump(const CodeFragment &fragment, const DynarecJump &jump, const unsigned char *target)
+{
+    const auto rel = static_cast<int32_t>(target - (fragment.code + jump.pc_addr + sizeof(int32_t)));
+    std::memcpy(fragment.code + jump.pc_addr, &rel, sizeof(rel));
+}
+
+void point_to_exit(const CodeFragment &fragment, DynarecJump &jump)
+{
+    patch_jump(fragment, jump, fragment.code + jump.exit);
+    jump.into = nullptr;
+}
+
+// Gets the newest code for an instruction, unless it has expired.
+const CodeFragment *find_newest(const R4300::precomp_block &page, int32_t index)
+{
+    for (const auto &range : page.ranges | std::views::reverse)
+        if (index >= range.start && index < range.slot_end()) return range.fragment;
+    return nullptr;
+}
+
+void link_jump(const R4300::precomp_block &page, const CodeFragment &fragment, DynarecJump &jump)
+{
+    const auto index = static_cast<int32_t>((jump.mi_addr - page.start) / 4);
+    const auto *target = find_newest(page, index);
+    if (!target)
+    {
+        point_to_exit(fragment, jump);
+        return;
+    }
+    patch_jump(fragment, jump, target->code + target->entry_points[static_cast<size_t>(index - target->start)]);
+    jump.into = target;
+}
+
+void link_fragment(CodeFragment &fragment, bool restored)
+{
+    auto &page = *fragment.page;
+    // Code that gets restored for an outdated page has to leave it just like the code that it replaces did.
+    if (restored && page.redirected)
+    {
+        for (auto &jump : fragment.jumps) point_to_exit(fragment, jump);
+        return;
+    }
+
+    const bool relink_all = std::exchange(page.redirected, false);
+    const auto end = fragment.start + static_cast<int32_t>(fragment.entry_points.size());
+    for (const auto &range : page.ranges)
+    {
+        auto *const other = range.fragment;
+        if (!other) continue;
+        for (auto &jump : other->jumps)
+        {
+            const auto index = static_cast<int32_t>((jump.mi_addr - page.start) / 4);
+            if (other == &fragment || relink_all || (index >= fragment.start && index < end))
+                link_jump(page, *other, jump);
+        }
+    }
+}
+
+// Removes the oldest fragments.
+void expire(size_t count)
+{
+    if (!count) return;
+    for (auto &fragment : g_fragments | std::views::take(count))
+    {
+        fragment.expiring = true;
+        if (fragment.page) fragment.page->ranges[fragment.range].fragment = nullptr;
+    }
+    // Retired fragments can jump into each other as well, so this can't just look at the pages of the expired ones.
+    for (auto &fragment : g_fragments | std::views::drop(count))
+        for (auto &jump : fragment.jumps)
+            if (jump.into && jump.into->expiring) point_to_exit(fragment, jump);
+    // Unlinks all jumps between pages, and forgets the other pointers into the code.
+    invalidate_jump_cache();
+    for (size_t i = 0; i < count; ++i) g_fragments.pop_front();
+}
+
+// Gets the offset to put new code at, and expires whatever is in the way.
+size_t make_room(size_t size)
+{
+    if (size > g_capacity)
+    {
+        g_params->log_error(std::format("[Dynarec] FATAL: fragment of {} bytes doesn't fit into the cache", size));
+        std::abort();
+    }
+
+    auto offset = (g_write_offset + code_alignment - 1) & ~(code_alignment - 1);
+    size_t count = 0;
+    const auto starts_in = [&](size_t begin, size_t end) {
+        if (count >= g_fragments.size()) return false;
+        const auto position = static_cast<size_t>(g_fragments[count].code - g_cache);
+        return position >= begin && position < end;
+    };
+    if (offset + size > g_capacity)
+    {
+        while (starts_in(g_write_offset, g_capacity)) ++count;
+        offset = 0;
+    }
+    if (starts_in(offset, offset + size))
+    {
+        // Expiring a lot at once keeps the unlinking rare.
+        const auto room = std::max(size, g_capacity / 8);
+        while (starts_in(offset, offset + room)) ++count;
+    }
+    expire(count);
+    return offset;
+}
+} // namespace
+
+const CodeFragment &insert_fragment(CodeFragment &&fragment, std::span<const unsigned char> code, bool restored)
+{
+    if (!g_cache)
+    {
+        g_cache = static_cast<unsigned char *>(Alloc::malloc_exec(g_capacity));
+        if (!g_cache)
+        {
+            g_params->log_error("[Dynarec] Failed to allocate the code cache");
+            std::abort();
+        }
+    }
+
+    const auto offset = make_room(code.size());
+    std::memcpy(g_cache + offset, code.data(), code.size());
+    g_write_offset = offset + code.size();
+
+    auto &inserted = g_fragments.emplace_back(std::move(fragment));
+    inserted.code = g_cache + offset;
+    inserted.size = static_cast<uint32_t>(code.size());
+
+    auto &page = *inserted.page;
+    auto &range = page.ranges[inserted.range];
+    range.fragment = &inserted;
+    for (int32_t i = range.start; i < range.slot_end(); ++i) page.compiled.set(static_cast<size_t>(i));
+    link_fragment(inserted, restored);
+    // Cached targets can be older code for the same instructions.
+    invalidate_jump_cache();
+    return inserted;
+}
+
+const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr)
+{
+    const auto index = static_cast<int32_t>((addr - page.start) / 4);
+    const auto *fragment = find_newest(page, index);
+    return fragment ? fragment->code + fragment->entry_points[static_cast<size_t>(index - fragment->start)] : nullptr;
+}
+
+void retire_fragments(R4300::precomp_block &page)
+{
+    for (const auto &range : page.ranges)
+        if (range.fragment) range.fragment->page = nullptr;
+    page.ranges.clear();
+    page.compiled.reset();
+    page.redirected = false;
+    invalidate_jump_cache();
+}
+
+// NOTE: This can run inside of the write fault handler, so it must not allocate.
+void redirect_local_jumps(R4300::precomp_block &page)
+{
+    page.redirected = true;
+    for (const auto &range : page.ranges)
+    {
+        if (!range.fragment) continue;
+        for (auto &jump : range.fragment->jumps) point_to_exit(*range.fragment, jump);
+    }
+}
+
+void clear_inline_caches()
+{
+    for (auto &fragment : g_fragments)
+        for (auto &site : fragment.inline_caches) site = {};
+}
+
+const std::deque<CodeFragment> &code_fragments()
+{
+    return g_fragments;
+}
+
+size_t code_cache_capacity()
+{
+    return g_capacity;
+}
+
+void reset_code_cache(size_t size)
+{
+    invalidate_jump_cache();
+    for (const auto &fragment : g_fragments)
+        if (fragment.page) fragment.page->ranges[fragment.range].fragment = nullptr;
+    g_fragments.clear();
+    if (g_cache) Alloc::free_exec(g_cache);
+    g_cache = nullptr;
+    g_capacity = size;
+    g_write_offset = 0;
+}
+} // namespace Core::Dynarec

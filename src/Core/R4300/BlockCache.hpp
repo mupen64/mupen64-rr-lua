@@ -40,6 +40,11 @@ void init_block(precomp_block &block);
 InstructionOpcode prepare_instruction(
     precomp_instr &instruction, uint32_t word, const precomp_block &block, bool delay_slot_nop);
 void prepare_block(int32_t *source, precomp_block *block, uint32_t addr);
+/**
+ * Gets the memory that holds the instructions of a block, starting with the first one of its page. The address is in
+ * that page. Raises a TLB exception and returns null if it isn't mapped.
+ */
+int32_t *find_source(const precomp_block &block, uint32_t addr);
 void recompile(uint32_t addr);
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC

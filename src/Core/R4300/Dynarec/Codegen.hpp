@@ -52,14 +52,14 @@ struct DynarecState
         // The run of instructions that's being interpreted.
         const unsigned char *run{};
         // The block that instructions are being interpreted for, until something jumps out of it.
-        const R4300::precomp_block *block{};
+        R4300::precomp_block *block{};
     } runtime;
 };
 
 /** Describes a run of instructions that compiled code can hand over to the interpreter. Lies next to that code. */
 struct RunHeader
 {
-    const R4300::precomp_block *block{};
+    R4300::precomp_block *block{};
     uint32_t start_addr{};
     uint32_t end_addr{};
     // Followed by the words that the code has been compiled from.
@@ -86,32 +86,32 @@ class DynarecAssemblerScope
     unsigned char *m_code{};
 };
 
-void init_block_code(R4300::precomp_block &block, int32_t length);
-/** Makes sure that a block has entry points for a number of instructions. Keeps the existing ones. */
-void reserve_entry_points(R4300::precomp_block &block, int32_t count);
 /**
  * Compiles the instructions of a block from index `start` to `end`.
  * If `ends_block` is set, they are followed by instructions that look up the next block.
  */
 void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block);
+/**
+ * Compiles the expired code of an instruction again, just like the first time. Returns false if the page isn't mapped,
+ * which has raised an exception.
+ */
+bool restore_fragment(R4300::precomp_block &block, int32_t index);
 void emit_instruction(R4300::InstructionOpcode opcode);
 /** Emits an instruction of the current fragment, using the registers that have been planned for it. */
 void emit_planned_instruction(int32_t index);
 void free_blocks();
 void protect_rdram_page(uint32_t guest_addr);
 void invalidate_rdram_page(uint32_t guest_addr);
-/** Makes the jumps inside of an outdated block look up their targets again, instead of staying in the block. */
-void redirect_local_jumps(R4300::precomp_block &block);
 void unprotect_all_rdram();
 
-void init_assembler(void *block_jumps_table, int32_t block_jumps_number);
-void finish_assembler(void **block_jumps_table, int32_t *block_jumps_number);
+/** Starts emitting the code of a fragment into an empty buffer. */
+void init_assembler();
 
 /** Runs the current instruction with a handler of the interpreter. Branches don't return to the emitted code. */
 void emit_interpreter_call(uintptr_t handler, int32_t jump);
 
 /** Makes the helper that has been called by the emitted code return into a block. */
-void resume_at(const R4300::precomp_block &block, uint32_t index);
+void resume_at(R4300::precomp_block &block, uint32_t index);
 
 // Called by the emitted code.
 /** Runs the instruction at PC from memory. */
@@ -122,6 +122,8 @@ void run_interpreter_call();
 void run_interpreted_branch();
 void enter_not_compiled();
 void enter_next_block();
+/** Continues at PC after a jump inside of runtime.block that has no code to go to. */
+void leave_fragment();
 
 void compile_delay_slot();
 /** Gets the instruction in the delay slot of the current instruction. */
@@ -216,7 +218,6 @@ void emit_dsllv();
 void emit_dsrlv();
 void emit_dsra();
 void emit_dsll();
-void emit_not_compiled_stubs(uint32_t start, int32_t count);
 void emit_jal_idle();
 void emit_jal_out();
 void emit_debug();
