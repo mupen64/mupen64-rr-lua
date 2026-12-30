@@ -189,6 +189,8 @@ struct R4300State
         char framebuffer_read[0x800]{};
         bool first_framebuffer_setting{};
         uint32_t rom_last_write{};
+        uint32_t rom_write_count{};
+        bool rom_write_pending{};
     } memory;
 
     // Number of VIs since the last input poll.

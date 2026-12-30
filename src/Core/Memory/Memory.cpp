@@ -829,6 +829,7 @@ int32_t init()
     }
 
     // init rom area
+    R4300::g_state.memory.rom_write_pending = false;
     for (i = 0; i < (R4300::g_state.rom.size >> 16); i++)
     {
         R4300::g_state.readmem[0x9000 + i] = read_rom;
@@ -842,11 +843,11 @@ int32_t init()
         R4300::g_state.writemem[0x9000 + i] = write_nothing;
         R4300::g_state.writemem[0xb000 + i] = write_rom;
         R4300::g_state.writememb[0x9000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xb000 + i] = write_nothingb;
+        R4300::g_state.writememb[0xb000 + i] = write_romb;
         R4300::g_state.writememh[0x9000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xb000 + i] = write_nothingh;
+        R4300::g_state.writememh[0xb000 + i] = write_romh;
         R4300::g_state.writememd[0x9000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xb000 + i] = write_nothingd;
+        R4300::g_state.writememd[0xb000 + i] = write_romd;
     }
     for (i = (R4300::g_state.rom.size >> 16); i < 0xfc0; i++)
     {
@@ -2837,9 +2838,28 @@ void write_aid()
     *R4300::g_state.memory.readai[address_low() + 4] = R4300::g_state.dword & 0xFFFFFFFF;
 }
 
+// A write to the ROM area occupies the PI bus for a while. Until it's done, reads return the written value.
+// (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/cart/cart_rom.c#L57-L88)
+static bool is_rom_write_pending()
+{
+    auto &memory = R4300::g_state.memory;
+    if (!memory.rom_write_pending) return false;
+    // COMPAT: The boot ROM copies this timing from the ROM header to the PI_BSD_DOM1 registers, but ours are 0 at boot.
+    // Games can read them, so initializing them might desync existing movies. Use the header directly instead.
+    // (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/pif/bootrom_hle.c#L109-L116)
+    const uint32_t config = *(uint32_t *)R4300::g_state.rom.data;
+    const uint32_t latency = config & 0xFF;
+    const uint32_t pulse_width = (config >> 8) & 0xFF;
+    const uint32_t release = (config >> 20) & 3;
+    const uint32_t rcp_cycles = latency + 1 + 2 * (pulse_width + 1 + release + 1);
+    memory.rom_write_pending = R4300::peek_count() - memory.rom_write_count < rcp_cycles * 3 / 4;
+    return memory.rom_write_pending;
+}
+
 void read_pi()
 {
     *R4300::g_state.rdword = *(R4300::g_state.memory.readpi[address_low()]);
+    if (address_low() == 0x10 && is_rom_write_pending()) *R4300::g_state.rdword |= 2; // IO busy
 }
 
 void read_pib()
@@ -3307,24 +3327,39 @@ void write_flashram_commandd()
     g_params->log_error("write_flashram_commandd");
 }
 
+/// Consumes the value of a pending write to the ROM area, if there is one.
+static bool take_pending_rom_write()
+{
+    const bool pending = is_rom_write_pending();
+    R4300::g_state.memory.rom_write_pending = false;
+    return pending;
+}
+
 void read_rom()
 {
-    if (R4300::g_state.memory.rom_last_write)
-    {
+    if (take_pending_rom_write())
         *R4300::g_state.rdword = R4300::g_state.memory.rom_last_write;
-        R4300::g_state.memory.rom_last_write = 0;
-    }
     else
         *R4300::g_state.rdword = *((uint32_t *)(R4300::g_state.rom.data + (R4300::g_state.address & 0x07FFFFFF)));
 }
 
 void read_romb()
 {
+    if (take_pending_rom_write())
+    {
+        *R4300::g_state.rdword = (R4300::g_state.memory.rom_last_write >> (8 * (~R4300::g_state.address & 3))) & 0xFF;
+        return;
+    }
     *R4300::g_state.rdword = *(R4300::g_state.rom.data + ((R4300::g_state.address ^ S8) & 0x07FFFFFF));
 }
 
 void read_romh()
 {
+    if (take_pending_rom_write())
+    {
+        *R4300::g_state.rdword = (R4300::g_state.memory.rom_last_write >> (8 * (~R4300::g_state.address & 2))) & 0xFFFF;
+        return;
+    }
     *R4300::g_state.rdword = *((uint16_t *)(R4300::g_state.rom.data + ((R4300::g_state.address ^ S16) & 0x07FFFFFF)));
 }
 
@@ -3335,9 +3370,32 @@ void read_romd()
         *((uint32_t *)(R4300::g_state.rom.data + ((R4300::g_state.address + 4) & 0x07FFFFFF)));
 }
 
+static void write_rom_word(uint32_t value)
+{
+    if (is_rom_write_pending()) return;
+    R4300::g_state.memory.rom_last_write = value;
+    R4300::g_state.memory.rom_write_count = R4300::peek_count();
+    R4300::g_state.memory.rom_write_pending = true;
+}
+
 void write_rom()
 {
-    R4300::g_state.memory.rom_last_write = R4300::g_state.word;
+    write_rom_word(R4300::g_state.word);
+}
+
+void write_romb()
+{
+    write_rom_word(bus_word(3));
+}
+
+void write_romh()
+{
+    write_rom_word(bus_word(2));
+}
+
+void write_romd()
+{
+    write_rom_word(R4300::g_state.dword >> 32);
 }
 
 void read_pif()
