@@ -67,11 +67,17 @@ struct AccuracySettings
 constexpr AccuracySettings kLegacySettings{"legacy settings", false, false, false};
 constexpr AccuracySettings kAccurateSettings{"accurate settings", true, true, true};
 
+#if defined(_M_X64) || defined(__x86_64__)
+#define DYNAREC_NAME "Dynarec x64"
+#else
+#define DYNAREC_NAME "Dynarec x86"
+#endif
+
 constexpr CoreMode kCoreModes[] = {
     {"Cached Interpreter", 0},
     {"Pure Interpreter", 2},
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
-    {"Dynarec", 1},
+    {DYNAREC_NAME, 1},
 #endif
 };
 
@@ -831,7 +837,7 @@ static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
 NEMU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
 NEMU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
-NEMU64_TEST_CASES("Dynarec", kCoreModes[2])
+NEMU64_TEST_CASES(DYNAREC_NAME, kCoreModes[2])
 #endif
 
 static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
@@ -886,5 +892,5 @@ static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
 ACCU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
 ACCU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
-ACCU64_TEST_CASES("Dynarec", kCoreModes[2])
+ACCU64_TEST_CASES(DYNAREC_NAME, kCoreModes[2])
 #endif
