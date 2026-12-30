@@ -1629,6 +1629,35 @@ TEST_CASE("TLB miss in a delay slot ignores an earlier pure interpreter session"
     CHECK(result.reg[11] == 0);
 }
 
+TEST_CASE("signaling float comparisons with a NaN jump to the exception handler", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.float_exception_emulation = true;
+    tcfg.initial_data = {{0x80010000u, {0x7FBFFFFFu, 0, 0x7FF7FFFFu, 0xFFFFFFFFu}}}; // float NaN, double NaN
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    const uint8_t fmt = GENERATE(uint8_t{FMT_S}, uint8_t{FMT_D});
+    const uint8_t condition = GENERATE(range(uint8_t{8}, uint8_t{16}));
+    CAPTURE(static_cast<int>(engine), fmt, condition);
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        fmt == FMT_S ? LWC1(2, 0, 16) : LDC1(2, 8, 16),
+        FP_CMP(fmt, 2, 2, condition),
+        ADDIU(8, 0, 1),
+    };
+    append_halt(code, kEntryAddr);
+    // The first instruction of the handler must not be skipped.
+    std::vector<uint32_t> handler = {ADDIU(9, 0, 2), ADDIU(10, 0, 3)};
+    append_halt(handler, 0x80000180u);
+
+    const auto result = env.run_once({{kEntryAddr, code}, {0x80000180u, handler}}, tcfg, engine);
+    CHECK(result.reg[8] == 0);
+    CHECK(result.reg[9] == 2);
+    CHECK(result.reg[10] == 3);
+}
+
 TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
 {
     CoreTestEnv env;

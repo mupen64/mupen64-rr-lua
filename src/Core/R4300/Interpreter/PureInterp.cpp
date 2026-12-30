@@ -1529,6 +1529,7 @@ static void C_SF_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     R4300::g_state.FCR31 &= ~0x800000;
     g_state.address += 4;
@@ -1540,6 +1541,7 @@ static void C_NGLE_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     R4300::g_state.FCR31 &= ~0x800000;
     g_state.address += 4;
@@ -1551,6 +1553,7 @@ static void C_SEQ_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] == *R4300::g_state.reg_cop1_simple[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1565,6 +1568,7 @@ static void C_NGL_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] == *R4300::g_state.reg_cop1_simple[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1579,6 +1583,7 @@ static void C_LT_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] < *R4300::g_state.reg_cop1_simple[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1593,6 +1598,7 @@ static void C_NGE_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] < *R4300::g_state.reg_cop1_simple[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1607,6 +1613,7 @@ static void C_LE_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] <= *R4300::g_state.reg_cop1_simple[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1621,6 +1628,7 @@ static void C_NGT_S()
                                                         std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] <= *R4300::g_state.reg_cop1_simple[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1925,6 +1933,7 @@ static void C_SF_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     R4300::g_state.FCR31 &= ~0x800000;
     g_state.address += 4;
@@ -1936,6 +1945,7 @@ static void C_NGLE_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     R4300::g_state.FCR31 &= ~0x800000;
     g_state.address += 4;
@@ -1947,6 +1957,7 @@ static void C_SEQ_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_double[R4300::cffs()] == *R4300::g_state.reg_cop1_double[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1961,6 +1972,7 @@ static void C_NGL_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_double[R4300::cffs()] == *R4300::g_state.reg_cop1_double[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1975,6 +1987,7 @@ static void C_LT_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_double[R4300::cffs()] < *R4300::g_state.reg_cop1_double[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -1989,6 +2002,7 @@ static void C_NGE_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_double[R4300::cffs()] < *R4300::g_state.reg_cop1_double[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -2003,6 +2017,7 @@ static void C_LE_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_double[R4300::cffs()] <= *R4300::g_state.reg_cop1_double[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
@@ -2017,6 +2032,7 @@ static void C_NGT_D()
                                                         std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
     {
         R4300::fail_float_input();
+        return;
     }
     if (*R4300::g_state.reg_cop1_double[R4300::cffs()] <= *R4300::g_state.reg_cop1_double[R4300::cfft()])
         R4300::g_state.FCR31 |= 0x800000;
