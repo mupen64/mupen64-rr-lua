@@ -1892,11 +1892,10 @@ void update_count()
 {
     const bool interp = g_state.interpcore;
     const uint32_t addr = interp ? PureInterp::g_state.address : g_state.PC->addr;
-    if (!interp && addr < g_state.last_addr) [[unlikely]]
-    {
-        g_params->log_info("PC->addr < last_addr");
-    }
-    Count() += (addr - g_state.last_addr) / 2;
+    // PC can be behind if an exception or a branch in a delay slot has already updated Count. Counting that as progress
+    // would make Count jump by up to 2^31.
+    if (addr >= g_state.last_addr) [[likely]]
+        Count() += (addr - g_state.last_addr) / 2;
     g_state.last_addr = addr;
 }
 
