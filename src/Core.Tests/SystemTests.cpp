@@ -62,10 +62,14 @@ struct AccuracySettings
     bool c_eq_s_nan_accurate;
     bool accurate_rdp_completion;
     bool float_exception_emulation;
+    bool wii_vc_emulation;
 };
 
-constexpr AccuracySettings kLegacySettings{"legacy settings", false, false, false};
-constexpr AccuracySettings kAccurateSettings{"accurate settings", true, true, true};
+constexpr AccuracySettings kLegacySettings{"legacy settings", false, false, false, false};
+constexpr AccuracySettings kAccurateSettings{"accurate settings", true, true, true, false};
+// These only differ from the legacy settings in a single option.
+constexpr AccuracySettings kFloatCrashSettings{"float crash settings", false, false, true, false};
+constexpr AccuracySettings kWiiVcSettings{"WiiVC settings", false, false, false, true};
 
 #if defined(_M_X64) || defined(__x86_64__)
 #define DYNAREC_NAME "Dynarec x64"
@@ -778,6 +782,7 @@ static void apply_accuracy_settings(HeadlessCoreFixture &fixture, const Accuracy
     fixture.cfg.c_eq_s_nan_accurate = settings.c_eq_s_nan_accurate;
     fixture.cfg.accurate_rdp_completion = settings.accurate_rdp_completion;
     fixture.cfg.float_exception_emulation = settings.float_exception_emulation;
+    fixture.cfg.wii_vc_emulation = settings.wii_vc_emulation;
 }
 
 static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
@@ -832,6 +837,15 @@ static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
     TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (accurate settings)", "[system][nemu64-test]")  \
     {                                                                                                                  \
         run_nemu64_suite(*this, mode, kAccurateSettings);                                                              \
+    }                                                                                                                  \
+    TEST_CASE_METHOD(                                                                                                  \
+        HeadlessCoreFixture, "nemu64-test suite: " name " (float crash settings)", "[system][nemu64-test]")            \
+    {                                                                                                                  \
+        run_nemu64_suite(*this, mode, kFloatCrashSettings);                                                            \
+    }                                                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (WiiVC settings)", "[system][nemu64-test]")     \
+    {                                                                                                                  \
+        run_nemu64_suite(*this, mode, kWiiVcSettings);                                                                 \
     }
 
 NEMU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
@@ -887,6 +901,14 @@ static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
     TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (accurate settings)", "[system][accu64]")            \
     {                                                                                                                  \
         run_accu64_suite(*this, mode, kAccurateSettings);                                                              \
+    }                                                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (float crash settings)", "[system][accu64]")         \
+    {                                                                                                                  \
+        run_accu64_suite(*this, mode, kFloatCrashSettings);                                                            \
+    }                                                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (WiiVC settings)", "[system][accu64]")               \
+    {                                                                                                                  \
+        run_accu64_suite(*this, mode, kWiiVcSettings);                                                                 \
     }
 
 ACCU64_TEST_CASES("Cached Interpreter", kCoreModes[0])

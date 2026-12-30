@@ -134,14 +134,18 @@ def list_tests(command: list[str], suite: Suite) -> list[str]:
     return names
 
 
-def wait_for(runs: list[Run]):
-    "Waits for all runs to finish, and shows the progress."
+def run_all(runs: list[Run], command: list[str]):
+    "Starts as many runs at once as there are CPUs, waits for all of them to finish, and shows the progress."
+    limit = os.cpu_count() or 1
+    waiting = list(runs)
     start = time.monotonic()
     done = 0
     status = None
     while done < len(runs):
+        while waiting and len(runs) - len(waiting) - done < limit:
+            waiting.pop(0).start(command)
         for run in runs:
-            if run.finished or run.process.poll() is None:
+            if run.finished or run.process is None or run.process.poll() is None:
                 continue
             run.reader.join()
             run.finished = True
@@ -150,7 +154,7 @@ def wait_for(runs: list[Run]):
                 print("\r\033[K", end="")
                 status = None
             print(f"[{done}/{len(runs)}] {run.name} {paint(f'({time.monotonic() - start:.0f}s)', DIM)}", flush=True)
-        new_status = f"{len(runs) - done} still running after {time.monotonic() - start:.0f}s"
+        new_status = f"{len(runs) - done} left after {time.monotonic() - start:.0f}s"
         if USE_COLOR and new_status != status:
             status = new_status
             print(f"\r\033[K{paint(status, DIM)}", end="", flush=True)
@@ -266,9 +270,7 @@ def main() -> int:
 
     exit_on_signals()
     try:
-        for run in runs:
-            run.start(command)
-        wait_for(runs)
+        run_all(runs, command)
     finally:
         for run in runs:
             if run.process and run.process.poll() is None:
