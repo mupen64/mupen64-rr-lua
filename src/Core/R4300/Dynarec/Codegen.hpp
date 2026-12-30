@@ -60,6 +60,10 @@ void begin_instruction(R4300::precomp_instr &instruction, uint32_t word);
 void begin_delay_slot_instruction();
 void emit_instruction(R4300::InstructionOpcode opcode);
 void emit_block_end(R4300::precomp_instr &instruction);
+#if defined(_M_X64) || defined(__x86_64__)
+/** Emits the copy of a delay slot that runs when it is entered on its own, and continues after it. */
+void emit_standalone_delay_slot(R4300::precomp_instr &instruction, uint32_t word, R4300::InstructionOpcode opcode);
+#endif
 void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots);
 void flush_registers();
 void free_blocks();

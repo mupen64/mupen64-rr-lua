@@ -228,6 +228,9 @@ void begin_block(R4300::precomp_block &block, int32_t start, const int32_t *sour
 
 void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
 {
+#if defined(_M_X64) || defined(__x86_64__)
+    resolve_fallthrough(instruction.addr);
+#endif
     g_recomp.dst = &instruction;
     g_recomp.src = word;
     instruction.local_addr = current_code_length();
@@ -247,8 +250,23 @@ void begin_delay_slot_instruction()
 #endif
 }
 
+#if defined(_M_X64) || defined(__x86_64__)
+void emit_standalone_delay_slot(R4300::precomp_instr &instruction, uint32_t word, R4300::InstructionOpcode opcode)
+{
+    init_cache(&instruction);
+    begin_instruction(instruction, word);
+    emit_instruction(opcode);
+    free_all_registers();
+    emit_coalesced_run_entry(instruction.addr + 4);
+    jmp(instruction.addr + 4);
+}
+#endif
+
 void emit_block_end(R4300::precomp_instr &instruction)
 {
+#if defined(_M_X64) || defined(__x86_64__)
+    resolve_fallthrough(instruction.addr);
+#endif
     g_recomp.dst = &instruction;
     instruction.local_addr = current_code_length();
     emit_fin_block();

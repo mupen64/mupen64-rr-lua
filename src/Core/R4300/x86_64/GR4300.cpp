@@ -175,6 +175,8 @@ struct CodegenInternal
     uint32_t coalesced_run_start{};
     uint32_t coalesced_run_end{};
     const int32_t *block_source{};
+    // Address that the last emitted branch continues at, unless the next instruction already is at that address.
+    std::optional<uint32_t> pending_fallthrough;
     uint32_t loop_countdown_addr{};
     bool loop_countdown_in_delay_slot{};
 };
@@ -435,8 +437,22 @@ int32_t emit_not_compiled_stubs(R4300::precomp_instr *first, int32_t count)
     return stub_size;
 }
 
+// Continues at an address after a branch. Has to be the last thing that the branch emits.
+static void emit_fallthrough(uint32_t addr)
+{
+    assert(!g_codegeni.pending_fallthrough);
+    g_codegeni.pending_fallthrough = addr;
+}
+
+void resolve_fallthrough(uint32_t next_addr)
+{
+    const auto addr = std::exchange(g_codegeni.pending_fallthrough, std::nullopt);
+    if (addr && *addr != next_addr) jmp(*addr);
+}
+
 void emit_link_subblock()
 {
+    resolve_fallthrough(g_recomp.dst->addr + 4);
     free_all_registers();
     jmp(g_recomp.dst->addr + 4);
 }
@@ -508,6 +524,7 @@ void clear_block_coalesced_counts()
     g_codegeni.fused_mem_runs.clear();
     g_codegeni.active_run = nullptr;
     g_codegeni.block_source = nullptr;
+    g_codegeni.pending_fallthrough.reset();
     g_codegeni.loop_countdown_addr = 0;
     g_codegeni.loop_countdown_in_delay_slot = false;
 }
@@ -880,6 +897,15 @@ void begin_coalesced_instruction(R4300::precomp_instr &instruction)
         call_reg64(x86::rax);
         a.ud2();
     }
+}
+
+void emit_coalesced_run_entry(uint32_t addr)
+{
+    // Runs expect last_addr to be their first instruction, but it still is an earlier one when falling into them.
+    const auto *run = find_coalesced_run(addr);
+    if (!run || run->start_addr != addr) return;
+    emit_update_count(addr);
+    assembler().mov(state_mem(&R4300::g_state.last_addr, 4), addr);
 }
 
 bool is_coalesced_interior_instruction(uint32_t addr)
@@ -1462,7 +1488,7 @@ void emit_jal()
     if (stub)
     {
         bind(*stub);
-        jmp(return_pc);
+        emit_fallthrough(return_pc);
     }
 #endif
 }
@@ -1491,11 +1517,9 @@ void emit_jal_out()
     emit_jump_out_to(naddr);
     if (stub)
     {
-        const auto continuation = code_label();
-        assembler().short_().jmp(continuation);
+        // The jump itself never continues here.
         bind(*stub);
-        jmp(return_pc);
-        bind(continuation);
+        emit_fallthrough(return_pc);
     }
 #endif
 }
@@ -1572,7 +1596,7 @@ static void emit_selected_exit(uint32_t taken, uint32_t fallthrough)
         emit_compare_destination(taken, fallthrough);
         je_near(taken);
     }
-    jmp(fallthrough);
+    emit_fallthrough(fallthrough);
 }
 
 static void emit_loop_call_sync_before()
@@ -1795,7 +1819,6 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     }
 
     const auto fallthrough_label = code_label();
-    const auto fallthrough_jmp = code_label();
     const auto loop_slow_taken = code_label();
     const auto loop_fast = code_label();
 
@@ -1809,7 +1832,6 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
     bind(fallthrough_label);
     if (annul) discard_loop_registers();
     free_all_registers();
-    bind(fallthrough_jmp);
     jmp(fallthrough);
 
     bind(loop_slow_taken);
@@ -1936,7 +1958,7 @@ static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBra
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
         call_reg64(x86::rax);
     }
-    a.jmp(fallthrough_jmp);
+    emit_fallthrough(fallthrough);
 
     g_codegeni.loop_countdown_addr = 0;
     g_codegeni.loop_countdown_in_delay_slot = false;
@@ -1977,7 +1999,7 @@ static void emit_loop_exit(uint32_t taken, uint32_t fallthrough, uint32_t offset
     // Only fallthrough reaches here. Likely branches already spilled before annulling.
     if (annul) discard_loop_registers();
     free_all_registers();
-    jmp(fallthrough);
+    emit_fallthrough(fallthrough);
 }
 
 static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, x86::CondCode skip_taken)
@@ -1997,8 +2019,8 @@ static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, 
         a.add(state_mem(&R4300::Count(), 4), static_cast<int32_t>(delta));
         a.mov(state_mem(&R4300::g_state.last_addr, 4), fallthrough_addr);
     }
-    // Always skip BlockCache.cpp's standalone re-emission of the delay slot at i + 1.
-    jmp(fallthrough_addr);
+    // NOTE: This can't jump to the address, since instructions inside of the run get entered through the interpreter.
+    emit_fallthrough(fallthrough_addr);
 }
 
 static x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
@@ -2173,7 +2195,7 @@ void emit_branch_test_out()
 
     bind(skip);
     emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    jmp(g_recomp.dst->addr + 4);
+    emit_fallthrough(g_recomp.dst->addr + 4);
 }
 
 void emit_branch_test_idle()
@@ -2393,7 +2415,7 @@ void emit_likely_branch_test()
     bind(skip);
     emit_update_count(g_recomp.dst->addr - 4);
     emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    jmp(g_recomp.dst->addr + 4);
+    emit_fallthrough(g_recomp.dst->addr + 4);
 }
 
 void emit_likely_branch_test_out()
@@ -2408,7 +2430,7 @@ void emit_likely_branch_test_out()
     bind(skip);
     emit_update_count(g_recomp.dst->addr - 4);
     emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    jmp(g_recomp.dst->addr + 4);
+    emit_fallthrough(g_recomp.dst->addr + 4);
 }
 
 void emit_daddi()

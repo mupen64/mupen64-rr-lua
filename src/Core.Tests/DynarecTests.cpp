@@ -3505,6 +3505,64 @@ TEST_CASE("x64 dynarec fuses narrow accesses for every alignment of the base", "
     env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
 
+TEST_CASE("x64 dynarec enters delay slots on their own", "[dynarec][branch][count]")
+{
+    CoreTestEnv env;
+    // The first round goes through the branch, and the second one jumps straight into its delay slot.
+    const bool taken = GENERATE(false, true);
+    const bool run_after_slot = GENERATE(false, true);
+    const auto [branch, slot] = GENERATE(table<uint32_t, uint32_t>({
+        {BNE(1, 0, 9), ADDIU(8, 8, 1)},
+        {BNE(1, 0, 9), LW(8, 0, 16)},
+        {BNE(1, 0, 9), SW(9, 4, 16)},
+        {BNEL(1, 0, 9), ADDIU(8, 8, 1)},
+        {BGEZAL(1, 9), SW(31, 8, 16)},
+        {JAL_OP(kEntryAddr + 4 * 13), ADDIU(8, 8, 1)},
+        {JAL_OP(0x80002000u), SW(8, 12, 16)},
+    }));
+    CAPTURE(taken, run_after_slot, branch, slot);
+
+    std::vector<uint32_t> code = {
+        NOP(),                                             // 0
+        LUI(16, 0x8001),                                   // 1
+        ORI(17, 0, 0x1010),                                // 2
+        branch,                                            // 3
+        slot,                                              // 4
+        run_after_slot ? ADDIU(10, 10, 1) : LW(10, 0, 16), // 5
+        BNE(2, 0, 6),                                      // 6 -> 13
+        ADDIU(11, 11, 1),                                  // 7
+        BNE(3, 0, 4),                                      // 8 -> 13
+        ADDIU(12, 12, 1),                                  // 9
+        SW(12, 16, 16),                                    // 10
+        J_OP(kEntryAddr + 4 * 14),                         // 11
+        NOP(),                                             // 12
+        ADDIU(13, 13, 1),                                  // 13
+        LUI(18, 0x8000),                                   // 14
+        OR(17, 17, 18),                                    // 15
+        ADDIU(9, 9, -1),                                   // 16
+        BLTZ(9, 3),                                        // 17 -> 21
+        NOP(),                                             // 18
+        JR(17),                                            // 19 -> 4
+        NOP(),                                             // 20
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> callee = {ADDIU(14, 14, 1), JR(31), SW(14, 20, 16)};
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 16;
+    tcfg.initial_reg[9] = 3;
+    for (int exit = 0; exit < 3; ++exit)
+    {
+        CAPTURE(exit);
+        tcfg.initial_reg[1] = taken ? 1 : 0;
+        tcfg.initial_reg[2] = exit == 1 ? 1 : 0;
+        tcfg.initial_reg[3] = exit == 2 ? 1 : 0;
+        // The dynarec doesn't count the annulled delay slot of a likely branch.
+        tcfg.check_count_vs_interp = taken || branch >> 26 != 0x15;
+        env.verify_equivalent({{kEntryAddr, code}, {0x80002000u, callee}}, tcfg);
+    }
+}
+
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
 {
     CoreTestEnv env;

@@ -99,6 +99,10 @@ void clear_block_coalesced_counts();
 void begin_coalesced_instruction(R4300::precomp_instr &instruction);
 void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block *block);
 bool is_coalesced_interior_instruction(uint32_t addr);
+/** Prepares for falling into the instruction at an address, in case a coalesced run starts there. */
+void emit_coalesced_run_entry(uint32_t addr);
+/** Has to be called before emitting the code at an address, so that the previous branch can fall through to it. */
+void resolve_fallthrough(uint32_t next_addr);
 
 asmjit::x86::Mem indexed_mem(uintptr_t addr, const asmjit::x86::Gp &index, uint32_t size, uint32_t shift = 0,
     const asmjit::x86::Gp &scratch = asmjit::x86::r11);
