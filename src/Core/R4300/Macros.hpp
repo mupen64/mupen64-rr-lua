@@ -319,6 +319,14 @@ constexpr uint32_t &ErrorEPC()
 
 constexpr uint32_t cop1_usable_mask = 1u << 29;
 constexpr uint32_t fcr31_write_mask = 0x0183FFFFu;
+/// Multiplies like MULT does on hardware. It uses all of rs, but only the lower 35 bits of rt.
+/// NOTE: This only matters for operands that aren't sign-extended words, which the 32-bit code of SM64 and its decomp
+/// hacks doesn't produce.
+inline int64_t mult_word(int64_t rs, int64_t rt)
+{
+    return static_cast<int64_t>(static_cast<uint64_t>(rs) * static_cast<uint64_t>((rt << 29) >> 29));
+}
+
 constexpr bool is_cop0_unused_reg(uint32_t reg)
 {
     return reg == 7 || (reg >= 21 && reg <= 25) || reg == 31;

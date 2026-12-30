@@ -232,8 +232,7 @@ static void DSRAV()
 
 static void MULT()
 {
-    int64_t temp;
-    temp = R4300::rrs() * R4300::rrt();
+    const int64_t temp = R4300::mult_word(R4300::rrs(), R4300::rrt());
     R4300::g_state.hi = temp >> 32;
     R4300::g_state.lo = temp;
     R4300::sign_extended(R4300::g_state.lo);

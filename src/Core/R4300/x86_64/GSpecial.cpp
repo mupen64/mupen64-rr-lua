@@ -311,25 +311,24 @@ void emit_dsrav()
 #endif
 }
 
-static void emit_mult32(asmjit::InstId multiply)
-{
-    auto &a = assembler();
-    allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
-    allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
-    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
-    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
-    mov_reg32_reg32(x86::rax, rs);
-    a.emit(multiply, rt.r32());
-    a.movsxd(x86::rax, x86::eax);
-    a.movsxd(x86::rdx, x86::edx);
-}
-
 void emit_mult()
 {
 #ifdef INTERPRET_MULT
     emit_interpreter_call((uintptr_t)R4300::MULT, 0);
 #else
-    emit_mult32(Inst::kIdImul);
+    // See R4300::mult_word.
+    auto &a = assembler();
+    allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
+    allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    mov_reg64_reg64(x86::rax, rt);
+    a.shl(x86::rax, 29);
+    a.sar(x86::rax, 29);
+    a.imul(x86::rax, rs);
+    mov_reg64_reg64(x86::rdx, x86::rax);
+    a.sar(x86::rdx, 32);
+    a.movsxd(x86::rax, x86::eax);
 #endif
 }
 
@@ -338,7 +337,15 @@ void emit_multu()
 #ifdef INTERPRET_MULTU
     emit_interpreter_call((uintptr_t)R4300::MULTU, 0);
 #else
-    emit_mult32(Inst::kIdMul);
+    auto &a = assembler();
+    allocate_register_manually_w(x86::rax, &R4300::g_state.lo, false);
+    allocate_register_manually_w(x86::rdx, &R4300::g_state.hi, false);
+    const x86::Gp rs = allocate_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = allocate_register(g_recomp.dst->f.r.rt);
+    mov_reg32_reg32(x86::rax, rs);
+    a.mul(rt.r32());
+    a.movsxd(x86::rax, x86::eax);
+    a.movsxd(x86::rdx, x86::edx);
 #endif
 }
 

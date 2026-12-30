@@ -167,8 +167,7 @@ void DSRAV()
 
 void MULT()
 {
-    int64_t temp;
-    temp = rrs() * rrt();
+    const int64_t temp = mult_word(rrs(), rrt());
     g_state.hi = temp >> 32;
     g_state.lo = temp;
     sign_extended(g_state.lo);
