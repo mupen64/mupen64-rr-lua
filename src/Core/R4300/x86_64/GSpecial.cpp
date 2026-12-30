@@ -211,14 +211,7 @@ void emit_jalr()
 
 void emit_syscall()
 {
-#ifdef INTERPRET_SYSCALL
     emit_interpreter_call((uintptr_t)R4300::SYSCALL, 0);
-#else
-    free_all_registers();
-    simplify_access();
-    assembler().mov(state_mem(&R4300::Cause(), 4), 8 << 2);
-    emit_interpreter_call((uintptr_t)Exception::exception_general, 0);
-#endif
 }
 
 void emit_sync()

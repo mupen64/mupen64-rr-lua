@@ -1071,17 +1071,15 @@ static void ERET()
     if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }
 
-static void TLB_NOP()
+static void NOP()
 {
     g_state.address += 4;
 }
 
-static constexpr void (*interp_tlb[64])(void) = {TLB_NOP, TLBR, TLBWI, TLB_NOP, TLB_NOP, TLB_NOP, TLBWR, TLB_NOP, TLBP,
-    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, NI, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, ERET, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, TLB_NOP};
+static constexpr void (*interp_tlb[64])(void) = {NOP, TLBR, TLBWI, NOP, NOP, NOP, TLBWR, NOP, TLBP, NOP, NOP, NOP, NOP,
+    NOP, NOP, NOP, NI, NOP, NOP, NOP, NOP, NOP, NOP, NOP, ERET, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
+    NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
+    NOP, NOP, NOP, NOP, NOP};
 
 static void MFC0()
 {
@@ -1247,8 +1245,8 @@ static void TLB()
     interp_tlb[(R4300::g_state.vr_op & 0x3F)]();
 }
 
-static constexpr void (*interp_cop0[32])(void) = {MFC0, DMFC0, NI, NI, MTC0, MTC0, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB};
+static constexpr void (*interp_cop0[32])(void) = {MFC0, DMFC0, NOP, NI, MTC0, MTC0, NOP, NI, NOP, NI, NI, NI, NI, NI,
+    NI, NI, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB};
 
 static void BC1F()
 {
@@ -2297,6 +2295,11 @@ static void CTC1()
 
 static void BC()
 {
+    if ((R4300::g_state.vr_op >> 18) & 7)
+    {
+        R4300::raise_cop1_unimplemented();
+        return;
+    }
     interp_cop1_bc[(R4300::g_state.vr_op >> 16) & 3]();
 }
 
@@ -2590,11 +2593,6 @@ static void COP2()
 
 static void COP3()
 {
-    if (!(R4300::Status() & (1u << 31)))
-    {
-        R4300::raise_cop_unusable(3);
-        return;
-    }
     R4300::raise_reserved_instruction();
 }
 

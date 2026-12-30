@@ -584,7 +584,7 @@ void gen_interrupt()
             return; // check if there is any pending interrupt that isn't masked away
     }
 
-    R4300::Cause() &= 0xFFFFFF83u;
+    R4300::Cause() &= 0x8000FF00u;
     Exception::exception_general();
 }
 } // namespace Core::Interrupt

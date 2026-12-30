@@ -1879,11 +1879,6 @@ void COP2()
 
 void COP3()
 {
-    if (!(Status() & (1u << 31)))
-    {
-        raise_cop_unusable(3);
-        return;
-    }
     raise_reserved_instruction();
 }
 
