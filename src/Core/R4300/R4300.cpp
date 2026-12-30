@@ -282,10 +282,13 @@ void FIN_BLOCK()
     {
         precomp_block *blk = g_state.actual;
         precomp_instr *inst = g_state.PC;
+        const auto dynarec_interp = g_state.dynarec_interp;
         jump_to((g_state.PC - 1)->addr + 4);
 
         if (!g_state.skip_jump)
         {
+            // jump_to clears this, but exceptions in the delay slot still have to know that the branch is interpreted.
+            g_state.dynarec_interp = dynarec_interp;
             g_state.PC->ops();
             g_state.actual = blk;
             g_state.PC = inst + 1;
@@ -1718,6 +1721,11 @@ void NOTCOMPILED()
         else
             g_params->log_info("not compiled exception");
     }
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    // The first run of the instruction is interpreted, which matters if it's a branch and its delay slot raises an
+    // exception.
+    if (g_state.dynacore) g_state.dynarec_interp = 1;
+#endif
     g_state.PC->ops();
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_state.dynacore)

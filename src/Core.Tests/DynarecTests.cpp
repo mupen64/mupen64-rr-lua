@@ -1629,6 +1629,45 @@ TEST_CASE("TLB miss in a delay slot ignores an earlier pure interpreter session"
     CHECK(result.reg[11] == 0);
 }
 
+TEST_CASE("TLB miss in a delay slot on the page after the branch", "[dynarec][tlb]")
+{
+    constexpr auto MTC0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+    constexpr uint32_t TLBWI = 0x42000002;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    // Maps 0x10000-0x11FFF to 0x80020000-0x80021FFF.
+    std::vector<uint32_t> code = {
+        ADDIU(8, 0, 5),
+        MTC0(8, 0), // Index
+        ADDIU(8, 0, (0x20 << 6) | 7),
+        MTC0(8, 2), // EntryLo0
+        ADDIU(8, 0, (0x21 << 6) | 7),
+        MTC0(8, 3), // EntryLo1
+        MTC0(0, 5), // PageMask
+        LUI(8, 0x0001),
+        MTC0(8, 10), // EntryHi
+        TLBWI,
+        ORI(8, 8, 0x0FFC),
+        JR(8),
+        NOP(),
+    };
+    const std::vector<uint32_t> branch = {
+        BEQ(0, 0, 4),
+        LW(9, 0x4000, 0), // not mapped
+        ADDIU(11, 0, 3),
+        NOP(),
+    };
+    std::vector<uint32_t> refill_handler = {ADDIU(10, 0, 2)};
+    append_halt(refill_handler, 0x80000000u);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine));
+    const auto result =
+        env.run_once({{kEntryAddr, code}, {0x80020FFCu, branch}, {0x80000000u, refill_handler}}, tcfg, engine);
+    CHECK(result.reg[10] == 2);
+    CHECK(result.reg[11] == 0);
+}
+
 TEST_CASE("signaling float comparisons with a NaN jump to the exception handler", "[dynarec][fpu]")
 {
     CoreTestEnv env;
