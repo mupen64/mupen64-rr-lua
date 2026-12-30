@@ -278,7 +278,7 @@ static void start(InstanceContext &ctx, const std::filesystem::path &path)
         const auto result = realm->start(trusted);
         if (!result)
         {
-            realm->print(realm.get(), result.error());
+            realm->print(result.error());
             return;
         }
 

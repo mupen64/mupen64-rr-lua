@@ -24,12 +24,12 @@ struct LuaLayer
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> gdi;
 };
 
-namespace LuaCore::Painter::Detail
+namespace LuaCore::PainterDetail
 {
 class TextLayoutCache;
 class TextMeasurementCache;
 class TextFactoryCache;
-} // namespace LuaCore::Painter::Detail
+} // namespace LuaCore::PainterDetail
 
 /**
  * \brief Holds the rendering state for a Lua realm.
@@ -62,9 +62,9 @@ class LuaRenderer
     HDC gdi_back_dc{};
     HBITMAP gdi_bmp{};
 
-    std::shared_ptr<LuaCore::Painter::Detail::TextLayoutCache> painter_text_layouts;
-    std::shared_ptr<LuaCore::Painter::Detail::TextMeasurementCache> painter_text_measurements;
-    std::shared_ptr<LuaCore::Painter::Detail::TextFactoryCache> painter_text_factory;
+    std::shared_ptr<LuaCore::PainterDetail::TextLayoutCache> painter_text_layouts;
+    std::shared_ptr<LuaCore::PainterDetail::TextMeasurementCache> painter_text_measurements;
+    std::shared_ptr<LuaCore::PainterDetail::TextFactoryCache> painter_text_factory;
     std::stack<ID2D1RenderTarget *> d2d_render_target_stack;
 
     // GDI+ images and drawing state

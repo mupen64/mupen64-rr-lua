@@ -9,6 +9,8 @@
 #include <functional>
 #include <type_traits>
 
+#include <Common.Views/Lua/Scheduler.hpp>
+
 namespace LuaThread
 {
 void start();
@@ -20,6 +22,11 @@ void invoke(const std::function<void()> &func);
 
 void invoke_reentrant(const std::function<void()> &func);
 void invoke_ui(const std::function<void()> &func);
+
+/**
+ * \return The scheduler used by the Lua modules.
+ */
+LuaCore::Scheduler &scheduler();
 
 template <typename F> auto on_ui(F &&func)
 {

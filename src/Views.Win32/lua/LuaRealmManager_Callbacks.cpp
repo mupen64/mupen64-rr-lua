@@ -9,7 +9,7 @@
 #include "Main.hpp"
 #include "lua/LuaTypes.hpp"
 #include "lua/LuaThread.hpp"
-#include "lua/LuaValues.hpp"
+#include "Common.Views/Lua/Values.hpp"
 #include "lua/LuaWindow.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -52,19 +52,19 @@ void LuaRealmManager::call_vi()
 
 void LuaRealmManager::call_input(Core::CoreButtons *input, int index)
 {
-    g_main_ctx.last_controller_data[index].store(*input);
+    controllers.last[index].store(*input);
     if (m_callback_counts[REG_ATINPUT] == 0) return;
 
     LuaThread::invoke([&] {
         if (m_callback_counts[REG_ATINPUT] == 0) return;
         call_by_key(REG_ATINPUT, [index](const auto &fn) { return fn(index); });
-        ++input_count;
+        ++controllers.input_count;
 
-        if (overwrite_controller_data[index])
+        if (controllers.overridden[index])
         {
-            *input = new_controller_data[index];
-            g_main_ctx.last_controller_data[index].store(*input);
-            overwrite_controller_data[index] = false;
+            *input = controllers.overrides[index];
+            controllers.last[index].store(*input);
+            controllers.overridden[index] = false;
         }
     });
 }
@@ -181,7 +181,7 @@ void LuaRealmManager::call_atmouse(const LuaMouseEventArgs &args, HWND hwnd)
     });
 }
 
-bool LuaRealmManager::call_by_key(const LuaRealm *realm, callback_key key, const Invoke &invoke)
+bool LuaRealmManager::call_by_key(LuaRealm *realm, callback_key key, const Invoke &invoke)
 {
     need(LuaThread::is_current(), "not on Lua thread");
     const auto it = realm->m_handlers.find(key);
@@ -195,7 +195,7 @@ bool LuaRealmManager::call_by_key(const LuaRealm *realm, callback_key key, const
         if (result.valid()) continue;
 
         const auto message = LuaCore::error_message(result);
-        realm->print(realm, message + "\r\n");
+        realm->print_line(message);
         g_view_logger->info("Lua error: {}", message);
         return false;
     }
@@ -211,20 +211,22 @@ void LuaRealmManager::call_by_key(callback_key key, const Invoke &invoke)
     }
 }
 
-void LuaRealm::register_or_unregister_function(uint8_t key, sol::main_protected_function fn, bool remove)
+void LuaRealm::subscribe(LuaCore::CallbackKey key, sol::main_protected_function function, bool unregister)
 {
+    if (m_stopped) throw sol::error("the script has stopped");
+
     auto &handlers = m_handlers[key];
     auto &count = LuaRealmManager::instance().m_callback_counts[key];
-    if (remove)
+    if (unregister)
     {
-        const auto it = std::ranges::find_if(handlers, [&](const auto &entry) { return *entry == fn; });
+        const auto it = std::ranges::find_if(handlers, [&](const auto &entry) { return *entry == function; });
         if (it == handlers.end()) throw sol::error("unregister_function: not found function");
         handlers.erase(it);
         --count;
     }
     else
     {
-        handlers.push_back(std::make_shared<sol::main_protected_function>(std::move(fn)));
+        handlers.push_back(std::make_shared<sol::main_protected_function>(std::move(function)));
         ++count;
     }
 }

@@ -14,6 +14,7 @@
 #include <Common.Win32/BetterStatusbar.hpp>
 #include <components/StatusbarOld.hpp>
 #include <CaptureManager.hpp>
+#include <lua/LuaRealmManager.hpp>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -43,7 +44,7 @@ std::atomic_uint64_t rerecords{};
 
 std::string get_input_text()
 {
-    const Core::CoreButtons b = g_main_ctx.last_controller_data[0].load();
+    const Core::CoreButtons b = LuaRealmManager::instance().controllers.last[0].load();
 
     auto text = std::format("({}, {}) ", (int)b.x, (int)b.y);
     if (b.start) text += 'S';

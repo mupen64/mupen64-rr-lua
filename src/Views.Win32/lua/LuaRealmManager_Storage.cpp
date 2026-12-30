@@ -23,39 +23,21 @@ LuaRealmManager &LuaRealmManager::instance()
     return host;
 }
 
-void LuaRealmManager::rebuild_realm_map()
-{
-    m_realm_by_state.clear();
-    for (const auto &env : m_realms)
-    {
-        m_realm_by_state[env->l()] = env.get();
-    }
-}
-
 const std::vector<std::shared_ptr<LuaRealm>> &LuaRealmManager::realms() const
 {
     need(LuaThread::is_current(), "not on Lua thread");
     return m_realms;
 }
 
-LuaRealm *LuaRealmManager::get_by_state(lua_State *lua_state) const
-{
-    need(LuaThread::is_current(), "not on Lua thread");
-    const auto it = m_realm_by_state.find(sol::main_thread(lua_state, lua_state));
-    return it == m_realm_by_state.end() ? nullptr : it->second;
-}
-
 void LuaRealmManager::add_realm(std::shared_ptr<LuaRealm> env)
 {
     m_realms.push_back(std::move(env));
-    rebuild_realm_map();
     m_has_realms.store(!m_realms.empty());
 }
 
 void LuaRealmManager::remove_realm(const LuaRealm *env)
 {
     std::erase_if(m_realms, [env](const auto &active) { return active.get() == env; });
-    rebuild_realm_map();
     m_has_realms.store(!m_realms.empty());
 }
 

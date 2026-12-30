@@ -72,3 +72,6 @@ target_compile_definitions(Mupen64RR_Common_Views PUBLIC
     NOMINMAX
     MINI_CASE_SENSITIVE
 )
+
+# Lua modules
+add_subdirectory(Lua)

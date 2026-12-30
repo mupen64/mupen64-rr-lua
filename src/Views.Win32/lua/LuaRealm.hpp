@@ -11,16 +11,18 @@
 #include <sol/sol.hpp>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
-#include <Core/API.hpp>
+#include <Common.Views/Lua/CallbackKey.hpp>
+#include <Common.Views/Lua/Module.hpp>
+#include <Common.Views/Lua/ScriptHost.hpp>
 
 #include <lua/LuaTypes.hpp>
 #include <lua/LuaRenderer.hpp>
 #include <lua/LuaWindow.hpp>
 
 class LuaRealm;
+class Win32Painter;
 
 using LuaStoppingFn = std::function<void(const LuaRealm *env)>;
 using LuaPrintFn = std::function<void(const LuaRealm *env, const std::string &text)>;
@@ -28,7 +30,7 @@ using LuaPrintFn = std::function<void(const LuaRealm *env, const std::string &te
 /**
  * \brief Describes a Lua instance.
  */
-class LuaRealm : public std::enable_shared_from_this<LuaRealm>
+class LuaRealm final : public LuaCore::ScriptHost, public std::enable_shared_from_this<LuaRealm>
 {
   private:
     friend class LuaRealmManager;
@@ -41,7 +43,7 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
   public:
     static std::shared_ptr<LuaRealm> create(
         const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print);
-    ~LuaRealm();
+    ~LuaRealm() override;
 
     LuaRealm(const LuaRealm &) = delete;
     LuaRealm &operator=(const LuaRealm &) = delete;
@@ -60,10 +62,13 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
      */
     void stop();
 
-    void register_or_unregister_function(uint8_t key, sol::main_protected_function fn, bool remove);
-
-    std::string query_hint(const std::string &name);
-    std::expected<void, std::string> try_set_hint(const std::string &name, const std::string &value);
+    std::weak_ptr<LuaCore::ScriptHost> weak_host() override { return weak_from_this(); }
+    bool stopping() const override { return is_stopping; }
+    void print(const std::string &text) override { m_print(this, text); }
+    void print_line(const std::string &text) override { print(text + "\r\n"); }
+    std::string query_hint(const std::string &name) override;
+    std::expected<void, std::string> try_set_hint(const std::string &name, const std::string &value) override;
+    void subscribe(LuaCore::CallbackKey key, sol::main_protected_function function, bool unregister) override;
 
     lua_State *l() const { return m_l.lua_state(); }
     std::filesystem::path path() const { return m_path; }
@@ -74,23 +79,19 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
     LuaRenderer &current_renderer() { return active_renderer ? *active_renderer : renderer; }
     std::unique_ptr<LuaWindow> main_window;
     std::vector<std::unique_ptr<LuaWindow>> windows;
+    Win32Painter *painter{};
 
   private:
-    // Closing the state runs the script's finalizers, which can still access the windows and renderer above.
+    LuaStoppingFn m_on_stopping;
+    LuaPrintFn m_print;
+    bool m_stopped{};
+    std::vector<std::unique_ptr<LuaCore::Module>> m_modules;
+
+    // Closing the state runs the script's finalizers, which can still access the modules, windows and renderer above.
     // All references into the state must be declared below it so that they are released before it is closed.
     sol::state m_l;
     std::unordered_map<uint8_t, std::vector<std::shared_ptr<sol::main_protected_function>>> m_handlers;
 
-  public:
-    using Callback = std::shared_ptr<sol::main_protected_function>;
-    struct ActionRegistration
-    {
-        std::string original;
-        std::vector<Callback> callbacks;
-    };
-    std::unordered_map<ActionManager::action_path, ActionRegistration> registered_actions;
-    std::unordered_map<Core::CoreBreakpointId, Callback> active_breakpoints;
-    std::unordered_set<Callback> pending_callbacks;
-    LuaStoppingFn stopping;
-    LuaPrintFn print;
+    void create_modules();
+    template <typename T, typename... Args> T &add_module(Args &&...args);
 };

@@ -42,8 +42,6 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "Main.hpp"
     "Locales.hpp"
     "lua/LuaTypes.hpp"
-    "lua/LuaCallback.hpp"
-    "lua/LuaValues.hpp"
     "lua/LuaRealm.hpp"
     "lua/LuaThread.hpp"
     "lua/LuaWindow.hpp"
@@ -52,22 +50,16 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/LuaRenderer.hpp"
     "lua/LuaRendererManager.hpp"
     "lua/LuaDialog.hpp"
-    "lua/modules/AVI.hpp"
-    "lua/modules/Debugger.h"
-    "lua/modules/Painter.hpp"
-    "lua/modules/Emu.hpp"
-    "lua/modules/Global.hpp"
-    "lua/modules/Input.hpp"
-    "lua/modules/IOHelper.hpp"
-    "lua/modules/Joypad.hpp"
-    "lua/modules/Memory.hpp"
-    "lua/modules/Movie.hpp"
-    "lua/modules/Savestate.hpp"
-    "lua/modules/WGUI.hpp"
-    "lua/modules/Action.hpp"
-    "lua/modules/Hotkey.hpp"
-    "lua/modules/Clipboard.hpp"
-    "lua/modules/Dialogs.hpp"
+    "lua/modules/Win32Avi.hpp"
+    "lua/modules/Win32Clipboard.hpp"
+    "lua/modules/Win32Emu.hpp"
+    "lua/modules/Win32Global.hpp"
+    "lua/modules/Win32Hotkey.hpp"
+    "lua/modules/Win32IOHelper.hpp"
+    "lua/modules/Win32Input.hpp"
+    "lua/modules/Win32Painter.hpp"
+    "lua/modules/Win32Wgui.hpp"
+    "lua/modules/Win32Window.hpp"
     "plugin/Plugin.hpp"
     "plugin/BuiltinTAS.hpp"
     "plugin/ZEPlugin.hpp"
@@ -114,13 +106,23 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "action/AppActions.cpp"
     "Main.cpp"
     "lua/LuaRealm.cpp"
+    "lua/LuaRealm_Modules.cpp"
     "lua/LuaThread.cpp"
     "lua/LuaRealmManager_Callbacks.cpp"
     "lua/LuaRealmManager_Storage.cpp"
-    "lua/LuaRealmManager_Registry.cpp"
     "lua/LuaRenderer.cpp"
     "lua/LuaWindow.cpp"
     "lua/LuaDialog.cpp"
+    "lua/modules/Win32Avi.cpp"
+    "lua/modules/Win32Clipboard.cpp"
+    "lua/modules/Win32Emu.cpp"
+    "lua/modules/Win32Global.cpp"
+    "lua/modules/Win32Hotkey.cpp"
+    "lua/modules/Win32IOHelper.cpp"
+    "lua/modules/Win32Input.cpp"
+    "lua/modules/Win32Painter.cpp"
+    "lua/modules/Win32Wgui.cpp"
+    "lua/modules/Win32Window.cpp"
     "plugin/Plugin.cpp"
     "plugin/ZEPlugin.cpp"
     "plugin/M64RRPlugin.cpp"
@@ -158,11 +160,10 @@ target_include_directories(Mupen64RR_Views_Win32 PRIVATE ".")
 target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     Mupen64RR_Common
     Mupen64RR_Common_Views
+    Mupen64RR_Common_Views_Lua
     Mupen64RR_Common_Win32
     Mupen64RR_Core
     Mupen64RR_Views_Win32_Headers
-    Lua::Lua
-    vendor::sol3_single
     spdlog::spdlog
     SDL3::SDL3
     nlohmann_json::nlohmann_json
@@ -203,8 +204,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
 
 target_compile_definitions(Mupen64RR_Views_Win32 PRIVATE
     "MINI_CASE_SENSITIVE"
-    SOL_ALL_SAFETIES_ON=1
-    SOL_STRINGS_ARE_NUMBERS=1
     "$<$<BOOL:${MUPEN64RR_NIGHTLY}>:NIGHTLY>"
 )
 

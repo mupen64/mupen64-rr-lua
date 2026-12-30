@@ -16,10 +16,9 @@
 
 #include <Common/Assert.hpp>
 
-#include <Common.Views/ActionManager.hpp>
+#include <Common.Views/Lua/Values.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
-#include <lua/LuaValues.hpp>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -61,7 +60,7 @@ static int push_exception_message(lua_State *L, sol::optional<const std::excepti
 }
 
 LuaRealm::LuaRealm(const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print)
-    : m_path(path), stopping(std::move(stopping)), print(std::move(print))
+    : m_path(path), m_on_stopping(std::move(stopping)), m_print(std::move(print))
 {
     need(LuaThread::is_current(), "LuaRealm constructor must be called on the Lua thread");
 }
@@ -99,7 +98,8 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
     if (auto result = m_l.safe_script(mupen_api_lua_code(), sol::script_pass_on_error); !result.valid())
         return fail(result);
 
-    LuaRealmManager::instance().register_functions(l());
+    create_modules();
+    for (const auto &module : m_modules) module->register_functions(m_l);
 
     if (auto result = m_l.safe_script(inspect_lua_code(), sol::script_pass_on_error); !result.valid())
         return fail(result);
@@ -133,23 +133,13 @@ void LuaRealm::stop()
 
     for (const auto &window : env->windows) window->close();
 
-    env->stopping(env.get());
+    env->m_on_stopping(env.get());
 
     env->renderer.pre_shutdown();
     for (const auto &window : env->windows) window->renderer->pre_shutdown();
 
-    // Removal reenters the Lua thread and erases each registration.
-    std::vector<std::string> paths;
-    for (const auto &[path, registration] : registered_actions) paths.push_back(path);
-    LuaThread::on_ui([&] {
-        ActionManager::begin_batch_work();
-        for (const auto &path : paths) ActionManager::remove(path);
-        ActionManager::end_batch_work();
-    });
-
-    for (const auto &[id, callback] : active_breakpoints) g_main_ctx.core_ctx->dbg_remove_breakpoint(id);
-    active_breakpoints.clear();
-    pending_callbacks.clear();
+    m_stopped = true;
+    for (const auto &module : m_modules) module->stop();
 
     for (const auto &[key, handlers] : m_handlers)
         LuaRealmManager::instance().m_callback_counts[key] -= handlers.size();

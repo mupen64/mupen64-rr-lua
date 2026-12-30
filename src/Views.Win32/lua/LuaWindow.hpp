@@ -8,6 +8,7 @@
 
 #include <lua/LuaRenderer.hpp>
 #include <sol/sol.hpp>
+#include <string_view>
 
 class LuaRealm;
 
@@ -34,9 +35,12 @@ class LuaWindow
 
 void handle_lua_window_events(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
-namespace LuaCore::Window
-{
-void register_types(lua_State *L);
-sol::object create(const sol::table &options);
-sol::object main(sol::this_state state);
-} // namespace LuaCore::Window
+/**
+ * \return The side of the main window which an anchor refers to.
+ */
+std::string_view anchor_side(std::string_view anchor);
+
+/**
+ * \return The callback lists of a Window userdata, keyed by `LuaCore::CallbackKey`.
+ */
+sol::table window_callbacks(const sol::object &self);

@@ -12,6 +12,12 @@
 #include <optional>
 #include <Core/Types.hpp>
 
+namespace ViewNotificationId
+{
+inline constexpr auto lua_notification = "lua_notification";
+inline constexpr auto lua_statusbar_message = "lua_statusbar_message";
+} // namespace ViewNotificationId
+
 /**
  * \brief Provides dialog and notification-related functionality.
  */

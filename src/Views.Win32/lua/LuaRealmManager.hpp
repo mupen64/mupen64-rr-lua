@@ -7,6 +7,8 @@
 #pragma once
 
 #include <Core/Types.hpp>
+#include <Common.Views/Lua/CallbackKey.hpp>
+#include <Common.Views/Lua/ControllerState.hpp>
 #include <array>
 #include <atomic>
 #include <lua/LuaRealm.hpp>
@@ -17,45 +19,20 @@ class LuaRealmManager
     LuaRealmManager() = default;
 
     std::vector<std::shared_ptr<LuaRealm>> m_realms;
-    std::unordered_map<lua_State *, LuaRealm *> m_realm_by_state;
 
     std::atomic<bool> m_has_realms{};
 
-    void rebuild_realm_map();
     void add_realm(std::shared_ptr<LuaRealm> env);
     void remove_realm(const LuaRealm *env);
-    void register_functions(lua_State *L);
 
     friend class LuaRealm;
 
   public:
-    enum callback_key : uint8_t
-    {
-        REG_ATUPDATESCREEN,
-        REG_ATPAINT,
-        REG_ATVI,
-        REG_ATINPUT,
-        REG_ATSTOP,
-        REG_SYNCBREAK,
-        REG_READBREAK,
-        REG_WRITEBREAK,
-        REG_WINDOWMESSAGE,
-        REG_ATINTERVAL,
-        REG_ATPLAYMOVIE,
-        REG_ATSTOPMOVIE,
-        REG_ATLOADSTATE,
-        REG_ATSAVESTATE,
-        REG_ATRESET,
-        REG_ATSEEKCOMPLETED,
-        REG_ATWARPMODIFYSTATUSCHANGED,
-        REG_ATKEY,
-        REG_ATMOUSE,
-        REG_CLOSED,
-        _COUNT,
-    };
+    using callback_key = LuaCore::CallbackKey;
+    using enum LuaCore::CallbackKey;
 
   private:
-    std::array<std::atomic<size_t>, _COUNT> m_callback_counts{};
+    std::array<std::atomic<size_t>, REG_COUNT> m_callback_counts{};
 
   public:
     LuaRealmManager(const LuaRealmManager &) = delete;
@@ -67,14 +44,7 @@ class LuaRealmManager
 
     bool has_realms() const { return m_has_realms.load(); }
 
-    // The modified control data to be pushed the next frame.
-    Core::CoreButtons new_controller_data[4]{};
-
-    // Whether the modified controller data should be pushed next frame.
-    bool overwrite_controller_data[4]{};
-
-    // Amount of call_input calls.
-    size_t input_count = 0;
+    LuaCore::ControllerState controllers;
 
     /**
      * \brief Prepares an existing Lua realm for use by the manager.
@@ -87,11 +57,6 @@ class LuaRealmManager
      */
     const std::vector<std::shared_ptr<LuaRealm>> &realms() const;
 
-    /**
-     * \return The Lua realm associated with the specified Lua state, or nullptr if none is found.
-     */
-    LuaRealm *get_by_state(lua_State *lua_state) const;
-
     using Invoke = std::function<sol::protected_function_result(const sol::main_protected_function &)>;
 
     /**
@@ -101,8 +66,7 @@ class LuaRealmManager
      * \param function Invokes the Lua function supplying any event arguments.
      * \return True if the callback was successfully invoked, false otherwise.
      */
-    bool call_by_key(
-        const LuaRealm *env, callback_key key, const Invoke &function = [](const auto &fn) { return fn(); });
+    bool call_by_key(LuaRealm *env, callback_key key, const Invoke &function = [](const auto &fn) { return fn(); });
 
     /**
      * \brief Calls the specified callback key on all active Lua realms.

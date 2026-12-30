@@ -7,8 +7,11 @@
 #include "LuaThread.hpp"
 
 #include "Main.hpp"
+#include "ThreadPool.hpp"
+#include <Common.Views/Lua/Scheduler.hpp>
 #include <Common/Assert.hpp>
 #include <exception>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -316,4 +319,17 @@ void LuaThread::invoke_ui(const std::function<void()> &func)
         }
         servicing_lua = previous;
     });
+}
+
+LuaCore::Scheduler &LuaThread::scheduler()
+{
+    class Win32Scheduler final : public LuaCore::Scheduler
+    {
+      public:
+        void invoke_ui(const std::function<void()> &func) override { LuaThread::invoke_ui(func); }
+        void invoke_lua(const std::function<void()> &func) override { LuaThread::invoke_reentrant(func); }
+        void submit_task(const std::function<void()> &func) override { ThreadPool::submit_task(func); }
+    };
+    static Win32Scheduler instance;
+    return instance;
 }

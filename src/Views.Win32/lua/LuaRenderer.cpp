@@ -11,7 +11,7 @@
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaRendererManager.hpp>
 #include <lua/LuaThread.hpp>
-#include <lua/modules/Painter.hpp>
+#include <lua/modules/Win32Painter.hpp>
 #include <algorithm>
 #include <cmath>
 #include <ranges>
@@ -117,8 +117,8 @@ void LuaRendererManager::draw(bool force)
         if (lua->renderer.begin_paint(force))
         {
             if (lua->main_window)
-                success &=
-                    lua->main_window->call(LuaRealmManager::REG_ATPAINT, LuaCore::Painter::invoke_paint_callback);
+                success &= lua->main_window->call(LuaRealmManager::REG_ATPAINT,
+                    [&](const auto &fn) { return lua->painter->invoke_paint_callback(fn); });
             success &= LuaRealmManager::instance().call_by_key(lua.get(), LuaRealmManager::REG_ATUPDATESCREEN);
             lua->renderer.publish();
         }
@@ -128,7 +128,8 @@ void LuaRendererManager::draw(bool force)
         for (auto *window : windows)
         {
             if (window->closed || !window->renderer->begin_paint(force)) continue;
-            success &= window->call(LuaRealmManager::REG_ATPAINT, LuaCore::Painter::invoke_paint_callback);
+            success &= window->call(
+                LuaRealmManager::REG_ATPAINT, [&](const auto &fn) { return lua->painter->invoke_paint_callback(fn); });
             if (!window->closed) window->renderer->publish();
         }
         if (!success) lua->stop();
