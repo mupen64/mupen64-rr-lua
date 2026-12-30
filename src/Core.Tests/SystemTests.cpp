@@ -15,12 +15,14 @@
 #include <Core/R4300/R4300.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -479,7 +481,8 @@ struct HeadlessCoreFixture
     }
 
     RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, Core::CoreSpeedMode speed_mode,
-        std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout)
+        std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout,
+        bool report_progress = false)
     {
         cfg.core_type = core_type;
         ctx->vr_set_speed_mode(speed_mode);
@@ -502,7 +505,7 @@ struct HeadlessCoreFixture
 
         {
             std::unique_lock lock(output_mutex);
-            result.matched = output_cv.wait_for(lock, timeout, [this, end_marker, wait_for_newline] {
+            const auto finished = [this, end_marker, wait_for_newline] {
                 if (critical_error.load())
                 {
                     return true;
@@ -513,7 +516,27 @@ struct HeadlessCoreFixture
                     return false;
                 }
                 return !wait_for_newline || output.find('\n', pos) != std::string::npos;
-            });
+            };
+            const auto start = std::chrono::steady_clock::now();
+            const auto deadline = start + timeout;
+            constexpr auto report_interval = std::chrono::seconds(10);
+            auto next_check = report_progress ? std::min(start + report_interval, deadline) : deadline;
+            for (;;)
+            {
+                result.matched = output_cv.wait_until(lock, next_check, finished);
+                if (result.matched || next_check == deadline)
+                {
+                    break;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+                lock.unlock();
+                std::fprintf(
+                    stderr, "[nemu64-test] Still running after %lld seconds\n", static_cast<long long>(elapsed));
+                std::fflush(stderr);
+                lock.lock();
+                next_check = std::min(now + report_interval, deadline);
+            }
             if (critical_error.load())
             {
                 result.matched = false;
@@ -622,7 +645,10 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
         {
             SECTION(std::string(mode.name) + " (" + speed.name + ")")
             {
-                const auto result = run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout);
+                std::fprintf(stderr, "[nemu64-test] Running %s (%s)\n", mode.name, speed.name);
+                std::fflush(stderr);
+                const auto result =
+                    run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout, true);
                 INFO("Core: " << mode.name);
                 INFO("Speed mode: " << speed.name);
                 INFO("Output:\n" << result.output);
@@ -632,6 +658,9 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
 
                 const auto summary = parse_nemu64_summary(result.output);
                 REQUIRE(summary.has_value());
+                std::fprintf(stderr, "[nemu64-test] %s (%s) finished with %lld tests and %lld failures\n", mode.name,
+                    speed.name, static_cast<long long>(summary->first), static_cast<long long>(summary->second));
+                std::fflush(stderr);
                 CHECK(summary->first > 0);
                 CHECK(summary->second == 0);
             }
