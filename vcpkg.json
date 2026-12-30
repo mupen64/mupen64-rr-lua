@@ -2,6 +2,7 @@
   "dependencies": [
     {
       "name": "ffmpeg",
+      "default-features": false,
       "features": ["avcodec", "avformat"]
     },
     "catch2",
