@@ -278,44 +278,50 @@ void pi_write()
     return;
 }
 
-// COMPAT: SP DMAs finish instantly and only copy a single row. On hardware they take time, honor the count and skip
-// fields, align the length and addresses to 8 bytes, wrap around within DMEM/IMEM and advance the address registers.
-// Fixing this would change timing and memory contents, which might desync existing movies.
-// (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/rsp/rsp_core.c#L39-L94)
+// NOTE: Row count, skip, alignment, wrapping and the address registers after a DMA can't affect SM64 and its decomp
+// hacks. They only use SP DMA through libultra's osSpTaskLoad, which copies single, aligned rows and never reads the
+// registers. COMPAT: SP DMAs finish instantly, while they take time on hardware. osSpTaskLoad waits for them to finish,
+// so emulating that would change the timing of every RSP task and might desync existing movies. (cf.
+// https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/rsp/rsp_core.c#L39-L94)
+static void sp_dma(uint32_t &length_reg, bool to_sp)
+{
+    auto &sp = R4300::g_state.sp_register;
+    const uint32_t row_length = ((length_reg & 0xFFF) | 7) + 1;
+    const uint32_t row_count = ((length_reg >> 12) & 0xFF) + 1;
+    const uint32_t skip = (length_reg >> 20) & 0xFF8;
+    const uint32_t bank = sp.sp_mem_addr_reg & 0x1000;
+    uint32_t sp_offset = sp.sp_mem_addr_reg & 0xFF8;
+    uint32_t dram_offset = sp.sp_dram_addr_reg & 0xFFFFF8;
+
+    for (uint32_t row = 0; row < row_count; row++)
+    {
+        for (uint32_t i = 0; i < row_length; i += 4)
+        {
+            auto *sp_word = (uint32_t *)(R4300::g_state.SP_DMEMb + bank + sp_offset);
+            const bool dram_valid = dram_offset < sizeof(R4300::g_state.rdram);
+            if (to_sp)
+                *sp_word = dram_valid ? R4300::g_state.rdram[dram_offset / 4] : 0;
+            else if (dram_valid)
+                R4300::g_state.rdram[dram_offset / 4] = *sp_word;
+            sp_offset = (sp_offset + 4) & 0xFFF;
+            dram_offset = (dram_offset + 4) & 0xFFFFFF;
+        }
+        dram_offset = (dram_offset + skip) & 0xFFFFFF;
+    }
+
+    sp.sp_mem_addr_reg = bank | sp_offset;
+    sp.sp_dram_addr_reg = dram_offset;
+    length_reg = (skip << 20) | 0xFF8;
+}
+
 void sp_write()
 {
-    const uint32_t sp_offset = R4300::g_state.sp_register.sp_mem_addr_reg & 0xFFF;
-    const uint32_t dram_offset = R4300::g_state.sp_register.sp_dram_addr_reg & 0xFFFFFF;
-    const uint32_t requested_length = (R4300::g_state.sp_register.sp_rd_len_reg & 0xFFF) + 1;
-    assert(requested_length <= 0x1000 - sp_offset && "SP DMA crosses a DMEM/IMEM boundary");
-    assert(dram_offset < sizeof(R4300::g_state.rdram) &&
-           requested_length <= sizeof(R4300::g_state.rdram) - dram_offset && "SP DMA exceeds RDRAM");
-    uint32_t length = clamp_dma_length(sp_offset, 0x1000, requested_length);
-    length = clamp_dma_length(dram_offset, sizeof(R4300::g_state.rdram), length);
-    auto *sp_memory = (R4300::g_state.sp_register.sp_mem_addr_reg & 0x1000) ? (unsigned char *)R4300::g_state.SP_IMEM
-                                                                            : (unsigned char *)R4300::g_state.SP_DMEM;
-
-    for (uint32_t i = 0; i < length; i++)
-        sp_memory[(sp_offset + i) ^ Memory::S8] =
-            ((unsigned char *)R4300::g_state.rdram)[(dram_offset + i) ^ Memory::S8];
+    sp_dma(R4300::g_state.sp_register.sp_rd_len_reg, true);
 }
 
 void sp_read()
 {
-    const uint32_t sp_offset = R4300::g_state.sp_register.sp_mem_addr_reg & 0xFFF;
-    const uint32_t dram_offset = R4300::g_state.sp_register.sp_dram_addr_reg & 0xFFFFFF;
-    const uint32_t requested_length = (R4300::g_state.sp_register.sp_wr_len_reg & 0xFFF) + 1;
-    assert(requested_length <= 0x1000 - sp_offset && "SP DMA crosses a DMEM/IMEM boundary");
-    assert(dram_offset < sizeof(R4300::g_state.rdram) &&
-           requested_length <= sizeof(R4300::g_state.rdram) - dram_offset && "SP DMA exceeds RDRAM");
-    uint32_t length = clamp_dma_length(sp_offset, 0x1000, requested_length);
-    length = clamp_dma_length(dram_offset, sizeof(R4300::g_state.rdram), length);
-    auto *sp_memory = (R4300::g_state.sp_register.sp_mem_addr_reg & 0x1000) ? (unsigned char *)R4300::g_state.SP_IMEM
-                                                                            : (unsigned char *)R4300::g_state.SP_DMEM;
-
-    for (uint32_t i = 0; i < length; i++)
-        ((unsigned char *)R4300::g_state.rdram)[(dram_offset + i) ^ Memory::S8] =
-            sp_memory[(sp_offset + i) ^ Memory::S8];
+    sp_dma(R4300::g_state.sp_register.sp_wr_len_reg, false);
 }
 
 void si_write()
