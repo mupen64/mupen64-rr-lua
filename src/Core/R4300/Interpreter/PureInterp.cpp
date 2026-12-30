@@ -3444,7 +3444,8 @@ void prefetch()
         g_state.address = addr;
         return;
     }
-    if (g_ctx.tl_active()) Tracelog::log_pure();
+    if (Tracelog::active()) [[unlikely]]
+        Tracelog::log_pure();
 }
 
 void run()
@@ -3463,28 +3464,11 @@ void run()
 
         prefetch();
 
-        CoreDbgCPUState state = {.address = instr_addr, .opcode = R4300::g_state.vr_op};
-
-        Debug::call_breakpoints_and_wait(state);
+        if (Debug::has_breakpoints()) [[unlikely]]
+            Debug::call_breakpoints_and_wait({.address = instr_addr, .opcode = R4300::g_state.vr_op});
 
         interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
         R4300::g_state.beq_ignore_jmp = false;
-    }
-    R4300::g_state.PC->addr = g_state.address;
-}
-
-void interprete_section(uint32_t addr)
-{
-    g_state.address = addr;
-    g_pure_interpreter_internal.decoded_instruction = {};
-    R4300::g_state.PC = &g_pure_interpreter_internal.decoded_instruction;
-    R4300::g_state.last_addr = g_state.address;
-    while (!R4300::g_state.stop && (addr >> 12) == (g_state.address >> 12))
-    {
-        prefetch();
-        if (g_ctx.tl_active()) Tracelog::log_pure();
-        R4300::g_state.PC->addr = g_state.address;
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
     }
     R4300::g_state.PC->addr = g_state.address;
 }

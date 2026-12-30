@@ -34,7 +34,6 @@ struct Breakpoint
 struct DebuggerInternal
 {
     std::shared_mutex mtx;
-    std::atomic<uint32_t> breakpoint_count{0};
     std::array<std::atomic<uint32_t>, 65536> breakpoint_filter{};
     CoreDbgCPUState cpu_state{};
     std::unordered_map<uintptr_t, std::vector<Breakpoint>> breakpoints;
@@ -51,8 +50,6 @@ static constexpr size_t breakpoint_filter_index(uintptr_t address)
 
 void call_breakpoints_and_wait(const CoreDbgCPUState &state)
 {
-    if (g_dbg.breakpoint_count == 0) return;
-
     if (g_dbg.breakpoint_filter[breakpoint_filter_index(state.address)].load(std::memory_order_relaxed) == 0) return;
 
     std::shared_lock lock(g_dbg.mtx);
@@ -71,7 +68,7 @@ CoreBreakpointId add_breakpoint(uintptr_t address, const CoreBreakpointCallback 
     CoreBreakpointId id = g_dbg.next_breakpoint_id++;
     g_dbg.breakpoints[address].push_back({id, callback});
     g_dbg.breakpoint_filter[breakpoint_filter_index(address)].fetch_add(1, std::memory_order_relaxed);
-    g_dbg.breakpoint_count++;
+    g_breakpoint_count++;
     return id;
 }
 
@@ -85,7 +82,7 @@ void remove_breakpoint(const CoreBreakpointId &id)
         {
             bps.erase(it);
             g_dbg.breakpoint_filter[breakpoint_filter_index(address)].fetch_sub(1, std::memory_order_relaxed);
-            g_dbg.breakpoint_count--;
+            g_breakpoint_count--;
             break;
         }
     }

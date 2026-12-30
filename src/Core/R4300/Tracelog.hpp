@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 
 namespace Core::Tracelog
@@ -20,7 +21,13 @@ void log_interp_ops();
  */
 void log_pure();
 
-bool active();
+inline std::atomic<bool> g_active{};
+
+/// The pure interpreter checks this for every instruction, so it has to be inlined.
+inline bool active()
+{
+    return g_active.load(std::memory_order_relaxed);
+}
 
 void start(std::filesystem::path path, bool binary, bool append);
 void stop();
