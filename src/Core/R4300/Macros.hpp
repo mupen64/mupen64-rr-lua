@@ -72,9 +72,17 @@ constexpr auto &iimmediate(const R4300State &state = g_state)
     return state.PC->f.i.immediate;
 }
 
-constexpr int64_t lsaddr(const R4300State &state = g_state)
+inline int64_t translate64(int64_t a)
 {
-    return (state.PC - 1)->f.i.immediate + (*(state.PC - 1)->f.i.rs);
+    if (a == static_cast<int32_t>(a) || !(g_state.reg_cop0[12] & 0x80)) return a;
+    if ((static_cast<uint64_t>(a) >> 62) == 2 && !(static_cast<uint64_t>(a) & 0x07FFFFFF00000000ULL))
+        return static_cast<int32_t>(0xA0000000u | (static_cast<uint32_t>(a) & 0x1FFFFFFFu));
+    return a;
+}
+
+inline int64_t lsaddr(const R4300State &state = g_state)
+{
+    return translate64((state.PC - 1)->f.i.immediate + (*(state.PC - 1)->f.i.rs));
 }
 
 constexpr auto &lsrt(const R4300State &state = g_state)
@@ -107,9 +115,9 @@ constexpr auto &lfoffset(const R4300State &state = g_state)
     return state.PC->f.lf.offset;
 }
 
-constexpr int64_t lslfaddr(const R4300State &state = g_state)
+inline int64_t lslfaddr(const R4300State &state = g_state)
 {
-    return (state.PC - 1)->f.lf.offset + state.reg[(state.PC - 1)->f.lf.base];
+    return translate64((state.PC - 1)->f.lf.offset + state.reg[(state.PC - 1)->f.lf.base]);
 }
 
 constexpr auto &lslfft(const R4300State &state = g_state)

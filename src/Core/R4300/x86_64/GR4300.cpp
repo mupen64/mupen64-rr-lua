@@ -2521,13 +2521,39 @@ static void emit_memory_check(const MemoryHandlers &handlers, const x86::Gp &bas
     }
 }
 
-static void emit_slow_memory_prelude(
-    MemorySize size, bool is_store, const asmjit::Label &continuation, asmjit::Label &addr_err, bool &has_addr_err)
+// XKPHYS addresses never hit the RDRAM fast path once truncated, so they only need to be translated here.
+// Leaves the 32-bit guest address in r8d. Clobbers r9.
+static void emit_slow_address(const x86::Gp &base, int16_t disp)
+{
+    constexpr uint64_t xkphys_mask = 0xC7FFFFFF00000000; // Ignores the cache attribute (bits 61:59).
+    constexpr uint8_t status_kx = 0x80;
+    auto &a = assembler();
+    const auto done = code_label();
+    a.lea(x86::r8, x86::ptr(base.r64(), disp));
+    mov_reg64_imm64(x86::r9, xkphys_mask);
+    a.and_(x86::r9, x86::r8);
+    a.btc(x86::r9, 63);
+    a.test(x86::r9, x86::r9);
+    a.jne(done);
+    a.test(state_mem(&R4300::Status(), 1), status_kx);
+    a.je(done);
+    a.and_(x86::r8d, 0x1FFFFFFF);
+    a.or_(x86::r8d, 0xA0000000u);
+    bind(done);
+    a.mov(x86::r8d, x86::r8d);
+}
+
+static void emit_slow_memory_prelude(const MemoryHandlers &handlers, const x86::Gp &base, int16_t disp, MemorySize size,
+    bool is_store, const asmjit::Label &continuation, asmjit::Label &addr_err, bool &has_addr_err)
 {
     auto &a = assembler();
     has_addr_err = false;
-    if (!R4300::g_state.fast_memory) return;
-    lea_reg32_reg32_imm32(x86::r8, x86::r9, INT32_MIN);
+    emit_slow_address(base, disp);
+    if (!R4300::g_state.fast_memory)
+    {
+        emit_memory_handler_lookup(handlers.table);
+        return;
+    }
     const uint8_t align_mask = alignment_mask_for(size);
     if (align_mask)
     {
@@ -2633,7 +2659,8 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
         const SlowPath path{slow};
         asmjit::Label addr_err;
         bool has_addr_err = false;
-        emit_slow_memory_prelude(size, false, path.continuation(), addr_err, has_addr_err);
+        emit_slow_memory_prelude(
+            handlers, base, g_recomp.dst->f.i.immediate, size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_loop_call_sync_before();
         mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
@@ -2742,7 +2769,8 @@ static void emit_integer_store(MemorySize size)
         const SlowPath path{slow};
         asmjit::Label addr_err;
         bool has_addr_err = false;
-        emit_slow_memory_prelude(size, true, path.continuation(), addr_err, has_addr_err);
+        emit_slow_memory_prelude(
+            handlers, base, g_recomp.dst->f.i.immediate, size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_loop_call_sync_before();
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
@@ -2938,7 +2966,8 @@ static void emit_fp_load(bool is_double)
         const SlowPath path{slow};
         asmjit::Label addr_err;
         bool has_addr_err = false;
-        emit_slow_memory_prelude(size, false, path.continuation(), addr_err, has_addr_err);
+        emit_slow_memory_prelude(
+            handlers, base, g_recomp.dst->f.lf.offset, size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_loop_call_sync_before();
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
@@ -3019,7 +3048,8 @@ static void emit_fp_store(bool is_double)
         const SlowPath path{slow};
         asmjit::Label addr_err;
         bool has_addr_err = false;
-        emit_slow_memory_prelude(size, true, path.continuation(), addr_err, has_addr_err);
+        emit_slow_memory_prelude(
+            handlers, base, g_recomp.dst->f.lf.offset, size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_loop_call_sync_before();
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));

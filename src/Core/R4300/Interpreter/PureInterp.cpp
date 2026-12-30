@@ -2754,51 +2754,51 @@ static void LDL()
     auto *const rt = R4300::g_state.PC->f.i.rt;
     const bool write_rt = rt != R4300::g_state.reg;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 7)
     {
     case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+        R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
         R4300::g_state.rdword = load_target(rt, word);
         Memory::read_dword_in_memory();
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFF) | (word << 8);
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFF) | (word << 16);
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFF) | (word << 24);
         break;
     case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFF) | (word << 32);
         break;
     case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFLL) | (word << 40);
         break;
     case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFLL) | (word << 48);
         break;
     case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFFFLL) | (word << 56);
@@ -2812,52 +2812,52 @@ static void LDR()
     auto *const rt = R4300::g_state.PC->f.i.rt;
     const bool write_rt = rt != R4300::g_state.reg;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 7)
     {
     case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFF000000LL) | (word >> 40);
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFF00000000LL) | (word >> 32);
         break;
     case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFF0000000000LL) | (word >> 24);
         break;
     case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFF000000000000LL) | (word >> 16);
         break;
     case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &word;
         Memory::read_dword_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFF00000000000000LL) | (word >> 8);
         break;
     case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = load_target(rt, word);
         Memory::read_dword_in_memory();
         break;
@@ -2869,7 +2869,7 @@ static void LB()
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
     g_state.address += 4;
-    R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+    R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
     R4300::g_state.rdword = load_target(rt, sink);
     Memory::read_byte_in_memory();
     if (rt != R4300::g_state.reg) R4300::sign_extendedb(R4300::irt());
@@ -2879,7 +2879,7 @@ static void LH()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 1u)
     {
         Exception::address_error_exception(addr, 0);
@@ -2898,27 +2898,27 @@ static void LWL()
     auto *const rt = R4300::g_state.PC->f.i.rt;
     const bool write_rt = rt != R4300::g_state.reg;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 3)
     {
     case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+        R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
         R4300::g_state.rdword = load_target(rt, word);
         Memory::read_word_in_memory();
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &word;
         Memory::read_word_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFF) | (word << 8);
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &word;
         Memory::read_word_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFF) | (word << 16);
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &word;
         Memory::read_word_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFF) | (word << 24);
@@ -2931,7 +2931,7 @@ static void LW()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 3u)
     {
         Exception::address_error_exception(addr, 0);
@@ -2949,7 +2949,7 @@ static void LBU()
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
     g_state.address += 4;
-    R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+    R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
     R4300::g_state.rdword = load_target(rt, sink);
     Memory::read_byte_in_memory();
 }
@@ -2958,7 +2958,7 @@ static void LHU()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 1u)
     {
         Exception::address_error_exception(addr, 0);
@@ -2976,28 +2976,28 @@ static void LWR()
     auto *const rt = R4300::g_state.PC->f.i.rt;
     const bool write_rt = rt != R4300::g_state.reg;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 3)
     {
     case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &word;
         Memory::read_word_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &word;
         Memory::read_word_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &word;
         Memory::read_word_in_memory();
         if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0xFFFFFF);
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = load_target(rt, word);
         Memory::read_word_in_memory();
         if (write_rt) R4300::sign_extended(R4300::irt());
@@ -3008,7 +3008,7 @@ static void LWU()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 3u)
     {
         Exception::address_error_exception(addr, 0);
@@ -3023,14 +3023,14 @@ static void LWU()
 static void SB()
 {
     g_state.address += 4;
-    R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+    R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
     R4300::g_state.byte = (unsigned char)(R4300::irt() & 0xFF);
     Memory::write_byte_in_memory();
 }
 
 static void SH()
 {
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 1u)
     {
         Exception::address_error_exception(addr, 1);
@@ -3046,29 +3046,29 @@ static void SWL()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 3)
     {
     case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.word = (uint32_t)R4300::irt();
         Memory::write_word_in_memory();
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &old_word;
         Memory::read_word_in_memory();
         R4300::g_state.word = ((uint32_t)R4300::irt() >> 8) | (old_word & 0xFF000000);
         Memory::write_word_in_memory();
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &old_word;
         Memory::read_word_in_memory();
         R4300::g_state.word = ((uint32_t)R4300::irt() >> 16) | (old_word & 0xFFFF0000);
         Memory::write_word_in_memory();
         break;
     case 3:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+        R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
         R4300::g_state.byte = (unsigned char)(R4300::irt() >> 24);
         Memory::write_byte_in_memory();
         break;
@@ -3077,7 +3077,7 @@ static void SWL()
 
 static void SW()
 {
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 3u)
     {
         Exception::address_error_exception(addr, 1);
@@ -3093,57 +3093,57 @@ static void SDL()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 7)
     {
     case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.dword = R4300::irt();
         Memory::write_dword_in_memory();
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 8) | (old_word & 0xFF00000000000000LL);
         Memory::write_dword_in_memory();
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 16) | (old_word & 0xFFFF000000000000LL);
         Memory::write_dword_in_memory();
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 24) | (old_word & 0xFFFFFF0000000000LL);
         Memory::write_dword_in_memory();
         break;
     case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 32) | (old_word & 0xFFFFFFFF00000000LL);
         Memory::write_dword_in_memory();
         break;
     case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 40) | (old_word & 0xFFFFFFFFFF000000LL);
         Memory::write_dword_in_memory();
         break;
     case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 48) | (old_word & 0xFFFFFFFFFFFF0000LL);
         Memory::write_dword_in_memory();
         break;
     case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = ((uint64_t)R4300::irt() >> 56) | (old_word & 0xFFFFFFFFFFFFFF00LL);
@@ -3156,59 +3156,59 @@ static void SDR()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 7)
     {
     case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+        R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 56) | (old_word & 0x00FFFFFFFFFFFFFFLL);
         Memory::write_dword_in_memory();
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 48) | (old_word & 0x0000FFFFFFFFFFFFLL);
         Memory::write_dword_in_memory();
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 40) | (old_word & 0x000000FFFFFFFFFFLL);
         Memory::write_dword_in_memory();
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 32) | (old_word & 0x00000000FFFFFFFFLL);
         Memory::write_dword_in_memory();
         break;
     case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 24) | (old_word & 0x0000000000FFFFFFLL);
         Memory::write_dword_in_memory();
         break;
     case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 16) | (old_word & 0x000000000000FFFFLL);
         Memory::write_dword_in_memory();
         break;
     case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.rdword = &old_word;
         Memory::read_dword_in_memory();
         R4300::g_state.dword = (R4300::irt() << 8) | (old_word & 0x00000000000000FFLL);
         Memory::write_dword_in_memory();
         break;
     case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFF8;
         R4300::g_state.dword = R4300::irt();
         Memory::write_dword_in_memory();
         break;
@@ -3219,31 +3219,31 @@ static void SWR()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
+    switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 3)
     {
     case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
+        R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
         R4300::g_state.rdword = &old_word;
         Memory::read_word_in_memory();
         R4300::g_state.word = ((uint32_t)R4300::irt() << 24) | (old_word & 0x00FFFFFF);
         Memory::write_word_in_memory();
         break;
     case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &old_word;
         Memory::read_word_in_memory();
         R4300::g_state.word = ((uint32_t)R4300::irt() << 16) | (old_word & 0x0000FFFF);
         Memory::write_word_in_memory();
         break;
     case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.rdword = &old_word;
         Memory::read_word_in_memory();
         R4300::g_state.word = ((uint32_t)R4300::irt() << 8) | (old_word & 0x000000FF);
         Memory::write_word_in_memory();
         break;
     case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
+        R4300::g_state.address = (R4300::translate64(R4300::iimmediate() + R4300::irs())) & 0xFFFFFFFC;
         R4300::g_state.word = (uint32_t)R4300::irt();
         Memory::write_word_in_memory();
         break;
@@ -3259,7 +3259,7 @@ static void LL()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 3u)
     {
         Exception::address_error_exception(addr, 0);
@@ -3283,7 +3283,7 @@ static void LLD()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 7u)
     {
         Exception::address_error_exception(addr, 0);
@@ -3306,7 +3306,7 @@ static void LWC1()
 {
     uint64_t temp;
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
+    const uint32_t addr = R4300::translate64(R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()]);
     if (addr & 3u)
     {
         Exception::address_error_exception(addr, 0);
@@ -3322,7 +3322,7 @@ static void LWC1()
 static void LDC1()
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
+    const uint32_t addr = R4300::translate64(R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()]);
     if (addr & 7u)
     {
         Exception::address_error_exception(addr, 0);
@@ -3338,7 +3338,7 @@ static void LD()
 {
     uint64_t sink = 0;
     auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 7u)
     {
         Exception::address_error_exception(addr, 0);
@@ -3355,7 +3355,7 @@ static void SC()
     auto *const rt = R4300::g_state.PC->f.i.rt;
     if (R4300::g_state.llbit)
     {
-        const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+        const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
         if (addr & 3u)
         {
             Exception::address_error_exception(addr, 1);
@@ -3383,7 +3383,7 @@ static void SCD()
     auto *const rt = R4300::g_state.PC->f.i.rt;
     if (R4300::g_state.llbit)
     {
-        const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+        const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
         if (addr & 7u)
         {
             Exception::address_error_exception(addr, 1);
@@ -3409,7 +3409,7 @@ static void SCD()
 static void SWC1()
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
+    const uint32_t addr = R4300::translate64(R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()]);
     if (addr & 3u)
     {
         Exception::address_error_exception(addr, 1);
@@ -3424,7 +3424,7 @@ static void SWC1()
 static void SDC1()
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
+    const uint32_t addr = R4300::translate64(R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()]);
     if (addr & 7u)
     {
         Exception::address_error_exception(addr, 1);
@@ -3438,7 +3438,7 @@ static void SDC1()
 
 static void SD()
 {
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
+    const uint32_t addr = R4300::translate64(R4300::iimmediate() + R4300::irs());
     if (addr & 7u)
     {
         Exception::address_error_exception(addr, 1);
