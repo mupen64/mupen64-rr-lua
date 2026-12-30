@@ -152,9 +152,6 @@ int32_t before_event(uint32_t evt1, uint32_t evt2, int32_t type2)
         }
         else
         {
-            // COMPAT: Events up to 0x10000000 cycles in the past count as due. Writing a value slightly behind Count to
-            // Compare therefore raises the timer interrupt right away, while on hardware it's raised only after Count
-            // wraps around. Fixing this would change the interrupt order, which might desync existing movies.
             if ((R4300::Count() - evt2) < 0x10000000)
             {
                 switch (type2)
@@ -329,8 +326,12 @@ void translate_event_queue(uint32_t base)
         aux->count = (aux->count - R4300::Count()) + base;
         aux = aux->next;
     }
-    add_interrupt_event_count(COMPARE_INT, R4300::Compare());
+    // SPECIAL_INT has to be queued first. A Compare value behind Count then lands after it and waits for Count to wrap
+    // around. The other way around, the timer interrupt would fire early.
+    // NOTE: This doesn't affect SM64 and its decomp hacks. Only their boot code writes Count, and it writes Compare
+    // immediately afterwards, which requeues COMPARE_INT anyway.
     add_interrupt_event_count(SPECIAL_INT, 0);
+    add_interrupt_event_count(COMPARE_INT, R4300::Compare());
 }
 
 void save_eventqueue_infos(std::vector<uint8_t> &buffer)
