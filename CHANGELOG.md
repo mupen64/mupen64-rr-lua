@@ -77,6 +77,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed the FPS and VI/s counters fluctuating excessively, especially during fast-forward and after unpausing.
 - Fixed emulation running slightly below full speed when some frames take too long to emulate.
 - Fixed very low speed modifiers (below about 3%) causing emulation to run at unlimited speed.
+- Fixed incorrect SM64 texture environment mapping in TASVideo (BoB bubbles, Metal Mario, etc...). 
 
 ## ⚡ Performance
 

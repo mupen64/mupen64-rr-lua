@@ -181,15 +181,16 @@ static void light_render_vertex(DrawVertex &vertex, f32 x, f32 y, f32 z)
         const auto nx = _mm_cvtss_f32(normal);
         const auto ny = _mm_cvtss_f32(broadcast_lane<1>(normal));
 
+        // NOTE: The default LookAt basis for SM64 maps S to Y and T to X.
         if (render_sp.geometryMode & G_TEXTURE_GEN_LINEAR)
         {
-            vertex.s = acosf(nx) * 325.94931f;
-            vertex.t = acosf(ny) * 325.94931f;
+            vertex.s = acosf(ny) * 325.94931f;
+            vertex.t = acosf(nx) * 325.94931f;
         }
         else
         {
-            vertex.s = (nx + 1.0f) * 512.0f;
-            vertex.t = (ny + 1.0f) * 512.0f;
+            vertex.s = (ny + 1.0f) * 512.0f;
+            vertex.t = (nx + 1.0f) * 512.0f;
         }
     }
 }
