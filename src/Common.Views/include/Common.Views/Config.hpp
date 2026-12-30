@@ -264,7 +264,7 @@ struct Config
     // The mode in which toasts are displayed.
     ToastMode toast_mode = ToastMode::Window;
 
-    // Whether each notification ID is silenced for the current session.
+    // Notification IDs silenced with "Don't show again".
     std::map<std::string, bool> silenced_notifications;
 
     /// <summary>

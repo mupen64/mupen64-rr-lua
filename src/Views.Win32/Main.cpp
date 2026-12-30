@@ -786,7 +786,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
         return 0;
     case WM_DESTROY:
-        g_config.silenced_notifications.clear();
         KillTimer(hwnd, sdl_timer_id);
         PostQuitMessage(0);
         return 0;
