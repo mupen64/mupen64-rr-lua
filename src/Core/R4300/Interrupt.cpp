@@ -402,7 +402,7 @@ void check_interrupt()
 void gen_interrupt()
 {
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (R4300::g_state.stop)
+    if (R4300::g_state.stop && R4300::g_state.dynacore)
     {
         Dynarec::stop();
     }
