@@ -235,31 +235,27 @@ lua_Integer Emu::get_address(sol::stack_object name)
         const char *name;
         void *pointer;
     };
-#define A(x, n)                                                                                                        \
-    {                                                                                                                  \
-        x, &n                                                                                                          \
-    }
-#define B(x, n)                                                                                                        \
-    {                                                                                                                  \
-        x, n                                                                                                           \
-    }
-    const NameAndVariable list[] = {A("rdram", m_core.rdram), A("rdram_register", m_core.rdram_register),
-        A("MI_register", m_core.mi_register), A("pi_register", m_core.pi_register),
-        A("sp_register", m_core.sp_register), A("rsp_register", m_core.rsp_register),
-        A("si_register", m_core.si_register), A("vi_register", m_core.vi_register),
-        A("ri_register", m_core.ri_register), A("ai_register", m_core.ai_register),
-        A("dpc_register", m_core.dpc_register), A("dps_register", m_core.dps_register), B("SP_DMEM", m_core.sp_dmem),
-        B("PIF_RAM", m_core.pif_ram), {nullptr, nullptr}};
-#undef A
-#undef B
+    const NameAndVariable list[] = {
+        {"rdram", &m_core.rdram},
+        {"rdram_register", &m_core.rdram_register},
+        {"MI_register", &m_core.mi_register},
+        {"pi_register", &m_core.pi_register},
+        {"sp_register", &m_core.sp_register},
+        {"rsp_register", &m_core.rsp_register},
+        {"si_register", &m_core.si_register},
+        {"vi_register", &m_core.vi_register},
+        {"ri_register", &m_core.ri_register},
+        {"ai_register", &m_core.ai_register},
+        {"dpc_register", &m_core.dpc_register},
+        {"dps_register", &m_core.dps_register},
+        {"SP_DMEM", m_core.sp_dmem},
+        {"PIF_RAM", m_core.pif_ram},
+    };
     // Preserve Lua's legacy string conversion for numeric arguments.
     const char *s = lua_tolstring(name.lua_state(), name.stack_index(), nullptr);
-    for (const NameAndVariable *p = list; p->name; p++)
+    for (const auto &[variable, pointer] : list)
     {
-        if (s && MiscHelpers::iequals(p->name, s))
-        {
-            return reinterpret_cast<lua_Integer>(p->pointer);
-        }
+        if (s && MiscHelpers::iequals(variable, s)) return reinterpret_cast<lua_Integer>(pointer);
     }
     throw sol::error(std::string("Invalid variable name. (") + (s ? s : "(null)") + ")");
 }
