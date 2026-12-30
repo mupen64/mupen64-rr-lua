@@ -131,7 +131,7 @@ int32_t init()
     R4300::g_state.writememh[0xa3f0] = write_rdramregh;
     R4300::g_state.writememd[0x83f0] = write_rdramregd;
     R4300::g_state.writememd[0xa3f0] = write_rdramregd;
-    R4300::g_state.rdram_register.rdram_config = 0;
+    R4300::g_state.rdram_register.rdram_config = 0xB4190010; // read-only on RDRAM chips
     R4300::g_state.rdram_register.rdram_device_id = 0;
     R4300::g_state.rdram_register.rdram_delay = 0;
     R4300::g_state.rdram_register.rdram_mode = 0;
@@ -1947,6 +1947,9 @@ void read_dpd()
                              *R4300::g_state.memory.readdp[address_low() + 4];
 }
 
+// NOTE: SM64 and HackerSM64 never touch these registers directly. Their display lists go through the RSP.
+static constexpr uint32_t dpc_address_mask = 0xFFFFF8;
+
 void write_dp()
 {
     switch (address_low())
@@ -1966,9 +1969,11 @@ void write_dp()
     switch (address_low())
     {
     case 0x0:
+        R4300::g_state.dpc_register.dpc_start &= dpc_address_mask;
         R4300::g_state.dpc_register.dpc_current = R4300::g_state.dpc_register.dpc_start;
         break;
     case 0x4:
+        R4300::g_state.dpc_register.dpc_end &= dpc_address_mask;
         g_params->video_process_rdp_list();
         R4300::g_state.MI_register.mi_intr_reg |= 0x20;
         Interrupt::check_interrupt();
@@ -2018,12 +2023,14 @@ void write_dpb()
     case 0x1:
     case 0x2:
     case 0x3:
+        R4300::g_state.dpc_register.dpc_start &= dpc_address_mask;
         R4300::g_state.dpc_register.dpc_current = R4300::g_state.dpc_register.dpc_start;
         break;
     case 0x4:
     case 0x5:
     case 0x6:
     case 0x7:
+        R4300::g_state.dpc_register.dpc_end &= dpc_address_mask;
         g_params->video_process_rdp_list();
         R4300::g_state.MI_register.mi_intr_reg |= 0x20;
         Interrupt::check_interrupt();
@@ -2059,10 +2066,12 @@ void write_dph()
     {
     case 0x0:
     case 0x2:
+        R4300::g_state.dpc_register.dpc_start &= dpc_address_mask;
         R4300::g_state.dpc_register.dpc_current = R4300::g_state.dpc_register.dpc_start;
         break;
     case 0x4:
     case 0x6:
+        R4300::g_state.dpc_register.dpc_end &= dpc_address_mask;
         g_params->video_process_rdp_list();
         R4300::g_state.MI_register.mi_intr_reg |= 0x20;
         Interrupt::check_interrupt();
@@ -2089,7 +2098,9 @@ void write_dpd()
     switch (address_low())
     {
     case 0x0:
+        R4300::g_state.dpc_register.dpc_start &= dpc_address_mask;
         R4300::g_state.dpc_register.dpc_current = R4300::g_state.dpc_register.dpc_start;
+        R4300::g_state.dpc_register.dpc_end &= dpc_address_mask;
         g_params->video_process_rdp_list();
         R4300::g_state.MI_register.mi_intr_reg |= 0x20;
         Interrupt::check_interrupt();
