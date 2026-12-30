@@ -64,7 +64,7 @@ bool fpr_slots_may_alias(uint8_t n1, FprWidth w1, uint8_t n2, FprWidth w2)
     return (n1 >> 1) == (n2 >> 1);
 }
 
-void emit_load_fpr_to_xmm(const Xmm &xmm, uint8_t fpr, FprWidth width)
+void emit_load_fpr_to_xmm(const x86::Vec &xmm, uint8_t fpr, FprWidth width)
 {
     auto &a = assembler();
     if (fpr == 0)
@@ -87,7 +87,7 @@ void emit_load_fpr_to_xmm(const Xmm &xmm, uint8_t fpr, FprWidth width)
     }
 }
 
-void emit_store_xmm_to_fpr(const Xmm &xmm, uint8_t fpr, FprWidth width)
+void emit_store_xmm_to_fpr(const x86::Vec &xmm, uint8_t fpr, FprWidth width)
 {
     auto &a = assembler();
     if (fpr == 0)
@@ -432,7 +432,7 @@ void flush_aliasing_fprs(uint8_t fpr, FprWidth width)
     }
 }
 
-Xmm allocate_fpr(uint8_t fpr, FprWidth width)
+x86::Vec allocate_fpr(uint8_t fpr, FprWidth width)
 {
     flush_aliasing_fprs(fpr, width);
 
@@ -473,7 +473,7 @@ Xmm allocate_fpr(uint8_t fpr, FprWidth width)
     return x86::xmm(xmm_cache_first + slot);
 }
 
-Xmm allocate_fpr_w(uint8_t fpr, FprWidth width)
+x86::Vec allocate_fpr_w(uint8_t fpr, FprWidth width)
 {
     flush_aliasing_fprs(fpr, width);
 
@@ -513,7 +513,7 @@ Xmm allocate_fpr_w(uint8_t fpr, FprWidth width)
     return x86::xmm(xmm_cache_first + slot);
 }
 
-Xmm reserve_fpr_w(uint8_t fpr, FprWidth width)
+x86::Vec reserve_fpr_w(uint8_t fpr, FprWidth width)
 {
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
@@ -529,7 +529,7 @@ Xmm reserve_fpr_w(uint8_t fpr, FprWidth width)
     return x86::xmm(xmm_cache_first + slot);
 }
 
-void commit_fpr_w(const Xmm &xmm, uint8_t fpr, FprWidth width)
+void commit_fpr_w(const x86::Vec &xmm, uint8_t fpr, FprWidth width)
 {
     const int32_t slot = static_cast<int32_t>(xmm.id()) - xmm_cache_first;
     assert(slot >= 0 && slot < xmm_cache_count);
@@ -558,7 +558,7 @@ void commit_fpr_w(const Xmm &xmm, uint8_t fpr, FprWidth width)
     g_reg_cachei.xmm_dirty[slot] = true;
 }
 
-void mark_fpr_dirty(const Xmm &xmm)
+void mark_fpr_dirty(const x86::Vec &xmm)
 {
     const int32_t slot = static_cast<int32_t>(xmm.id()) - xmm_cache_first;
     if (slot >= 0 && slot < xmm_cache_count && g_reg_cachei.xmm_last_access[slot])

@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include <R4300/Dynarec/AsmJitCompat.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 
 #include <asmjit/x86.h>

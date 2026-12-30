@@ -1339,7 +1339,7 @@ static void emit_jump_out_to(uint32_t target)
     // The runtime linker fills in the pointer immediately following the indirect jump.
     bind(trampoline);
     a.jmp(x86::qword_ptr(x86::rip));
-    embed_u64(a, 0);
+    check_asmjit(a.embed_uint64(0));
 }
 
 void emit_check_interrupt_reg() // addr is in EAX
@@ -2907,7 +2907,7 @@ static void emit_fp_load(bool is_double)
         {
             if (g_recomp.dst->addr == run->start_addr)
                 emit_fused_mem_check(*run, allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]));
-            const Xmm dst_xmm = reserve_fpr_w(ft, width);
+            const x86::Vec dst_xmm = reserve_fpr_w(ft, width);
             const auto delta = static_cast<uintptr_t>(static_cast<int32_t>(g_recomp.dst->f.lf.offset) - run->min_disp);
             a.movss(dst_xmm, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4));
             commit_fpr_w(dst_xmm, ft, width);
@@ -2916,7 +2916,7 @@ static void emit_fp_load(bool is_double)
     }
     const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
     const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
-    const Xmm dst_xmm = reserve_fpr_w(ft, width);
+    const x86::Vec dst_xmm = reserve_fpr_w(ft, width);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, false, slow);
 
@@ -2990,7 +2990,7 @@ static void emit_fp_store(bool is_double)
         {
             if (g_recomp.dst->addr == run->start_addr)
                 emit_fused_mem_check(*run, allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]));
-            const Xmm src_xmm = allocate_fpr(ft, width);
+            const x86::Vec src_xmm = allocate_fpr(ft, width);
             const auto delta = static_cast<uintptr_t>(static_cast<int32_t>(g_recomp.dst->f.lf.offset) - run->min_disp);
             a.movss(indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4), src_xmm);
             return;
@@ -2998,7 +2998,7 @@ static void emit_fp_store(bool is_double)
     }
     const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
     const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
-    const Xmm src_xmm = allocate_fpr(ft, width);
+    const x86::Vec src_xmm = allocate_fpr(ft, width);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, true, slow);
 

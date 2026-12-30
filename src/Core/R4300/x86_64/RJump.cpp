@@ -19,7 +19,6 @@
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec.hpp>
-#include <R4300/Dynarec/AsmJitCompat.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
@@ -191,7 +190,7 @@ static void build_enter()
         g_params->log_error("[Dynarec] Failed to allocate the entry trampoline");
         std::abort();
     }
-    std::memcpy(buffer, encoder_data(a), size);
+    std::memcpy(buffer, a.buffer_data(), size);
     g_rjumpi.enter = reinterpret_cast<void (*)(void (*)())>(buffer);
     g_rjumpi.jump_thunk = buffer + thunk_offset;
 

@@ -11,7 +11,6 @@
 #include <cassert>
 #include <cstddef>
 #include <R4300/Dynarec/AsmJitCode.hpp>
-#include <R4300/Dynarec/AsmJitCompat.hpp>
 #include <R4300/Dynarec/AsmJitEncoder.hpp>
 
 #include <cstdint>

@@ -37,15 +37,13 @@ For distros where dependencies are reasonably up-to-date (e.g. latest Ubuntu, la
 ```sh
 # core dependencies
 sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua
-yay -S --needed libsafec asmjit-git
+yay -S --needed libsafec
 
 # Qt frontend
 sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter
 ```
 
 Find equivalent packages for your distro as needed.
-
-With the dynarec enabled (x86_64 only), CMake also needs the AsmJit development package (`libasmjit-dev` on Ubuntu or `asmjit-devel` on Fedora). For a local AsmJit installation, add its prefix to `CMAKE_PREFIX_PATH`.
 
 ### vcpkg + manual Qt install
 
@@ -151,7 +149,7 @@ Use `mingw-linux-x64-release-with-symbols` or `mingw-linux-x86-release-with-symb
 
 ## Major dependencies
 
-If you need to include a large cross-platform library, it should be found via `find_package`.
+If you need to include a large cross-platform library, it should be found via `find_package` (exception is asmjit which is outdated on vcpkg :/).
 
 - Add it to `vcpkg.json`; be sure to specify platform restrictions if they are necessary.
 - Restrict versions to those available in the **latest Ubuntu** and **latest Fedora**.

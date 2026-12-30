@@ -6,11 +6,11 @@
 
 #include "AsmJitCode.hpp"
 
-#include <R4300/Dynarec/AsmJitCompat.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 
 #include <cassert>
+#include <cstdlib>
 #include <optional>
 
 namespace Core::Dynarec
@@ -42,10 +42,10 @@ void AsmJitCode::activate()
     m_output = g_state.assembler.inst_pointer;
     m_start = g_state.assembler.code_length;
     m_slow_section = nullptr;
-    m_code.reset(asmjit::ResetPolicy::kSoft);
-    init_code_holder(m_code, m_assembler, host_arch);
-    // AsmJit 1.25 keeps the previous fragment's size across a soft reset, which would pad this one.
-    clear_virtual_size(text_section(m_code));
+    if (m_code.is_initialized())
+        check_asmjit(m_code.reinit());
+    else
+        init_code_holder(m_code, m_assembler, host_arch);
     g_active_code = this;
     m_active = true;
 }
@@ -66,37 +66,44 @@ AsmJitCode *AsmJitCode::active()
 
 asmjit::Section *AsmJitCode::slow_section()
 {
-    if (!m_slow_section) m_slow_section = new_slow_section(m_code);
+    if (!m_slow_section)
+        check_asmjit(
+            m_code.new_section(asmjit::Out(m_slow_section), ".slow", SIZE_MAX, asmjit::SectionFlags::kExecutable));
     return m_slow_section;
 }
 
 int32_t AsmJitCode::code_length() const
 {
-    const auto base = m_slow_section && current_section(m_assembler) == m_slow_section ? 0 : m_start;
+    const auto base = m_slow_section && m_assembler.current_section() == m_slow_section ? 0 : m_start;
     return static_cast<int32_t>(base + m_assembler.offset());
 }
 
 asmjit::Label AsmJitCode::label_at(uint32_t offset)
 {
     assert(static_cast<int32_t>(offset) >= m_start);
-    const auto label = new_label(m_assembler);
-    bind_text_label(m_code, label, offset - m_start);
+    const auto label = m_assembler.new_label();
+    constexpr uint32_t text_section_id = 0; // .text is always the first section.
+    check_asmjit(m_code.bind_label(label, text_section_id, offset - m_start));
     return label;
 }
 
 void AsmJitCode::finish()
 {
-    assert(current_section(m_assembler) == text_section(m_code));
+    assert(m_assembler.current_section() == m_code.text_section());
     if (m_slow_section)
     {
         // Guard the end of the main body against falling into a cold entry.
         emit(Inst::kIdUd2);
     }
 
-    const auto size = flatten_code(m_code);
+    check_asmjit(m_code.flatten());
+    check_asmjit(m_code.resolve_cross_section_fixups());
+    if (m_code.has_unresolved_fixups()) std::abort();
+
+    const auto size = m_code.code_size();
     const auto end = m_start + size;
     reserve_code_buffer(end);
-    copy_code(m_code, *m_output + m_start, size);
+    check_asmjit(m_code.copy_flattened_data(*m_output + m_start, size));
     g_state.assembler.code_length = static_cast<int32_t>(end);
 }
 
@@ -128,7 +135,7 @@ void end_asmjit_block()
 
 asmjit::Label code_label()
 {
-    return new_label(*active_assembler());
+    return active_assembler()->new_label();
 }
 
 void bind(const asmjit::Label &label)
@@ -143,7 +150,7 @@ void emit_short(asmjit::InstId id, const asmjit::Label &target)
 }
 
 SlowPath::SlowPath(const asmjit::Label &entry)
-    : m_hot_section(current_section(*active_assembler())), m_hot_length(current_code_length()),
+    : m_hot_section(active_assembler()->current_section()), m_hot_length(current_code_length()),
       m_continuation(code_label())
 {
     bind(m_continuation);

@@ -6,17 +6,30 @@
 
 #pragma once
 
+#include <Core.hpp>
+
 #include <asmjit/x86.h>
+
+#include <cstdint>
+#include <cstdlib>
+#include <format>
 
 namespace Core::Dynarec
 {
+inline void check_asmjit(asmjit::Error error)
+{
+    if (error == asmjit::Error::kOk) [[likely]]
+        return;
+
+    g_params->log_error(std::format("[Dynarec] AsmJit error {}", static_cast<uint32_t>(error)));
+    std::abort();
+}
+
 /// Logs the message AsmJit reports for a failed emit, then aborts.
 class AsmJitErrorHandler : public asmjit::ErrorHandler
 {
   public:
-    // AsmJit renamed this callback, so only one of the two overrides the base in any given version.
-    void handle_error(asmjit::Error error, const char *message, asmjit::BaseEmitter *origin);
-    void handleError(asmjit::Error error, const char *message, asmjit::BaseEmitter *origin);
+    void handle_error(asmjit::Error error, const char *message, asmjit::BaseEmitter *origin) override;
 };
 
 /// Initializes `code` for `arch`, installs the shared error handler and attaches `assembler`.

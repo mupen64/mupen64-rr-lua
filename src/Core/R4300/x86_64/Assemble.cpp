@@ -84,7 +84,7 @@ static void emit_wrapper_loads(R4300::reg_cache_struct &info)
     {
         const uint8_t encoded = info.needed_xmm[slot];
         if (!encoded) continue;
-        const Xmm xmm = x86::xmm(xmm_cache_first + slot);
+        const x86::Vec xmm = x86::xmm(xmm_cache_first + slot);
         const bool is_double = encoded > 32;
         const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
         if (fpr == 0)

@@ -7,7 +7,8 @@
 #pragma once
 
 #include <R4300/Precomp.hpp>
-#include <R4300/Dynarec/AsmJitCompat.hpp>
+
+#include <asmjit/x86.h>
 
 #include <cstdint>
 
@@ -29,11 +30,11 @@ bool prepare_loop_link(R4300::precomp_instr &target);
 void use_cached_registers();
 void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
-Xmm allocate_fpr(uint8_t fpr, FprWidth width);
-Xmm allocate_fpr_w(uint8_t fpr, FprWidth width);
-Xmm reserve_fpr_w(uint8_t fpr, FprWidth width);
-void commit_fpr_w(const Xmm &xmm, uint8_t fpr, FprWidth width);
-void mark_fpr_dirty(const Xmm &xmm);
+asmjit::x86::Vec allocate_fpr(uint8_t fpr, FprWidth width);
+asmjit::x86::Vec allocate_fpr_w(uint8_t fpr, FprWidth width);
+asmjit::x86::Vec reserve_fpr_w(uint8_t fpr, FprWidth width);
+void commit_fpr_w(const asmjit::x86::Vec &xmm, uint8_t fpr, FprWidth width);
+void mark_fpr_dirty(const asmjit::x86::Vec &xmm);
 void flush_aliasing_fprs(uint8_t fpr, FprWidth width);
 void free_all_registers();
 void free_register(const asmjit::x86::Gp &reg);

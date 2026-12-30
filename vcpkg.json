@@ -4,10 +4,6 @@
       "name": "ffmpeg",
       "features": ["avcodec", "avformat"]
     },
-    {
-      "name": "asmjit",
-      "platform": "x64"
-    },
     "catch2",
     "libdeflate",
     "lua",
