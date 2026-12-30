@@ -9,8 +9,8 @@ Runs the core tests. The nemu64 and Accu64 suites run with several combinations 
 combination gets its own process, and they run in parallel with each other and with the remaining tests.
 
 Usage:
-  run-tests.py [--full]     Runs the suites with every combination of settings.
-  run-tests.py --minimal    Only runs the suites with all settings off and with all settings on.
+  run-tests.py [--minimal]  Only runs the suites with all settings off and with all settings on.
+  run-tests.py --full       Runs the suites with every combination of settings.
   run-tests.py <arguments>  Runs a single process and passes the arguments on to it, e.g. the name of a test.
 """
 
@@ -292,7 +292,7 @@ def main() -> int:
     runs = [Run("other tests", "".join(f"~[{suite.tag}]" for suite in SUITES))]
     for suite in SUITES:
         names = list_tests(command, suite)
-        if arguments == ["--minimal"]:
+        if arguments != ["--full"]:
             names = select_minimal(names)
         runs += [Run(name, name, suite) for name in names]
 
