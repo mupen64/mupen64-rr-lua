@@ -1586,11 +1586,12 @@ static void emit_compare_destination(uint32_t taken, uint32_t fallthrough)
         a.cmp(x86::r12d, taken);
 }
 
-static void emit_selected_exit(uint32_t taken, uint32_t fallthrough)
+// Every cached register has to be clean.
+static void emit_selected_exit(uint32_t taken, uint32_t fallthrough, const x86::Gp &count)
 {
     auto &a = assembler();
     a.mov(state_mem(&R4300::g_state.last_addr, 4), x86::r12d);
-    a.cmp(x86::eax, state_mem(&R4300::g_state.next_interrupt, 4));
+    a.cmp(count, state_mem(&R4300::g_state.next_interrupt, 4));
     const auto slow = code_label();
     a.jae(slow);
     {
@@ -1599,6 +1600,7 @@ static void emit_selected_exit(uint32_t taken, uint32_t fallthrough)
         mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
         call_reg64(x86::rax);
+        reload_registers_after_call();
     }
     if (taken != fallthrough)
     {
@@ -2077,6 +2079,22 @@ static x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
     std::unreachable();
 }
 
+// Taken branches load what they need from memory again, but the next instructions can keep using the registers.
+static void emit_branch_write_back(const CacheStateSnapshot *annulled = nullptr)
+{
+    if (keep_registers_after_delay_slot())
+        retain_registers(annulled);
+    else
+        free_all_registers();
+}
+
+// Delay slots get compiled after the rest of the block, so their address isn't known yet.
+static bool is_delay_slot(int32_t index)
+{
+    return index > 0 &&
+           is_branch_or_jump_opcode(R4300::identify_opcode(static_cast<uint32_t>(g_codegeni.block_source[index - 1])));
+}
+
 void emit_local_branch(LocalBranchKind kind, bool likely)
 {
     auto &a = assembler();
@@ -2090,19 +2108,22 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         if (nop)
         {
             // Coalesced NOP slots only emit flag-preserving register stores.
-            emit_delay_slot();
+            emit_flagged_delay_slot();
+            emit_branch_write_back();
             emit_coalesced_exit(taken, fallthrough, negate(taken_cond));
         }
         else
         {
             a.set(taken_cond, branch_result_reg.r8());
-            emit_delay_slot();
+            emit_flagged_delay_slot();
+            emit_branch_write_back();
             emit_branch_test();
         }
         return;
     }
 
     const bool annul = likely && !nop;
+    CacheStateSnapshot annulled;
 
     const auto join = code_label();
     // Select the guest PC while the comparison flags are live. R12 survives
@@ -2113,6 +2134,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         const auto execute = code_label();
         a.j(taken_cond, execute);
         write_back_registers_for_call();
+        annulled = save_cache_state();
         a.mov(x86::r8d, branch->addr);
         a.jmp(join);
         bind(execute);
@@ -2141,12 +2163,14 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         const auto taken_idx = static_cast<int32_t>((taken - g_recomp.dst_block->start) / 4);
         const auto branch_idx = static_cast<int32_t>((branch->addr - g_recomp.dst_block->start) / 4);
         auto &target = g_recomp.dst_block->block[taken_idx];
-        if (prepare_loop_link(target))
+        if (!is_delay_slot(taken_idx) && prepare_loop_link(target))
         {
             if (!likely || annul) a.mov(x86::r8d, fallthrough);
             if (annul) bind(join);
             if (can_emit_fast_countdown_loop(taken_idx, branch_idx))
             {
+                // The copy of the loop starts out with every register that's cached here.
+                use_cached_registers();
                 const auto entry_snap = save_cache_state();
                 emit_loop_exit_with_countdown(branch, kind, likely, nop, annul, taken, fallthrough, taken_idx,
                     branch_idx, target.local_addr, entry_snap);
@@ -2159,20 +2183,23 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         }
     }
 
-    free_all_registers();
-    if (likely)
-    {
-        if (annul)
-        {
-            a.mov(x86::r8d, fallthrough);
-            bind(join);
-        }
-        mov_reg32_reg32(x86::rax, x86::r8);
-        emit_count_from(x86::eax);
-    }
+    // The next instruction also gets reached with the slot executed if both paths lead to it.
+    if (annul && taken == fallthrough)
+        free_all_registers();
     else
-        emit_update_count(fallthrough);
-    emit_selected_exit(taken, fallthrough);
+        emit_branch_write_back(annul ? &annulled : nullptr);
+    // Count in scratch R8, since EAX can carry a guest value.
+    if (annul)
+    {
+        a.mov(x86::r8d, fallthrough);
+        bind(join);
+    }
+    else if (!likely)
+    {
+        a.mov(x86::r8d, fallthrough);
+    }
+    emit_count_from(x86::r8d);
+    emit_selected_exit(taken, fallthrough, x86::r8d);
 }
 
 void emit_branch_test()
@@ -2191,7 +2218,7 @@ void emit_branch_test()
     a.mov(x86::r12d, fallthrough_addr);
     a.mov(x86::edx, taken_addr);
     a.cmovne(x86::r12d, x86::edx);
-    emit_selected_exit(taken_addr, fallthrough_addr);
+    emit_selected_exit(taken_addr, fallthrough_addr, x86::eax);
 }
 
 void emit_branch_test_out()

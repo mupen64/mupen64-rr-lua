@@ -25,6 +25,8 @@ void clear_block_liveness();
 void record_entry_dirty_registers();
 void discard_loop_registers();
 bool prepare_loop_link(R4300::precomp_instr &target);
+/** Marks all cached registers as used, so that they get loaded when entering the code behind their last access. */
+void use_cached_registers();
 void begin_instruction_cop1_state();
 bool try_skip_cop1_check();
 Xmm allocate_fpr(uint8_t fpr, FprWidth width);
@@ -71,4 +73,10 @@ CacheStateSnapshot save_cache_state();
 void restore_cache_state(const CacheStateSnapshot &snapshot);
 bool can_match_cache_state(const CacheStateSnapshot &target);
 void emit_match_cache_state_spills(const CacheStateSnapshot &target);
+/**
+ * Writes all registers back, but keeps them cached for the instruction after a branch.
+ * If the delay slot is annulled when the branch isn't taken, `annulled` has to be the state in front of the slot. Only
+ * registers that hold the same guest register in both states are kept.
+ */
+void retain_registers(const CacheStateSnapshot *annulled = nullptr);
 } // namespace Core::Dynarec

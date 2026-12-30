@@ -98,6 +98,8 @@ struct DelaySlot
     const int32_t *source{};
     bool nop{};
     uint8_t instructions_until_flush{};
+    // Whether the copy for entering the slot on its own gets emitted after the rest of the block.
+    bool standalone{};
 };
 
 DelaySlot g_delay_slot;
@@ -105,6 +107,11 @@ DelaySlot g_delay_slot;
 bool is_jump(InstructionOpcode opcode)
 {
     return get_direct_branch(opcode) || opcode == InstructionOpcode::JR || opcode == InstructionOpcode::JALR;
+}
+
+bool is_standalone_delay_slot(InstructionOpcode opcode)
+{
+    return !is_jump(opcode) && opcode != InstructionOpcode::ERET;
 }
 #endif
 } // namespace
@@ -242,7 +249,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 #ifdef MUPEN64RR_ENABLE_DYNAREC
         bool emit_later = false;
 #if defined(_M_X64) || defined(__x86_64__)
-        emit_later = &instruction == last_delay_slot && !is_jump(opcode) && opcode != InstructionOpcode::ERET;
+        emit_later = &instruction == last_delay_slot && is_standalone_delay_slot(opcode);
         // Runs already have an entry for every instruction inside of them.
         if (emit_later && !Dynarec::is_coalesced_interior_instruction(instruction.addr))
             standalone_delay_slots.push_back({i, opcode});
@@ -439,6 +446,7 @@ void compile_delay_slot()
     instruction.reg_cache_infos.need_cop1_check = false;
 #endif
     auto opcode = R4300::decode_instruction(instruction, g_recomp.src);
+    R4300::g_delay_slot.standalone = R4300::is_standalone_delay_slot(opcode);
     if (R4300::is_jump(opcode))
     {
         instruction.ops = R4300::NOP;
@@ -447,6 +455,14 @@ void compile_delay_slot()
     begin_delay_slot_instruction();
     emit_instruction(opcode);
     R4300::g_delay_slot.instructions_until_flush = 2;
+}
+
+bool keep_registers_after_delay_slot()
+{
+    // Otherwise the next code belongs to the slot itself, which doesn't get entered from the branch.
+    if (!R4300::g_delay_slot.standalone) return false;
+    R4300::g_delay_slot.instructions_until_flush = 0;
+    return true;
 }
 } // namespace Core::Dynarec
 #endif

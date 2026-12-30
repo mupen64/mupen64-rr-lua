@@ -81,6 +81,11 @@ void compile_delay_slot();
 bool delay_slot_is_nop();
 /** Gets the instruction in the delay slot of the current instruction. */
 uint32_t delay_slot_word();
+/**
+ * Keeps the register cache alive for the instruction after the delay slot that was just compiled.
+ * Returns false if that isn't possible, in which case the registers have to be freed.
+ */
+bool keep_registers_after_delay_slot();
 
 void emit_update_system(int32_t type);
 void emit_bnel();

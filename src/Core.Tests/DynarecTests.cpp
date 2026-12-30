@@ -28,6 +28,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <random>
 #include <vector>
 
 namespace
@@ -3649,6 +3650,244 @@ TEST_CASE("x64 dynarec checks CU1 on local branches into COP1 code", "[dynarec][
     CHECK(dyna.reg[23] == 1);
     CHECK(dyna.rdram_slice[2] == 0x40E00000u); // 2 + (2 + 3)
     CHECK(dyna.rdram_slice[5] == kEntryAddr + 4 * 7);
+}
+
+TEST_CASE("x64 dynarec matches the interpreters for random branchy code", "[dynarec][branch][random]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t vector = 0x80000180u;
+    constexpr uint32_t callee_addr = 0x80002000u;
+    const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
+    const auto mtc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+    constexpr uint8_t count = 9, compare = 11, status = 12;
+
+    for (uint32_t seed = 1; seed <= 300u; ++seed)
+    {
+        std::minstd_rand random{seed};
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(random() >> 4) % limit; };
+        const bool likely = seed % 2 != 0;     // Whether to include likely branches.
+        const bool interrupts = seed % 3 != 0; // Whether to handle timer interrupts, instead of ignoring them.
+
+        // $1-$12 and $f0-$f10 hold data, $f12-$f18 constants, $16 the data address, and $20 the remaining iterations.
+        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(12)); };
+        const auto fpr = [&] { return static_cast<uint8_t>(2 * below(6)); };
+        const auto constant = [&] { return static_cast<uint8_t>(12 + 2 * below(4)); };
+        const auto offset = [&](int32_t align) { return static_cast<int16_t>(below(64 / align) * align); };
+        const auto plain = [&]() -> uint32_t {
+            switch (below(26))
+            {
+            case 0:
+                return NOP();
+            case 1:
+                return ADDU(gpr(), gpr(), gpr());
+            case 2:
+                return SUBU(gpr(), gpr(), gpr());
+            case 3:
+                return XOR(gpr(), gpr(), gpr());
+            case 4:
+                return SLT(gpr(), gpr(), gpr());
+            case 5:
+                return DADDU(gpr(), gpr(), gpr());
+            case 6:
+            case 7:
+                return ADDIU(gpr(), gpr(), static_cast<int16_t>(below(65536)));
+            case 8:
+                return ORI(gpr(), gpr(), static_cast<uint16_t>(below(65536)));
+            case 9:
+                return SLL(gpr(), gpr(), static_cast<uint8_t>(below(32)));
+            case 10:
+                return LUI(gpr(), static_cast<uint16_t>(below(65536)));
+            case 11:
+                return MULT(gpr(), gpr());
+            case 12:
+                return MFLO(gpr());
+            case 13:
+            case 14:
+                return LW(gpr(), offset(4), 16);
+            case 15:
+                return SW(gpr(), offset(4), 16);
+            case 16:
+                return LHU(gpr(), offset(2), 16);
+            case 17:
+                return SB(gpr(), offset(1), 16);
+            case 18:
+                return LWC1(fpr(), static_cast<int16_t>(64 + 4 * below(4)), 16);
+            case 19:
+                return SWC1(fpr(), offset(4), 16);
+            case 20:
+                return FP_ADD(FMT_S, fpr(), constant(), constant());
+            case 21:
+                return FP_MOV(FMT_S, fpr(), fpr());
+            case 22:
+                return FP_NEG(FMT_S, fpr(), constant());
+            case 23:
+                return FP_CMP(FMT_S, fpr(), constant(), below(2) ? 12 : 14);
+            case 24:
+                return MFC1(gpr(), fpr());
+            default:
+                return SDC1(fpr(), offset(8), 16);
+            }
+        };
+
+        std::vector<uint32_t> code = {
+            LUI(16, 0x8001),
+            LWC1(12, 64, 16),
+            LWC1(14, 68, 16),
+            LWC1(16, 72, 16),
+            LWC1(18, 76, 16),
+        };
+        for (uint8_t reg = 0; reg <= 10; reg += 2) code.push_back(FP_MOV(FMT_S, reg, constant()));
+        if (interrupts)
+        {
+            code.push_back(LUI(21, 0x3400));
+            code.push_back(ORI(21, 21, 0x8001));
+            code.push_back(mtc0(21, status));
+        }
+
+        const auto first = static_cast<int32_t>(code.size());
+        const int32_t last = first + 40 + static_cast<int32_t>(below(40));
+        while (static_cast<int32_t>(code.size()) < last)
+        {
+            const auto index = static_cast<int32_t>(code.size());
+            const auto kind = below(12);
+            if (kind < 6)
+            {
+                code.push_back(plain());
+            }
+            else if (kind < 9)
+            {
+                const auto distance = static_cast<int16_t>(below(last - index) + 1);
+                switch (below(likely ? 9 : 6))
+                {
+                case 0:
+                    code.push_back(BEQ(gpr(), gpr(), distance));
+                    break;
+                case 1:
+                    code.push_back(BNE(gpr(), gpr(), distance));
+                    break;
+                case 2:
+                    code.push_back(BLTZ(gpr(), distance));
+                    break;
+                case 3:
+                    code.push_back(BGEZ(gpr(), distance));
+                    break;
+                case 4:
+                    code.push_back(BLEZ(gpr(), distance));
+                    break;
+                case 5:
+                    code.push_back(BGTZ(gpr(), distance));
+                    break;
+                case 6:
+                    code.push_back(BEQL(gpr(), gpr(), distance));
+                    break;
+                case 7:
+                    code.push_back(BNEL(gpr(), gpr(), distance));
+                    break;
+                default:
+                    code.push_back(BGEZL(gpr(), distance));
+                    break;
+                }
+                code.push_back(plain());
+            }
+            else if (kind == 9)
+            {
+                const auto distance = static_cast<int16_t>(below(last - index) + 1);
+                code.push_back(FP_CMP(FMT_S, fpr(), constant(), below(2) ? 12 : 14));
+                for (auto nops = below(3); nops; --nops) code.push_back(NOP());
+                if (likely && below(2))
+                    code.push_back(below(2) ? BC1TL(distance) : BC1FL(distance));
+                else
+                    code.push_back(below(2) ? BC1T(distance) : BC1F(distance));
+                // NOTE: The interpreters execute the slot before they read the condition, unlike the dynarec.
+                auto slot = plain();
+                while (slot >> 26 == 0x11 && (slot & 0x3F) >= 0x30) slot = plain();
+                code.push_back(slot);
+            }
+            else if (kind == 10 && index > first)
+            {
+                // Every way back uses up an iteration in its delay slot.
+                code.push_back(BGTZ(20, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + below(index - first)))));
+                code.push_back(ADDIU(20, 20, -1));
+            }
+            else if (below(2))
+            {
+                code.push_back(JAL_OP(callee_addr));
+                code.push_back(plain());
+            }
+            else
+            {
+                // Makes the timer expire at one of the next branches.
+                code.push_back(mfc0(21, count));
+                code.push_back(ADDIU(21, 21, static_cast<int16_t>(1 + below(40))));
+                code.push_back(mtc0(21, compare));
+            }
+        }
+        // Forward branches can skip up to here.
+        for (int32_t i = 0; i < 6; ++i) code.push_back(plain());
+        code.push_back(SWC1(0, 0, 16));
+        code.push_back(SWC1(2, 4, 16));
+        code.push_back(SWC1(4, 8, 16));
+        // These contain Count, which only has to match in one of the interpreters.
+        code.push_back(ADDU(21, 0, 0));
+        code.push_back(ADDU(27, 0, 0));
+        append_halt(code, kEntryAddr);
+
+        const std::vector<uint32_t> callee = {plain(), BEQ(gpr(), gpr(), 2), plain(), plain(), JR(31), plain()};
+        const std::vector<uint32_t> handler = {
+            mfc0(27, count), ADDIU(27, 27, 0x4000), mtc0(27, compare), mips_r(16, 16, 0, 0, 0, 0x18), NOP()};
+
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_words = 32;
+        // The dynarec doesn't count the annulled delay slot of a likely branch.
+        tcfg.check_count_vs_interp = !likely;
+        for (uint8_t reg = 1; reg <= 12; ++reg) tcfg.initial_reg[reg] = static_cast<int32_t>(random() * 7);
+        tcfg.initial_reg[20] = 12;
+        tcfg.initial_data = {{0x80010000u, std::vector<uint32_t>(16)}};
+        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(random()) * 5;
+        for (uint32_t word : {0x3F800000u, 0x40000000u, 0xC0400000u, 0x3F000000u})
+            tcfg.initial_data[0].words.push_back(word);
+
+        CAPTURE(seed);
+        env.verify_equivalent({{kEntryAddr, code}, {callee_addr, callee}, {vector, handler}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec loads the registers of a loop when entering it behind their last use", "[dynarec][branch][loop]")
+{
+    CoreTestEnv env;
+    const bool enter_at_header = GENERATE(false, true);
+    const bool header_is_slot = GENERATE(false, true);
+    // Longer loops don't get a copy with a countdown.
+    const int32_t padding = GENERATE(0, 24);
+    CAPTURE(enter_at_header, header_is_slot, padding);
+
+    const auto back_edge = static_cast<int16_t>(9 + padding);
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),                                // 0
+        LWC1(2, 8, 16),                                 // 1
+        BNE(9, 0, static_cast<int16_t>(back_edge - 3)), // 2 -> back edge
+        NOP(),                                          // 3
+        LW(8, 0, 16),                                   // 4: stays cached for the loop
+        header_is_slot ? BNE(0, 0, 4) : NOP(),          // 5
+        DADDU(10, 10, 8),                               // 6: loop header
+        SW(12, 4, 16),                                  // 7
+        FP_ADD(FMT_S, 4, 4, 2),                         // 8
+    };
+    code.insert(code.end(), static_cast<size_t>(padding), NOP());
+    code.push_back(BGTZ(20, static_cast<int16_t>(6 - back_edge - 1)));
+    code.push_back(ADDIU(20, 20, -1));
+    code.push_back(SWC1(4, 12, 16));
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 8;
+    tcfg.initial_data = {{0x80010000u, {0x12345678u, 0u, 0x40400000u, 0u}}};
+    // Unlike a jump to the back edge, falling into the loop doesn't depend on the wrappers.
+    tcfg.initial_reg[9] = enter_at_header ? 0 : 1;
+    tcfg.initial_reg[8] = 0x1122334455667788LL;
+    tcfg.initial_reg[12] = 0x0BADF00D;
+    tcfg.initial_reg[20] = 5;
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
 
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")

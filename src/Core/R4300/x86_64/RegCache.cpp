@@ -646,6 +646,7 @@ bool prepare_loop_link(R4300::precomp_instr &target)
 
     bool mapped = false;
     uint16_t spill = 0;
+    uint16_t used = 0;
     for (const auto host : cache_registers)
     {
         const auto last = g_reg_cachei.last_access[host];
@@ -657,10 +658,12 @@ bool prepare_loop_link(R4300::precomp_instr &target)
         if (needed && needed != value) return false;
         // A clean entry can discard its host value without ever writing it back.
         if (dirty && (!needed || !(g_reg_cachei.entry_dirty[index] & (1u << host)))) spill |= 1u << host;
+        if (needed) used |= 1u << host;
         mapped |= needed != nullptr;
     }
 
     uint16_t xmm_spill = 0;
+    uint16_t xmm_used = 0;
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
         const auto last = g_reg_cachei.xmm_last_access[slot];
@@ -670,30 +673,53 @@ bool prepare_loop_link(R4300::precomp_instr &target)
         const uint8_t needed = first <= &target ? (dirty ? encoded : 0) : info.needed_xmm[slot];
         if (needed && needed != encoded) return false;
         if (dirty && (!needed || !(g_reg_cachei.entry_dirty_xmm[index] & (1u << slot)))) xmm_spill |= 1u << slot;
+        if (needed) xmm_used |= 1u << slot;
         mapped |= needed != 0;
     }
 
     if (!mapped) return false;
+    // The link skips the target's wrapper, which makes it an access to the registers that the target expects. They have
+    // to get loaded when entering the loop after their last access inside of it.
     for (const auto host : cache_registers)
     {
-        if (!(spill & (1u << host))) continue;
+        if (!((spill | used) & (1u << host))) continue;
         record_wrapper_input(host, g_reg_cachei.reg_content[host]);
         g_reg_cachei.last_access[host] = g_recomp.dst;
+        if (!(spill & (1u << host))) continue;
         assembler().mov(state_mem(g_reg_cachei.reg_content[host], 8), gpq(host));
         g_reg_cachei.dirty[host] = false;
     }
     for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
     {
-        if (!(xmm_spill & (1u << slot))) continue;
+        if (!((xmm_spill | xmm_used) & (1u << slot))) continue;
         const uint8_t encoded = encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
         for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
             instr->reg_cache_infos.needed_xmm[slot] = encoded;
         g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
+        if (!(xmm_spill & (1u << slot))) continue;
         emit_store_xmm_to_fpr(
             x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
         g_reg_cachei.xmm_dirty[slot] = false;
     }
     return true;
+}
+
+void use_cached_registers()
+{
+    for (const auto host : cache_registers)
+    {
+        if (!g_reg_cachei.last_access[host] || !g_reg_cachei.reg_content[host]) continue;
+        record_wrapper_input(host, g_reg_cachei.reg_content[host]);
+        g_reg_cachei.last_access[host] = g_recomp.dst;
+    }
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        if (!g_reg_cachei.xmm_last_access[slot]) continue;
+        const uint8_t encoded = encode_needed_xmm(g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
+        for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+            instr->reg_cache_infos.needed_xmm[slot] = encoded;
+        g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
+    }
 }
 
 void write_back_registers_for_call()
@@ -988,5 +1014,56 @@ void emit_match_cache_state_spills(const CacheStateSnapshot &target)
         emit_store_xmm_to_fpr(
             x86::xmm(xmm_cache_first + slot), g_reg_cachei.xmm_fpr[slot], g_reg_cachei.xmm_width[slot]);
     }
+}
+
+void retain_registers(const CacheStateSnapshot *annulled)
+{
+    // Entering the code between the last access and the branch only loads a clean register if something recorded that
+    // it's needed there. The slot might have undone that, unless the value was written back in front of it.
+    for (const auto host : cache_registers)
+    {
+        const auto *last = g_reg_cachei.last_access[host];
+        auto *value = g_reg_cachei.reg_content[host];
+        bool keep = last && value;
+        if (keep && annulled)
+            keep = annulled->last_access[host] && annulled->reg_content[host] == value &&
+                   (annulled->dirty[host] || annulled->last_access[host] == last);
+        if (!keep)
+        {
+            free_register_no_drop(host);
+            continue;
+        }
+        if (!g_reg_cachei.dirty[host]) continue;
+        record_wrapper_input(host, value);
+        g_reg_cachei.last_access[host] = g_recomp.dst;
+        assembler().mov(state_mem(value, 8), gpq(host));
+        g_reg_cachei.dirty[host] = false;
+    }
+
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        const auto *last = g_reg_cachei.xmm_last_access[slot];
+        const auto fpr = g_reg_cachei.xmm_fpr[slot];
+        const auto width = g_reg_cachei.xmm_width[slot];
+        bool keep = last != nullptr;
+        if (keep && annulled)
+            keep = annulled->xmm_last_access[slot] && annulled->xmm_fpr[slot] == fpr &&
+                   annulled->xmm_width[slot] == width &&
+                   (annulled->xmm_dirty[slot] || annulled->xmm_last_access[slot] == last);
+        if (!keep)
+        {
+            free_fpr_slot(slot);
+            continue;
+        }
+        if (!g_reg_cachei.xmm_dirty[slot]) continue;
+        const uint8_t encoded = encode_needed_xmm(fpr, width);
+        for (auto *instr = g_reg_cachei.xmm_last_access[slot] + 1; instr <= g_recomp.dst; ++instr)
+            instr->reg_cache_infos.needed_xmm[slot] = encoded;
+        g_reg_cachei.xmm_last_access[slot] = g_recomp.dst;
+        emit_store_xmm_to_fpr(x86::xmm(xmm_cache_first + slot), fpr, width);
+        g_reg_cachei.xmm_dirty[slot] = false;
+    }
+    g_reg_cachei.cop1_checked = false;
+    g_reg_cachei.cop1_checked_this_instr = false;
 }
 } // namespace Core::Dynarec
