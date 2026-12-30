@@ -118,7 +118,7 @@ static void invalidate_dma_page(uint32_t page, uint32_t first_word, uint32_t las
     }
 }
 
-static void invalidate_rom_dma_code(uint32_t dram_offset, uint32_t length)
+void invalidate_rdram_code(uint32_t dram_offset, uint32_t length)
 {
     const uint32_t end = dram_offset + length;
     while (dram_offset < end)
@@ -294,7 +294,7 @@ static uint32_t transfer_from_cart()
     if (!R4300::g_state.interpcore)
     {
         const uint32_t dram_offset = R4300::g_state.pi_register.pi_dram_addr_reg;
-        invalidate_rom_dma_code(
+        invalidate_rdram_code(
             dram_offset, clamp_dma_length(dram_offset, sizeof(R4300::g_state.rdram), dma_length(longueur)));
     }
 

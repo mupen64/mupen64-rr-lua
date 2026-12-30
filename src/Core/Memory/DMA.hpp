@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace Core::DMA
 {
 void pi_write();
@@ -14,4 +16,6 @@ void si_write();
 void si_read();
 void sp_write();
 void sp_read();
+// Marks compiled code in an RDRAM range as outdated.
+void invalidate_rdram_code(uint32_t dram_offset, uint32_t length);
 } // namespace Core::DMA

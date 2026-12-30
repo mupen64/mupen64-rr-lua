@@ -965,9 +965,14 @@ int32_t init()
 
 static void update_MI_init_mode_reg()
 {
-    R4300::g_state.MI_register.init_length = R4300::g_state.MI_register.w_mi_init_mode_reg & 0x7F;
-    if (R4300::g_state.MI_register.w_mi_init_mode_reg & 0x80) R4300::g_state.MI_register.init_mode = 0;
-    if (R4300::g_state.MI_register.w_mi_init_mode_reg & 0x100) R4300::g_state.MI_register.init_mode = 1;
+    // Setting and clearing repeat mode at once has no effect. The length is only updated when setting it.
+    const uint32_t repeat_bits = R4300::g_state.MI_register.w_mi_init_mode_reg & 0x180;
+    if (repeat_bits == 0x80) R4300::g_state.MI_register.init_mode = 0;
+    if (repeat_bits == 0x100)
+    {
+        R4300::g_state.MI_register.init_mode = 1;
+        R4300::g_state.MI_register.init_length = R4300::g_state.MI_register.w_mi_init_mode_reg & 0x7F;
+    }
     if (R4300::g_state.MI_register.w_mi_init_mode_reg & 0x200) R4300::g_state.MI_register.ebus_test_mode = 0;
     if (R4300::g_state.MI_register.w_mi_init_mode_reg & 0x400) R4300::g_state.MI_register.ebus_test_mode = 1;
     if (R4300::g_state.MI_register.w_mi_init_mode_reg & 0x800)
@@ -1487,23 +1492,70 @@ void read_rdramFBd()
     read_rdramd();
 }
 
+// SP memory and PIF RAM ignore the access size of a store. The register is shifted to its byte lane and the whole word
+// gets overwritten.
+static uint32_t bus_word(uint32_t offset_mask)
+{
+    return R4300::g_state.word << (8 * (~R4300::g_state.address & offset_mask));
+}
+
+static void clear_repeat_mode()
+{
+    R4300::g_state.MI_register.init_mode = 0;
+    R4300::g_state.MI_register.mi_init_mode_reg &= ~0x80;
+}
+
+// In MI repeat mode, the next RDRAM write repeats the 8 bytes on the bus for up to 128 bytes, within a 2 KiB RDRAM row.
+// Returns whether it handled the store.
+// NOTE: Stores through the dynarec's RDRAM fast path skip this, but they are cached on hardware and don't reach the
+// bus. COMPAT: Cache writebacks should also use up repeat mode, but there is no cache emulation. SM64 and its decomp
+// hacks only enable repeat mode in the RDRAM setup of their boot code, which gets skipped.
+static bool repeat_store(uint64_t bus_value)
+{
+    constexpr uint32_t uncached_bit = 0x20000000;
+    constexpr uint32_t row_mask = 0x7FF;
+    const auto &mi = R4300::g_state.MI_register;
+    if (!mi.init_mode || !(R4300::g_state.address & uncached_bit)) [[likely]]
+        return false;
+
+    const uint32_t start = R4300::g_state.address & 0xFFFFFF;
+    const uint32_t end = (start & ~7u) + mi.init_length + 1;
+    clear_repeat_mode();
+    for (uint32_t i = start; i < end; ++i)
+    {
+        const uint32_t offset = (start & ~row_mask) | (i & row_mask);
+        R4300::g_state.rdramb[offset ^ S8] = static_cast<uint8_t>(bus_value >> (8 * (~i & 7)));
+    }
+    if (!R4300::g_state.interpcore) DMA::invalidate_rdram_code(start & ~row_mask, row_mask + 1);
+    return true;
+}
+
+static uint64_t repeated_word(uint32_t word)
+{
+    return (static_cast<uint64_t>(word) << 32) | word;
+}
+
 void write_rdram()
 {
+    if (repeat_store(repeated_word(R4300::g_state.word))) return;
     *((uint32_t *)(R4300::g_state.rdramb + (R4300::g_state.address & 0xFFFFFF))) = R4300::g_state.word;
 }
 
 void write_rdramb()
 {
+    if (repeat_store(repeated_word(bus_word(3)))) return;
     *((R4300::g_state.rdramb + ((R4300::g_state.address & 0xFFFFFF) ^ S8))) = R4300::g_state.byte;
 }
 
 void write_rdramh()
 {
+    if (repeat_store(repeated_word(bus_word(2)))) return;
     *(uint16_t *)((R4300::g_state.rdramb + ((R4300::g_state.address & 0xFFFFFF) ^ S16))) = R4300::g_state.hword;
 }
 
 void write_rdramd()
 {
+    if (repeat_store(R4300::g_state.dword)) return;
     *((uint32_t *)(R4300::g_state.rdramb + (R4300::g_state.address & 0xFFFFFF))) = R4300::g_state.dword >> 32;
     *((uint32_t *)(R4300::g_state.rdramb + (R4300::g_state.address & 0xFFFFFF) + 4)) =
         R4300::g_state.dword & 0xFFFFFFFF;
@@ -1615,23 +1667,27 @@ void read_rdramregd()
 
 void write_rdramreg()
 {
+    clear_repeat_mode();
     *R4300::g_state.memory.readrdramreg[address_low()] = R4300::g_state.word;
 }
 
 void write_rdramregb()
 {
+    clear_repeat_mode();
     *((unsigned char *)R4300::g_state.memory.readrdramreg[address_low() & 0xfffc] + ((address_low() & 3) ^ S8)) =
         R4300::g_state.byte;
 }
 
 void write_rdramregh()
 {
+    clear_repeat_mode();
     *((uint16_t *)((unsigned char *)R4300::g_state.memory.readrdramreg[address_low() & 0xfffc] +
                    ((address_low() & 3) ^ S16))) = R4300::g_state.hword;
 }
 
 void write_rdramregd()
 {
+    clear_repeat_mode();
     *R4300::g_state.memory.readrdramreg[address_low()] = R4300::g_state.dword >> 32;
     *R4300::g_state.memory.readrdramreg[address_low() + 4] = R4300::g_state.dword & 0xFFFFFFFF;
 }
@@ -1641,13 +1697,6 @@ void write_rdramregd()
 static uint16_t rsp_mem_address()
 {
     return address_low() & 0x1FFF;
-}
-
-// SP memory and PIF RAM ignore the access size of a store. The register is shifted to its byte lane and the whole word
-// gets overwritten.
-static uint32_t bus_word(uint32_t offset_mask)
-{
-    return R4300::g_state.word << (8 * (~R4300::g_state.address & offset_mask));
 }
 
 // The boot code can overwrite itself. The interpreters check for that after every store, but the dynarec only detects
