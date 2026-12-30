@@ -2773,9 +2773,11 @@ static void emit_integer_store(MemorySize size)
         {
         case MemorySize::Byte:
             a.mov(state_mem(&R4300::g_state.byte, 1), value.r8());
+            a.mov(state_mem(&R4300::g_state.word, 4), value.r32());
             break;
         case MemorySize::Half:
             a.mov(state_mem(&R4300::g_state.hword, 2), value.r16());
+            a.mov(state_mem(&R4300::g_state.word, 4), value.r32());
             break;
         case MemorySize::Word:
             a.mov(state_mem(&R4300::g_state.word, 4), value.r32());

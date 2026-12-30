@@ -1163,6 +1163,7 @@ void SB()
     g_state.PC++;
     g_state.address = lsaddr();
     g_state.byte = (unsigned char)(lsrt() & 0xFF);
+    g_state.word = (uint32_t)lsrt();
     Memory::write_byte_in_memory();
     check_memory();
 }
@@ -1179,6 +1180,7 @@ void SH()
     }
     g_state.address = addr;
     g_state.hword = (uint16_t)(lsrt() & 0xFFFF);
+    g_state.word = (uint32_t)lsrt();
     Memory::write_hword_in_memory();
     check_memory();
 }
@@ -1220,6 +1222,7 @@ void SWL()
     case 3:
         g_state.address = lsaddr();
         g_state.byte = (unsigned char)(lsrt() >> 24);
+        g_state.word = g_state.byte;
         Memory::write_byte_in_memory();
         check_memory();
         break;

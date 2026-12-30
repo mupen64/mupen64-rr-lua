@@ -175,44 +175,27 @@ int32_t init()
     }
 
     // init RSP memory
-    R4300::g_state.readmem[0x8400] = read_rsp_mem;
-    R4300::g_state.readmem[0xa400] = read_rsp_mem;
-    R4300::g_state.readmemb[0x8400] = read_rsp_memb;
-    R4300::g_state.readmemb[0xa400] = read_rsp_memb;
-    R4300::g_state.readmemh[0x8400] = read_rsp_memh;
-    R4300::g_state.readmemh[0xa400] = read_rsp_memh;
-    R4300::g_state.readmemd[0x8400] = read_rsp_memd;
-    R4300::g_state.readmemd[0xa400] = read_rsp_memd;
-    R4300::g_state.writemem[0x8400] = write_rsp_mem;
-    R4300::g_state.writemem[0xa400] = write_rsp_mem;
-    R4300::g_state.writememb[0x8400] = write_rsp_memb;
-    R4300::g_state.writememb[0xa400] = write_rsp_memb;
-    R4300::g_state.writememh[0x8400] = write_rsp_memh;
-    R4300::g_state.writememh[0xa400] = write_rsp_memh;
-    R4300::g_state.writememd[0x8400] = write_rsp_memd;
-    R4300::g_state.writememd[0xa400] = write_rsp_memd;
+    for (i = 0; i < 4; i++)
+    {
+        R4300::g_state.readmem[0x8400 + i] = read_rsp_mem;
+        R4300::g_state.readmem[0xa400 + i] = read_rsp_mem;
+        R4300::g_state.readmemb[0x8400 + i] = read_rsp_memb;
+        R4300::g_state.readmemb[0xa400 + i] = read_rsp_memb;
+        R4300::g_state.readmemh[0x8400 + i] = read_rsp_memh;
+        R4300::g_state.readmemh[0xa400 + i] = read_rsp_memh;
+        R4300::g_state.readmemd[0x8400 + i] = read_rsp_memd;
+        R4300::g_state.readmemd[0xa400 + i] = read_rsp_memd;
+        R4300::g_state.writemem[0x8400 + i] = write_rsp_mem;
+        R4300::g_state.writemem[0xa400 + i] = write_rsp_mem;
+        R4300::g_state.writememb[0x8400 + i] = write_rsp_memb;
+        R4300::g_state.writememb[0xa400 + i] = write_rsp_memb;
+        R4300::g_state.writememh[0x8400 + i] = write_rsp_memh;
+        R4300::g_state.writememh[0xa400 + i] = write_rsp_memh;
+        R4300::g_state.writememd[0x8400 + i] = write_rsp_memd;
+        R4300::g_state.writememd[0xa400 + i] = write_rsp_memd;
+    }
     for (i = 0; i < (0x1000 / 4); i++) R4300::g_state.SP_DMEM[i] = 0;
     for (i = 0; i < (0x1000 / 4); i++) R4300::g_state.SP_IMEM[i] = 0;
-
-    for (i = 1; i < 0x4; i++)
-    {
-        R4300::g_state.readmem[0x8400 + i] = read_nothing;
-        R4300::g_state.readmem[0xa400 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8400 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa400 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8400 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa400 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8400 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa400 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8400 + i] = write_nothing;
-        R4300::g_state.writemem[0xa400 + i] = write_nothing;
-        R4300::g_state.writememb[0x8400 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa400 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8400 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa400 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8400 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa400 + i] = write_nothingd;
-    }
 
     // init RSP registers
     R4300::g_state.readmem[0x8404] = read_rsp_reg;
@@ -1654,6 +1637,13 @@ static uint16_t rsp_mem_address()
     return address_low() & 0x1FFF;
 }
 
+// SP memory and PIF RAM ignore the access size of a store. The register is shifted to its byte lane and the whole word
+// gets overwritten.
+static uint32_t bus_word(uint32_t offset_mask)
+{
+    return R4300::g_state.word << (8 * (~R4300::g_state.address & offset_mask));
+}
+
 void read_rsp_mem()
 {
     *R4300::g_state.rdword = *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address());
@@ -1682,18 +1672,17 @@ void write_rsp_mem()
 
 void write_rsp_memb()
 {
-    *(R4300::g_state.SP_DMEMb + (rsp_mem_address() ^ S8)) = R4300::g_state.byte;
+    *(uint32_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() & ~3)) = bus_word(3);
 }
 
 void write_rsp_memh()
 {
-    *(uint16_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() ^ S16)) = R4300::g_state.hword;
+    *(uint32_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() & ~3)) = bus_word(2);
 }
 
 void write_rsp_memd()
 {
     *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address()) = R4300::g_state.dword >> 32;
-    *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address() + 4) = R4300::g_state.dword & 0xFFFFFFFF;
 }
 
 void read_rsp_reg()
@@ -3376,11 +3365,17 @@ void read_pifd()
         std::byteswap(*((uint32_t *)(R4300::g_state.PIF_RAMb + ((R4300::g_state.address + 4) & 0x7FF) - 0x7C0)));
 }
 
-void write_pif()
+static bool is_pif_rom_address()
 {
-    *((uint32_t *)(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0)) =
-        std::byteswap(R4300::g_state.word);
-    if ((R4300::g_state.address & 0x7FF) == 0x7FC)
+    return (R4300::g_state.address & 0x7FF) < 0x7C0;
+}
+
+static void write_pif_word(uint32_t value)
+{
+    if (is_pif_rom_address()) return;
+    const uint32_t offset = (R4300::g_state.address & 0x7FC) - 0x7C0;
+    *(uint32_t *)(R4300::g_state.PIF_RAMb + offset) = std::byteswap(value);
+    if (offset == 0x3C)
     {
         if (R4300::g_state.PIF_RAMb[0x3F] == 0x08)
         {
@@ -3391,43 +3386,26 @@ void write_pif()
         else
             Pif::update_write();
     }
+}
+
+void write_pif()
+{
+    write_pif_word(R4300::g_state.word);
 }
 
 void write_pifb()
 {
-    *(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0) = R4300::g_state.byte;
-    if ((R4300::g_state.address & 0x7FF) == 0x7FF)
-    {
-        if (R4300::g_state.PIF_RAMb[0x3F] == 0x08)
-        {
-            R4300::g_state.PIF_RAMb[0x3F] = 0;
-            R4300::update_count();
-            Interrupt::add_interrupt_event(Interrupt::SI_INT, /*0x100*/ 0x900);
-        }
-        else
-            Pif::update_write();
-    }
+    write_pif_word(bus_word(3));
 }
 
 void write_pifh()
 {
-    *(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0) = R4300::g_state.hword >> 8;
-    *(R4300::g_state.PIF_RAMb + ((R4300::g_state.address + 1) & 0x7FF) - 0x7C0) = R4300::g_state.hword & 0xFF;
-    if ((R4300::g_state.address & 0x7FF) == 0x7FE)
-    {
-        if (R4300::g_state.PIF_RAMb[0x3F] == 0x08)
-        {
-            R4300::g_state.PIF_RAMb[0x3F] = 0;
-            R4300::update_count();
-            Interrupt::add_interrupt_event(Interrupt::SI_INT, /*0x100*/ 0x900);
-        }
-        else
-            Pif::update_write();
-    }
+    write_pif_word(bus_word(2));
 }
 
 void write_pifd()
 {
+    if (is_pif_rom_address()) return;
     *((uint32_t *)(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0)) =
         std::byteswap((uint32_t)(R4300::g_state.dword >> 32));
     *((uint32_t *)(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0)) =

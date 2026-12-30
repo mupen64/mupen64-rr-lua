@@ -3049,6 +3049,7 @@ static void SB()
     g_state.address += 4;
     R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
     R4300::g_state.byte = (unsigned char)(R4300::irt() & 0xFF);
+    R4300::g_state.word = (uint32_t)R4300::irt();
     Memory::write_byte_in_memory();
 }
 
@@ -3063,6 +3064,7 @@ static void SH()
     g_state.address += 4;
     R4300::g_state.address = addr;
     R4300::g_state.hword = (uint16_t)(R4300::irt() & 0xFFFF);
+    R4300::g_state.word = (uint32_t)R4300::irt();
     Memory::write_hword_in_memory();
 }
 
@@ -3094,6 +3096,7 @@ static void SWL()
     case 3:
         R4300::g_state.address = R4300::translate64(R4300::iimmediate() + R4300::irs());
         R4300::g_state.byte = (unsigned char)(R4300::irt() >> 24);
+        R4300::g_state.word = R4300::g_state.byte;
         Memory::write_byte_in_memory();
         break;
     }

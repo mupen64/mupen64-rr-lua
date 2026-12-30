@@ -1228,7 +1228,7 @@ void emit_sb()
 #else
     free_all_registers();
     simplify_access();
-    emit(Inst::kIdMov, x86::cl, state_mem((unsigned char *)g_recomp.dst->f.i.rt, 1));
+    emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((int32_t)g_recomp.dst->f.i.immediate));
     mov_reg32_reg32(EBX, EAX);
@@ -1250,6 +1250,7 @@ void emit_sb()
     emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::ebx);
     emit(Inst::kIdMov, state_mem(&R4300::g_state.byte, 1), x86::cl);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.word, 4), x86::ecx);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)R4300::g_state.writememb, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
@@ -1297,7 +1298,7 @@ void emit_sh()
 #else
     free_all_registers();
     simplify_access();
-    emit(Inst::kIdMov, x86::cx, state_mem((uint16_t *)g_recomp.dst->f.i.rt, 2));
+    emit(Inst::kIdMov, x86::ecx, state_mem((uint32_t *)g_recomp.dst->f.i.rt, 4));
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.i.rs, 4));
     emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((int32_t)g_recomp.dst->f.i.immediate));
     mov_reg32_reg32(EBX, EAX);
@@ -1319,6 +1320,7 @@ void emit_sh()
     emit(Inst::kIdMov, state_mem(&R4300::g_state.PC, 4), (uint32_t)(g_recomp.dst + 1));
     emit(Inst::kIdMov, state_mem(&R4300::g_state.address, 4), x86::ebx);
     emit(Inst::kIdMov, state_mem(&R4300::g_state.hword, 2), x86::cx);
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.word, 4), x86::ecx);
     emit(Inst::kIdShr, x86::ebx, 16);
     emit(Inst::kIdMov, x86::ebx, x86::dword_ptr_abs((uint32_t)R4300::g_state.writememh, x86::ebx, 2));
     emit(Inst::kIdCall, x86::ebx);
