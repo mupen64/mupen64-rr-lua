@@ -8,13 +8,13 @@
 
 #include <algorithm>
 #include <cstring>
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 #include <Common/IOUtils.hpp>
-#include <Common.Views/LuaHelpers.hpp>
 
 #include "Main.hpp"
 
@@ -22,48 +22,42 @@ namespace LuaCore::Clipboard
 {
 const std::vector<std::pair<std::string, int32_t>> KNOWN_TYPES = {{"text", CF_UNICODETEXT}};
 
-static int32_t validate_type(lua_State *L, const std::string &type)
+static int32_t validate_type(const std::string &type)
 {
     const auto it = std::ranges::find_if(KNOWN_TYPES, [&](const auto &pair) { return pair.first == type; });
     if (it == KNOWN_TYPES.end())
     {
-        luaL_error(L, "Unknown clipboard type: %s", type.c_str());
+        throw sol::error("Unknown clipboard type: " + type);
     }
     return it->second;
 }
 
-static int get(lua_State *L)
+static sol::optional<std::string> get(const std::string &type)
 {
-    const auto type = luaL_checkstlstring(L, 1);
-
-    const int32_t clipboard_type = validate_type(L, type);
+    const int32_t clipboard_type = validate_type(type);
 
     if (!IsClipboardFormatAvailable(clipboard_type))
     {
-        lua_pushnil(L);
-        return 1;
+        return sol::nullopt;
     }
 
     if (!OpenClipboard(nullptr))
     {
-        lua_pushnil(L);
-        return 1;
+        return sol::nullopt;
     }
 
     const HANDLE data = GetClipboardData(clipboard_type);
     if (!data)
     {
         CloseClipboard();
-        lua_pushnil(L);
-        return 1;
+        return sol::nullopt;
     }
 
     const void *cb_data = GlobalLock(data);
     if (!cb_data)
     {
         CloseClipboard();
-        lua_pushnil(L);
-        return 1;
+        return sol::nullopt;
     }
 
     const std::wstring_view buffer(static_cast<const wchar_t *>(cb_data), GlobalSize(data) / sizeof(wchar_t));
@@ -73,11 +67,10 @@ static int get(lua_State *L)
     GlobalUnlock(data);
     CloseClipboard();
 
-    lua_pushlstring(L, text.data(), text.size());
-    return 1;
+    return text;
 }
 
-static int get_content_type(lua_State *L)
+static sol::optional<std::string> get_content_type()
 {
     for (const auto &[name, id] : KNOWN_TYPES)
     {
@@ -86,42 +79,35 @@ static int get_content_type(lua_State *L)
             continue;
         }
 
-        lua_pushstring(L, name.c_str());
-        return 1;
+        return name;
     }
 
-    lua_pushnil(L);
-    return 1;
+    return sol::nullopt;
 }
 
-static int set(lua_State *L)
+static bool set(const std::string &type, sol::stack_object value)
 {
-    const auto type = luaL_checkstlstring(L, 1);
+    const std::string text = check_string(value);
+    const int32_t clipboard_type = validate_type(type);
 
-    const int32_t clipboard_type = validate_type(L, type);
-
-    const auto text = luaL_checkstlstring(L, 2);
     const auto wide_text = IOUtils::to_wide_string(text);
     if (!text.empty() && wide_text.empty())
     {
-        lua_pushboolean(L, false);
-        return 1;
+        return false;
     }
 
     const size_t size = (wide_text.size() + 1) * sizeof(wchar_t);
     const HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE, size);
     if (!data)
     {
-        lua_pushboolean(L, false);
-        return 1;
+        return false;
     }
 
     void *buffer = GlobalLock(data);
     if (!buffer)
     {
         GlobalFree(data);
-        lua_pushboolean(L, false);
-        return 1;
+        return false;
     }
 
     std::memcpy(buffer, wide_text.c_str(), size);
@@ -130,37 +116,32 @@ static int set(lua_State *L)
     if (!OpenClipboard(g_main_ctx.hwnd))
     {
         GlobalFree(data);
-        lua_pushboolean(L, false);
-        return 1;
+        return false;
     }
 
     const bool success = EmptyClipboard() && SetClipboardData(clipboard_type, data);
     CloseClipboard();
 
     if (!success) GlobalFree(data);
-    lua_pushboolean(L, success);
-    return 1;
+    return success;
 }
 
-static int clear(lua_State *L)
+static bool clear()
 {
     if (!OpenClipboard(g_main_ctx.hwnd))
     {
-        lua_pushboolean(L, false);
-        return 1;
+        return false;
     }
 
     if (!EmptyClipboard())
     {
         CloseClipboard();
-        lua_pushboolean(L, false);
-        return 1;
+        return false;
     }
 
     CloseClipboard();
 
-    lua_pushboolean(L, true);
-    return 1;
+    return true;
 }
 
 } // namespace LuaCore::Clipboard

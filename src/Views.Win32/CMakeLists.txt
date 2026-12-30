@@ -42,6 +42,8 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "Main.hpp"
     "Locales.hpp"
     "lua/LuaTypes.hpp"
+    "lua/LuaCallback.hpp"
+    "lua/LuaValues.hpp"
     "lua/LuaRealm.hpp"
     "lua/LuaThread.hpp"
     "lua/LuaWindow.hpp"
@@ -51,6 +53,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/LuaRendererManager.hpp"
     "lua/LuaDialog.hpp"
     "lua/modules/AVI.hpp"
+    "lua/modules/Debugger.h"
     "lua/modules/Painter.hpp"
     "lua/modules/Emu.hpp"
     "lua/modules/Global.hpp"
@@ -159,6 +162,7 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     Mupen64RR_Core
     Mupen64RR_Views_Win32_Headers
     Lua::Lua
+    vendor::sol3_single
     spdlog::spdlog
     SDL3::SDL3
     nlohmann_json::nlohmann_json
@@ -199,6 +203,8 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
 
 target_compile_definitions(Mupen64RR_Views_Win32 PRIVATE
     "MINI_CASE_SENSITIVE"
+    SOL_ALL_SAFETIES_ON=1
+    SOL_STRINGS_ARE_NUMBERS=1
     "$<$<BOOL:${MUPEN64RR_NIGHTLY}>:NIGHTLY>"
 )
 

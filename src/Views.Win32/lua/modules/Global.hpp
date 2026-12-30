@@ -6,129 +6,71 @@
 
 #pragma once
 
-#include <lua.hpp>
-#include <Common.Views/LuaHelpers.hpp>
+#include <sol/sol.hpp>
+#include <string>
 
 #include "Main.hpp"
 #include <lua/LuaRealmManager.hpp>
 
 namespace LuaCore::Global
 {
-static int print(lua_State *L)
+static std::string inspect_value(sol::state_view lua, const sol::object &value, bool single_line)
 {
-    auto lua = LuaRealmManager::instance().get_by_state(L);
+    const sol::object inspector = lua["__mupeninspect"];
+    if (!inspector.is<sol::table>()) throw sol::error("__mupeninspect not in global scope");
 
-    const int nargs = lua_gettop(L);
+    const sol::object inspect = inspector.as<sol::table>()["inspect"];
+    if (!inspect.valid()) return "???";
+    const sol::protected_function call(inspect.lua_state(), inspect, sol::reference(sol::lua_nil));
+    const auto result = single_line ? call(value, lua.create_table_with("newline", "")) : call(value);
+    // lua_tolstring preserves Lua's number formatting for numeric results.
+    const char *inspected = lua_tolstring(lua.lua_state(), result.stack_index(), nullptr);
+    if (!inspected) return "???";
 
-    for (int i = 1; i <= nargs; i++)
+    std::string str(inspected);
+    // inspect quotes top-level strings. Keep the unquoted contents.
+    if (str.size() > 1 &&
+        ((str.front() == '"' && str.back() == '"') || (!single_line && str.front() == '\'' && str.back() == '\'')))
     {
-        lua_getglobal(L, "__mupeninspect");
-        if (!lua_istable(L, -1))
-        {
-            lua_pop(L, 1);
-            lua_pushstring(L, "__mupeninspect not in global scope");
-            lua_error(L);
-        }
-
-        lua_getfield(L, -1, "inspect");
-
-        lua_pushvalue(L, i);
-        lua_pcall(L, 1, 1, 0);
-
-        const char *inspected_value = lua_tostring(L, -1);
-        if (inspected_value)
-        {
-            auto str = std::string(inspected_value);
-
-            // inspect puts quotes around strings, even when they're not nested in a table. We want to remove those...
-            if (str.size() > 1 &&
-                ((str[0] == '"' && str[str.size() - 1] == '"') || (str[0] == '\'' && str[str.size() - 1] == '\'')))
-            {
-                str = str.substr(1, str.size() - 2);
-            }
-
-            lua->print(lua, str);
-        }
-        else
-        {
-            lua->print(lua, "???");
-        }
-        lua_pop(L, 2);
-
-        if (i < nargs) lua->print(lua, "\t");
+        str = str.substr(1, str.size() - 2);
     }
-
-    lua->print(lua, "\r\n");
-    return 0;
+    return str;
 }
 
-static int tostringexs(lua_State *L)
+static void print(sol::variadic_args args, sol::this_state state)
 {
-    auto lua = LuaRealmManager::instance().get_by_state(L);
-
-    const int nargs = lua_gettop(L);
-
-    std::string final_str;
-
-    for (int i = 1; i <= nargs; i++)
+    auto *realm = LuaRealmManager::instance().get_by_state(state);
+    for (size_t i = 0; i < args.size(); ++i)
     {
-        lua_getglobal(L, "__mupeninspect");
-        if (!lua_istable(L, -1))
-        {
-            lua_pop(L, 1);
-            lua_pushstring(L, "__mupeninspect not in global scope");
-            lua_error(L);
-        }
-
-        lua_getfield(L, -1, "inspect");
-
-        lua_pushvalue(L, i);
-
-        lua_newtable(L);
-        lua_pushstring(L, "");
-        lua_setfield(L, -2, "newline");
-
-        lua_pcall(L, 2, 1, 0);
-
-        const char *inspected_value = lua_tostring(L, -1);
-        if (inspected_value)
-        {
-            auto str = std::string(inspected_value);
-
-            // inspect puts quotes around strings, even when they're not nested in a table. We want to remove those...
-            if (str.size() > 1 && str[0] == '"' && str[str.size() - 1] == '"')
-            {
-                str = str.substr(1, str.size() - 2);
-            }
-
-            final_str += str;
-        }
-        else
-        {
-            final_str += "???";
-        }
-        lua_pop(L, 2);
-
-        if (i < nargs) final_str += "\t";
+        realm->print(realm, inspect_value(state, args[i], false));
+        if (i + 1 < args.size()) realm->print(realm, "\t");
     }
 
-    lua_pushstring(L, final_str.c_str());
-    return 1;
+    realm->print(realm, "\r\n");
 }
 
-static int StopScript(lua_State *L)
+static std::string tostringexs(sol::variadic_args args, sol::this_state state)
 {
-    luaL_error(L, "Stop requested");
-    return 0;
+    std::string output;
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+        output += inspect_value(state, args[i], true);
+        if (i + 1 < args.size()) output += "\t";
+    }
+    return output;
+}
+
+static void StopScript()
+{
+    throw sol::error("Stop requested");
 }
 
 // NOTE: The default os.exit implementation calls C++ destructors before closing the main window (WM_CLOSE +
 // WM_DESTROY), thereby ripping the program apart for the remaining section of time until the exit, which causes
 // extremely unpredictable crashes and an impossible program state. We therefore use our own softer os.exit.
-static int Exit(lua_State *L)
+static void Exit()
 {
     // FIXME: Exit-code and close params are ignored
     PostMessage(g_main_ctx.hwnd, WM_CLOSE, 0, 0);
-    return 0;
 }
 } // namespace LuaCore::Global

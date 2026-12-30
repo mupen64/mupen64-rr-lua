@@ -6,91 +6,72 @@
 
 #pragma once
 
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
 #include <lua/LuaRealmManager.hpp>
 
 #include "Main.hpp"
 
 namespace LuaCore::Joypad
 {
-static int lua_get_joypad(lua_State *L)
+static sol::table lua_get_joypad(sol::object port, sol::this_state state)
 {
-    int i = luaL_optinteger(L, 1, 1) - 1;
-    if (i < 0 || i >= 4)
+    const auto i = port.valid() ? port.as<lua_Integer>() : 1;
+    if (i < 1 || i > 4)
     {
-        luaL_error(L, "port: 1-4");
+        throw sol::error("port: 1-4");
     }
-    const auto buttons = g_main_ctx.last_controller_data[i].load();
-    lua_newtable(L);
-#define A(a, s)                                                                                                        \
-    lua_pushboolean(L, buttons.a);                                                                                     \
-    lua_setfield(L, -2, s)
-    A(dr, "right");
-    A(dl, "left");
-    A(dd, "down");
-    A(du, "up");
-    A(start, "start");
-    A(z, "Z");
-    A(b, "B");
-    A(a, "A");
-    A(cr, "Cright");
-    A(cl, "Cleft");
-    A(cd, "Cdown");
-    A(cu, "Cup");
-    A(r, "R");
-    A(l, "L");
-#undef A
-    lua_pushinteger(L, buttons.y);
-    lua_setfield(L, -2, "Y");
-    lua_pushinteger(L, buttons.x);
-    lua_setfield(L, -2, "X");
-    return 1;
+
+    const auto buttons = g_main_ctx.last_controller_data[i - 1].load();
+    sol::state_view lua(state);
+    return lua.create_table_with("right", static_cast<bool>(buttons.dr), "left", static_cast<bool>(buttons.dl), "down",
+        static_cast<bool>(buttons.dd), "up", static_cast<bool>(buttons.du), "start", static_cast<bool>(buttons.start),
+        "Z", static_cast<bool>(buttons.z), "B", static_cast<bool>(buttons.b), "A", static_cast<bool>(buttons.a),
+        "Cright", static_cast<bool>(buttons.cr), "Cleft", static_cast<bool>(buttons.cl), "Cdown",
+        static_cast<bool>(buttons.cd), "Cup", static_cast<bool>(buttons.cu), "R", static_cast<bool>(buttons.r), "L",
+        static_cast<bool>(buttons.l), "Y", static_cast<lua_Integer>(buttons.y), "X",
+        static_cast<lua_Integer>(buttons.x));
 }
 
-static int lua_set_joypad(lua_State *L)
+static sol::table lua_set_joypad(sol::object port_or_buttons, sol::optional<sol::table> buttons)
 {
-    int a_2 = 2;
-    int i;
-    if (lua_type(L, 1) == LUA_TTABLE)
+    lua_Integer port = 1;
+    sol::table values;
+    if (port_or_buttons.is<sol::table>())
     {
-        a_2 = 1;
-        i = 0;
+        values = port_or_buttons.as<sol::table>();
     }
     else
     {
-        i = luaL_optinteger(L, 1, 1) - 1;
+        if (port_or_buttons.valid()) port = port_or_buttons.as<lua_Integer>();
+        if (port < 1 || port > 4) throw sol::error("control: 1-4");
+        if (!buttons) throw sol::error("expected a controller table");
+        values = *buttons;
     }
-    if (i < 0 || i >= 4)
-    {
-        luaL_error(L, "control: 1-4");
-    }
-    lua_pushvalue(L, a_2);
-#define A(a, s)                                                                                                        \
-    lua_getfield(L, -1, s);                                                                                            \
-    LuaRealmManager::instance().new_controller_data[i].a = lua_toboolean(L, -1);                                       \
-    lua_pop(L, 1)
-    A(dr, "right");
-    A(dl, "left");
-    A(dd, "down");
-    A(du, "up");
-    A(start, "start");
-    A(z, "Z");
-    A(b, "B");
-    A(a, "A");
-    A(cr, "Cright");
-    A(cl, "Cleft");
-    A(cd, "Cdown");
-    A(cu, "Cup");
-    A(r, "R");
-    A(l, "L");
-    lua_getfield(L, -1, "Y");
-    LuaRealmManager::instance().new_controller_data[i].y = lua_tointeger(L, -1);
-    lua_pop(L, 1);
-    lua_getfield(L, -1, "X");
-    LuaRealmManager::instance().new_controller_data[i].x = lua_tointeger(L, -1);
-    lua_pop(L, 1);
-    LuaRealmManager::instance().overwrite_controller_data[i] = true;
-#undef A
-    return 1;
+
+    auto &manager = LuaRealmManager::instance();
+    auto &data = manager.new_controller_data[port - 1];
+    const auto pressed = [&](const char *key) {
+        const sol::object value = values[key];
+        return LuaCore::truthy(value);
+    };
+    data.dr = pressed("right");
+    data.dl = pressed("left");
+    data.dd = pressed("down");
+    data.du = pressed("up");
+    data.start = pressed("start");
+    data.z = pressed("Z");
+    data.b = pressed("B");
+    data.a = pressed("A");
+    data.cr = pressed("Cright");
+    data.cl = pressed("Cleft");
+    data.cd = pressed("Cdown");
+    data.cu = pressed("Cup");
+    data.r = pressed("R");
+    data.l = pressed("L");
+    data.y = values.get<sol::optional<lua_Integer>>("Y").value_or(0);
+    data.x = values.get<sol::optional<lua_Integer>>("X").value_or(0);
+    manager.overwrite_controller_data[port - 1] = true;
+    return values;
 }
 } // namespace LuaCore::Joypad

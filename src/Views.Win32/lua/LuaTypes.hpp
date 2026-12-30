@@ -9,10 +9,3 @@
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/LuaEventArgs.hpp>
 #include <Common.Views/LuaHints.hpp>
-
-struct ActionParamMeta
-{
-    uintptr_t *validator{};
-    uintptr_t *get_initial_value{};
-    uintptr_t *get_hints{};
-};

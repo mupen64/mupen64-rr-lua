@@ -275,6 +275,12 @@ if(MSVC)
 
     # Enable UTF-8 in Windows-adjacent APIs where possible
     add_compile_options(/utf-8)
+
+    # Lua raises errors by unwinding out of its extern "C" functions, but CMake's default of /EHsc makes the compiler
+    # assume that those never unwind. The resulting unwind tables are wrong for calls into Lua, so that an invalid
+    # argument passed to a function bound with sol can terminate the program.
+    # This applies to all targets because they share a precompiled header.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHs>" "$<$<COMPILE_LANGUAGE:CXX>:/EHc->")
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i[346]86|x86_64|AMD64|amd64|x64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^GNU$|Clang$")

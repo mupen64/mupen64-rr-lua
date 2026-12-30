@@ -6,7 +6,10 @@
 
 #pragma once
 
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
+#include <string>
+#include <vector>
 
 #include <Common.Views/Messenger.hpp>
 #include <Common.Views/Messages.hpp>
@@ -16,201 +19,105 @@
 
 namespace LuaCore::Movie
 {
-static int play(lua_State *L)
+static lua_Integer play(sol::stack_object filename)
 {
-    const char *path = lua_tostring(L, 1);
-    if (!path)
-    {
-        lua_pushinteger(L, static_cast<lua_Integer>(Core::CoreResult::VCR_BadFile));
-        return 1;
-    }
+    // Preserve Lua's legacy string conversion for numeric arguments.
+    const char *path = lua_tolstring(filename.lua_state(), filename.stack_index(), nullptr);
+    if (!path) return static_cast<lua_Integer>(Core::CoreResult::VCR_BadFile);
 
     g_config.core.vcr_readonly = true;
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
-    ThreadPool::submit_task([=] { g_main_ctx.core_ctx->vcr_start_playback(path); });
+    ThreadPool::submit_task([path = std::string(path)] { g_main_ctx.core_ctx->vcr_start_playback(path); });
 
-    lua_pushinteger(L, static_cast<lua_Integer>(Core::CoreResult::Res_Ok));
-    return 1;
+    return static_cast<lua_Integer>(Core::CoreResult::Res_Ok);
 }
 
-static int stop(lua_State *L)
+static lua_Integer stop()
 {
-    const auto result = g_main_ctx.core_ctx->vcr_stop_all();
-    lua_pushinteger(L, static_cast<lua_Integer>(result));
-    return 1;
+    return static_cast<lua_Integer>(g_main_ctx.core_ctx->vcr_stop_all());
 }
 
-static int GetMovieFilename(lua_State *L)
+static std::string GetMovieFilename()
 {
     if (g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Idle)
     {
-        luaL_error(L, "No movie is currently playing");
-        lua_pushstring(L, "");
+        throw sol::error("No movie is currently playing");
     }
-    else
-    {
-        lua_pushstring(L, g_main_ctx.core_ctx->vcr_get_path().string().c_str());
-    }
-    return 1;
+    return g_main_ctx.core_ctx->vcr_get_path().string();
 }
 
-static int GetVCRReadOnly(lua_State *L)
+static bool GetVCRReadOnly()
 {
-    lua_pushboolean(L, g_config.core.vcr_readonly);
-    return 1;
+    return g_config.core.vcr_readonly;
 }
 
-static int SetVCRReadOnly(lua_State *L)
+static void SetVCRReadOnly(sol::object value)
 {
-    g_config.core.vcr_readonly = lua_toboolean(L, 1);
+    g_config.core.vcr_readonly = LuaCore::truthy(value);
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
-    return 0;
 }
 
-static int begin_seek(lua_State *L)
+static lua_Integer begin_seek(sol::stack_object value, sol::object pause)
 {
-    auto str = std::string(lua_tostring(L, 1));
-    bool pause_at_end = lua_toboolean(L, 2);
-
-    lua_pushinteger(L, static_cast<int32_t>(g_main_ctx.core_ctx->vcr_begin_seek(str, pause_at_end)));
-    return 1;
+    const auto *target = check_string(value);
+    const bool pause_at_end = truthy(pause);
+    return static_cast<lua_Integer>(g_main_ctx.core_ctx->vcr_begin_seek(target, pause_at_end));
 }
 
-static int stop_seek(lua_State *)
+static void stop_seek()
 {
     g_main_ctx.core_ctx->vcr_stop_seek();
-    return 0;
 }
 
-static int is_seeking(lua_State *L)
+static bool is_seeking()
 {
-    lua_pushboolean(L, g_main_ctx.core_ctx->vcr_is_seeking());
-    return 1;
+    return g_main_ctx.core_ctx->vcr_is_seeking();
 }
 
-static int get_seek_completion(lua_State *L)
+static sol::table get_seek_completion(sol::this_state state)
 {
     const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
-
-    lua_newtable(L);
-    lua_pushinteger(L, info.current_sample);
-    lua_rawseti(L, -2, 1);
-    lua_pushinteger(L, info.seek_target_sample);
-    lua_rawseti(L, -2, 2);
-
-    return 1;
+    sol::state_view lua(state);
+    // Without an active seek, the target is SIZE_MAX, which scripts see as -1.
+    return lua.create_table_with(
+        1, static_cast<lua_Integer>(info.current_sample), 2, static_cast<lua_Integer>(info.seek_target_sample));
 }
 
 /**
- * Begins a warp modify operation.
- *
- * Accepts a table of inputs as:
- *
- * {
- *   {A = true, B = true, Z = true },
- *   {A = true, B = true, Start = true },
- * }
- *
- * Inputs which are not specified stay at their default value, 0.
- *
- * \param L
- * \return
+ * Begins a warp modify operation with a table of inputs, each of which is a table of buttons and stick axes.
+ * Unspecified inputs default to zero.
  */
-static int begin_warp_modify(lua_State *L)
+static lua_Integer begin_warp_modify(const sol::object &samples)
 {
     std::vector<Core::CoreButtons> inputs;
-
-    luaL_checktype(L, 1, LUA_TTABLE);
-    lua_pushnil(L);
-    while (lua_next(L, 1))
+    for (const auto &[key, sample] : check_table(samples))
     {
-        luaL_checktype(L, -1, LUA_TTABLE);
-        lua_pushnil(L);
+        const auto values = check_table(sample);
+        const auto pressed = [&](const char *name) {
+            const sol::object value = values.raw_get<sol::object>(name);
+            return LuaCore::truthy(value);
+        };
         Core::CoreButtons buttons{};
-        while (lua_next(L, -2))
-        {
-            std::string key = lua_tostring(L, -2);
-            if (lua_toboolean(L, -1))
-            {
-                if (key == "right")
-                {
-                    buttons.dr = 1;
-                }
-                else if (key == "left")
-                {
-                    buttons.dl = 1;
-                }
-                else if (key == "down")
-                {
-                    buttons.dd = 1;
-                }
-                else if (key == "up")
-                {
-                    buttons.du = 1;
-                }
-                else if (key == "start")
-                {
-                    buttons.start = 1;
-                }
-                else if (key == "Z")
-                {
-                    buttons.z = 1;
-                }
-                else if (key == "B")
-                {
-                    buttons.b = 1;
-                }
-                else if (key == "A")
-                {
-                    buttons.a = 1;
-                }
-                else if (key == "Cright")
-                {
-                    buttons.cr = 1;
-                }
-                else if (key == "Cleft")
-                {
-                    buttons.cl = 1;
-                }
-                else if (key == "Cdown")
-                {
-                    buttons.cd = 1;
-                }
-                else if (key == "Cup")
-                {
-                    buttons.cu = 1;
-                }
-                else if (key == "R")
-                {
-                    buttons.r = 1;
-                }
-                else if (key == "L")
-                {
-                    buttons.l = 1;
-                }
-            }
-            if (lua_tointeger(L, -1))
-            {
-                auto value = luaL_checkinteger(L, -1);
-                // COMPAT: These are mismatched.
-                if (key == "X")
-                {
-                    buttons.y = value;
-                }
-                if (key == "Y")
-                {
-                    buttons.x = value;
-                }
-            }
-            lua_pop(L, 1);
-        }
+        buttons.dr = pressed("right");
+        buttons.dl = pressed("left");
+        buttons.dd = pressed("down");
+        buttons.du = pressed("up");
+        buttons.start = pressed("start");
+        buttons.z = pressed("Z");
+        buttons.b = pressed("B");
+        buttons.a = pressed("A");
+        buttons.cr = pressed("Cright");
+        buttons.cl = pressed("Cleft");
+        buttons.cd = pressed("Cdown");
+        buttons.cu = pressed("Cup");
+        buttons.r = pressed("R");
+        buttons.l = pressed("L");
+        // COMPAT: These are mismatched.
+        buttons.y = values.raw_get<sol::optional<lua_Integer>>("X").value_or(0);
+        buttons.x = values.raw_get<sol::optional<lua_Integer>>("Y").value_or(0);
         inputs.push_back(buttons);
-        lua_pop(L, 1);
     }
 
-    auto result = g_main_ctx.core_ctx->vcr_begin_warp_modify(inputs);
-
-    lua_pushinteger(L, static_cast<int32_t>(result));
-    return 1;
+    return static_cast<lua_Integer>(g_main_ctx.core_ctx->vcr_begin_warp_modify(inputs));
 }
 } // namespace LuaCore::Movie
