@@ -278,6 +278,10 @@ void pi_write()
     return;
 }
 
+// COMPAT: SP DMAs finish instantly and only copy a single row. On hardware they take time, honor the count and skip
+// fields, align the length and addresses to 8 bytes, wrap around within DMEM/IMEM and advance the address registers.
+// Fixing this would change timing and memory contents, which might desync existing movies.
+// (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/rsp/rsp_core.c#L39-L94)
 void sp_write()
 {
     const uint32_t sp_offset = R4300::g_state.sp_register.sp_mem_addr_reg & 0xFFF;

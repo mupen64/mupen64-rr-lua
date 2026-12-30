@@ -152,6 +152,9 @@ int32_t before_event(uint32_t evt1, uint32_t evt2, int32_t type2)
         }
         else
         {
+            // COMPAT: Events up to 0x10000000 cycles in the past count as due. Writing a value slightly behind Count to
+            // Compare therefore raises the timer interrupt right away, while on hardware it's raised only after Count
+            // wraps around. Fixing this would change the interrupt order, which might desync existing movies.
             if ((R4300::Count() - evt2) < 0x10000000)
             {
                 switch (type2)
