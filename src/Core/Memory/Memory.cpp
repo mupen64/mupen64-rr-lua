@@ -1648,96 +1648,53 @@ void write_rdramregd()
     *R4300::g_state.memory.readrdramreg[address_low() + 4] = R4300::g_state.dword & 0xFFFFFFFF;
 }
 
+// DMEM and IMEM are contiguous and mirrored every 0x2000 bytes.
+// (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/rsp/rsp_core.h#L109)
+static uint16_t rsp_mem_address()
+{
+    return address_low() & 0x1FFF;
+}
+
 void read_rsp_mem()
 {
-    if (address_low() < 0x1000)
-        *R4300::g_state.rdword = *((uint32_t *)(R4300::g_state.SP_DMEMb + (address_low())));
-    else if (address_low() < 0x2000)
-        *R4300::g_state.rdword = *((uint32_t *)(R4300::g_state.SP_IMEMb + (address_low() & 0xFFF)));
-    else
-        read_nomem();
+    *R4300::g_state.rdword = *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address());
 }
 
 void read_rsp_memb()
 {
-    if (address_low() < 0x1000)
-        *R4300::g_state.rdword = *(R4300::g_state.SP_DMEMb + (address_low() ^ S8));
-    else if (address_low() < 0x2000)
-        *R4300::g_state.rdword = *(R4300::g_state.SP_IMEMb + ((address_low() & 0xFFF) ^ S8));
-    else
-        read_nomemb();
+    *R4300::g_state.rdword = *(R4300::g_state.SP_DMEMb + (rsp_mem_address() ^ S8));
 }
 
 void read_rsp_memh()
 {
-    if (address_low() < 0x1000)
-        *R4300::g_state.rdword = *((uint16_t *)(R4300::g_state.SP_DMEMb + (address_low() ^ S16)));
-    else if (address_low() < 0x2000)
-        *R4300::g_state.rdword = *((uint16_t *)(R4300::g_state.SP_IMEMb + ((address_low() & 0xFFF) ^ S16)));
-    else
-        read_nomemh();
+    *R4300::g_state.rdword = *(uint16_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() ^ S16));
 }
 
 void read_rsp_memd()
 {
-    if (address_low() < 0x1000)
-    {
-        *R4300::g_state.rdword = ((uint64_t)(*(uint32_t *)(R4300::g_state.SP_DMEMb + (address_low()))) << 32) |
-                                 ((*(uint32_t *)(R4300::g_state.SP_DMEMb + (address_low()) + 4)));
-    }
-    else if (address_low() < 0x2000)
-    {
-        *R4300::g_state.rdword = ((uint64_t)(*(uint32_t *)(R4300::g_state.SP_IMEMb + (address_low() & 0xFFF))) << 32) |
-                                 ((*(uint32_t *)(R4300::g_state.SP_IMEMb + (address_low() & 0xFFF) + 4)));
-    }
-    else
-        read_nomemd();
+    *R4300::g_state.rdword = ((uint64_t)(*(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address())) << 32) |
+                             *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address() + 4);
 }
 
 void write_rsp_mem()
 {
-    if (address_low() < 0x1000)
-        *((uint32_t *)(R4300::g_state.SP_DMEMb + (address_low()))) = R4300::g_state.word;
-    else if (address_low() < 0x2000)
-        *((uint32_t *)(R4300::g_state.SP_IMEMb + (address_low() & 0xFFF))) = R4300::g_state.word;
-    else
-        write_nomem();
+    *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address()) = R4300::g_state.word;
 }
 
 void write_rsp_memb()
 {
-    if (address_low() < 0x1000)
-        *(R4300::g_state.SP_DMEMb + (address_low() ^ S8)) = R4300::g_state.byte;
-    else if (address_low() < 0x2000)
-        *(R4300::g_state.SP_IMEMb + ((address_low() & 0xFFF) ^ S8)) = R4300::g_state.byte;
-    else
-        write_nomemb();
+    *(R4300::g_state.SP_DMEMb + (rsp_mem_address() ^ S8)) = R4300::g_state.byte;
 }
 
 void write_rsp_memh()
 {
-    if (address_low() < 0x1000)
-        *((uint16_t *)(R4300::g_state.SP_DMEMb + (address_low() ^ S16))) = R4300::g_state.hword;
-    else if (address_low() < 0x2000)
-        *((uint16_t *)(R4300::g_state.SP_IMEMb + ((address_low() & 0xFFF) ^ S16))) = R4300::g_state.hword;
-    else
-        write_nomemh();
+    *(uint16_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() ^ S16)) = R4300::g_state.hword;
 }
 
 void write_rsp_memd()
 {
-    if (address_low() < 0x1000)
-    {
-        *((uint32_t *)(R4300::g_state.SP_DMEMb + address_low())) = R4300::g_state.dword >> 32;
-        *((uint32_t *)(R4300::g_state.SP_DMEMb + address_low() + 4)) = R4300::g_state.dword & 0xFFFFFFFF;
-    }
-    else if (address_low() < 0x2000)
-    {
-        *((uint32_t *)(R4300::g_state.SP_IMEMb + (address_low() & 0xFFF))) = R4300::g_state.dword >> 32;
-        *((uint32_t *)(R4300::g_state.SP_IMEMb + (address_low() & 0xFFF) + 4)) = R4300::g_state.dword & 0xFFFFFFFF;
-    }
-    else
-        read_nomemd();
+    *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address()) = R4300::g_state.dword >> 32;
+    *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address() + 4) = R4300::g_state.dword & 0xFFFFFFFF;
 }
 
 void read_rsp_reg()
