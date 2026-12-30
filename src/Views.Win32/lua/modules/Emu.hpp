@@ -110,8 +110,9 @@ static void subscribe(sol::main_protected_function callback, sol::object remove,
     env->register_or_unregister_function(static_cast<uint8_t>(key), std::move(callback), unregister);
 }
 
-static void Screenshot(const char *path)
+static void Screenshot(sol::stack_object value)
 {
+    const auto *path = check_string(value);
     LuaThread::on_ui([&] { PluginUtil::screenshot(path); });
 }
 
@@ -121,9 +122,10 @@ static bool IsMainWindowInForeground()
         [] { return GetForegroundWindow() == g_main_ctx.hwnd || GetActiveWindow() == g_main_ctx.hwnd; });
 }
 
-static sol::object LuaPlaySound(const std::string &path, sol::variadic_args args, sol::this_state state)
+static sol::object LuaPlaySound(sol::stack_object value, sol::variadic_args args, sol::this_state state)
 {
-    PlaySound(path.c_str(), NULL, SND_FILENAME | SND_ASYNC);
+    const auto *path = check_string(value);
+    PlaySound(path, NULL, SND_FILENAME | SND_ASYNC);
     if (args.size() == 0) return sol::make_object(state, path);
     return args[args.size() - 1];
 }

@@ -18,6 +18,7 @@
 #include <Common.Views/ActionManager.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
+#include <lua/LuaValues.hpp>
 #include <memory>
 #include <string>
 #include <utility>
@@ -70,9 +71,9 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
     LuaRealmManager::instance().add_realm(env);
 
     const auto fail = [&](const sol::protected_function_result &result) {
-        const sol::error error = result;
+        auto message = LuaCore::error_message(result);
         env->stop();
-        return std::unexpected(std::string(error.what()));
+        return std::unexpected(std::move(message));
     };
 
     m_l.open_libraries();

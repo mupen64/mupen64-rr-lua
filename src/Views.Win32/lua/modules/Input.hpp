@@ -289,10 +289,12 @@ static sol::table get_keys(sol::this_state state)
         oinp = inp
     end)
 */
-static sol::table GetKeyDifference(const sol::table &current, const sol::table &previous)
+static sol::table GetKeyDifference(const sol::object &current, const sol::object &previous_value)
 {
+    const auto previous = check_table(previous_value);
     auto difference = sol::state_view(previous.lua_state()).create_table();
-    for (const auto &[key, value] : current)
+    if (!current.valid()) return difference;
+    for (const auto &[key, value] : check_table(current))
     {
         const sol::object old_value = previous[key];
         if (!old_value.valid()) difference[key] = true;

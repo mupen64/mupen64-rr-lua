@@ -18,6 +18,7 @@
 #include <lua/LuaWindow.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
+#include <lua/LuaValues.hpp>
 #include <components/HotkeyTracker.hpp>
 #include <memory>
 #include <string>
@@ -171,7 +172,11 @@ bool LuaWindow::call(
     const auto count = callbacks->size();
     std::vector<sol::main_protected_function> snapshot;
     snapshot.reserve(count);
-    for (size_t i = 1; i <= count; ++i) snapshot.push_back(callbacks->raw_get<sol::main_protected_function>(i));
+    // Without an explicit handler, sol looks one up in _G. This runs outside a protected call, so a script's strict
+    // __index metamethod could raise an unprotected error there.
+    const sol::reference handler = sol::make_object(
+        L, &sol::c_call<decltype(&sol::default_traceback_error_handler), &sol::default_traceback_error_handler>);
+    for (size_t i = 1; i <= count; ++i) snapshot.emplace_back(L, callbacks->raw_get<sol::main_object>(i), handler);
 
     auto *previous = realm->active_renderer;
     realm->active_renderer = renderer ? renderer.get() : &realm->renderer;
@@ -181,8 +186,8 @@ bool LuaWindow::call(
         if (closed && key != LuaRealmManager::REG_CLOSED) break;
         const auto result = invoke(callback);
         if (result.valid()) continue;
-        const sol::error error = result;
-        const std::string message = *error.what() ? error.what() : "Lua window callback failed";
+        auto message = LuaCore::error_message(result);
+        if (message.empty()) message = "Lua window callback failed";
         realm->print(realm, message + "\r\n");
         g_view_logger->info("Lua error: {}", message);
         success = false;

@@ -9,6 +9,7 @@
 #include "Main.hpp"
 #include "lua/LuaTypes.hpp"
 #include "lua/LuaThread.hpp"
+#include "lua/LuaValues.hpp"
 #include "lua/LuaWindow.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -193,9 +194,9 @@ bool LuaRealmManager::call_by_key(const LuaRealm *realm, callback_key key, const
         const auto result = invoke(*fn);
         if (result.valid()) continue;
 
-        const sol::error error = result;
-        realm->print(realm, std::string(error.what()) + "\r\n");
-        g_view_logger->info("Lua error: {}", error.what());
+        const auto message = LuaCore::error_message(result);
+        realm->print(realm, message + "\r\n");
+        g_view_logger->info("Lua error: {}", message);
         return false;
     }
     return true;

@@ -42,4 +42,16 @@ inline const char *check_string(sol::stack_object value)
     if (!text) throw sol::error("expected a string");
     return text;
 }
+
+inline sol::table check_table(const sol::object &value)
+{
+    if (value.get_type() != sol::type::table) throw sol::error("expected a table");
+    return value.as<sol::table>();
+}
+
+inline std::string error_message(const sol::protected_function_result &result)
+{
+    const auto *text = lua_tostring(result.lua_state(), result.stack_index());
+    return text ? text : "Lua callback failed with a non-string error object";
+}
 } // namespace LuaCore

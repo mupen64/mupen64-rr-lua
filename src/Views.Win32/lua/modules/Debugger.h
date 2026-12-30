@@ -23,6 +23,7 @@ static Core::CoreBreakpointId add_breakpoint(sol::this_state state, lua_Integer 
     const auto id = g_main_ctx.core_ctx->dbg_add_breakpoint(address, [callback](const Core::CoreDbgCPUState &cpu) {
         if (callback.function.expired()) return;
         callback.invoke([&](LuaRealm &owner, const auto &fn) {
+            if (owner.is_stopping) return;
             sol::state_view lua(owner.l());
             (*fn)(lua.create_table_with("address", cpu.address, "opcode", cpu.opcode));
         });

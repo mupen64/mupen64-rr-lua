@@ -27,7 +27,7 @@ static auto make_callback(sol::main_protected_function handler)
     const LuaCallback callback{realm->weak_from_this(), fn};
     return [callback](const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &buf) {
         callback.invoke([&](LuaRealm &owner, const auto &fn) {
-            if (!owner.pending_callbacks.erase(fn)) return;
+            if (owner.is_stopping || !owner.pending_callbacks.erase(fn)) return;
             (*fn)(static_cast<lua_Integer>(info.result),
                 std::string_view(reinterpret_cast<const char *>(buf.data()), buf.size()));
         });
@@ -48,9 +48,9 @@ static void submit_file(const std::filesystem::path &path, std::string_view oper
 }
 
 static void do_file(
-    const std::string &filename, std::string_view operation, sol::main_protected_function handler, sol::object warnings)
+    sol::stack_object filename, std::string_view operation, sol::main_protected_function handler, sol::object warnings)
 {
-    submit_file(filename, operation, std::move(handler), std::move(warnings));
+    submit_file(check_string(filename), operation, std::move(handler), std::move(warnings));
 }
 
 static void do_slot(

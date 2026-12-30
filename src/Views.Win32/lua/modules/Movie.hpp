@@ -78,19 +78,21 @@ static sol::table get_seek_completion(sol::this_state state)
 {
     const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
     sol::state_view lua(state);
-    return lua.create_table_with(1, info.current_sample, 2, info.seek_target_sample);
+    // Without an active seek, the target is SIZE_MAX, which scripts see as -1.
+    return lua.create_table_with(
+        1, static_cast<lua_Integer>(info.current_sample), 2, static_cast<lua_Integer>(info.seek_target_sample));
 }
 
 /**
  * Begins a warp modify operation with a table of inputs, each of which is a table of buttons and stick axes.
  * Unspecified inputs default to zero.
  */
-static lua_Integer begin_warp_modify(const sol::table &samples)
+static lua_Integer begin_warp_modify(const sol::object &samples)
 {
     std::vector<Core::CoreButtons> inputs;
-    for (const auto &[key, sample] : samples)
+    for (const auto &[key, sample] : check_table(samples))
     {
-        const auto values = sample.as<sol::table>();
+        const auto values = check_table(sample);
         const auto pressed = [&](const char *name) {
             const sol::object value = values.raw_get<sol::object>(name);
             return LuaCore::truthy(value);

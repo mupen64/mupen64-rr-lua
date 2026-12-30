@@ -13,6 +13,8 @@
 
 // Only the Lua thread owns registry references. Native code can copy and destroy
 // these handles on any thread, including after deregistration or realm shutdown.
+// Callbacks still run while the realm is stopping, since atstop handlers can invoke the script's own actions.
+// Asynchronous events have to check is_stopping themselves.
 struct LuaCallback
 {
     std::weak_ptr<LuaRealm> owner;
@@ -22,7 +24,7 @@ struct LuaCallback
     {
         LuaThread::invoke_reentrant([&] {
             auto realm = owner.lock();
-            if (!realm || realm->is_stopping) return;
+            if (!realm) return;
             if (auto fn = function.lock()) call(*realm, fn);
         });
     }

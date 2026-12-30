@@ -9,6 +9,7 @@
 #include <Common.hpp>
 
 #include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -372,11 +373,7 @@ inline float narrow_number(lua_Number value)
     return static_cast<float>(value);
 }
 
-inline sol::table check_table(const sol::object &value)
-{
-    if (value.get_type() != sol::type::table) throw sol::error("expected a table");
-    return value.as<sol::table>();
-}
+using LuaCore::check_table;
 
 inline size_t raw_length(const sol::table &table)
 {
@@ -816,8 +813,9 @@ inline UINT32 intern_image(Painter *painter, const Image &image)
     return static_cast<UINT32>(painter->images.size() - 1);
 }
 
-inline std::vector<D2D1_POINT_2F> check_points(const sol::table &table)
+inline std::vector<D2D1_POINT_2F> check_points(const sol::object &value)
 {
+    const auto table = check_table(value);
     const size_t count = raw_length(table);
     if (count < 4 || (count & 1) != 0) throw sol::error("points must contain at least two x/y pairs");
 
