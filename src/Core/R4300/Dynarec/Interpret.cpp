@@ -134,8 +134,16 @@ void interpret_at_pc()
 static void resume()
 {
     const auto addr = static_cast<uint32_t>(current_instruction().addr);
+    auto *const block = g_state.runtime.block;
+    // Outdated code only keeps running until it leaves its page.
+    const bool leaves_page = !block || addr >> 12 != static_cast<uint32_t>(block->start) >> 12;
+    if (leaves_page && R4300::g_state.invalid_code[addr >> 12] && !R4300::g_state.skip_jump)
+    {
+        R4300::jump_to(addr);
+        return;
+    }
     // Stay in blocks that continue in other pages, whose own blocks might not have been compiled yet.
-    if (auto *block = g_state.runtime.block; block && R4300::is_local_address(*block, addr))
+    if (block && R4300::is_local_address(*block, addr))
     {
         const auto index = (addr - static_cast<uint32_t>(block->start)) / 4;
         if (index >= R4300::page_slots && block->compiled[index])

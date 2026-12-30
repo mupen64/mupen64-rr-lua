@@ -3982,6 +3982,30 @@ TEST_CASE("Code that runs into the next page sees changes to that page", "[dynar
     env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
 }
 
+TEST_CASE("Interpreted code sees changes to the page that it runs into", "[dynarec][page][smc]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t next_page = 0x80003000u;
+    constexpr uint32_t function = next_page - 4;
+    const uint32_t replacement = ADDIU(8, 8, 0x100);
+    std::vector<uint32_t> code = {
+        LUI(16, static_cast<uint16_t>(next_page >> 16)),
+        ORI(16, 16, static_cast<uint16_t>(next_page & 0xFFFF)),
+        LUI(17, static_cast<uint16_t>(replacement >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(replacement & 0xFFFF)),
+        JAL_OP(next_page),
+        NOP(),
+        JAL_OP(function),
+        NOP(),
+        SW(17, 0, 16),
+        // The first instruction gets interpreted, since the page has been invalidated as well.
+        JAL_OP(function),
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}, {function, {ADDIU(9, 9, 1), ADDIU(8, 8, 1), JR(31), NOP()}}});
+}
+
 TEST_CASE("x64 dynarec runs loops and functions across multiple pages", "[dynarec][page][count]")
 {
     CoreTestEnv env;
