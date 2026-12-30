@@ -23,7 +23,7 @@ using x86::gpq;
 
 namespace
 {
-constexpr int32_t max_liveness_slots = 1280;
+constexpr int32_t max_liveness_slots = R4300::max_block_slots;
 constexpr uint32_t all_gpr_mask = 0xFFFFFFFEu;
 
 struct RegisterCacheInternal
@@ -277,31 +277,15 @@ void clear_block_liveness()
     g_reg_cachei.liveness_end = 0;
 }
 
-void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start)
+void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end)
 {
     clear_block_liveness();
     if (!source || !block.block || start < 0 || start >= max_liveness_slots) return;
 
-    const auto length = static_cast<int32_t>((block.end - block.start) / 4);
-    const bool restricted = block.start == 0xa4000000 || block.start >= 0xc0000000 || block.end < 0x80000000;
-    const bool mapped = block.start >= 0xc0000000 || block.end < 0x80000000;
+    std::array<R4300::InstructionOpcode, max_liveness_slots> opcodes;
+    for (int32_t i = start; i < end; ++i)
+        opcodes[static_cast<size_t>(i)] = R4300::identify_opcode(static_cast<uint32_t>(source[i]));
 
-    std::array<R4300::InstructionOpcode, max_liveness_slots> opcodes{};
-    int32_t i = start;
-    int32_t finished = 0;
-    for (; finished != 2 && i < max_liveness_slots; ++i)
-    {
-        const auto op = R4300::identify_opcode(static_cast<uint32_t>(source[i]));
-        opcodes[static_cast<size_t>(i)] = op;
-
-        if (i >= length - 2 + (length >> 2)) finished = 2;
-        if (i >= (length - 1) && restricted) finished = 2;
-        if (op == R4300::InstructionOpcode::ERET || finished == 1) finished = 2;
-        if ((op == R4300::InstructionOpcode::J || op == R4300::InstructionOpcode::JR) && !(i >= (length - 1) && mapped))
-            finished = 1;
-    }
-
-    const int32_t end = i;
     uint32_t live = all_gpr_mask;
     auto gpr_bit = [](uint32_t reg) -> uint32_t { return reg ? (uint32_t{1} << reg) : 0u; };
 

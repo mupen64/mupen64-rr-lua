@@ -20,7 +20,7 @@ enum class FprWidth : uint8_t
 };
 
 void init_cache(R4300::precomp_instr *start);
-void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start);
+void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end);
 void clear_block_liveness();
 void record_entry_dirty_registers();
 void discard_loop_registers();

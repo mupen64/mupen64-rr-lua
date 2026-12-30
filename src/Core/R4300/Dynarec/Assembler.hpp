@@ -15,6 +15,8 @@ struct DynarecJump
 {
     uint32_t mi_addr;
     uint32_t pc_addr;
+    // Offset of the code that looks up the target again, or 0 if there is none yet.
+    uint32_t exit;
 };
 
 void init_jumps(void *block_table, int32_t count);

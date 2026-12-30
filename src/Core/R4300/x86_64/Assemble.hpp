@@ -94,7 +94,9 @@ void call_reg64(const asmjit::x86::Gp &reg);
 void mov_reg32_reg32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
 void call_shared_helper(const unsigned char *const *entry);
 
-void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_block &block, int32_t start);
+inline constexpr int32_t not_compiled_stub_size = 5;
+void analyze_block_coalesced_counts(
+    const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end);
 void clear_block_coalesced_counts();
 void begin_coalesced_instruction(R4300::precomp_instr &instruction);
 void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block *block);

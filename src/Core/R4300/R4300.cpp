@@ -91,7 +91,7 @@ static inline void check_memory()
         if (g_state.invalid_code[page] || g_state.blocks[page]->block[(address & 0xFFF) / 4].ops == NOTCOMPILED)
             continue;
 
-        g_state.invalid_code[page] = 1;
+        invalidate_page(page);
 #ifdef MUPEN64RR_ENABLE_DYNAREC
         Dynarec::invalidate_rdram_page(address);
 #endif
@@ -1726,18 +1726,23 @@ void NOTCOMPILED2()
     NOTCOMPILED();
 }
 
+// Both pages contain the same memory.
+static void sync_invalid_pages(uint32_t a, uint32_t b)
+{
+    if (g_state.invalid_code[a] && !g_state.invalid_code[b]) invalidate_page(b);
+    if (g_state.invalid_code[b] && !g_state.invalid_code[a]) invalidate_page(a);
+}
+
 static uint32_t update_invalid_addr(uint32_t addr)
 {
     if (addr >= 0x80000000 && addr < 0xa0000000)
     {
-        if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(addr + 0x20000000) >> 12] = 1;
-        if (g_state.invalid_code[(addr + 0x20000000) >> 12]) g_state.invalid_code[addr >> 12] = 1;
+        sync_invalid_pages(addr >> 12, (addr + 0x20000000) >> 12);
         return addr;
     }
     else if (addr >= 0xa0000000 && addr < 0xc0000000)
     {
-        if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(addr - 0x20000000) >> 12] = 1;
-        if (g_state.invalid_code[(addr - 0x20000000) >> 12]) g_state.invalid_code[addr >> 12] = 1;
+        sync_invalid_pages(addr >> 12, (addr - 0x20000000) >> 12);
         return addr;
     }
     else
@@ -1747,10 +1752,8 @@ static uint32_t update_invalid_addr(uint32_t addr)
         {
             uint32_t beg_paddr = paddr - (addr - (addr & ~0xFFF));
             update_invalid_addr(paddr);
-            if (g_state.invalid_code[(beg_paddr + 0x000) >> 12]) g_state.invalid_code[addr >> 12] = 1;
-            if (g_state.invalid_code[(beg_paddr + 0xFFC) >> 12]) g_state.invalid_code[addr >> 12] = 1;
-            if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(beg_paddr + 0x000) >> 12] = 1;
-            if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(beg_paddr + 0xFFC) >> 12] = 1;
+            // Pages are aligned, so this is a single one.
+            sync_invalid_pages(addr >> 12, beg_paddr >> 12);
         }
         return paddr;
     }
@@ -1769,16 +1772,7 @@ void jump_to_func()
     g_state.actual = g_state.blocks[addr >> 12];
     if (g_state.invalid_code[addr >> 12])
     {
-        if (!g_state.blocks[addr >> 12])
-        {
-            g_state.blocks[addr >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
-            g_state.actual = g_state.blocks[addr >> 12];
-            g_state.blocks[addr >> 12]->code = NULL;
-            g_state.blocks[addr >> 12]->block = NULL;
-            g_state.blocks[addr >> 12]->jumps_table = NULL;
-        }
-        g_state.blocks[addr >> 12]->start = addr & ~0xFFF;
-        g_state.blocks[addr >> 12]->end = (addr & ~0xFFF) + 0x1000;
+        g_state.actual = &get_or_create_block(addr);
         init_block(*g_state.actual);
     }
     g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);

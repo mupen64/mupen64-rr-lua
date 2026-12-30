@@ -15,6 +15,7 @@
 #include "Savestates.hpp"
 #include "Summercart.hpp"
 #include <Core.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
@@ -108,7 +109,7 @@ static void invalidate_dma_page(uint32_t page, uint32_t first_word, uint32_t las
     {
         if (instructions[word].ops != R4300::NOTCOMPILED)
         {
-            R4300::g_state.invalid_code[page] = 1;
+            R4300::invalidate_page(page);
 #ifdef MUPEN64RR_ENABLE_DYNAREC
             Dynarec::invalidate_rdram_page(page << 12);
 #endif

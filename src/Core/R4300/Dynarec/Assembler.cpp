@@ -49,7 +49,7 @@ void add_jump(uint32_t pc_addr, uint32_t mi_addr)
         jump_capacity += R4300::JUMP_TABLE_SIZE;
         jump_entries = static_cast<DynarecJump *>(std::realloc(jump_entries, jump_capacity * sizeof(DynarecJump)));
     }
-    jump_entries[jump_count++] = {mi_addr, pc_addr};
+    jump_entries[jump_count++] = {mi_addr, pc_addr, 0};
 }
 
 std::span<DynarecJump> jumps()

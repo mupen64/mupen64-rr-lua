@@ -171,6 +171,25 @@ void *malloc_exec(size_t size)
 #endif
 }
 
+void *reserve_exec(size_t size)
+{
+#ifdef _WIN32
+    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+#else
+    // Memory only gets allocated once it's used.
+    return malloc_exec(size);
+#endif
+}
+
+bool commit_exec(void *ptr, [[maybe_unused]] size_t size)
+{
+#ifdef _WIN32
+    return ptr && VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#else
+    return ptr != nullptr;
+#endif
+}
+
 void *realloc_exec(void *ptr, size_t oldsize, size_t newsize)
 {
     void *block = malloc_exec(newsize);

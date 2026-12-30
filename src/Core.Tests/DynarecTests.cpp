@@ -3656,14 +3656,16 @@ TEST_CASE("x64 dynarec matches the interpreters for random branchy code", "[dyna
 {
     CoreTestEnv env;
     constexpr uint32_t vector = 0x80000180u;
-    constexpr uint32_t callee_addr = 0x80002000u;
+    constexpr uint32_t callee_addr = 0x80006000u;
     const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
     const auto mtc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
     constexpr uint8_t count = 9, compare = 11, status = 12;
 
-    for (uint32_t seed = 1; seed <= 300u; ++seed)
+    for (uint32_t seed = 1; seed <= 600u; ++seed)
     {
         std::minstd_rand random{seed};
+        // Every other program runs across the end of a page.
+        const uint32_t base = seed <= 300u ? kEntryAddr : 0x80003000u - 4 * (16 + seed % 64);
         const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(random() >> 4) % limit; };
         const bool likely = seed % 2 != 0;     // Whether to include likely branches.
         const bool interrupts = seed % 3 != 0; // Whether to handle timer interrupts, instead of ignoring them.
@@ -3830,7 +3832,7 @@ TEST_CASE("x64 dynarec matches the interpreters for random branchy code", "[dyna
         // These contain Count, which only has to match in one of the interpreters.
         code.push_back(ADDU(21, 0, 0));
         code.push_back(ADDU(27, 0, 0));
-        append_halt(code, kEntryAddr);
+        append_halt(code, base);
 
         const std::vector<uint32_t> callee = {plain(), BEQ(gpr(), gpr(), 2), plain(), plain(), JR(31), plain()};
         const std::vector<uint32_t> handler = {
@@ -3848,7 +3850,9 @@ TEST_CASE("x64 dynarec matches the interpreters for random branchy code", "[dyna
             tcfg.initial_data[0].words.push_back(word);
 
         CAPTURE(seed);
-        env.verify_equivalent({{kEntryAddr, code}, {callee_addr, callee}, {vector, handler}}, tcfg);
+        std::vector<ProgramPlacement> programs = {{base, code}, {callee_addr, callee}, {vector, handler}};
+        if (base != kEntryAddr) programs.push_back({kEntryAddr, {J_OP(base), NOP()}});
+        env.verify_equivalent(programs, tcfg);
     }
 }
 
@@ -3888,6 +3892,176 @@ TEST_CASE("x64 dynarec loads the registers of a loop when entering it behind the
     tcfg.initial_reg[12] = 0x0BADF00D;
     tcfg.initial_reg[20] = 5;
     env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("Code that runs into the next page sees changes to that page", "[dynarec][page][smc]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80001FF8u;
+    constexpr uint32_t patched = 0x80002004u;
+
+    // The last page only gets entered by running into it, so nothing else compiles or protects it.
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        LUI(17, static_cast<uint16_t>(patched >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(patched & 0xFFFFu)),
+        LW(18, 0, 16),
+        ADDIU(20, 0, 3),
+        // loop:
+        JAL_OP(function),
+        NOP(),
+        SW(18, 0, 17), // Replaces the instruction in the next page.
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -5),
+        NOP(),
+    };
+    append_halt(entry, kEntryAddr);
+    const std::vector<uint32_t> code = {
+        ADDIU(8, 8, 1),
+        ADDIU(8, 8, 2),
+        ADDIU(8, 8, 4),
+        ADDIU(8, 8, 8), // Patched
+        JR(31),
+        NOP(),
+    };
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_data = {{0x80010000u, {ADDIU(8, 8, 256)}}};
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec runs loops and functions across multiple pages", "[dynarec][page][count]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80001FE0u;
+    constexpr uint32_t last_page = 0x80004000u;
+    constexpr size_t far_code = (last_page - function) / 4 + 5;
+
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        ADDIU(20, 0, 9),
+        // loop:
+        JAL_OP(function),
+        ANDI(4, 20, 3),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -4),
+        SW(8, 0, 16),
+    };
+    append_halt(entry, kEntryAddr);
+
+    std::vector<uint32_t> code = {
+        ADDIU(9, 0, 6),
+        // This loop starts in the first page, and ends in the second one.
+        ADDIU(8, 8, 1),
+        LW(10, 4, 16),
+        ADDU(10, 10, 8),
+        SW(10, 4, 16),
+        BEQ(9, 4, 2), // 0x1FF4
+        NOP(),
+        ADDIU(8, 8, 16), // 0x1FFC
+        ADDIU(9, 9, -1), // 0x2000
+        BGTZ(9, -9),
+        ADDIU(8, 8, 256),
+        BNE(4, 0, static_cast<int16_t>(far_code - 12)), // Leads to code behind the return.
+        ADDIU(8, 8, 3),
+        JR(31),
+        ADDIU(8, 8, 5),
+    };
+    code.resize(far_code);
+    code.insert(code.end(), {
+                                ADDIU(8, 8, 7),
+                                BEQ(8, 0, static_cast<int16_t>(-static_cast<int32_t>(far_code) - 2)),
+                                ADDIU(8, 8, 9),
+                                JR(31),
+                                ADDIU(8, 8, 11),
+                            });
+    for (const bool fast_memory : {true, false})
+    {
+        DynarecTestConfig tcfg;
+        tcfg.fast_memory = fast_memory;
+        env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec leaves outdated code when it branches into another page", "[dynarec][page][smc]")
+{
+    CoreTestEnv env;
+    // The code replaces an instruction in a later page of its own function, and then branches to it.
+    constexpr uint32_t function = 0x80002FE0u;
+    const uint32_t target = GENERATE(0x80003010u, 0x80004010u);
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        LUI(17, static_cast<uint16_t>(target >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(target & 0xFFFFu)),
+        ADDIU(20, 0, 4),
+        LW(18, 0, 16),
+        // loop:
+        JAL_OP(function),
+        ADDU(18, 18, 21),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -4),
+        ADDIU(21, 0, 1), // Changes the immediate of the next replacement.
+    };
+    append_halt(entry, kEntryAddr);
+    std::vector<uint32_t> code = {
+        ADDIU(8, 8, 1),
+        SW(18, 0, 17),
+        BEQ(0, 0, static_cast<int16_t>((target - (function + 12)) / 4)),
+        NOP(),
+        JR(31),
+        NOP(),
+    };
+    code.resize((target - function) / 4);
+    code.insert(code.end(), {ADDIU(8, 8, 2), JR(31), NOP()});
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_data = {{0x80010000u, {ADDIU(8, 8, 256)}}};
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
+}
+
+TEST_CASE("Code at the end of RDRAM stays in its page", "[dynarec][page]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x807FFFE8u;
+    std::vector<uint32_t> entry = {ADDIU(20, 0, 3), JAL_OP(function), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()};
+    append_halt(entry, kEntryAddr);
+    env.verify_equivalent({
+        {kEntryAddr, entry},
+        {function, {ADDIU(8, 0, 3), ADDIU(8, 8, -1), BNE(8, 0, -2), ADDIU(9, 9, 1), JR(31), ADDIU(9, 9, 16)}},
+    });
+}
+
+TEST_CASE("x64 dynarec compiles jumps behind direct links into another page", "[dynarec][page]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80003000u;
+    constexpr uint32_t lwl = mips_i(0x22, 16, 9, 0);
+
+    std::vector<uint32_t> entry = {
+        ADDIU(20, 0, 5),
+        LUI(16, 0x8001),
+        // loop:
+        SLTI(10, 20, 2),  // Only set in the last iteration, when the call is linked.
+        lwl,              // Interpreted, which makes this page the current one.
+        JAL_OP(function), // Doesn't change the current page once it's linked.
+        NOP(),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -6),
+        NOP(),
+    };
+    append_halt(entry, kEntryAddr);
+    const std::vector<uint32_t> code = {
+        BNE(10, 0, 3),
+        NOP(),
+        JR(31),
+        ADDIU(8, 8, 1),
+        J_OP(function + 4 * 7), // Gets compiled when the branch is taken for the first time.
+        ADDIU(8, 8, 16),
+        ADDIU(8, 8, 256),
+        JR(31),
+        ADDIU(8, 8, 4096),
+    };
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}});
 }
 
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")

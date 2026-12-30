@@ -60,6 +60,21 @@ struct RJumpInternal
 RJumpInternal g_rjumpi;
 } // namespace
 
+// Returns the block of an instruction that lies in a later page than the start of its block.
+static R4300::precomp_block *find_block_running_into_page(const R4300::precomp_instr *instruction)
+{
+    const auto page = static_cast<uint32_t>(instruction->addr) >> 12;
+    constexpr uint32_t max_pages = (R4300::max_block_slots + R4300::page_slots - 1) / R4300::page_slots;
+    for (uint32_t i = 1; i < max_pages && i <= page; ++i)
+    {
+        auto *block = R4300::g_state.blocks[page - i];
+        if (!block || !block->block || block->code_end <= block->end) continue;
+        const auto slots = static_cast<int32_t>((block->code_end - block->start) / 4) + R4300::block_end_slots;
+        if (instruction >= block->block + R4300::page_slots && instruction < block->block + slots) return block;
+    }
+    return nullptr;
+}
+
 void jump()
 {
     // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
@@ -70,7 +85,12 @@ void jump()
     // NOTCOMPILED stub, which triggers compilation for the selected instruction.
     R4300::precomp_block *block = R4300::g_state.blocks[R4300::g_state.PC->addr >> 12];
     R4300::precomp_instr *cur;
-    if (!block || !block->block)
+    if (auto *other = find_block_running_into_page(R4300::g_state.PC))
+    {
+        block = other;
+        cur = R4300::g_state.PC;
+    }
+    else if (!block || !block->block)
     {
         // Page has no live block: nothing to re-derive from, and no newer compilation means PC
         // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going

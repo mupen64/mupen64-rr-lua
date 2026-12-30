@@ -55,7 +55,7 @@ class DynarecAssemblerScope
 };
 
 void init_block_code(R4300::precomp_block &block, int32_t length, bool new_block);
-void begin_block(R4300::precomp_block &block, int32_t start, const int32_t *source);
+void begin_block(R4300::precomp_block &block, int32_t start, int32_t end, const int32_t *source);
 void begin_instruction(R4300::precomp_instr &instruction, uint32_t word);
 void begin_delay_slot_instruction();
 void emit_instruction(R4300::InstructionOpcode opcode);
@@ -69,6 +69,10 @@ void flush_registers();
 void free_blocks();
 void protect_rdram_page(uint32_t guest_addr);
 void invalidate_rdram_page(uint32_t guest_addr);
+#if defined(_M_X64) || defined(__x86_64__)
+/** Makes the jumps inside of an outdated block look up their targets again, instead of staying in the block. */
+void redirect_local_jumps(R4300::precomp_block &block);
+#endif
 void unprotect_all_rdram();
 
 void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block);

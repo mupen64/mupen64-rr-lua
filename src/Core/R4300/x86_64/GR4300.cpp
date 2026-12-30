@@ -6,6 +6,7 @@
 
 #include <Core.hpp>
 #include <Memory/Memory.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/Dynarec.hpp>
 #include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
@@ -408,11 +409,21 @@ static void resolve_and_link_out()
     g_codegeni.link_request.resolved_target = resolved;
 }
 
+static void enter_not_compiled()
+{
+    const auto addr = static_cast<uint32_t>(R4300::g_state.PC->addr);
+    // Outdated blocks don't get any new code. Looking up the address replaces them.
+    if (R4300::g_state.invalid_code[addr >> 12] && !R4300::g_state.skip_jump)
+        R4300::jump_to(addr);
+    else
+        R4300::NOTCOMPILED();
+}
+
 int32_t emit_not_compiled_stubs(R4300::precomp_instr *first, int32_t count)
 {
     if (count == 0) return 0;
 
-    constexpr int32_t stub_size = 5;
+    constexpr int32_t stub_size = not_compiled_stub_size;
     begin_asmjit_block();
     auto &a = assembler();
     const auto dispatch = code_label();
@@ -431,7 +442,7 @@ int32_t emit_not_compiled_stubs(R4300::precomp_instr *first, int32_t count)
     mov_reg64_imm64(x86::rcx, reinterpret_cast<uintptr_t>(first));
     a.add(x86::rax, x86::rcx);
     a.mov(state_mem(&R4300::g_state.PC, 8), x86::rax);
-    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(R4300::NOTCOMPILED));
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(enter_not_compiled));
     call_reg64(x86::rax);
     a.ud2();
     end_asmjit_block();
@@ -658,29 +669,15 @@ static x86::Mem fused_mem_operand(const CodegenInternal::FusedMemRun &run, int32
     return indexed_mem(rdram, x86::r10, size);
 }
 
-void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_block &block, int32_t start)
+void analyze_block_coalesced_counts(
+    const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end)
 {
     clear_block_coalesced_counts();
     g_codegeni.block_source = source;
     if (!g_params->cfg->is_compiled_jump_enabled || !source || !block.block) return;
 
-    const auto length = static_cast<int32_t>((block.end - block.start) / 4);
-    const bool restricted = block.start == 0xa4000000 || block.start >= 0xc0000000 || block.end < 0x80000000;
-    const bool mapped = block.start >= 0xc0000000 || block.end < 0x80000000;
-    if (restricted) return;
-
-    constexpr int32_t max_slots = 1280;
-    int32_t end = start;
-    int32_t finished = 0;
-    for (; finished != 2 && end < max_slots; ++end)
-    {
-        const auto op = R4300::identify_opcode(static_cast<uint32_t>(source[end]));
-        if (end >= length - 2 + (length >> 2)) finished = 2;
-        if (op == R4300::InstructionOpcode::ERET || finished == 1) finished = 2;
-        if ((op == R4300::InstructionOpcode::J || op == R4300::InstructionOpcode::JR) &&
-            !(end >= (length - 1) && mapped))
-            finished = 1;
-    }
+    // Mapped code and DMEM.
+    if (block.start < 0x80000000 || block.start >= 0xc0000000 || block.start == 0xa4000000) return;
 
     int32_t i = start;
     // Start runs only after a safe branch's delay slot so last_addr == run.start_addr is guaranteed
@@ -721,8 +718,9 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
                 const int16_t imm = static_cast<int16_t>(word & 0xFFFFu);
                 const uint32_t branch_addr = block.start + static_cast<uint32_t>(i * 4);
                 const uint32_t taken_addr = branch_addr + 4 + static_cast<uint32_t>(static_cast<int32_t>(imm) * 4);
-                // prepare_block converts branches at block.end - 4 into *_OUT regardless of target.
-                if (branch_addr == block.end - 4 || taken_addr < block.start || taken_addr >= block.end) break;
+                // prepare_block converts these into *_OUT.
+                if (!R4300::is_local_address(block, taken_addr) || !R4300::is_local_address(block, branch_addr + 4))
+                    break;
                 taken_targets.push_back(taken_addr);
                 last_branch_delay_idx = i + 1;
                 ++branch_count;
@@ -776,14 +774,14 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
 
     // Collect local branch targets and delay slots so fused memory runs never swallow a branch target
     // or a delay slot instruction.
-    std::vector<bool> blocked(static_cast<size_t>(std::max(0, length)), false);
-    for (int32_t idx = start; idx < std::min(end, length); ++idx)
+    std::vector<bool> blocked(static_cast<size_t>(end), false);
+    for (int32_t idx = start; idx < end; ++idx)
     {
         const auto word = static_cast<uint32_t>(source[idx]);
         const auto op = R4300::identify_opcode(word);
         if (is_branch_or_jump_opcode(op))
         {
-            if (idx + 1 < length) blocked[static_cast<size_t>(idx + 1)] = true;
+            if (idx + 1 < end) blocked[static_cast<size_t>(idx + 1)] = true;
             if (op != R4300::InstructionOpcode::J && op != R4300::InstructionOpcode::JAL &&
                 op != R4300::InstructionOpcode::JR && op != R4300::InstructionOpcode::JALR &&
                 op != R4300::InstructionOpcode::ERET)
@@ -791,10 +789,10 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
                 const int16_t imm = static_cast<int16_t>(word & 0xFFFFu);
                 const uint32_t branch_addr = block.start + static_cast<uint32_t>(idx * 4);
                 const uint32_t taken_addr = branch_addr + 4 + static_cast<uint32_t>(static_cast<int32_t>(imm) * 4);
-                if (taken_addr >= block.start && taken_addr < block.end)
+                if (R4300::is_local_address(block, taken_addr))
                 {
                     const auto target_idx = static_cast<int32_t>((taken_addr - block.start) / 4);
-                    if (target_idx >= 0 && target_idx < length) blocked[static_cast<size_t>(target_idx)] = true;
+                    if (target_idx < end) blocked[static_cast<size_t>(target_idx)] = true;
                 }
             }
         }
@@ -806,8 +804,7 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
         return false;
     };
 
-    const int32_t scan_end = std::min(end, length);
-    for (int32_t run_i = start; run_i < scan_end;)
+    for (int32_t run_i = start; run_i < end;)
     {
         const auto word0 = static_cast<uint32_t>(source[run_i]);
         const auto op0 = R4300::identify_opcode(word0);
@@ -828,7 +825,7 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
         int32_t max_end = (disp0 + sz0 + 3) & ~3;
         int32_t j = run_i + 1;
         bool stop_after = (is_fused_mem_load_opcode(op0) && static_cast<int32_t>((word0 >> 16) & 31u) == base_reg);
-        while (!stop_after && j < scan_end)
+        while (!stop_after && j < end)
         {
             const auto word = static_cast<uint32_t>(source[j]);
             const auto op = R4300::identify_opcode(word);
@@ -1281,7 +1278,8 @@ void emit_register_jump(bool returns_via_ra)
 
     // Code in DMEM can have been overwritten since the block was compiled, so always look it up again.
     const auto cross_page = code_label();
-    if (g_recomp.dst_block->start != 0xa4000000)
+    // The same goes for code in other pages, which can outlive the page that the block starts in.
+    if (g_recomp.dst_block->start != 0xa4000000 && g_recomp.dst->addr < g_recomp.dst_block->end)
     {
         mov_reg32_reg32(x86::rax, x86::rbx);
         a.shr(x86::eax, 12);
@@ -1456,7 +1454,7 @@ static std::optional<asmjit::Label> emit_shadow_push(uint32_t return_pc)
 {
     auto &a = assembler();
     // Only the caller's own block can link this continuation through its normal guest jump table.
-    if (return_pc >= g_recomp.dst_block->end) return {};
+    if (!R4300::is_local_address(*g_recomp.dst_block, return_pc)) return {};
 
     const auto stub = code_label();
     const auto base = reinterpret_cast<uintptr_t>(g_codegeni.shadow_returns.data());

@@ -102,6 +102,26 @@ static void emit_wrapper_loads(R4300::reg_cache_struct &info)
 
 constexpr auto jump_stub_reg = x86::rdx;
 
+static void leave_block()
+{
+    R4300::jump_to(static_cast<uint32_t>(R4300::g_state.PC->addr));
+}
+
+// NOTE: This can run inside of the write fault handler, so it must not allocate.
+void redirect_local_jumps(R4300::precomp_block &block)
+{
+    const auto *entries = static_cast<const DynarecJump *>(block.jumps_table);
+    for (int32_t i = 0; i < block.jumps_number; ++i)
+    {
+        const auto &jump = entries[i];
+        const auto target = jump.mi_addr < block.end
+                                ? static_cast<int32_t>((jump.mi_addr - block.start) / 4) * not_compiled_stub_size
+                                : static_cast<int32_t>(jump.exit);
+        const int32_t rel = target - static_cast<int32_t>(jump.pc_addr + 4);
+        std::memcpy(block.code + jump.pc_addr, &rel, sizeof(rel));
+    }
+}
+
 void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
 {
     const auto hot_start = static_cast<int32_t>(block->code_length);
@@ -133,6 +153,22 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
     };
     std::vector<JumpPatch> patches;
     patches.reserve(jumps().size());
+
+    // Targets in other pages need code for looking them up again. The others can use the stubs of the block.
+    std::unordered_map<uint32_t, uint32_t> exits;
+    for (auto &jump : jumps())
+    {
+        if (jump.mi_addr < block->end || jump.exit) continue;
+        const auto [it, inserted] = exits.emplace(jump.mi_addr, current_code_length());
+        if (inserted)
+        {
+            mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&dest[(jump.mi_addr - dest[0].addr) / 4]));
+            mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(leave_block));
+            call_reg64(x86::rax);
+            a.ud2();
+        }
+        jump.exit = it->second;
+    }
 
     // Revisit every jump in the block, since this fragment may have compiled the target of an older one.
     std::unordered_map<uint32_t, int32_t> inline_wrappers;

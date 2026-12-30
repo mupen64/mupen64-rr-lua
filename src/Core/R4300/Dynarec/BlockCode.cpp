@@ -8,6 +8,7 @@
 
 #include <Alloc.hpp>
 #include <Core.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/R4300.hpp>
 
@@ -60,8 +61,8 @@ bool handle_rdram_write_fault(uintptr_t fault_addr)
 
     g_rdram_protected[page_idx] = false;
     const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
-    R4300::g_state.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
-    R4300::g_state.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
+    R4300::invalidate_page((0x80000000u + page_offset) >> 12);
+    R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
     invalidate_jump_cache();
     return true;
 }
@@ -209,7 +210,8 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
         block.start, length, block.code_length, block.max_code_length));
 }
 
-void begin_block(R4300::precomp_block &block, int32_t start, const int32_t *source)
+void begin_block(
+    R4300::precomp_block &block, int32_t start, [[maybe_unused]] int32_t end, [[maybe_unused]] const int32_t *source)
 {
     g_recomp.dst_block = &block;
     g_state.assembler.code_length = block.code_length;
@@ -219,10 +221,8 @@ void begin_block(R4300::precomp_block &block, int32_t start, const int32_t *sour
     init_cache(block.block + start);
     begin_asmjit_block();
 #if defined(_M_X64) || defined(__x86_64__)
-    analyze_block_liveness(source, block, start);
-    analyze_block_coalesced_counts(source, block, start);
-#else
-    (void)source;
+    analyze_block_liveness(source, block, start, end);
+    analyze_block_coalesced_counts(source, block, start, end);
 #endif
 }
 
@@ -337,8 +337,8 @@ void invalidate_rdram_page([[maybe_unused]] uint32_t guest_addr)
             g_rdram_protected[page_idx] = false;
         }
         const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
-        R4300::g_state.invalid_code[(0x80000000u + page_offset) >> 12] = 1;
-        R4300::g_state.invalid_code[(0xA0000000u + page_offset) >> 12] = 1;
+        R4300::invalidate_page((0x80000000u + page_offset) >> 12);
+        R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
     }
     invalidate_jump_cache();
 #endif

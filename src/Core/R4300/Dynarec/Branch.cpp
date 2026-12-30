@@ -7,6 +7,7 @@
 #include "Codegen.hpp"
 
 #include <Core.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/Ops.hpp>
 
 #include <cstdint>
@@ -16,8 +17,10 @@ namespace Core::Dynarec
 bool can_compile_jump()
 {
     const auto addr = g_recomp.dst->addr;
-    const bool crosses_mapped_page = (addr & 0xFFF) == 0xFFC && (addr < 0x80000000 || addr >= 0xC0000000);
-    return g_params->cfg->is_compiled_jump_enabled && !crosses_mapped_page;
+    const auto &block = *g_recomp.dst_block;
+    // The delay slot would be in a page that the block doesn't get invalidated by.
+    const bool leaves_page = addr == block.end - 4 && block.start != 0xa4000000 && !R4300::can_leave_page(block);
+    return g_params->cfg->is_compiled_jump_enabled && !leaves_page;
 }
 
 template <void (*Fallback)(), void (*...Emit)()> static void emit_branch()

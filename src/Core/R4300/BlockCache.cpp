@@ -22,6 +22,7 @@
 #endif
 #endif
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -84,7 +85,14 @@ InstructionOpcode prepare_instruction(
             return branch->idle_opcode;
         }
     }
-    else if (!g_state.interpcore && (target < block.start || target >= block.end || instruction.addr == block.end - 4))
+    // Functions in other pages get compiled in their own block, which all of their callers can use.
+    else if (opcode == InstructionOpcode::JAL && (target < block.start || target >= block.end))
+    {
+        instruction.ops = branch->outside_handler;
+        return branch->outside_opcode;
+    }
+    else if (!g_state.interpcore &&
+             (!is_local_address(block, target) || !is_local_address(block, instruction.addr + 4)))
     {
         instruction.ops = branch->outside_handler;
         return branch->outside_opcode;
@@ -116,19 +124,127 @@ bool is_standalone_delay_slot(InstructionOpcode opcode)
 #endif
 } // namespace
 
-static precomp_block &get_or_create_block(uint32_t addr)
+bool can_leave_page(const precomp_block &block)
+{
+    // Other memory either isn't contiguous or can't be checked for changes.
+    const auto offset = (static_cast<uint32_t>(block.start) & ~0x20000000u) - 0x80000000u;
+    return !block.stays_in_page && offset < sizeof(g_state.rdram) - 0x1000;
+}
+
+// Whether branches can target the part of a block that lies in other pages.
+static bool has_local_code_in_other_pages()
+{
+#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+    return g_state.dynacore != 0;
+#else
+    return false;
+#endif
+}
+
+Fragment find_fragment(const int32_t *source, const precomp_block &block, int32_t start)
+{
+    int32_t limit = page_slots;
+    if (can_leave_page(block))
+    {
+        const auto offset = (static_cast<uint32_t>(block.start) & ~0x20000000u) - 0x80000000u;
+        const auto rdram_slots = static_cast<int32_t>((sizeof(g_state.rdram) - offset) / 4);
+        // The delay slot of the last instruction has to be in RDRAM as well.
+        limit = std::min({start + max_fragment_slots, max_block_slots, rdram_slots - 1});
+    }
+
+    // Code behind a jump still belongs to the fragment if an earlier branch leads to it from another page.
+    const bool follow_branches = has_local_code_in_other_pages() && limit > page_slots;
+    int32_t last_target = 0;
+    // Nothing but zeroes most likely is unused memory, which isn't worth compiling.
+    constexpr int32_t max_zeroes = 16;
+    int32_t zeroes = 0;
+    for (int32_t i = start; i < limit; ++i)
+    {
+        const auto word = static_cast<uint32_t>(source[i]);
+        zeroes = word == 0 ? zeroes + 1 : 0;
+        if (zeroes >= max_zeroes && i >= page_slots && i >= last_target) return {i + 1, false};
+        const auto opcode = identify_opcode(word);
+        if (opcode == InstructionOpcode::ERET && i >= last_target) return {i + 1, true};
+        if (opcode == InstructionOpcode::J || opcode == InstructionOpcode::JR)
+        {
+            if (i + 1 >= last_target) return {std::min(i + 2, limit), i + 2 <= limit};
+        }
+        else if (follow_branches && get_direct_branch(opcode) && opcode != InstructionOpcode::JAL)
+        {
+            const auto target = i + 1 + static_cast<int16_t>(word & 0xFFFF);
+            if (target >= page_slots && target < limit) last_target = std::max(last_target, target);
+        }
+    }
+    return {limit, false};
+}
+
+bool is_local_address(const precomp_block &block, uint32_t addr)
+{
+    return addr >= block.start && addr < block.code_end;
+}
+
+static void invalidate_block(uint32_t page)
+{
+    g_state.invalid_code[page] = 1;
+#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+    // Code only notices changes when it leaves its block, which it no longer does at the end of the page.
+    auto *block = g_state.blocks[page];
+    if (g_state.dynacore && block && block->code_end > block->end) Dynarec::redirect_local_jumps(*block);
+#endif
+}
+
+void invalidate_page(uint32_t page)
+{
+    if (!g_state.invalid_code[page]) invalidate_block(page);
+
+    constexpr uint32_t max_pages = (max_block_slots + page_slots - 1) / page_slots;
+    const uint32_t start = page << 12;
+    for (uint32_t i = 1; i < max_pages && i <= page; ++i)
+    {
+        auto *block = g_state.blocks[page - i];
+        if (!block || g_state.invalid_code[page - i] || block->source_end <= start) continue;
+        invalidate_block(page - i);
+        block->stays_in_page = true;
+    }
+}
+
+precomp_block &get_or_create_block(uint32_t addr)
 {
     auto *&block = g_state.blocks[addr >> 12];
     if (!block)
     {
         block = static_cast<precomp_block *>(malloc(sizeof(precomp_block)));
-        block->code = nullptr;
-        block->block = nullptr;
-        block->jumps_table = nullptr;
+        *block = {};
         block->start = addr & ~0xFFF;
         block->end = block->start + 0x1000;
+        block->code_end = block->end;
+        block->source_end = block->end;
     }
     return *block;
+}
+
+// Reserves slots in a block for instructions in other pages.
+static void commit_slots(precomp_block &block, int32_t count)
+{
+    if (Alloc::commit_exec(block.block, count * sizeof(precomp_instr))) return;
+    g_params->log_error(std::format("[Core] Failed to allocate instructions for block {:#010x}", block.start));
+    std::abort();
+}
+
+// Makes sure that changes to the other pages that a fragment runs into get noticed.
+static void watch_other_pages(precomp_block &block, int32_t end)
+{
+    // Includes the delay slot of the last instruction.
+    const auto source_end = block.start + (end + 1) * 4;
+    for (auto page = block.end; page < source_end; page += 0x1000)
+    {
+        auto &other = get_or_create_block(page);
+        if (g_state.invalid_code[page >> 12]) init_block(other);
+        const auto count = std::min<int32_t>((source_end - page) / 4, page_slots);
+        for (int32_t i = 0; i < count; ++i)
+            if (other.block[i].ops == NOTCOMPILED) other.block[i].ops = NOTCOMPILED2;
+    }
+    block.source_end = std::max(block.source_end, source_end);
 }
 
 void init_block(precomp_block &block)
@@ -136,8 +252,13 @@ void init_block(precomp_block &block)
     const auto length = static_cast<int32_t>((block.end - block.start) / 4);
     const bool new_block = !block.block;
     if (new_block)
-        block.block =
-            static_cast<precomp_instr *>(Alloc::malloc_exec(((length + 1) + (length >> 2)) * sizeof(precomp_instr)));
+    {
+        block.block = static_cast<precomp_instr *>(
+            Alloc::reserve_exec((max_block_slots + block_end_slots) * sizeof(precomp_instr)));
+        commit_slots(block, length + block_end_slots);
+    }
+    block.code_end = block.end;
+    block.source_end = block.end;
 
     for (int32_t i = 0; i < length; ++i)
     {
@@ -209,9 +330,18 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
     const auto length = static_cast<int32_t>((block->end - block->start) / 4);
     block->hash = 0;
 
+    const auto [end, complete] = find_fragment(source, *block, start);
+    if (end >= length)
+    {
+        commit_slots(*block, end + block_end_slots);
+        if (can_leave_page(*block)) watch_other_pages(*block, end);
+    }
+    const auto previous_code_end = block->code_end;
+    if (has_local_code_in_other_pages()) block->code_end = std::max(block->code_end, block->start + end * 4);
+
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     const bool emit_code = g_state.dynacore != 0;
-    if (emit_code) Dynarec::begin_block(*block, start, source);
+    if (emit_code) Dynarec::begin_block(*block, start, end, source);
 #if defined(_M_X64) || defined(__x86_64__)
     // Branches contain a copy of their delay slot. The copies for entering it on its own are rarely used, so they get
     // emitted after the rest of the code, which lets branches fall through to the instruction after their delay slot.
@@ -226,8 +356,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 #endif
 
     int32_t i = start;
-    int32_t finished = 0;
-    for (; finished != 2; ++i)
+    for (; i < end; ++i)
     {
         auto &instruction = block->block[i];
         if (block->start < 0x80000000 || block->start >= 0xc0000000)
@@ -288,20 +417,13 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
             }
         }
 #endif
-
-        if (i >= length - 2 + (length >> 2)) finished = 2;
-        if (i >= (length - 1) && (block->start == 0xa4000000 || block->start >= 0xc0000000 || block->end < 0x80000000))
-            finished = 2;
-        if (instruction.ops == ERET || finished == 1) finished = 2;
-        if ((instruction.ops == J || instruction.ops == J_OUT || instruction.ops == JR) &&
-            !(i >= (length - 1) && (block->start >= 0xc0000000 || block->end < 0x80000000)))
-            finished = 1;
     }
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     const int32_t guest_slots = i - start;
 #endif
-    if (i >= length)
+    // Other fragments can already have compiled the code behind this one.
+    if (i >= length && !(complete && block->start + i * 4 < previous_code_end))
     {
         const auto add_block_end = [&](int32_t index) {
             auto &instruction = block->block[index];
@@ -315,8 +437,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
             if (emit_code) Dynarec::emit_block_end(instruction);
 #endif
         };
-        add_block_end(i++);
-        if (i < length - 1 + (length >> 2)) add_block_end(i++);
+        for (int32_t slot = 0; slot < block_end_slots; ++slot) add_block_end(i++);
     }
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     else if (emit_code)

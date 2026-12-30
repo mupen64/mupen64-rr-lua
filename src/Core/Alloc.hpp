@@ -13,6 +13,10 @@ namespace Core::Alloc
 void *malloc_exec(size_t size);
 void *realloc_exec(void *ptr, size_t oldsize, size_t newsize);
 void free_exec(void *ptr);
+/** Reserves address space. Has to be committed before using it, and gets freed with free_exec(). */
+void *reserve_exec(size_t size);
+/** Makes the start of a reserved range usable. Keeps the contents of memory that already is. */
+bool commit_exec(void *ptr, size_t size);
 
 struct DynarecCodeArenaStats
 {
