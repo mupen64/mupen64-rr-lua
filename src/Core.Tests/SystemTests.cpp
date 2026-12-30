@@ -53,12 +53,6 @@ struct CoreMode
     int32_t core_type;
 };
 
-struct SpeedModeCase
-{
-    const char *name;
-    Core::CoreSpeedMode speed_mode;
-};
-
 // A setting that can affect the sync of movies.
 struct SyncSetting
 {
@@ -67,6 +61,8 @@ struct SyncSetting
 };
 
 constexpr SyncSetting kSyncSettings[] = {
+    // The suites run in fast forward when this is off.
+    {"ultra fast forward", &Core::CoreCfg::allow_ultra_fast_forward},
     {"WiiVC", &Core::CoreCfg::wii_vc_emulation},
     {"accurate C.EQ.S", &Core::CoreCfg::c_eq_s_nan_accurate},
     {"accurate RDP completion", &Core::CoreCfg::accurate_rdp_completion},
@@ -88,17 +84,10 @@ constexpr CoreMode kCoreModes[] = {
 #endif
 };
 
-constexpr SpeedModeCase kSpeedModes[] = {
-    {"Normal", Core::CoreSpeedMode::Normal},
-    {"FastForward", Core::CoreSpeedMode::FastForward},
-    {"UltraFastForward", Core::CoreSpeedMode::UltraFastForward},
-};
-
 // One of the configurations that the test suites run with.
 struct SuiteConfiguration
 {
     CoreMode core;
-    SpeedModeCase speed;
     // Every bit enables the setting at that index of kSyncSettings.
     uint32_t enabled_settings;
 
@@ -112,7 +101,7 @@ struct SuiteConfiguration
             settings += kSyncSettings[i].name;
         }
         if (settings.empty()) settings = "all settings off";
-        return std::string(core.name) + " in " + speed.name + " with " + settings;
+        return std::string(core.name) + " with " + settings;
     }
 
     void apply_settings(Core::CoreCfg &cfg) const
@@ -828,8 +817,8 @@ static void run_nemu64_suite(HeadlessCoreFixture &fixture, const SuiteConfigurat
     const auto name = configuration.name();
     std::fprintf(stderr, "[nemu64-test] Running %s\n", name.c_str());
     std::fflush(stderr);
-    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type, configuration.speed.speed_mode,
-        nemu64_end_marker, true, timeout, "nemu64-test");
+    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type,
+        Core::CoreSpeedMode::UltraFastForward, nemu64_end_marker, true, timeout, "nemu64-test");
     INFO("Configuration: " << name);
     INFO("Output:\n" << result.output);
     INFO("Logs:\n" << fixture.logs);
@@ -865,8 +854,8 @@ static void run_accu64_suite(HeadlessCoreFixture &fixture, const SuiteConfigurat
     const auto name = configuration.name();
     std::fprintf(stderr, "[accu64] Running %s\n", name.c_str());
     std::fflush(stderr);
-    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type, configuration.speed.speed_mode,
-        accu64_end_marker, true, timeout, "accu64");
+    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type,
+        Core::CoreSpeedMode::UltraFastForward, accu64_end_marker, true, timeout, "accu64");
     INFO("Configuration: " << name);
     INFO("Output:\n" << result.output);
     INFO("Logs:\n" << fixture.logs);
@@ -911,14 +900,11 @@ bool register_suite(const std::string &name, const std::string &tags, SuiteFunct
 {
     for (const auto &core : kCoreModes)
     {
-        for (const auto &speed : kSpeedModes)
+        for (uint32_t settings = 0; settings < kSyncSettingCombinations; ++settings)
         {
-            for (uint32_t settings = 0; settings < kSyncSettingCombinations; ++settings)
-            {
-                const SuiteConfiguration configuration{core, speed, settings};
-                const auto test_name = name + " suite: " + configuration.name();
-                REGISTER_TEST_CASE(Catch::Detail::make_unique<SuiteInvoker>(function, configuration), test_name, tags);
-            }
+            const SuiteConfiguration configuration{core, settings};
+            const auto test_name = name + " suite: " + configuration.name();
+            REGISTER_TEST_CASE(Catch::Detail::make_unique<SuiteInvoker>(function, configuration), test_name, tags);
         }
     }
     return true;

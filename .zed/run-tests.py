@@ -5,9 +5,13 @@
 #
 
 """
-Runs the core tests. The nemu64 and Accu64 suites run with every combination of core, speed mode and sync settings. Each
-combination gets its own process, and they run in parallel with each other and with the remaining tests. With arguments,
-runs a single process and passes them on to it.
+Runs the core tests. The nemu64 and Accu64 suites run with several combinations of core and sync settings. Each
+combination gets its own process, and they run in parallel with each other and with the remaining tests.
+
+Usage:
+  run-tests.py [--full]     Runs the suites with every combination of settings.
+  run-tests.py --minimal    Only runs the suites with all settings off and with all settings on.
+  run-tests.py <arguments>  Runs a single process and passes the arguments on to it, e.g. the name of a test.
 """
 
 import os
@@ -24,7 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = Path("build/test/out")
 LOG_DIR = Path("build/test/logs")
-MAX_PARALLEL_RUNS = 8
+MAX_PARALLEL_RUNS = max((os.cpu_count() or 1) // 2, 1)
 
 USE_COLOR = "NO_COLOR" not in os.environ and sys.stdout.isatty()
 BOLD, DIM, RED, GREEN, YELLOW = "1", "2", "31", "32", "33"
@@ -45,8 +49,8 @@ class Suite:
         return re.fullmatch(rf"{CONFIGURATION} finished with {self.results}", message)
 
 
-# Matches the name of a configuration, e.g. "Pure Interpreter in Normal with WiiVC + float crashes".
-CONFIGURATION = r"(?P<core>.+) in (?P<speed>\w+) with (?P<settings>.+)"
+# Matches the name of a configuration, e.g. "Pure Interpreter with WiiVC + float crashes".
+CONFIGURATION = r"(?P<core>.+) with (?P<settings>.+)"
 NO_SETTINGS = "all settings off"
 
 SUITES = [
@@ -141,15 +145,27 @@ def list_tests(command: list[str], suite: Suite) -> list[str]:
     return names
 
 
+def parse_configuration(test_name: str) -> tuple[str, tuple[str, ...]]:
+    "Returns the core and the enabled settings of a suite's test."
+    configuration = re.fullmatch(rf".+ suite: {CONFIGURATION}", test_name)
+    names = configuration["settings"]
+    return configuration["core"], () if names == NO_SETTINGS else tuple(names.split(" + "))
+
+
+def select_minimal(test_names: list[str]) -> list[str]:
+    "Returns the tests that have all settings off or all settings on."
+    counts = {name: len(parse_configuration(name)[1]) for name in test_names}
+    return [name for name, count in counts.items() if count in (0, max(counts.values()))]
+
+
 def run_all(runs: list[Run], command: list[str]):
     "Starts up to MAX_PARALLEL_RUNS runs at once, waits for all of them to finish, and shows the progress."
-    limit = min(MAX_PARALLEL_RUNS, os.cpu_count() or 1)
     waiting = list(runs)
     start = time.monotonic()
     done = 0
     status = None
     while done < len(runs):
-        while waiting and len(runs) - len(waiting) - done < limit:
+        while waiting and len(runs) - len(waiting) - done < MAX_PARALLEL_RUNS:
             waiting.pop(0).start(command)
         for run in runs:
             if run.finished or run.process is None or run.process.poll() is None:
@@ -191,41 +207,37 @@ def print_table(title: str, columns: list[str], rows: list[list[tuple[str, ...]]
     print(border("└", "┴", "┘"))
 
 
-def print_suite_tables(suite: Suite, runs: list[Run]):
-    "Prints a table for every core, with a row for every combination of settings and a column for every speed mode."
-    # Results by core, settings and speed mode. A run without a summary has no result.
-    results: dict[str, dict[tuple[str, ...], dict[str, str | None]]] = {}
-    speeds: list[str] = []
+def print_suite_table(suite: Suite, runs: list[Run]):
+    "Prints a table with a row for every combination of settings and a column for every core."
+    # Results by settings and core. A run without a summary has no result.
+    results: dict[tuple[str, ...], dict[str, str | None]] = {}
+    cores: list[str] = []
     settings: list[str] = []
     for run in runs:
-        configuration = re.fullmatch(rf".+ suite: {CONFIGURATION}", run.name)
-        names = configuration["settings"]
-        enabled = () if names == NO_SETTINGS else tuple(names.split(" + "))
+        core, enabled = parse_configuration(run.name)
         settings += [name for name in enabled if name not in settings]
-        if configuration["speed"] not in speeds:
-            speeds.append(configuration["speed"])
+        if core not in cores:
+            cores.append(core)
 
         text = None
         if run.summary:
             values = run.summary.groupdict()
             values.setdefault("passed", str(int(values.get("total", 0)) - int(values["failed"])))
             text = " / ".join(values[name] for name in suite.shown)
-        results.setdefault(configuration["core"], {}).setdefault(enabled, {})[configuration["speed"]] = text
+        results.setdefault(enabled, {})[core] = text
 
-    for core, by_settings in results.items():
-        # Highlight the results that differ from those with all settings off.
-        baseline = by_settings.get((), {}).get(speeds[0])
-        rows = []
-        for enabled, by_speed in by_settings.items():
-            row = [("on", GREEN) if name in enabled else ("-", DIM) for name in settings]
-            for speed in speeds:
-                text = by_speed.get(speed)
-                if text is None:
-                    row.append(("no result", BOLD, RED))
-                else:
-                    row.append((text, YELLOW) if text != baseline else (text,))
-            rows.append(row)
-        print_table(f"{suite.title}, {core} ({' / '.join(suite.shown)})", settings + speeds, rows)
+    rows = []
+    for enabled, by_core in results.items():
+        row = [("on", GREEN) if name in enabled else ("-", DIM) for name in settings]
+        for core in cores:
+            text = by_core.get(core)
+            if text is None:
+                row.append(("no result", BOLD, RED))
+            else:
+                # Highlight the results that differ from those with all settings off.
+                row.append((text, YELLOW) if text != results.get((), {}).get(core) else (text,))
+        rows.append(row)
+    print_table(f"{suite.title} ({' / '.join(suite.shown)})", settings + cores, rows)
 
 
 def print_results(runs: list[Run]) -> bool:
@@ -238,7 +250,7 @@ def print_results(runs: list[Run]) -> bool:
             sys.stdout.flush()
 
     for suite in SUITES:
-        print_suite_tables(suite, [run for run in runs if run.suite is suite])
+        print_suite_table(suite, [run for run in runs if run.suite is suite])
     incomplete = [run for run in runs if run.suite and not run.summary]
 
     print()
@@ -273,12 +285,16 @@ def main() -> int:
         if not os.environ.get(suite.rom_env):
             os.environ[suite.rom_env] = suite.rom_path
 
-    if len(sys.argv) > 1:
-        return subprocess.call([*command, *sys.argv[1:]])
+    arguments = sys.argv[1:]
+    if arguments not in ([], ["--full"], ["--minimal"]):
+        return subprocess.call([*command, *arguments])
 
     runs = [Run("other tests", "".join(f"~[{suite.tag}]" for suite in SUITES))]
     for suite in SUITES:
-        runs += [Run(name, name, suite) for name in list_tests(command, suite)]
+        names = list_tests(command, suite)
+        if arguments == ["--minimal"]:
+            names = select_minimal(names)
+        runs += [Run(name, name, suite) for name in names]
 
     shutil.rmtree(LOG_DIR, ignore_errors=True)
     LOG_DIR.mkdir(parents=True)
