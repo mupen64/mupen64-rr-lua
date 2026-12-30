@@ -56,6 +56,50 @@ void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
     init_jumps(block_jumps_table, block_jumps_number);
 }
 
+// Sets the zero flag if COP1 isn't usable.
+static void emit_cop1_usable_test()
+{
+    // CU1 is in the high byte of the little-endian Status register.
+    assembler().test(state_mem(reinterpret_cast<const unsigned char *>(&R4300::Status()) + 3, 1),
+        static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
+}
+
+// Loads the registers that the code behind a wrapper expects to be cached.
+static void emit_wrapper_loads(R4300::reg_cache_struct &info)
+{
+    auto &a = assembler();
+    for (const auto host : cache_registers)
+    {
+        if (auto *source = info.needed_register(host)) a.mov(gpq(host), state_mem(source, 8));
+    }
+
+    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
+    {
+        const uint8_t encoded = info.needed_xmm[slot];
+        if (!encoded) continue;
+        const Xmm xmm = x86::xmm(xmm_cache_first + slot);
+        const bool is_double = encoded > 32;
+        const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
+        if (fpr == 0)
+        {
+            if (is_double)
+                a.movsd(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
+            else
+                a.movss(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
+        }
+        else if (is_double)
+        {
+            a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
+            a.movsd(xmm, x86::qword_ptr(x86::r10));
+        }
+        else
+        {
+            a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
+            a.movss(xmm, x86::dword_ptr(x86::r10));
+        }
+    }
+}
+
 constexpr auto jump_stub_reg = x86::rdx;
 
 void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
@@ -100,49 +144,23 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
             patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target.local_addr)});
             continue;
         }
-        if (target.reg_cache_infos.need_cop1_check)
-        {
-            patches.push_back({static_cast<int32_t>(jump.pc_addr), current_code_length()});
-            mov_reg64_imm64(jump_stub_reg, reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper));
-            a.jmp(jump_stub_reg);
-            continue;
-        }
-
         const auto wrapper_start = current_code_length();
         auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, wrapper_start);
         if (inserted)
         {
             // Emit the register reload stub inline in block->code and finish with a direct jmp rel32
             // to target.local_addr, avoiding the cold jump_wrapper hop and both indirect jumps.
-            for (const auto host : cache_registers)
+            if (target.reg_cache_infos.need_cop1_check)
             {
-                if (auto *source = target.reg_cache_infos.needed_register(host)) a.mov(gpq(host), state_mem(source, 8));
+                const auto usable = code_label();
+                emit_cop1_usable_test();
+                a.short_().jne(usable);
+                // The jump_wrapper raises the exception.
+                mov_reg64_imm64(jump_stub_reg, reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper));
+                a.jmp(jump_stub_reg);
+                bind(usable);
             }
-            for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
-            {
-                const uint8_t encoded = target.reg_cache_infos.needed_xmm[slot];
-                if (!encoded) continue;
-                const Xmm xmm = x86::xmm(xmm_cache_first + slot);
-                const bool is_double = encoded > 32;
-                const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
-                if (fpr == 0)
-                {
-                    if (is_double)
-                        a.movsd(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
-                    else
-                        a.movss(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
-                }
-                else if (is_double)
-                {
-                    a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
-                    a.movsd(xmm, x86::qword_ptr(x86::r10));
-                }
-                else
-                {
-                    a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
-                    a.movss(xmm, x86::dword_ptr(x86::r10));
-                }
-            }
+            emit_wrapper_loads(target.reg_cache_infos);
             patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(target.local_addr)});
             if (record_map)
                 inline_wrapper_entries.push_back({wrapper_start, current_code_length() - wrapper_start, jump.mi_addr});
@@ -283,8 +301,7 @@ void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
 
     if (instr->reg_cache_infos.need_cop1_check)
     {
-        a.test(state_mem(reinterpret_cast<const unsigned char *>(&R4300::Status()) + 3, 1),
-            static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
+        emit_cop1_usable_test();
         const auto cop1_ok = code_label();
         a.short_().jne(cop1_ok);
         a.lea(x86::r10, x86::ptr(entry, -wrapper_offset));
@@ -293,36 +310,7 @@ void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
         bind(cop1_ok);
     }
 
-    for (const auto host : cache_registers)
-    {
-        if (auto *source = instr->reg_cache_infos.needed_register(host)) a.mov(gpq(host), state_mem(source, 8));
-    }
-
-    for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
-    {
-        const uint8_t encoded = instr->reg_cache_infos.needed_xmm[slot];
-        if (!encoded) continue;
-        const Xmm xmm = x86::xmm(xmm_cache_first + slot);
-        const bool is_double = encoded > 32;
-        const uint8_t fpr = static_cast<uint8_t>(is_double ? encoded - 33 : encoded - 1);
-        if (fpr == 0)
-        {
-            if (is_double)
-                a.movsd(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 8));
-            else
-                a.movss(xmm, state_mem(&R4300::g_state.reg_cop1_fgr_64[0], 4));
-        }
-        else if (is_double)
-        {
-            a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_double[fpr], 8));
-            a.movsd(xmm, x86::qword_ptr(x86::r10));
-        }
-        else
-        {
-            a.mov(x86::r10, state_mem(&R4300::g_state.reg_cop1_simple[fpr], 8));
-            a.movss(xmm, x86::dword_ptr(x86::r10));
-        }
-    }
+    emit_wrapper_loads(instr->reg_cache_infos);
 
     a.mov(x86::r10, state_mem(&block->code, 8));
 

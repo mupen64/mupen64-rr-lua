@@ -3604,6 +3604,53 @@ TEST_CASE("x64 dynarec reports exceptions in delay slots of every kind of branch
     CHECK(Core::R4300::g_state.delay_slot == 0);
 }
 
+TEST_CASE("x64 dynarec checks CU1 on local branches into COP1 code", "[dynarec][branch][fpu]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t vector = 0x80000180u;
+    const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
+    const auto mtc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+
+    // The second round enters the addition with COP1 disabled, and the handler enables it again.
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),        // 0
+        ORI(19, 0, 2),          // 1
+        LWC1(0, 0, 16),         // 2
+        LWC1(2, 4, 16),         // 3
+        BEQ(0, 0, 2),           // 4 -> 7
+        NOP(),                  // 5
+        FP_ADD(FMT_S, 0, 0, 2), // 6
+        FP_ADD(FMT_S, 2, 0, 2), // 7
+        SWC1(2, 8, 16),         // 8
+        ADDIU(19, 19, -1),      // 9
+        mtc0(0, 12),            // 10
+        BNE(19, 0, -8),         // 11 -> 4
+        NOP(),                  // 12
+    };
+    append_halt(code, kEntryAddr);
+    const std::vector<uint32_t> handler = {
+        ADDIU(23, 23, 1),
+        mfc0(20, 13),
+        mfc0(21, 14),
+        SW(20, 16, 16),
+        SW(21, 20, 16),
+        LUI(27, 0x3400),
+        mtc0(27, 12),
+        mips_r(16, 16, 0, 0, 0, 0x18), // ERET
+        NOP(),
+    };
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 8;
+    tcfg.initial_data = {{0x80010000u, {0x40000000u, 0x40400000u}}};
+    const std::vector<ProgramPlacement> program = {{kEntryAddr, code}, {vector, handler}};
+    env.verify_equivalent(program, tcfg);
+    const auto dyna = env.run_once(program, tcfg, ExecEngine::Dynarec);
+    CHECK(dyna.reg[23] == 1);
+    CHECK(dyna.rdram_slice[2] == 0x40E00000u); // 2 + (2 + 3)
+    CHECK(dyna.rdram_slice[5] == kEntryAddr + 4 * 7);
+}
+
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
 {
     CoreTestEnv env;
