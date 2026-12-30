@@ -1020,6 +1020,8 @@ static void update_MI_intr_mask_reg()
 
 void update_SP()
 {
+    const bool was_halted = R4300::g_state.sp_register.halt;
+
     if (R4300::g_state.sp_register.w_sp_status_reg & 0x1) R4300::g_state.sp_register.halt = 0;
     if (R4300::g_state.sp_register.w_sp_status_reg & 0x2) R4300::g_state.sp_register.halt = 1;
     if (R4300::g_state.sp_register.w_sp_status_reg & 0x4) R4300::g_state.sp_register.broke = 0;
@@ -1062,11 +1064,10 @@ void update_SP()
             (R4300::g_state.sp_register.signal3 << 10) | (R4300::g_state.sp_register.signal4 << 11) |
             (R4300::g_state.sp_register.signal5 << 12) | (R4300::g_state.sp_register.signal6 << 13) |
             (R4300::g_state.sp_register.signal7 << 14));
-    // if (get_event(SP_INT)) return;
-    if (!(R4300::g_state.sp_register.w_sp_status_reg & 0x1) && !(R4300::g_state.sp_register.w_sp_status_reg & 0x4))
-        return;
-    if (!R4300::g_state.sp_register.halt && !R4300::g_state.sp_register.broke)
+
+    if (was_halted && !R4300::g_state.sp_register.halt)
     {
+        const uint32_t broke_flag = R4300::g_state.sp_register.broke << 1;
         int32_t save_pc = R4300::g_state.rsp_register.rsp_pc & ~0xFFF;
         if (R4300::g_state.SP_DMEM[0xFC0 / 4] == 1)
         {
@@ -1127,6 +1128,7 @@ void update_SP()
 
             R4300::g_state.MI_register.mi_intr_reg &= ~0x21;
             R4300::g_state.sp_register.sp_status_reg &= ~0x303;
+            R4300::g_state.sp_register.sp_status_reg |= broke_flag;
             R4300::update_count();
             // The RDP consumes the RSP's output, so on hardware its completion always comes after the RSP's.
             // Signalling both at the same instant breaks games that chain several RSP tasks per frame: they
@@ -1206,6 +1208,7 @@ void update_SP()
 
             R4300::g_state.MI_register.mi_intr_reg &= ~0x1;
             R4300::g_state.sp_register.sp_status_reg &= ~0x303;
+            R4300::g_state.sp_register.sp_status_reg |= broke_flag;
             R4300::update_count();
             // add_interrupt_event(SP_INT, 500);
             Interrupt::add_interrupt_event(Interrupt::SP_INT, 4000);
@@ -1219,6 +1222,7 @@ void update_SP()
 
             R4300::g_state.MI_register.mi_intr_reg &= ~0x1;
             R4300::g_state.sp_register.sp_status_reg &= ~0x203;
+            R4300::g_state.sp_register.sp_status_reg |= broke_flag;
             R4300::update_count();
             Interrupt::add_interrupt_event(Interrupt::SP_INT, 0 /*100*/);
         }
