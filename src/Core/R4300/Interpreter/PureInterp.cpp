@@ -20,7 +20,6 @@
 #include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -917,134 +916,28 @@ static constexpr void (*interp_regimm[32])(void) = {BLTZ, BGEZ, BLTZL, BGEZL, NI
 
 static void TLBR()
 {
-    int32_t index;
-    index = R4300::Index() & 0x1F;
-    R4300::PageMask() = R4300::g_state.tlb_e[index].mask << 13;
-    R4300::EntryHi() = ((R4300::g_state.tlb_e[index].vpn2 << 13) | R4300::g_state.tlb_e[index].asid);
-    R4300::EntryLo0() = (R4300::g_state.tlb_e[index].pfn_even << 6) | (R4300::g_state.tlb_e[index].c_even << 3) |
-                        (R4300::g_state.tlb_e[index].d_even << 2) | (R4300::g_state.tlb_e[index].v_even << 1) |
-                        R4300::g_state.tlb_e[index].g;
-    R4300::EntryLo1() = (R4300::g_state.tlb_e[index].pfn_odd << 6) | (R4300::g_state.tlb_e[index].c_odd << 3) |
-                        (R4300::g_state.tlb_e[index].d_odd << 2) | (R4300::g_state.tlb_e[index].v_odd << 1) |
-                        R4300::g_state.tlb_e[index].g;
+    TLB::read_entry(R4300::Index());
     g_state.address += 4;
-}
-
-static void clear_tlb_pages(uint32_t start, uint32_t end, bool writable)
-{
-    if (start >= end) return;
-
-    const uint32_t first_page = start >> 12;
-    const uint32_t page_count = ((end - 1) >> 12) - first_page + 1;
-    std::fill_n(R4300::g_state.tlb_lut_r + first_page, page_count, 0);
-    if (writable) std::fill_n(R4300::g_state.tlb_lut_w + first_page, page_count, 0);
 }
 
 static void TLBWI()
 {
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_even)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even, R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_even);
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_odd)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_odd, R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_odd);
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].g = (R4300::EntryLo0() & R4300::EntryLo1() & 1);
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_even = (R4300::EntryLo0() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_odd = (R4300::EntryLo1() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].c_even = (R4300::EntryLo0() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].c_odd = (R4300::EntryLo1() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_even = (R4300::EntryLo0() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_odd = (R4300::EntryLo1() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_even = (R4300::EntryLo0() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_odd = (R4300::EntryLo1() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].asid = (R4300::EntryHi() & 0xFF);
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].vpn2 = (R4300::EntryHi() & 0xFFFFE000) >> 13;
-    // tlb_e[Index&0x3F].r = (EntryHi & 0xC000000000000000LL) >> 62;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].mask = (R4300::PageMask() & 0x1FFE000) >> 13;
-
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even = R4300::g_state.tlb_e[R4300::Index() & 0x3F].vpn2 << 13;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even = R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even +
-                                                           (R4300::g_state.tlb_e[R4300::Index() & 0x3F].mask << 12) +
-                                                           0xFFF;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_even = R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_even << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_even)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even, R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_even,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_even);
-
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd = R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even + 1;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_odd = R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd +
-                                                          (R4300::g_state.tlb_e[R4300::Index() & 0x3F].mask << 12) +
-                                                          0xFFF;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_odd = R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_odd << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_odd)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_odd, R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_odd,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_odd);
+    TLB::write_entry(R4300::Index());
     g_state.address += 4;
 }
 
 static void TLBWR()
 {
     R4300::update_count();
-    R4300::Random() = (R4300::Count() / 2 % (32 - R4300::Wired())) + R4300::Wired();
-    if (R4300::g_state.tlb_e[R4300::Random()].v_even)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_even,
-            R4300::g_state.tlb_e[R4300::Random()].end_even, R4300::g_state.tlb_e[R4300::Random()].d_even);
-    if (R4300::g_state.tlb_e[R4300::Random()].v_odd)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_odd, R4300::g_state.tlb_e[R4300::Random()].end_odd,
-            R4300::g_state.tlb_e[R4300::Random()].d_odd);
-    R4300::g_state.tlb_e[R4300::Random()].g = (R4300::EntryLo0() & R4300::EntryLo1() & 1);
-    R4300::g_state.tlb_e[R4300::Random()].pfn_even = (R4300::EntryLo0() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Random()].pfn_odd = (R4300::EntryLo1() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Random()].c_even = (R4300::EntryLo0() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Random()].c_odd = (R4300::EntryLo1() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Random()].d_even = (R4300::EntryLo0() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Random()].d_odd = (R4300::EntryLo1() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Random()].v_even = (R4300::EntryLo0() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Random()].v_odd = (R4300::EntryLo1() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Random()].asid = (R4300::EntryHi() & 0xFF);
-    R4300::g_state.tlb_e[R4300::Random()].vpn2 = (R4300::EntryHi() & 0xFFFFE000) >> 13;
-    // tlb_e[Random].r = (EntryHi & 0xC000000000000000LL) >> 62;
-    R4300::g_state.tlb_e[R4300::Random()].mask = (R4300::PageMask() & 0x1FFE000) >> 13;
-
-    R4300::g_state.tlb_e[R4300::Random()].start_even = R4300::g_state.tlb_e[R4300::Random()].vpn2 << 13;
-    R4300::g_state.tlb_e[R4300::Random()].end_even =
-        R4300::g_state.tlb_e[R4300::Random()].start_even + (R4300::g_state.tlb_e[R4300::Random()].mask << 12) + 0xFFF;
-    R4300::g_state.tlb_e[R4300::Random()].phys_even = R4300::g_state.tlb_e[R4300::Random()].pfn_even << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Random()].v_even)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_even,
-            R4300::g_state.tlb_e[R4300::Random()].end_even, R4300::g_state.tlb_e[R4300::Random()].phys_even,
-            R4300::g_state.tlb_e[R4300::Random()].d_even);
-    R4300::g_state.tlb_e[R4300::Random()].start_odd = R4300::g_state.tlb_e[R4300::Random()].end_even + 1;
-    R4300::g_state.tlb_e[R4300::Random()].end_odd =
-        R4300::g_state.tlb_e[R4300::Random()].start_odd + (R4300::g_state.tlb_e[R4300::Random()].mask << 12) + 0xFFF;
-    R4300::g_state.tlb_e[R4300::Random()].phys_odd = R4300::g_state.tlb_e[R4300::Random()].pfn_odd << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Random()].v_odd)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_odd,
-            R4300::g_state.tlb_e[R4300::Random()].end_odd, R4300::g_state.tlb_e[R4300::Random()].phys_odd,
-            R4300::g_state.tlb_e[R4300::Random()].d_odd);
+    const uint32_t wired = R4300::Wired();
+    R4300::Random() = wired >= 32 ? R4300::Count() / 2 % 32 : R4300::Count() / 2 % (32 - wired) + wired;
+    TLB::write_entry(R4300::Random());
     g_state.address += 4;
 }
 
 static void TLBP()
 {
-    int32_t i;
-    R4300::Index() |= 0x80000000;
-    for (i = 0; i < 32; i++)
-    {
-        if (((R4300::g_state.tlb_e[i].vpn2 & (~R4300::g_state.tlb_e[i].mask)) ==
-                (((R4300::EntryHi() & 0xFFFFE000) >> 13) & (~R4300::g_state.tlb_e[i].mask))) &&
-            ((R4300::g_state.tlb_e[i].g) || (R4300::g_state.tlb_e[i].asid == (R4300::EntryHi() & 0xFF))))
-        {
-            R4300::Index() = i;
-            break;
-        }
-    }
+    TLB::probe_entry();
     g_state.address += 4;
 }
 
