@@ -488,6 +488,7 @@ struct DynarecTestConfig
     bool fast_memory = true;
     bool float_exception_emulation = false;
     bool c_eq_s_nan_accurate = true;
+    bool wii_vc_emulation = false;
     bool check_pure_interp = true;
     bool check_count_vs_interp = true;
     uint32_t rdram_check_base = 0x00010000u;
@@ -522,7 +523,6 @@ struct CoreTestEnv
         cfg = {};
         cfg.is_compiled_jump_enabled = 1;
         cfg.float_exception_emulation = 0;
-        cfg.wii_vc_emulation = 0;
         params = {};
         params.cfg = &cfg;
         params.log_trace = [](std::string_view) {};
@@ -548,6 +548,7 @@ struct CoreTestEnv
     {
         cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
         cfg.c_eq_s_nan_accurate = tcfg.c_eq_s_nan_accurate ? 1 : 0;
+        cfg.wii_vc_emulation = tcfg.wii_vc_emulation ? 1 : 0;
         cfg.is_compiled_jump_enabled = 1;
 
         Core::R4300::free_blocks();
@@ -1829,6 +1830,45 @@ TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
 
     // The interpreters are always accurate.
     if (tcfg.c_eq_s_nan_accurate) env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("CVT.S.D truncates with Wii VC emulation and keeps the rounding mode", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.wii_vc_emulation = GENERATE(true, false);
+    tcfg.float_exception_emulation = GENERATE(false, true);
+    const uint16_t rounding_mode = GENERATE(0, 1, 2, 3);
+    CAPTURE(tcfg.wii_vc_emulation, tcfg.float_exception_emulation, rounding_mode);
+    // 1/3 and -1/3 as doubles, then 1.0f and a value that's too small to be added to it exactly.
+    tcfg.initial_data = {{0x80010000u, {0x3FD55555u, 0x55555555u, 0xBFD55555u, 0x55555555u, 0x3F800000u, 0x33C00000u}}};
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        ORI(17, 0, rounding_mode),
+        CTC1(17, 31),
+        LDC1(0, 0, 16),
+        LDC1(2, 8, 16),
+        LWC1(4, 16, 16),
+        LWC1(5, 20, 16),
+        FP_CVT_S(FMT_D, 6, 0),
+        FP_CVT_S(FMT_D, 2, 2), // Overwrites its own input.
+        FP_ADD(FMT_S, 7, 4, 5),
+        MFC1(8, 6),
+        MFC1(9, 2),
+        MFC1(10, 7),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+
+    const auto result = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
+    const bool rounds_up = !tcfg.wii_vc_emulation && (rounding_mode == 0 || rounding_mode == 2);
+    const bool rounds_down = !tcfg.wii_vc_emulation && (rounding_mode == 0 || rounding_mode == 3);
+    CHECK(static_cast<uint32_t>(result.reg[8]) == (rounds_up ? 0x3EAAAAABu : 0x3EAAAAAAu));
+    CHECK(static_cast<uint32_t>(result.reg[9]) == (rounds_down ? 0xBEAAAAABu : 0xBEAAAAAAu));
+    // Other instructions still use the rounding mode of the game.
+    const bool add_rounds_up = rounding_mode == 0 || rounding_mode == 2;
+    CHECK(static_cast<uint32_t>(result.reg[10]) == (add_rounds_up ? 0x3F800001u : 0x3F800000u));
 }
 
 TEST_CASE("x64 dynarec matches interpreter on FP exception emulation normal and denormal paths", "[dynarec]")

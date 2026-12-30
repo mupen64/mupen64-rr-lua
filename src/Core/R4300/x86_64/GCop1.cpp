@@ -167,7 +167,7 @@ template <typename Float> static void gen_sign(uint8_t fs, uint8_t fd, bool nega
 
 // ROUND/CEIL/FLOOR: temporarily force the SSE rounding mode (MXCSR RC bits 13-14), then a
 // cvt*2si converts with it -- the x64 mirror of the x86 fldcw+fistp path and of the
-// interpreter's fesetround(mode)+_mm_cvt. rc_bits: nearest=0, floor(down)=0x2000, ceil(up)=0x4000.
+// interpreter's fesetround(mode)+_mm_cvt. rc_bits: nearest=0, floor(down)=0x2000, ceil(up)=0x4000, truncate=0x6000.
 // Uses only R10 + R11 fallback + memory, so R8/R9 and all cached GPRs survive across a convert.
 static void emit_mxcsr_set_round(uint32_t rc_bits)
 {
@@ -1042,19 +1042,28 @@ void emit_floor_w_d()
 #endif
 }
 
+static void emit_narrow_d_to_s(const Xmm &dst_xmm, const Xmm &src_xmm)
+{
+    auto &a = assembler();
+    if (!g_params->cfg->wii_vc_emulation)
+    {
+        // Rounds per MXCSR = the game's FCR31 mode.
+        a.cvtsd2ss(dst_xmm, src_xmm);
+        return;
+    }
+
+    // The Wii VC always truncates here.
+    emit_mxcsr_set_round(0x6000);
+    a.cvtsd2ss(dst_xmm, src_xmm);
+    emit_mxcsr_restore();
+}
+
 void emit_cvt_s_d()
 {
     auto &a = assembler();
 #ifdef INTERPRET_CVT_S_D
     emit_interpreter_call((uintptr_t)R4300::CVT_S_D, 0);
 #else
-    // WiiVC emulation forces truncation for this narrowing; keep that case interpreted.
-    if (g_params->cfg->wii_vc_emulation)
-    {
-        emit_interpreter_call((uintptr_t)R4300::CVT_S_D, 0);
-        return;
-    }
-    // double -> float narrowing (cvtsd2ss, rounds per MXCSR = the game's FCR31 mode).
     emit_check_cop1_unusable();
     const uint8_t fs = g_recomp.dst->f.cf.fs;
     const uint8_t fd = g_recomp.dst->f.cf.fd;
@@ -1063,11 +1072,11 @@ void emit_cvt_s_d()
     if ((fd >> 1) != (fs >> 1))
     {
         const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
-        a.cvtsd2ss(dst_xmm, fs_xmm);
+        emit_narrow_d_to_s(dst_xmm, fs_xmm);
         finish_checked_fp_store<float>(dst_xmm);
         return;
     }
-    a.cvtsd2ss(x86::xmm0, fs_xmm);
+    emit_narrow_d_to_s(x86::xmm0, fs_xmm);
     const Xmm dst_xmm = allocate_fpr_w(fd, FprWidth::Single);
     a.movaps(dst_xmm, x86::xmm0);
     finish_checked_fp_store<float>(dst_xmm);

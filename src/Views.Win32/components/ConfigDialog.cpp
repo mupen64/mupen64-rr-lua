@@ -792,6 +792,7 @@ std::vector<OptionGroup> get_static_option_groups()
         .name = "WiiVC Mode",
         .tooltip = "Enables WiiVC emulation.",
         GENPROPS(bool, core.wii_vc_emulation),
+        .get_readonly_reason = readonly_when_emu_running,
     });
     core_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,

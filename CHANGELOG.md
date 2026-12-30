@@ -37,6 +37,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Changed readonly option items in the config dialog to be grayed out instead of accompanied by a "deny" icon.
 - Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 - Removed Lua presenter and lazy renderer initialization settings from the config dialog.
+- Removed the ability to change WiiVC mode while a ROM is running.
 
 ## 🐞 Bugfixes
 
@@ -85,6 +86,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 
 - Greatly improved end-to-end performance.
 - Improved performance of the dynamic recompiler core (better code generation).
+- Improved performance of the dynamic recompiler core in WiiVC mode.
 - Moved Lua to a dedicated thread.
 - Moved game and overlay rendering to a dedicated thread.
 - Improved state save and load performance.
