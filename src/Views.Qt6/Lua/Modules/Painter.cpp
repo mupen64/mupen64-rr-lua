@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "LuaInternal.hpp"
-#include "LuaPainter.hpp"
-#include "LuaPainterImage.hpp"
+#include "Painter/LuaPainter.hpp"
+#include "Painter/LuaPainterImage.hpp"
 #include "LuaUtils.hpp"
-#include "LuaWindow.hpp"
+#include "Painter/LuaWindow.hpp"
 #include <optional>
 #include <stdexcept>
 #include <variant>
@@ -31,8 +31,8 @@ sol::object current(sol::this_state L)
 
 LuaWindow &activeWindow(lua_State *L)
 {
-    LuaInstance *inst = getInstance(L);
-    LuaWindow *window = inst ? inst->activeWindow() : nullptr;
+    LuaRealm *realm = getRealm(L);
+    LuaWindow *window = realm ? realm->activeWindow() : nullptr;
     // same message as Windows
     if (!window) throw std::runtime_error("painter is unavailable outside a Lua realm");
     return *window;
@@ -43,7 +43,7 @@ std::optional<double> getTargetFps(sol::this_state L)
     return activeWindow(L).targetFps();
 }
 
-void setTargetFps(sol::this_state L, const std::variant<sol::lua_nil_t, double> &fps)
+void setTargetFps(sol::this_state L, const LuaOptional<double> &fps)
 {
     // nil follows the monitor's refresh rate; the window ignores non-finite and non-positive rates
     if (const auto *value = std::get_if<double>(&fps))

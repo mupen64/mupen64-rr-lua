@@ -27,11 +27,15 @@ struct RenderMessage
 {
     u32 command;
     void *pixels;
-    std::promise<void> completed;
+    std::promise<bool> completed;
 };
 
 struct DPDrawState : DPPipelineState
 {
+    u32 paletteCRC16[16];
+    u32 paletteCRC256;
+    u32 colorImageAddress;
+    u32 depthImageAddress;
     gDPTile *loadTile;
     u32 changed;
 };
@@ -51,6 +55,7 @@ struct Renderer
     std::unique_ptr<std::jthread> thread;
     std::deque<RenderMessage> messages;
     u32 list_number{}, cull_both{}, cull_back{};
+    std::vector<u8> background_buf;
     std::span<const u8> background;
     ~Renderer();
 };
@@ -60,6 +65,6 @@ extern DPDrawState render_dp;
 extern VIInfo render_vi;
 extern std::array<u64, 512> render_tmem;
 void Render_ThreadProc();
-void Render_SendMessage(u32 command, void *pixels = nullptr);
+bool Render_SendMessage(u32 command, void *pixels = nullptr);
 void Render_Submit(DrawTask &task);
 void Render_VerticalInterrupt();

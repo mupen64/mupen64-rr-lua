@@ -13,6 +13,8 @@
 #include "Core/Types.hpp"
 #include "Main.hpp"
 #include <Common.Views/ActionManager.hpp>
+#include <Common/I18n.hpp>
+#include <Locales.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
 #include <Common.Views/SavestateSlots.hpp>
@@ -49,6 +51,8 @@
 #include <tuple>
 #include <vector>
 
+static constexpr std::string_view app_locale = "en-us";
+
 bool confirm_user_exit()
 {
     BetterEmulationLock lock;
@@ -59,8 +63,8 @@ bool confirm_user_exit()
     }
 
     const std::tuple<bool, std::string_view> messages[] = {
-        {g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording, "Recording"},
-        {g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Playback, "Playback"},
+        {g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording, "Recording"},
+        {g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Playback, "Playback"},
         {CaptureManager::is_capturing(), "Capture"}, {g_main_ctx.core_ctx->tl_active(), "Trace logging"}};
 
     std::vector<std::string_view> active_messages;
@@ -97,12 +101,12 @@ bool confirm_user_exit()
 
 void AppActions::update_core_fast_forward()
 {
-    CoreSpeedMode effective_speed_mode = CoreSpeedMode::Normal;
+    Core::CoreSpeedMode effective_speed_mode = Core::CoreSpeedMode::Normal;
 
-    if (g_main_ctx.fast_forward) effective_speed_mode = CoreSpeedMode::FastForward;
+    if (g_main_ctx.fast_forward) effective_speed_mode = Core::CoreSpeedMode::FastForward;
 
     const auto cli_desired_speed_mode = CLI::desired_speed_mode();
-    if (cli_desired_speed_mode != CoreSpeedMode::Normal) effective_speed_mode = cli_desired_speed_mode;
+    if (cli_desired_speed_mode != Core::CoreSpeedMode::Normal) effective_speed_mode = cli_desired_speed_mode;
 
     g_main_ctx.core_ctx->vr_set_speed_mode(effective_speed_mode);
 }
@@ -119,7 +123,7 @@ void AppActions::load_rom_from_path(const std::filesystem::path &path)
 
 static void stub()
 {
-    DialogService::show_dialog("ActionManager::stub", "Stub", CoreMessageTone::Error);
+    DialogService::show_dialog("ActionManager::stub", "Stub", Core::CoreMessageTone::Error);
 }
 
 #pragma region File
@@ -173,7 +177,7 @@ static void close_rom()
 static void reset_rom()
 {
     const bool reset_will_continue_recording =
-        g_config.core.is_reset_recording_enabled && g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Recording;
+        g_config.core.is_reset_recording_enabled && g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording;
 
     if (!reset_will_continue_recording && !confirm_user_exit()) return;
 
@@ -342,10 +346,10 @@ static void move_savestate_row(int direction)
 {
     set_save_slot((g_config.st_slot + direction * SavestateSlots::slots_per_row + SavestateSlots::slot_count) %
                   SavestateSlots::slot_count);
-    ActionManager::notify_display_name_changed(AppActions::APP + "Emulation > *");
+    ActionManager::notify_display_name_changed(AppActions::APP + ".emulation.*");
 }
 
-static void queue_slot_job(int slot, CoreSTJob job)
+static void queue_slot_job(int slot, Core::CoreSTJob job)
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
@@ -362,12 +366,12 @@ static void save_slot()
         slot = savestate_row_offset() + (slot + 1) % SavestateSlots::slots_per_row;
         set_save_slot(slot);
     }
-    queue_slot_job(slot, CoreSTJob::Save);
+    queue_slot_job(slot, Core::CoreSTJob::Save);
 }
 
 static void load_slot()
 {
-    queue_slot_job(g_config.st_slot, CoreSTJob::Load);
+    queue_slot_job(g_config.st_slot, Core::CoreSTJob::Load);
 }
 
 static void save_state_as()
@@ -383,7 +387,7 @@ static void save_state_as()
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
         g_main_ctx.core_ctx->vr_wait_decrement();
-        (void)g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Save, nullptr, false);
+        (void)g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Save, nullptr, false);
     });
 }
 
@@ -400,7 +404,7 @@ static void load_state_as()
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
         g_main_ctx.core_ctx->vr_wait_decrement();
-        (void)g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+        (void)g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
     });
 }
 
@@ -415,26 +419,26 @@ static void undo_load_state()
 
         if (buf.empty())
         {
-            DialogService::show_notification(
-                ViewNotificationId::undo_load_unavailable, "No load to undo", std::nullopt, CoreMessageTone::Warn);
+            DialogService::show_notification(ViewNotificationId::undo_load_unavailable, "No load to undo", std::nullopt,
+                Core::CoreMessageTone::Warn);
             return;
         }
 
         (void)g_main_ctx.core_ctx->st_do_memory(
-            buf, CoreSTJob::Load,
-            [](const CoreSTCallbackInfo &info, auto) {
-                if (info.result == CoreResult::Res_Ok)
+            buf, Core::CoreSTJob::Load,
+            [](const Core::CoreSTCallbackInfo &info, auto) {
+                if (info.result == Core::CoreResult::Res_Ok)
                 {
                     return;
                 }
 
-                if (info.result == CoreResult::Res_Cancelled)
+                if (info.result == Core::CoreResult::Res_Cancelled)
                 {
                     return;
                 }
 
-                DialogService::show_notification(
-                    ViewNotificationId::undo_load_failed, "Failed to undo load", std::nullopt, CoreMessageTone::Error);
+                DialogService::show_notification(ViewNotificationId::undo_load_failed, "Failed to undo load",
+                    std::nullopt, Core::CoreMessageTone::Error);
             },
             false);
     });
@@ -702,13 +706,10 @@ static void show_ram_start()
 
     const auto ram_start_str = std::format("{:#018x}", reinterpret_cast<std::uintptr_t>(g_main_ctx.core_ctx->rdram));
 
-    char proc_name[MAX_PATH] = {0};
-    GetModuleFileName(NULL, proc_name, MAX_PATH);
-
     const auto str = std::format("The RAM start is {}.\r\nHow would you like to proceed?", ram_start_str);
 
     const auto result = DialogService::show_multiple_choice_dialog(
-        VIEW_DLG_RAMSTART, {"Copy STROOP config line", "Close"}, str, "Core Information", CoreMessageTone::Info);
+        VIEW_DLG_RAMSTART, {"Copy STROOP config line", "Close"}, str, "Core Information", Core::CoreMessageTone::Info);
 
     if (result == 0)
     {
@@ -723,7 +724,7 @@ static void show_ram_start()
 
         const auto stroop_line = std::format("<Emulator name=\"Mupen 5.0 RR\" processName=\"{}\" ramStart=\"{}\"{} "
                                              "endianness=\"little\" autoDetect=\"true\"/>",
-            exe_path.string(), ram_start_str, dll_attribute);
+            exe_path.stem().string(), ram_start, dll_attribute);
         copy_to_clipboard(g_main_ctx.hwnd, stroop_line, *g_view_logger);
     }
 }
@@ -872,7 +873,7 @@ static void show_about_dialog()
                      "\r\n"
                      "Mupen64 maintainers, contributors, and original authors (Hacktarux, ShadowPrince, linker).";
     const auto result = DialogService::show_multiple_choice_dialog(
-        VIEW_DLG_ABOUT, {"Website", "OK"}, msg, "About", CoreMessageTone::Info);
+        VIEW_DLG_ABOUT, {"Website", "OK"}, msg, "About", Core::CoreMessageTone::Info);
 
     if (result == 0)
     {
@@ -936,15 +937,15 @@ static bool disable_when_emu_launched()
 
 static bool enable_when_emu_launched_and_vcr_active()
 {
-    return g_main_ctx.core_ctx->vr_get_launched() && g_main_ctx.core_ctx->vcr_get_task() != CoreVCRTask::Idle;
+    return g_main_ctx.core_ctx->vr_get_launched() && g_main_ctx.core_ctx->vcr_get_task() != Core::CoreVCRTask::Idle;
 }
 
 static bool enable_during_playback()
 {
     const auto task = g_main_ctx.core_ctx->vcr_get_task();
     return g_main_ctx.core_ctx->vr_get_launched() &&
-           (task == CoreVCRTask::Playback || task == CoreVCRTask::StartPlaybackFromReset ||
-               task == CoreVCRTask::StartPlaybackFromSnapshot);
+           (task == Core::CoreVCRTask::Playback || task == Core::CoreVCRTask::StartPlaybackFromReset ||
+               task == Core::CoreVCRTask::StartPlaybackFromSnapshot);
 }
 
 static bool enable_when_emu_launched_and_capturing()
@@ -973,10 +974,9 @@ static void associate_app_hotkey(const std::string &path, Hotkey hotkey)
 {
     hotkey.context = "window.builtin.main|window.lua.*";
 
-    const auto normalized_path = ActionManager::normalize_filter(path);
     for (auto *hotkeys : {&g_config.hotkeys, &g_config.inital_hotkeys})
     {
-        auto &existing = hotkeys->at(normalized_path);
+        auto &existing = hotkeys->at(path);
         if (existing.context == "window.builtin.main") existing.context = hotkey.context;
     }
 
@@ -987,7 +987,7 @@ static void associate_app_hotkey(const std::string &path, Hotkey hotkey)
 static void add_action_with_up(const std::string &path, const Hotkey &default_hotkey,
     const std::function<void()> &on_press, const std::function<void()> &on_release,
     const std::function<bool()> &get_enabled = {}, const std::function<bool()> &get_active = {},
-    const std::function<std::string()> &get_display_name = {})
+    const std::function<std::string()> &get_display_name = {}, bool has_separator = false, bool menu_hidden = false)
 {
     bool success = ActionManager::add({
         .path = path,
@@ -996,6 +996,8 @@ static void add_action_with_up(const std::string &path, const Hotkey &default_ho
         .get_display_name = get_display_name,
         .get_enabled = get_enabled,
         .get_active = get_active,
+        .has_separator = has_separator,
+        .menu_hidden = menu_hidden,
     });
     need(success, std::format("Failed to add action for path '{}'.", path));
 
@@ -1004,15 +1006,17 @@ static void add_action_with_up(const std::string &path, const Hotkey &default_ho
 
 static void add_action(const std::string &path, const Hotkey &default_hotkey, const std::function<void()> &callback,
     const std::function<bool()> &get_enabled = {}, const std::function<bool()> &get_active = {},
-    const std::function<std::string()> &get_display_name = {})
+    const std::function<std::string()> &get_display_name = {}, bool has_separator = false, bool menu_hidden = false)
 {
-    add_action_with_up(path, default_hotkey, callback, nullptr, get_enabled, get_active, get_display_name);
+    add_action_with_up(
+        path, default_hotkey, callback, nullptr, get_enabled, get_active, get_display_name, has_separator, menu_hidden);
 }
 
 static void add_action(const std::string &path,
     const std::function<void(const ActionManager::action_argument_map &)> &callback,
     const std::vector<ActionManager::ActionParam> &params, const std::function<bool()> &get_enabled = {},
-    const std::function<bool()> &get_active = {}, const std::function<std::string()> &get_display_name = {})
+    const std::function<bool()> &get_active = {}, const std::function<std::string()> &get_display_name = {},
+    bool has_separator = false, bool menu_hidden = false)
 {
     bool success = ActionManager::add({
         .path = path,
@@ -1021,6 +1025,8 @@ static void add_action(const std::string &path,
         .get_display_name = get_display_name,
         .get_enabled = get_enabled,
         .get_active = get_active,
+        .has_separator = has_separator,
+        .menu_hidden = menu_hidden,
     });
     need(success, std::format("Failed to add action for path '{}'.", path));
 
@@ -1030,11 +1036,15 @@ static void add_action(const std::string &path,
 static void generate_path_recent_menu(const std::string &base_path, const Hotkey &load_first_hotkey,
     std::vector<std::filesystem::path> *paths, bool *frozen, const std::function<void(size_t)> &callback)
 {
-    const auto freeze_action = std::format("{} > Freeze ---", base_path);
+    const auto reset_action = std::format("{}.reset", base_path);
+    const auto freeze_action = std::format("{}.freeze", base_path);
+
+    I18n::get().add(reset_action, "Reset", std::string(app_locale));
+    I18n::get().add(freeze_action, "Freeze", std::string(app_locale));
 
     const auto reset_list = [=] {
         paths->clear();
-        ActionManager::notify_display_name_changed(std::format("{} > *", base_path));
+        ActionManager::notify_display_name_changed(std::format("{}.*", base_path));
         g_main_ctx.dispatcher->post(AppConfig::save);
     };
 
@@ -1046,8 +1056,8 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
 
     const auto get_frozen = [=] { return *frozen; };
 
-    add_action(std::format("{} > Reset", base_path), Hotkey::make_empty(), reset_list);
-    add_action(freeze_action, Hotkey::make_empty(), toggle_frozen, always_enabled, get_frozen);
+    add_action(reset_action, Hotkey::make_empty(), reset_list);
+    add_action(freeze_action, Hotkey::make_empty(), toggle_frozen, always_enabled, get_frozen, {}, true);
 
     for (size_t i = 0; i < RecentMenu::MAX_RECENT_ITEMS; ++i)
     {
@@ -1059,7 +1069,8 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
             return "(nothing)";
         };
 
-        const auto path = std::format("{} > Load Recent Item {}", base_path, i + 1);
+        const auto path = std::format("{}.load-recent-item-{}", base_path, i + 1);
+        I18n::get().add(path, std::format("Load Recent Item {}", i + 1), std::string(app_locale));
 
         Hotkey hotkey = i == 0 ? load_first_hotkey : Hotkey::make_empty();
 
@@ -1069,15 +1080,14 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
 
 void AppActions::init()
 {
-    Messenger::subscribe<Messenger::Message::EmuLaunchedChanged>([=](const auto &) {
-        g_main_ctx.dispatcher->post([] { ActionManager::notify_enabled_changed(std::format("{} *", APP)); });
-    });
+    Messenger::subscribe<Messenger::Message::EmuLaunchedChanged>(
+        [=](const auto &) { g_main_ctx.dispatcher->post([] { ActionManager::notify_enabled_changed(APP + ".*"); }); });
     Messenger::subscribe<Messenger::Message::EmuPausedChanged>(
         [=](const auto &) { g_main_ctx.dispatcher->post([] { ActionManager::notify_active_changed(PAUSE); }); });
     Messenger::subscribe<Messenger::Message::FastForwardNeedsUpdate>(
         [=] { g_main_ctx.dispatcher->post([] { ActionManager::notify_active_changed(FAST_FORWARD); }); });
     Messenger::subscribe<Messenger::Message::CapturingChanged>([=](const auto &) {
-        g_main_ctx.dispatcher->post([] { ActionManager::notify_enabled_changed(std::format("{} *", VIDEO_CAPTURE)); });
+        g_main_ctx.dispatcher->post([] { ActionManager::notify_enabled_changed(VIDEO_CAPTURE + ".*"); });
     });
     Messenger::subscribe<Messenger::Message::StatusbarVisibilityChanged>(
         [=](const auto &) { g_main_ctx.dispatcher->post([] { ActionManager::notify_active_changed(STATUSBAR); }); });
@@ -1096,22 +1106,25 @@ void AppActions::init()
         });
     });
     Messenger::subscribe<Messenger::Message::SlotChanged>([=](const auto &) {
-        g_main_ctx.dispatcher->post([] { ActionManager::notify_active_changed(std::format("{} *", SELECT_SLOT)); });
+        g_main_ctx.dispatcher->post([] { ActionManager::notify_active_changed(SELECT_SLOT + ".*"); });
     });
 }
 
 void AppActions::add()
 {
+    Locales::register_app_actions();
     ActionManager::begin_batch_work();
 
     add_action(LOAD_ROM_DIRECT, load_rom_direct,
         std::vector<ActionManager::ActionParam>{
             {.key = "path", .name = "Path", .validator = Validators::rom_path},
-        });
+        },
+        {}, {}, {}, false, true);
     add_action(LOAD_ROM, Hotkey(*HotkeyUtils::vk_to_trigger('O'), true), load_rom);
     add_action(CLOSE_ROM, Hotkey(*HotkeyUtils::vk_to_trigger('W'), true), close_rom, enable_when_emu_launched);
     add_action(RESET_ROM, Hotkey(*HotkeyUtils::vk_to_trigger('R'), true), reset_rom, enable_when_emu_launched);
-    add_action(REFRESH_ROM_LIST, Hotkey(*HotkeyUtils::vk_to_trigger(VK_F5), true), refresh_rombrowser);
+    add_action(
+        REFRESH_ROM_LIST, Hotkey(*HotkeyUtils::vk_to_trigger(VK_F5), true), refresh_rombrowser, {}, {}, {}, true);
     generate_path_recent_menu(RECENT_ROMS, Hotkey(*HotkeyUtils::vk_to_trigger('O'), true, true),
         &g_config.recent_rom_paths, &g_config.is_recent_rom_paths_frozen, load_recent_rom);
     add_action(EXIT, Hotkey(*HotkeyUtils::vk_to_trigger(VK_F4), false, false, true), exit_app);
@@ -1124,10 +1137,11 @@ void AppActions::add()
     add_action_with_up(FAST_FORWARD, Hotkey(*HotkeyUtils::vk_to_trigger(VK_TAB)), fastforward_enable,
         fastforward_disable, enable_when_emu_launched, fastforward_active);
     add_action_with_up(GS_BUTTON, Hotkey(*HotkeyUtils::vk_to_trigger('G')), gs_button_enable, gs_button_disable,
-        enable_when_emu_launched, gs_button_active);
+        enable_when_emu_launched, gs_button_active, {}, true);
     add_action(FRAME_ADVANCE, Hotkey(*HotkeyUtils::vk_to_trigger(VK_OEM_5)), frame_advance, enable_when_emu_launched);
     add_action(MULTI_FRAME_ADVANCE_DIRECT, multi_frame_advance_direct,
-        {{.key = "count", .name = "Frame Count", .validator = Validators::int32_t}}, enable_when_emu_launched);
+        {{.key = "count", .name = "Frame Count", .validator = Validators::int32_t}}, enable_when_emu_launched, {}, {},
+        false, true);
     add_action(MULTI_FRAME_ADVANCE, Hotkey(*HotkeyUtils::vk_to_trigger(VK_OEM_5), true), multi_frame_advance,
         enable_when_emu_launched);
     add_action(MULTI_FRAME_ADVANCE_DECREMENT, Hotkey(*HotkeyUtils::vk_to_trigger('Q'), true),
@@ -1135,32 +1149,35 @@ void AppActions::add()
     add_action(MULTI_FRAME_ADVANCE_INCREMENT, Hotkey(*HotkeyUtils::vk_to_trigger('E'), true),
         multi_frame_advance_increment, enable_when_emu_launched);
     add_action(MULTI_FRAME_ADVANCE_RESET, Hotkey(*HotkeyUtils::vk_to_trigger('E'), true, true),
-        multi_frame_advance_reset, enable_when_emu_launched);
+        multi_frame_advance_reset, enable_when_emu_launched, {}, {}, true);
     add_action(SAVE_CURRENT_SLOT, Hotkey(*HotkeyUtils::vk_to_trigger('I')), save_slot, enable_when_emu_launched);
-    add_action(SAVE_STATE_FILE, Hotkey::make_empty(), save_state_as, enable_when_emu_launched);
+    add_action(SAVE_STATE_FILE, Hotkey::make_empty(), save_state_as, enable_when_emu_launched, {}, {}, true);
     add_action(LOAD_CURRENT_SLOT, Hotkey(*HotkeyUtils::vk_to_trigger('P')), load_slot, enable_when_emu_launched);
-    add_action(LOAD_STATE_FILE, Hotkey::make_empty(), load_state_as, enable_when_emu_launched);
+    add_action(LOAD_STATE_FILE, Hotkey::make_empty(), load_state_as, enable_when_emu_launched, {}, {}, true);
     for (int i = 0; i < SavestateSlots::slots_per_row; ++i)
     {
         const int32_t save_key = i < 9 ? '1' + i : '0';
         const int32_t load_key = VK_F1 + i;
 
-        const auto do_work = [=](const CoreSTJob job) {
+        const auto do_work = [=](const Core::CoreSTJob job) {
             const auto slot = savestate_row_offset() + i;
             set_save_slot(slot);
             queue_slot_job(slot, job);
         };
 
-        const auto save = [=] { do_work(CoreSTJob::Save); };
+        const auto save = [=] { do_work(Core::CoreSTJob::Save); };
 
-        const auto load = [=] { do_work(CoreSTJob::Load); };
+        const auto load = [=] { do_work(Core::CoreSTJob::Load); };
 
         auto visual_slot = i + 1;
-        add_action(std::vformat(SAVE_SLOT_X, std::make_format_args(visual_slot)),
-            Hotkey(*HotkeyUtils::vk_to_trigger(save_key), false, true), save, enable_when_emu_launched, {},
+        const auto save_path = std::vformat(SAVE_SLOT_X, std::make_format_args(visual_slot));
+        const auto load_path = std::vformat(LOAD_SLOT_X, std::make_format_args(visual_slot));
+        I18n::get().add(save_path, std::format("Save Slot {}", visual_slot), std::string(app_locale));
+        I18n::get().add(load_path, std::format("Load Slot {}", visual_slot), std::string(app_locale));
+        add_action(save_path, Hotkey(*HotkeyUtils::vk_to_trigger(save_key), false, true), save,
+            enable_when_emu_launched, {},
             [=] { return std::format("Save Slot {}", savestate_row_offset() + visual_slot); });
-        add_action(std::vformat(LOAD_SLOT_X, std::make_format_args(visual_slot)),
-            Hotkey(*HotkeyUtils::vk_to_trigger(load_key)), load, enable_when_emu_launched, {},
+        add_action(load_path, Hotkey(*HotkeyUtils::vk_to_trigger(load_key)), load, enable_when_emu_launched, {},
             [=] { return std::format("Load Slot {}", savestate_row_offset() + visual_slot); });
     }
     for (int i = 0; i < SavestateSlots::slots_per_row; ++i)
@@ -1172,8 +1189,9 @@ void AppActions::add()
         const auto set_slot = [=] { set_save_slot(savestate_row_offset() + i); };
 
         auto visual_slot = i + 1;
-        add_action(std::vformat(SELECT_SLOT_X, std::make_format_args(visual_slot)),
-            Hotkey(*HotkeyUtils::vk_to_trigger(key)), set_slot, enable_when_emu_launched, get_active,
+        const auto slot_path = std::vformat(SELECT_SLOT_X, std::make_format_args(visual_slot));
+        I18n::get().add(slot_path, std::format("Slot {}", visual_slot), std::string(app_locale));
+        add_action(slot_path, Hotkey(*HotkeyUtils::vk_to_trigger(key)), set_slot, enable_when_emu_launched, get_active,
             [=] { return std::format("Slot {}", savestate_row_offset() + visual_slot); });
     }
     add_action(
@@ -1188,8 +1206,9 @@ void AppActions::add()
     add_action(AUDIO_SETTINGS, Hotkey::make_empty(), show_audio_plugin_settings);
     add_action(INPUT_SETTINGS, Hotkey::make_empty(), show_input_plugin_settings);
     add_action(RSP_SETTINGS, Hotkey::make_empty(), show_rsp_plugin_settings);
-    add_action(STATUSBAR, Hotkey(*HotkeyUtils::vk_to_trigger('S'), false, false, true), toggle_statusbar,
-        disable_when_emu_launched, [] { return g_config.is_statusbar_enabled; });
+    add_action(
+        STATUSBAR, Hotkey(*HotkeyUtils::vk_to_trigger('S'), false, false, true), toggle_statusbar,
+        disable_when_emu_launched, [] { return g_config.is_statusbar_enabled; }, {}, true);
     add_action(SETTINGS, Hotkey(*HotkeyUtils::vk_to_trigger('S'), true), show_settings_dialog);
 
     add_action(START_MOVIE_RECORDING_DIRECT, start_movie_recording_direct,
@@ -1199,7 +1218,7 @@ void AppActions::add()
             {.key = "author", .name = "Author (optional)", .validator = Validators::none},
             {.key = "description", .name = "Description (optional)", .validator = Validators::none},
         },
-        enable_when_emu_launched);
+        enable_when_emu_launched, {}, {}, false, true);
     add_action(START_MOVIE_RECORDING, Hotkey(*HotkeyUtils::vk_to_trigger('R'), true, true), start_movie_recording,
         enable_when_emu_launched);
     add_action(START_MOVIE_PLAYBACK_DIRECT, start_movie_playback_direct,
@@ -1207,13 +1226,15 @@ void AppActions::add()
             {.key = "path", .name = "Path", .validator = Validators::existing_path},
             {.key = "author", .name = "Author (optional)", .validator = Validators::none},
             {.key = "description", .name = "Description (optional)", .validator = Validators::none},
-        });
+        },
+        {}, {}, {}, false, true);
     add_action(START_MOVIE_PLAYBACK, Hotkey(*HotkeyUtils::vk_to_trigger('P'), true, true), start_movie_playback);
-    add_action(CONTINUE_MOVIE_RECORDING, Hotkey::make_empty(), continue_movie_recording, enable_during_playback);
+    add_action(
+        CONTINUE_MOVIE_RECORDING, Hotkey::make_empty(), continue_movie_recording, enable_during_playback, {}, {}, true);
     add_action(STOP_MOVIE, Hotkey(*HotkeyUtils::vk_to_trigger('C'), true, true), stop_movie,
         enable_when_emu_launched_and_vcr_active);
     add_action(CREATE_MOVIE_BACKUP, Hotkey(*HotkeyUtils::vk_to_trigger('B'), true, true), create_movie_backup,
-        enable_when_emu_launched_and_vcr_active);
+        enable_when_emu_launched_and_vcr_active, {}, {}, true);
     generate_path_recent_menu(RECENT_MOVIES, Hotkey(*HotkeyUtils::vk_to_trigger('T'), true, true),
         &g_config.recent_movie_paths, &g_config.is_recent_movie_paths_frozen, load_recent_movie);
     add_action(LOOP_MOVIE_PLAYBACK, Hotkey(*HotkeyUtils::vk_to_trigger('L'), false, true), toggle_movie_loop,
@@ -1225,30 +1246,32 @@ void AppActions::add()
     add_action(WAIT_AT_MOVIE_END, Hotkey::make_empty(), toggle_wait_at_movie_end, always_enabled,
         [] { return g_config.core.wait_at_movie_end; });
 
-    add_action(COMMAND_PALETTE, Hotkey(*HotkeyUtils::vk_to_trigger('P'), true), show_command_palette);
+    add_action(COMMAND_PALETTE, Hotkey(*HotkeyUtils::vk_to_trigger('P'), true), show_command_palette, {}, {}, {}, true);
     add_action(PIANO_ROLL, Hotkey::make_empty(), show_piano_roll, enable_when_emu_launched);
     add_action(CHEATS, Hotkey::make_empty(), show_cheat_dialog, enable_when_emu_launched);
     add_action(SEEK_TO_DIRECT, seek_direct,
         std::vector<ActionManager::ActionParam>{
             {.key = "frame", .name = "Frame", .validator = Validators::seek_str},
         },
-        enable_when_emu_launched_and_vcr_active);
+        enable_when_emu_launched_and_vcr_active, {}, {}, false, true);
     add_action(SEEK_TO, Hotkey(*HotkeyUtils::vk_to_trigger('G'), true), show_seek_dialog,
         enable_when_emu_launched_and_vcr_active);
-    add_action(USAGE_STATISTICS, Hotkey::make_empty(), show_statistics);
+    add_action(USAGE_STATISTICS, Hotkey::make_empty(), show_statistics, {}, {}, {}, true);
     add_action(CORE_INFORMATION, Hotkey::make_empty(), show_ram_start);
     add_action(START_TRACE_LOGGER, Hotkey::make_empty(), start_tracelog,
         enable_when_emu_launched_and_core_is_pure_interpreter);
-    add_action(STOP_TRACE_LOGGER, Hotkey::make_empty(), stop_tracelog, enable_when_tracelog_active);
+    add_action(STOP_TRACE_LOGGER, Hotkey::make_empty(), stop_tracelog, enable_when_tracelog_active, {}, {}, true);
     add_action(VIDEO_CAPTURE_START_DIRECT, start_capture_direct,
         std::vector<ActionManager::ActionParam>{
             {.key = "path", .name = "Path", .validator = Validators::nonempty},
             {.key = "ask_preset", .name = "Ask for preset?", .validator = Validators::boolean},
         },
-        enable_when_emu_launched);
+        enable_when_emu_launched, {}, {}, false, true);
     add_action(VIDEO_CAPTURE_START, Hotkey::make_empty(), start_capture_normal, enable_when_emu_launched);
-    add_action(VIDEO_CAPTURE_START_PRESET, Hotkey::make_empty(), start_capture_from_preset, enable_when_emu_launched);
-    add_action(VIDEO_CAPTURE_STOP, Hotkey::make_empty(), stop_capture, enable_when_emu_launched_and_capturing);
+    add_action(VIDEO_CAPTURE_START_PRESET, Hotkey::make_empty(), start_capture_from_preset, enable_when_emu_launched,
+        {}, {}, true);
+    add_action(
+        VIDEO_CAPTURE_STOP, Hotkey::make_empty(), stop_capture, enable_when_emu_launched_and_capturing, {}, {}, true);
     add_action(SCREENSHOT, Hotkey(*HotkeyUtils::vk_to_trigger(VK_F12)), screenshot, enable_when_emu_launched);
 
     add_action(CHECK_FOR_UPDATES, Hotkey::make_empty(), check_for_updates_manual);
@@ -1257,8 +1280,9 @@ void AppActions::add()
     add_action(LOAD_SCRIPT_DIRECT, load_script_direct,
         std::vector<ActionManager::ActionParam>{
             {.key = "path", .name = "Path", .validator = Validators::existing_path},
-        });
-    add_action(SHOW_INSTANCES, Hotkey(*HotkeyUtils::vk_to_trigger('N'), true), show_lua_dialog);
+        },
+        {}, {}, {}, false, true);
+    add_action(SHOW_INSTANCES, Hotkey(*HotkeyUtils::vk_to_trigger('N'), true), show_lua_dialog, {}, {}, {}, true);
     generate_path_recent_menu(RECENT_SCRIPTS, Hotkey(*HotkeyUtils::vk_to_trigger('K'), true, true),
         &g_config.recent_lua_script_paths, &g_config.is_recent_scripts_frozen, load_recent_script);
     add_action(STOP_ALL, Hotkey::make_empty(), stop_all_lua_scripts);

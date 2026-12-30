@@ -9,9 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <Common/Assert.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 
 #include "Config.hpp"
 #include "Core/Graphics.hpp"
@@ -62,27 +62,117 @@ void OGL_ReadPixels(void *buffer)
     }
 }
 
-void OGL_InitExtensions()
+static bool OGL_InitExtensions(bool is_gles)
 {
-    if (OGL.isGLES)
+    const auto load = g_wsi->gl_get_proc_address;
+    const bool loaded = is_gles ? gladLoadGLES2Loader(load) : gladLoadGLLoader(load);
+    const auto required = is_gles ? "OpenGL ES 3.0" : "desktop OpenGL 4.1 Core";
+    if (!loaded)
     {
-        if (!gladLoadGLES2Loader((GLADloadproc)g_wsi->gl_get_proc_address))
-        {
-            g_plugin->log_error("Error initializing GLAD (OpenGL ES 2.0+)");
-            return;
-        }
+        g_plugin->log_warn(std::format("TASVideo: could not load {} entry points.", required).c_str());
+        return false;
     }
-    else
+
+    const bool supported_version = is_gles ? GLAD_GL_ES_VERSION_3_0 : GLAD_GL_VERSION_4_1;
+    if (!supported_version)
     {
-        if (!gladLoadGLLoader((GLADloadproc)g_wsi->gl_get_proc_address))
+        g_plugin->log_warn(std::format("TASVideo: {} is required, but the context provides version {}.{}.", required,
+            GLVersion.major, GLVersion.minor)
+                .c_str());
+        return false;
+    }
+
+    const struct
+    {
+        const char *name;
+        bool available;
+    } entry_points[] = {
+#define TASVIDEO_GL_ENTRY(name) {#name, name != nullptr}
+        TASVIDEO_GL_ENTRY(glActiveTexture),
+        TASVIDEO_GL_ENTRY(glAttachShader),
+        TASVIDEO_GL_ENTRY(glBindAttribLocation),
+        TASVIDEO_GL_ENTRY(glBindBuffer),
+        TASVIDEO_GL_ENTRY(glBindFramebuffer),
+        TASVIDEO_GL_ENTRY(glBindRenderbuffer),
+        TASVIDEO_GL_ENTRY(glBindTexture),
+        TASVIDEO_GL_ENTRY(glBindVertexArray),
+        TASVIDEO_GL_ENTRY(glBlendFunc),
+        TASVIDEO_GL_ENTRY(glBufferData),
+        TASVIDEO_GL_ENTRY(glBufferSubData),
+        TASVIDEO_GL_ENTRY(glClear),
+        TASVIDEO_GL_ENTRY(glClearColor),
+        TASVIDEO_GL_ENTRY(glCompileShader),
+        TASVIDEO_GL_ENTRY(glCreateProgram),
+        TASVIDEO_GL_ENTRY(glCreateShader),
+        TASVIDEO_GL_ENTRY(glCullFace),
+        TASVIDEO_GL_ENTRY(glDeleteBuffers),
+        TASVIDEO_GL_ENTRY(glDeleteFramebuffers),
+        TASVIDEO_GL_ENTRY(glDeleteProgram),
+        TASVIDEO_GL_ENTRY(glDeleteRenderbuffers),
+        TASVIDEO_GL_ENTRY(glDeleteShader),
+        TASVIDEO_GL_ENTRY(glDeleteTextures),
+        TASVIDEO_GL_ENTRY(glDeleteVertexArrays),
+        TASVIDEO_GL_ENTRY(glDepthFunc),
+        TASVIDEO_GL_ENTRY(glDepthMask),
+        TASVIDEO_GL_ENTRY(glDisable),
+        TASVIDEO_GL_ENTRY(glDrawArrays),
+        TASVIDEO_GL_ENTRY(glEnable),
+        TASVIDEO_GL_ENTRY(glEnableVertexAttribArray),
+        TASVIDEO_GL_ENTRY(glFinish),
+        TASVIDEO_GL_ENTRY(glFramebufferRenderbuffer),
+        TASVIDEO_GL_ENTRY(glGenBuffers),
+        TASVIDEO_GL_ENTRY(glGenFramebuffers),
+        TASVIDEO_GL_ENTRY(glGenRenderbuffers),
+        TASVIDEO_GL_ENTRY(glGenTextures),
+        TASVIDEO_GL_ENTRY(glGenVertexArrays),
+        TASVIDEO_GL_ENTRY(glGetIntegerv),
+        TASVIDEO_GL_ENTRY(glGetProgramInfoLog),
+        TASVIDEO_GL_ENTRY(glGetProgramiv),
+        TASVIDEO_GL_ENTRY(glGetShaderInfoLog),
+        TASVIDEO_GL_ENTRY(glGetShaderiv),
+        TASVIDEO_GL_ENTRY(glGetUniformLocation),
+        TASVIDEO_GL_ENTRY(glIsEnabled),
+        TASVIDEO_GL_ENTRY(glLineWidth),
+        TASVIDEO_GL_ENTRY(glLinkProgram),
+        TASVIDEO_GL_ENTRY(glPolygonOffset),
+        TASVIDEO_GL_ENTRY(glReadPixels),
+        TASVIDEO_GL_ENTRY(glRenderbufferStorage),
+        TASVIDEO_GL_ENTRY(glScissor),
+        TASVIDEO_GL_ENTRY(glShaderSource),
+        TASVIDEO_GL_ENTRY(glTexImage2D),
+        TASVIDEO_GL_ENTRY(glTexParameteri),
+        TASVIDEO_GL_ENTRY(glUniform1f),
+        TASVIDEO_GL_ENTRY(glUniform1i),
+        TASVIDEO_GL_ENTRY(glUniform4f),
+        TASVIDEO_GL_ENTRY(glUniformMatrix4fv),
+        TASVIDEO_GL_ENTRY(glUseProgram),
+        TASVIDEO_GL_ENTRY(glVertexAttribPointer),
+        TASVIDEO_GL_ENTRY(glViewport),
+#undef TASVIDEO_GL_ENTRY
+        {"glDepthRangef", !is_gles || glDepthRangef != nullptr},
+        {"glDepthRange", is_gles || glDepthRange != nullptr},
+    };
+    for (const auto &entry : entry_points)
+    {
+        if (entry.available) continue;
+        g_plugin->log_warn(std::format("TASVideo: {} is unavailable in the {} context.", entry.name, required).c_str());
+        return false;
+    }
+
+    if (!is_gles)
+    {
+        GLint profile = 0;
+        glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+        if (!(profile & GL_CONTEXT_CORE_PROFILE_BIT))
         {
-            g_plugin->log_error("Error initializing GLAD (OpenGL)");
-            return;
+            g_plugin->log_warn("TASVideo: the desktop OpenGL context does not have a Core profile.");
+            return false;
         }
     }
 
     glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &OGL.maxTextureUnits);
     OGL.maxTextureUnits = std::min(8, OGL.maxTextureUnits); // The plugin only supports 8, and 4 is really enough
+    return true;
 }
 
 void OGL_SetIdentityProjection()
@@ -228,28 +318,37 @@ bool OGL_InitContext()
         // TODO: handle MSAA
         .msaa_samples = 0,
     };
-    if (g_wsi->new_gl_context(&request_format, &g_wsi_context) == M64RRSpec::GraphicsResult::Ok)
-    {
-        OGL.isGLES = true;
-    }
-    else
+    const auto try_context = [&request_format](bool is_gles) {
+        if (g_wsi->new_gl_context(&request_format, &g_wsi_context) != M64RRSpec::GraphicsResult::Ok) return false;
+        if (OGL_InitExtensions(is_gles))
+        {
+            OGL.isGLES = is_gles;
+            return true;
+        }
+
+        g_wsi->free_gl_context(g_wsi_context);
+        g_wsi_context = nullptr;
+        return false;
+    };
+    if (!try_context(true))
     {
         g_plugin->log_info("OpenGL ES 3.0 context unavailable; falling back to desktop OpenGL 4.1 Core.");
         request_format.major_version = 4;
         request_format.minor_version = 1;
         request_format.context_type = M64RRSpec::GLContextType::OpenGLCore;
 
-        need(g_wsi->new_gl_context(&request_format, &g_wsi_context) == M64RRSpec::GraphicsResult::Ok,
-            "Creating fallback desktop OpenGL context failed.");
-        OGL.isGLES = false;
+        if (!try_context(false))
+        {
+            g_plugin->log_error("TASVideo could not start. OpenGL ES 3.0 or desktop OpenGL 4.1 Core is required.");
+            return false;
+        }
     }
     if (OGL.msaa > 0) g_plugin->log_warn("MSAA is not supported with FBO rendering yet; ignoring it.");
 
-    OGL_InitExtensions();
     OGL_InitStates();
-    glDisable(GL_FRAMEBUFFER_SRGB);
+    if (!OGL.isGLES) glDisable(GL_FRAMEBUFFER_SRGB);
 
-    g_plugin->log_info(OGL.isGLES ? "TASVideo: running on an OpenGL ES 2.0 context."
+    g_plugin->log_info(OGL.isGLES ? "TASVideo: running on an OpenGL ES 3.0 context."
                                   : "TASVideo: running on a desktop OpenGL 4.1 Core context.");
 
     OGL.context_initialized = TRUE;
@@ -294,6 +393,8 @@ bool OGL_DestroyContext()
     g_wsi_context = nullptr;
 
     OGL.context_initialized = FALSE;
+    OGL.width = 0;
+    OGL.height = 0;
 
     return TRUE;
 }

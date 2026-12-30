@@ -22,7 +22,6 @@ using namespace BuiltinTAS::TASRSP;
 #define UCODE_ZELDA (3)
 
 static bool g_rsp_alive = false;
-static void (*ABI[0x20])();
 uint32_t inst1;
 uint32_t inst2;
 
@@ -38,23 +37,21 @@ static int audio_ucode_detect_type(const OSTask_t *task)
     return 2;
 }
 
-static void ucode_load(const OSTask_t *task)
+static void (*const *ucode_load(const OSTask_t *task))()
 {
     const auto ucode_type = audio_ucode_detect_type(task);
 
     switch (ucode_type)
     {
     case UCODE_MARIO:
-        memcpy(ABI, ABI1, sizeof(ABI[0]) * 0x20);
-        break;
+        return ABI1;
     case UCODE_BANJO:
-        memcpy(ABI, ABI2, sizeof(ABI[0]) * 0x20);
-        break;
+        return ABI2;
     case UCODE_ZELDA:
-        memcpy(ABI, ABI3, sizeof(ABI[0]) * 0x20);
-        break;
+        return ABI3;
     default:
-        std::terminate();
+        g_plugin->log_error(std::format("Unknown audio microcode type {}", ucode_type).c_str());
+        return nullptr;
     }
 }
 
@@ -77,7 +74,8 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
 
     const auto task = (OSTask_t *)(g_plugin->dmem + 0xFC0);
 
-    const bool skip_audio = task->type == 2 && g_plugin->get_effective_speed_mode() == CoreSpeedMode::UltraFastForward;
+    const bool skip_audio =
+        task->type == 2 && g_plugin->get_effective_speed_mode() == Core::CoreSpeedMode::UltraFastForward;
 
     if (task->type == 1 && task->data_ptr != 0)
     {
@@ -131,26 +129,37 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
         // TODO: Make the skipping optional
         if (skip_audio) return Cycles;
 
-        ucode_load(task);
+        const auto *abi = ucode_load(task);
+        if (!abi) return Cycles;
 
         const auto p_alist = (uint32_t *)(g_plugin->rdram + task->data_ptr);
-        for (uint32_t i = 0; i < task->data_size / 4; i += 2)
+        const uint32_t word_count = task->data_size / 4;
+        for (uint32_t i = 0; i < word_count; i += 2)
         {
             inst1 = p_alist[i];
             inst2 = p_alist[i + 1];
             const auto opcode = inst1 >> 24;
-            const auto cmd = ABI[opcode];
-            *g_plugin->rcp_counter += 1;
-            cmd();
+            abi[opcode]();
         }
+        *g_plugin->rcp_counter += (word_count + 1) / 2;
 
         return Cycles;
     }
 
     if (task->type == 4)
     {
+        constexpr uint64_t rdram_size = 0x800000;
+        const uint64_t start = task->ucode;
+        const uint64_t count = task->ucode_size / 2;
+        if (start >= rdram_size || count > rdram_size - start)
+        {
+            g_plugin->log_error(std::format(
+                "RSP task type 4 ucode out of bounds (ucode={:#x}, ucode_size={:#x})", task->ucode, task->ucode_size)
+                    .c_str());
+            return Cycles;
+        }
         uint32_t sum = 0;
-        for (uint32_t i = 0; i < task->ucode_size / 2; i++) sum += *(g_plugin->rdram + task->ucode + i);
+        for (uint64_t i = 0; i < count; i++) sum += *(g_plugin->rdram + start + i);
 
         if (sum == 0x278)
         {
@@ -165,8 +174,9 @@ uint32_t do_rsp_cycles(uint32_t Cycles)
     }
 
 unknown_task:
-    std::terminate();
-    return 0;
+    g_plugin->log_error(
+        std::format("Unknown RSP task type {} (ucode_size={:#x})", task->type, task->ucode_size).c_str());
+    return Cycles;
 }
 
 namespace BuiltinTAS::TASRSP

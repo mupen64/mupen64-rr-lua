@@ -42,13 +42,13 @@ bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
 {
-    const auto it = g_config.hotkeys.find(ActionManager::normalize_filter(path));
+    const auto it = g_config.hotkeys.find(path);
     return std::format("{}: {}", I18n::get().get(label_key),
         it == g_config.hotkeys.end() || it->second.is_empty() ? I18n::get().get("statusbar.shortcut.unassigned")
                                                               : it->second.to_string());
 }
 
-std::string format_sync_differences(const CoreVCRSyncParams &movie, const CoreCfg &chosen)
+std::string format_sync_differences(const Core::CoreVCRSyncParams &movie, const Core::CoreCfg &chosen)
 {
     const auto &i18n = I18n::get();
     std::string differences;
@@ -114,8 +114,8 @@ void refresh_icons()
         icons[i] = load_tinted_png_icon(g_main_ctx.hinst, resource_id, {width, height}, tint);
     }
     sync_warning_icon =
-        load_tinted_png_icon(g_main_ctx.hinst, 29022, {width, height}, dark ? RGB(255, 205, 64) : RGB(165, 120, 0));
-    sync_mismatch_icon = load_tinted_png_icon(g_main_ctx.hinst, 29022, {width, height}, colors[2]);
+        load_tinted_png_icon(g_main_ctx.hinst, 29027, {width, height}, dark ? RGB(255, 205, 64) : RGB(165, 120, 0));
+    sync_mismatch_icon = load_tinted_png_icon(g_main_ctx.hinst, 29027, {width, height}, colors[2]);
     previous_background = background;
     previous_foreground = foreground;
     previous_width = width;
@@ -128,11 +128,12 @@ void refresh()
     refresh_icons();
     const auto &core = g_main_ctx.core_ctx;
     const auto task = core->vcr_get_task();
-    const bool active = task != CoreVCRTask::Idle;
+    const bool active = task != Core::CoreVCRTask::Idle;
     const bool launched = core->vr_get_launched();
     int symbol = -1;
     std::string state, state_tip;
-    if (starting || state_pending || (active && task != CoreVCRTask::Recording && task != CoreVCRTask::Playback))
+    if (starting || state_pending ||
+        (active && task != Core::CoreVCRTask::Recording && task != Core::CoreVCRTask::Playback))
     {
         state = I18n::get().get("statusbar.state.loading");
         symbol = 4;
@@ -150,13 +151,13 @@ void refresh()
         symbol = 3;
         state_tip = I18n::get().get("statusbar.state.seeking.tooltip");
     }
-    else if (task == CoreVCRTask::Recording)
+    else if (task == Core::CoreVCRTask::Recording)
     {
         state = I18n::get().get("statusbar.state.recording");
         symbol = 2;
         state_tip = I18n::get().get("statusbar.state.recording.tooltip");
     }
-    else if (task == CoreVCRTask::Playback)
+    else if (task == Core::CoreVCRTask::Playback)
     {
         state = I18n::get().get("statusbar.state.playing");
         symbol = 1;
@@ -274,7 +275,7 @@ void refresh()
         ActionManager::invoke(capturing ? AppActions::VIDEO_CAPTURE_STOP : AppActions::VIDEO_CAPTURE_START);
     };
     auto &speed_part = parts[6];
-    const bool fast_forwarding = launched && core->vr_get_effective_speed_mode() != CoreSpeedMode::Normal;
+    const bool fast_forwarding = launched && core->vr_get_effective_speed_mode() != Core::CoreSpeedMode::Normal;
     const auto speed = g_config.core.fps_modifier / 100.0;
     std::string speed_detail;
     if (fast_forwarding)
@@ -320,7 +321,8 @@ void refresh()
                 const auto tooltip_key = disabled       ? "statusbar.sync_mismatch.tooltip"
                                          : unadjustable ? "statusbar.sync_unadjustable.tooltip"
                                                         : "statusbar.sync_override.tooltip";
-                parts[1] = {.tooltip = IOUtils::to_wide_string(I18n::get().format(tooltip_key, differences)),
+                parts[1] = BetterStatusbar::Part{
+                    .tooltip = IOUtils::to_wide_string(I18n::get().format(tooltip_key, differences)),
                     .icon = (disabled || unadjustable) ? sync_mismatch_icon.get() : sync_warning_icon.get(),
                     .reserve_icon = true,
                     .padding = 5};

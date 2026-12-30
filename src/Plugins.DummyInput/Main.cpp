@@ -25,7 +25,7 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         {
             controllers[i].present = 0;
             controllers[i].raw = 0;
-            controllers[i].plugin = CoreControllerExtension::None;
+            controllers[i].plugin = Core::CoreControllerExtension::None;
         }
 
         controllers[0].present = 1;

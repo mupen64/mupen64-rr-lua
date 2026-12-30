@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Core/API.hpp>
+#include <atomic>
 #include <components/Dispatcher.hpp>
 
 #define WM_FOCUS_MAIN_WINDOW (WM_USER + 17)
@@ -15,7 +16,7 @@
 #define JOYSTICK_CLASS "MupenJoystick"
 
 #define VIEW_DLG_MOVIE_OVERWRITE_WARNING "VIEW_DLG_MOVIE_OVERWRITE_WARNING"
-#define VIEW_DLG_RESET_SETTINGS "VIEW_DLG_RESET_SETTINGS"
+#define VIEW_DLG_RESET_ALL_SETTINGS "VIEW_DLG_RESET_ALL_SETTINGS"
 #define VIEW_DLG_CONFIRM_SETTINGS_DISCARD "VIEW_DLG_CONFIRM_SETTINGS_DISCARD"
 #define VIEW_DLG_RESET_PLUGIN_SETTINGS "VIEW_DLG_RESET_PLUGIN_SETTINGS"
 #define VIEW_DLG_LAG_EXCEEDED "VIEW_DLG_LAG_EXCEEDED"
@@ -40,11 +41,11 @@ inline constexpr auto lua_statusbar_message = "lua_statusbar_message";
 
 struct MainContext
 {
-    CoreParams core{};
-    CoreCtx *core_ctx{};
+    Core::CoreParams core{};
+    Core::CoreCtx *core_ctx{};
     // PlatformService io_service{};
     bool frame_changed{};
-    int last_wheel_delta{};
+    std::atomic<int> last_wheel_delta{};
     HWND hwnd{};
     HINSTANCE hinst{};
     std::shared_ptr<Dispatcher> dispatcher{};
@@ -53,7 +54,7 @@ struct MainContext
     bool fast_forward{};
     bool exiting{};
     bool wine{};
-    CoreButtons last_controller_data[4]{};
+    std::atomic<Core::CoreButtons> last_controller_data[4]{};
 };
 
 /**
@@ -78,16 +79,16 @@ struct WindowInfo
 
 extern MainContext g_main_ctx;
 
-static bool task_is_playback(const CoreVCRTask task)
+static bool task_is_playback(const Core::CoreVCRTask task)
 {
-    return task == CoreVCRTask::Playback || task == CoreVCRTask::StartPlaybackFromReset ||
-           task == CoreVCRTask::StartPlaybackFromSnapshot;
+    return task == Core::CoreVCRTask::Playback || task == Core::CoreVCRTask::StartPlaybackFromReset ||
+           task == Core::CoreVCRTask::StartPlaybackFromSnapshot;
 }
 
-static bool vcr_is_task_recording(const CoreVCRTask task)
+static bool vcr_is_task_recording(const Core::CoreVCRTask task)
 {
-    return task == CoreVCRTask::Recording || task == CoreVCRTask::StartRecordingFromReset ||
-           task == CoreVCRTask::StartRecordingFromSnapshot;
+    return task == Core::CoreVCRTask::Recording || task == Core::CoreVCRTask::StartRecordingFromReset ||
+           task == Core::CoreVCRTask::StartRecordingFromSnapshot;
 }
 
 /**

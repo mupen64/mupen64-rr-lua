@@ -9,7 +9,6 @@
 #include <Common.Views/ActionManager.hpp>
 #include <Common.Views/LuaEventArgs.hpp>
 #include <Common.Views/LuaHints.hpp>
-#include <lua/presenters/Presenter.hpp>
 
 struct ActionParamMeta
 {

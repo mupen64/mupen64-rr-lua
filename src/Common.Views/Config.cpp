@@ -9,6 +9,7 @@
 #include <Common.Views/App.hpp>
 
 #include <Common/IOUtils.hpp>
+#include <Common/StrUtils.hpp>
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/ConfigLegacy.hpp>
@@ -19,6 +20,7 @@
 #include <Common.Views/ActionManager.hpp>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +32,7 @@
 #include <nlohmann/json.hpp>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -42,13 +45,13 @@ Config g_config;
 static std::unordered_map<std::string, size_t> get_merged_silent_mode_dialog_choices()
 {
     const std::unordered_map<std::string, size_t> BASE_CHOICES = {
-        {CORE_DLG_FLOAT_EXCEPTION, 0},
-        {CORE_DLG_ST_HASH_MISMATCH, 0},
-        {CORE_DLG_ST_UNFREEZE_WARNING, 0},
-        {CORE_DLG_ST_NOT_FROM_MOVIE, 0},
-        {CORE_DLG_VCR_ROM_NAME_WARNING, 0},
-        {CORE_DLG_VCR_ROM_CCODE_WARNING, 0},
-        {CORE_DLG_VCR_ROM_CRC_WARNING, 0},
+        {Core::CORE_DLG_FLOAT_EXCEPTION, 0},
+        {Core::CORE_DLG_ST_HASH_MISMATCH, 0},
+        {Core::CORE_DLG_ST_UNFREEZE_WARNING, 0},
+        {Core::CORE_DLG_ST_NOT_FROM_MOVIE, 0},
+        {Core::CORE_DLG_VCR_ROM_NAME_WARNING, 0},
+        {Core::CORE_DLG_VCR_ROM_CCODE_WARNING, 0},
+        {Core::CORE_DLG_VCR_ROM_CRC_WARNING, 0},
     };
 
     std::unordered_map<std::string, size_t> choices;
@@ -140,6 +143,7 @@ static bool convert_from_json(const json &j, std::map<std::string, Hotkey> &valu
                 return std::pair(std::move(name), hotkey);
             }) |
             std::ranges::to<std::map>();
+
     return true;
 }
 
@@ -382,6 +386,11 @@ static void config_patch(Config &cfg)
         cfg.rombrowser_column_widths = AppConfig::default_config().rombrowser_column_widths;
     }
 
+#ifndef MUPEN64RR_ENABLE_DYNAREC
+    // The config can come from a build that has the dynamic recompiler.
+    if (cfg.core.core_type == 1) cfg.core.core_type = 0;
+#endif
+
     // Causes too many issues
     if (cfg.core.seek_savestate_interval == 1)
     {
@@ -433,6 +442,78 @@ void AppConfig::apply_and_save()
     save();
 }
 
+static void migrate_hotkey_ids(Config &cfg)
+{
+    const auto to_id = [](std::string_view path) {
+        std::string id;
+        std::string_view last_label;
+        for (auto label : StrUtils::split_string(path, ">"))
+        {
+            std::string segment;
+            bool needs_hyphen = false;
+            for (const unsigned char ch : label)
+            {
+                if (ch < 128 && std::isalnum(ch))
+                {
+                    if (needs_hyphen) segment += '-';
+                    segment += static_cast<char>(std::tolower(ch));
+                    needs_hyphen = false;
+                }
+                else
+                {
+                    needs_hyphen = !segment.empty();
+                }
+            }
+            if (segment.empty()) continue;
+            if (!id.empty()) id += '.';
+            id += segment;
+            last_label = StrUtils::ctrim_string(label);
+        }
+
+        if (id.starts_with("sm64-lua-redux.")) id.replace(0, std::string_view("sm64-lua-redux").size(), "sm64luaredux");
+        if (id == "mupen64.emulation.multi-frame-advance-1")
+        {
+            id.resize(id.size() - 2);
+            id += last_label.contains('+') ? "-increment" : "-decrement";
+        }
+
+        constexpr std::array<std::string_view, 7> direct_ids = {
+            "mupen64.file.load-rom",
+            "mupen64.emulation.multi-frame-advance",
+            "mupen64.movie.start-movie-recording",
+            "mupen64.movie.start-movie-playback",
+            "mupen64.utilities.seek",
+            "mupen64.utilities.video-capture.start-capture",
+            "mupen64.lua-script.load-script",
+        };
+        if (last_label.starts_with('#') && std::ranges::find(direct_ids, id) != direct_ids.end()) id += "-direct";
+        return id;
+    };
+
+    for (auto *hotkeys : {&cfg.hotkeys, &cfg.inital_hotkeys})
+    {
+        for (auto it = hotkeys->begin(); it != hotkeys->end();)
+        {
+            if (!it->first.contains('>'))
+            {
+                ++it;
+                continue;
+            }
+
+            auto id = to_id(it->first);
+            if (!id.contains('.'))
+            {
+                ++it;
+                continue;
+            }
+
+            auto old = hotkeys->extract(it++);
+            old.key() = std::move(id);
+            hotkeys->insert(std::move(old));
+        }
+    }
+}
+
 void AppConfig::load()
 {
     const auto new_config_path = get_config_path();
@@ -453,6 +534,7 @@ void AppConfig::load()
 
         AppConfig::Legacy::handle_config_ini(ini);
         AppConfig::Legacy::migrate_config_ini(g_config, ini);
+        migrate_hotkey_ids(g_config);
 
         save();
 
@@ -470,6 +552,7 @@ void AppConfig::load()
             ifs_file >> j;
             json_ensure_format(j);
             json_read_file(j);
+            migrate_hotkey_ids(g_config);
         }
         catch (const std::exception &e)
         {

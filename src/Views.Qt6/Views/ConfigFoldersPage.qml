@@ -18,31 +18,35 @@ ListPage {
     model: [
         {
             //% "ROM Directory"
-            key: QT_TRID_NOOP("config.paths.romDir"),
+            name: qsTrId("config.paths.rom-dir"),
+            setting: "romDir",
             type: ListPageItem.FolderPath,
             //% "Set ROM Directory..."
-            dialogTitle: qsTrId("dialogs.pickRomDir.title")
+            dialogTitle: qsTrId("dialogs.pick-rom-dir.title")
         },
         {
             //% "Save Directory"
-            key: QT_TRID_NOOP("config.paths.saveDir"),
+            name: qsTrId("config.paths.save-dir"),
+            setting: "saveDir",
             type: ListPageItem.FolderPath,
             //% "Set Save Directory..."
-            dialogTitle: qsTrId("dialogs.pickSaveDir.title")
+            dialogTitle: qsTrId("dialogs.pick-save-dir.title")
         },
         {
             //% "Screenshot Directory"
-            key: QT_TRID_NOOP("config.paths.screenshotDir"),
+            name: qsTrId("config.paths.screenshot-dir"),
+            setting: "screenshotDir",
             type: ListPageItem.FolderPath,
             //% "Set Screenshot Directory..."
-            dialogTitle: qsTrId("dialogs.pickScreenshotDir.title")
+            dialogTitle: qsTrId("dialogs.pick-screenshot-dir.title")
         },
         {
             //% "ROM Directory"
-            key: QT_TRID_NOOP("config.paths.backupDir"),
+            name: qsTrId("config.paths.backup-dir"),
+            setting: "backupDir",
             type: ListPageItem.FolderPath,
             //% "Set ROM Directory..."
-            dialogTitle: qsTrId("dialogs.pickBackupDir.title")
+            dialogTitle: qsTrId("dialogs.pick-backup-dir.title")
         }
     ]
 }

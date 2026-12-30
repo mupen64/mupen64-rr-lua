@@ -192,7 +192,7 @@ bool WinVFWEncoder::append_audio(std::span<const int16_t> pcm, uint32_t source_r
         DialogService::show_dialog("Audio output failure!\n"
                                    "A call to AVIStreamWrite failed.\n"
                                    "Perhaps you ran out of memory?",
-            "AVI Encoder", CoreMessageTone::Error);
+            "AVI Encoder", Core::CoreMessageTone::Error);
         return false;
     }
 
@@ -217,7 +217,7 @@ bool WinVFWEncoder::append_video(uint8_t *image)
     {
         DialogService::show_dialog(
             "Video output failure!\nA call to AVIStreamWrite failed.\nPerhaps you ran out of memory?", "AVI Encoder",
-            CoreMessageTone::Error);
+            Core::CoreMessageTone::Error);
     }
 
     return ret == 0;

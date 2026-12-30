@@ -10,6 +10,8 @@
 
 #include <cstdint>
 
+namespace Core::Disasm
+{
 typedef enum INSTSETOP_t
 {
     INSTSETOP_UNDEF,
@@ -21,7 +23,7 @@ typedef enum INSTSETOP_t
     // COP2‚Íundefinedˆµ‚¢‚Å
 } INSTSETOP;
 
-static INSTSETOP OpInstructionSet[1 << 6] = {
+static constexpr INSTSETOP OpInstructionSet[1 << 6] = {
     // bit31-26
     INSTSETOP_SPECIAL,
     INSTSETOP_REGIMM,
@@ -88,7 +90,7 @@ static INSTSETOP OpInstructionSet[1 << 6] = {
     INSTSETOP_UNDEF,
     INSTSETOP_MAIN,
 };
-static INST MainInstruction[1 << 6] = {
+static constexpr INST MainInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
     INST_J,
@@ -154,7 +156,7 @@ static INST MainInstruction[1 << 6] = {
     INST_UNDEF,
     INST_SD,
 };
-static INST SpecialInstruction[1 << 6] = {
+static constexpr INST SpecialInstruction[1 << 6] = {
     INST_SLL,
     INST_UNDEF,
     INST_SRL,
@@ -220,7 +222,7 @@ static INST SpecialInstruction[1 << 6] = {
     INST_DSRL32,
     INST_DSRA32,
 };
-static INST RegimmInstruction[1 << 5] = {
+static constexpr INST RegimmInstruction[1 << 5] = {
     INST_BLTZ,
     INST_BGEZ,
     INST_BLTZL,
@@ -263,7 +265,7 @@ typedef enum INSTSETCOP0_t
     INSTSETCOP0_TLB,
 } INSTSETCOP0;
 
-static INSTSETCOP0 Cop0InstructionSet[1 << 5] = {
+static constexpr INSTSETCOP0 Cop0InstructionSet[1 << 5] = {
     INSTSETCOP0_MAIN,
     INSTSETCOP0_MAIN,
     INSTSETCOP0_MAIN,
@@ -297,7 +299,7 @@ static INSTSETCOP0 Cop0InstructionSet[1 << 5] = {
     INSTSETCOP0_UNDEF,
     INSTSETCOP0_UNDEF,
 };
-static INST Cop0Instruction[1 << 5] = {
+static constexpr INST Cop0Instruction[1 << 5] = {
     INST_MFC0,
     INST_UNDEF,
     INST_UNDEF,
@@ -331,9 +333,9 @@ static INST Cop0Instruction[1 << 5] = {
     INST_UNDEF,
     INST_UNDEF,
 };
-static INST Bc0Instruction[1 << 2] = {// ‘S•”•s–¾‚¾‚©‚çUNDEF‚É‚µ‚Æ‚­
+static constexpr INST Bc0Instruction[1 << 2] = {// ‘S•”•s–¾‚¾‚©‚çUNDEF‚É‚µ‚Æ‚­
     INST_UNDEF, INST_UNDEF, INST_UNDEF, INST_UNDEF};
-static INST TlbInstruction[1 << 6] = {
+static constexpr INST TlbInstruction[1 << 6] = {
     INST_UNDEF,
     INST_TLBR,
     INST_TLBWI,
@@ -411,7 +413,7 @@ typedef enum INSTSETCOP1_t
     INSTSETCOP1_L,
 } INSTSETCOP1;
 
-static INSTSETCOP1 Cop1InstructionSet[1 << 5] = {
+static constexpr INSTSETCOP1 Cop1InstructionSet[1 << 5] = {
     INSTSETCOP1_MAIN,
     INSTSETCOP1_MAIN,
     INSTSETCOP1_MAIN,
@@ -445,7 +447,7 @@ static INSTSETCOP1 Cop1InstructionSet[1 << 5] = {
     INSTSETCOP1_UNDEF,
     INSTSETCOP1_UNDEF,
 };
-static INST Cop1Instruction[1 << 5] = {
+static constexpr INST Cop1Instruction[1 << 5] = {
     INST_MFC1,
     INST_DMFC1,
     INST_CFC1,
@@ -479,13 +481,13 @@ static INST Cop1Instruction[1 << 5] = {
     INST_UNDEF,
     INST_UNDEF,
 };
-static INST Bc1Instruction[1 << 2] = {
+static constexpr INST Bc1Instruction[1 << 2] = {
     INST_BC1F,
     INST_BC1T,
     INST_BC1FL,
     INST_BC1TL,
 };
-static INST SInstruction[1 << 6] = {
+static constexpr INST SInstruction[1 << 6] = {
     INST_ADD_S,
     INST_SUB_S,
     INST_MUL_S,
@@ -551,7 +553,7 @@ static INST SInstruction[1 << 6] = {
     INST_C_LE_S,
     INST_C_NGT_S,
 };
-static INST DInstruction[1 << 6] = {
+static constexpr INST DInstruction[1 << 6] = {
     INST_ADD_D,
     INST_SUB_D,
     INST_MUL_D,
@@ -617,7 +619,7 @@ static INST DInstruction[1 << 6] = {
     INST_C_LE_D,
     INST_C_NGT_D,
 };
-static INST WInstruction[1 << 6] = {
+static constexpr INST WInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
     INST_UNDEF,
@@ -683,7 +685,7 @@ static INST WInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
 };
-static INST LInstruction[1 << 6] = {
+static constexpr INST LInstruction[1 << 6] = {
     INST_UNDEF,
     INST_UNDEF,
     INST_UNDEF,
@@ -1239,7 +1241,10 @@ const char *const OpecodeName[INST_COUNT] = {
     "cvt.d.l",
 };
 
-#define BITS(n, length) (w >> (n) & ((1 << (length)) - 1))
+static constexpr uint32_t bits(uint32_t word, int offset, int length)
+{
+    return (word >> offset) & ((1u << length) - 1);
+}
 
 static void noneType(uint32_t w, INSTOPERAND *f)
 {
@@ -1247,43 +1252,44 @@ static void noneType(uint32_t w, INSTOPERAND *f)
 
 static void iType(uint32_t w, INSTOPERAND *f)
 {
-    f->i.rs = BITS(21, 5);
-    f->i.rt = BITS(16, 5);
-    f->i.immediate = BITS(0, 16);
+    f->i.rs = bits(w, 21, 5);
+    f->i.rt = bits(w, 16, 5);
+    f->i.immediate = bits(w, 0, 16);
 }
 
 static void jType(uint32_t w, INSTOPERAND *f)
 {
-    f->j.inst_index = BITS(0, 26);
+    f->j.inst_index = bits(w, 0, 26);
 }
 
 static void rType(uint32_t w, INSTOPERAND *f)
 {
-    f->r.rs = BITS(21, 5);
-    f->r.rt = BITS(16, 5);
-    f->r.rd = BITS(11, 5);
-    f->r.sa = BITS(6, 5);
+    f->r.rs = bits(w, 21, 5);
+    f->r.rt = bits(w, 16, 5);
+    f->r.rd = bits(w, 11, 5);
+    f->r.sa = bits(w, 6, 5);
 }
 
 static void lfType(uint32_t w, INSTOPERAND *f)
 {
-    f->lf.base = BITS(21, 5);
-    f->lf.ft = BITS(16, 5);
-    f->lf.offset = BITS(0, 16);
+    f->lf.base = bits(w, 21, 5);
+    f->lf.ft = bits(w, 16, 5);
+    f->lf.offset = bits(w, 0, 16);
 }
 
 static void cfType(uint32_t w, INSTOPERAND *f)
 {
-    f->cf.ft = BITS(16, 5);
-    f->cf.fs = BITS(11, 5);
-    f->cf.fd = BITS(6, 5);
+    f->cf.ft = bits(w, 16, 5);
+    f->cf.fs = bits(w, 11, 5);
+    f->cf.fd = bits(w, 6, 5);
 }
 
 const INSTFTYPE InstFormatType[INSTF_COUNT] = {INSTFTYPE_NONE, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I,
     INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_I, INSTFTYPE_J, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R,
     INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_R, INSTFTYPE_LF, INSTFTYPE_LF, INSTFTYPE_CF,
     INSTFTYPE_CF, INSTFTYPE_CF};
-void (*InstFormatTypeFunc[INSTFTYPE_COUNT])(uint32_t, INSTOPERAND *) = {noneType, iType, jType, rType, lfType, cfType};
+void (*const InstFormatTypeFunc[INSTFTYPE_COUNT])(uint32_t, INSTOPERAND *) = {
+    noneType, iType, jType, rType, lfType, cfType};
 
 void DecodeInstruction(uint32_t w, INSTDECODE *d)
 {
@@ -1349,17 +1355,13 @@ const char *const COP0RegisterName[32] = {"index", "random", "entrylo0", "entryl
 
 static char *sfmt(char *b, const char *f, ...)
 {
-#define HEX4()                                                                                                         \
-    q[0] = x[n >> 12 & 0xF];                                                                                           \
-    q[1] = x[n >> 8 & 0xF];                                                                                            \
-    q[2] = x[n >> 4 & 0xF];                                                                                            \
-    q[3] = x[n & 0xF];                                                                                                 \
-    q += 4;
-
     va_list v;
     const char *p;
     char *q = b;
     const char *const x = "0123456789abcdef";
+    const auto write_hex = [&q, x](uint32_t value) {
+        for (int shift = 12; shift >= 0; shift -= 4) *q++ = x[(value >> shift) & 0xF];
+    };
     va_start(v, f);
     for (p = f; *p; p++)
     {
@@ -1393,7 +1395,8 @@ static char *sfmt(char *b, const char *f, ...)
         }
         case 'u': {
             uint16_t n = va_arg(v, int32_t);
-            HEX4();
+            write_hex(n);
+            ;
             break;
         }
         case 's': {
@@ -1408,15 +1411,18 @@ static char *sfmt(char *b, const char *f, ...)
                 //				n = -n;
             }
             q++;
-            HEX4();
+            write_hex(n);
+            ;
             break;
         }
         case 'p': {
             uint32_t m = va_arg(v, uint32_t);
             uint16_t n = m >> 16;
-            HEX4();
+            write_hex(n);
+            ;
             n = m & 0xFFFF;
-            HEX4();
+            write_hex(n);
+            ;
             break;
         }
         case 'a': {
@@ -1434,13 +1440,17 @@ static char *sfmt(char *b, const char *f, ...)
     va_end(v);
     *q = '\0';
     return q;
-#undef HEX4
+}
+
+static constexpr uint32_t branch_target(uint32_t pc, int16_t offset)
+{
+    return pc + 4 + offset * 4;
 }
 
 // max-length: 16+1
 char *GetOperandString(char *buf, INSTDECODE *d, uint32_t pc)
 {
-#define BRANCH (pc + 4 + ((int32_t)(int16_t)o->i.immediate << 2))
+
     INSTOPERAND *o = &d->operand;
     // max-length: r:2, c:10, f:3, s:5, u:4, p:8, a:2, *:1
     switch (d->format)
@@ -1455,11 +1465,11 @@ char *GetOperandString(char *buf, INSTDECODE *d, uint32_t pc)
     case INSTF_IUNSIGN:
         return sfmt(buf, "r, r, u", o->i.rt, o->i.rs, o->i.immediate); // 12
     case INSTF_0BRANCH:
-        return sfmt(buf, "p", BRANCH); // 8
+        return sfmt(buf, "p", branch_target(pc, o->i.immediate)); // 8
     case INSTF_1BRANCH:
-        return sfmt(buf, "r, p", o->i.rs, BRANCH); // 12
+        return sfmt(buf, "r, p", o->i.rs, branch_target(pc, o->i.immediate)); // 12
     case INSTF_2BRANCH:
-        return sfmt(buf, "r, r, p", o->i.rs, o->i.rt, BRANCH); // 16
+        return sfmt(buf, "r, r, p", o->i.rs, o->i.rt, branch_target(pc, o->i.immediate)); // 16
     case INSTF_ADDRR:
     case INSTF_ADDRW:
         return sfmt(buf, "r, s(r)", o->i.rt, o->i.immediate, o->i.rs); // 13
@@ -1491,5 +1501,5 @@ char *GetOperandString(char *buf, INSTDECODE *d, uint32_t pc)
     case INSTF_R3F:
         return sfmt(buf, "f, f, f", o->cf.fd, o->cf.fs, o->cf.ft); // 13
     }
-#undef BRANCH
 }
+} // namespace Core::Disasm

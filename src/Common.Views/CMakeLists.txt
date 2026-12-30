@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 add_library(Mupen64RR_Common_Views STATIC
     "include/Common.Views/App.hpp"
+    "include/Common.Views/CommandPaletteItem.hpp"
     "include/Common.Views/Config.hpp"
     "include/Common.Views/Hotkey.hpp"
     "include/Common.Views/LuaEventArgs.hpp"
@@ -14,11 +15,13 @@ add_library(Mupen64RR_Common_Views STATIC
     "include/Common.Views/Messages.hpp"
     "include/Common.Views/Messenger.hpp"
     "include/Common.Views/ActionManager.hpp"
+    "include/Common.Views/LegacyActionPath.hpp"
     "include/Common.Views/Resampler.hpp"
     "include/Common.Views/Encoder.hpp"
     "include/Common.Views/IDialogService.hpp"
     "include/Common.Views/ConfigLegacy.hpp"
     "include/Common.Views/OptionItem.hpp"
+    "CommandPaletteItem.cpp"
     "Config.cpp"
     "ConfigLegacy.cpp"
     "Hotkey.cpp"

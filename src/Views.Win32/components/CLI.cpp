@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <lua/LuaDialog.hpp>
+#include <lua/LuaThread.hpp>
 #include <sstream>
 #include <string>
 
@@ -47,6 +48,11 @@ struct CLIState
 static CLIParams cli_params{};
 static CLIState cli_state{};
 
+static bool has_lua_capture()
+{
+    return !cli_params.lua.empty() && !cli_params.avi.empty();
+}
+
 static void log_cli_params(const CLIParams &params)
 {
     g_view_logger->trace("log_cli_params:");
@@ -69,7 +75,7 @@ static void start_rom()
     }
 
     ThreadPool::submit_task([] {
-        if (!cli_state.rom_is_movie)
+        if (!cli_state.rom_is_movie || has_lua_capture())
         {
             const auto result = g_main_ctx.core_ctx->vr_start_rom(cli_params.rom);
             CoreUtils::show_error_dialog_for_result(result);
@@ -83,10 +89,12 @@ static void start_rom()
 
 static void play_movie()
 {
-    if (cli_params.m64.empty()) return;
+    const bool rom_is_movie = cli_state.rom_is_movie && has_lua_capture();
+    const auto &path = rom_is_movie ? cli_params.rom : cli_params.m64;
+    if (path.empty()) return;
 
-    g_config.core.vcr_readonly = true;
-    auto result = g_main_ctx.core_ctx->vcr_start_playback(cli_params.m64);
+    if (!rom_is_movie) g_config.core.vcr_readonly = true;
+    const auto result = g_main_ctx.core_ctx->vcr_start_playback(path);
     CoreUtils::show_error_dialog_for_result(result);
 
     if (cli_params.parity_check)
@@ -102,7 +110,7 @@ static void load_st()
         return;
     }
 
-    g_main_ctx.core_ctx->st_do_file(cli_params.st.c_str(), CoreSTJob::Load, nullptr, false);
+    g_main_ctx.core_ctx->st_do_file(cli_params.st.c_str(), Core::CoreSTJob::Load, nullptr, false);
 }
 
 static void start_lua()
@@ -122,6 +130,8 @@ static void start_lua()
             LuaDialog::start_and_add_if_needed(script);
         }
     });
+
+    LuaThread::invoke([] {});
 }
 
 static void start_capture()
@@ -131,7 +141,13 @@ static void start_capture()
         return;
     }
 
-    CaptureManager::start_capture(cli_params.avi.string().c_str(), g_config.encoder_type, false);
+    if (has_lua_capture())
+    {
+        CaptureManager::start_capture_sync(cli_params.avi, g_config.encoder_type, false);
+        return;
+    }
+
+    CaptureManager::start_capture(cli_params.avi, g_config.encoder_type, false);
 }
 
 static void on_movie_playback_stop()
@@ -157,7 +173,7 @@ static void on_movie_playback_stop()
     }
 }
 
-static void on_task_changed(CoreVCRTask value)
+static void on_task_changed(Core::CoreVCRTask value)
 {
     static auto previous_value = value;
 
@@ -180,7 +196,7 @@ static void on_core_executing_changed(bool value)
 
     cli_state.first_emu_launched = false;
 
-    ThreadPool::submit_task([=] {
+    const auto startup = [] {
         g_view_logger->trace("[CLI] on_core_executing_changed -> load_st");
         load_st();
 
@@ -189,7 +205,15 @@ static void on_core_executing_changed(bool value)
 
         g_view_logger->trace("[CLI] on_core_executing_changed -> start_lua");
         start_lua();
-    });
+    };
+
+    if (has_lua_capture())
+    {
+        startup();
+        return;
+    }
+
+    ThreadPool::submit_task(startup);
 }
 
 static void on_app_ready()
@@ -197,7 +221,7 @@ static void on_app_ready()
     start_rom();
 }
 
-static void on_dacrate_changed(CoreSystemType)
+static void on_dacrate_changed(Core::CoreSystemType)
 {
     ++cli_state.dacrate_change_count;
 
@@ -264,7 +288,7 @@ void CLI::init()
     {
         DialogService::show_dialog(
             "Both -st and -m64 options specified in CLI parameters.\nThe -st option will be dropped.", "CLI",
-            CoreMessageTone::Error);
+            Core::CoreMessageTone::Error);
         cli_params.st.clear();
     }
 
@@ -272,30 +296,26 @@ void CLI::init()
     {
         DialogService::show_dialog(
             "Movie loop is not allowed when closing on movie end is enabled.\nThe movie loop option will be disabled.",
-            "CLI", CoreMessageTone::Warn);
+            "CLI", Core::CoreMessageTone::Warn);
         g_config.core.is_movie_loop_enabled = false;
     }
 
-    // HACK: When playing a movie from start, the rom will start normally and signal us to do our work via
-    // EmuLaunchedChanged. The work is started, but then the rom is reset. At that point, the dacrate changes and breaks
-    // the capture in some cases. To avoid this, we store the movie's start flag prior to doing anything, and ignore the
-    // first EmuLaunchedChanged if it's set.
     cli_state.rom_is_movie =
         CompareStringOrdinal(cli_params.rom.extension().c_str(), -1, L".m64", -1, TRUE) == CSTR_EQUAL;
     const auto &movie_path = cli_state.rom_is_movie ? cli_params.rom : cli_params.m64;
     if (!movie_path.empty())
     {
-        CoreVCRMovieHeader hdr{};
+        Core::CoreVCRMovieHeader hdr{};
         g_main_ctx.core_ctx->vcr_parse_header(movie_path, &hdr);
-        cli_state.is_movie_from_start = hdr.start_flags & MOVIE_START_FROM_NOTHING;
+        cli_state.is_movie_from_start = hdr.start_flags & Core::MOVIE_START_FROM_NOTHING;
     }
 
     log_cli_params(cli_params);
 }
 
-CoreSpeedMode CLI::desired_speed_mode()
+Core::CoreSpeedMode CLI::desired_speed_mode()
 {
-    if (!cli_params.avi.empty()) return CoreSpeedMode::FastForward;
-    if (cli_params.parity_check) return CoreSpeedMode::UltraFastForward;
-    return CoreSpeedMode::Normal;
+    if (!cli_params.avi.empty()) return Core::CoreSpeedMode::FastForward;
+    if (cli_params.parity_check) return Core::CoreSpeedMode::UltraFastForward;
+    return Core::CoreSpeedMode::Normal;
 }

@@ -34,26 +34,26 @@
 #include "Core/Types.hpp"
 #include "EmuContext.hpp"
 
-static QString format_duration(size_t seconds)
+static QString formatDuration(size_t seconds)
 {
     using namespace Qt::Literals;
     size_t minutes = seconds / 60;
-    size_t seconds_part = seconds % 60;
+    size_t secondsPart = seconds % 60;
 
     size_t hours = minutes / 60;
-    size_t minutes_part = minutes % 60;
+    size_t minutesPart = minutes % 60;
 
-    return u"%1:%2:%3"_s.arg(hours, 2, 10, '0').arg(minutes_part, 2, 10, '0').arg(seconds_part, 2, 10, '0');
+    return u"%1:%2:%3"_s.arg(hours, 2, 10, '0').arg(minutesPart, 2, 10, '0').arg(secondsPart, 2, 10, '0');
 }
 
-template <class T> static void append_block(QList<T> &list, std::initializer_list<T> items)
+template <class T> static void appendBlock(QList<T> &list, std::initializer_list<T> items)
 {
     list.reserve(list.size() + items.size());
     for (const auto &item : items) list.append(item);
 }
 
 template <class F>
-static QString format_extended_data(const CoreVCRMovieHeader &header, uint8_t version, F callback)
+static QString formatExtendedData(const Core::CoreVCRMovieHeader &header, uint8_t version, F callback)
     requires std::is_convertible_v<std::invoke_result_t<F>, QString>
 {
     using namespace Qt::Literals;
@@ -62,7 +62,7 @@ static QString format_extended_data(const CoreVCRMovieHeader &header, uint8_t ve
     return callback();
 }
 
-static size_t count_button_presses(std::span<CoreButtons> data, int bit)
+static size_t countButtonPresses(std::span<Core::CoreButtons> data, int bit)
 {
     size_t count = 0;
     const uint32_t mask = (1 << bit);
@@ -70,14 +70,14 @@ static size_t count_button_presses(std::span<CoreButtons> data, int bit)
     // writing the loop this way makes it easier for the compiler to autovectorize.
     for (size_t i = 0; i < data.size(); i++)
     {
-        bool prev_off = (i == 0) || !(data[i - 1].value & mask);
-        bool curr_on = !!(data[i].value & mask);
-        count += size_t(prev_off & curr_on);
+        bool prevOff = (i == 0) || !(data[i - 1].value & mask);
+        bool currOn = !!(data[i].value & mask);
+        count += size_t(prevOff & currOn);
     }
     return count;
 }
 
-static size_t count_empty_frames(std::span<CoreButtons> data)
+static size_t countEmptyFrames(std::span<Core::CoreButtons> data)
 {
     size_t count = 0;
     for (size_t i = 0; i < data.size(); i++)
@@ -87,23 +87,23 @@ static size_t count_empty_frames(std::span<CoreButtons> data)
     }
     return count;
 }
-static size_t count_joystick_frames(std::span<CoreButtons> data)
+static size_t countJoystickFrames(std::span<Core::CoreButtons> data)
 {
     size_t count = 0;
     for (size_t i = 0; i < data.size(); i++)
     {
-        bool uses_joystick = (data[i].x != 0) || (data[i].y != 0);
-        count += size_t(uses_joystick);
+        bool usesJoystick = (data[i].x != 0) || (data[i].y != 0);
+        count += size_t(usesJoystick);
     }
     return count;
 }
-static size_t count_input_changes(std::span<CoreButtons> data)
+static size_t countInputChanges(std::span<Core::CoreButtons> data)
 {
     size_t count = 0;
     for (size_t i = 0; i < data.size(); i++)
     {
-        CoreButtons last_frame = (i == 0) ? CoreButtons{.value = 0} : data[i - 1];
-        count += size_t(data[i] != last_frame);
+        Core::CoreButtons lastFrame = (i == 0) ? Core::CoreButtons{.value = 0} : data[i - 1];
+        count += size_t(data[i] != lastFrame);
     }
     return count;
 }
@@ -146,10 +146,10 @@ QVariant MovieMetadata::headerData(int section, Qt::Orientation orientation, int
     {
     case 0:
         //% "Name"
-        return qtTrId("dialogs.movie.tableHeaders.name");
+        return qtTrId("dialogs.movie.table-headers.name");
     case 1:
         //% "Value"
-        return qtTrId("dialogs.movie.tableHeaders.value");
+        return qtTrId("dialogs.movie.table-headers.value");
     default:
         return {};
     }
@@ -170,17 +170,17 @@ QHash<int, QByteArray> MovieMetadata::roleNames() const
 }
 
 MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
-    CoreCtx *core_ctx, const CoreVCRMovieHeader &header, std::span<CoreButtons> inputs)
+    Core::CoreCtx *coreCtx, const Core::CoreVCRMovieHeader &header, std::span<Core::CoreButtons> inputs)
 {
     using namespace Qt::Literals;
     ExtraDataList metadata;
-    append_block(metadata,
+    appendBlock(metadata,
         {
             // basic info
             {
                 "ROM",
                 u"%1 (%2, %3)"_s.arg((char *)header.rom_name)
-                    .arg(core_ctx->vr_country_code_to_country_name(header.rom_country))
+                    .arg(coreCtx->vr_country_code_to_country_name(header.rom_country))
                     .arg(header.rom_crc1, 8, 16, '0'),
             },
             {
@@ -189,7 +189,7 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
             },
             {
                 "Duration",
-                format_duration(static_cast<size_t>((double)header.length_samples / (double)header.vis_per_second)),
+                formatDuration(static_cast<size_t>((double)header.length_samples / (double)header.vis_per_second)),
             },
             {
                 "Rerecords",
@@ -217,9 +217,10 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
     // Controller info
     for (int i = 0; i < 4; i++)
     {
-        QString desc = header.controller_flags & CONTROLLER_X_PRESENT(i) ? "Present%1%2"_L1 : "Disconnected%1%2"_L1;
-        desc = desc.arg(header.controller_flags & CONTROLLER_X_MEMPAK(i) ? "with mempak" : "",
-            header.controller_flags & CONTROLLER_X_MEMPAK(i) ? "with rumble" : "");
+        QString desc =
+            header.controller_flags & Core::controller_present_mask(i) ? "Present%1%2"_L1 : "Disconnected%1%2"_L1;
+        desc = desc.arg(header.controller_flags & Core::controller_mempak_mask(i) ? "with mempak" : "",
+            header.controller_flags & Core::controller_mempak_mask(i) ? "with rumble" : "");
         metadata.emplace_back(u"Controller %1"_s.arg(i + 1), std::move(desc));
     }
 
@@ -235,31 +236,31 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
     else if (header.extended_version == 5)
         accuracyMode = header.extended_flags.modern ? u"Modern"_s : u"Legacy"_s;
 
-    append_block(
-        metadata, {
-                      // extended data
-                      {"Accuracy Mode", accuracyMode},
-                      {
-                          "Authorship",
-                          format_extended_data(header, 1,
-                              [&] { return QString::fromLatin1((char *)header.extended_data.authorship_tag, 4); }),
-                      },
-                      // button press counts
-                      {"A Presses", QString::number(count_button_presses(inputs, 7))},
-                      {"B Presses", QString::number(count_button_presses(inputs, 6))},
-                      {"Z Presses", QString::number(count_button_presses(inputs, 5))},
-                      {"S Presses", QString::number(count_button_presses(inputs, 4))},
-                      {"R Presses", QString::number(count_button_presses(inputs, 12))},
-                      {"C^ Presses", QString::number(count_button_presses(inputs, 11))},
-                      {"Cv Presses", QString::number(count_button_presses(inputs, 10))},
-                      {"C< Presses", QString::number(count_button_presses(inputs, 9))},
-                      {"C> Presses", QString::number(count_button_presses(inputs, 8))},
-                      // misc input stats
-                      {"Lag Frames (approximation)", QString::number(lagFrames)},
-                      {"Empty Frames", QString::number(count_empty_frames(inputs))},
-                      {"Joystick Frames", QString::number(count_joystick_frames(inputs))},
-                      {"Input Changes", QString::number(count_input_changes(inputs))},
-                  });
+    appendBlock(metadata,
+        {
+            // extended data
+            {"Accuracy Mode", accuracyMode},
+            {
+                "Authorship",
+                formatExtendedData(
+                    header, 1, [&] { return QString::fromLatin1((char *)header.extended_data.authorship_tag, 4); }),
+            },
+            // button press counts
+            {"A Presses", QString::number(countButtonPresses(inputs, 7))},
+            {"B Presses", QString::number(countButtonPresses(inputs, 6))},
+            {"Z Presses", QString::number(countButtonPresses(inputs, 5))},
+            {"S Presses", QString::number(countButtonPresses(inputs, 4))},
+            {"R Presses", QString::number(countButtonPresses(inputs, 12))},
+            {"C^ Presses", QString::number(countButtonPresses(inputs, 11))},
+            {"Cv Presses", QString::number(countButtonPresses(inputs, 10))},
+            {"C< Presses", QString::number(countButtonPresses(inputs, 9))},
+            {"C> Presses", QString::number(countButtonPresses(inputs, 8))},
+            // misc input stats
+            {"Lag Frames (approximation)", QString::number(lagFrames)},
+            {"Empty Frames", QString::number(countEmptyFrames(inputs))},
+            {"Joystick Frames", QString::number(countJoystickFrames(inputs))},
+            {"Input Changes", QString::number(countInputChanges(inputs))},
+        });
 
     return metadata;
 }
@@ -273,20 +274,20 @@ void MovieMetadata::loadMovie(const QString &path)
         [self = QPointer<MovieMetadata>(this), path = std::filesystem::path((std::u16string_view)path)] {
             auto scope = qScopeGuard([self] { QMetaObject::invokeMethod(self, &MovieMetadata::setLoading, false); });
 
-            auto *core_ctx = EmuContext::rawContext();
-            assert(core_ctx != nullptr);
+            auto *coreCtx = EmuContext::rawContext();
+            assert(coreCtx != nullptr);
 
-            CoreVCRMovieHeader header = {};
-            if (core_ctx->vcr_parse_header(path, &header) != CoreResult::Res_Ok) return;
-            std::vector<CoreButtons> inputs = {};
-            if (core_ctx->vcr_read_movie_inputs(path, inputs) != CoreResult::Res_Ok) return;
+            Core::CoreVCRMovieHeader header = {};
+            if (coreCtx->vcr_parse_header(path, &header) != Core::CoreResult::Res_Ok) return;
+            std::vector<Core::CoreButtons> inputs = {};
+            if (coreCtx->vcr_read_movie_inputs(path, inputs) != Core::CoreResult::Res_Ok) return;
 
             auto author = QString::fromUtf8(header.author);
             auto description = QString::fromUtf8(header.description);
             auto startFlags = (int)header.start_flags;
-            auto extra_data = MovieMetadata::extractExtraData(core_ctx, header, inputs);
+            auto extraData = MovieMetadata::extractExtraData(coreCtx, header, inputs);
 
-            QMetaObject::invokeMethod(self, &MovieMetadata::updateValues, author, description, startFlags, extra_data);
+            QMetaObject::invokeMethod(self, &MovieMetadata::updateValues, author, description, startFlags, extraData);
         });
 }
 
@@ -297,17 +298,17 @@ void MovieMetadata::updateValues(
     m_extraData = extraData;
     endResetModel();
 
-    auto author_str = author.toString();
-    auto description_str = description.toString();
+    auto authorStr = author.toString();
+    auto descriptionStr = description.toString();
 
-    if (author_str != m_author)
+    if (authorStr != m_author)
     {
-        m_author = std::move(author_str);
+        m_author = std::move(authorStr);
         authorChanged();
     }
-    if (description_str != m_description)
+    if (descriptionStr != m_description)
     {
-        m_description = std::move(description_str);
+        m_description = std::move(descriptionStr);
         descriptionChanged();
     }
     if (startFlags != m_startFlags)

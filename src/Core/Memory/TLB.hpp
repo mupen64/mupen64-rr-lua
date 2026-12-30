@@ -8,7 +8,9 @@
 
 #include <cstdint>
 
-typedef struct _tlb
+namespace Core::TLB
+{
+struct Entry
 {
     int16_t mask;
     int32_t vpn2;
@@ -31,10 +33,25 @@ typedef struct _tlb
     uint32_t start_odd;
     uint32_t end_odd;
     uint32_t phys_odd;
-} tlb;
+};
 
-extern uint32_t tlb_LUT_r[0x100000];
-extern uint32_t tlb_LUT_w[0x100000];
 void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writable);
+
+/** Implements TLBWI and TLBWR. */
+void write_entry(uint32_t index);
+
+/** Implements TLBR. */
+void read_entry(uint32_t index);
+
+/** Implements TLBP. */
+void probe_entry();
+
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w);
 int32_t probe_nop(uint32_t address);
+
+/**
+ * Checks if an address can be written to, and raises the exception of a store if not. Unaligned stores need this before
+ * they read the old value, which would raise the exception of a load.
+ */
+bool check_store(uint32_t address);
+} // namespace Core::TLB

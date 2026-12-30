@@ -24,7 +24,7 @@
 #include <qqmlintegration.h>
 
 #include <Core/API.hpp>
-#include "plugin/Plugin.hpp"
+#include "Plugins/Plugin.hpp"
 
 #include "CoreEnums.hpp"
 #include "RomManager.hpp"
@@ -35,6 +35,7 @@ class EmuPaths;
 
 /**
  * @brief QML-owned singleton holding the core and related objects.
+ *
  * Implemented as a non-singleton, but will throw a tantrum if instantiated more than once.
  */
 class EmuContext : public QQuickItem
@@ -73,7 +74,7 @@ class EmuContext : public QQuickItem
 
     static EmuContext *instance();
 
-    static CoreCtx *rawContext()
+    static Core::CoreCtx *rawContext()
     {
         auto *inst = instance();
         return (inst != nullptr) ? inst->m_core_ctx : nullptr;
@@ -98,7 +99,7 @@ class EmuContext : public QQuickItem
     void recompile(uint32_t addr);
 
     // -> dbg_disassemble
-    std::string disassemble(const CoreDbgCPUState &state);
+    std::string disassemble(const Core::CoreDbgCPUState &state);
 
     // st_* functions
     // ==========================
@@ -118,18 +119,19 @@ class EmuContext : public QQuickItem
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
 
-    /** Receives a savestate job's result and buffer on the GUI thread. */
-    using SavestateCallback = std::function<void(CoreResult result, const std::vector<uint8_t> &buffer)>;
+    /** @brief Receives a savestate job's result and buffer on the thread finishing it. */
+    using SavestateCallback = std::function<void(Core::CoreResult result, const std::vector<uint8_t> &buffer)>;
 
     // -> st_do_file
     void doSavestateFile(
-        const std::filesystem::path &path, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+        const std::filesystem::path &path, Core::CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
 
     // -> st_do_file (to a slot, counted from 0 across all rows)
-    void doSavestateSlot(size_t slot, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+    void doSavestateSlot(size_t slot, Core::CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
 
     // -> st_do_memory
-    void doSavestateMemory(std::vector<uint8_t> buffer, CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+    void doSavestateMemory(
+        std::vector<uint8_t> &&buffer, Core::CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
 
     // vcr_* functions
     // ==========================
@@ -207,13 +209,13 @@ class EmuContext : public QQuickItem
 
     /**
      * @brief Gets the EmuOptions object associated with this context.
+     *
      * This contains many config options that don't make sense being in the main object.
      */
     Q_INVOKABLE EmuOptions *options();
 
     /**
-     * @brief Gets the EmuOptions object associated with this context.
-     * This contains many config options that don't make sense being in the main object.
+     * @brief Gets the EmuPaths object associated with this context.
      */
     Q_INVOKABLE EmuPaths *paths();
 
@@ -232,17 +234,28 @@ class EmuContext : public QQuickItem
 
     /**
      * @brief Queues a controller input override, to be applied by the next `callbacks.input` invocation.
+     *
      * Used by Lua scripts (joypad.set).
      */
-    void luaSetControllerInput(int32_t controller, CoreButtons keys);
+    void luaSetControllerInput(int32_t controller, Core::CoreButtons keys);
 
     /**
      * @brief Returns the last controller input observed by the Lua engine for a port (joypad.get).
      */
-    CoreButtons luaControllerInput(int32_t controller) const;
+    Core::CoreButtons luaControllerInput(int32_t controller) const;
 
-    /** Input polls since the emulator context was created; thread-safe (emu.inputcount). */
+    /** @brief Input polls since the emulator context was created; thread-safe (emu.inputcount). */
     uint64_t inputPollCount() const { return m_input_poll_count.load(std::memory_order_relaxed); }
+
+    // GUI thread
+    // ============================================
+
+    /**
+     * @brief Runs `fn` on the GUI thread and waits for it to finish; callable from any thread.
+     * @param fn Must not throw.
+     * @return False if the application is closing, in which case `fn` may not have run.
+     */
+    bool invokeOnGuiBlocking(const std::function<void()> &fn);
 
     // Dialog service
     // ============================================
@@ -337,6 +350,10 @@ class EmuContext : public QQuickItem
     // -> callbacks.emu_launched_changed(true); the core waits for handlers, so scripts restart before it runs
     void emuLaunched();
 
+    // -> callbacks.emu_launched_changed(true), after emuLaunched; the core waits for handlers, so the scripts that
+    // emuLaunched restarted finish their top level before it runs
+    void scriptsRestored();
+
     // -> callbacks.emu_stopping; the core waits for handlers, so scripts stop before it does
     void emuStopping();
 
@@ -402,40 +419,38 @@ class EmuContext : public QQuickItem
     // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
     bool m_quit_after_close{false};
 
-    /** Registers a dialog from any thread; if dispatch is disabled, finishes it with -1 and returns -1. */
+    /** @brief Registers a dialog from any thread; if dispatch is disabled, finishes it with -1 and returns -1. */
     int registerDialog(std::move_only_function<void(int)> finish);
-    void startDialogForCoreResult(CoreResult result);
-    void queueSavestateJob(const std::filesystem::path &path, CoreSTJob job);
-    CoreSTCallback toCoreCallback(SavestateCallback callback);
-    void queueSavestateSlotJob(uint32_t index, CoreSTJob job);
+    void startDialogForCoreResult(Core::CoreResult result);
+    void queueSavestateJob(const std::filesystem::path &path, Core::CoreSTJob job);
+    Core::CoreSTCallback toCoreCallback(SavestateCallback callback);
+    void queueSavestateSlotJob(uint32_t index, Core::CoreSTJob job);
     int m_savestate_slot_offset = 0;
 
     // Lua-related state
     // ============================================
 
-    /** Applies a pending Lua controller input override on the core thread (see LuaInstance::setJoypad()). */
-    bool luaApplyControllerInput(int32_t controller, CoreButtons *input);
-    /** Stashes the current controller input for Lua scripts (see LuaInstance::pushJoypad()). */
-    void luaStashControllerInput(int32_t controller, const CoreButtons &input);
-    /** Runs `fn` on the GUI thread and waits for it to finish, so Lua handlers see the core paused (as on Win32). */
-    void invokeOnGuiBlocking(const std::function<void()> &fn);
-    /** Like invokeOnGuiBlocking(), but skips the round trip if `signal` has no receivers. */
+    /** @brief Applies a pending Lua controller input override on the core thread (see luaSetControllerInput()). */
+    bool luaApplyControllerInput(int32_t controller, Core::CoreButtons *input);
+    /** @brief Stashes the current controller input for Lua scripts (see luaControllerInput()). */
+    void luaStashControllerInput(int32_t controller, const Core::CoreButtons &input);
+    /** @brief Like invokeOnGuiBlocking(), but skips the round trip if `signal` has no receivers. */
     void emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn);
-    /** Releases all pending GUI requests (blocking calls, dialogs, ROM list) and refuses new ones. */
+    /** @brief Releases all pending GUI requests (blocking calls, dialogs, ROM list) and refuses new ones. */
     void closePendingRequests();
 
-    CoreCfg *m_core_cfg;
-    CoreParams *m_core_params;
-    CoreCtx *m_core_ctx;
+    Core::CoreCfg *m_core_cfg;
+    Core::CoreParams *m_core_params;
+    Core::CoreCtx *m_core_ctx;
 
     // locked while the video plugin is loaded or unloaded, see VideoSource
     std::shared_ptr<VideoSource> m_video_source;
 
     // Lua controller overrides (joypad.set), protected against the core thread
     mutable std::mutex m_lua_controller_mutex;
-    CoreButtons m_lua_controller_data[4]{};
+    Core::CoreButtons m_lua_controller_data[4]{};
     bool m_lua_controller_overwrite[4]{};
-    CoreButtons m_lua_last_controller_data[4]{};
+    Core::CoreButtons m_lua_last_controller_data[4]{};
     std::atomic<uint64_t> m_input_poll_count{0};
 
     std::optional<PluginSet> m_plugins;
@@ -454,7 +469,8 @@ class EmuContext : public QQuickItem
     struct GuiInvocation
     {
         std::function<void()> fn;
-        std::promise<void> done;
+        // whether fn ran
+        std::promise<bool> done;
         // set by whichever of the GUI thread or disableGuiDispatch() completes `done` first
         bool finished{};
     };
@@ -464,7 +480,7 @@ class EmuContext : public QQuickItem
         std::promise<RomManager::RomList> promise;
         std::atomic_flag finished;
 
-        /** Fulfils the request unless it was already fulfilled. */
+        /** @brief Fulfils the request unless it was already fulfilled. */
         void complete(const RomManager::RomList &list)
         {
             if (!finished.test_and_set()) promise.set_value(list);
@@ -730,7 +746,13 @@ class EmuPaths : public QObject
     std::filesystem::path m_backup_dir;
 };
 
+/**
+ * @brief Utility functions directly related to the core.
+ */
 namespace CoreUtil
 {
-void clear_plugin_funcs(CoreParams &params);
-}
+/**
+ * @brief Clears all the plugin callbacks in a `CoreParams`.
+ */
+void clearPluginFuncs(Core::CoreParams &params);
+} // namespace CoreUtil

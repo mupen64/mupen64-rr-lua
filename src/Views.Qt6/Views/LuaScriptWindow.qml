@@ -23,14 +23,18 @@ ApplicationWindow {
     width: 720
     height: 480
 
-    required property LuaInstanceManager instanceManager
+    required property LuaScriptManager instanceManager
 
-    property LuaInstance selectedInstance: (instanceManager && instanceManager.count > 0 && scriptList.currentIndex >= 0 && scriptList.currentIndex < instanceManager.count) ? instanceManager.get(scriptList.currentIndex) : null
+    property LuaScript selectedInstance: (() => {
+        if (!instanceManager || instanceManager.count == 0) return null;
+        if (scriptList.currentIndex < 0 || scriptList.currentIndex >= instanceManager.count) return null;
+        return instanceManager.get(scriptList.currentIndex);
+    })()
 
     Dialogs.FileDialog {
         id: fileDialog
         //% "Choose Script"
-        title: qsTrId("lua.manager.chooseScript")
+        title: qsTrId("lua.manager.choose-script")
         nameFilters: ["Lua scripts (*.lua)", "All files (*)"]
         onAccepted: {
             let localPath = Paths.toLocalFile(fileDialog.selectedFile);
@@ -38,6 +42,11 @@ ApplicationWindow {
                 return;
             window.instanceManager.addInstance(localPath, false);
         }
+    }
+
+    LuaConsoleBinder {
+        textArea: logArea
+        script: window.selectedInstance
     }
 
     SplitView {
@@ -78,13 +87,13 @@ ApplicationWindow {
 
                     Button {
                         //% "Start All"
-                        text: qsTrId("lua.manager.startAll")
+                        text: qsTrId("lua.manager.start-all")
                         onClicked: window.instanceManager.startAll()
                     }
 
                     Button {
                         //% "Stop All"
-                        text: qsTrId("lua.manager.stopAll")
+                        text: qsTrId("lua.manager.stop-all")
                         onClicked: window.instanceManager.stopAll()
                     }
                 }
@@ -106,7 +115,7 @@ ApplicationWindow {
                             required property bool running
                             required property bool trusted
                             required property string lastError
-                            required property LuaInstance instance
+                            required property LuaScript instance
                             required property int index
 
                             width: ListView.view.width
@@ -212,7 +221,7 @@ ApplicationWindow {
 
                     Label {
                         //% "Console for %1"
-                        property string consoleForLabel: qsTrId("lua.manager.consoleFor")
+                        property string consoleForLabel: qsTrId("lua.manager.console-for")
                         //% "Console"
                         property string consoleLabel: qsTrId("lua.manager.console")
                         text: window.selectedInstance ? consoleForLabel.arg(window.selectedInstance.name) : consoleLabel
@@ -236,7 +245,7 @@ ApplicationWindow {
 
                     Button {
                         //% "Clear Output"
-                        text: qsTrId("lua.manager.clearOutput")
+                        text: qsTrId("lua.manager.clear-output")
                         enabled: window.selectedInstance !== null
                         onClicked: {
                             if (window.selectedInstance) {
@@ -251,7 +260,7 @@ ApplicationWindow {
                     Layout.fillHeight: true
 
                     ScrollBar.vertical: ScrollBar {
-                        policy: ScrollBar.AsNeeded
+                        policy: ScrollBar.AlwaysOn
                     }
 
                     TextArea {
@@ -261,7 +270,6 @@ ApplicationWindow {
 
                         font.family: "Monospace"
                         font.pointSize: 9
-                        text: window.selectedInstance ? window.selectedInstance.logs : ""
                         background: Rectangle {
                             color: "#1E1E1E"
                             border.color: "#333333"

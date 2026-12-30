@@ -8,14 +8,14 @@
 
 #include <cstdint>
 
+namespace Core::ParityChecker
+{
 /**
  * \brief A module that provides parity checking functionality based on a running hash of sync-determining emulator
  * state.
  */
-namespace ParityChecker
-{
 void start(int32_t interval);
 void stop();
 void on_sample(int32_t sample);
 bool active();
-} // namespace ParityChecker
+} // namespace Core::ParityChecker

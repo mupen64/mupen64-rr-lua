@@ -10,12 +10,6 @@ import QtQml
 Settings {
     category: "core"
 
-    // enum CoreType {
-    //     CachedInterpreter = 0,
-    //     DynamicRecompiler = 1,
-    //     PureInterpreter = 2
-    // }
-
     // Win32 "core" -> CoreCfg
     property int coreType: 1
     property bool stUndoLoad: true

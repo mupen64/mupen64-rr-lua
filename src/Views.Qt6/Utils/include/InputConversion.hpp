@@ -8,6 +8,7 @@
 #include <array>
 #include <optional>
 
+#include <QKeyCombination>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointF>
@@ -17,7 +18,7 @@
 
 #include <Common.Views/LuaEventArgs.hpp>
 
-/** Conversions from Qt input events for the Lua API, matching the Win32 frontend. */
+/** @brief Conversions from Qt input events for the Lua API, matching the Win32 frontend. */
 namespace InputConversion
 {
 
@@ -26,6 +27,12 @@ namespace InputConversion
  * @note Shifted symbols are mapped back through the US layout.
  */
 std::optional<SDL_Keycode> qtKeyToSdl(const QKeyEvent &event);
+
+/**
+ * @brief Maps an SDL keycode to the Qt key that qtKeyToSdl() maps to it.
+ * @return The key, with KeypadModifier if it is on the numeric keypad; nothing if Qt has no equivalent.
+ */
+std::optional<QKeyCombination> sdlKeyToQt(SDL_Keycode key);
 
 /**
  * @brief Converts a key press or release for Lua.

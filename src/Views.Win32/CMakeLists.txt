@@ -39,8 +39,10 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "action/ActionMenu.hpp"
     "action/AppActions.hpp"
     "Main.hpp"
+    "Locales.hpp"
     "lua/LuaTypes.hpp"
     "lua/LuaRealm.hpp"
+    "lua/LuaThread.hpp"
     "lua/LuaWindow.hpp"
     "lua/LuaRealmManager.hpp"
 
@@ -62,9 +64,6 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/modules/Hotkey.hpp"
     "lua/modules/Clipboard.hpp"
     "lua/modules/Dialogs.hpp"
-    "lua/presenters/DCompPresenter.hpp"
-    "lua/presenters/GDIPresenter.hpp"
-    "lua/presenters/Presenter.hpp"
     "plugin/Plugin.hpp"
     "plugin/BuiltinTAS.hpp"
     "plugin/ZEPlugin.hpp"
@@ -106,18 +105,18 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "components/Toasts.cpp"
     "components/ReorderableListView.cpp"
     "Loggers.cpp"
+    "Locales.cpp"
     "action/ActionMenu.cpp"
     "action/AppActions.cpp"
     "Main.cpp"
     "lua/LuaRealm.cpp"
+    "lua/LuaThread.cpp"
     "lua/LuaRealmManager_Callbacks.cpp"
     "lua/LuaRealmManager_Storage.cpp"
     "lua/LuaRealmManager_Registry.cpp"
     "lua/LuaRenderer.cpp"
     "lua/LuaWindow.cpp"
     "lua/LuaDialog.cpp"
-    "lua/presenters/DCompPresenter.cpp"
-    "lua/presenters/GDIPresenter.cpp"
     "plugin/Plugin.cpp"
     "plugin/ZEPlugin.cpp"
     "plugin/M64RRPlugin.cpp"
@@ -189,7 +188,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     d2d1
     dwrite
     dbghelp
-    dcomp
     d3d11
     dxgi
     dxguid

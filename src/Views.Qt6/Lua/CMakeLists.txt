@@ -12,34 +12,47 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Lua
         TARGET Mupen64RR_Views_Qt6_Core
         TARGET Mupen64RR_Views_Qt6_Utils
     SOURCES
+        "LuaActionRegistry.hpp"
+        "LuaConsoleBinder.hpp"
         "LuaHandlerList.hpp"
         "LuaHandlerList.cpp"
-        "LuaInstance.hpp"
-        "LuaInstanceManager.hpp"
-        "LuaPainter.hpp"
-        "LuaPainterImage.hpp"
+        "LuaHotkey.hpp"
+        "LuaScript.hpp"
+        "LuaScriptManager.hpp"
+        "LuaRealm.hpp"
+        "LuaRealmManager.hpp"
+        "LuaSavestateReply.hpp"
+        "Painter/LuaPainter.hpp"
+        "Painter/LuaPainterImage.hpp"
         "LuaUtils.hpp"
-        "LuaWindow.hpp"
-        "LuaWindowHost.hpp"
+        "Painter/LuaWindow.hpp"
+        "Painter/LuaWindowHost.hpp"
         "Resources.hpp"
 
+        "Modules/Action.cpp"
         "Modules/Clipboard.cpp"
         "Modules/Debugger.cpp"
         "Modules/Emu.cpp"
         "Modules/Global.cpp"
+        "Modules/Hotkey.cpp"
         "Modules/Input.cpp"
         "Modules/Joypad.cpp"
         "Modules/Memory.cpp"
         "Modules/Movie.cpp"
         "Modules/Painter.cpp"
         "Modules/Savestate.cpp"
-        "LuaInstance.cpp"
-        "LuaInstanceManager.cpp"
+        "LuaActionRegistry.cpp"
+        "LuaConsoleBinder.cpp"
+        "LuaHotkey.cpp"
+        "LuaScript.cpp"
+        "LuaScriptManager.cpp"
         "LuaInternal.cpp"
-        "LuaPainter.cpp"
-        "LuaPainterImage.cpp"
-        "LuaWindow.cpp"
-        "LuaWindowHost.cpp"
+        "LuaRealm.cpp"
+        "LuaRealmManager.cpp"
+        "Painter/LuaPainter.cpp"
+        "Painter/LuaPainterImage.cpp"
+        "Painter/LuaWindow.cpp"
+        "Painter/LuaWindowHost.cpp"
         "LuaInternal.hpp"
         "Resources.cpp"
 )
@@ -49,6 +62,7 @@ target_link_libraries(Mupen64RR_Views_Qt6_Lua PUBLIC
     Mupen64RR_Common
     Mupen64RR_Common_Views
     Mupen64RR_Core
+    Mupen64RR_Views_Qt6_Actions
     Mupen64RR_Views_Qt6_Core
     Mupen64RR_Views_Qt6_Utils
 

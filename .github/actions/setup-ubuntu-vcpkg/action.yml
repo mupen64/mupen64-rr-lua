@@ -42,9 +42,6 @@ runs:
           echo "SETUP_AQT_VERSION=3.3.0"
           echo "SETUP_QT_MODULES=qtcanvaspainter qttasktree"
 
-          # Settings for vcpkg.
-          echo "SETUP_VCPKG_COMMIT=a06f181f28277b10436c3d239af078d6d0c1bc32"
-
           # Locale settings.
           echo "LC_ALL=C.UTF-8"
 
@@ -98,11 +95,11 @@ runs:
         SUDO=; [ "$(id -u)" -ne 0 ] && SUDO=sudo
         packages=(
           # General tools
-          git zip unzip tar
+          git zip unzip tar jq
 
           # Build tools (project + vcpkg ports)
           build-essential cmake ninja-build pkg-config
-          autoconf autoconf-archive automake libtool nasm
+          autoconf autoconf-archive automake bison libtool nasm
           python3 python3-pip python3-venv
 
           # Compiler and C++ standard library
@@ -110,13 +107,15 @@ runs:
           "gcc-$GCC_VERSION" "libstdc++-$GCC_VERSION-dev"
 
           # System libraries not provided by vcpkg
-          libgl1-mesa-dev libvulkan-dev libxkbcommon-dev libsafec-dev
+          libgl1-mesa-dev libvulkan-dev libsafec-dev libudev-dev
+
+          # X11 and Wayland
+          libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev
+          libxrandr-dev libxrender-dev libxtst-dev libxcb-cursor0
+          libwayland-dev libxkbcommon-dev libegl-dev
 
           # Runtime libraries for Qt's host tools (moc, qmlcachegen, ...)
           libglib2.0-0 libdbus-1-3 libfontconfig1 libegl1 libgssapi-krb5-2
-
-          # Needed by Qt's xcb platform plugin (bundled into the AppImage later)
-          libxcb-cursor0
         )
         $SUDO apt-get install -y "${packages[@]}"
 
@@ -156,9 +155,13 @@ runs:
     - name: Clone and bootstrap vcpkg
       shell: bash
       run: |
+        # Find the vcpkg commit that vcpkg.json is pinned to
+        vcpkg_commit=$(jq -er '."builtin-baseline"' vcpkg.json)
+        echo "SETUP_VCPKG_COMMIT=$vcpkg_commit" >> "$GITHUB_ENV"
+
         # Clone vcpkg at needed commit
         git clone https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
-        git -C "$VCPKG_ROOT" checkout "$SETUP_VCPKG_COMMIT"
+        git -C "$VCPKG_ROOT" checkout "$vcpkg_commit"
 
         # Install vcpkg executable
         "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics

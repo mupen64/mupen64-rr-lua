@@ -18,7 +18,9 @@ ApplicationWindow {
     id: window
     visible: true
     //% "mupen64-rr"
-    title: qsTrId("appName")
+    title: qsTrId("app-name")
+
+    ActionScope.scope: "window.builtin.main"
 
     // WINDOW SIZE
     // =====================================
@@ -65,9 +67,6 @@ ApplicationWindow {
         // sync settings
         settingsCore.sync();
         settingsPaths.sync();
-
-        // rebuild menu bar
-        menuBar.rebuildMenu();
     }
 
     // MENU BAR
@@ -75,7 +74,7 @@ ApplicationWindow {
 
     header: ActionMenuBar {
         id: menuBar
-        actions: settingsActions
+        manager: appActions
     }
 
     // CONTENT VIEW
@@ -169,10 +168,16 @@ ApplicationWindow {
         }
     }
 
-    LuaInstanceManager {
+    LuaScriptManager {
         id: luaManager
         context: core
         mainDisplay: coreDisplay
+
+        onHotkeyPromptRequested: (script, caption) => {
+            diaHotkeyPrompt.script = script;
+            diaHotkeyPrompt.prompt(caption);
+        }
+        onHotkeyPromptCancelled: diaHotkeyPrompt.close()
     }
 
     // Settings objects
@@ -184,8 +189,12 @@ ApplicationWindow {
     SettingsPaths {
         id: settingsPaths
     }
-    SettingsActions {
-        id: settingsActions
+
+    // Actions
+    // =====================================
+
+    AppActions {
+        id: appActions
 
         // core objects
         core: core
@@ -210,7 +219,7 @@ ApplicationWindow {
         id: winConfig
         emulationRunning: core.launched
         movieActive: core.vcrTask !== VCRTask.Idle
-        settingsActions: settingsActions
+        actions: appActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
     }
@@ -218,5 +227,24 @@ ApplicationWindow {
     LuaScriptWindow {
         id: diaLuaManager
         instanceManager: luaManager
+    }
+
+    // Shown by Lua's hotkey.prompt().
+    HotkeyDialog {
+        id: diaHotkeyPrompt
+        manager: appActions
+
+        // the script waiting for the answer
+        property LuaScript script: null
+
+        onPromptAnswered: combo => {
+            if (!script || script.answerHotkeyPrompt(combo))
+                close();
+        }
+        onPromptClosed: {
+            // does nothing if the prompt was answered
+            script?.cancelHotkeyPrompt();
+            script = null;
+        }
     }
 }

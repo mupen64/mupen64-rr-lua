@@ -13,6 +13,11 @@ target_compile_features(Mupen64RR_Core_Headers INTERFACE cxx_std_26)
 target_include_directories(Mupen64RR_Core_Headers INTERFACE "include")
 target_link_libraries(Mupen64RR_Core_Headers INTERFACE Mupen64RR_Common)
 
+# Tells the frontends whether the dynamic recompiler exists.
+if (MUPEN64RR_ENABLE_DYNAREC)
+    target_compile_definitions(Mupen64RR_Core_Headers INTERFACE MUPEN64RR_ENABLE_DYNAREC)
+endif()
+
 # options for specific frontends (specifically for the plugin API)
 if (MUPEN64RR_BUILD_WIN32)
     target_compile_definitions(Mupen64RR_Core_Headers INTERFACE MUPEN64RR_BUILD_WIN32)
@@ -30,22 +35,29 @@ add_library(Mupen64RR_Core STATIC
     "Memory/PifLut.hpp"
     "Memory/DMA.hpp"
     "Memory/FlashRAM.hpp"
+    "Memory/ISViewer.hpp"
     "Memory/Memory.hpp"
     "Memory/Pif.hpp"
     "Memory/Savestates.hpp"
     "Memory/ParityChecker.hpp"
     "Memory/Summercart.hpp"
     "Memory/TLB.hpp"
+    "R4300/BlockCache.hpp"
     "R4300/Debug.hpp"
+    "R4300/Dynarec.hpp"
+    "R4300/Dynarec/Codegen.hpp"
     "R4300/Ops.hpp"
     "R4300/Cop1Helpers.hpp"
     "R4300/Disasm.hpp"
     "R4300/Exception.hpp"
+    "R4300/InstructionDecode.hpp"
+    "R4300/InstructionTable.inc"
     "R4300/Interrupt.hpp"
+    "R4300/Interpreter/CachedInterp.hpp"
+    "R4300/Interpreter/PureInterp.hpp"
     "R4300/Macros.hpp"
+    "R4300/Precomp.hpp"
     "R4300/R4300.hpp"
-    "R4300/Recomp.hpp"
-    "R4300/Recomph.hpp"
     "R4300/Rom.hpp"
     "R4300/Timers.hpp"
     "R4300/Tracelog.hpp"
@@ -58,26 +70,25 @@ add_library(Mupen64RR_Core STATIC
     "Memory/PifLut.cpp"
     "Memory/DMA.cpp"
     "Memory/FlashRAM.cpp"
+    "Memory/ISViewer.cpp"
     "Memory/Memory.cpp"
     "Memory/Pif.cpp"
     "Memory/Savestates.cpp"
     "Memory/ParityChecker.cpp"
     "Memory/Summercart.cpp"
     "Memory/TLB.cpp"
+    "R4300/BlockCache.cpp"
+    "R4300/InstructionDecode.cpp"
     "R4300/Debug.cpp"
-    "R4300/PureInterp.cpp"
+    "R4300/Interpreter/CachedInterp.cpp"
+    "R4300/Interpreter/PureInterp.cpp"
     "R4300/Cop0.cpp"
     "R4300/Cop1.cpp"
-    "R4300/Cop1D.cpp"
     "R4300/Cop1Helpers.cpp"
-    "R4300/Cop1L.cpp"
-    "R4300/Cop1S.cpp"
-    "R4300/Cop1W.cpp"
     "R4300/Disasm.cpp"
     "R4300/Exception.cpp"
     "R4300/Interrupt.cpp"
     "R4300/R4300.cpp"
-    "R4300/Recomp.cpp"
     "R4300/RegImm.cpp"
     "R4300/Rom.cpp"
     "R4300/Special.cpp"
@@ -110,58 +121,37 @@ endif()
 
 
 # options: disable dynarec
-if (${MUPEN64RR_ENABLE_DYNAREC})
-    target_compile_definitions(Mupen64RR_Core PRIVATE "MUPEN64RR_ENABLE_DYNAREC")
-    #[=[
-    Select the dynarec backend by target architecture.
-        x86-64 -> R4300/x86_64 (x86-64 recompiler)
-        x86    -> R4300/x86 (original x86-32 recompiler)
-
-    Note that we detect using the compile triplet when Clang is used; otherwise we use CMAKE_SYSTEM_PROCESSOR.
-    ]=]
-    set(dynarec_dir)
-
-    if ("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
-        if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "^amd64")
-            set(dynarec_dir "R4300/x86_64")
-        elseif("${CMAKE_C_COMPILER_TARGET}" MATCHES "^i[346]86")
-            set(dynarec_dir "R4300/x86")
-        endif()
-    endif()
-
-    if(NOT dynarec_dir)
-        if ("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(AMD64|x86_64)$")
-            set(dynarec_dir "R4300/x86_64")
-        elseif ("${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(x86|i[346]86)$")
-            set(dynarec_dir "R4300/x86")
-        endif()
-    endif()
-
-    if (NOT dynarec_dir)
-        message(FATAL_ERROR "Dynarec is not supported on this platform!")
-    endif()
-    message(STATUS "Compiling dynarec: ${dynarec_dir}")
+if (MUPEN64RR_ENABLE_DYNAREC)
+    target_link_libraries(Mupen64RR_Core PRIVATE vendor::asmjit)
 
     target_sources(Mupen64RR_Core PRIVATE
-        "${dynarec_dir}/Assemble.hpp"
-        "${dynarec_dir}/Gcop1Helpers.hpp"
-        "${dynarec_dir}/RegCache.hpp"
+        "R4300/Dynarec/AsmJitCode.hpp"
+        "R4300/Dynarec/AsmJitCode.cpp"
+        "R4300/Dynarec/AsmJitEncoder.hpp"
+        "R4300/Dynarec/AsmJitErrorHandler.hpp"
+        "R4300/Dynarec/AsmJitErrorHandler.cpp"
+        "R4300/Dynarec/Assembler.hpp"
+        "R4300/Dynarec/Assembler.cpp"
+        "R4300/Dynarec/BlockCode.cpp"
+        "R4300/Dynarec/Branch.cpp"
+        "R4300/Dynarec/EmitInstruction.cpp"
+        "R4300/x86_64/Assemble.hpp"
+        "R4300/x86_64/Optimizer.hpp"
+        "R4300/x86_64/PerfMap.hpp"
+        "R4300/x86_64/RegCache.hpp"
+        "R4300/x86_64/RegisterPlan.hpp"
 
-        "${dynarec_dir}/Assemble.cpp"
-        "${dynarec_dir}/GBc.cpp"
-        "${dynarec_dir}/GCop0.cpp"
-        "${dynarec_dir}/GCop1.cpp"
-        "${dynarec_dir}/GCop1D.cpp"
-        "${dynarec_dir}/GCop1Helpers.cpp"
-        "${dynarec_dir}/GCop1L.cpp"
-        "${dynarec_dir}/GCop1S.cpp"
-        "${dynarec_dir}/GCop1W.cpp"
-        "${dynarec_dir}/GR4300.cpp"
-        "${dynarec_dir}/GRegImm.cpp"
-        "${dynarec_dir}/GSpecial.cpp"
-        "${dynarec_dir}/GTLB.cpp"
-        "${dynarec_dir}/RegCache.cpp"
-        "${dynarec_dir}/RJump.cpp"
+        "R4300/x86_64/Assemble.cpp"
+        "R4300/x86_64/GCop1.cpp"
+        "R4300/x86_64/GR4300.cpp"
+        "R4300/x86_64/GRegImm.cpp"
+        "R4300/x86_64/GSpecial.cpp"
+        "R4300/x86_64/Operands.cpp"
+        "R4300/x86_64/Optimizer.cpp"
+        "R4300/x86_64/PerfMap.cpp"
+        "R4300/x86_64/RegCache.cpp"
+        "R4300/x86_64/RegisterPlan.cpp"
+        "R4300/x86_64/RJump.cpp"
     )
 endif()
 

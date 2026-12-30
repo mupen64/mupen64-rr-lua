@@ -21,10 +21,12 @@
 #include <filesystem>
 #include <format>
 #include <iterator>
+#include <map>
 #include <mutex>
 
 #include <Common/IOUtils.hpp>
 #include <Common.Win32/JoystickControl.hpp>
+#include <Common.Win32/WinUtils.hpp>
 
 #include <Combo.hpp>
 #include <ConfigDialog.hpp>
@@ -75,12 +77,12 @@ struct Status
     /**
      * \brief The current internal input state before any processing
      */
-    CoreButtons current_input{};
+    Core::CoreButtons current_input{};
 
     /**
      * \brief The internal input state at the previous GetKeys call before any processing
      */
-    CoreButtons last_controller_input{};
+    Core::CoreButtons last_controller_input{};
 
     /**
      * \brief Ignores the next joystick increment, used for relative mode tracking
@@ -119,12 +121,12 @@ struct Status
 
     struct SetVisualsRequest
     {
-        CoreButtons input;
-        bool needs_processing;
+        std::optional<Core::CoreButtons> input_override;
     };
 
     std::optional<SetVisualsRequest> pending_set_visuals_request{};
     std::mutex pending_visuals_mutex{};
+    bool updating_axis_edits{};
 
     std::optional<std::string> pending_status{};
     bool status_message_pending{};
@@ -134,8 +136,8 @@ struct Status
 
     bool last_lmb_down{};
     bool last_rmb_down{};
-    CoreButtons autofire_input_a{};
-    CoreButtons autofire_input_b{};
+    Core::CoreButtons autofire_input_a{};
+    Core::CoreButtons autofire_input_b{};
     bool ready;
     HWND hwnd{};
     HWND combos_hwnd{};
@@ -171,15 +173,14 @@ struct Status
      * \param input The values to be shown in the UI
      * \param needs_processing Whether the UI values need per-frame processing.
      */
-    void set_visuals(CoreButtons input, bool needs_processing = true);
+    void set_visuals(Core::CoreButtons input, bool needs_processing = true);
 
     /**
      * \brief Queues the UI to be updated at the next possible opportunity. Doesn't block the caller until the UI has
      * updated.
-     * \param input The values to be shown in the UI
-     * \param needs_processing Whether the UI values need per-frame processing.
+     * \param input_override Explicit input from SetKeys. Otherwise, draw the latest current input with processing.
      */
-    void set_visuals_lazy(CoreButtons input, bool needs_processing = true);
+    void set_visuals_lazy(std::optional<Core::CoreButtons> input_override = std::nullopt);
 
     void set_visuals_if_needed();
 
@@ -191,7 +192,7 @@ struct Status
      * \param for_next_frame Whether to use the autofire phase for the next frame
      * \return The processed input
      */
-    CoreButtons get_processed_input(CoreButtons input, bool for_next_frame = false);
+    Core::CoreButtons get_processed_input(Core::CoreButtons input, bool for_next_frame = false);
 
     /**
      * \brief Activates the mupen window, releasing focus capture from the current window
@@ -202,10 +203,10 @@ struct Status
 
     void on_timer();
 
-    void get_input(CoreButtons *keys);
+    void get_input(Core::CoreButtons *keys);
 
   private:
-    CoreButtons last_applied_inputs;
+    Core::CoreButtons last_applied_inputs;
 };
 
 static std::atomic<int64_t> frame_counter{};
@@ -267,7 +268,7 @@ apply:
     return DefSubclassProc(hwnd, msg, wParam, lParam);
 }
 
-void Status::get_input(CoreButtons *keys)
+void Status::get_input(Core::CoreButtons *keys)
 {
     keys->value = get_processed_input(current_input).value;
 
@@ -303,10 +304,10 @@ end:
         set_status(std::format("Recording... ({})", combos[active_combo_index].samples.size()));
     }
 
-    set_visuals_lazy(current_input, true);
+    set_visuals_lazy();
 }
 
-CoreButtons Status::get_processed_input(CoreButtons input, bool for_next_frame)
+Core::CoreButtons Status::get_processed_input(Core::CoreButtons input, bool for_next_frame)
 {
     const auto frame = frame_counter + for_next_frame;
     input.value |= frame % 2 == 0 ? autofire_input_a.value : autofire_input_b.value;
@@ -336,12 +337,12 @@ void Status::activate_emulator_window()
     SetForegroundWindow(g_plugin->main_window.hwnd());
 }
 
-void Status::set_visuals(CoreButtons input, bool needs_processing)
+void Status::set_visuals(Core::CoreButtons input, bool needs_processing)
 {
     if (!ready) return;
 
     const auto explicit_input = input;
-    CoreButtons autofire_input{};
+    Core::CoreButtons autofire_input{};
     if (needs_processing)
     {
         const auto frame = frame_counter + 1;
@@ -353,7 +354,7 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
         input = get_processed_input(input, true);
     }
 
-    // We don't want to mess with the user's selection
+    updating_axis_edits = true;
     if (GetFocus() != GetDlgItem(hwnd, IDC_EDITX))
     {
         SetDlgItemText(hwnd, IDC_EDITX, std::to_string(input.x).c_str());
@@ -363,6 +364,7 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
     {
         SetDlgItemText(hwnd, IDC_EDITY, std::to_string(input.y).c_str());
     }
+    updating_axis_edits = false;
 
     const auto set_button_visual = [this](int id, bool pressed, bool explicitly_pressed, bool autofire_pressed) {
         auto state = BST_UNCHECKED;
@@ -390,16 +392,15 @@ void Status::set_visuals(CoreButtons input, bool needs_processing)
     JoystickControl::set_position(joy_hwnd, input.x, input.y);
 }
 
-void Status::set_visuals_lazy(CoreButtons input, bool needs_processing)
+void Status::set_visuals_lazy(std::optional<Core::CoreButtons> input_override)
 {
     if (!ready) return;
 
-    if (!needs_processing) current_input = input;
+    if (input_override) current_input = *input_override;
 
     std::lock_guard lock(pending_visuals_mutex);
-    if (needs_processing && pending_set_visuals_request.has_value() && !pending_set_visuals_request->needs_processing)
-        return;
-    pending_set_visuals_request = SetVisualsRequest{input, needs_processing};
+    if (!input_override && pending_set_visuals_request && pending_set_visuals_request->input_override) return;
+    pending_set_visuals_request = SetVisualsRequest{input_override};
 }
 
 void Status::set_visuals_if_needed()
@@ -412,7 +413,11 @@ void Status::set_visuals_if_needed()
         pending_set_visuals_request.reset();
     }
 
-    if (request.has_value()) set_visuals(request->input, request->needs_processing);
+    if (!request) return;
+    if (request->input_override)
+        set_visuals(*request->input_override, false);
+    else
+        set_visuals(current_input);
 }
 
 void Status::apply_current_inputs()
@@ -448,7 +453,7 @@ void Status::on_timer()
         if (GetForegroundWindow() != g_plugin->main_window.hwnd()) return;
     }
 
-    CoreButtons controller_input = GamepadManager::get_input(controller_index);
+    Core::CoreButtons controller_input = GamepadManager::get_input(controller_index);
 
     if (controller_input.value != last_controller_input.value)
     {
@@ -551,19 +556,65 @@ static void CALLBACK timer_callback(HWND, UINT, UINT_PTR, DWORD)
     }
 }
 
+static constexpr std::pair<int, int> combo_button_icons[] = {
+    {IDC_RECORD, 29003},
+    {IDC_PLAY, 29002},
+    {IDC_PAUSE, 29023},
+    {IDC_STOP, 29024},
+    {IDC_LOOP, 29009},
+    {IDC_EDIT, 29007},
+    {IDC_IMPORT, 29025},
+    {IDC_SAVE, 29026},
+    {IDC_CLEAR, 29018},
+};
+
+static void refresh_combo_icons(HWND hwnd)
+{
+    const int size = MulDiv(16, GetDpiForWindow(hwnd), 96);
+    const auto color = WinDarkMode::theme_data().text_1_color;
+    for (const auto &[id, resource] : combo_button_icons)
+    {
+        auto icon = load_tinted_png_icon(g_inst, resource, {size, size}, color);
+        if (!icon) continue;
+
+        const wil::unique_hicon previous(reinterpret_cast<HICON>(
+            SendDlgItemMessage(hwnd, id, BM_SETIMAGE, IMAGE_ICON, reinterpret_cast<LPARAM>(icon.release()))));
+    }
+}
+
 INT_PTR CALLBACK combos_dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     auto ctx = reinterpret_cast<Status *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
 
     switch (msg)
     {
-    case WM_INITDIALOG:
+    case WM_INITDIALOG: {
         SetWindowLongPtr(hwnd, GWLP_USERDATA, lparam);
         ctx = reinterpret_cast<Status *>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
         ctx->combo_listbox = GetDlgItem(hwnd, IDC_MACROLIST);
         ctx->load_combos("combos.cmb");
 
         WinDarkMode::attach(hwnd, {.is_dialog = true});
+        refresh_combo_icons(hwnd);
+        std::map<int, std::string> tooltips;
+        for (const auto &[id, resource] : combo_button_icons)
+        {
+            tooltips.emplace(id, get_window_text(GetDlgItem(hwnd, id)).value_or(""));
+        }
+        set_dlg_item_tooltips(hwnd, tooltips);
+        break;
+    }
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+    case WM_DPICHANGED_AFTERPARENT:
+        if (ctx) refresh_combo_icons(hwnd);
+        break;
+    case WM_DESTROY:
+        for (const auto &[id, resource] : combo_button_icons)
+        {
+            const wil::unique_hicon icon(
+                reinterpret_cast<HICON>(SendDlgItemMessage(hwnd, id, BM_SETIMAGE, IMAGE_ICON, 0)));
+        }
         break;
     case WM_EDIT_END:
         ctx->end_edit(ctx->renaming_combo_index, (char *)lparam);
@@ -743,17 +794,16 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     break;
     case JoystickControl::wm_joystick_position_changed: {
+        if (wparam) break;
+
         int x{}, y{};
         JoystickControl::get_position(ctx->joy_hwnd, &x, &y);
 
         ctx->current_input.x = (int8_t)x;
         ctx->current_input.y = (int8_t)y;
 
-        if (!wparam)
-        {
-            ctx->set_visuals(ctx->current_input);
-            ctx->apply_current_inputs();
-        }
+        ctx->set_visuals(ctx->current_input);
+        ctx->apply_current_inputs();
 
         break;
     }
@@ -897,11 +947,11 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         switch (LOWORD(wparam))
         {
         case IDC_EDITX: {
-            if (HIWORD(wparam) != EN_CHANGE)
+            if (HIWORD(wparam) != EN_CHANGE || ctx->updating_axis_edits)
             {
                 break;
             }
-            CoreButtons last_input = ctx->current_input;
+            Core::CoreButtons last_input = ctx->current_input;
             char str[8]{};
             GetDlgItemText(ctx->hwnd, LOWORD(wparam), str, std::size(str));
             try
@@ -912,7 +962,6 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             {
             }
 
-            // We don't want an infinite loop, since set_visuals will send IDC_EDITX again
             if (ctx->current_input.x != last_input.x)
             {
                 ctx->set_visuals(ctx->current_input);
@@ -922,11 +971,11 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         break;
 
         case IDC_EDITY: {
-            if (HIWORD(wparam) != EN_CHANGE)
+            if (HIWORD(wparam) != EN_CHANGE || ctx->updating_axis_edits)
             {
                 break;
             }
-            CoreButtons last_input = ctx->current_input;
+            Core::CoreButtons last_input = ctx->current_input;
             char str[8]{};
             GetDlgItemText(ctx->hwnd, LOWORD(wparam), str, std::size(str));
             try
@@ -937,7 +986,6 @@ INT_PTR CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             {
             }
 
-            // We don't want an infinite loop, since set_visuals will send IDC_EDITX again
             if (ctx->current_input.y != last_input.y)
             {
                 ctx->set_visuals(ctx->current_input);
@@ -1316,9 +1364,9 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         {
             controllers[i].present = new_config.controller_active[i];
             controllers[i].raw = false;
-            controllers[i].plugin = CoreControllerExtension::None;
-            if (new_config.controller_mempak[i]) controllers[i].plugin = CoreControllerExtension::Mempak;
-            if (new_config.controller_rumblepak[i]) controllers[i].plugin = CoreControllerExtension::Rumblepak;
+            controllers[i].plugin = Core::CoreControllerExtension::None;
+            if (new_config.controller_mempak[i]) controllers[i].plugin = Core::CoreControllerExtension::Mempak;
+            if (new_config.controller_rumblepak[i]) controllers[i].plugin = Core::CoreControllerExtension::Rumblepak;
         }
         break;
     }
@@ -1398,7 +1446,7 @@ EXPORT void CALL M64RRShowConfig(M64RRSpec::WindowHandle parent_window)
     // TODO: Do we have to restart the dialogs here like in old version?
 }
 
-EXPORT void CALL M64RRGetKeys(int32_t index, CoreButtons *buttons)
+EXPORT void CALL M64RRGetKeys(int32_t index, Core::CoreButtons *buttons)
 {
     if (new_frame)
     {
@@ -1409,8 +1457,8 @@ EXPORT void CALL M64RRGetKeys(int32_t index, CoreButtons *buttons)
     status[index].get_input(buttons);
 }
 
-EXPORT void CALL M64RRSetKeys(int32_t index, CoreButtons buttons)
+EXPORT void CALL M64RRSetKeys(int32_t index, Core::CoreButtons buttons)
 {
-    status[index].set_visuals_lazy(buttons, false);
+    status[index].set_visuals_lazy(buttons);
 }
 } // namespace BuiltinTAS::TASInput

@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+namespace Core
+{
 /**
  * An enum containing results that can be returned by the core.
  */
@@ -221,10 +223,14 @@ struct CoreCfg
     /// The currently selected core type
     /// <para/>
     /// 0 - Cached Interpreter
-    /// 1 - Dynamic Recompiler
+    /// 1 - Dynamic Recompiler (treated as 0 in builds without `MUPEN64RR_ENABLE_DYNAREC`)
     /// 2 - Pure Interpreter
     /// </summary>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     int32_t core_type = 1;
+#else
+    int32_t core_type = 0;
+#endif
 
     /// <summary>
     /// The target FPS modifier as a percentage
@@ -365,11 +371,6 @@ struct CoreCfg
 
 // #pragma region Emulator
 // ==========================================
-
-typedef std::common_type_t<std::chrono::duration<int64_t, std::ratio<1, 1000000000>>,
-    std::chrono::duration<int64_t, std::ratio<1, 1000000000>>>
-    CoreTimerDelta;
-constexpr uint8_t core_timer_max_deltas = 60;
 
 struct CoreRDRAMReg
 {
@@ -585,9 +586,18 @@ enum
     MOVIE_START_FROM_EEPROM = (1 << 2),
 };
 
-#define CONTROLLER_X_PRESENT(x) (1 << (x))
-#define CONTROLLER_X_MEMPAK(x) (1 << ((x) + 4))
-#define CONTROLLER_X_RUMBLE(x) (1 << ((x) + 8))
+constexpr int controller_present_mask(int index)
+{
+    return 1 << index;
+}
+constexpr int controller_mempak_mask(int index)
+{
+    return 1 << (index + 4);
+}
+constexpr int controller_rumble_mask(int index)
+{
+    return 1 << (index + 8);
+}
 
 #pragma pack(push, 1)
 /**
@@ -948,3 +958,4 @@ enum class CoreMessageTone
 };
 
 #pragma endregion
+} // namespace Core

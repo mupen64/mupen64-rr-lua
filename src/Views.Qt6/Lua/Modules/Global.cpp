@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#include "LuaInstance.hpp"
+#include "LuaRealm.hpp"
 #include "LuaInternal.hpp"
 #include "LuaUtils.hpp"
 #include <cstddef>
@@ -31,7 +31,7 @@ sol::protected_function getInspect(sol::state_view &lua)
     return (*inspectLib)["inspect"];
 }
 
-/** Formats an inspect() result as Windows does: unquoted, or the error message if inspect failed. */
+/** @brief Formats an inspect() result as Windows does: unquoted, or the error message if inspect failed. */
 std::string formatInspected(const sol::protected_function_result &result, std::string_view quotes)
 {
     if (!result.valid())
@@ -63,7 +63,7 @@ void print(sol::this_state L, sol::variadic_args args)
     }
     out += '\n';
 
-    if (auto *inst = getInstance(L)) inst->appendLog(QString::fromStdString(out));
+    if (auto *realm = getRealm(L)) realm->print(QString::fromStdString(out));
 }
 
 std::string tostringex(sol::this_state L, sol::variadic_args args)
@@ -86,7 +86,7 @@ std::string tostringex(sol::this_state L, sol::variadic_args args)
 [[noreturn]] void stopScript(sol::this_state L)
 {
     // the error only unwinds the script, as on Windows; the instance doesn't report it
-    if (auto *inst = getInstance(L)) inst->requestStop();
+    if (auto *realm = getRealm(L)) realm->requestStop();
     throw std::runtime_error("Stop requested");
 }
 

@@ -10,8 +10,6 @@
 #define _MSVC_STL_HARDENING 1
 #endif
 
-#define SPDLOG_LEVEL_NAMES {"🔍", "🪲", "ℹ️", "⚠️", "❌", "💥", ""}
-
 #include <Core/API.hpp>
 
 #pragma warning(push, 0)

@@ -1,0 +1,11 @@
+The module placement in src/datamatrix.c is adapted from ZXing's
+core/src/main/java/com/google/zxing/datamatrix/encoder/DefaultPlacement.java
+https://github.com/zxing/zxing
+
+Copyright 2006 Jeremias Maerki.
+Licensed under the Apache License, Version 2.0 (Apache-2.0.txt).
+
+Accu64 changes: translated to C, specialized to a 44x44 mapping within a
+48x48 ECC200 symbol, and replaced the general class interface with a fixed
+allocation-free encoder. Base256 and Reed-Solomon encoding are implemented
+locally.

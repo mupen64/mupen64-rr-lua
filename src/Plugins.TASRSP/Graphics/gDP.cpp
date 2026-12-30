@@ -11,638 +11,442 @@
 #include "gDP.hpp"
 #include "gSP.hpp"
 #include "Types.hpp"
-#include "convert.hpp"
 #include "DrawList.hpp"
-#include "CRC.hpp"
-#include "DepthBuffer.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
-#include <utility>
 
 gDPInfo gDP;
 
+static inline void emit_other_mode(u64 prev)
+{
+    if (gDP.otherMode._u64 != prev) Draw_StateDelta(StateDeltaKind::OtherMode, 0, 0, gDP.otherMode.h, gDP.otherMode.l);
+}
+
 void gDPSetOtherMode(u32 mode0, u32 mode1)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.h = mode0;
     gDP.otherMode.l = mode1;
-
-    DebugMsg(
-        L"gDPSetOtherMode( %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s, %s | %s | %s%s%s%s%s | %s | %s%s%s );",
-        AlphaDitherText[gDP.otherMode.alphaDither], ColorDitherText[gDP.otherMode.colorDither],
-        CombineKeyText[gDP.otherMode.combineKey], TextureConvertText[gDP.otherMode.textureConvert],
-        TextureFilterText[gDP.otherMode.textureFilter], TextureLUTText[gDP.otherMode.textureLUT],
-        TextureLODText[gDP.otherMode.textureLOD], TextureDetailText[gDP.otherMode.textureDetail],
-        TexturePerspText[gDP.otherMode.texturePersp], CycleTypeText[gDP.otherMode.cycleType],
-        PipelineModeText[gDP.otherMode.pipelineMode], AlphaCompareText[gDP.otherMode.alphaCompare],
-        DepthSourceText[gDP.otherMode.depthSource], gDP.otherMode.AAEnable ? "AA_EN | " : "",
-        gDP.otherMode.depthCompare ? "Z_CMP | " : "", gDP.otherMode.depthUpdate ? "Z_UPD | " : "",
-        gDP.otherMode.imageRead ? "IM_RD | " : "", CvgDestText[gDP.otherMode.cvgDest],
-        DepthModeText[gDP.otherMode.depthMode], gDP.otherMode.cvgXAlpha ? "CVG_X_ALPHA | " : "",
-        gDP.otherMode.alphaCvgSel ? "ALPHA_CVG_SEL | " : "", gDP.otherMode.forceBlender ? "FORCE_BL" : "");
+    emit_other_mode(prev);
 }
 
 void gDPSetPrimDepth(u16 z, u16 dz)
 {
-    DrawList_StateChanged();
     gDP.primDepth.z =
         std::min(1.0f, std::max(0.0f, (_FIXED2FLOAT(z, 15) - gSP.viewport.vtrans[2]) / gSP.viewport.vscale[2]));
     gDP.primDepth.deltaZ = dz;
-
-    DebugMsg(L"gDPSetPrimDepth( %f, %f );\n", gDP.primDepth.z, gDP.primDepth.deltaZ);
+    Draw_StateDelta(StateDeltaKind::PrimDepth, 0, z, dz);
 }
 
 void gDPPipelineMode(u32 mode)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.pipelineMode = mode;
-
-    DebugMsg(L"gDPPipelineMode( %s );\n", PipelineModeText[gDP.otherMode.pipelineMode]);
+    emit_other_mode(prev);
 }
 
 void gDPSetCycleType(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.cycleType = type;
-
-    DebugMsg(L"gDPSetCycleType( %s );\n", CycleTypeText[gDP.otherMode.cycleType]);
+    emit_other_mode(prev);
 }
 
 void gDPSetTexturePersp(u32 enable)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.texturePersp = enable;
-
-    DebugMsg(L"gDPSetTexturePersp( %s );\n", TexturePerspText[gDP.otherMode.texturePersp]);
+    emit_other_mode(prev);
 }
 
 void gDPSetTextureDetail(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.textureDetail = type;
-
-    DebugMsg(L"gDPSetTextureDetail( %s );\n", TextureDetailText[gDP.otherMode.textureDetail]);
+    emit_other_mode(prev);
 }
 
 void gDPSetTextureLOD(u32 mode)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.textureLOD = mode;
-
-    DebugMsg(L"gDPSetTextureLOD( %s );\n", TextureLODText[gDP.otherMode.textureLOD]);
+    emit_other_mode(prev);
 }
 
 void gDPSetTextureLUT(u32 mode)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.textureLUT = mode;
-
-    DebugMsg(L"gDPSetTextureLUT( %s );\n", TextureLUTText[gDP.otherMode.textureLUT]);
+    emit_other_mode(prev);
 }
 
 void gDPSetTextureFilter(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.textureFilter = type;
-
-    DebugMsg(L"gDPSetTextureFilter( %s );\n", TextureFilterText[gDP.otherMode.textureFilter]);
+    emit_other_mode(prev);
 }
 
 void gDPSetTextureConvert(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.textureConvert = type;
-
-    DebugMsg(L"gDPSetTextureConvert( %s );\n", TextureConvertText[gDP.otherMode.textureConvert]);
+    emit_other_mode(prev);
 }
 
 void gDPSetCombineKey(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.combineKey = type;
-
-    DebugMsg(L"gDPSetCombineKey( %s );\n", CombineKeyText[gDP.otherMode.combineKey]);
+    emit_other_mode(prev);
 }
 
 void gDPSetColorDither(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.colorDither = type;
-
-    DebugMsg(L"gDPSetColorDither( %s );\n", ColorDitherText[gDP.otherMode.colorDither]);
+    emit_other_mode(prev);
 }
 
 void gDPSetAlphaDither(u32 type)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.alphaDither = type;
-
-    DebugMsg(L"gDPSetAlphaDither( %s );\n", AlphaDitherText[gDP.otherMode.alphaDither]);
+    emit_other_mode(prev);
 }
 
 void gDPSetAlphaCompare(u32 mode)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.alphaCompare = mode;
-
-    DebugMsg(L"gDPSetAlphaCompare( %s );\n", AlphaCompareText[gDP.otherMode.alphaCompare]);
+    emit_other_mode(prev);
 }
 
 void gDPSetDepthSource(u32 source)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.depthSource = source;
-
-    DebugMsg(L"gDPSetDepthSource( %s );\n", DepthSourceText[gDP.otherMode.depthSource]);
+    emit_other_mode(prev);
 }
 
 void gDPSetRenderMode(u32 mode1, u32 mode2)
 {
-    DrawList_StateChanged();
+    const u64 prev = gDP.otherMode._u64;
     gDP.otherMode.l &= 0x00000007;
     gDP.otherMode.l |= mode1 | mode2;
-
-    // THIS IS INCOMPLETE!!!
-    DebugMsg(L"gDPSetRenderMode( %s%s%s%s%s | %s | %s%s%s );\n", gDP.otherMode.AAEnable ? "AA_EN | " : "",
-        gDP.otherMode.depthCompare ? "Z_CMP | " : "", gDP.otherMode.depthUpdate ? "Z_UPD | " : "",
-        gDP.otherMode.imageRead ? "IM_RD | " : "", CvgDestText[gDP.otherMode.cvgDest],
-        DepthModeText[gDP.otherMode.depthMode], gDP.otherMode.cvgXAlpha ? "CVG_X_ALPHA | " : "",
-        gDP.otherMode.alphaCvgSel ? "ALPHA_CVG_SEL | " : "", gDP.otherMode.forceBlender ? "FORCE_BL" : "");
+    emit_other_mode(prev);
 }
 
 void gDPSetCombine(s32 muxs0, s32 muxs1)
 {
-    DrawList_StateChanged();
+    if (gDP.combine.muxs0 == static_cast<u32>(muxs0) && gDP.combine.muxs1 == static_cast<u32>(muxs1)) return;
     gDP.combine.muxs0 = muxs0;
     gDP.combine.muxs1 = muxs1;
-
-    DebugMsg(L"gDPSetCombine( %s, %s, %s, %s, %s, %s, %s, %s,\n", saRGBText[gDP.combine.saRGB0],
-        sbRGBText[gDP.combine.sbRGB0], mRGBText[gDP.combine.mRGB0], aRGBText[gDP.combine.aRGB0],
-        saAText[gDP.combine.saA0], sbAText[gDP.combine.sbA0], mAText[gDP.combine.mA0], aAText[gDP.combine.aA0]);
-
-    DebugMsg(L"               %s, %s, %s, %s, %s, %s, %s, %s );\n", saRGBText[gDP.combine.saRGB1],
-        sbRGBText[gDP.combine.sbRGB1], mRGBText[gDP.combine.mRGB1], aRGBText[gDP.combine.aRGB1],
-        saAText[gDP.combine.saA1], sbAText[gDP.combine.sbA1], mAText[gDP.combine.mA1], aAText[gDP.combine.aA1]);
+    Draw_StateDelta(StateDeltaKind::Combine, 0, 0, static_cast<u32>(muxs0), static_cast<u32>(muxs1));
 }
 
 void gDPSetColorImage(u32 format, u32 size, u32 width, u32 address)
 {
     address = RSP_SegmentToPhysical(address);
+    const u32 phys = RSP_SegmentToPhysical(address);
 
     gDP.colorImage.format = format;
     gDP.colorImage.size = size;
     gDP.colorImage.width = width;
-    gDP.colorImage.address = RSP_SegmentToPhysical(address);
-
-    DebugMsg(L"gDPSetColorImage( %s, %s, %i, 0x%08X );\n", ImageFormatText[gDP.colorImage.format],
-        ImageSizeText[gDP.colorImage.size], gDP.colorImage.width, gDP.colorImage.address);
+    if (gDP.colorImage.address != phys)
+    {
+        gDP.colorImage.address = phys;
+        Draw_SetColorImage(phys);
+    }
 }
 
 void gDPSetTextureImage(u32 format, u32 size, u32 width, u32 address)
 {
-    DrawList_StateChanged();
+    const u32 phys = RSP_SegmentToPhysical(address);
+    const u32 bpl = width << size >> 1;
+    if (gDP.textureImage.format == format && gDP.textureImage.size == size && gDP.textureImage.width == width &&
+        gDP.textureImage.address == phys && gDP.textureImage.bpl == bpl)
+        return;
+
     gDP.textureImage.format = format;
     gDP.textureImage.size = size;
     gDP.textureImage.width = width;
-    gDP.textureImage.address = RSP_SegmentToPhysical(address);
-    gDP.textureImage.bpl = gDP.textureImage.width << gDP.textureImage.size >> 1;
+    gDP.textureImage.address = phys;
+    gDP.textureImage.bpl = bpl;
 
-    DebugMsg(L"gDPSetTextureImage( %s, %s, %i, 0x%08X );\n", ImageFormatText[gDP.textureImage.format],
-        ImageSizeText[gDP.textureImage.size], gDP.textureImage.width, gDP.textureImage.address);
+    Draw_StateDelta(StateDeltaKind::TextureImage, static_cast<u8>((format << 4) | (size & 0xF)),
+        static_cast<u16>(width), phys, bpl);
 }
 
 void gDPSetDepthImage(u32 address)
 {
-    //	if (address != gDP.depthImageAddress)
-    //		Draw_Control(DrawControl::ClearDepth);
-
-    DepthBuffer_SetBuffer(RSP_SegmentToPhysical(address));
-
-    if (depthBuffer.current->cleared) Draw_Control(DrawControl::ClearDepth);
-
-    DrawList_StateChanged();
-    gDP.depthImageAddress = RSP_SegmentToPhysical(address);
-
-    DebugMsg(L"gDPSetDepthImage( 0x%08X );\n", gDP.depthImageAddress);
+    const u32 phys = RSP_SegmentToPhysical(address);
+    gDP.depthImageAddress = phys;
+    Draw_SetDepthImage(phys);
 }
 
 void gDPSetEnvColor(u32 r, u32 g, u32 b, u32 a)
 {
-    DrawList_StateChanged();
-    gDP.envColor.r = r * 0.0039215689f;
-    gDP.envColor.g = g * 0.0039215689f;
-    gDP.envColor.b = b * 0.0039215689f;
-    gDP.envColor.a = a * 0.0039215689f;
-
-    DebugMsg(L"gDPSetEnvColor( %i, %i, %i, %i );\n", r, g, b, a);
+    const f32 fr = r * 0.0039215689f;
+    const f32 fg = g * 0.0039215689f;
+    const f32 fb = b * 0.0039215689f;
+    const f32 fa = a * 0.0039215689f;
+    if (gDP.envColor.r == fr && gDP.envColor.g == fg && gDP.envColor.b == fb && gDP.envColor.a == fa) return;
+    gDP.envColor.r = fr;
+    gDP.envColor.g = fg;
+    gDP.envColor.b = fb;
+    gDP.envColor.a = fa;
+    Draw_StateDelta(StateDeltaKind::EnvColor, 0, 0, (r << 24) | (g << 16) | (b << 8) | a);
 }
 
 void gDPSetBlendColor(u32 r, u32 g, u32 b, u32 a)
 {
-    DrawList_StateChanged();
-    gDP.blendColor.r = r * 0.0039215689f;
-    gDP.blendColor.g = g * 0.0039215689f;
-    gDP.blendColor.b = b * 0.0039215689f;
-    gDP.blendColor.a = a * 0.0039215689f;
-
-    DebugMsg(L"gDPSetBlendColor( %i, %i, %i, %i );\n", r, g, b, a);
+    const f32 fr = r * 0.0039215689f;
+    const f32 fg = g * 0.0039215689f;
+    const f32 fb = b * 0.0039215689f;
+    const f32 fa = a * 0.0039215689f;
+    if (gDP.blendColor.r == fr && gDP.blendColor.g == fg && gDP.blendColor.b == fb && gDP.blendColor.a == fa) return;
+    gDP.blendColor.r = fr;
+    gDP.blendColor.g = fg;
+    gDP.blendColor.b = fb;
+    gDP.blendColor.a = fa;
+    Draw_StateDelta(StateDeltaKind::BlendColor, 0, 0, (r << 24) | (g << 16) | (b << 8) | a);
 }
 
 void gDPSetFogColor(u32 r, u32 g, u32 b, u32 a)
 {
-    DrawList_StateChanged();
-    gDP.fogColor.r = r * 0.0039215689f;
-    gDP.fogColor.g = g * 0.0039215689f;
-    gDP.fogColor.b = b * 0.0039215689f;
-    gDP.fogColor.a = a * 0.0039215689f;
-
-    DebugMsg(L"gDPSetFogColor( %i, %i, %i, %i );\n", r, g, b, a);
+    const f32 fr = r * 0.0039215689f;
+    const f32 fg = g * 0.0039215689f;
+    const f32 fb = b * 0.0039215689f;
+    const f32 fa = a * 0.0039215689f;
+    if (gDP.fogColor.r == fr && gDP.fogColor.g == fg && gDP.fogColor.b == fb && gDP.fogColor.a == fa) return;
+    gDP.fogColor.r = fr;
+    gDP.fogColor.g = fg;
+    gDP.fogColor.b = fb;
+    gDP.fogColor.a = fa;
+    Draw_StateDelta(StateDeltaKind::FogColor, 0, 0, (r << 24) | (g << 16) | (b << 8) | a);
 }
 
 void gDPSetFillColor(u32 c)
 {
-    DrawList_StateChanged();
     gDP.fillColor.r = _SHIFTR(c, 11, 5) * 0.032258064f;
     gDP.fillColor.g = _SHIFTR(c, 6, 5) * 0.032258064f;
     gDP.fillColor.b = _SHIFTR(c, 1, 5) * 0.032258064f;
     gDP.fillColor.a = _SHIFTR(c, 0, 1);
-
     gDP.fillColor.z = _SHIFTR(c, 2, 14);
     gDP.fillColor.dz = _SHIFTR(c, 0, 2);
-
-    DebugMsg(L"gDPSetFillColor( 0x%08X );\n", c);
+    Draw_StateDelta(StateDeltaKind::FillColor, 0, 0, c);
 }
 
 void gDPSetPrimColor(u32 m, u32 l, u32 r, u32 g, u32 b, u32 a)
 {
-    DrawList_StateChanged();
+    const f32 fl = l * 0.0039215689f;
+    const f32 fr = r * 0.0039215689f;
+    const f32 fg = g * 0.0039215689f;
+    const f32 fb = b * 0.0039215689f;
+    const f32 fa = a * 0.0039215689f;
+    if (gDP.primColor.m == m && gDP.primColor.l == fl && gDP.primColor.r == fr && gDP.primColor.g == fg &&
+        gDP.primColor.b == fb && gDP.primColor.a == fa)
+        return;
     gDP.primColor.m = m;
-    gDP.primColor.l = l * 0.0039215689f;
-    gDP.primColor.r = r * 0.0039215689f;
-    gDP.primColor.g = g * 0.0039215689f;
-    gDP.primColor.b = b * 0.0039215689f;
-    gDP.primColor.a = a * 0.0039215689f;
-
-    DebugMsg(L"gDPSetPrimColor( %i, %i, %i, %i, %i, %i );\n", m, l, r, g, b, a);
+    gDP.primColor.l = fl;
+    gDP.primColor.r = fr;
+    gDP.primColor.g = fg;
+    gDP.primColor.b = fb;
+    gDP.primColor.a = fa;
+    Draw_StateDelta(StateDeltaKind::PrimColor, 0, static_cast<u16>(l), (r << 24) | (g << 16) | (b << 8) | a, m);
 }
 
 void gDPSetTile(u32 format, u32 size, u32 line, u32 tmem, u32 tile, u32 palette, u32 cmt, u32 cms, u32 maskt, u32 masks,
     u32 shiftt, u32 shifts)
 {
-    DrawList_StateChanged();
     if (((size == G_IM_SIZ_4b) || (size == G_IM_SIZ_8b)) && (format == G_IM_FMT_RGBA)) format = G_IM_FMT_CI;
 
-    gDP.tiles[tile].format = format;
-    gDP.tiles[tile].size = size;
-    gDP.tiles[tile].line = line;
-    gDP.tiles[tile].tmem = tmem;
-    gDP.tiles[tile].palette = palette;
-    gDP.tiles[tile].cmt = cmt;
-    gDP.tiles[tile].cms = cms;
-    gDP.tiles[tile].maskt = maskt;
-    gDP.tiles[tile].masks = masks;
-    gDP.tiles[tile].shiftt = shiftt;
-    gDP.tiles[tile].shifts = shifts;
+    auto &t = gDP.tiles[tile];
+    t.format = format;
+    t.size = size;
+    t.line = line;
+    t.tmem = tmem;
+    t.palette = palette;
+    t.cmt = cmt;
+    t.cms = cms;
+    t.maskt = maskt;
+    t.masks = masks;
+    t.shiftt = shiftt;
+    t.shifts = shifts;
 
-    if (!gDP.tiles[tile].masks) gDP.tiles[tile].clamps = 1;
-    if (!gDP.tiles[tile].maskt) gDP.tiles[tile].clampt = 1;
+    if (!t.masks) t.clamps = 1;
+    if (!t.maskt) t.clampt = 1;
 
-    DebugMsg(L"gDPSetTile( %s, %s, %i, %i, %i, %i, %s%s, %s%s, %i, %i, %i, %i );\n", ImageFormatText[format],
-        ImageSizeText[size], line, tmem, tile, palette, cmt & G_TX_MIRROR ? "G_TX_MIRROR" : "G_TX_NOMIRROR",
-        cmt & G_TX_CLAMP ? " | G_TX_CLAMP" : "", cms & G_TX_MIRROR ? "G_TX_MIRROR" : "G_TX_NOMIRROR",
-        cms & G_TX_CLAMP ? " | G_TX_CLAMP" : "", maskt, masks, shiftt, shifts);
+    const u32 w0 = ((format & 7u) << 21) | ((size & 3u) << 19) | ((line & 0x1FFu) << 9) | (tmem & 0x1FFu);
+    const u32 w1 = ((palette & 0xFu) << 20) | ((cmt & 3u) << 18) | ((maskt & 0xFu) << 14) | ((shiftt & 0xFu) << 10) |
+                   ((cms & 3u) << 8) | ((masks & 0xFu) << 4) | (shifts & 0xFu);
+    Draw_StateDelta(StateDeltaKind::Tile, static_cast<u8>(tile), 0, w0, w1);
 }
 
 void gDPSetTileSize(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 {
-    DrawList_StateChanged();
-    gDP.tiles[tile].uls = _SHIFTR(uls, 2, 10);
-    gDP.tiles[tile].ult = _SHIFTR(ult, 2, 10);
-    gDP.tiles[tile].lrs = _SHIFTR(lrs, 2, 10);
-    gDP.tiles[tile].lrt = _SHIFTR(lrt, 2, 10);
+    auto &t = gDP.tiles[tile];
+    t.uls = _SHIFTR(uls, 2, 10);
+    t.ult = _SHIFTR(ult, 2, 10);
+    t.lrs = _SHIFTR(lrs, 2, 10);
+    t.lrt = _SHIFTR(lrt, 2, 10);
 
-    gDP.tiles[tile].fuls = _FIXED2FLOAT(uls, 2);
-    gDP.tiles[tile].fult = _FIXED2FLOAT(ult, 2);
-    gDP.tiles[tile].flrs = _FIXED2FLOAT(lrs, 2);
-    gDP.tiles[tile].flrt = _FIXED2FLOAT(lrt, 2);
+    t.fuls = _FIXED2FLOAT(uls, 2);
+    t.fult = _FIXED2FLOAT(ult, 2);
+    t.flrs = _FIXED2FLOAT(lrs, 2);
+    t.flrt = _FIXED2FLOAT(lrt, 2);
 
-    DebugMsg(L"gDPSetTileSize( %i, %.2f, %.2f, %.2f, %.2f );\n", tile, gDP.tiles[tile].fuls, gDP.tiles[tile].fult,
-        gDP.tiles[tile].flrs, gDP.tiles[tile].flrt);
+    const u32 w0 = ((uls & 0xFFFu) << 12) | (ult & 0xFFFu);
+    const u32 w1 = ((lrs & 0xFFFu) << 12) | (lrt & 0xFFFu);
+    Draw_StateDelta(StateDeltaKind::TileSize, static_cast<u8>(tile), 0, w0, w1);
 }
 
 void gDPLoadTile(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 {
-    void (*Interleave)(void *mem, u32 numDWords);
-
-    u32 address, height, bpl, line, y;
-    u64 *dest;
-    u8 *src;
+    if (!DrawList_IsRecording()) return;
 
     gDPSetTileSize(tile, uls, ult, lrs, lrt);
     gDP.loadTile = &gDP.tiles[tile];
 
     if (gDP.loadTile->line == 0) return;
 
-    address = gDP.textureImage.address + gDP.loadTile->ult * gDP.textureImage.bpl +
-              (gDP.loadTile->uls << gDP.textureImage.size >> 1);
-    dest = &TMEM[gDP.loadTile->tmem];
-    bpl = (gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.loadTile->size >> 1;
-    height = gDP.loadTile->lrt - gDP.loadTile->ult + 1;
-    src = &RDRAM[address];
+    const u32 address = gDP.textureImage.address + gDP.loadTile->ult * gDP.textureImage.bpl +
+                        (gDP.loadTile->uls << gDP.textureImage.size >> 1);
+    const u32 bpl = (gDP.loadTile->lrs - gDP.loadTile->uls + 1) << gDP.loadTile->size >> 1;
+    const u32 height = gDP.loadTile->lrt - gDP.loadTile->ult + 1;
 
-    if (((address + height * bpl) > RDRAMSize) ||
-        (((gDP.loadTile->tmem << 3) + bpl * height) > 4096)) // Stay within TMEM
-    {
-        DebugMsg(L"// Attempting to load texture tile out of range\n");
-        DebugMsg(L"gDPLoadTile( %i, %i, %i, %i, %i );\n", tile, gDP.loadTile->uls, gDP.loadTile->ult, gDP.loadTile->lrs,
-            gDP.loadTile->lrt);
-        return;
-    }
+    if (((address + height * bpl) > RDRAMSize) || (((gDP.loadTile->tmem << 3) + bpl * height) > 4096)) return;
 
-    // Line given for 32-bit is half what it seems it should since they split the
-    // high and low words. I'm cheating by putting them together.
-    if (gDP.loadTile->size == G_IM_SIZ_32b)
-    {
-        line = gDP.loadTile->line << 1;
-        Interleave = QWordInterleave;
-    }
-    else
-    {
-        line = gDP.loadTile->line;
-        Interleave = DWordInterleave;
-    }
-
-    for (y = 0; y < height; y++)
-    {
-        unswap_copy(src, (uint8_t *)dest, bpl);
-        if (y & 1) Interleave(dest, line);
-
-        src += gDP.textureImage.bpl;
-        dest += line;
-    }
+    const bool interleave_qwords = gDP.loadTile->size == G_IM_SIZ_32b;
+    const u32 line = interleave_qwords ? gDP.loadTile->line << 1 : gDP.loadTile->line;
 
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_TILE;
-    DrawList_TmemWritten(gDP.loadTile->tmem, gDP.loadTile->tmem + (height - 1) * line + std::max(line, (bpl + 7) / 8));
-
-    DebugMsg(L"gDPLoadTile( %i, %i, %i, %i, %i );\n", tile, gDP.loadTile->uls, gDP.loadTile->ult, gDP.loadTile->lrs,
-        gDP.loadTile->lrt);
+    Draw_StateDelta(StateDeltaKind::LoadType, static_cast<u8>(tile), 0, LOADTYPE_TILE, TEXTUREMODE_NORMAL);
+    Draw_LoadTile(static_cast<u16>(gDP.loadTile->tmem), static_cast<u16>(line), static_cast<u16>(bpl),
+        static_cast<u16>(height), gDP.textureImage.bpl, address, interleave_qwords);
 }
 
 void gDPLoadBlock(u32 tile, u32 uls, u32 ult, u32 lrs, u32 dxt)
 {
+    if (!DrawList_IsRecording()) return;
+
     gDPSetTileSize(tile, uls, ult, lrs, dxt);
     gDP.loadTile = &gDP.tiles[tile];
 
-    u32 bytes = (lrs + 1) << gDP.loadTile->size >> 1;
-    u32 address = gDP.textureImage.address + ult * gDP.textureImage.bpl + (uls << gDP.textureImage.size >> 1);
+    const u32 bytes = (lrs + 1) << gDP.loadTile->size >> 1;
+    const u32 address = gDP.textureImage.address + ult * gDP.textureImage.bpl + (uls << gDP.textureImage.size >> 1);
 
-    if ((bytes == 0) || ((address + bytes) > RDRAMSize) || (((gDP.loadTile->tmem << 3) + bytes) > 4096))
-    {
-        return;
-    }
-
-    auto src = (u64 *)&RDRAM[address];
-    u64 *dest = &TMEM[gDP.loadTile->tmem];
-
-    if (dxt > 0)
-    {
-        void (*Interleave)(void *mem, u32 numDWords);
-
-        u32 line = (2047 + dxt) / dxt;
-        u32 bpl = line << 3;
-        u32 height = bytes / bpl;
-
-        if (gDP.loadTile->size == G_IM_SIZ_32b)
-            Interleave = QWordInterleave;
-        else
-            Interleave = DWordInterleave;
-
-        for (u32 y = 0; y < height; y++)
-        {
-            unswap_copy((uint8_t *)src, (uint8_t *)dest, bpl);
-            if (y & 1) Interleave(dest, line);
-
-            src += line;
-            dest += line;
-        }
-    }
-    else
-        unswap_copy((uint8_t *)src, (uint8_t *)dest, bytes);
+    if ((bytes == 0) || ((address + bytes) > RDRAMSize) || (((gDP.loadTile->tmem << 3) + bytes) > 4096)) return;
 
     gDP.textureMode = TEXTUREMODE_NORMAL;
     gDP.loadType = LOADTYPE_BLOCK;
-    DrawList_TmemWritten(gDP.loadTile->tmem, u32(dest - TMEM) + (dxt > 0 ? 0 : (bytes + 7) / 8));
-
-    DebugMsg(L"gDPLoadBlock( %i, %i, %i, %i, %i );\n", tile, uls, ult, lrs, dxt);
+    Draw_StateDelta(StateDeltaKind::LoadType, static_cast<u8>(tile), 0, LOADTYPE_BLOCK, TEXTUREMODE_NORMAL);
+    Draw_LoadBlock(static_cast<u16>(gDP.loadTile->tmem), static_cast<u16>(dxt), static_cast<u16>(bytes),
+        static_cast<u8>(gDP.loadTile->size), address);
 }
 
 void gDPLoadTLUT(u32 tile, u32 uls, u32 ult, u32 lrs, u32 lrt)
 {
+    if (!DrawList_IsRecording()) return;
+
     gDPSetTileSize(tile, uls, ult, lrs, lrt);
 
     u32 count = (gDP.tiles[tile].lrs - gDP.tiles[tile].uls + 1) * (gDP.tiles[tile].lrt - gDP.tiles[tile].ult + 1);
-    u32 address = gDP.textureImage.address + gDP.tiles[tile].ult * gDP.textureImage.bpl +
-                  (gDP.tiles[tile].uls << gDP.textureImage.size >> 1);
+    const u32 address = gDP.textureImage.address + gDP.tiles[tile].ult * gDP.textureImage.bpl +
+                        (gDP.tiles[tile].uls << gDP.textureImage.size >> 1);
     const u32 tmem = gDP.tiles[tile].tmem;
 
     // Limit because it would crash otherwise on some romhacks (e.g. B3313 v0.7)
-    const u32 tmem_words = sizeof(TMEM) / sizeof(TMEM[0]);
+    constexpr u32 tmem_words = 512;
     if (tmem >= tmem_words || address + 4 > RDRAMSize) return;
     count = std::min(count, tmem_words - tmem);
     count = std::min(count, (RDRAMSize - address - 2) / 2);
 
-    auto dest = (u16 *)&TMEM[tmem];
-    auto src = (u16 *)&RDRAM[address];
-
-    u32 i = 0;
-    while (i < count)
-    {
-        const u32 group = tmem + i;
-        for (u16 j = 0; (j < 16) && (i < count); j++, i++)
-        {
-            u16 color = swapword(src[i ^ 1]);
-
-            *dest = color;
-            // dest[1] = color;
-            // dest[2] = color;
-            // dest[3] = color;
-
-            dest += 4;
-        }
-
-        // Only the upper half of TMEM holds palettes.
-        if (group >= 256)
-        {
-            const u32 pal = (group - 256) >> 4;
-            gDP.paletteCRC16[pal] = CRC_CalculatePalette(0xFFFFFFFF, &TMEM[256 + (pal << 4)], 16);
-        }
-    }
-
-    gDP.paletteCRC256 = CRC_Calculate(0xFFFFFFFF, gDP.paletteCRC16, 64);
-
-    DrawList_TmemWritten(tmem, tmem + count);
-
-    DebugMsg(L"gDPLoadTLUT( %i, %i, %i, %i, %i );\n", tile, gDP.tiles[tile].uls, gDP.tiles[tile].ult,
-        gDP.tiles[tile].lrs, gDP.tiles[tile].lrt);
+    Draw_LoadTLUT(static_cast<u16>(tmem), static_cast<u16>(count), address);
 }
 
 void gDPSetScissor(u32 mode, f32 ulx, f32 uly, f32 lrx, f32 lry)
 {
-    DrawList_StateChanged();
+    if (gDP.scissor.mode == mode && gDP.scissor.ulx == ulx && gDP.scissor.uly == uly && gDP.scissor.lrx == lrx &&
+        gDP.scissor.lry == lry)
+        return;
     gDP.scissor.mode = mode;
     gDP.scissor.ulx = ulx;
     gDP.scissor.uly = uly;
     gDP.scissor.lrx = lrx;
     gDP.scissor.lry = lry;
-
-    DebugMsg(L"gDPSetScissor( %s, %.2f, %.2f, %.2f, %.2f );\n", ScissorModeText[gDP.scissor.mode], gDP.scissor.ulx,
-        gDP.scissor.uly, gDP.scissor.lrx, gDP.scissor.lry);
+    Draw_StateBlob(StateDeltaKind::Scissor, &gDP.scissor, sizeof(gDP.scissor));
 }
 
 void gDPFillRectangle(s32 ulx, s32 uly, s32 lrx, s32 lry)
 {
-    if (gDP.otherMode.cycleType == G_CYC_FILL)
-    {
-        lrx++;
-        lry++;
-    }
-    else if (lry == uly)
-        ++lry;
-
-    u32 fill_color = (u32)gDP.fillColor.r | ((u32)gDP.fillColor.g << 8) | ((u32)gDP.fillColor.b << 16) |
-                     ((u32)gDP.fillColor.a << 24);
-
-    if (gDP.depthImageAddress == gDP.colorImage.address ||
-        (gDP.otherMode.cycleType == G_CYC_FILL && fill_color == 0x01010100))
-    {
-        Draw_Control(DrawControl::ClearDepth);
-        DepthBuffer *buffer = DepthBuffer_FindBuffer(gDP.colorImage.address);
-        if (buffer) buffer->cleared = TRUE;
-        return;
-    }
-
-    Draw_Rect(ulx, uly, lrx, lry, (gDP.otherMode.cycleType == G_CYC_FILL) ? &gDP.fillColor.r : &gDP.blendColor.r);
-
-    if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
-
-    DebugMsg(L"gDPFillRectangle( %i, %i, %i, %i );\n", ulx, uly, lrx, lry);
+    if (!DrawList_IsRecording()) return;
+    Draw_FillRect(ulx, uly, lrx, lry);
 }
 
 void gDPSetConvert(s32 k0, s32 k1, s32 k2, s32 k3, s32 k4, s32 k5)
 {
-    DrawList_StateChanged();
+    if (gDP.convert.k0 == k0 && gDP.convert.k1 == k1 && gDP.convert.k2 == k2 && gDP.convert.k3 == k3 &&
+        gDP.convert.k4 == k4 && gDP.convert.k5 == k5)
+        return;
     gDP.convert.k0 = k0;
     gDP.convert.k1 = k1;
     gDP.convert.k2 = k2;
     gDP.convert.k3 = k3;
     gDP.convert.k4 = k4;
     gDP.convert.k5 = k5;
+    Draw_StateBlob(StateDeltaKind::Convert, &gDP.convert, sizeof(gDP.convert));
 }
 
 void gDPSetKeyR(u32 cR, u32 sR, u32 wR)
 {
-    DrawList_StateChanged();
     gDP.key.center.r = cR * 0.0039215689f;
-    ;
     gDP.key.scale.r = sR * 0.0039215689f;
-    ;
     gDP.key.width.r = wR * 0.0039215689f;
-    ;
+    Draw_StateDelta(StateDeltaKind::KeyR, 0, 0, ((cR & 0xFFu) << 16) | (sR & 0xFFu), wR);
 }
 
 void gDPSetKeyGB(u32 cG, u32 sG, u32 wG, u32 cB, u32 sB, u32 wB)
 {
-    DrawList_StateChanged();
     gDP.key.center.g = cG * 0.0039215689f;
-    ;
     gDP.key.scale.g = sG * 0.0039215689f;
-    ;
     gDP.key.width.g = wG * 0.0039215689f;
-    ;
     gDP.key.center.b = cB * 0.0039215689f;
-    ;
     gDP.key.scale.b = sB * 0.0039215689f;
-    ;
     gDP.key.width.b = wB * 0.0039215689f;
-    ;
+    Draw_StateDelta(StateDeltaKind::KeyGB, 0, 0,
+        ((cG & 0xFFu) << 24) | ((sG & 0xFFu) << 16) | ((cB & 0xFFu) << 8) | (sB & 0xFFu),
+        ((wG & 0xFFFFu) << 16) | (wB & 0xFFFFu));
 }
 
 void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, f32 s, f32 t, f32 dsdx, f32 dtdy, bool flip)
 {
-    if (gDP.otherMode.cycleType == G_CYC_COPY)
-    {
-        dsdx = 1.0f;
-        lrx += 1.0f;
-        lry += 1.0f;
-    }
-
-    DrawList_StateChanged();
-    gSP.textureTile[0] = &gDP.tiles[tile];
-    gSP.textureTile[1] = &gDP.tiles[tile < 7 ? tile + 1 : tile];
-
-    const f32 width = lrx - ulx;
-    const f32 height = lry - uly;
-    f32 lrs = s + ((flip ? height : width) - 1) * dsdx;
-    f32 lrt = t + ((flip ? width : height) - 1) * dtdy;
+    if (!DrawList_IsRecording()) return;
 
     if (gDP.textureMode == TEXTUREMODE_NORMAL) gDP.textureMode = TEXTUREMODE_TEXRECT;
-
-    gDP.texRect.width = std::max(lrs, s) + dsdx;
-    gDP.texRect.height = std::max(lrt, t) + dtdy;
-
-    if (lrs < s)
-    {
-        std::swap(s, lrs);
-        if (flip)
-            std::swap(uly, lry);
-        else
-            std::swap(ulx, lrx);
-    }
-    if (lrt < t)
-    {
-        std::swap(t, lrt);
-        if (flip)
-            std::swap(ulx, lrx);
-        else
-            std::swap(uly, lry);
-    }
-    Draw_TexturedRect(ulx, uly, lrx, lry, s, t, lrs, lrt, flip);
-
-    DrawList_StateChanged();
-    gSP.textureTile[0] = &gDP.tiles[gSP.texture.tile];
-    gSP.textureTile[1] = &gDP.tiles[gSP.texture.tile < 7 ? gSP.texture.tile + 1 : gSP.texture.tile];
-
-    if (depthBuffer.current) depthBuffer.current->cleared = FALSE;
-
-    DebugMsg(L"gDPTextureRectangle( %f, %f, %f, %f, %i, %i, %f, %f, %f, %f );\n", ulx, uly, lrx, lry, tile, s, t, dsdx,
-        dtdy);
+    Draw_TexRect({ulx, uly, lrx, lry, s, t, dsdx, dtdy, tile, flip});
 }
 
 void gDPFullSync()
 {
     *MI_INTR |= MI_INTR_DP;
-
-    DebugMsg(L"gDPFullSync();\n");
 }
 
 void gDPTileSync()
 {
-    DebugMsg(L"gDPTileSync();\n");
 }
 
 void gDPPipeSync()
 {
-    DebugMsg(L"gDPPipeSync();\n");
 }
 
 void gDPLoadSync()
 {
-    DebugMsg(L"gDPLoadSync();\n");
 }
 
 void gDPNoOp()
 {
-    DebugMsg(L"gDPNoOp();\n");
 }

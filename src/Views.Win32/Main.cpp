@@ -35,7 +35,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cwctype>
 #include <filesystem>
 #include <format>
 #include <iterator>
@@ -65,11 +64,13 @@
 #include <components/Seeker.hpp>
 #include <components/Statusbar.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 
 #include <lua/LuaRendererManager.hpp>
 #include <lua/LuaDialog.hpp>
 #include <HotkeyUtils.hpp>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -93,12 +94,13 @@ bool g_paused_before_focus;
 bool g_vis_since_input_poll_warning_dismissed;
 DWORD g_ui_thread_id{};
 static std::unordered_map<HWND, std::array<bool, 3>> awaiting_triple_click;
+static std::unordered_map<HWND, wchar_t> pending_high_surrogates;
 ULONG_PTR gdi_plus_token;
 
 // See App.hpp
 HWND g_main_hwnd;
 
-constexpr auto wnd_class = "myWindowClass";
+constexpr auto wnd_class = L"myWindowClass";
 constexpr UINT_PTR triple_click_timer_base = 0x4D00;
 
 static void CALLBACK clear_triple_click_timer(HWND hwnd, UINT, UINT_PTR timer_id, DWORD)
@@ -171,29 +173,29 @@ std::filesystem::path get_st_with_slot_path(const size_t slot)
     return AppConfig::save_directory() / SavestateSlots::filename_for_slot(*g_main_ctx.core_ctx, slot);
 }
 
-void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
+void st_callback_wrapper(const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &)
 {
-    if (info.medium == CoreSTMedium::Memory)
+    if (info.medium == Core::CoreSTMedium::Memory)
     {
         return;
     }
 
-    if (info.medium == CoreSTMedium::Path)
+    if (info.medium == Core::CoreSTMedium::Path)
     {
         if (const auto slot =
                 SavestateSlots::slot_from_extension(MiscHelpers::to_lower(info.params.path.extension().string())))
         {
             switch (info.result)
             {
-            case CoreResult::Res_Ok:
-            case CoreResult::Res_Cancelled:
+            case Core::CoreResult::Res_Ok:
+            case Core::CoreResult::Res_Cancelled:
                 break;
             default: {
-                const bool saving = info.job == CoreSTJob::Save;
+                const bool saving = info.job == Core::CoreSTJob::Save;
                 DialogService::show_notification(saving ? ViewNotificationId::savestate_slot_save_failed
                                                         : ViewNotificationId::savestate_slot_load_failed,
                     std::format("Failed to {} slot {}", saving ? "save" : "load", *slot + 1), std::nullopt,
-                    CoreMessageTone::Error);
+                    Core::CoreMessageTone::Error);
                 break;
             }
             }
@@ -202,36 +204,37 @@ void st_callback_wrapper(const CoreSTCallbackInfo &info, const std::vector<uint8
 
         switch (info.result)
         {
-        case CoreResult::Res_Ok:
-        case CoreResult::Res_Cancelled:
+        case Core::CoreResult::Res_Ok:
+        case Core::CoreResult::Res_Cancelled:
             break;
         default: {
             const auto message =
                 std::format("Failed to {} {} (error code {}).\nVerify that the savestate is valid and accessible.",
-                    info.job == CoreSTJob::Save ? "save" : "load", info.params.path.filename().string(),
+                    info.job == Core::CoreSTJob::Save ? "save" : "load", info.params.path.filename().string(),
                     (int32_t)info.result);
-            DialogService::show_dialog(message, "Savestate", CoreMessageTone::Error);
+            DialogService::show_dialog(message, "Savestate", Core::CoreMessageTone::Error);
             break;
         }
         }
     }
 }
 
-static std::string get_titlebar_text()
+static std::wstring get_titlebar_text()
 {
-    auto text = get_mupen_name();
+    auto text = IOUtils::to_wide_string(get_mupen_name());
 
     if (g_main_ctx.core_ctx->vr_get_launched())
-        text += std::format(" - {}", IOUtils::rom_name_to_string(g_main_ctx.core_ctx->vr_get_rom_header()->nom));
+        text += std::format(L" - {}",
+            IOUtils::to_wide_string(IOUtils::rom_name_to_string(g_main_ctx.core_ctx->vr_get_rom_header()->nom)));
 
-    if (g_main_ctx.core_ctx->vcr_get_task() != CoreVCRTask::Idle)
+    if (g_main_ctx.core_ctx->vcr_get_task() != Core::CoreVCRTask::Idle)
     {
         auto vcr_filename = g_main_ctx.core_ctx->vcr_get_path().filename();
-        text += std::format(" - {}", vcr_filename.string());
+        text += std::format(L" - {}", vcr_filename.wstring());
     }
 
     if (CaptureManager::is_capturing())
-        text += std::format(" - {}", CaptureManager::get_current_path().filename().string());
+        text += std::format(L" - {}", CaptureManager::get_current_path().filename().wstring());
 
     return text;
 }
@@ -240,7 +243,7 @@ static void update_titlebar()
 {
     g_main_ctx.dispatcher->invoke([] {
         const auto text = get_titlebar_text();
-        SetWindowText(g_main_ctx.hwnd, text.c_str());
+        SetWindowTextW(g_main_ctx.hwnd, text.c_str());
     });
 }
 
@@ -254,7 +257,7 @@ void on_script_started(std::filesystem::path value)
     });
 }
 
-void on_task_changed(CoreVCRTask value)
+void on_task_changed(Core::CoreVCRTask value)
 {
     g_main_ctx.dispatcher->invoke([=] {
         static auto previous_value = value;
@@ -274,7 +277,7 @@ void on_task_changed(CoreVCRTask value)
 
 void on_emu_stopping()
 {
-    g_main_ctx.dispatcher->invoke([] { LuaDialog::store_and_stop_all(); });
+    LuaDialog::store_and_stop_all();
 }
 
 void on_emu_launched_changed(bool value)
@@ -325,6 +328,7 @@ void on_emu_launched_changed(bool value)
 
         previous_value = value;
     });
+    if (value && !is_on_gui_thread()) LuaThread::invoke([] {});
 }
 
 void on_capturing_changed(bool value)
@@ -517,6 +521,7 @@ static void handle_mouse_events(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
 void handle_lua_window_events(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
 {
+    if (Message == WM_KILLFOCUS || Message == WM_NCDESTROY) pending_high_surrogates.erase(hwnd);
     if (Message == WM_NCDESTROY)
     {
         awaiting_triple_click.erase(hwnd);
@@ -551,14 +556,31 @@ void handle_lua_window_events(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lPa
         break;
     }
     case WM_CHAR: {
+        const auto chr = static_cast<wchar_t>(wParam);
+        if (IS_HIGH_SURROGATE(chr))
+        {
+            pending_high_surrogates[hwnd] = chr;
+            break;
+        }
+
+        const auto high = pending_high_surrogates.extract(hwnd);
+        wchar_t utf16[] = {chr, 0};
+        size_t length = 1;
+        if (IS_LOW_SURROGATE(chr))
+        {
+            if (high.empty()) break;
+            utf16[0] = high.mapped();
+            utf16[1] = chr;
+            length = 2;
+        }
+        else if (chr < 0x20 || (chr >= 0x7f && chr <= 0x9f))
+        {
+            break;
+        }
+
         LuaKeyEventArgs args = get_base_key_event_args();
-        const bool repeat = (HIWORD(lParam) & KF_REPEAT) == KF_REPEAT;
-        const auto chr = static_cast<char>(wParam);
-
-        if (std::iswcntrl(chr)) break;
-
-        args.text = std::string(1, chr);
-        args.repeat = repeat;
+        args.text = IOUtils::to_utf8_string(std::wstring_view(utf16, length));
+        args.repeat = (HIWORD(lParam) & KF_REPEAT) == KF_REPEAT;
         LuaRealmManager::instance().call_atkey(args, hwnd);
         break;
     }
@@ -612,7 +634,7 @@ void load_dropped_file(const std::filesystem::path &path)
         g_main_ctx.core_ctx->vr_wait_increment();
         ThreadPool::submit_task([path] {
             g_main_ctx.core_ctx->vr_wait_decrement();
-            g_main_ctx.core_ctx->st_do_file(path, CoreSTJob::Load, nullptr, false);
+            g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
         });
         break;
     case DroppedFileType::Lua:
@@ -638,7 +660,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_SYSKEYDOWN:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_down(wParam, lParam);
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_KEYUP:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_up(wParam, lParam);
@@ -646,10 +668,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_SYSKEYUP:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
         PluginUtil::key_up(wParam, lParam);
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_CHAR:
         handle_lua_window_events(hwnd, Message, wParam, lParam);
-        break;
+        return 0;
+    case WM_KILLFOCUS:
+    case WM_NCDESTROY:
+        handle_lua_window_events(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_LBUTTONDOWN:
     case WM_LBUTTONUP:
     case WM_LBUTTONDBLCLK:
@@ -730,7 +756,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     }
     case WM_DISPLAYCHANGE:
         g_refresh_rate_invalidated = true;
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_FOCUS_MAIN_WINDOW:
         SetFocus(g_main_ctx.hwnd);
         break;
@@ -740,7 +766,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
     case WM_NCCREATE:
         g_main_ctx.hwnd = hwnd;
         g_main_hwnd = hwnd;
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     case WM_CREATE:
         g_ui_thread_id = GetCurrentThreadId();
         g_main_ctx.dispatcher = std::make_shared<Dispatcher>(hwnd);
@@ -748,12 +774,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         JoystickControl::register_class(g_main_ctx.hinst, JOYSTICK_CLASS);
         ActionMenu::init();
 
-        ActionMenu::add_managed_menu(hwnd, std::nullopt, PianoRoll::BASE + "*");
+        ActionMenu::add_managed_menu(hwnd, std::nullopt, PianoRoll::BASE + ".*");
         AppActions::add();
         HotkeyTracker::attach(hwnd);
 
         MGECompositor::create(hwnd);
         PianoRoll::init();
+        LuaThread::start();
         LuaDialog::init();
         LuaRendererManager::instance().init();
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
@@ -764,21 +791,26 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         PostQuitMessage(0);
         return 0;
     case WM_PREDESTROY: {
-        const auto realms = LuaRealmManager::instance().realms();
-        for (const auto &realm : realms)
-            if (realm->main_window && !realm->main_window->close()) realm->stop();
-        // This needs the UI thread to still be responsive.
         LuaRendererManager::instance().stop();
-        // Keep pumping messages while DXGI finishes using the compositor window.
-        g_render_thread.request_stop();
+        LuaThread::stop_async(
+            [] {
+                const auto realms = LuaRealmManager::instance().realms();
+                for (const auto &realm : realms)
+                {
+                    if (realm->main_window && !realm->main_window->close()) realm->stop();
+                }
+                for (const auto &realm : realms) realm->stop();
+            },
+            [] { g_render_thread.request_stop(); });
         return 0;
     }
     case render_stopped_message:
         DestroyWindow(hwnd);
         return 0;
     case WM_CLOSE:
-        if (!confirm_user_exit()) return 0;
+        if (g_main_ctx.exiting || !confirm_user_exit()) return 0;
 
+        g_main_ctx.exiting = true;
         AppConfig::save();
 
         ThreadPool::submit_task([=] {
@@ -842,9 +874,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
             }
         }
 
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     default:
-        return DefWindowProc(hwnd, Message, wParam, lParam);
+        return DefWindowProcW(hwnd, Message, wParam, lParam);
     }
 
     return 0;
@@ -880,10 +912,10 @@ static void render_thread_proc(const std::stop_token &stop)
     while (!stop.stop_requested())
     {
         PluginUtil::refresh_screen();
-        MGECompositor::present();
+        const auto layers = LuaRendererManager::instance().schedule(next);
+        MGECompositor::present(layers);
 
-        const auto refresh_rate =
-            PluginUtil::video_reads_on_demand() ? Main::screen_refresh_rate() : default_refresh_rate;
+        const auto refresh_rate = Main::screen_refresh_rate();
         next += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / refresh_rate));
         next = std::max(next, clock::now());
         std::this_thread::sleep_until(next);
@@ -893,10 +925,9 @@ static void render_thread_proc(const std::stop_token &stop)
     PostMessage(g_main_ctx.hwnd, render_stopped_message, 0, 0);
 }
 
-static CoreResult init_core()
+static Core::CoreResult init_core()
 {
     g_main_ctx.core.cfg = &g_config.core;
-    // g_main_ctx.core.io_service = &g_main_ctx.io_service;
     g_main_ctx.core.callbacks = {};
     g_main_ctx.core.callbacks.vi = [](const auto &...) {
         PluginUtil::update_screen();
@@ -904,8 +935,7 @@ static CoreResult init_core()
         LuaRealmManager::instance().call_vi();
         if (CaptureManager::is_capturing()) CaptureManager::vi();
     };
-    g_main_ctx.core.callbacks.input = [](CoreButtons *input, int index) {
-        g_main_ctx.last_controller_data[index] = *input;
+    g_main_ctx.core.callbacks.input = [](Core::CoreButtons *input, int index) {
         LuaRealmManager::instance().call_input(input, index);
         if (CaptureManager::is_capturing()) CaptureManager::input();
     };
@@ -957,7 +987,7 @@ static CoreResult init_core()
     g_main_ctx.core.callbacks.current_sample_changed = [](int32_t value) {
         Messenger::broadcast<Messenger::Message::CurrentSampleChanged>(value);
     };
-    g_main_ctx.core.callbacks.task_changed = [](CoreVCRTask value) {
+    g_main_ctx.core.callbacks.task_changed = [](Core::CoreVCRTask value) {
         Messenger::broadcast<Messenger::Message::TaskChanged>(value);
     };
     g_main_ctx.core.callbacks.rerecords_changed = [](uint64_t value) {
@@ -972,7 +1002,7 @@ static CoreResult init_core()
     g_main_ctx.core.callbacks.readonly_changed = [](bool value) {
         Messenger::broadcast<Messenger::Message::ReadonlyChanged>(value);
     };
-    g_main_ctx.core.callbacks.dacrate_changed = [](CoreSystemType value) {
+    g_main_ctx.core.callbacks.dacrate_changed = [](Core::CoreSystemType value) {
         Messenger::broadcast<Messenger::Message::DacrateChanged>(value);
     };
 
@@ -993,18 +1023,18 @@ static CoreResult init_core()
     g_main_ctx.core.get_backups_directory = AppConfig::backup_directory;
     g_main_ctx.core.get_summercart_path = get_summercart_path;
     g_main_ctx.core.show_multiple_choice_dialog = [](std::string_view id, const std::vector<std::string> &choices,
-                                                      const char *str, const char *title, CoreMessageTone type) {
+                                                      const char *str, const char *title, Core::CoreMessageTone type) {
         return DialogService::show_multiple_choice_dialog(
             id, choices, str, title ? std::make_optional(title) : std::nullopt, type);
     };
     g_main_ctx.core.show_ask_dialog = [](std::string_view id, const char *str, const char *title, bool warning) {
         return DialogService::show_ask_dialog(id, str, title ? std::make_optional(title) : std::nullopt, warning);
     };
-    g_main_ctx.core.show_dialog = [](const char *str, const char *title, CoreMessageTone type) {
+    g_main_ctx.core.show_dialog = [](const char *str, const char *title, Core::CoreMessageTone type) {
         DialogService::show_dialog(str, title ? std::make_optional(title) : std::nullopt, type);
     };
     g_main_ctx.core.show_notification = [](std::string_view id, const char *str, const char *title,
-                                            CoreMessageTone tone) {
+                                            Core::CoreMessageTone tone) {
         DialogService::show_notification(id, str, title ? std::make_optional(title) : std::nullopt, tone);
     };
     g_main_ctx.core.copy_video = MGECompositor::copy_video;
@@ -1014,7 +1044,7 @@ static CoreResult init_core()
     g_main_ctx.core.st_pre_callback = st_callback_wrapper;
     g_main_ctx.core.get_plugin_names = PluginUtil::get_plugin_names;
 
-    const auto result = core_create(&g_main_ctx.core, &g_main_ctx.core_ctx);
+    const auto result = Core::create(&g_main_ctx.core, &g_main_ctx.core_ctx);
 
     PluginUtil::init();
 
@@ -1050,7 +1080,7 @@ static bool is_dialog_message(MSG *msg)
 
     for (const auto &hwnd : hwnds)
     {
-        if (IsWindow(hwnd) && IsDialogMessage(hwnd, msg))
+        if (IsWindow(hwnd) && IsDialogMessageW(hwnd, msg))
         {
             return true;
         }
@@ -1121,7 +1151,7 @@ static void prompt_for_movie_association()
     if (!register_file_association(movie_association, exe_path, *g_view_logger))
     {
         DialogService::show_dialog(
-            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", CoreMessageTone::Error);
+            "Could not register Mupen64 for .m64 files.", "Mupen64 Movie Files", Core::CoreMessageTone::Error);
         return;
     }
 
@@ -1129,7 +1159,7 @@ static void prompt_for_movie_association()
     {
         DialogService::show_dialog(
             "Could not open Windows Default Apps. Open it from Windows Settings and choose Mupen64 for .m64.",
-            "Mupen64 Movie Files", CoreMessageTone::Error);
+            "Mupen64 Movie Files", Core::CoreMessageTone::Error);
     }
 }
 
@@ -1137,7 +1167,6 @@ std::unordered_map<std::string, size_t> get_silent_mode_dialog_choices()
 {
     return {
         {VIEW_DLG_MOVIE_OVERWRITE_WARNING, 0},
-        {VIEW_DLG_RESET_SETTINGS, 0},
         {VIEW_DLG_RESET_PLUGIN_SETTINGS, 0},
         {VIEW_DLG_LAG_EXCEEDED, 0},
         {VIEW_DLG_CLOSE_ROM_WARNING, 0},
@@ -1228,7 +1257,7 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     std::filesystem::create_directories(AppConfig::backup_directory());
 
     const auto init_result = init_core();
-    if (init_result != CoreResult::Res_Ok)
+    if (init_result != Core::CoreResult::Res_Ok)
     {
         CoreUtils::show_error_dialog_for_result(init_result);
         return 1;
@@ -1250,8 +1279,8 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     Seeker::init();
     AppActions::init();
 
-    WNDCLASSEX wc = {0};
-    wc.cbSize = sizeof(WNDCLASSEX);
+    WNDCLASSEXW wc = {0};
+    wc.cbSize = sizeof(wc);
     wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.hInstance = hInstance;
     wc.hIcon = LoadIcon(g_main_ctx.hinst, MAKEINTRESOURCE(IDI_M64ICONBIG));
@@ -1260,13 +1289,13 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     wc.lpszClassName = wnd_class;
     wc.lpfnWndProc = WndProc;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    RegisterClassEx(&wc);
+    RegisterClassExW(&wc);
 
     g_view_logger->info("[View] Restoring window @ ({}|{}) {}x{}...", g_config.window_x, g_config.window_y,
         g_config.window_width, g_config.window_height);
 
-    CreateWindowEx(0, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x, g_config.window_y,
-        g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
+    CreateWindowExW(0, wnd_class, get_titlebar_text().c_str(), WS_OVERLAPPEDWINDOW, g_config.window_x,
+        g_config.window_y, g_config.window_width, g_config.window_height, NULL, NULL, g_main_ctx.hinst, NULL);
     need(DropTarget::attach(g_main_ctx.hwnd,
              {.title = L"Drop one file at a time to open it.",
                  .caption = L"ROMs (.n64, .z64, .v64, .rom)\n"
@@ -1319,12 +1348,12 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
 
     MSG msg{};
 
-    while (GetMessage(&msg, nullptr, 0, 0) > 0)
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
     {
         if (HotkeyTracker::process_message(msg)) continue;
         if (is_dialog_message(&msg)) continue;
         TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        DispatchMessageW(&msg);
     }
 
 quit:

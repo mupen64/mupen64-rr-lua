@@ -7,3 +7,5 @@
 #pragma once
 
 void RDP_Init();
+void RDP_FullSync(u32 w0, u32 w1);
+void RDP_TexRect_Headless(u32 w0, u32 w1);

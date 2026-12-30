@@ -18,5 +18,6 @@ void F3DEX3_Mtx(u32 w0, u32 w1);
 void F3DEX3_MoveMem(u32 w0, u32 w1);
 void F3DEX3_MoveWord(u32 w0, u32 w1);
 void F3DEX3_TriSnake(u32 w0, u32 w1);
+void F3DEX3_TriSnake_Headless(u32 w0, u32 w1);
 void F3DEX3_RelSegment(u32 w0, u32 w1);
 void F3DEX3_Init();

@@ -10,7 +10,9 @@
 #include <QChar>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QHash>
 #include <QLineF>
+#include <QMetaEnum>
 #include <QStyleHints>
 #include <QtGlobal>
 
@@ -23,7 +25,7 @@ namespace
 // keys below this are Unicode code points
 constexpr int special_key_base = 0x01000000;
 
-/** Whether Qt swaps Control and Meta (macOS). */
+/** @brief Whether Qt swaps Control and Meta (macOS). */
 bool controlMetaSwapped()
 {
 #ifdef Q_OS_MACOS
@@ -33,7 +35,7 @@ bool controlMetaSwapped()
 #endif
 }
 
-/** Fills the modifier flags of event arguments from the physical keys held. */
+/** @brief Fills the modifier flags of event arguments from the physical keys held. */
 template <class Args> void fillModifiers(Args &args, Qt::KeyboardModifiers modifiers)
 {
     const bool swapped = controlMetaSwapped();
@@ -43,7 +45,7 @@ template <class Args> void fillModifiers(Args &args, Qt::KeyboardModifiers modif
     args.shift = modifiers.testFlag(Qt::ShiftModifier);
 }
 
-/** Whether a key is a modifier. */
+/** @brief Whether a key is a modifier. */
 bool isModifierKey(int key)
 {
     switch (key)
@@ -61,7 +63,7 @@ bool isModifierKey(int key)
     }
 }
 
-/** Identifies a modifier key and its side from native key data. */
+/** @brief Identifies a modifier key and its side from native key data. */
 std::optional<SDL_Keycode> nativeModifierKey(const QKeyEvent &event)
 {
 #ifdef Q_OS_WIN
@@ -137,7 +139,7 @@ std::optional<SDL_Keycode> nativeModifierKey(const QKeyEvent &event)
 #endif
 }
 
-/** Maps keys on the numeric keypad, which Qt marks with KeypadModifier. */
+/** @brief Maps keys on the numeric keypad, which Qt marks with KeypadModifier. */
 std::optional<SDL_Keycode> keypadKey(int key)
 {
     // SDL orders the keypad digits 1-9, then 0
@@ -167,7 +169,7 @@ std::optional<SDL_Keycode> keypadKey(int key)
     }
 }
 
-/** Maps a shifted symbol back to the key it is typed with on a US layout. */
+/** @brief Maps a shifted symbol back to the key it is typed with on a US layout. */
 std::optional<SDL_Keycode> unshiftedUsKey(int key)
 {
     switch (key)
@@ -219,7 +221,7 @@ std::optional<SDL_Keycode> unshiftedUsKey(int key)
     }
 }
 
-/** Maps Qt's non-printable keys. */
+/** @brief Maps Qt's non-printable keys. */
 std::optional<SDL_Keycode> specialKey(int key)
 {
     if (key >= Qt::Key_F1 && key <= Qt::Key_F12) return SDLK_F1 + (key - Qt::Key_F1);
@@ -338,6 +340,28 @@ std::optional<SDL_Keycode> specialKey(int key)
     }
 }
 
+/** @brief Inverts keypadKey() and specialKey(). */
+QHash<SDL_Keycode, QKeyCombination> invertKeyMaps()
+{
+    QHash<SDL_Keycode, QKeyCombination> result;
+    const auto keys = QMetaEnum::fromType<Qt::Key>();
+
+    // the last match wins, preferring the period to the comma for the decimal key
+    for (int i = 0; i < keys.keyCount(); ++i)
+    {
+        const auto key = static_cast<Qt::Key>(keys.value(i));
+        if (const auto sdl = keypadKey(key)) result.insert(*sdl, Qt::KeypadModifier | key);
+    }
+    // the first match wins, preferring Tab to Backtab
+    for (int i = 0; i < keys.keyCount(); ++i)
+    {
+        const auto key = static_cast<Qt::Key>(keys.value(i));
+        const auto sdl = specialKey(key);
+        if (sdl && !result.contains(*sdl)) result.insert(*sdl, key);
+    }
+    return result;
+}
+
 } // namespace
 
 std::optional<SDL_Keycode> qtKeyToSdl(const QKeyEvent &event)
@@ -364,6 +388,16 @@ std::optional<SDL_Keycode> qtKeyToSdl(const QKeyEvent &event)
     const char32_t lower = QChar::toLower(static_cast<char32_t>(key));
     if (lower < 0x20 || lower == 0x7F || QChar::isSurrogate(lower)) return std::nullopt;
     return static_cast<SDL_Keycode>(lower);
+}
+
+std::optional<QKeyCombination> sdlKeyToQt(SDL_Keycode key)
+{
+    static const auto mapped = invertKeyMaps();
+    if (const auto it = mapped.constFind(key); it != mapped.cend()) return *it;
+
+    // the rest are code points, lowercase in SDL and uppercase in Qt
+    if (key < 0x20 || key == 0x7F || key > QChar::LastValidCodePoint || QChar::isSurrogate(key)) return std::nullopt;
+    return static_cast<Qt::Key>(QChar::toUpper(static_cast<char32_t>(key)));
 }
 
 std::optional<LuaKeyEventArgs> keyEventArgs(const QKeyEvent &event)

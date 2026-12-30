@@ -690,7 +690,7 @@ Mupen = {
 ---@field shift boolean Whether the Shift key is held down.
 ---@field meta boolean Whether the Meta key is held down.
 ---@field pressed boolean? Whether the key was pressed or released, if the event is a key event.
----@field text string? The typed character, if the event is a char event and the key corresponds to a character.
+---@field text string? The typed text as a UTF-8 string.
 ---@field repeat boolean Whether the event is a repeat event (i.e. the key is being held down and this event is firing multiple times).
 
 ---@alias MouseButton 0|1|2
@@ -1147,19 +1147,28 @@ function memory.readdwordsigned(address) end
 ---@return integer
 function memory.readdword(address) end
 
----Reads a signed qword (8 bytes) from memory at `address` and returns it as a table of the upper and lower 4 bytes.
+---Reads a qword from the emulator's raw memory layout, returning the most significant word first.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.readqword2` for N64 byte order.
 ---@nodiscard
 ---@param address integer
 ---@return qword
 function memory.readqwordsigned(address) end
 
----Reads an unsigned qword (8 bytes) from memory at `address` and returns it as a table of the upper and lower 4 bytes.
+---Reads a qword from the emulator's raw memory layout, returning the most significant word first.
+---Errors if the address is out of bounds.
+---@deprecated Use `memory.readqword2` for N64 byte order.
+---@nodiscard
+---@param address integer
+---@return qword
+function memory.readqword(address) end
+
+---Reads eight consecutive bytes in N64 byte order, returning the most significant word first.
 ---Errors if the address is out of bounds.
 ---@nodiscard
 ---@param address integer
----@return [integer, integer]
-function memory.readqword(address) end
+---@return qword
+function memory.readqword2(address) end
 
 ---Reads a float (4 bytes) from memory at `address` and returns it.
 ---Errors if the address is out of bounds.
@@ -1168,15 +1177,23 @@ function memory.readqword(address) end
 ---@return number
 function memory.readfloat(address) end
 
----Reads a double (8 bytes) from memory at `address` and returns it.
+---Reads a double from the emulator's raw memory layout.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.readdouble2` for N64 byte order.
 ---@nodiscard
 ---@param address integer
 ---@return number
 function memory.readdouble(address) end
 
----Reads `size` bytes from memory at `address` and returns them.
----The memory is treated as signed if `size` is is negative.
+---Reads a double (8 bytes) from memory at `address` in N64 byte order.
+---Errors if the address is out of bounds.
+---@nodiscard
+---@param address integer
+---@return number
+function memory.readdouble2(address) end
+
+---Reads `size` bytes from memory at `address`.
+---Negative sizes select signed integers. Sizes 8 and -8 return a qword from the raw memory layout.
 ---Errors if the address is out of bounds.
 ---@nodiscard
 ---@param address integer
@@ -1205,12 +1222,20 @@ function memory.writeword(address, data) end
 ---@return nil
 function memory.writedword(address, data) end
 
----Writes an unsigned qword consisting of a table with the upper and lower 4 bytes to memory at `address`.
+---Writes a qword to the emulator's raw memory layout, with the most significant word first in `data`.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.writeqword2` for N64 byte order.
 ---@param address integer
 ---@param data qword
 ---@return nil
 function memory.writeqword(address, data) end
+
+---Writes eight consecutive bytes in N64 byte order, with the most significant word first in `data`.
+---Errors if the address is out of bounds.
+---@param address integer
+---@param data qword
+---@return nil
+function memory.writeqword2(address, data) end
 
 ---Writes a float to memory at `address`.
 ---Errors if the address is out of bounds.
@@ -1219,15 +1244,23 @@ function memory.writeqword(address, data) end
 ---@return nil
 function memory.writefloat(address, data) end
 
----Writes a double to memory at `address`.
+---Writes a double to the emulator's raw memory layout.
 ---Errors if the address is out of bounds.
+---@deprecated Use `memory.writedouble2` for N64 byte order.
 ---@param address integer
 ---@param data number
 ---@return nil
 function memory.writedouble(address, data) end
 
+---Writes a double to memory at `address` in N64 byte order.
+---Errors if the address is out of bounds.
+---@param address integer
+---@param data number
+---@return nil
+function memory.writedouble2(address, data) end
+
 ---Writes `size` bytes to memory at `address`.
----The memory is treated as signed if `size` is is negative.
+---Sizes 8 and -8 take a qword and write to the raw memory layout.
 ---Errors if the address is out of bounds.
 ---@param address integer
 ---@param size 1|2|4|8|-1|-2|-4|-8
@@ -2279,16 +2312,15 @@ function hotkey.prompt(caption) end
 
 ---@alias ActionFilter string
 ---An action filter that can be used to match actions in the action registry.
----Can be in the format `[Category[] | *] > [Name | *]`.
+---Uses dot-separated IDs with lowercase kebab-case segments.
 ---The `*` wildcard can be used to match any child from that segment onwards.
----The wildcard must always be the last segment in the filter: wildcard-based wide lookups like `A > * > C` aren't supported.
+---The wildcard must be the last segment in the filter.
 ---Example queries:
 ---`*` - matches all actions.
----`Mupen64 > File > *` - matches "Mupen64 > File > Load ROM...", "Mupen64 > File > Recent ROMs > Load Recent Item #5", etc...
----`Mupen64 > File` - matches nothing, because `File` has no action associated with it.
+---`mupen64.file.*` - matches actions such as `mupen64.file.load-rom` and `mupen64.file.recent-roms.load-recent-item-5`.
 
 ---@alias ActionPath string
----A fully-qualified action path in the format `"Category[] > Name"`.
+---A fully qualified action ID such as `mupen64.file.load-rom`.
 ---An action path is a subset of the action filter that contains no wildcards and is used to uniquely identify an action.
 
 ---@alias ActionArgumentMap { [string]: string }
@@ -2303,7 +2335,9 @@ function hotkey.prompt(caption) end
 ---Represents an action parameter.
 
 ---@class ActionAddParams
----@field path ActionPath The action's path. If the path's final segment is prefixed with `#`, it won't be visible in the menu.
+---@field path ActionPath The action's ID.
+---@field has_separator boolean? Whether to display a separator after the action.
+---@field menu_hidden boolean? Whether to hide the action from menus.
 ---@field params ActionParam[]? The action parameters.
 ---@field on_press fun(params: ActionArgumentMap)? The callback to be invoked when the action is pressed. If this action has parameters, they will be supplied as an argument map.
 ---@field on_release fun()? The callback to be invoked when the action is released. Can be null.
@@ -2313,14 +2347,14 @@ function hotkey.prompt(caption) end
 
 ---Adds an action to the action registry.
 ---If an action with the same path already exists, the operation will fail.
----If adding the action causes another action to gain a child (e.g. there's an action `A > B`, and we're adding `A > B > C > D`), the operation will fail. To add the action, delete the original action (`A > B`) first.
+---If adding an action would give another action a child (for example, adding `a.b.c` under `a.b`), remove the parent action first.
 ---@param params ActionAddParams The action parameters.
 ---@return boolean # Whether the operation succeeded.
 function action.add(params) end
 
 ---Removes actions matching the specified filter.
 ---@param filter ActionFilter A filter.
----@return ActionPath[] # A collection containing the paths of the actions that were removed.
+---@return ActionPath[] # The IDs of the actions that were removed.
 function action.remove(filter) end
 
 ---Associates a hotkey with an action by its path, while replacing any existing hotkey association for that action.
@@ -2374,9 +2408,9 @@ function action.get_activatability(path) end
 ---@return ActionParam[] # The action's parameters.
 function action.get_params(path) end
 
----Gets all action paths that match the specified filter.
+---Gets all action IDs that match the specified filter.
 ---@param filter ActionFilter A filter.
----@return ActionPath[] # A collection of action paths that match the filter.
+---@return ActionPath[] # The IDs of the actions that match the filter.
 function action.get_actions_matching_filter(filter) end
 
 ---Manually invokes an action by its path. If the action has an up callback, is already pressed down, and `up` is false, only the up callback will be invoked.
@@ -2384,7 +2418,6 @@ function action.get_actions_matching_filter(filter) end
 ---@param up boolean? If true, the action is considered to be released, otherwise it is considered to be pressed down.
 ---@param release_on_repress boolean? If true, if the action is already pressed down and `up` is false, the action will first be released before being pressed down again. If false, the action will only be pressed down. Defaults to true.
 ---@param params ActionArgumentMap? The action parameters.
----@return boolean # Whether the operation succeeded.
 function action.invoke(path, up, release_on_repress, params) end
 
 ---Locks or unlocks action invocations from hotkeys.
@@ -2407,7 +2440,7 @@ function action.get_hotkeys_locked() end
 
 ---@alias ClipboardContentType "text"
 
----Gets the clipboard content as text.
+---Gets the clipboard content as UTF-8 text.
 ---@param type ClipboardContentType["text"] The clipboard content type.
 ---@return string? The clipboard content in the desired type, or `nil` if the clipboard content isn't of the same type as requested.
 function clipboard.get(type) end
@@ -2416,7 +2449,7 @@ function clipboard.get(type) end
 ---@return "text" | nil # The clipboard content type, or `nil` if the clipboard is empty.
 function clipboard.get_content_type() end
 
----Sets the clipboard content to the specified text.
+---Sets the clipboard content to the specified UTF-8 text.
 ---@param type ClipboardContentType["text"] The clipboard content type.
 ---@param value string The new clipboard value.
 ---@return boolean # Whether the operation succeeded.

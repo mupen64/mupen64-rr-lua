@@ -19,6 +19,7 @@
 #include "Resource.h"
 #include "OpenGL.hpp"
 #include "Renderer.hpp"
+#include "TASVideo.hpp"
 #include "Textures.hpp"
 using nlohmann::json;
 
@@ -66,9 +67,9 @@ static void apply(HWND hWndDlg)
         OGL.windowedWidth != prev_OGL.windowedWidth || OGL.windowedHeight != prev_OGL.windowedHeight ||
         OGL.usePolygonStipple != prev_OGL.usePolygonStipple;
 
-    if (renderer.thread && needs_restart)
+    if (renderer.thread && needs_restart && !Render_SendMessage(RENDER_RESTART))
     {
-        Render_SendMessage(RENDER_RESTART);
+        BuiltinTAS::TASVideo::show_renderer_error(hWndDlg);
     }
 }
 

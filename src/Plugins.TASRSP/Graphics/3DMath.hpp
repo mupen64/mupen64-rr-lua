@@ -20,7 +20,7 @@ template <int Lane> static __m128 broadcast_lane(__m128 row)
     return _mm_shuffle_ps(row, row, _MM_SHUFFLE(Lane, Lane, Lane, Lane));
 }
 
-static void mat_mul(float m0[4][4], const float m1[4][4])
+static void mat_mul(float dst[4][4], const float m0[4][4], const float m1[4][4])
 {
     const auto row0 = _mm_loadu_ps(m0[0]);
     const auto row1 = _mm_loadu_ps(m0[1]);
@@ -33,12 +33,17 @@ static void mat_mul(float m0[4][4], const float m1[4][4])
     {
         const auto src = lhs[i];
 
-        auto row = _mm_add_ps(_mm_setzero_ps(), _mm_mul_ps(broadcast_lane<0>(src), row0));
+        auto row = _mm_mul_ps(broadcast_lane<0>(src), row0);
         row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<1>(src), row1));
         row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<2>(src), row2));
         row = _mm_add_ps(row, _mm_mul_ps(broadcast_lane<3>(src), row3));
-        _mm_storeu_ps(m0[i], row);
+        _mm_storeu_ps(dst[i], row);
     }
+}
+
+static void mat_mul(float m0[4][4], const float m1[4][4])
+{
+    mat_mul(m0, m0, m1);
 }
 
 static inline void store_vec3(float *v, __m128 value)
@@ -55,10 +60,9 @@ static inline __m128 vec_transform(__m128 v, const float mtx[4][4])
     return _mm_add_ps(_mm_add_ps(x, y), z);
 }
 
-static void vert_transform(float vtx[4], const float mtx[4][4])
+static inline __m128 vert_transform(__m128 position, const float mtx[4][4])
 {
-    const auto position = _mm_set_ps(0.0f, vtx[2], vtx[1], vtx[0]);
-    _mm_storeu_ps(vtx, _mm_add_ps(vec_transform(position, mtx), _mm_loadu_ps(mtx[3])));
+    return _mm_add_ps(vec_transform(position, mtx), _mm_loadu_ps(mtx[3]));
 }
 
 static inline __m128 dot_product(__m128 a, __m128 b)

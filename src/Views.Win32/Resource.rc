@@ -25,7 +25,12 @@
 29019 RCDATA "icons/symbols/add_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29020 RCDATA "icons/symbols/arrow_drop_down_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29021 RCDATA "icons/symbols/arrow_drop_up_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
-29022 RCDATA "icons/symbols/warning_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29022 RCDATA "icons/symbols/security_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29023 RCDATA "icons/symbols/pause_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29024 RCDATA "icons/symbols/stop_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29025 RCDATA "icons/symbols/download_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29026 RCDATA "icons/symbols/upload_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29027 RCDATA "icons/symbols/warning_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 
 // Microsoft Visual C++ generated resource script.
 //
@@ -62,27 +67,37 @@ IDB_RSP                 BITMAP                  "icons/plugin_rsp.bmp"
 
 IDB_SOUND               BITMAP                  "icons/plugin_audio.bmp"
 
-IDB_FLAG_GERMANY        BITMAP                  "icons/BMPs/germany.bmp"
+IDR_REGION_BETA         RCDATA                  "icons/regions/beta.png"
 
-IDB_FLAG_USA            BITMAP                  "icons/BMPs/usa.bmp"
+IDR_REGION_UNKNOWN      RCDATA                  "icons/regions/unknown.png"
 
-IDB_FLAG_JAPAN          BITMAP                  "icons/BMPs/japan.bmp"
+IDR_REGION_AU           RCDATA                  "icons/regions/flag-AU.png"
 
-IDB_FLAG_EUROPE         BITMAP                  "icons/BMPs/europe.bmp"
+IDR_REGION_BR           RCDATA                  "icons/regions/flag-BR.png"
 
-IDB_FLAG_AUSTRALIA      BITMAP                  "icons/BMPs/austral.bmp"
+IDR_REGION_CA           RCDATA                  "icons/regions/flag-CA.png"
 
-IDB_FLAG_ITALIA         BITMAP                  "icons/BMPs/italy.bmp"
+IDR_REGION_CN           RCDATA                  "icons/regions/flag-CN.png"
 
-IDB_FLAG_FRANCE         BITMAP                  "icons/BMPs/france.bmp"
+IDR_REGION_DE           RCDATA                  "icons/regions/flag-DE.png"
 
-IDB_FLAG_SPAIN          BITMAP                  "icons/BMPs/spain.bmp"
+IDR_REGION_ES           RCDATA                  "icons/regions/flag-ES.png"
 
-IDB_FLAG_UNKNOWN        BITMAP                  "icons/BMPs/unknown.bmp"
+IDR_REGION_EU           RCDATA                  "icons/regions/flag-EU.png"
 
-IDB_FLAG_DEMO           BITMAP                  "icons/BMPs/demo.bmp"
+IDR_REGION_FR           RCDATA                  "icons/regions/flag-FR.png"
 
-IDB_FLAG_BETA           BITMAP                  "icons/BMPs/n64beta.bmp"
+IDR_REGION_IT           RCDATA                  "icons/regions/flag-IT.png"
+
+IDR_REGION_JP           RCDATA                  "icons/regions/flag-JP.png"
+
+IDR_REGION_KR           RCDATA                  "icons/regions/flag-KR.png"
+
+IDR_REGION_NL           RCDATA                  "icons/regions/flag-NL.png"
+
+IDR_REGION_SE           RCDATA                  "icons/regions/flag-SE.png"
+
+IDR_REGION_US           RCDATA                  "icons/regions/flag-US.png"
 
 IDB_CURRENT             BITMAP                  "icons/BMPs/current.bmp"
 
@@ -250,9 +265,11 @@ BEGIN
     LTEXT           "Idle",IDC_SEEKER_STATUS,7,20,200,13,SS_CENTERIMAGE
     LTEXT           "",IDC_SEEKER_ETA,7,33,200,13,SS_CENTERIMAGE
     LTEXT           "",IDC_SEEKER_SUBTEXT,7,46,200,13,SS_CENTERIMAGE
+    PUSHBUTTON      "",IDC_SEEKER_HELP,7,66,41,14
     PUSHBUTTON      "Stop",IDC_SEEKER_STOP,50,66,50,14
     DEFPUSHBUTTON   "Start",IDC_SEEKER_START,102,66,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,156,66,50,14
+    LTEXT           "",IDC_SEEKER_HELP_TEXT,7,87,197,52,NOT WS_VISIBLE
 END
 
 IDD_CHEATS DIALOGEX 0, 0, 271, 214

@@ -41,12 +41,14 @@ Config.ListPage {
     model: [
         {
             //% "Adjust Settings for Sync"
-            key: QT_TRID_NOOP("config.core.vcrAdjustSettingsForSync"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.vcr-adjust-settings-for-sync"),
+            setting: "vcrAdjustSettingsForSync",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "Core Type"
-            key: QT_TRID_NOOP("config.core.coreType"),
+            name: qsTrId("config.core.core-type"),
+            setting: "coreType",
             type: Config.ListPageItem.Choices,
             choices: [
                 {
@@ -65,12 +67,14 @@ Config.ListPage {
         },
         {
             //% "Savestate Undo Load"
-            key: QT_TRID_NOOP("config.core.stUndoLoad"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.st-undo-load"),
+            setting: "stUndoLoad",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "Max Lag"
-            key: QT_TRID_NOOP("config.core.maxLag"),
+            name: qsTrId("config.core.max-lag"),
+            setting: "maxLag",
             type: Config.ListPageItem.Int,
             from: 0,
             to: 1000,
@@ -78,17 +82,20 @@ Config.ListPage {
         },
         {
             //% "Wii VC Emulation"
-            key: QT_TRID_NOOP("config.core.wiiVCEmulation"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.wii-vc-emulation"),
+            setting: "wiiVCEmulation",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "RCP Lag Emulation"
-            key: QT_TRID_NOOP("config.core.rcpLagEmulation"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.rcp-lag-emulation"),
+            setting: "rcpLagEmulation",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "CPU Counter Factor"
-            key: QT_TRID_NOOP("config.core.cpuCF"),
+            name: qsTrId("config.core.cpu-cf"),
+            setting: "cpuCF",
             type: Config.ListPageItem.Double,
             from: 1.0,
             to: 4.0,
@@ -97,7 +104,8 @@ Config.ListPage {
         },
         {
             //% "RCP Lag Factor"
-            key: QT_TRID_NOOP("config.core.rcpLagFactor"),
+            name: qsTrId("config.core.rcp-lag-factor"),
+            setting: "rcpLagFactor",
             type: Config.ListPageItem.Double,
             from: 1.0,
             to: 4.0,
@@ -106,27 +114,32 @@ Config.ListPage {
         },
         {
             //% "Float Exception Emulation"
-            key: QT_TRID_NOOP("config.core.floatExceptionEmulation"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.float-exception-emulation"),
+            setting: "floatExceptionEmulation",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "Use Summercart"
-            key: QT_TRID_NOOP("config.core.useSummercart"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.use-summercart"),
+            setting: "useSummercart",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "Save Screenshot"
-            key: QT_TRID_NOOP("config.core.stScreenshot"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.st-screenshot"),
+            setting: "stScreenshot",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "Save using LZ4"
-            key: QT_TRID_NOOP("config.core.stLZ4"),
-            type: Config.ListPageItem.Bool
+            name: qsTrId("config.core.st-lz4"),
+            setting: "stLZ4",
+            type: Config.ListPageItem.Bool,
         },
         {
             //% "ROM Cache Size"
-            key: QT_TRID_NOOP("config.core.romCacheSize"),
+            name: qsTrId("config.core.rom-cache-size"),
+            setting: "romCacheSize",
             type: Config.ListPageItem.Int,
             from: 0,
             to: 10,

@@ -117,12 +117,30 @@ struct gSPInfo : SPDrawState
 
 extern gSPInfo gSP;
 
+enum class MatrixOpKind : u8;
+
+constexpr u8 CANON_MTX_PROJECTION = 1 << 0;
+constexpr u8 CANON_MTX_LOAD = 1 << 1;
+constexpr u8 CANON_MTX_PUSH = 1 << 2;
+
+void gSP_ResetLazy();
+void gSP_BeginTask();
+void gSP_EndTask();
+void gSP_RunF3DHeadless(const u8 *rdram, u32 rdram_size, size_t &command_count, bool ultra_fast_forward);
+void gSP_RunF3DEX2Headless(
+    const u8 *rdram, u32 rdram_size, size_t &command_count, bool ultra_fast_forward, bool &switched_ucode);
+void gSP_ApplyMatrixOp(f32 modelView[32][4][4], f32 projection[4][4], f32 combined[4][4], u32 &modelViewi,
+    u32 stackSize, u32 &changed, u32 &billboard, MatrixOpKind kind, u8 param, u16 index_or_count, u32 data,
+    const u8 *bytes);
+
 void gSPLoadUcodeEx(u32 uc_start, u32 uc_dstart, u16 uc_dsize);
 void gSPNoOp();
 void gSPMatrix(u32 matrix, u8 param);
 void gSPDMAMatrix(u32 matrix, u8 index, u8 multiply);
-void gSPViewport(u32 v);
+void gSPViewport(u32 v, bool f3dex3 = false);
 void gSPForceMatrix(u32 mptr);
+void gSPSetBillboard(u32 billboard);
+void gSPSetModelViewIndex(u32 index);
 void gSPLight(u32 l, s32 n);
 void gSPLookAt(u32 l);
 void gSPVertex(u32 v, u32 n, u32 v0);
@@ -133,7 +151,8 @@ void gSPDMADisplayList(u32 dl, u32 n);
 void gSPBranchList(u32 dl);
 void gSPBranchLessZ(u32 branchdl, u32 vtx, f32 zval);
 void gSPSprite2DBase(u32 base);
-void gSPTriangle(s32 v0, s32 v1, s32 v2, s32 flag);
+using SPTriangleHandler = void (*)(s32 v0, s32 v1, s32 v2);
+SPTriangleHandler gSPSelectTriangleHandler();
 void gSP1Triangle(s32 v0, s32 v1, s32 v2, s32 flag);
 void gSP2Triangles(s32 v00, s32 v01, s32 v02, s32 flag0, s32 v10, s32 v11, s32 v12, s32 flag1);
 void gSP4Triangles(

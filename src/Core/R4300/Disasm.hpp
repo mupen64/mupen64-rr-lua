@@ -8,6 +8,8 @@
 
 #include <cstdint>
 
+namespace Core::Disasm
+{
 typedef enum
 {
     INST_UNDEF,
@@ -332,6 +334,7 @@ char *GetOperandString(char *buf, INSTDECODE *d, uint32_t pc);
 extern const INSTFMT InstFormat[INST_COUNT];
 extern const INSTFTYPE InstFormatType[INSTF_COUNT];
 extern const char *const OpecodeName[INST_COUNT];
-extern void (*InstFormatTypeFunc[INSTFTYPE_COUNT])(uint32_t, INSTOPERAND *);
+extern void (*const InstFormatTypeFunc[INSTFTYPE_COUNT])(uint32_t, INSTOPERAND *);
 extern const char *const CPURegisterName[32];
 extern const char *const COP0RegisterName[32];
+} // namespace Core::Disasm

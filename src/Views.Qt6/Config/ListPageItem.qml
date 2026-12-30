@@ -23,18 +23,6 @@ DelegateChooser {
         FolderPath
     }
 
-    property QtObject _DelegateChooser_priv: QtObject {
-        id: priv
-
-        function keyName(key: string): string {
-            let lastDot = key.lastIndexOf(".");
-            if (lastDot === -1 || lastDot === key.length - 1)
-                return "";
-            else
-                return key.substring(lastDot + 1);
-        }
-    }
-
     required property QtObject dataSource
     property double itemWidth
     property list<string> disabledKeys: []
@@ -43,59 +31,52 @@ DelegateChooser {
 
     DelegateChoice {
         id: boolChoice
-        roleValue: ListPageItem.Bool
+        roleValue: Config.ListPageItem.Bool
         Config.Row {
             id: boolRow
-            required property string key
-            readonly property string keyName: priv.keyName(key)
+            required property string setting
 
-            enabled: !root.disabledKeys.includes(keyName)
-
-            name: qsTrId(key)
+            enabled: !root.disabledKeys.includes(boolRow.setting)
             width: root.itemWidth
 
             Switch {
-                checked: root.dataSource[boolRow.keyName]
-                onClicked: root.dataSource[boolRow.keyName] = checked
+                checked: root.dataSource[boolRow.setting]
+                onClicked: root.dataSource[boolRow.setting] = checked
             }
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.Choices
+        roleValue: Config.ListPageItem.Choices
         Config.Row {
             id: choicesRow
-            required property string key
+            required property string setting
             required property var choices
-            readonly property string keyName: priv.keyName(key)
 
-            enabled: !root.disabledKeys.includes(keyName)
-
-            name: qsTrId(key)
+            enabled: !root.disabledKeys.includes(choicesRow.setting)
             width: root.itemWidth
 
             ComboBox {
                 model: choicesRow.choices
                 textRole: "text"
                 valueRole: "value"
+                // fit the longest choice, not just the current one
+                implicitContentWidthPolicy: ComboBox.WidestText
 
-                currentValue: root.dataSource[choicesRow.keyName]
-                onActivated: root.dataSource[choicesRow.keyName] = currentValue
+                currentValue: root.dataSource[choicesRow.setting]
+                onActivated: root.dataSource[choicesRow.setting] = currentValue
             }
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.Int
+        roleValue: Config.ListPageItem.Int
         Config.Row {
             id: intRow
-            required property string key
+            required property string setting
             required property int from
             required property int to
             property int stepSize: 1
-            readonly property string keyName: priv.keyName(key)
 
-            enabled: !root.disabledKeys.includes(keyName)
-
-            name: qsTrId(key)
+            enabled: !root.disabledKeys.includes(intRow.setting)
             width: root.itemWidth
 
             SpinBox {
@@ -103,25 +84,22 @@ DelegateChooser {
                 to: intRow.to
                 stepSize: intRow.stepSize
 
-                value: root.dataSource[intRow.keyName]
-                onValueModified: root.dataSource[intRow.keyName] = value
+                value: root.dataSource[intRow.setting]
+                onValueModified: root.dataSource[intRow.setting] = value
             }
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.Double
+        roleValue: Config.ListPageItem.Double
         Config.Row {
             id: doubleRow
-            required property string key
+            required property string setting
             required property double from
             required property double to
             property double stepSize: 1.0
             property int decimals: 2
-            readonly property string keyName: priv.keyName(key)
 
-            enabled: !root.disabledKeys.includes(keyName)
-
-            name: qsTrId(key)
+            enabled: !root.disabledKeys.includes(doubleRow.setting)
             width: root.itemWidth
 
             FixedPointSpinBox {
@@ -130,35 +108,47 @@ DelegateChooser {
                 dStepSize: doubleRow.stepSize
                 decimals: doubleRow.decimals
 
-                dValue: root.dataSource[doubleRow.keyName]
-                onValueModified: root.dataSource[doubleRow.keyName] = dValue
+                dValue: root.dataSource[doubleRow.setting]
+                onValueModified: root.dataSource[doubleRow.setting] = dValue
             }
         }
     }
     DelegateChoice {
-        roleValue: ListPageItem.FolderPath
-        Config.PathBox {
-            id: folderBox
-            required property string key
+        roleValue: Config.ListPageItem.FolderPath
+        // wrapped, so the gap and collapsing don't depend on GroupBox sizing
+        Item {
+            id: folderItem
+            required property string name
+            required property string setting
             required property string dialogTitle
             property string acceptLabel
             property string rejectLabel
-            readonly property string keyName: priv.keyName(key)
+            readonly property Config.ListPage page: ListView.view as Config.ListPage
+            readonly property bool collapsed: page?.isCollapsed(ListView.section) ?? false
 
-            enabled: !root.disabledKeys.includes(keyName)
+            enabled: !root.disabledKeys.includes(folderItem.setting)
 
             width: root.itemWidth
-            title: qsTrId(key)
-            path: root.dataSource[keyName]
-            onOpenDialog: {
-                folderDialog.open()
+            visible: !collapsed
+            implicitHeight: collapsed ? 0 : folderBox.implicitHeight + (page?.rowSpacing ?? 0)
+
+            Config.PathBox {
+                id: folderBox
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                title: folderItem.name
+                path: root.dataSource[folderItem.setting]
+                onPathModified: root.dataSource[folderItem.setting] = path
+                onOpenDialog: {
+                    folderDialog.open()
+                }
             }
 
             Dialogs.FolderDialog {
                 id: folderDialog
-                title: folderBox.dialogTitle
-                acceptLabel: folderBox.acceptLabel
-                rejectLabel: folderBox.rejectLabel
+                title: folderItem.dialogTitle
+                acceptLabel: folderItem.acceptLabel
+                rejectLabel: folderItem.rejectLabel
                 onAccepted: {
                     let path = Paths.toLocalFile(folderDialog.selectedFolder)
                     folderBox.setPath(path);

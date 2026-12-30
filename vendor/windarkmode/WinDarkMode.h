@@ -1043,7 +1043,8 @@ struct ButtonThemer
 
     static void update(HWND hwnd, bool dark)
     {
-        const auto style = GetWindowLongPtr(hwnd, GWL_STYLE) & 0xFL;
+        const auto styles = GetWindowLongPtr(hwnd, GWL_STYLE);
+        const auto style = styles & 0xFL;
         if (style == BS_GROUPBOX)
         {
             GroupBoxThemer::update(hwnd, dark);
@@ -1062,7 +1063,9 @@ struct ButtonThemer
             }
 
             SetWindowTheme(hwnd, dark ? L"DarkMode_DarkTheme" : nullptr, nullptr);
-            if (dark) SetWindowSubclass(hwnd, subclass_proc, 0, reinterpret_cast<DWORD_PTR>(new Context{}));
+            const bool icon_push_button = (styles & (BS_ICON | BS_PUSHLIKE)) == (BS_ICON | BS_PUSHLIKE);
+            if (dark && !icon_push_button)
+                SetWindowSubclass(hwnd, subclass_proc, 0, reinterpret_cast<DWORD_PTR>(new Context{}));
 
             InvalidateRect(hwnd, nullptr, TRUE);
             return;
@@ -2278,8 +2281,8 @@ struct TaskDialog
 
         const int heading_height = text_height(instruction, body_width);
         const int heading_row = (std::max)(heading_height, main_icon.handle ? large_icon : 0);
-        const int heading_offset = heading_height < heading_row
-            ? (heading_row - heading_height) / 2 - heading_height / 4 : 0;
+        const int heading_offset =
+            heading_height < heading_row ? (heading_row - heading_height) / 2 - heading_height / 4 : 0;
         place(main_icon.hwnd, margin, y, large_icon, main_icon.handle ? large_icon : 0);
         place(instruction.hwnd, body_x, (std::max)(0, y + heading_offset), body_width, heading_height);
         if (heading_height)
@@ -2288,14 +2291,14 @@ struct TaskDialog
         {
             TEXTMETRICW metrics{};
             GetTextMetricsW(dc, &metrics);
-            int content_top = main_icon.handle
-                ? (std::max)(0, (large_icon - static_cast<int>(metrics.tmHeight)) / 2) : 0;
+            int content_top =
+                main_icon.handle ? (std::max)(0, (large_icon - static_cast<int>(metrics.tmHeight)) / 2) : 0;
             const HTHEME task_theme = OpenThemeData(hwnd, L"TaskDialog");
             if (task_theme)
             {
                 MARGINS margins{};
-                if (SUCCEEDED(GetThemeMargins(task_theme, dc, TDLG_CONTENTPANE, TDLGCPS_STANDALONE,
-                    TMT_CONTENTMARGINS, nullptr, &margins)))
+                if (SUCCEEDED(GetThemeMargins(
+                        task_theme, dc, TDLG_CONTENTPANE, TDLGCPS_STANDALONE, TMT_CONTENTMARGINS, nullptr, &margins)))
                     content_top = margins.cyTopHeight;
                 CloseThemeData(task_theme);
             }
@@ -2337,8 +2340,7 @@ struct TaskDialog
         controls_top = y + pixels(4);
         y = controls_top + margin;
         const auto button_width = [&](size_t index) {
-            return (std::clamp)(static_cast<int>(text_width(buttons[index].label)) + 2 * gap,
-                button_min_width, inner);
+            return (std::clamp)(static_cast<int>(text_width(buttons[index].label)) + 2 * gap, button_min_width, inner);
         };
         int widest_button = button_min_width;
         for (size_t i = command_count; i < buttons.size(); ++i)

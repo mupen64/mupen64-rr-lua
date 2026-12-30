@@ -21,7 +21,7 @@ static int play(lua_State *L)
     const char *path = lua_tostring(L, 1);
     if (!path)
     {
-        lua_pushinteger(L, static_cast<lua_Integer>(CoreResult::VCR_BadFile));
+        lua_pushinteger(L, static_cast<lua_Integer>(Core::CoreResult::VCR_BadFile));
         return 1;
     }
 
@@ -29,7 +29,7 @@ static int play(lua_State *L)
     Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
     ThreadPool::submit_task([=] { g_main_ctx.core_ctx->vcr_start_playback(path); });
 
-    lua_pushinteger(L, static_cast<lua_Integer>(CoreResult::Res_Ok));
+    lua_pushinteger(L, static_cast<lua_Integer>(Core::CoreResult::Res_Ok));
     return 1;
 }
 
@@ -42,7 +42,7 @@ static int stop(lua_State *L)
 
 static int GetMovieFilename(lua_State *L)
 {
-    if (g_main_ctx.core_ctx->vcr_get_task() == CoreVCRTask::Idle)
+    if (g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Idle)
     {
         luaL_error(L, "No movie is currently playing");
         lua_pushstring(L, "");
@@ -90,7 +90,7 @@ static int is_seeking(lua_State *L)
 
 static int get_seek_completion(lua_State *L)
 {
-    const CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
+    const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
 
     lua_newtable(L);
     lua_pushinteger(L, info.current_sample);
@@ -118,7 +118,7 @@ static int get_seek_completion(lua_State *L)
  */
 static int begin_warp_modify(lua_State *L)
 {
-    std::vector<CoreButtons> inputs;
+    std::vector<Core::CoreButtons> inputs;
 
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_pushnil(L);
@@ -126,7 +126,7 @@ static int begin_warp_modify(lua_State *L)
     {
         luaL_checktype(L, -1, LUA_TTABLE);
         lua_pushnil(L);
-        CoreButtons buttons{};
+        Core::CoreButtons buttons{};
         while (lua_next(L, -2))
         {
             std::string key = lua_tostring(L, -2);

@@ -12,17 +12,17 @@
 
 #include <Core/Types.hpp>
 
+/**
+ * @brief QML-friendly adaptation of `CoreResult`.
+ */
 class QmlCoreResult : public QObject
 {
     Q_OBJECT
     QML_SINGLETON
     QML_NAMED_ELEMENT(CoreResult)
   public:
-    /**
-     * @brief Result returned by the core.
-     *
-     * Copied directly from `Core/Types.hpp`; allowing it to be used directly from Qt.
-     */
+    // Names match ::CoreResult.
+    // NOLINTBEGIN(readability-identifier-naming)
     enum Value
     {
         // Generic
@@ -122,10 +122,11 @@ class QmlCoreResult : public QObject
         // The core params are missing a critical component.
         IN_MissingComponent,
     };
+    // NOLINTEND(readability-identifier-naming)
     Q_ENUM(Value)
 
-    static Value from_core(::CoreResult result) { return (Value)(int)result; }
-    static ::CoreResult to_core(Value value) { return (::CoreResult)(int)value; }
+    static Value fromCore(::Core::CoreResult result) { return (Value)(int)result; }
+    static ::Core::CoreResult toCore(Value value) { return (::Core::CoreResult)(int)value; }
 
     static std::optional<std::pair<QAnyStringView, QAnyStringView>> messageCpp(Value value);
 
@@ -142,6 +143,9 @@ class QmlCoreResult : public QObject
     }
 };
 
+/**
+ * @brief QML-friendly adaptation of `CoreMessageTone`.
+ */
 class QmlCoreMessageTone : public QObject
 {
     Q_OBJECT
@@ -150,16 +154,19 @@ class QmlCoreMessageTone : public QObject
   public:
     enum Value
     {
-        Error = static_cast<int>(::CoreMessageTone::Error),
-        Warn = static_cast<int>(::CoreMessageTone::Warn),
-        Info = static_cast<int>(::CoreMessageTone::Info),
+        Error = static_cast<int>(::Core::CoreMessageTone::Error),
+        Warn = static_cast<int>(::Core::CoreMessageTone::Warn),
+        Info = static_cast<int>(::Core::CoreMessageTone::Info),
     };
     Q_ENUM(Value)
 
-    static Value from_core(::CoreMessageTone result) { return (Value)(int)result; }
-    static ::CoreMessageTone to_core(Value value) { return (::CoreMessageTone)(int)value; }
+    static Value fromCore(::Core::CoreMessageTone result) { return (Value)(int)result; }
+    static ::Core::CoreMessageTone toCore(Value value) { return (::Core::CoreMessageTone)(int)value; }
 };
 
+/**
+ * @brief QML-friendly adaptation of `CoreSpeedMode`.
+ */
 class QmlCoreSpeedMode : public QObject
 {
     Q_OBJECT
@@ -168,16 +175,19 @@ class QmlCoreSpeedMode : public QObject
   public:
     enum Value
     {
-        Normal = static_cast<int>(::CoreSpeedMode::Normal),
-        FastForward = static_cast<int>(::CoreSpeedMode::FastForward),
-        UltraFastForward = static_cast<int>(::CoreSpeedMode::UltraFastForward),
+        Normal = static_cast<int>(::Core::CoreSpeedMode::Normal),
+        FastForward = static_cast<int>(::Core::CoreSpeedMode::FastForward),
+        UltraFastForward = static_cast<int>(::Core::CoreSpeedMode::UltraFastForward),
     };
     Q_ENUM(Value)
 
-    static Value from_core(::CoreSpeedMode result) { return (Value)(int)result; }
-    static ::CoreSpeedMode to_core(Value value) { return (::CoreSpeedMode)(int)value; }
+    static Value fromCore(::Core::CoreSpeedMode result) { return (Value)(int)result; }
+    static ::Core::CoreSpeedMode toCore(Value value) { return (::Core::CoreSpeedMode)(int)value; }
 };
 
+/**
+ * @brief QML-friendly adaptation of the VCR start flags.
+ */
 class QmlVCRStartFrom : public QObject
 {
     Q_OBJECT
@@ -186,16 +196,19 @@ class QmlVCRStartFrom : public QObject
   public:
     enum Value
     {
-        Snapshot = static_cast<int>(MOVIE_START_FROM_SNAPSHOT),
-        Nothing = static_cast<int>(MOVIE_START_FROM_NOTHING),
-        Eeprom = static_cast<int>(MOVIE_START_FROM_EEPROM),
+        Snapshot = static_cast<int>(Core::MOVIE_START_FROM_SNAPSHOT),
+        Nothing = static_cast<int>(Core::MOVIE_START_FROM_NOTHING),
+        Eeprom = static_cast<int>(Core::MOVIE_START_FROM_EEPROM),
     };
     Q_FLAG(Value)
 
-    // static Value from_core(::CoreSpeedMode result) { return (Value)(int)result; }
-    // static ::CoreSpeedMode to_core(Value value) { return (::CoreSpeedMode)(int)value; }
+    // static Value fromCore(::CoreSpeedMode result) { return (Value)(int)result; }
+    // static ::CoreSpeedMode toCore(Value value) { return (::CoreSpeedMode)(int)value; }
 };
 
+/**
+ * @brief QML-friendly adaptation of `CoreVCRTask`.
+ */
 class QmlCoreVCRTask : public QObject
 {
     Q_OBJECT
@@ -204,16 +217,16 @@ class QmlCoreVCRTask : public QObject
   public:
     enum Value
     {
-        Idle = static_cast<int>(CoreVCRTask::Idle),
-        StartRecordingFromReset = static_cast<int>(CoreVCRTask::StartRecordingFromReset),
-        StartRecordingFromSnapshot = static_cast<int>(CoreVCRTask::StartRecordingFromSnapshot),
-        Recording = static_cast<int>(CoreVCRTask::Recording),
-        StartPlaybackFromReset = static_cast<int>(CoreVCRTask::StartPlaybackFromReset),
-        StartPlaybackFromSnapshot = static_cast<int>(CoreVCRTask::StartPlaybackFromSnapshot),
-        Playback = static_cast<int>(CoreVCRTask::Playback),
+        Idle = static_cast<int>(Core::CoreVCRTask::Idle),
+        StartRecordingFromReset = static_cast<int>(Core::CoreVCRTask::StartRecordingFromReset),
+        StartRecordingFromSnapshot = static_cast<int>(Core::CoreVCRTask::StartRecordingFromSnapshot),
+        Recording = static_cast<int>(Core::CoreVCRTask::Recording),
+        StartPlaybackFromReset = static_cast<int>(Core::CoreVCRTask::StartPlaybackFromReset),
+        StartPlaybackFromSnapshot = static_cast<int>(Core::CoreVCRTask::StartPlaybackFromSnapshot),
+        Playback = static_cast<int>(Core::CoreVCRTask::Playback),
     };
     Q_ENUM(Value)
 
-    static Value from_core(::CoreVCRTask result) { return (Value)(int)result; }
-    static ::CoreVCRTask to_core(Value value) { return (::CoreVCRTask)(int)value; }
+    static Value fromCore(::Core::CoreVCRTask result) { return (Value)(int)result; }
+    static ::Core::CoreVCRTask toCore(Value value) { return (::Core::CoreVCRTask)(int)value; }
 };

@@ -14,4 +14,5 @@
 #define F3DDKR_DMA_DL 0x07
 #define F3DDKR_DMA_OFFSETS 0xBF
 
+void F3DDKR_MoveWord_Headless(u32 w0, u32 w1);
 void F3DDKR_Init();

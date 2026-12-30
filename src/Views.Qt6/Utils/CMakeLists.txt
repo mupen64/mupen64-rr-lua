@@ -11,10 +11,11 @@ qt_add_qml_module(Mupen64RR_Views_Qt6_Utils
     SOURCES
         "include/ApplicationExt.hpp"
         "include/InputConversion.hpp"
+        "include/Logging.hpp"
         "include/PathsUtil.hpp"
         "include/QtIconImageProvider.hpp"
-        "include/QtUtils.hpp"
         "InputConversion.cpp"
+        "Logging.cpp"
         "QtIconImageProvider.cpp"
 )
 target_compile_features(Mupen64RR_Views_Qt6_Utils PUBLIC cxx_std_26)
@@ -26,4 +27,6 @@ target_link_libraries(Mupen64RR_Views_Qt6_Utils PUBLIC
 
     Qt6::Core
     Qt6::Quick
+
+    spdlog::spdlog
 )

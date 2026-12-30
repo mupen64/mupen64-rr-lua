@@ -30,7 +30,7 @@ inline constexpr int slot_count = slots_per_row * row_count;
  * \param slot Savestate slot number.
  * \returns The filename for the given slot.
  */
-inline std::string filename_for_slot(const CoreCtx &core, size_t slot)
+inline std::string filename_for_slot(const Core::CoreCtx &core, size_t slot)
 {
     const auto *header = core.vr_get_rom_header();
     return std::format("{} {}.st{}", IOUtils::rom_name_to_string(reinterpret_cast<const char *>(header->nom)),

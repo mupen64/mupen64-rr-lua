@@ -252,14 +252,6 @@ static void InnerLoop()
     uint32_t t1 = t6 + 0x200;
     uint32_t t2 = t5 + 0x100;
     uint32_t t3 = t5 + 0x200;
-    /*RSP_GPR[0x8].W = t0;
-    RSP_GPR[0x9].W = t1;
-    RSP_GPR[0xA].W = t2;
-    RSP_GPR[0xB].W = t3;
-
-    RSP_Vect[0].DW[1] = 0xB504A57E00016A09;
-    RSP_Vect[0].DW[0] = 0x0002D4130005A827;
-*/
     if ((t1 | t2 | t3 | t5 | t6) & 0x1)
         //					__asm int32_t 3;
         do
@@ -645,11 +637,6 @@ static void InnerLoop()
     int32_t hi0 = mult6;
     int32_t hi1 = mult4;
     int32_t v;
-    /*
-    if (hi0 & 0xffff)
-        __asm int32_t 3;
-    if (hi1 & 0xffff)
-        __asm int32_t 3;*/
     hi0 = (int32_t)hi0 >> 0x10;
     hi1 = (int32_t)hi1 >> 0x10;
     for (i = 0; i < 8; i++)

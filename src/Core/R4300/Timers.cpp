@@ -8,165 +8,178 @@
 #include "Core/Types.hpp"
 #include "R4300/Rom.hpp"
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
-#include <format>
-#include <mutex>
-#include <ratio>
-#include <span>
+#include <cstdint>
+#include <optional>
 #include <thread>
 
 #include <Core.hpp>
-#include <R4300/Timers.hpp>
 #include <Core/API.hpp>
-#include <Memory/Pif.hpp>
 #include <R4300/R4300.hpp>
 
-struct timer_state
+namespace Core::Timers
 {
-    std::chrono::duration<double, std::nano> last_sleep_error;
-    std::chrono::duration<double, std::milli> max_vi_s_ms;
+namespace
+{
+using clock = std::chrono::steady_clock;
 
-    size_t frame_deltas_ptr{};
-    size_t vi_deltas_ptr{};
+class RateMeter
+{
+  public:
+    bool tick(clock::time_point now);
+    void restart();
+    [[nodiscard]] float rate() const;
 
-    time_point last_vi_time{};
-    time_point last_frame_time{};
+  private:
+    struct Bucket
+    {
+        clock::duration elapsed{};
+        uint32_t events{};
+    };
 
-    CoreTimerDelta frame_deltas[core_timer_max_deltas]{};
-    std::mutex frame_deltas_mtx{};
+    static constexpr clock::duration bucket_duration = std::chrono::milliseconds(125);
 
-    CoreTimerDelta vi_deltas[core_timer_max_deltas]{};
-    std::mutex vi_deltas_mtx{};
+    std::array<Bucket, 16> m_buckets{};
+    size_t m_current{};
+    Bucket m_total{};
+    std::optional<clock::time_point> m_last_event{};
 };
 
-static timer_state timer{};
-
-/**
- * \brief Computes the average rate of entries in the time queue per second (e.g.: FPS from frame deltas)
- * \param times A circular buffer of deltas
- * \return The average rate per second from the delta in the queue
- */
-static float get_rate_per_second_from_deltas(const std::span<CoreTimerDelta> &times)
+bool RateMeter::tick(const clock::time_point now)
 {
-    size_t count = 0;
-    float sum = 0.0f;
-    for (const auto &time : times)
+    if (!m_last_event)
     {
-        if (time.count() > 0)
-        {
-            sum += (float)time.count() / 1000000.0f;
-            count++;
-        }
+        m_last_event = now;
+        return false;
     }
 
-    if (count <= 0)
+    if (m_buckets[m_current].elapsed >= bucket_duration)
     {
-        return 0.0f;
+        m_current = (m_current + 1) % m_buckets.size();
+        m_total.elapsed -= m_buckets[m_current].elapsed;
+        m_total.events -= m_buckets[m_current].events;
+        m_buckets[m_current] = {};
     }
 
-    return 1000.0f / (sum / (float)count);
+    const auto elapsed = now - *m_last_event;
+    m_last_event = now;
+
+    m_buckets[m_current].elapsed += elapsed;
+    m_buckets[m_current].events++;
+    m_total.elapsed += elapsed;
+    m_total.events++;
+
+    return m_buckets[m_current].elapsed >= bucket_duration;
 }
 
-void timer_on_speed_modifier_changed()
+void RateMeter::restart()
 {
-    const double max_vi_s = g_ctx.vr_get_vis_per_second(ROM_HEADER.Country_code);
-    timer.max_vi_s_ms = std::chrono::duration<double, std::milli>(
-        1000.0 / (max_vi_s * static_cast<double>(g_core->cfg->fps_modifier) / 100));
-
-    timer.last_frame_time = std::chrono::high_resolution_clock::now();
-    timer.last_vi_time = std::chrono::high_resolution_clock::now();
-
-    for (auto &delta : timer.frame_deltas)
-    {
-        delta = {};
-    }
-    for (auto &delta : timer.vi_deltas)
-    {
-        delta = {};
-    }
-
-    timer.frame_deltas_ptr = 0;
-    timer.vi_deltas_ptr = 0;
+    *this = {};
 }
 
-void timer_new_frame()
+float RateMeter::rate() const
 {
-    const auto current_frame_time = std::chrono::high_resolution_clock::now();
-
-    timer.frame_deltas_mtx.lock();
-    timer.frame_deltas[timer.frame_deltas_ptr] = current_frame_time - timer.last_frame_time;
-    timer.frame_deltas_mtx.unlock();
-    timer.frame_deltas_ptr = (timer.frame_deltas_ptr + 1) % core_timer_max_deltas;
-
-    timer.last_frame_time = std::chrono::high_resolution_clock::now();
+    if (m_total.elapsed <= clock::duration::zero()) return 0.0f;
+    return static_cast<float>(m_total.events / std::chrono::duration<double>(m_total.elapsed).count());
 }
 
-static void timer_sleep(std::chrono::time_point<std::chrono::high_resolution_clock> &current_vi_time)
+struct TimerState
 {
-    // if we're playing game normally with no frame advance or ff and overstepping max time between frames,
-    // we need to sleep to compensate the additional time
-    const auto vi_time_diff = current_vi_time - timer.last_vi_time;
-    if (g_r4300.frame_advance_outstanding == 0 && vi_time_diff < timer.max_vi_s_ms)
-    {
-        auto sleep_time = timer.max_vi_s_ms - vi_time_diff;
-        if (sleep_time.count() > 0 && sleep_time < std::chrono::milliseconds(700))
-        {
-            // we try to sleep for the overstepped time, but must account for sleeping inaccuracies
-            const auto goal_sleep = timer.max_vi_s_ms - vi_time_diff - timer.last_sleep_error;
-            const auto start_sleep = std::chrono::high_resolution_clock::now();
-            std::this_thread::sleep_for(goal_sleep);
-            const auto end_sleep = std::chrono::high_resolution_clock::now();
+    RateMeter frame_meter{};
+    RateMeter vi_meter{};
+    clock::time_point vi_deadline{};
+    CoreSpeedMode last_speed_mode{CoreSpeedMode::Normal};
 
-            // sleeping inaccuracy is difference between actual time spent sleeping and the goal sleep
-            // this value isnt usually too large
-            timer.last_sleep_error = end_sleep - start_sleep - goal_sleep;
+    std::atomic<clock::duration> vi_period{clock::duration::zero()};
+    std::atomic<bool> restart_requested{false};
+    std::atomic<float> fps{0.0f};
+    std::atomic<float> vis{0.0f};
+};
 
-            // This value is used later to calculate the deltas so we need to reassign it here to cut out the sleep
-            // time from the current delta
-            current_vi_time = std::chrono::high_resolution_clock::now();
-        }
-        else
-        {
-            // sleep time is unreasonable, log it and reset related state
-            const auto casted = std::chrono::duration_cast<std::chrono::milliseconds>(sleep_time).count();
-            g_core->log_info(std::format("Invalid timer: %lld ms", casted));
-            sleep_time = sleep_time.zero();
-        }
-    }
+TimerState g_timer;
+
+void restart_measurement()
+{
+    g_timer.frame_meter.restart();
+    g_timer.vi_meter.restart();
+    g_timer.vi_deadline = clock::now();
 }
 
-void timer_new_vi()
+clock::time_point throttle()
 {
-    if (g_core->cfg->max_lag != 0 && lag_count >= g_core->cfg->max_lag)
+    const auto now = clock::now();
+    const auto period = g_timer.vi_period.load();
+
+    if (g_timer.last_speed_mode != CoreSpeedMode::Normal || R4300::g_state.frame_advance_outstanding != 0 ||
+        period <= clock::duration::zero())
     {
-        g_core->callbacks.lag_limit_exceeded();
+        g_timer.vi_deadline = now;
+        return now;
     }
 
-    auto current_vi_time = std::chrono::high_resolution_clock::now();
+    g_timer.vi_deadline += period;
 
-    if (g_r4300.effective_speed_mode == CoreSpeedMode::Normal) timer_sleep(current_vi_time);
+    if (now < g_timer.vi_deadline)
+    {
+        std::this_thread::sleep_until(g_timer.vi_deadline);
+        return clock::now();
+    }
 
-    timer.vi_deltas_mtx.lock();
-    timer.vi_deltas[timer.vi_deltas_ptr] = current_vi_time - timer.last_vi_time;
-    timer.vi_deltas_mtx.unlock();
-    timer.vi_deltas_ptr = (timer.vi_deltas_ptr + 1) % core_timer_max_deltas;
+    if (now - g_timer.vi_deadline > period)
+    {
+        g_timer.vi_deadline = now;
+    }
 
-    timer.last_vi_time = std::chrono::high_resolution_clock::now();
+    return now;
 }
+} // namespace
 
-void timer_get_timings(float &fps, float &vis)
+void on_speed_modifier_changed()
 {
-    timer.frame_deltas_mtx.lock();
-    fps = get_rate_per_second_from_deltas(timer.frame_deltas);
-    timer.frame_deltas_mtx.unlock();
+    const double vis_per_second = g_ctx.vr_get_vis_per_second(R4300::g_state.rom.header.Country_code);
+    const double target_vis = vis_per_second * g_params->cfg->fps_modifier / 100.0;
 
-    timer.vi_deltas_mtx.lock();
-    vis = get_rate_per_second_from_deltas(timer.vi_deltas);
-    timer.vi_deltas_mtx.unlock();
+    g_timer.vi_period =
+        target_vis > 0.0 ? std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / target_vis))
+                         : clock::duration::zero();
+    g_timer.fps = 0.0f;
+    g_timer.vis = 0.0f;
+    g_timer.restart_requested = true;
 }
 
-time_point timer_last_frame_time()
+void on_resumed()
 {
-    return timer.last_frame_time;
+    restart_measurement();
 }
+
+void new_frame()
+{
+    if (g_timer.frame_meter.tick(clock::now())) g_timer.fps = g_timer.frame_meter.rate();
+}
+
+void new_vi()
+{
+    if (g_params->cfg->max_lag != 0 && R4300::g_state.lag_count >= g_params->cfg->max_lag)
+    {
+        g_params->callbacks.lag_limit_exceeded();
+    }
+
+    const CoreSpeedMode speed_mode = R4300::g_state.effective_speed_mode;
+    const bool speed_mode_changed = speed_mode != g_timer.last_speed_mode;
+    g_timer.last_speed_mode = speed_mode;
+
+    const bool restart_requested = g_timer.restart_requested && g_timer.restart_requested.exchange(false);
+    if (restart_requested || speed_mode_changed) restart_measurement();
+
+    if (g_timer.vi_meter.tick(throttle())) g_timer.vis = g_timer.vi_meter.rate();
+}
+
+void get_timings(float &fps, float &vis)
+{
+    fps = g_timer.fps;
+    vis = g_timer.vis;
+}
+} // namespace Core::Timers

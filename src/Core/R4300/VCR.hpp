@@ -14,7 +14,7 @@
 
 #include <Core/API.hpp>
 
-namespace VCR
+namespace Core::VCR
 {
 inline constexpr auto rawdata_warning_message =
     "Warning: One of the active controllers of your input plugin is set to accept \"Raw Data\".\nThis can cause "
@@ -44,7 +44,6 @@ inline constexpr auto controller_mempak_rumblepak_mismatch =
     "Controller {} does not have a Memory or Rumble Pak in the movie.\nPlayback might desynchronize.\n";
 inline constexpr auto extended_format_from_future =
     "The movie is from a newer version of Mupen64.\nPlayback might desynchronize.\n";
-} // namespace VCR
 
 struct VCRState
 {
@@ -81,7 +80,7 @@ struct VCRState
  * \brief The movie freeze buffer, which is used to store the movie (with only essential data) associated with a
  * savestate inside the savestate.
  */
-struct vcr_freeze_info
+struct freeze_info
 {
     uint32_t size{};
     uint32_t uid{};
@@ -100,60 +99,61 @@ struct SyncData
     std::optional<double> rcp_lag_factor;
 };
 
-extern VCRState vcr;
-extern std::mutex vcr_mtx;
+extern VCRState g_state;
+extern std::mutex g_mutex;
 
 /**
  * \brief Notifies VCR engine about controller being polled
  * \param index The polled controller's index
  * \param input The controller's input data
  */
-void vcr_on_controller_poll(int32_t index, CoreButtons *input);
+void on_controller_poll(int32_t index, CoreButtons *input);
 
 /**
  * \brief Notifies VCR engine about a new VI
  */
-void vcr_on_vi();
+void on_vi();
 
 /**
  * HACK: The VCR engine can prevent the core from pausing. Gets whether the core should be allowed to pause.
  */
-bool vcr_allows_core_pause();
-bool vcr_allows_core_unpause();
-void vcr_request_reset();
-CoreResult vcr_read_movie_header(std::vector<uint8_t> buf, CoreVCRMovieHeader *header);
-CoreResult vcr_parse_header(std::filesystem::path path, CoreVCRMovieHeader *header);
-CoreResult vcr_read_movie_inputs(std::filesystem::path path, std::vector<CoreButtons> &inputs);
-CoreResult vcr_start_playback(std::filesystem::path path);
-CoreResult vcr_start_record(std::filesystem::path path, uint16_t flags, std::string author, std::string description);
-CoreResult vcr_continue_recording();
-CoreResult vcr_replace_author_info(
+bool allows_core_pause();
+bool allows_core_unpause();
+void request_reset();
+CoreResult read_movie_header(std::vector<uint8_t> buf, CoreVCRMovieHeader *header);
+CoreResult parse_header(std::filesystem::path path, CoreVCRMovieHeader *header);
+CoreResult read_movie_inputs(std::filesystem::path path, std::vector<CoreButtons> &inputs);
+CoreResult start_playback(std::filesystem::path path);
+CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string author, std::string description);
+CoreResult continue_recording();
+CoreResult replace_author_info(
     const std::filesystem::path &path, std::optional<std::string> author, std::optional<std::string> description);
-CoreVCRSeekInfo vcr_get_seek_info();
-CoreResult vcr_begin_seek(std::string str, bool pause_at_end);
-void vcr_stop_seek();
-bool vcr_is_seeking();
-bool vcr_freeze(vcr_freeze_info &freeze);
-CoreResult vcr_unfreeze(const vcr_freeze_info &freeze);
-CoreResult vcr_write_backup();
-CoreResult vcr_stop_all();
-std::filesystem::path vcr_get_path();
-CoreVCRTask vcr_get_task();
-bool vcr_has_sync_override();
-std::optional<CoreVCRSyncParams> vcr_get_sync_params();
-uint32_t vcr_get_length_samples();
-uint32_t vcr_get_length_vis();
-int32_t vcr_get_current_vi();
-std::vector<CoreButtons> vcr_get_inputs();
-int32_t vcr_controller_index_for_sample(size_t sample);
-CoreResult vcr_begin_warp_modify(const std::vector<CoreButtons> &inputs);
-bool vcr_get_warp_modify_status();
-size_t vcr_get_warp_modify_first_difference_frame();
-void vcr_get_seek_savestate_frames(std::unordered_map<size_t, bool> &map);
-bool vcr_has_seek_savestate_at_frame(size_t frame);
-std::optional<size_t> vcr_try_resolve_seek_str(const std::string &str);
-CoreVCRGeneratedFileInfo vcr_get_generated_file_info(const std::filesystem::path &movie_path, uint16_t flags);
+CoreVCRSeekInfo get_seek_info();
+CoreResult begin_seek(std::string str, bool pause_at_end);
+void stop_seek();
+bool is_seeking();
+bool freeze(freeze_info &freeze);
+CoreResult unfreeze(const freeze_info &freeze);
+CoreResult write_backup();
+CoreResult stop_all();
+std::filesystem::path get_path();
+CoreVCRTask get_task();
+bool has_sync_override();
+std::optional<CoreVCRSyncParams> get_sync_params();
+uint32_t get_length_samples();
+uint32_t get_length_vis();
+int32_t get_current_vi();
+std::vector<CoreButtons> get_inputs();
+int32_t controller_index_for_sample(size_t sample);
+CoreResult begin_warp_modify(const std::vector<CoreButtons> &inputs);
+bool get_warp_modify_status();
+size_t get_warp_modify_first_difference_frame();
+void get_seek_savestate_frames(std::unordered_map<size_t, bool> &map);
+bool has_seek_savestate_at_frame(size_t frame);
+std::optional<size_t> try_resolve_seek_str(const std::string &str);
+CoreVCRGeneratedFileInfo get_generated_file_info(const std::filesystem::path &movie_path, uint16_t flags);
 
-std::optional<SyncData> vcr_get_sync_data_from_header(const CoreVCRMovieHeader &header);
-CoreVCRSyncParams vcr_extract_sync_params(const CoreCfg &cfg);
-bool vcr_has_sync_difference(const CoreVCRSyncParams &movie, const CoreCfg &chosen);
+std::optional<SyncData> get_sync_data_from_header(const CoreVCRMovieHeader &header);
+CoreVCRSyncParams extract_sync_params(const CoreCfg &cfg);
+bool has_sync_difference(const CoreVCRSyncParams &movie, const CoreCfg &chosen);
+} // namespace Core::VCR

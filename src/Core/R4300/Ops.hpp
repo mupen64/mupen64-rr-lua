@@ -6,6 +6,10 @@
 
 #pragma once
 
+#include <cstdint>
+
+namespace Core::R4300
+{
 void NI();
 void LW();
 void LUI();
@@ -43,8 +47,18 @@ void SLLV();
 void XOR();
 void BGEZAL();
 void CFC1();
+void COP2();
+void COP2_LS();
+void COP3();
+void COP1_UNIMP();
 void MTC0();
+/// Writes to a COP0 register. Returns whether check_status_interrupts() has to be called after advancing to the next
+/// instruction.
+bool write_cop0(uint32_t index, uint64_t value);
+void check_status_interrupts();
+void DMTC0();
 void MFC0();
+void DMFC0();
 void CTC1();
 void BLEZ();
 void TLBWI();
@@ -104,6 +118,8 @@ void C_LT_S();
 void BC1FL();
 void NEG_S();
 void LDC1();
+void LLD();
+void SCD();
 void SUB_D();
 void C_LE_D();
 void BC1TL();
@@ -154,6 +170,18 @@ void DADDU();
 void DSUB();
 void DSUBU();
 void TEQ();
+void TGE();
+void TGEU();
+void TLT();
+void TLTU();
+void TNE();
+void TGEI();
+void TGEIU();
+void TLTI();
+void TLTIU();
+void TEQI();
+void TNEI();
+void BREAK();
 void DSRL();
 void DSRL32();
 void BLTZ_IDLE();
@@ -256,3 +284,4 @@ void BGTZL_OUT();
 void NOTCOMPILED();
 void LL();
 void NOTCOMPILED2();
+} // namespace Core::R4300

@@ -248,9 +248,9 @@ static int32_t get_axis(const AxisMapping &mapping)
     return remap_axis(get_device_axis(mapping.axis));
 }
 
-CoreButtons GamepadManager::get_input(const size_t i)
+Core::CoreButtons GamepadManager::get_input(const size_t i)
 {
-    CoreButtons buttons{};
+    Core::CoreButtons buttons{};
 
     const auto controller_config = new_config.controller_config[i];
 

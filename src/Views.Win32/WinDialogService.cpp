@@ -32,14 +32,16 @@
 
 namespace
 {
-const std::vector<std::string> ALWAYS_LOUD_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_ABOUT};
-const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_ABOUT};
+const std::vector<std::string> ALWAYS_LOUD_IDS = {
+    VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
+const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
 } // namespace
 
 namespace DialogService
 {
 size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::string> &choices, std::string_view str,
-    std::optional<std::string_view> title, CoreMessageTone type, void *hwnd, std::optional<std::string_view> details)
+    std::optional<std::string_view> title, Core::CoreMessageTone type, void *hwnd,
+    std::optional<std::string_view> details)
 {
     const auto wstr = IOUtils::to_wide_string(str);
     const auto wtitle = title ? std::make_optional(IOUtils::to_wide_string(*title)) : std::nullopt;
@@ -80,13 +82,13 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
     auto icon = TD_ERROR_ICON;
     switch (type)
     {
-    case CoreMessageTone::Error:
+    case Core::CoreMessageTone::Error:
         icon = TD_ERROR_ICON;
         break;
-    case CoreMessageTone::Warn:
+    case Core::CoreMessageTone::Warn:
         icon = TD_WARNING_ICON;
         break;
-    case CoreMessageTone::Info:
+    case Core::CoreMessageTone::Info:
         icon = TD_INFORMATION_ICON;
         break;
     }
@@ -136,25 +138,25 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
 bool show_ask_dialog(
     std::string_view id, std::string_view str, std::optional<std::string_view> title, bool warning, void *hwnd)
 {
-    return show_multiple_choice_dialog(
-               id, {"Yes", "No"}, str, title, warning ? CoreMessageTone::Warn : CoreMessageTone::Info, hwnd) == 0;
+    return show_multiple_choice_dialog(id, {"Yes", "No"}, str, title,
+               warning ? Core::CoreMessageTone::Warn : Core::CoreMessageTone::Info, hwnd) == 0;
 }
 
-void show_dialog(std::string_view str, std::optional<std::string_view> title, CoreMessageTone type, void *hwnd)
+void show_dialog(std::string_view str, std::optional<std::string_view> title, Core::CoreMessageTone type, void *hwnd)
 {
     int icon = 0;
 
     switch (type)
     {
-    case CoreMessageTone::Error:
+    case Core::CoreMessageTone::Error:
         g_view_logger->error("[FrontendService] {}", str);
         icon = MB_ICONERROR;
         break;
-    case CoreMessageTone::Warn:
+    case Core::CoreMessageTone::Warn:
         g_view_logger->warn("[FrontendService] {}", str);
         icon = MB_ICONWARNING;
         break;
-    case CoreMessageTone::Info:
+    case Core::CoreMessageTone::Info:
         g_view_logger->info("[FrontendService] {}", str);
         icon = MB_ICONINFORMATION;
         break;
@@ -169,8 +171,8 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title, Co
     }
 }
 
-void show_notification(std::string_view id, std::string str, std::optional<std::string> title, CoreMessageTone type,
-    std::optional<std::string> subtitle)
+void show_notification(std::string_view id, std::string str, std::optional<std::string> title,
+    Core::CoreMessageTone type, std::optional<std::string> subtitle)
 {
     Toasts::show({.id = std::string(id),
         .content = std::move(str),

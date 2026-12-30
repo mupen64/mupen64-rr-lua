@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <R4300/Recomp.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <ranges>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,246 +18,216 @@
 
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec.hpp>
+#include <R4300/Dynarec/AsmJitErrorHandler.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/PerfMap.hpp>
 #include <Alloc.hpp>
+
+namespace Core::Dynarec
+{
+namespace x86 = asmjit::x86;
 
 // NOTE: dynarec isn't compatible with the game debugger
 
-// dyna_jump redirects a return address at a small thunk rather than jumping itself. It is reached
-// through a chain of call_reg64s that each `push r11`, so a direct jump would leave RSP 8 low;
-// instead it points the outer call_reg64's return slot (*return_address) at a thunk the patched
-// `ret` lands in, C chain unwound:  add rsp,8 (undo the push r11) ; mov r11,target ; jmp r11.
-// need_map target = the instruction's jump_wrapper (expects this RSP, doesn't touch it).
-
-// dyna_jump runs on every block transition (hottest path). Re-synthesizing the thunk each call
-// is slow, so it is generated once per instruction, cached in reg_cache_infos.jump_thunk, reused.
-// Safe: the thunk never bakes the target (need_map -> stable jump_wrapper address; non-map ->
-// block->code + local_addr recomputed at runtime from stable field addresses). Only a need_map
-// flip invalidates it (tracked by jump_thunk_need_map); identical bytes each time -> reentrancy-safe.
-
-// Bump-allocated, never freed (referenced by patched return addresses / cached per instruction).
-static constexpr size_t thunk_max_size = 64;         // largest thunk is 33 bytes
-static constexpr size_t thunk_pool_size = 64 * 1024; // VirtualAlloc reservation granularity
-
-static unsigned char *thunk_alloc()
+namespace
 {
-    static unsigned char *pool = nullptr;
-    static size_t used = 0;
+struct ResumeTarget
+{
+    unsigned char *const *code;
+    const uint32_t *offset;
+};
+static_assert(offsetof(ResumeTarget, offset) == 8);
 
-    if (!pool || used + thunk_max_size > thunk_pool_size)
+struct RJumpInternal
+{
+    unsigned char *jump_thunk{};
+    volatile ResumeTarget resume_target{};
+    void (*enter)(void (*code)()){};
+
+#ifdef _WIN32
+    CONTEXT context{};
+#else
+    jmp_buf context{};
+#endif
+
+    // RtlCaptureContext returns through the same instruction on entry and resume.
+    volatile bool stopped{};
+};
+
+RJumpInternal g_rjumpi;
+} // namespace
+
+// Returns the block of an instruction that lies in a later page than the start of its block.
+static R4300::precomp_block *find_block_running_into_page(const R4300::precomp_instr *instruction)
+{
+    const auto page = static_cast<uint32_t>(instruction->addr) >> 12;
+    constexpr uint32_t max_pages = (R4300::max_block_slots + R4300::page_slots - 1) / R4300::page_slots;
+    for (uint32_t i = 1; i < max_pages && i <= page; ++i)
     {
-        pool = (unsigned char *)malloc_exec(thunk_pool_size);
-        used = 0;
+        auto *block = R4300::g_state.blocks[page - i];
+        if (!block || !block->block || block->code_end <= block->end) continue;
+        const auto slots = static_cast<int32_t>((block->code_end - block->start) / 4) + R4300::block_end_slots;
+        if (instruction >= block->block + R4300::page_slots && instruction < block->block + slots) return block;
     }
-
-    unsigned char *slot = pool + used;
-    used += thunk_max_size;
-    return slot;
+    return nullptr;
 }
 
-// Emit the dyna_jump thunk for `cur` into `p` (two forms; see rationale above).
-static void emit_jump_thunk(unsigned char *p, precomp_block *block, precomp_instr *cur, int32_t need_map)
-{
-    // add rsp, 8   (48 83 C4 08)  — undo the push r11 from the outer call_reg64
-    *p++ = 0x48;
-    *p++ = 0x83;
-    *p++ = 0xC4;
-    *p++ = 0x08;
-
-    if (need_map)
-    {
-        // need_map: jump to the stable jump_wrapper address (wrapper doesn't touch RSP).
-        uintptr_t target = (uintptr_t)(cur->reg_cache_infos.jump_wrapper);
-
-        // mov r11, imm64(target)   (49 BB <8 bytes>)
-        *p++ = 0x49;
-        *p++ = 0xBB;
-        for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((target >> (i * 8)) & 0xFF);
-
-        // jmp r11   (49 FF E3)
-        *p++ = 0x49;
-        *p++ = 0xFF;
-        *p++ = 0xE3;
-    }
-    else
-    {
-        // non-map: recompute block->code + local_addr at runtime (baking would go stale when
-        // realloc moves block->code / reassigns local_addr).
-        uintptr_t p_code = (uintptr_t)&block->code;
-        uintptr_t p_local = (uintptr_t)&cur->local_addr;
-
-        // mov r10, imm64(&block->code)   (49 BA <8 bytes>)
-        *p++ = 0x49;
-        *p++ = 0xBA;
-        for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((p_code >> (i * 8)) & 0xFF);
-
-        // mov r11, [r10]        (4D 8B 1A)   r11 = block->code (live)
-        *p++ = 0x4D;
-        *p++ = 0x8B;
-        *p++ = 0x1A;
-
-        // mov r10, imm64(&cur->local_addr)   (49 BA <8 bytes>)
-        *p++ = 0x49;
-        *p++ = 0xBA;
-        for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((p_local >> (i * 8)) & 0xFF);
-
-        // add r11, [r10]        (4D 03 1A)   r11 += local_addr (live)
-        *p++ = 0x4D;
-        *p++ = 0x03;
-        *p++ = 0x1A;
-
-        // jmp r11   (49 FF E3)
-        *p++ = 0x49;
-        *p++ = 0xFF;
-        *p++ = 0xE3;
-    }
-}
-
-void dyna_jump()
+void jump()
 {
     // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
-    // whose ->local_addr/->need_map/->jump_wrapper describe the OLD layout. Pairing a stale
-    // local_addr with the CURRENT block->code overruns into non-executable memory (DEP fault).
-    // Re-derive the instr from the current block so code/local_addr/need_map/jump_wrapper are all
-    // from the live compilation (mirrors jump_to_func). A freshly-invalidated block yields a
-    // NOTCOMPILED stub (local_addr == 0), so we jump to block->code + 0 and recompilation kicks in.
-    precomp_block *block = blocks[PC->addr >> 12];
-    precomp_instr *cur;
-    if (!block || !block->block)
+    // whose ->entry_addr describes the OLD layout. Pairing a stale entry_addr with the CURRENT
+    // block->code overruns into non-executable memory (DEP fault).
+    // Re-derive the instr from the current block so code/entry_addr are both from the live
+    // compilation (mirrors jump_to_func). A freshly-invalidated block yields a
+    // NOTCOMPILED stub, which triggers compilation for the selected instruction.
+    R4300::precomp_block *block = R4300::g_state.blocks[R4300::g_state.PC->addr >> 12];
+    R4300::precomp_instr *cur;
+    if (auto *other = find_block_running_into_page(R4300::g_state.PC))
+    {
+        block = other;
+        cur = R4300::g_state.PC;
+    }
+    else if (!block || !block->block)
     {
         // Page has no live block: nothing to re-derive from, and no newer compilation means PC
         // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going
-        // through the thunk below -- its `add rsp,8` is what balances call_reg64's `push r11`.
-        block = actual;
-        cur = PC;
+        // through the thunk below -- its `add rsp,8` balances the generated caller's `push r11`.
+        block = R4300::g_state.actual;
+        cur = R4300::g_state.PC;
     }
     else
     {
-        cur = block->block + ((PC->addr - block->start) >> 2);
+        cur = block->block + ((R4300::g_state.PC->addr - block->start) >> 2);
     }
 
-    int32_t need_map = cur->reg_cache_infos.need_map;
-
-    // Reuse the cached thunk; regenerate only on first use or a need_map flip.
-    unsigned char *thunk = cur->reg_cache_infos.jump_thunk;
-    if (!thunk || cur->reg_cache_infos.jump_thunk_need_map != need_map)
-    {
-        thunk = thunk_alloc();
-        emit_jump_thunk(thunk, block, cur, need_map);
-        cur->reg_cache_infos.jump_thunk = thunk;
-        cur->reg_cache_infos.jump_thunk_need_map = need_map;
-    }
-
-    // Patch *return_address to jump to the thunk instead of falling through.
-    *return_address = (uintptr_t)thunk;
+    g_rjumpi.resume_target.code = &block->code;
+    g_rjumpi.resume_target.offset = &cur->entry_addr;
+    *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
-// dyna_stop() jumps out of recompiled code back to dyna_start() over the intervening JIT/C frames.
+// dynarec_stop() jumps out of recompiled code back to dynarec_start() over the intervening JIT/C frames.
 // MSVC x64 longjmp can't be used: it unwinds via RtlUnwindEx, which walks SEH tables that
 // recompiled code / thunks don't register -> faults. RtlRestoreContext restores registers without
 // unwinding, which is what we want. Nothing is cleaned up, so dynarec callouts must not throw.
-namespace
+
+[[noreturn]] static void dynarec_restore_context() noexcept
 {
 #ifdef _WIN32
-CONTEXT g_dyna_ctx;
-#else
-jmp_buf g_dyna_ctx;
-#endif
-
-// RtlCaptureContext, unlike setjmp, gives no way to tell a resume apart from the
-// initial call, so the distinction is carried in memory. Written before the context is
-// restored, hence volatile.
-volatile bool g_dyna_stopped;
-} // namespace
-
-// Saves the resume point. Like setjmp, this returns twice: false on the initial call and
-// true once dyna_restore_context() jumps back to it. Must be a macro for the same reason
-// setjmp is one — the save has to happen in the caller's own frame.
-#ifdef _WIN32
-#define dyna_save_context() (RtlCaptureContext(&g_dyna_ctx), (bool)g_dyna_stopped)
-#else
-#define dyna_save_context() (setjmp(g_dyna_ctx) != 0)
-#endif
-
-[[noreturn]] static void dyna_restore_context() noexcept
-{
-#ifdef _WIN32
-    RtlRestoreContext(&g_dyna_ctx, nullptr);
+    RtlRestoreContext(&g_rjumpi.context, nullptr);
     std::unreachable(); // RtlRestoreContext isn't declared noreturn, but never comes back
 #else
-    longjmp(g_dyna_ctx, 1);
+    longjmp(g_rjumpi.context, 1);
 #endif
 }
 
-static void (*dynarec_enter)(void (*code)()) = nullptr;
-
-static void build_dynarec_enter()
+/// Emits the C++ to generated code trampoline behind RJumpInternal::enter.
+/// Saves the callee-saved registers, loads the state base into R15 and calls the code pointer passed as its argument.
+static void emit_enter(x86::Assembler &a)
 {
-    unsigned char *p = (unsigned char *)malloc_exec(64);
-    dynarec_enter = (void (*)(void (*)()))p;
-
-    constexpr int32_t saved[] = {EBX, EBP, ESI, EDI, R12, R13, R14, R15};
-    for (const int32_t host : saved)
-    {
-        if (host >= 8) *p++ = 0x41;
-        *p++ = 0x50 + (host & 7);
-    }
-
-    // sub rsp, 8
-    *p++ = 0x48;
-    *p++ = 0x83;
-    *p++ = 0xEC;
-    *p++ = 0x08;
-
-    // mov r15, imm64(g_dynarec_base)   (49 BF <8 bytes>)
-    *p++ = 0x49;
-    *p++ = 0xBF;
-    uintptr_t base = g_dynarec_base;
-    for (int i = 0; i < 8; ++i) *p++ = (unsigned char)((base >> (i * 8)) & 0xFF);
-
-    // call <arg register>  — the code pointer arrives in the first integer-arg register.
+    const x86::Gp saved[] = {x86::rbx, x86::rbp, x86::rsi, x86::rdi, x86::r12, x86::r13, x86::r14, x86::r15};
 #ifdef _WIN32
-    *p++ = 0xFF;
-    *p++ = 0xD1; // call rcx (Win64 first arg)
+    // Win64 also preserves XMM6-XMM15.
+    constexpr int32_t first_saved_xmm = 6;
+    constexpr int32_t last_saved_xmm = 15;
+    constexpr int32_t xmm_size = 16;
+    constexpr int32_t frame_size = (last_saved_xmm - first_saved_xmm + 1) * xmm_size + 8;
+    const x86::Gp code = x86::rcx;
 #else
-    *p++ = 0xFF;
-    *p++ = 0xD7; // call rdi (System V first arg)
+    constexpr int32_t frame_size = 8;
+    const x86::Gp code = x86::rdi;
 #endif
 
-    // add rsp, 8
-    *p++ = 0x48;
-    *p++ = 0x83;
-    *p++ = 0xC4;
-    *p++ = 0x08;
-    for (size_t i = sizeof(saved) / sizeof(saved[0]); i > 0; --i)
-    {
-        const int32_t host = saved[i - 1];
-        if (host >= 8) *p++ = 0x41;
-        *p++ = 0x58 + (host & 7);
-    }
+    for (const auto &reg : saved) a.push(reg);
+    // The extra 8 bytes keep the stack 16-byte aligned at the call.
+    a.sub(x86::rsp, frame_size);
+#ifdef _WIN32
+    for (int32_t i = first_saved_xmm; i <= last_saved_xmm; ++i)
+        a.movdqu(x86::xmmword_ptr(x86::rsp, (i - first_saved_xmm) * xmm_size), x86::xmm(i));
+#endif
 
-    // ret   (C3)
-    *p++ = 0xC3;
+    a.mov(x86::r15, get_base());
+    a.call(code);
+
+#ifdef _WIN32
+    for (int32_t i = first_saved_xmm; i <= last_saved_xmm; ++i)
+        a.movdqu(x86::xmm(i), x86::xmmword_ptr(x86::rsp, (i - first_saved_xmm) * xmm_size));
+#endif
+    a.add(x86::rsp, frame_size);
+    for (const auto &reg : saved | std::views::reverse) a.pop(reg);
+    a.ret();
 }
 
-void dyna_start(void (*code)())
+/// Emits the thunk that helpers return through after jump() has filled RJumpInternal::resume_target.
+/// Drops the caller's saved R11 and jumps to `*code + *offset`.
+static void emit_jump_thunk(x86::Assembler &a)
 {
-    core_executing = true;
-    g_core->callbacks.core_executing_changed(core_executing);
+    a.add(x86::rsp, 8);
+    a.mov(x86::r11, reinterpret_cast<uintptr_t>(&g_rjumpi.resume_target));
+    a.mov(x86::r10, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, offset)));
+    a.mov(x86::r11, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, code)));
+    // Follow the code pointer of the block to the live buffer.
+    a.mov(x86::r11, x86::qword_ptr(x86::r11));
+    a.mov(x86::r10d, x86::dword_ptr(x86::r10));
+    a.add(x86::r11, x86::r10);
+    a.jmp(x86::r11);
+}
 
-    g_dyna_stopped = false;
+static void build_enter()
+{
+    asmjit::CodeHolder code;
+    x86::Assembler a;
+    init_code_holder(code, a, asmjit::Arch::kX64);
+    emit_enter(a);
+    const auto thunk_offset = a.offset();
+    emit_jump_thunk(a);
+    const auto size = a.offset();
 
-    if (!dynarec_enter) build_dynarec_enter();
-
-    if (!dyna_save_context())
+    auto *buffer = static_cast<unsigned char *>(Alloc::malloc_exec(size));
+    if (!buffer)
     {
-        dynarec_enter(code);
+        g_params->log_error("[Dynarec] Failed to allocate the entry trampoline");
+        std::abort();
+    }
+    std::memcpy(buffer, a.buffer_data(), size);
+    g_rjumpi.enter = reinterpret_cast<void (*)(void (*)())>(buffer);
+    g_rjumpi.jump_thunk = buffer + thunk_offset;
+
+    if (perf_map_enabled())
+    {
+        perf_map_record(buffer, thunk_offset, "dynarec_enter");
+        perf_map_record(g_rjumpi.jump_thunk, size - thunk_offset, "dynarec_jump_thunk");
+        perf_map_flush();
     }
 }
 
-void dyna_stop()
+void start()
 {
-    g_dyna_stopped = true;
-    dyna_restore_context();
+    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->entry_addr);
+    R4300::g_state.core_executing = true;
+    g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
+
+    g_rjumpi.stopped = false;
+    invalidate_jump_cache();
+
+    if (!g_rjumpi.enter) build_enter();
+
+    // Capture the resume point in this frame so stop() can return here from generated code.
+#ifdef _WIN32
+    RtlCaptureContext(&g_rjumpi.context);
+    if (!g_rjumpi.stopped)
+#else
+    if (setjmp(g_rjumpi.context) == 0)
+#endif
+    {
+        g_rjumpi.enter(code);
+    }
 }
+
+void stop()
+{
+    g_rjumpi.stopped = true;
+    dynarec_restore_context();
+}
+} // namespace Core::Dynarec

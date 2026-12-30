@@ -20,13 +20,13 @@
 class LuaHandlerList
 {
   public:
-    /** Called with each handler error; returns whether to keep invoking the remaining handlers. */
+    /** @brief Called with each handler error; returns whether to keep invoking the remaining handlers. */
     using OnError = std::function<bool(const sol::error &)>;
-    /** Wraps each handler: must run `call`, which runs the handler, exactly once. */
+    /** @brief Wraps each handler: must run `call`, which runs the handler, exactly once. */
     using AroundEach = std::function<void(std23::function_ref<void()> call)>;
 
     void add(lua_State *L, const sol::main_reference &func, const sol::reference &messageHandler);
-    /** Removes one registration of `func`; returns false if it was not registered. */
+    /** @brief Removes one registration of `func`; returns false if it was not registered. */
     bool remove(const sol::main_reference &func);
     void clear() { m_handlers.clear(); }
     bool empty() const { return m_handlers.empty(); }
