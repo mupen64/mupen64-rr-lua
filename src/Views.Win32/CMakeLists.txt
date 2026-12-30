@@ -9,6 +9,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 add_executable(Mupen64RR_Views_Win32 WIN32
     # headers
     "Common.hpp"
+    "PCH.hpp"
     "ThreadPool.hpp"
     "HotkeyUtils.hpp"
     "CaptureManager.hpp"
@@ -125,7 +126,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     # Resource script
     "Resource.rc"
 )
-mupen64rr_reuse_common_pch(Mupen64RR_Views_Win32)
+target_precompile_headers(Mupen64RR_Views_Win32 PRIVATE "PCH.hpp")
 target_compile_features(Mupen64RR_Views_Win32 PRIVATE cxx_std_26)
 set_target_properties(Mupen64RR_Views_Win32 PROPERTIES
     # output location
