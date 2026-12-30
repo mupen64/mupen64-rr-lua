@@ -14,6 +14,8 @@
 #include <Core/R4300/Precomp.hpp>
 #include <Core/R4300/R4300.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/interfaces/catch_interfaces_test_invoker.hpp>
+#include <catch2/internal/catch_unique_ptr.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -27,6 +29,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -56,20 +59,20 @@ struct SpeedModeCase
     Core::CoreSpeedMode speed_mode;
 };
 
-struct AccuracySettings
+// A setting that can affect the sync of movies.
+struct SyncSetting
 {
     const char *name;
-    bool c_eq_s_nan_accurate;
-    bool accurate_rdp_completion;
-    bool float_exception_emulation;
-    bool wii_vc_emulation;
+    int32_t Core::CoreCfg::*value;
 };
 
-constexpr AccuracySettings kLegacySettings{"legacy settings", false, false, false, false};
-constexpr AccuracySettings kAccurateSettings{"accurate settings", true, true, true, false};
-// These only differ from the legacy settings in a single option.
-constexpr AccuracySettings kFloatCrashSettings{"float crash settings", false, false, true, false};
-constexpr AccuracySettings kWiiVcSettings{"WiiVC settings", false, false, false, true};
+constexpr SyncSetting kSyncSettings[] = {
+    {"WiiVC", &Core::CoreCfg::wii_vc_emulation},
+    {"accurate C.EQ.S", &Core::CoreCfg::c_eq_s_nan_accurate},
+    {"accurate RDP completion", &Core::CoreCfg::accurate_rdp_completion},
+    {"float crashes", &Core::CoreCfg::float_exception_emulation},
+};
+constexpr uint32_t kSyncSettingCombinations = 1u << std::size(kSyncSettings);
 
 #if defined(_M_X64) || defined(__x86_64__)
 #define DYNAREC_NAME "Dynarec x64"
@@ -87,7 +90,35 @@ constexpr CoreMode kCoreModes[] = {
 
 constexpr SpeedModeCase kSpeedModes[] = {
     {"Normal", Core::CoreSpeedMode::Normal},
+    {"FastForward", Core::CoreSpeedMode::FastForward},
     {"UltraFastForward", Core::CoreSpeedMode::UltraFastForward},
+};
+
+// One of the configurations that the test suites run with.
+struct SuiteConfiguration
+{
+    CoreMode core;
+    SpeedModeCase speed;
+    // Every bit enables the setting at that index of kSyncSettings.
+    uint32_t enabled_settings;
+
+    std::string name() const
+    {
+        std::string settings;
+        for (size_t i = 0; i < std::size(kSyncSettings); ++i)
+        {
+            if (!(enabled_settings >> i & 1)) continue;
+            if (!settings.empty()) settings += " + ";
+            settings += kSyncSettings[i].name;
+        }
+        if (settings.empty()) settings = "all settings off";
+        return std::string(core.name) + " in " + speed.name + " with " + settings;
+    }
+
+    void apply_settings(Core::CoreCfg &cfg) const
+    {
+        for (size_t i = 0; i < std::size(kSyncSettings); ++i) cfg.*kSyncSettings[i].value = enabled_settings >> i & 1;
+    }
 };
 
 // Minimal MIPS III encoders used to build the self-contained ISViewer smoke-test ROM.
@@ -777,15 +808,7 @@ static std::chrono::seconds get_timeout(const char *env_name, std::chrono::secon
     return ec == std::errc{} && seconds > 0 ? std::chrono::seconds(seconds) : default_timeout;
 }
 
-static void apply_accuracy_settings(HeadlessCoreFixture &fixture, const AccuracySettings &settings)
-{
-    fixture.cfg.c_eq_s_nan_accurate = settings.c_eq_s_nan_accurate;
-    fixture.cfg.accurate_rdp_completion = settings.accurate_rdp_completion;
-    fixture.cfg.float_exception_emulation = settings.float_exception_emulation;
-    fixture.cfg.wii_vc_emulation = settings.wii_vc_emulation;
-}
-
-static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
+static void run_nemu64_suite(HeadlessCoreFixture &fixture, const SuiteConfiguration &configuration)
 {
     std::string rom_path_str = get_env_var("MUPEN64RR_NEMU64_TEST_ROM").value_or("");
 #if defined(MUPEN64RR_NEMU64_TEST_ROM)
@@ -800,61 +823,29 @@ static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
     REQUIRE(std::filesystem::exists(rom_path));
 
     const auto timeout = get_timeout("MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS", std::chrono::seconds(60));
-    apply_accuracy_settings(fixture, settings);
+    configuration.apply_settings(fixture.cfg);
 
-    for (const auto &speed : kSpeedModes)
-    {
-        SECTION(speed.name)
-        {
-            const auto name = std::string(mode.name) + ", " + settings.name + " (" + speed.name + ")";
-            std::fprintf(stderr, "[nemu64-test] Running %s\n", name.c_str());
-            std::fflush(stderr);
-            const auto result = fixture.run_rom_until(
-                rom_path, mode.core_type, speed.speed_mode, nemu64_end_marker, true, timeout, "nemu64-test");
-            INFO("Configuration: " << name);
-            INFO("Output:\n" << result.output);
-            INFO("Logs:\n" << fixture.logs);
-            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
-            REQUIRE(result.matched);
+    const auto name = configuration.name();
+    std::fprintf(stderr, "[nemu64-test] Running %s\n", name.c_str());
+    std::fflush(stderr);
+    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type, configuration.speed.speed_mode,
+        nemu64_end_marker, true, timeout, "nemu64-test");
+    INFO("Configuration: " << name);
+    INFO("Output:\n" << result.output);
+    INFO("Logs:\n" << fixture.logs);
+    REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+    REQUIRE(result.matched);
 
-            const auto summary = parse_nemu64_summary(result.output);
-            REQUIRE(summary.has_value());
-            std::fprintf(stderr, "[nemu64-test] %s finished with %lld tests and %lld failures\n", name.c_str(),
-                static_cast<long long>(summary->first), static_cast<long long>(summary->second));
-            std::fflush(stderr);
-            CHECK(summary->first > 0);
-            CHECK(summary->second == 0);
-        }
-    }
+    const auto summary = parse_nemu64_summary(result.output);
+    REQUIRE(summary.has_value());
+    std::fprintf(stderr, "[nemu64-test] %s finished with %lld tests and %lld failures\n", name.c_str(),
+        static_cast<long long>(summary->first), static_cast<long long>(summary->second));
+    std::fflush(stderr);
+    CHECK(summary->first > 0);
+    CHECK(summary->second == 0);
 }
 
-// Every combination is its own test case, so that they can run in parallel processes.
-#define NEMU64_TEST_CASES(name, mode)                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (legacy settings)", "[system][nemu64-test]")    \
-    {                                                                                                                  \
-        run_nemu64_suite(*this, mode, kLegacySettings);                                                                \
-    }                                                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (accurate settings)", "[system][nemu64-test]")  \
-    {                                                                                                                  \
-        run_nemu64_suite(*this, mode, kAccurateSettings);                                                              \
-    }                                                                                                                  \
-    TEST_CASE_METHOD(                                                                                                  \
-        HeadlessCoreFixture, "nemu64-test suite: " name " (float crash settings)", "[system][nemu64-test]")            \
-    {                                                                                                                  \
-        run_nemu64_suite(*this, mode, kFloatCrashSettings);                                                            \
-    }                                                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (WiiVC settings)", "[system][nemu64-test]")     \
-    {                                                                                                                  \
-        run_nemu64_suite(*this, mode, kWiiVcSettings);                                                                 \
-    }
-
-NEMU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
-NEMU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
-#if defined(MUPEN64RR_ENABLE_DYNAREC)
-NEMU64_TEST_CASES(DYNAREC_NAME, kCoreModes[2])
-#endif
-
-static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
+static void run_accu64_suite(HeadlessCoreFixture &fixture, const SuiteConfiguration &configuration)
 {
     std::string rom_path_str = get_env_var("MUPEN64RR_ACCU64_TEST_ROM").value_or("");
 #if defined(MUPEN64RR_ACCU64_TEST_ROM)
@@ -869,14 +860,13 @@ static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
     REQUIRE(std::filesystem::exists(rom_path));
 
     const auto timeout = get_timeout("MUPEN64RR_ACCU64_TEST_TIMEOUT_SECONDS", std::chrono::seconds(180));
-    apply_accuracy_settings(fixture, settings);
+    configuration.apply_settings(fixture.cfg);
 
-    // The suite takes several minutes of emulated time, so it only runs at the highest speed.
-    const auto name = std::string(mode.name) + ", " + settings.name;
+    const auto name = configuration.name();
     std::fprintf(stderr, "[accu64] Running %s\n", name.c_str());
     std::fflush(stderr);
-    const auto result = fixture.run_rom_until(
-        rom_path, mode.core_type, Core::CoreSpeedMode::UltraFastForward, accu64_end_marker, true, timeout, "accu64");
+    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type, configuration.speed.speed_mode,
+        accu64_end_marker, true, timeout, "accu64");
     INFO("Configuration: " << name);
     INFO("Output:\n" << result.output);
     INFO("Logs:\n" << fixture.logs);
@@ -893,26 +883,48 @@ static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
     CHECK(summary->failed == 0);
 }
 
-#define ACCU64_TEST_CASES(name, mode)                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (legacy settings)", "[system][accu64]")              \
-    {                                                                                                                  \
-        run_accu64_suite(*this, mode, kLegacySettings);                                                                \
-    }                                                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (accurate settings)", "[system][accu64]")            \
-    {                                                                                                                  \
-        run_accu64_suite(*this, mode, kAccurateSettings);                                                              \
-    }                                                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (float crash settings)", "[system][accu64]")         \
-    {                                                                                                                  \
-        run_accu64_suite(*this, mode, kFloatCrashSettings);                                                            \
-    }                                                                                                                  \
-    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (WiiVC settings)", "[system][accu64]")               \
-    {                                                                                                                  \
-        run_accu64_suite(*this, mode, kWiiVcSettings);                                                                 \
+namespace
+{
+using SuiteFunction = void (*)(HeadlessCoreFixture &, const SuiteConfiguration &);
+
+class SuiteInvoker : public Catch::ITestInvoker
+{
+  public:
+    SuiteInvoker(SuiteFunction function, const SuiteConfiguration &configuration)
+        : m_function(function), m_configuration(configuration)
+    {
     }
 
-ACCU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
-ACCU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
-#if defined(MUPEN64RR_ENABLE_DYNAREC)
-ACCU64_TEST_CASES(DYNAREC_NAME, kCoreModes[2])
-#endif
+    void invoke() const override
+    {
+        HeadlessCoreFixture fixture;
+        m_function(fixture, m_configuration);
+    }
+
+  private:
+    SuiteFunction m_function;
+    SuiteConfiguration m_configuration;
+};
+
+// Registers a test case for every configuration, so that they can run in parallel processes.
+bool register_suite(const std::string &name, const std::string &tags, SuiteFunction function)
+{
+    for (const auto &core : kCoreModes)
+    {
+        for (const auto &speed : kSpeedModes)
+        {
+            for (uint32_t settings = 0; settings < kSyncSettingCombinations; ++settings)
+            {
+                const SuiteConfiguration configuration{core, speed, settings};
+                const auto test_name = name + " suite: " + configuration.name();
+                REGISTER_TEST_CASE(Catch::Detail::make_unique<SuiteInvoker>(function, configuration), test_name, tags);
+            }
+        }
+    }
+    return true;
+}
+
+[[maybe_unused]] const bool nemu64_registered =
+    register_suite("nemu64-test", "[system][nemu64-test]", run_nemu64_suite);
+[[maybe_unused]] const bool accu64_registered = register_suite("accu64", "[system][accu64]", run_accu64_suite);
+} // namespace

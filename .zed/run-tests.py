@@ -5,9 +5,9 @@
 #
 
 """
-Runs the core tests. Every configuration (core and accuracy settings) of the nemu64 and Accu64 suites gets its own
-process, and they all run in parallel with the remaining tests. With arguments, runs a single process and passes them on
-to it.
+Runs the core tests. The nemu64 and Accu64 suites run with every combination of core, speed mode and sync settings. Each
+combination gets its own process, and they run in parallel with each other and with the remaining tests. With arguments,
+runs a single process and passes them on to it.
 """
 
 import os
@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = Path("build/test/out")
 LOG_DIR = Path("build/test/logs")
+MAX_PARALLEL_RUNS = 8
 
 USE_COLOR = "NO_COLOR" not in os.environ and sys.stdout.isatty()
 BOLD, DIM, RED, GREEN, YELLOW = "1", "2", "31", "32", "33"
@@ -35,10 +36,18 @@ class Suite:
     tag: str
     rom_env: str
     rom_path: str
-    # Matches the summary that the tests print for each run.
-    summary: re.Pattern
-    columns: list[str]
+    # Matches the results in the summary that the tests print.
+    results: str
+    # The results to show in the tables.
+    shown: list[str]
 
+    def parse_summary(self, message: str) -> re.Match | None:
+        return re.fullmatch(rf"{CONFIGURATION} finished with {self.results}", message)
+
+
+# Matches the name of a configuration, e.g. "Pure Interpreter in Normal with WiiVC + float crashes".
+CONFIGURATION = r"(?P<core>.+) in (?P<speed>\w+) with (?P<settings>.+)"
+NO_SETTINGS = "all settings off"
 
 SUITES = [
     Suite(
@@ -46,22 +55,16 @@ SUITES = [
         tag="nemu64-test",
         rom_env="MUPEN64RR_NEMU64_TEST_ROM",
         rom_path="tools/roms/nemu64_test.z64",
-        summary=re.compile(
-            r"(?P<core>.+), (?P<settings>.+) settings \((?P<speed>.+)\) finished with "
-            r"(?P<total>\d+) tests and (?P<failed>\d+) failures"
-        ),
-        columns=["Core", "Settings", "Speed", "Passed", "Failed", "Pass rate"],
+        results=r"(?P<total>\d+) tests and (?P<failed>\d+) failures",
+        shown=["passed", "failed"],
     ),
     Suite(
         title="Accu64",
         tag="accu64",
         rom_env="MUPEN64RR_ACCU64_TEST_ROM",
         rom_path="tools/roms/accu64.z64",
-        summary=re.compile(
-            r"(?P<core>.+), (?P<settings>.+) settings finished with "
-            r"(?P<passed>\d+) passed, (?P<failed>\d+) failed and (?P<skipped>\d+) skipped tests"
-        ),
-        columns=["Core", "Settings", "Passed", "Failed", "Skipped", "Pass rate"],
+        results=r"(?P<passed>\d+) passed, (?P<failed>\d+) failed and (?P<skipped>\d+) skipped tests",
+        shown=["passed", "failed", "skipped"],
     ),
 ]
 
@@ -79,6 +82,10 @@ class Run:
     @property
     def log(self) -> Path:
         return LOG_DIR / (re.sub(r"[^0-9A-Za-z]+", "_", self.name).strip("_") + ".txt")
+
+    @property
+    def summary(self) -> re.Match | None:
+        return next(filter(None, map(self.suite.parse_summary, self.messages)), None)
 
     @property
     def failed(self) -> bool:
@@ -135,8 +142,8 @@ def list_tests(command: list[str], suite: Suite) -> list[str]:
 
 
 def run_all(runs: list[Run], command: list[str]):
-    "Starts as many runs at once as there are CPUs, waits for all of them to finish, and shows the progress."
-    limit = os.cpu_count() or 1
+    "Starts up to MAX_PARALLEL_RUNS runs at once, waits for all of them to finish, and shows the progress."
+    limit = min(MAX_PARALLEL_RUNS, os.cpu_count() or 1)
     waiting = list(runs)
     start = time.monotonic()
     done = 0
@@ -166,17 +173,13 @@ def run_all(runs: list[Run], command: list[str]):
 def print_table(title: str, columns: list[str], rows: list[list[tuple[str, ...]]]):
     "Prints a table. Every cell consists of its text, followed by its colors."
     widths = [max(len(cell[0]) for cell in column) for column in zip([(name,) for name in columns], *rows)]
-    text_columns = {"Core", "Settings", "Speed"}
 
     def border(left: str, middle: str, right: str) -> str:
         return paint(left + middle.join("─" * (width + 2) for width in widths) + right, DIM)
 
     def line(cells: list[tuple[str, ...]]) -> str:
         separator = paint("│", DIM)
-        padded = []
-        for name, width, (text, *codes) in zip(columns, widths, cells):
-            text = text.ljust(width) if name in text_columns else text.rjust(width)
-            padded.append(f" {paint(text, *codes)} ")
+        padded = [f" {paint(text.center(width), *codes)} " for width, (text, *codes) in zip(widths, cells)]
         return separator + separator.join(padded) + separator
 
     print(f"\n{paint(title, BOLD)}")
@@ -188,21 +191,41 @@ def print_table(title: str, columns: list[str], rows: list[list[tuple[str, ...]]
     print(border("└", "┴", "┘"))
 
 
-def result_row(suite: Suite, match: re.Match) -> list[tuple[str, ...]]:
-    values = match.groupdict()
-    failed = int(values["failed"])
-    passed = int(values["passed"]) if "passed" in values else int(values["total"]) - failed
-    rate = 100 * passed / max(passed + failed, 1)
-    cells = {
-        "Core": (values["core"],),
-        "Settings": (values["settings"],),
-        "Speed": (values.get("speed", ""),),
-        "Passed": (str(passed), GREEN),
-        "Failed": (str(failed), RED if failed else GREEN),
-        "Skipped": (values.get("skipped", ""), DIM),
-        "Pass rate": (f"{rate:.1f}%", GREEN if not failed else YELLOW),
-    }
-    return [cells[column] for column in suite.columns]
+def print_suite_tables(suite: Suite, runs: list[Run]):
+    "Prints a table for every core, with a row for every combination of settings and a column for every speed mode."
+    # Results by core, settings and speed mode. A run without a summary has no result.
+    results: dict[str, dict[tuple[str, ...], dict[str, str | None]]] = {}
+    speeds: list[str] = []
+    settings: list[str] = []
+    for run in runs:
+        configuration = re.fullmatch(rf".+ suite: {CONFIGURATION}", run.name)
+        names = configuration["settings"]
+        enabled = () if names == NO_SETTINGS else tuple(names.split(" + "))
+        settings += [name for name in enabled if name not in settings]
+        if configuration["speed"] not in speeds:
+            speeds.append(configuration["speed"])
+
+        text = None
+        if run.summary:
+            values = run.summary.groupdict()
+            values.setdefault("passed", str(int(values.get("total", 0)) - int(values["failed"])))
+            text = " / ".join(values[name] for name in suite.shown)
+        results.setdefault(configuration["core"], {}).setdefault(enabled, {})[configuration["speed"]] = text
+
+    for core, by_settings in results.items():
+        # Highlight the results that differ from those with all settings off.
+        baseline = by_settings.get((), {}).get(speeds[0])
+        rows = []
+        for enabled, by_speed in by_settings.items():
+            row = [("on", GREEN) if name in enabled else ("-", DIM) for name in settings]
+            for speed in speeds:
+                text = by_speed.get(speed)
+                if text is None:
+                    row.append(("no result", BOLD, RED))
+                else:
+                    row.append((text, YELLOW) if text != baseline else (text,))
+            rows.append(row)
+        print_table(f"{suite.title}, {core} ({' / '.join(suite.shown)})", settings + speeds, rows)
 
 
 def print_results(runs: list[Run]) -> bool:
@@ -214,17 +237,9 @@ def print_results(runs: list[Run]) -> bool:
             sys.stdout.buffer.write(run.log.read_bytes().replace(b"\r\n", b"\n"))
             sys.stdout.flush()
 
-    incomplete = []
     for suite in SUITES:
-        rows = []
-        for run in (run for run in runs if run.suite is suite):
-            matches = [match for match in map(suite.summary.fullmatch, run.messages) if match]
-            rows += [result_row(suite, match) for match in matches]
-            started = sum(message.startswith("Running ") for message in run.messages)
-            if not matches or len(matches) < started:
-                incomplete.append(run)
-        if rows:
-            print_table(suite.title, suite.columns, rows)
+        print_suite_tables(suite, [run for run in runs if run.suite is suite])
+    incomplete = [run for run in runs if run.suite and not run.summary]
 
     print()
     for run in incomplete:
