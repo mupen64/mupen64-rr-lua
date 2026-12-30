@@ -5,17 +5,20 @@ Full contribution rules live in `CONTRIBUTING.md`; this file is a quick brief fo
 
 ## Build
 
-- If the user already has a CMake configuration loaded and hasn't specified otherwise, don't reconfigure, just build.
+Prefer to use the commands from the zed tasks at `.zed/tasks.json`.
+
+If the user already has a CMake configuration loaded and hasn't specified otherwise, don't reconfigure, just build.
+
 - CMake + Ninja + clang. Use a configure preset from `CMakePresets.json`, then build:
   - Linux (core + Qt frontend): `cmake --preset sys-linux && cmake --build build`
-  - Windows (core + Win32 frontend): `vcpkg-win64-x64` (run from a Visual Studio developer console)
+  - Windows (core + Win32 frontend): `vcpkg-win64-x64` (run from a Visual Studio developer console). Use the mingw preset(s) on Linux.
   - Release variants: append `-release` to the preset name.
 - The emulator distributed to end users is the Windows build (core + Win32 frontend). The Qt frontend should compile on all platforms but lacks packaging infrastructure, so it cannot be tested by end users yet.
 - GUI frontends are gated by options: `MUPEN64RR_BUILD_WIN32` (default on Windows) and `MUPEN64RR_BUILD_QT6` (default on Linux). Other options are documented at the top of the root `CMakeLists.txt`.
 
 ## Test
 
-- `ctest --test-dir build` runs the core tests (`src/Core.Tests`) and VCR tests. Also run the nemu64 tests.
+- `ctest --test-dir build` runs the core tests (`src/Core.Tests`).
 - Automatic Lua tests: `src/Lua/tests.lua`. Manual Lua tests: `src/Lua/manual/*.lua`.
 - Before merging, see the merge/release checklist in `CONTRIBUTING.md` (format, core tests, Lua tests, docs).
 
