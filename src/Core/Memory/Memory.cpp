@@ -1052,7 +1052,8 @@ void update_SP()
     {
         // COMPAT: A task is always treated as finished once the RSP plugin returns, and the SP interrupt is always
         // scheduled. mupen64plus instead resumes tasks that returned without halting, and only schedules the interrupt
-        // if the plugin raised it. Changing this would alter interrupt timing, which might desync existing movies.
+        // if the plugin raised it. SM64 goes through here for every graphics and audio task, so changing this might
+        // desync existing movies, depending on the RSP plugin.
         // (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/rsp/rsp_core.c#L386-L399)
         const uint32_t broke_flag = R4300::g_state.sp_register.broke << 1;
         int32_t save_pc = R4300::g_state.rsp_register.rsp_pc & ~0xFFF;
@@ -2849,7 +2850,8 @@ static bool is_rom_write_pending()
     auto &memory = R4300::g_state.memory;
     if (!memory.rom_write_pending) return false;
     // COMPAT: The boot ROM copies this timing from the ROM header to the PI_BSD_DOM1 registers, but ours are 0 at boot.
-    // Games can read them, so initializing them might desync existing movies. Use the header directly instead.
+    // The N64 versions of SM64 never read them, but newer libultra versions skip some writes depending on their values.
+    // Initializing them might desync movies of games and hacks using those, so use the header directly instead.
     // (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/pif/bootrom_hle.c#L109-L116)
     const uint32_t config = *(uint32_t *)R4300::g_state.rom.data;
     const uint32_t latency = config & 0xFF;
@@ -3348,8 +3350,8 @@ void read_rom()
 }
 
 // COMPAT: On hardware, byte and halfword reads from the second halfword of a ROM word return data from the following
-// halfword (address + 2). Reproducing this would change what games and ROM hacks read, which might break them or desync
-// existing movies.
+// halfword (address + 2). SM64 and its decomp hacks only read the ROM using DMAs and whole words, but binary hacks that
+// were only tested on emulators might rely on this.
 void read_romb()
 {
     if (take_pending_rom_write())
