@@ -14,10 +14,28 @@
 
 namespace Core::Exception
 {
+// NOTE: SM64 and HackerSM64 never enable 64-bit addressing. Their libultra also uses the same handler for both refill
+// vectors.
+static bool uses_64bit_addressing()
+{
+    const uint32_t status = R4300::Status();
+    if (status & 0x6u) return status & 0x80u; // EXL or ERL force kernel mode
+    switch ((status >> 3) & 3u)               // KSU
+    {
+    case 0: // kernel
+        return status & 0x80u;
+    case 1: // supervisor
+        return status & 0x40u;
+    default: // user
+        return status & 0x20u;
+    }
+}
+
 static uint32_t exception_vector(bool tlb_refill)
 {
     const uint32_t base = (R4300::Status() & (1u << 22)) ? 0xBFC00200u : 0x80000000u; // Status.BEV
-    return tlb_refill ? base : (base + 0x180u);
+    if (!tlb_refill) return base + 0x180u;
+    return uses_64bit_addressing() ? base + 0x80u : base;
 }
 
 static void set_bad_address_regs(uint32_t address)
