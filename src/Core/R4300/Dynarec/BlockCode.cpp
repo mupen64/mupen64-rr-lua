@@ -228,6 +228,20 @@ static std::vector<R4300::InstructionOpcode> decode_fragment()
     return opcodes;
 }
 
+CompileInputs compile_inputs(
+    const R4300::precomp_block &block, const int32_t *source, const R4300::CompiledRange &range)
+{
+    return {
+        .start = range.start,
+        .end = range.end,
+        .ends_block = range.ends_block,
+        .can_leave_page = R4300::can_leave_page(block),
+        .code_end = block.code_end,
+        .settings = CompileSettings::current(),
+        .words{source + range.start, source + range.end + 1},
+    };
+}
+
 // Compiles one of the block's ranges.
 static void compile_range(R4300::precomp_block &block, const int32_t *source, size_t range_index, bool restored)
 {
@@ -292,6 +306,12 @@ static void compile_range(R4300::precomp_block &block, const int32_t *source, si
 void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
 {
     block.ranges.push_back({start, end, ends_block, block.code_end, nullptr});
+    if (reuse_fragment(block, compile_inputs(block, source, block.ranges.back())))
+    {
+        g_params->log_trace(std::format("[Dynarec] reused block={:#010x} entry={:#010x} guest_slots={}", block.start,
+            static_cast<uint32_t>(block.start) + start * 4, end - start));
+        return;
+    }
     compile_range(block, source, block.ranges.size() - 1, false);
 }
 

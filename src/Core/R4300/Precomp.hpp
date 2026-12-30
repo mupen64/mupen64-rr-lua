@@ -7,6 +7,7 @@
 #pragma once
 
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -93,6 +94,14 @@ struct CompiledRange
     [[nodiscard]] int32_t slot_end() const { return end + (ends_block ? block_end_slots : 0); }
 };
 
+/** Code that has to be compared with memory before it can be used again. Only used by the dynarec. */
+struct OutdatedFragment
+{
+    // Hash of the fragment's inputs.
+    size_t hash;
+    Dynarec::CodeFragment *fragment;
+};
+
 /**
  * The code of a page. Code that runs into the following pages gets compiled as a part of the block it started in, so
  * the instructions there can exist in multiple blocks. Changing a page therefore also invalidates the blocks that run
@@ -104,6 +113,9 @@ struct precomp_block
     precomp_instr *block;
     // The compiled ranges, with the newest last. Only used by the dynarec.
     std::vector<CompiledRange> ranges;
+    // Code from before the block has been reinitialized, with the newest last. It gets reused if it turns out that
+    // nothing it depends on has changed. Only used by the dynarec.
+    std::vector<OutdatedFragment> outdated;
     // The instructions that the block can be entered at without interpreting them, even if their code has expired. Only
     // used by the dynarec.
     std::bitset<max_block_slots + block_end_slots> compiled;

@@ -10,6 +10,7 @@
 #include <Core.hpp>
 #include <R4300/Dynarec/Assembler.hpp>
 #include <R4300/Precomp.hpp>
+#include <R4300/R4300.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 
 #include <algorithm>
@@ -19,9 +20,13 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <functional>
+#include <iterator>
 #include <ranges>
 #include <span>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 namespace Core::Dynarec
 {
@@ -93,15 +98,36 @@ void link_fragment(CodeFragment &fragment, bool restored)
     }
 }
 
+// Makes a fragment the newest code of its range.
+void activate(CodeFragment &fragment, bool restored)
+{
+    auto &page = *fragment.page;
+    auto &range = page.ranges[fragment.range];
+    range.fragment = &fragment;
+    for (int32_t i = range.start; i < range.slot_end(); ++i) page.compiled.set(static_cast<size_t>(i));
+    link_fragment(fragment, restored);
+    // Cached targets can be older code for the same instructions.
+    invalidate_jump_cache();
+}
+
 // Removes the oldest fragments.
 void expire(size_t count)
 {
     if (!count) return;
+    std::vector<R4300::precomp_block *> outdated_pages;
     for (auto &fragment : g_fragments | std::views::take(count))
     {
         fragment.expiring = true;
-        if (fragment.page) fragment.page->ranges[fragment.range].fragment = nullptr;
+        if (fragment.page)
+            fragment.page->ranges[fragment.range].fragment = nullptr;
+        else
+            outdated_pages.push_back(fragment.owner);
     }
+    std::ranges::sort(outdated_pages);
+    const auto duplicates = std::ranges::unique(outdated_pages);
+    outdated_pages.erase(duplicates.begin(), duplicates.end());
+    for (auto *page : outdated_pages)
+        std::erase_if(page->outdated, [](const auto &outdated) { return outdated.fragment->expiring; });
     // Retired fragments can jump into each other as well, so this can't just look at the pages of the expired ones.
     for (auto &fragment : g_fragments | std::views::drop(count))
         for (auto &jump : fragment.jumps)
@@ -143,6 +169,27 @@ size_t make_room(size_t size)
 }
 } // namespace
 
+CompileSettings CompileSettings::current()
+{
+    const auto &cfg = *g_params->cfg;
+    return {
+        .compiled_jumps = cfg.is_compiled_jump_enabled != 0,
+        .float_exceptions = cfg.float_exception_emulation != 0,
+        .c_eq_s_nan_accurate = cfg.c_eq_s_nan_accurate != 0,
+        .wii_vc = cfg.wii_vc_emulation != 0,
+        .fast_memory = R4300::g_state.fast_memory,
+        .tracelog = g_ctx.tl_active && g_ctx.tl_active(),
+        .interpcore = R4300::g_state.interpcore != 0,
+    };
+}
+
+size_t CompileInputs::hash() const
+{
+    // The rest rarely differs, and gets compared anyway.
+    const std::string_view bytes{reinterpret_cast<const char *>(words.data()), words.size() * sizeof(words[0])};
+    return std::hash<std::string_view>{}(bytes) ^ static_cast<size_t>(start);
+}
+
 const CodeFragment &insert_fragment(CodeFragment &&fragment, std::span<const unsigned char> code, bool restored)
 {
     if (!g_cache)
@@ -162,15 +209,27 @@ const CodeFragment &insert_fragment(CodeFragment &&fragment, std::span<const uns
     auto &inserted = g_fragments.emplace_back(std::move(fragment));
     inserted.code = g_cache + offset;
     inserted.size = static_cast<uint32_t>(code.size());
-
-    auto &page = *inserted.page;
-    auto &range = page.ranges[inserted.range];
-    range.fragment = &inserted;
-    for (int32_t i = range.start; i < range.slot_end(); ++i) page.compiled.set(static_cast<size_t>(i));
-    link_fragment(inserted, restored);
-    // Cached targets can be older code for the same instructions.
-    invalidate_jump_cache();
+    inserted.owner = inserted.page;
+    inserted.hash = inserted.inputs.hash();
+    activate(inserted, restored);
     return inserted;
+}
+
+bool reuse_fragment(R4300::precomp_block &page, const CompileInputs &inputs)
+{
+    if (page.outdated.empty()) return false;
+    const auto hash = inputs.hash();
+    const auto newest_first = page.outdated | std::views::reverse;
+    const auto found = std::ranges::find_if(newest_first,
+        [&](const auto &outdated) { return outdated.hash == hash && outdated.fragment->inputs == inputs; });
+    if (found == newest_first.end()) return false;
+
+    auto &fragment = *found->fragment;
+    page.outdated.erase(std::next(found).base());
+    fragment.page = &page;
+    fragment.range = page.ranges.size() - 1;
+    activate(fragment, false);
+    return true;
 }
 
 const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr)
@@ -183,7 +242,11 @@ const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr)
 void retire_fragments(R4300::precomp_block &page)
 {
     for (const auto &range : page.ranges)
-        if (range.fragment) range.fragment->page = nullptr;
+    {
+        if (!range.fragment) continue;
+        range.fragment->page = nullptr;
+        page.outdated.push_back({range.fragment->hash, range.fragment});
+    }
     page.ranges.clear();
     page.compiled.reset();
     page.redirected = false;
@@ -221,7 +284,10 @@ void reset_code_cache(size_t size)
 {
     invalidate_jump_cache();
     for (const auto &fragment : g_fragments)
+    {
         if (fragment.page) fragment.page->ranges[fragment.range].fragment = nullptr;
+        fragment.owner->outdated.clear();
+    }
     g_fragments.clear();
     if (g_cache) Alloc::free_exec(g_cache);
     g_cache = nullptr;

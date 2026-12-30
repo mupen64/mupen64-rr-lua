@@ -128,6 +128,7 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
     }
 
     CodeFragment fragment{.page = &block, .range = range, .start = start};
+    fragment.inputs = compile_inputs(block, g_fragment.source, block.ranges[range]);
     fragment.entry_points.resize(entries.size());
 
     // Code can only be entered at any instruction once the registers that it expects have been loaded.
