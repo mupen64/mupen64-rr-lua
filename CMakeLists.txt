@@ -287,6 +287,12 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i[346]86|x86_64|AMD64|amd64|x64)$" AND 
     add_compile_options(-msse4.1)
 endif()
 
+# By default, GCC runs its garbage collector many times per file, which takes over 10% of the compile time in
+# template-heavy files. Let the heap grow to 1 GiB before collecting. This doesn't affect the generated code.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:--param=ggc-min-heapsize=1048576>")
+endif()
+
 # define _DEBUG for debug builds
 add_compile_definitions("$<$<CONFIG:Debug>:_DEBUG>")
 
