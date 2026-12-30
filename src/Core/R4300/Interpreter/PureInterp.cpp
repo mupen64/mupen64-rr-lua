@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <type_traits>
 
 namespace Core::PureInterp
@@ -315,27 +316,33 @@ void MULTU(uint32_t op)
     write_hi_lo(word(result >> 32), word(result));
 }
 
-void DIV(uint32_t op)
+template <typename Integer> void divide_op(uint32_t op)
 {
-    const auto a = static_cast<int32_t>(cpu.reg[rs(op)]);
-    const auto b = static_cast<int32_t>(cpu.reg[rt(op)]);
+    // 32-bit results are always sign-extended.
+    using Result = std::make_signed_t<Integer>;
+    const auto a = static_cast<Integer>(cpu.reg[rs(op)]);
+    const auto b = static_cast<Integer>(cpu.reg[rt(op)]);
     if (b == 0)
-        write_hi_lo(a, a < 0 ? 1 : -1);
-    else if (a == INT32_MIN && b == -1)
-        write_hi_lo(0, INT32_MIN);
-    else
-        write_hi_lo(a % b, a / b);
+    {
+        write_hi_lo(static_cast<Result>(a), std::is_signed_v<Integer> && a < 0 ? 1 : -1);
+        return;
+    }
+    if constexpr (std::is_signed_v<Integer>)
+    {
+        // The result doesn't fit, and the host would raise an exception.
+        if (a == std::numeric_limits<Integer>::min() && b == -1)
+        {
+            write_hi_lo(0, a);
+            return;
+        }
+    }
+    write_hi_lo(static_cast<Result>(a % b), static_cast<Result>(a / b));
 }
 
-void DIVU(uint32_t op)
-{
-    const auto a = static_cast<uint32_t>(cpu.reg[rs(op)]);
-    const auto b = static_cast<uint32_t>(cpu.reg[rt(op)]);
-    if (b == 0)
-        write_hi_lo(word(a), -1);
-    else
-        write_hi_lo(word(a % b), word(a / b));
-}
+constexpr Handler DIV = divide_op<int32_t>;
+constexpr Handler DIVU = divide_op<uint32_t>;
+constexpr Handler DDIV = divide_op<int64_t>;
+constexpr Handler DDIVU = divide_op<uint64_t>;
 
 uint64_t multiply_high(uint64_t a, uint64_t b)
 {
@@ -358,26 +365,6 @@ void DMULTU(uint32_t op)
 {
     const uint64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
     write_hi_lo(multiply_high(a, b), a * b);
-}
-
-void DDIV(uint32_t op)
-{
-    const int64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
-    if (b == 0)
-        write_hi_lo(a, a < 0 ? 1 : -1);
-    else if (a == INT64_MIN && b == -1)
-        write_hi_lo(0, INT64_MIN);
-    else
-        write_hi_lo(a % b, a / b);
-}
-
-void DDIVU(uint32_t op)
-{
-    const uint64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
-    if (b == 0)
-        write_hi_lo(a, -1);
-    else
-        write_hi_lo(a % b, a / b);
 }
 
 constexpr uint32_t cop1_condition = 1u << 23;
