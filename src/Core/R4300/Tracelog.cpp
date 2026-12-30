@@ -14,7 +14,6 @@
 #include <filesystem>
 
 #include "Disasm.hpp"
-#include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
 #include <R4300/Precomp.hpp>
 #include "R4300/BlockCache.hpp"
@@ -295,15 +294,15 @@ void log(uint32_t pc, uint32_t w)
     write_buf();
 }
 
-void log_pure()
+void log_pure(uint32_t address, uint32_t op)
 {
     if (!g_tracelogi.use_binary)
     {
-        log(PureInterp::g_state.address, R4300::g_state.vr_op);
+        log(address, op);
     }
     else
     {
-        log_bin(PureInterp::g_state.address, R4300::g_state.vr_op);
+        log_bin(address, op);
     }
 }
 

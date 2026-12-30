@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <filesystem>
 
 namespace Core::Tracelog
@@ -19,7 +20,7 @@ void log_interp_ops();
 /**
  * \brief Logs a pure interp instruction
  */
-void log_pure();
+void log_pure(uint32_t address, uint32_t op);
 
 inline std::atomic<bool> g_active{};
 
