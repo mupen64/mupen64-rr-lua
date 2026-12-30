@@ -289,15 +289,6 @@ void BREAK(uint32_t)
     raise_exception(9);
 }
 
-void SYNC(uint32_t)
-{
-#ifdef LUA_BREAKPOINTSYNC_PURE
-    LuaBreakpointSyncPure();
-#else
-    g_state.address += 4;
-#endif
-}
-
 void MFHI(uint32_t op)
 {
     write_reg(rd(op), cpu.hi);
@@ -560,9 +551,9 @@ void JALR(uint32_t op)
 }
 
 constexpr Handler interp_special[64] = {SLL, NI, SRL, SRA, SLLV, NI, SRLV, SRAV, JR, JALR, NI, NI, SYSCALL, BREAK, NI,
-    SYNC, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV, DDIVU, ADD,
-    ADDU, SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, TGE, TGEU, TLT, TLTU, TEQ, NI, TNE,
-    NI, DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
+    NOP, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV, DDIVU, ADD, ADDU,
+    SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, TGE, TGEU, TLT, TLTU, TEQ, NI, TNE, NI,
+    DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
 
 constexpr Handler interp_regimm[32] = {BLTZ, BGEZ, BLTZL, BGEZL, NI, NI, NI, NI, TGEI, TGEIU, TLTI, TLTIU, TEQI, NI,
     TNEI, NI, BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
@@ -651,8 +642,6 @@ void MTC0(uint32_t op)
     case 0: // Index
         R4300::Index() = value & 0x8000003F;
         break;
-    case 1: // Random
-        break;
     case 2: // EntryLo0
         R4300::EntryLo0() = value & 0x3FFFFFFF;
         break;
@@ -668,8 +657,6 @@ void MTC0(uint32_t op)
     case 6: // Wired
         R4300::Wired() = value & R4300::cop0_wired_write_mask;
         R4300::Random() = 31;
-        break;
-    case 8: // BadVAddr
         break;
     case 9: // Count
         R4300::update_count();
@@ -722,8 +709,6 @@ void MTC0(uint32_t op)
     case 14: // EPC
         R4300::cop0_set_64(14, value);
         break;
-    case 15: // PRevID
-        break;
     case 16: // Config
         R4300::Config_cop0() =
             (R4300::Config_cop0() & ~R4300::cop0_config_write_mask) | (value & R4300::cop0_config_write_mask);
@@ -743,8 +728,6 @@ void MTC0(uint32_t op)
     case 26: // PErr
         R4300::PErr() = value & R4300::cop0_perr_write_mask;
         break;
-    case 27: // CacheErr
-        break;
     case 28: // TagLo
         R4300::TagLo() = value & 0x0FFFFFC0;
         break;
@@ -754,16 +737,8 @@ void MTC0(uint32_t op)
     case 30: // ErrorEPC
         R4300::cop0_set_64(30, value);
         break;
-    case 7: // Unused COP0 registers: writes only affect the latch
-    case 21:
-    case 22:
-    case 23:
-    case 24:
-    case 25:
-    case 31:
+    default: // The others are read-only or unused. Writes to them only affect the latch.
         break;
-    default:
-        R4300::critical_stop(std::format("Unknown mtc0 write to {}", rd(op)));
     }
     g_state.address += 4;
 }
