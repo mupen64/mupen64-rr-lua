@@ -230,6 +230,9 @@ uint32_t peek_count();
 void raise_cop_unusable(uint32_t cop);
 void raise_cop1_unusable();
 void raise_cop1_unimplemented();
+
+/** Raises a floating point exception if FCR31 has a cause bit that is enabled. Returns whether it did. */
+bool check_fcr31_exception();
 void raise_reserved_instruction();
 void critical_stop(std::string_view message = "Unknown error");
 

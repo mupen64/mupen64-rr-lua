@@ -1813,6 +1813,19 @@ void raise_cop1_unimplemented()
     Exception::exception_general();
 }
 
+// NOTE: SM64 and its decomp hacks never write cause bits themselves, except when restoring a thread that has already
+// crashed, so this can't affect them.
+bool check_fcr31_exception()
+{
+    constexpr uint32_t unimplemented = 1u << 5; // always enabled
+    const uint32_t cause = (g_state.FCR31 & fcr31_cause_mask) >> 12;
+    const uint32_t enabled = ((g_state.FCR31 >> 7) & 0x1Fu) | unimplemented;
+    if (!(cause & enabled)) return false;
+    Cause() = (Cause() & 0x8000FF00u) | (15u << 2); // ExcCode = FPE
+    Exception::exception_general();
+    return true;
+}
+
 void COP1_UNIMP()
 {
     if (check_cop1_unusable()) return;

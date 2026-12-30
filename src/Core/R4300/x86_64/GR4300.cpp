@@ -2894,6 +2894,17 @@ void emit_jump_cop1_unusable()
     a.ud2();
 }
 
+void emit_slow_path_call(uintptr_t function)
+{
+    write_back_registers_for_call();
+    emit_loop_call_sync_before();
+    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+    mov_reg64_imm64(x86::rax, function);
+    call_reg64(x86::rax);
+    reload_registers_after_call();
+    emit_loop_call_sync_after();
+}
+
 void emit_check_cop1_unusable()
 {
     auto &a = assembler();
@@ -2907,13 +2918,7 @@ void emit_check_cop1_unusable()
     a.je(slow);
     const SlowPath path{slow};
 
-    write_back_registers_for_call();
-    emit_loop_call_sync_before();
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
-    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(R4300::raise_cop1_unusable));
-    call_reg64(x86::rax);
-    reload_registers_after_call();
-    emit_loop_call_sync_after();
+    emit_slow_path_call(reinterpret_cast<uintptr_t>(R4300::raise_cop1_unusable));
 }
 
 // Works in R10 so that the destination is still intact if the result overflows.
@@ -2929,13 +2934,7 @@ static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand 
     a.jo(overflow);
     {
         const SlowPath path{overflow};
-        write_back_registers_for_call();
-        emit_loop_call_sync_before();
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Exception::integer_overflow_exception));
-        call_reg64(x86::rax);
-        reload_registers_after_call();
-        emit_loop_call_sync_after();
+        emit_slow_path_call(reinterpret_cast<uintptr_t>(Exception::integer_overflow_exception));
     }
     if (!write_result) return;
     if (is_64bit)

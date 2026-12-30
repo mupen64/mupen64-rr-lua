@@ -103,4 +103,6 @@ bool is_coalesced_interior_instruction(uint32_t addr);
 asmjit::x86::Mem indexed_mem(uintptr_t addr, const asmjit::x86::Gp &index, uint32_t size, uint32_t shift = 0,
     const asmjit::x86::Gp &scratch = asmjit::x86::r11);
 void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit);
+/** Calls a function from a slow path, keeping the cached registers intact. */
+void emit_slow_path_call(uintptr_t function);
 } // namespace Core::Dynarec

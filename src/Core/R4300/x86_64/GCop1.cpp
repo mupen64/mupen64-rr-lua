@@ -303,6 +303,12 @@ void emit_ctc1()
     a.or_(x86::r10d, x86::r9d);
     a.mov(state_mem(&g_scratch_mxcsr, 4), x86::r10d);
     a.ldmxcsr(state_mem(&g_scratch_mxcsr, 4));
+
+    a.test(state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(R4300::fcr31_cause_mask));
+    const auto slow = code_label();
+    a.jne(slow);
+    const SlowPath path{slow};
+    emit_slow_path_call(reinterpret_cast<uintptr_t>(R4300::check_fcr31_exception));
 #endif
 }
 

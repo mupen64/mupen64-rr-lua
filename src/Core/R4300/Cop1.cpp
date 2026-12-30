@@ -89,6 +89,7 @@ void CTC1()
     set_rounding();
     // if ((FCR31 >> 7) & 0x1F) g_core->log_info("FPU Exception enabled : {:#06x}",
     //				   (int32_t)((FCR31 >> 7) & 0x1F));
+    if (rfs() == 31 && check_fcr31_exception()) return;
     g_state.PC++;
 }
 
