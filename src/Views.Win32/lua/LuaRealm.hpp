@@ -31,9 +31,6 @@ using LuaPrintFn = std::function<void(const LuaRealm *env, const std::string &te
 class LuaRealm : public std::enable_shared_from_this<LuaRealm>
 {
   private:
-    // Declared first so references held by the realm are destroyed before their state.
-    sol::state m_l;
-    std::unordered_map<uint8_t, std::vector<std::shared_ptr<sol::main_protected_function>>> m_handlers;
     friend class LuaRealmManager;
     std::filesystem::path m_path;
     bool m_started{};
@@ -77,6 +74,14 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
     LuaRenderer &current_renderer() { return active_renderer ? *active_renderer : renderer; }
     std::unique_ptr<LuaWindow> main_window;
     std::vector<std::unique_ptr<LuaWindow>> windows;
+
+  private:
+    // Closing the state runs the script's finalizers, which can still access the windows and renderer above.
+    // All references into the state must be declared below it so that they are released before it is closed.
+    sol::state m_l;
+    std::unordered_map<uint8_t, std::vector<std::shared_ptr<sol::main_protected_function>>> m_handlers;
+
+  public:
     using Callback = std::shared_ptr<sol::main_protected_function>;
     struct ActionRegistration
     {
