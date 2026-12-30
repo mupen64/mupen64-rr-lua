@@ -12,10 +12,13 @@
 
 #include <asmjit/x86.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <string_view>
+#include <utility>
 
 namespace Core::Dynarec
 {
@@ -194,6 +197,80 @@ void emit_register_loads(const RegisterMap &registers)
 {
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
         if (registers.values[slot] != value_none) emit_load(slot, registers.values[slot]);
+}
+
+static void emit_move(int32_t to, int32_t from)
+{
+    if (to < gpr_slot_count)
+        assembler().mov(gpr_host(to), gpr_host(from));
+    else
+        assembler().movaps(xmm_host(to), xmm_host(from));
+}
+
+static void emit_swap(int32_t first, int32_t second)
+{
+    auto &a = assembler();
+    if (first < gpr_slot_count)
+    {
+        a.xchg(gpr_host(first), gpr_host(second));
+        return;
+    }
+    a.movaps(x86::xmm0, xmm_host(first));
+    a.movaps(xmm_host(first), xmm_host(second));
+    a.movaps(xmm_host(second), x86::xmm0);
+}
+
+void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
+{
+    set_current_registers(from);
+    // This has to come first, since loads can read an FPR that is a part of a modified one.
+    uint32_t stores = 0;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+    {
+        if (!(from.dirty & (uint32_t{1} << slot))) continue;
+        const auto target = to.find(from.values[slot]);
+        if (target < 0 || !(to.dirty & (uint32_t{1} << target))) stores |= uint32_t{1} << slot;
+    }
+    emit_stores(stores);
+
+    // The slots that still have to be moved into each slot, or -1.
+    std::array<int32_t, register_slot_count> sources;
+    uint32_t loads = 0;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+    {
+        const auto value = to.values[slot];
+        sources[slot] = value == value_none ? -1 : from.find(value);
+        if (value != value_none && sources[slot] < 0) loads |= uint32_t{1} << slot;
+        if (sources[slot] == slot) sources[slot] = -1;
+    }
+    while (true)
+    {
+        const auto is_pending = [](int32_t source) { return source >= 0; };
+        const auto pending = std::ranges::find_if(sources, is_pending);
+        if (pending == sources.end()) break;
+
+        // Start with slots whose own value isn't needed anymore. If there are none, the moves form a cycle.
+        auto slot = static_cast<int32_t>(pending - sources.begin());
+        bool is_cycle = true;
+        for (int32_t i = 0; i < register_slot_count && is_cycle; ++i)
+        {
+            if (sources[i] < 0 || std::ranges::contains(sources, i)) continue;
+            slot = i;
+            is_cycle = false;
+        }
+        const auto source = std::exchange(sources[slot], -1);
+        if (!is_cycle)
+        {
+            emit_move(slot, source);
+            continue;
+        }
+        emit_swap(slot, source);
+        std::ranges::replace(sources, slot, source);
+        if (sources[source] == source) sources[source] = -1;
+    }
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        if (loads & (uint32_t{1} << slot)) emit_load(slot, to.values[slot]);
+    set_current_registers(to);
 }
 
 void write_back_registers_for_call()

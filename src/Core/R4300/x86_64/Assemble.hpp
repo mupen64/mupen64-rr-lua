@@ -72,6 +72,12 @@ void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void emit_set_pc(uint32_t addr);
 void emit_set_pc(const asmjit::x86::Gp &addr);
 void jmp(uint32_t mi_addr);
+/**
+ * Emits a jump inside of the page that keeps the current registers, which don't have to be written back. If `is_loop`
+ * is set, it stays in the fragment even if that's outdated, and can_keep_registers() has to be true for its target.
+ */
+void jmp_with_registers(uint32_t mi_addr, bool is_loop = false);
+void je_with_registers(uint32_t mi_addr, bool is_loop = false);
 void je_loop_body(uint32_t offset);
 void jmp_loop_body(uint32_t offset);
 void emit_register_jump(bool returns_via_ra);

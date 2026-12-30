@@ -22,9 +22,9 @@ void init_jumps()
     jump_entries.clear();
 }
 
-void add_jump(uint32_t pc_addr, uint32_t mi_addr)
+DynarecJump &add_jump(uint32_t pc_addr, uint32_t mi_addr)
 {
-    jump_entries.push_back({mi_addr, pc_addr, 0, nullptr});
+    return jump_entries.emplace_back(DynarecJump{.mi_addr = mi_addr, .pc_addr = pc_addr});
 }
 
 std::span<DynarecJump> jumps()

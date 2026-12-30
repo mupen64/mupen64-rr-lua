@@ -80,6 +80,17 @@ void emit_fin_block()
     assembler().ud2();
 }
 
+// Emits the code in front of an instruction that makes sure that COP1 is usable. All registers have to be clean.
+static void emit_cop1_entry_check(uint32_t addr)
+{
+    const auto usable = code_label();
+    emit_cop1_usable_test();
+    assembler().short_().jne(usable);
+    emit_set_pc(addr);
+    emit_jump_cop1_unusable();
+    bind(usable);
+}
+
 void finalize_code(R4300::precomp_block &block, size_t range, std::span<RegisterMap> entries, bool restored)
 {
     const auto start = g_fragment.start;
@@ -111,10 +122,55 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
     std::vector<JumpPatch> patches;
     patches.reserve(static_cast<size_t>(end - start));
 
+    // Jumps to code that doesn't expect the registers of the branch first have to write them back.
+    for (const auto &jump : g_fragment.local_jumps)
+    {
+        const auto exit = static_cast<uint32_t>(current_code_length());
+        const bool writes_back = jump.registers.dirty != 0 && !jump.is_loop;
+        if (writes_back)
+        {
+            set_current_registers(jump.registers);
+            flush_registers();
+            jmp(jump.addr);
+        }
+        uint32_t direct = 0;
+        const auto index = start + static_cast<int32_t>((jump.addr - g_fragment.instruction(start).addr) / 4);
+        if (can_keep_registers(g_fragment, index))
+        {
+            const auto &target = g_fragment.plan(index).entry;
+            direct = static_cast<uint32_t>(current_code_length());
+            auto registers = jump.registers;
+            if (target.cop1_checked && !registers.cop1_checked)
+            {
+                set_current_registers(registers);
+                clean_registers();
+                emit_cop1_entry_check(jump.addr);
+                registers = registers.cleaned();
+            }
+            emit_register_transfer(registers, target);
+            const auto code_offset = g_fragment.code_offset(index);
+            if (static_cast<uint32_t>(current_code_length()) == direct)
+                direct = code_offset;
+            else
+                patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(code_offset)});
+        }
+        if (jump.is_loop)
+        {
+            patches.push_back({jump.disp_pos, static_cast<int32_t>(direct)});
+            continue;
+        }
+        auto &added = add_jump(static_cast<uint32_t>(jump.disp_pos), jump.addr);
+        added.direct = direct;
+        added.exit_writes_back = writes_back;
+        if (writes_back) added.exit = exit;
+    }
+    set_current_registers({});
+
     // Jumps need somewhere to go while their target has no code.
     std::unordered_map<uint32_t, uint32_t> exits;
     for (auto &jump : jumps())
     {
+        if (jump.exit_writes_back) continue;
         const auto [it, inserted] = exits.emplace(jump.mi_addr, current_code_length());
         if (inserted)
         {
@@ -145,12 +201,7 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
         entry_point = static_cast<uint32_t>(wrapper_start);
         if (registers.cop1_checked)
         {
-            const auto usable = code_label();
-            emit_cop1_usable_test();
-            a.short_().jne(usable);
-            emit_set_pc(addr);
-            emit_jump_cop1_unusable();
-            bind(usable);
+            emit_cop1_entry_check(addr);
         }
         emit_register_loads(registers);
         patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(code_offset)});
@@ -358,6 +409,25 @@ void emit_set_pc(uint32_t addr)
 void emit_set_pc(const x86::Gp &addr)
 {
     assembler().mov(state_mem(&current_instruction().addr, 4), addr.r32());
+}
+
+static void emit_jump_with_registers(asmjit::InstId id, uint32_t mi_addr, bool is_loop)
+{
+    const auto &registers = current_registers();
+    if (registers.empty() && !is_loop)
+        emit_guest_jump(id, mi_addr);
+    else
+        g_fragment.local_jumps.push_back({emit_patchable_jump(id), mi_addr, registers, is_loop});
+}
+
+void jmp_with_registers(uint32_t mi_addr, bool is_loop)
+{
+    emit_jump_with_registers(Inst::kIdJmp, mi_addr, is_loop);
+}
+
+void je_with_registers(uint32_t mi_addr, bool is_loop)
+{
+    emit_jump_with_registers(Inst::kIdJe, mi_addr, is_loop);
 }
 
 void je_loop_body(uint32_t offset)

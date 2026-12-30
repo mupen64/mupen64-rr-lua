@@ -64,12 +64,14 @@ void link_jump(const R4300::precomp_block &page, const CodeFragment &fragment, D
 {
     const auto index = static_cast<int32_t>((jump.mi_addr - page.start) / 4);
     const auto *target = find_newest(page, index);
-    if (!target)
+    const bool is_direct = target == &fragment && jump.direct;
+    if (!target || (jump.exit_writes_back && !is_direct))
     {
         point_to_exit(fragment, jump);
         return;
     }
-    patch_jump(fragment, jump, target->code + target->entry_points[static_cast<size_t>(index - target->start)]);
+    const auto offset = is_direct ? jump.direct : target->entry_points[static_cast<size_t>(index - target->start)];
+    patch_jump(fragment, jump, target->code + offset);
     jump.into = target;
 }
 

@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -49,10 +50,33 @@ bool contains(const std::array<GuestValue, 2> &values, GuestValue value)
     return std::ranges::find(values, value) != values.end();
 }
 
+using ValueSet = std::bitset<value_fpr_double + 32>;
+
+/** What an earlier attempt at allocating the registers has found out about a loop. */
+struct LoopHint
+{
+    int32_t first{};
+    // Index of the delay slot at the end of the loop.
+    int32_t last{};
+    // Values to write back in front of the loop, since it would have to load them again otherwise.
+    ValueSet written_back;
+    // Values that count as modified in front of the loop, so that it doesn't have to write them back every time.
+    ValueSet modified;
+    // Whether the branches in the loop can't make it load anything for them.
+    bool is_isolated{};
+};
+
 class Allocator
 {
   public:
     explicit Allocator(Fragment &fragment) : m_fragment(fragment) {}
+
+    /** Selects the loops that jump back to their start without leaving outdated code, by the index of their end. */
+    void set_loops(const std::vector<bool> &loops, std::span<const LoopHint> hints)
+    {
+        m_loops = &loops;
+        m_hints = hints;
+    }
 
     void run()
     {
@@ -61,6 +85,7 @@ class Allocator
         for (int32_t i = 0; i < count;)
         {
             auto &plan = m_fragment.plans[static_cast<size_t>(i)];
+            apply_hints(state, i);
             allocate(plan, state, i);
             if (plan.branch != BranchType::None)
             {
@@ -127,6 +152,21 @@ class Allocator
     }
 
   private:
+    void apply_hints(RegisterMap &map, int32_t index) const
+    {
+        for (const auto &hint : m_hints)
+        {
+            if (hint.first != index) continue;
+            for (int32_t slot = 0; slot < register_slot_count; ++slot)
+            {
+                const auto value = map.values[slot];
+                if (value == value_none) continue;
+                if (hint.modified[value]) map.dirty |= slot_bit(slot);
+                if (hint.written_back[value]) map.dirty &= ~slot_bit(slot);
+            }
+        }
+    }
+
     static void drop_dead_registers(RegisterMap &map, uint64_t live)
     {
         for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
@@ -191,13 +231,27 @@ class Allocator
         const int32_t target = index + 1 + instruction.f.i.immediate;
         const int32_t following = index + 2;
         const bool annul = branch.branch == BranchType::LocalLikely && slot.opcode != R4300::InstructionOpcode::NOP;
-        slot.loop = find_loop(index, target);
+        const auto loop = find_loop(index, target);
+        if (!m_loops)
+        {
+            slot.loop = loop;
+            if (annul && (loop >= 0 || target == following)) return {};
+            if (following < m_fragment.end - m_fragment.start) (annul ? branch.annulled_next : slot.next) = following;
+            return (annul ? branch : slot).exit.cleaned();
+        }
 
-        // Without the slot, the registers are the ones in front of it. That doesn't work if both paths lead behind it.
+        if ((*m_loops)[static_cast<size_t>(index) + 1]) slot.loop = loop;
+        if (target >= 0 && target < m_fragment.end - m_fragment.start) slot.taken = target;
+
+        // Without the slot, the registers are the ones in front of it.
         // NOTE: Loops share the interrupt check of both paths, which can only reload the registers of one of them.
-        if (annul && (slot.loop >= 0 || target == following)) return {};
+        if (annul && slot.loop >= 0) return {};
         if (following < m_fragment.end - m_fragment.start) (annul ? branch.annulled_next : slot.next) = following;
-        return (annul ? branch : slot).exit.cleaned();
+        auto result = (annul ? branch : slot).exit;
+        // Loops write everything back once they end.
+        if (slot.loop >= 0) return result.cleaned();
+        result.cop1_checked = false;
+        return result;
     }
 
     /** Gets the target of a branch if it can jump back there without writing everything back, or -1. */
@@ -215,12 +269,10 @@ class Allocator
     }
 
     Fragment &m_fragment;
+    // Null while finding the loops.
+    const std::vector<bool> *m_loops{};
+    std::span<const LoopHint> m_hints;
 };
-
-void allocate_registers(Fragment &fragment)
-{
-    Allocator{fragment}.run();
-}
 
 uint32_t slots_of(const RegisterMap &map, const std::array<GuestValue, 2> &values)
 {
@@ -238,15 +290,36 @@ uint32_t write_slots_of(const InstructionPlan &plan)
     return result;
 }
 
+/** Gets the slots of a branch's registers that hold something its target needs, even if that's in other slots. */
+uint32_t slots_needed_by(const RegisterMap &map, const InstructionPlan &target)
+{
+    uint32_t result = 0;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        if (target.entry_needed & slot_bit(slot))
+            if (const auto source = map.find(target.entry.values[slot]); source >= 0) result |= slot_bit(source);
+    return result;
+}
+
 bool can_link(const InstructionPlan &slot, const InstructionPlan &target)
 {
     return target.entry_needed && !(target.entry_needed & ~slot.exit.matching(target.entry));
 }
 
-/** Drops the registers that don't get used again, so that entering the fragment doesn't have to load them. */
-void drop_unneeded_registers(Fragment &fragment)
+/** Finds the registers that get used again, so that entering the fragment doesn't have to load the other ones. */
+void find_needed_registers(Fragment &fragment, std::span<const LoopHint> hints)
 {
     auto &plans = fragment.plans;
+    for (size_t i = 0; i < plans.size(); ++i)
+    {
+        auto &taken = plans[i].taken;
+        const auto is_in_isolated_loop = [&](const LoopHint &hint) {
+            const auto index = static_cast<int32_t>(i);
+            return hint.is_isolated && index >= hint.first && index < hint.last;
+        };
+        if (taken < 0) continue;
+        if (!can_keep_registers(fragment, fragment.start + taken) || std::ranges::any_of(hints, is_in_isolated_loop))
+            taken = -1;
+    }
     const auto plan_at = [&](int32_t index) -> auto & { return plans[static_cast<size_t>(index)]; };
 
     // Loops need the registers of an earlier instruction, so repeat this until nothing changes.
@@ -262,6 +335,8 @@ void drop_unneeded_registers(Fragment &fragment)
                 if (next >= 0) plan.exit_needed |= plan.exit.matching(plan_at(next).entry) & plan_at(next).entry_needed;
             if (plan.loop >= 0 && can_link(plan, plan_at(plan.loop)))
                 plan.exit_needed |= plan_at(plan.loop).entry_needed;
+            else if (plan.taken >= 0)
+                plan.exit_needed |= slots_needed_by(plan.exit, plan_at(plan.taken));
 
             plan.active_needed = slots_of(plan.active, plan.operands.reads) | plan.active.dirty |
                                  (plan.active.matching(plan.exit) & plan.exit_needed & ~write_slots_of(plan));
@@ -271,9 +346,94 @@ void drop_unneeded_registers(Fragment &fragment)
         }
     }
 
-    for (auto &plan : plans)
+    for (auto &plan : plans) plan.loop_linked = plan.loop >= 0 && can_link(plan, plan_at(plan.loop));
+}
+
+/** Looks for loops that would be faster with a different allocation. Returns whether there are any new ones. */
+bool find_loop_hints(const Fragment &fragment, std::vector<LoopHint> &hints)
+{
+    bool found = false;
+    for (size_t i = 0; i < fragment.plans.size(); ++i)
     {
-        plan.loop_linked = plan.loop >= 0 && can_link(plan, plan_at(plan.loop));
+        const auto &end = fragment.plans[i];
+        if (end.loop < 0) continue;
+        const auto &first = fragment.plans[static_cast<size_t>(end.loop)];
+        if (!first.entry_needed) continue;
+
+        const auto matching = end.exit.matching(first.entry);
+        const auto last = static_cast<int32_t>(i);
+        const auto known = std::ranges::find(hints, last, &LoopHint::last);
+        LoopHint hint{.first = end.loop, .last = last};
+        if (known != hints.end()) hint = *known;
+        // Later attempts can only restrict the registers further, so that this ends.
+        const auto values = [&](uint32_t slots) {
+            ValueSet result;
+            for (int32_t slot = 0; slot < register_slot_count; ++slot)
+                if (slots & slot_bit(slot)) result.set(first.entry.values[slot]);
+            return result;
+        };
+        if (!end.loop_linked)
+        {
+            const auto lost = values(first.entry.dirty & ~matching);
+            if (hint.is_isolated && (lost & ~hint.written_back).none()) continue;
+            hint.is_isolated = true;
+            hint.written_back |= lost;
+        }
+        else
+        {
+            const auto modified = values(first.entry_needed & end.exit.dirty & ~first.entry.dirty);
+            if ((modified & ~hint.modified & ~hint.written_back).none()) continue;
+            hint.modified |= modified;
+        }
+        found = true;
+        if (known != hints.end())
+            *known = hint;
+        else
+            hints.push_back(hint);
+    }
+    return found;
+}
+
+/**
+ * COMPAT: Loops only stay in outdated code if they could always keep their registers, even when branches still wrote
+ * all registers back. That decides which instructions get interpreted after a page has been written to, and annulled
+ * branches count differently there, so this has to keep selecting the same loops.
+ */
+std::vector<bool> find_loops(Fragment &fragment)
+{
+    std::vector<bool> loops(fragment.plans.size());
+    const auto jumps_back = [&](const InstructionPlan &plan) {
+        const auto index = fragment.start + static_cast<int32_t>(&plan - fragment.plans.data());
+        return (plan.branch == BranchType::Local || plan.branch == BranchType::LocalLikely) &&
+               fragment.instruction(index).f.i.immediate < -1;
+    };
+    if (std::ranges::none_of(fragment.plans, jumps_back)) return loops;
+
+    const auto unallocated = fragment.plans;
+    Allocator{fragment}.run();
+    find_needed_registers(fragment, {});
+    for (size_t i = 0; i < loops.size(); ++i) loops[i] = fragment.plans[i].loop_linked;
+    fragment.plans = unallocated;
+    return loops;
+}
+
+void allocate_registers(Fragment &fragment)
+{
+    const auto loops = find_loops(fragment);
+    constexpr int32_t max_attempts = 4;
+    std::vector<LoopHint> hints;
+    const auto unallocated = fragment.plans;
+    for (int32_t attempt = 1;; ++attempt)
+    {
+        Allocator allocator{fragment};
+        allocator.set_loops(loops, hints);
+        allocator.run();
+        find_needed_registers(fragment, hints);
+        if (attempt == max_attempts || !find_loop_hints(fragment, hints)) break;
+        fragment.plans = unallocated;
+    }
+    for (auto &plan : fragment.plans)
+    {
         plan.entry.keep(plan.entry_needed);
         plan.active.keep(plan.active_needed);
         plan.exit.keep(plan.exit_needed);
@@ -377,6 +537,15 @@ bool is_jump(R4300::InstructionOpcode opcode)
     }
 }
 
+bool can_keep_registers(const Fragment &fragment, int32_t index)
+{
+    if (index < fragment.start || index >= fragment.end) return false;
+    const auto &plan = fragment.plan(index);
+    // The code that jumps lead to is a copy of such an instruction, or doesn't expect any registers.
+    return !plan.inline_slot && !plan.expects_constants &&
+           !is_coalesced_interior_instruction(static_cast<uint32_t>(fragment.instruction(index).addr));
+}
+
 bool is_inline_delay_slot(R4300::InstructionOpcode opcode)
 {
     return !is_jump(opcode) && opcode != R4300::InstructionOpcode::ERET;
@@ -413,7 +582,7 @@ static void describe_instructions(Fragment &fragment, std::span<const R4300::Ins
 void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
 {
     describe_instructions(fragment, opcodes);
-    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers, drop_unneeded_registers};
+    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers};
     for (const auto pass : passes) pass(fragment);
 }
 

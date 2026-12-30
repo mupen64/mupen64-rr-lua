@@ -127,6 +127,8 @@ struct InstructionPlan
     // The instructions that start with the registers from `exit`, or -1.
     int32_t next{-1};
     int32_t annulled_next{-1};
+    // The target of the branch in front of this delay slot if that can keep the registers, or -1.
+    int32_t taken{-1};
     // The start of the loop that the branch in front of this delay slot jumps back to, or -1.
     int32_t loop{-1};
     // Whether that jump can keep the registers.
@@ -136,6 +138,17 @@ struct InstructionPlan
     uint32_t entry_needed{};
     uint32_t active_needed{};
     uint32_t exit_needed{};
+};
+
+/** A branch to another instruction of the page, which doesn't write the registers back first. */
+struct LocalJump
+{
+    // Offset of the displacement in the fragment's code.
+    int32_t disp_pos{};
+    uint32_t addr{};
+    RegisterMap registers;
+    // Whether the jump always stays in the fragment, even if that's outdated.
+    bool is_loop{};
 };
 
 struct Fragment
@@ -152,6 +165,7 @@ struct Fragment
     std::vector<uint32_t> code_offsets;
     // Includes the delay slot of the last instruction, if that lies behind the end.
     std::vector<InstructionPlan> plans;
+    std::vector<LocalJump> local_jumps;
     // The caches of the register jumps, which the code points to.
     std::deque<InlineJumpCache> inline_caches;
 
@@ -176,6 +190,8 @@ struct Fragment
 extern Fragment g_fragment;
 
 bool is_jump(R4300::InstructionOpcode opcode);
+/** Returns whether branches to an instruction can keep the registers that it expects. */
+bool can_keep_registers(const Fragment &fragment, int32_t index);
 /** Returns whether an instruction gets emitted as a part of the branch in front of it. */
 bool is_inline_delay_slot(R4300::InstructionOpcode opcode);
 Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction);
