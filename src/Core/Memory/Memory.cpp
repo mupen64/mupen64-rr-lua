@@ -1022,39 +1022,38 @@ void update_SP()
 {
     const bool was_halted = R4300::g_state.sp_register.halt;
 
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x1) R4300::g_state.sp_register.halt = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x2) R4300::g_state.sp_register.halt = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x4) R4300::g_state.sp_register.broke = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x8)
+    const uint32_t w = R4300::g_state.sp_register.w_sp_status_reg;
+
+    // Writing a flag's clear and set bits at the same time leaves it unchanged.
+    // (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/rsp/rsp_core.c#L148-L204)
+    const auto update_flag = [w](char &flag, uint32_t clear_bit, uint32_t set_bit) {
+        const bool clear = w & clear_bit;
+        const bool set = w & set_bit;
+        if (clear != set) flag = set;
+    };
+
+    update_flag(R4300::g_state.sp_register.halt, 0x1, 0x2);
+    if (w & 0x4) R4300::g_state.sp_register.broke = 0;
+    if ((w & 0x18) == 0x8)
     {
         R4300::g_state.MI_register.mi_intr_reg &= 0xFFFFFFFE;
         Interrupt::check_interrupt();
     }
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x10)
+    if ((w & 0x18) == 0x10)
     {
         R4300::g_state.MI_register.mi_intr_reg |= 1;
         Interrupt::check_interrupt();
     }
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x20) R4300::g_state.sp_register.single_step = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x40) R4300::g_state.sp_register.single_step = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x80) R4300::g_state.sp_register.intr_break = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x100) R4300::g_state.sp_register.intr_break = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x200) R4300::g_state.sp_register.signal0 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x400) R4300::g_state.sp_register.signal0 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x800) R4300::g_state.sp_register.signal1 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x1000) R4300::g_state.sp_register.signal1 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x2000) R4300::g_state.sp_register.signal2 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x4000) R4300::g_state.sp_register.signal2 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x8000) R4300::g_state.sp_register.signal3 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x10000) R4300::g_state.sp_register.signal3 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x20000) R4300::g_state.sp_register.signal4 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x40000) R4300::g_state.sp_register.signal4 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x80000) R4300::g_state.sp_register.signal5 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x100000) R4300::g_state.sp_register.signal5 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x200000) R4300::g_state.sp_register.signal6 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x400000) R4300::g_state.sp_register.signal6 = 1;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x800000) R4300::g_state.sp_register.signal7 = 0;
-    if (R4300::g_state.sp_register.w_sp_status_reg & 0x1000000) R4300::g_state.sp_register.signal7 = 1;
+    update_flag(R4300::g_state.sp_register.single_step, 0x20, 0x40);
+    update_flag(R4300::g_state.sp_register.intr_break, 0x80, 0x100);
+    update_flag(R4300::g_state.sp_register.signal0, 0x200, 0x400);
+    update_flag(R4300::g_state.sp_register.signal1, 0x800, 0x1000);
+    update_flag(R4300::g_state.sp_register.signal2, 0x2000, 0x4000);
+    update_flag(R4300::g_state.sp_register.signal3, 0x8000, 0x10000);
+    update_flag(R4300::g_state.sp_register.signal4, 0x20000, 0x40000);
+    update_flag(R4300::g_state.sp_register.signal5, 0x80000, 0x100000);
+    update_flag(R4300::g_state.sp_register.signal6, 0x200000, 0x400000);
+    update_flag(R4300::g_state.sp_register.signal7, 0x800000, 0x1000000);
     R4300::g_state.sp_register.sp_status_reg =
         ((R4300::g_state.sp_register.halt) | (R4300::g_state.sp_register.broke << 1) |
             (R4300::g_state.sp_register.dma_busy << 2) | (R4300::g_state.sp_register.dma_full << 3) |
