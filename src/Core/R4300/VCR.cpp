@@ -115,20 +115,21 @@ bool write_backup_impl()
     auto path = stem;
     path += ".m64";
 
-    constexpr auto mode = std::ios::binary | std::ios::noreplace;
-    std::ofstream out(path, mode);
+    bool created = IOUtils::create_new_file(path);
     std::error_code error;
-    for (size_t suffix = 1; !out.is_open() && std::filesystem::exists(std::filesystem::symlink_status(path, error));
-        ++suffix)
+    for (size_t suffix = 1; !created && std::filesystem::exists(std::filesystem::symlink_status(path, error)); ++suffix)
     {
         path = stem;
         path += std::format(".{}.m64", suffix);
-        out.open(path, mode);
+        created = IOUtils::create_new_file(path);
     }
 
-    if (out.is_open())
+    if (created)
     {
-        if (write_movie_impl(&g_state.hdr, g_state.inputs, out)) return true;
+        std::ofstream out(path, std::ios::binary);
+        if (out.is_open() && write_movie_impl(&g_state.hdr, g_state.inputs, out)) return true;
+
+        out.close();
 
         std::filesystem::remove(path, error);
     }
