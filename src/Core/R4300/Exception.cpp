@@ -71,6 +71,9 @@ void XTLB_refill_exception(uint64_t addresse)
 void TLB_refill_exception(uint32_t address, int32_t w)
 {
     int32_t usual_handler = 0, i;
+    // jump_to clears this, but an interpreted branch must still be abandoned if its delay slot raised the exception.
+    // (cf. https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/r4300/cp0.c#L184-L211)
+    const bool dynarec_interp = R4300::g_state.dynarec_interp;
     // g_core->log_error("TLB_refill_exception:{:#06x}\n", address);
     if (!R4300::g_state.dynacore && w != 2) R4300::update_count();
     const uint32_t exc_code = (w == 1) ? (3u << 2) : (2u << 2);
@@ -136,11 +139,11 @@ void TLB_refill_exception(uint32_t address, int32_t w)
     if (R4300::g_state.dynacore)
     {
         Dynarec::jump();
-        if (!R4300::g_state.dynarec_interp) R4300::g_state.delay_slot = 0;
+        if (!dynarec_interp) R4300::g_state.delay_slot = 0;
     }
 #endif
 
-    if (!R4300::g_state.dynacore || R4300::g_state.dynarec_interp)
+    if (!R4300::g_state.dynacore || dynarec_interp)
     {
         R4300::g_state.dynarec_interp = 0;
         if (R4300::g_state.delay_slot)
@@ -200,6 +203,7 @@ void exception_general()
         R4300::Status() |= 0x2u;
     }
 
+    const bool dynarec_interp = R4300::g_state.dynarec_interp;
     const uint32_t vector = exception_vector(false);
     if (R4300::g_state.interpcore)
     {
@@ -215,10 +219,10 @@ void exception_general()
     if (R4300::g_state.dynacore)
     {
         Dynarec::jump();
-        if (!R4300::g_state.dynarec_interp) R4300::g_state.delay_slot = 0;
+        if (!dynarec_interp) R4300::g_state.delay_slot = 0;
     }
 #endif
-    if (!R4300::g_state.dynacore || R4300::g_state.dynarec_interp)
+    if (!R4300::g_state.dynacore || dynarec_interp)
     {
         R4300::g_state.dynarec_interp = 0;
         if (R4300::g_state.delay_slot)
