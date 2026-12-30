@@ -1563,6 +1563,12 @@ CoreResult start_playback(std::filesystem::path path)
     const auto rom_warnings_result = show_rom_warnings(header, path);
     if (rom_warnings_result.has_value()) return rom_warnings_result.value();
 
+    // This removes the cheats of the previous movie, so it has to happen before adding the new ones.
+    {
+        anti_lock bypass;
+        g_ctx.vcr_stop_all();
+    }
+
     const auto cht_path = find_accompanying_file_for_movie(path, {".cht"});
 
     if (!cht_path.empty())
@@ -1582,11 +1588,6 @@ CoreResult start_playback(std::filesystem::path path)
     {
         // Push a fake empty layer to ensure that the potentially active cheats are overriden by nothing
         Cheats::layer_push({});
-    }
-
-    {
-        anti_lock bypass;
-        g_ctx.vcr_stop_all();
     }
 
     g_state.current_sample = 0;
@@ -2021,6 +2022,9 @@ CoreResult stop_all()
 
     clear_seek_savestates(post_unlock_callbacks);
 
+    // Recordings can have a cheat layer too if they were continued from playback.
+    Cheats::layer_pop();
+
     if (is_recording || is_playback)
     {
         for (int i = 0; i < 4; i++)
@@ -2067,7 +2071,6 @@ CoreResult stop_all()
     if (is_playback)
     {
         g_state.task = CoreVCRTask::Idle;
-        Cheats::layer_pop();
 
         {
             anti_lock bypass;

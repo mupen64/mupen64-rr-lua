@@ -57,6 +57,13 @@ struct VcrFixture
         Core::create(&g_core_params, &g_core_ctx);
         g_core_ctx->cht_set_list({});
     }
+
+    ~VcrFixture()
+    {
+        // Other tests reset the VCR state without stopping the movie, which would leave its cheats active.
+        g_core_params.callbacks = {};
+        Core::VCR::stop_all();
+    }
 };
 
 static bool is_vcr_lock_held()
@@ -1302,6 +1309,78 @@ TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr
 
     REQUIRE(dialog_called);
     CHECK_FALSE(Core::VCR::g_state.seek_to_frame.has_value());
+}
+
+struct VcrCheatFixture : VcrFixture
+{
+    const std::filesystem::path test_directory = "vcr-cheat-test";
+    const bool previous_core_executing = Core::R4300::g_state.core_executing;
+
+    VcrCheatFixture()
+    {
+        std::filesystem::create_directories(test_directory);
+        g_core_params.get_plugin_names = [](char *, char *, char *, char *) {};
+        g_cfg.vcr_backups = false;
+        Core::R4300::g_state.core_executing = true;
+    }
+
+    ~VcrCheatFixture()
+    {
+        Core::VCR::stop_all();
+        Core::R4300::g_state.core_executing = previous_core_executing;
+        std::error_code error;
+        std::filesystem::remove_all(test_directory, error);
+    }
+
+    std::filesystem::path create_movie(std::string_view name, std::string_view cheats) const
+    {
+        Core::CoreVCRMovieHeader header{};
+        header.magic = 0x1a34364d;
+        header.version = 3;
+        header.start_flags = Core::MOVIE_START_FROM_NOTHING;
+        std::memcpy(header.rom_name, Core::R4300::g_state.rom.header.nom, sizeof(Core::R4300::g_state.rom.header.nom));
+        header.rom_crc1 = Core::R4300::g_state.rom.header.CRC1;
+        header.rom_country = Core::R4300::g_state.rom.header.Country_code;
+
+        auto path = test_directory / name;
+        std::ofstream(path.replace_extension(".cht"), std::ios::binary) << cheats;
+        std::ofstream(path.replace_extension(".m64"), std::ios::binary)
+            .write(reinterpret_cast<const char *>(&header), sizeof(header));
+        return path;
+    }
+
+    static std::string active_cheat()
+    {
+        std::vector<Core::CoreCheat> cheats;
+        g_core_ctx->cht_get_list(cheats);
+        return cheats.size() == 1 ? cheats[0].name : "";
+    }
+};
+
+TEST_CASE_METHOD(VcrCheatFixture, "uses_the_cheats_of_the_new_movie_when_another_one_is_playing", "vcr_start_playback")
+{
+    const auto first = create_movie("first", "--First\n80000000 0001\n");
+    const auto second = create_movie("second", "--Second\n80000000 0002\n");
+
+    REQUIRE(Core::VCR::start_playback(first) == Core::CoreResult::Res_Ok);
+    CHECK(active_cheat() == "First");
+    REQUIRE(Core::VCR::start_playback(second) == Core::CoreResult::Res_Ok);
+    CHECK(active_cheat() == "Second");
+
+    REQUIRE(Core::VCR::stop_all() == Core::CoreResult::Res_Ok);
+    CHECK_FALSE(g_core_ctx->cht_has_override());
+}
+
+TEST_CASE_METHOD(VcrCheatFixture, "removes_the_cheats_of_the_movie_after_continuing_its_recording", "vcr_stop_all")
+{
+    const auto movie = create_movie("movie", "--Movie\n80000000 0001\n");
+    REQUIRE(Core::VCR::start_playback(movie) == Core::CoreResult::Res_Ok);
+
+    REQUIRE(Core::VCR::continue_recording() == Core::CoreResult::Res_Ok);
+    CHECK(active_cheat() == "Movie");
+
+    REQUIRE(Core::VCR::stop_all() == Core::CoreResult::Res_Ok);
+    CHECK_FALSE(g_core_ctx->cht_has_override());
 }
 
 TEST_CASE_METHOD(VcrFixture, "fails_when_not_playback", "vcr_continue_recording")
