@@ -83,14 +83,19 @@ R4300Internal g_r4300i;
 
 static inline void check_memory()
 {
-    const auto page = g_state.address >> 12;
-    if (g_state.invalid_code[page] || g_state.blocks[page]->block[(g_state.address & 0xFFF) / 4].ops == NOTCOMPILED)
-        return;
+    // The code might have been compiled for the other one of the cached and uncached addresses.
+    constexpr uint32_t alias_bit = 0x20000000;
+    for (const uint32_t address : {g_state.address, g_state.address ^ alias_bit})
+    {
+        const auto page = address >> 12;
+        if (g_state.invalid_code[page] || g_state.blocks[page]->block[(address & 0xFFF) / 4].ops == NOTCOMPILED)
+            continue;
 
-    g_state.invalid_code[page] = 1;
+        g_state.invalid_code[page] = 1;
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    Dynarec::invalidate_rdram_page(g_state.address);
+        Dynarec::invalidate_rdram_page(address);
 #endif
+    }
 }
 
 bool is_ceqs_effectively_accurate()

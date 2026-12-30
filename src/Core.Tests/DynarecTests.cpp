@@ -1668,6 +1668,37 @@ TEST_CASE("TLB miss in a delay slot on the page after the branch", "[dynarec][tl
     CHECK(result.reg[11] == 0);
 }
 
+TEST_CASE("Uncached stores overwrite code that already ran from cached addresses", "[dynarec]")
+{
+    constexpr uint32_t function_addr = 0x80002000u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const std::vector<uint32_t> function = {
+        JR(31),
+        ADDIU(9, 9, 1),
+    };
+    const uint32_t replacement = ADDIU(9, 9, 0x100);
+    std::vector<uint32_t> code = {
+        LUI(16, function_addr >> 16),
+        ORI(16, 16, function_addr & 0xFFFF),
+        LUI(17, (function_addr | 0x20000000u) >> 16),
+        ORI(17, 17, function_addr & 0xFFFF),
+        LUI(8, replacement >> 16),
+        ORI(8, 8, replacement & 0xFFFF),
+        JALR(31, 16),
+        NOP(),
+        SW(8, 4, 17),
+        JALR(31, 16),
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine));
+    const auto result = env.run_once({{kEntryAddr, code}, {function_addr, function}}, tcfg, engine);
+    CHECK(result.reg[9] == 0x101);
+}
+
 TEST_CASE("signaling float comparisons with a NaN jump to the exception handler", "[dynarec][fpu]")
 {
     CoreTestEnv env;
