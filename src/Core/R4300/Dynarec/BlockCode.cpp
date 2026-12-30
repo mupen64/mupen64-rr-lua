@@ -222,7 +222,10 @@ static void select_instruction(int32_t index)
 static void emit_plan(const InstructionPlan &plan)
 {
     begin_operands(plan);
-    emit_instruction(plan.opcode);
+    if (plan.constant && !plan.removed)
+        mov_reg64_imm64(result_register(plan.operands.writes[0]), static_cast<uintptr_t>(*plan.constant));
+    else if (!plan.removed)
+        emit_instruction(plan.opcode);
     // Branches end with the registers of their delay slot, which has its own plan.
     if (plan.branch == BranchType::None) finish_operands();
 }
@@ -270,20 +273,19 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
 
     // The registers that have to be loaded when entering the block at each instruction.
     std::vector<RegisterMap> entries(opcodes.size() + (ends_block ? R4300::block_end_slots : 0));
-    // Branches contain a copy of their delay slot. The copies for entering it on its own are rarely used, so they get
-    // emitted after the rest of the code, which lets branches fall through to the instruction after their delay slot.
-    std::vector<int32_t> standalone_delay_slots;
+    // Delay slots are a part of their branch, and optimized instructions can rely on the ones in front of them. Both
+    // need another copy for entering them on their own. Those are rarely used, so they get emitted after the rest of
+    // the code, which also lets branches fall through to the instruction after their delay slot.
+    std::vector<int32_t> standalone_copies;
     for (int32_t i = start; i < end; ++i)
     {
         const auto &plan = g_fragment.plan(i);
-        if (plan.inline_slot)
-        {
-            // Runs already have an entry for every instruction inside of them.
-            if (!is_coalesced_interior_instruction(static_cast<uint32_t>(block.block[i].addr)))
-                standalone_delay_slots.push_back(i);
-            continue;
-        }
-        entries[static_cast<size_t>(i - start)] = plan.entry;
+        // Runs already have an entry for every instruction inside of them.
+        const bool needs_copy = (plan.inline_slot || plan.expects_constants) &&
+                                !is_coalesced_interior_instruction(static_cast<uint32_t>(block.block[i].addr));
+        if (needs_copy) standalone_copies.push_back(i);
+        if (plan.inline_slot) continue;
+        if (!needs_copy) entries[static_cast<size_t>(i - start)] = plan.entry;
         emit_entry(i, plan);
     }
 
@@ -296,10 +298,10 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
         emit_link_subblock(static_cast<uint32_t>(block.start) + end * 4);
     }
 
-    for (const auto index : standalone_delay_slots)
+    for (const auto index : standalone_copies)
     {
         const auto next = static_cast<uint32_t>(block.block[index].addr) + 4;
-        emit_entry(index, plan_standalone(g_fragment.plan(index)));
+        emit_entry(index, plan_standalone(g_fragment, index));
         flush_registers();
         emit_coalesced_run_entry(next);
         jmp(next);

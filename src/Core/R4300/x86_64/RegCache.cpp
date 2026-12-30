@@ -172,7 +172,12 @@ x86::Gp source_register(const int64_t *addr)
 
 x86::Gp result_register(const int64_t *addr)
 {
-    return gpr_host(find_result(gpr_value(addr)));
+    return result_register(gpr_value(addr));
+}
+
+x86::Gp result_register(GuestValue value)
+{
+    return gpr_host(find_result(value));
 }
 
 x86::Vec source_fpr(uint8_t fpr, FprWidth width)

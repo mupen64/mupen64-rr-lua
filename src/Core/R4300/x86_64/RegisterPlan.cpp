@@ -7,6 +7,7 @@
 #include <R4300/BlockCache.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/Optimizer.hpp>
 #include <R4300/x86_64/RegisterPlan.hpp>
 
 #include <algorithm>
@@ -24,8 +25,6 @@ constexpr uint32_t slot_bit(int32_t slot)
 {
     return uint32_t{1} << slot;
 }
-
-constexpr uint64_t all_gprs = ~uint64_t{0};
 
 // Conservative across both Status.FR=0 and Status.FR=1 (including the legacy FR=0 odd-double mapping).
 bool may_alias(GuestValue first, GuestValue second)
@@ -50,29 +49,6 @@ bool contains(const std::array<GuestValue, 2> &values, GuestValue value)
     return std::ranges::find(values, value) != values.end();
 }
 
-/** Gets the GPRs whose value in front of each instruction can still be observed. */
-std::vector<uint64_t> analyze_liveness(const Fragment &fragment)
-{
-    const auto &plans = fragment.plans;
-    std::vector<uint64_t> live_before(plans.size() + 1, all_gprs);
-    const auto mask = [](const std::array<GuestValue, 2> &values) {
-        uint64_t result = 0;
-        for (const auto value : values)
-            if (value < value_fpr_single) result |= uint64_t{1} << value;
-        return result;
-    };
-    for (size_t i = plans.size(); i-- > 0;)
-    {
-        const auto &operands = plans[i].operands;
-        if (!operands.transparent) continue;
-        // The branch in front of a delay slot decides about what comes behind it.
-        const bool is_slot = i > 0 && is_jump(plans[i - 1].opcode);
-        const auto live_after = is_slot ? all_gprs : live_before[i + 1];
-        live_before[i] = (live_after & ~mask(operands.writes)) | mask(operands.reads);
-    }
-    return live_before;
-}
-
 class Allocator
 {
   public:
@@ -80,7 +56,6 @@ class Allocator
 
     void run()
     {
-        const auto live_before = analyze_liveness(m_fragment);
         const auto count = m_fragment.end - m_fragment.start;
         RegisterMap state;
         for (int32_t i = 0; i < count;)
@@ -93,7 +68,7 @@ class Allocator
                 i += m_fragment.plans[static_cast<size_t>(i) + 1].inline_slot ? 2 : 1;
                 continue;
             }
-            drop_dead_registers(plan.exit, live_before[static_cast<size_t>(i) + 1]);
+            drop_dead_registers(plan.exit, plan.live_after);
             state = plan.exit;
             ++i;
             if (i < count) plan.next = i;
@@ -241,6 +216,11 @@ class Allocator
 
     Fragment &m_fragment;
 };
+
+void allocate_registers(Fragment &fragment)
+{
+    Allocator{fragment}.run();
+}
 
 uint32_t slots_of(const RegisterMap &map, const std::array<GuestValue, 2> &values)
 {
@@ -402,7 +382,7 @@ bool is_inline_delay_slot(R4300::InstructionOpcode opcode)
     return !is_jump(opcode) && opcode != R4300::InstructionOpcode::ERET;
 }
 
-void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
+static void describe_instructions(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
 {
     auto &block = *fragment.block;
     fragment.plans.assign(opcodes.size(), {});
@@ -429,16 +409,20 @@ void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode>
         const auto opcode = R4300::decode_instruction(slot, static_cast<uint32_t>(fragment.source[fragment.end]));
         describe(fragment.plans.emplace_back(), opcode, fragment.end);
     }
-
-    Allocator{fragment}.run();
-    drop_unneeded_registers(fragment);
 }
 
-InstructionPlan plan_standalone(const InstructionPlan &plan)
+void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
+{
+    describe_instructions(fragment, opcodes);
+    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers, drop_unneeded_registers};
+    for (const auto pass : passes) pass(fragment);
+}
+
+InstructionPlan plan_standalone(const Fragment &fragment, int32_t index)
 {
     InstructionPlan result;
-    result.opcode = plan.opcode;
-    result.operands = plan.operands;
+    result.opcode = fragment.plan(index).opcode;
+    result.operands = describe_operands(result.opcode, fragment.block->block[index]);
     Fragment empty;
     Allocator{empty}.allocate(result, {}, 0);
     return result;

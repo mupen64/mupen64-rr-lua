@@ -4083,4 +4083,137 @@ TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots"
     }
 }
 
+TEST_CASE("x64 dynarec folds constants and drops the instructions that only lead up to them", "[dynarec][optimizer]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.capture_code_at = kEntryAddr + 8;
+    std::vector<uint32_t> code = {
+        BNE(0, 0, 1),
+        NOP(),
+        LUI(8, 0x1234),
+        ORI(8, 8, 0x5678),
+        SW(8, 0, 9),
+    };
+    append_halt(code, kEntryAddr);
+    cfg.initial_reg[9] = static_cast<int32_t>(0x80010000u);
+
+    const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+    const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, ref, true);
+    // Both instructions together are a single MOV r32, imm32.
+    const auto &bytes = dyna.code_from_capture;
+    const std::array<unsigned char, 4> immediate{0x78, 0x56, 0x34, 0x12};
+    CHECK(std::search(bytes.begin(), bytes.end(), immediate.begin(), immediate.end()) != bytes.end());
+    CHECK(bytes.size() <= 6);
+}
+
+TEST_CASE("x64 dynarec can enter optimized code at any instruction", "[dynarec][optimizer]")
+{
+    CoreTestEnv env;
+    const auto seed = GENERATE(range(0u, 24u));
+    CAPTURE(seed);
+    std::mt19937 rng(seed);
+    const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
+    // $zero to $a3
+    const auto reg = [&] { return static_cast<uint8_t>(pick(8)); };
+    const auto imm = [&] { return static_cast<uint16_t>(rng()); };
+
+    constexpr uint8_t target = 20;
+    constexpr uint8_t end = 21;
+    constexpr uint8_t output = 23;
+    constexpr uint32_t length = 40;
+    constexpr uint32_t output_addr = 0x80010000u;
+
+    // Likely branches that aren't taken intentionally advance Count differently in the dynarec.
+    const bool likely = seed % 2 != 0;
+
+    const auto alu = [&]() -> uint32_t {
+        const auto simm = static_cast<int16_t>(imm());
+        const auto sa = static_cast<uint8_t>(pick(32));
+        switch (pick(20))
+        {
+        case 0:
+        case 1:
+        case 2:
+        case 3:
+            return LUI(reg(), imm());
+        case 4:
+        case 5:
+            return ADDIU(reg(), reg(), simm);
+        case 6:
+            return DADDIU(reg(), reg(), simm);
+        case 7:
+        case 8:
+            return ORI(reg(), reg(), imm());
+        case 9:
+            return ANDI(reg(), reg(), imm());
+        case 10:
+            return XORI(reg(), reg(), imm());
+        case 11:
+            return SLTI(reg(), reg(), simm);
+        case 12:
+            return SLTIU(reg(), reg(), simm);
+        case 13:
+            // SLL to DSRA32
+            {
+                constexpr std::array<uint8_t, 9> shifts{0x00, 0x02, 0x03, 0x38, 0x3A, 0x3B, 0x3C, 0x3E, 0x3F};
+                return mips_r(0, 0, reg(), reg(), sa, shifts[pick(shifts.size())]);
+            }
+        case 14:
+            // SLLV to DSRAV, which don't get folded.
+            {
+                constexpr std::array<uint8_t, 6> shifts{0x04, 0x06, 0x07, 0x14, 0x16, 0x17};
+                return mips_r(0, reg(), reg(), reg(), 0, shifts[pick(shifts.size())]);
+            }
+        case 15:
+            // MULT, MULTU, DIV, DIVU
+            return mips_r(0, reg(), reg(), 0, 0, static_cast<uint8_t>(0x18 + pick(4)));
+        case 16:
+            // MFHI, MFLO
+            return mips_r(0, 0, 0, reg(), 0, pick(2) ? 0x10 : 0x12);
+        default: {
+            // ADDU, SUBU, AND, OR, XOR, NOR, SLT, SLTU, DADDU, DSUBU
+            constexpr std::array<uint8_t, 10> ops{0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2D, 0x2F};
+            return mips_r(0, reg(), reg(), reg(), 0, ops[pick(ops.size())]);
+        }
+        }
+    };
+
+    std::vector<uint32_t> code = {JR(target), NOP()};
+    const auto first = static_cast<uint32_t>(code.size());
+    while (code.size() < first + length)
+    {
+        const auto left = first + length - static_cast<uint32_t>(code.size());
+        const auto kind = pick(12);
+        if (kind == 0 && left >= 6)
+        {
+            constexpr std::array branches{BEQ, BNE, BEQL, BNEL};
+            code.push_back(branches[pick(2) + (likely ? 2 : 0)](reg(), reg(), static_cast<int16_t>(1 + pick(4))));
+            code.push_back(alu());
+        }
+        else if (kind == 1)
+            code.push_back(LW(reg(), 0, output));
+        else
+            code.push_back(alu());
+    }
+    // Store the results, and then enter the code at the next instruction with what's left in the registers.
+    for (uint8_t r = 1; r < 8; ++r) code.push_back(SD(r, static_cast<int16_t>(r * 8), output));
+    code.push_back(ADDIU(output, output, 64));
+    code.push_back(ADDIU(target, target, 4));
+    code.push_back(BNE(target, end, static_cast<int16_t>(-static_cast<int32_t>(code.size()) - 1)));
+    code.push_back(NOP());
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig cfg;
+    for (uint8_t r = 1; r < 8; ++r)
+        cfg.initial_reg[r] = static_cast<int64_t>((static_cast<uint64_t>(rng()) << 32) | rng());
+    cfg.initial_reg[target] = static_cast<int32_t>(kEntryAddr + first * 4);
+    cfg.initial_reg[end] = static_cast<int32_t>(kEntryAddr + (first + length) * 4);
+    cfg.initial_reg[output] = static_cast<int32_t>(output_addr);
+    cfg.rdram_check_words = (length + 1) * 16;
+    cfg.check_count_vs_interp = !likely;
+    env.verify_equivalent({{kEntryAddr, code}}, cfg);
+}
+
 #endif

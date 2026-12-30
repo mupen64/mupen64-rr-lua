@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -104,6 +105,16 @@ struct InstructionPlan
     // Whether the instruction only gets emitted as a part of the branch in front of it, and separately for entering it.
     bool inline_slot{};
 
+    // The result, if the optimizer already knows it. The instruction then doesn't read any registers.
+    std::optional<int64_t> constant;
+    // Whether the instruction doesn't do anything that can be observed.
+    bool removed{};
+    // Whether this or a later instruction relies on constants from earlier ones. Entering the fragment here then needs
+    // a separate copy of the original instruction.
+    bool expects_constants{};
+    // Bit mask of the GPRs, HI and LO that can still be observed behind the instruction.
+    uint64_t live_after{};
+
     // The registers in front of the instruction. Code that enters the fragment here has to load them.
     RegisterMap entry;
     // The registers while the instruction runs, which include its inputs but not its results.
@@ -137,6 +148,7 @@ struct Fragment
     std::vector<InstructionPlan> plans;
 
     [[nodiscard]] InstructionPlan &plan(int32_t index) { return plans[static_cast<size_t>(index - start)]; }
+    [[nodiscard]] const InstructionPlan &plan(int32_t index) const { return plans[static_cast<size_t>(index - start)]; }
 };
 
 /** The code that is being compiled. */
@@ -149,6 +161,6 @@ Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp
 
 /** Runs the passes. The instructions have to be decoded already, except for a delay slot behind the end. */
 void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes);
-/** Plans an instruction on its own, without any registers being loaded in front of it. */
-InstructionPlan plan_standalone(const InstructionPlan &plan);
+/** Plans the original instruction on its own, without any registers being loaded in front of it. */
+InstructionPlan plan_standalone(const Fragment &fragment, int32_t index);
 } // namespace Core::Dynarec

@@ -35,6 +35,7 @@ void commit_results();
 // Every loaded GPR, HI and LO holds its architectural 64-bit value, so word results have to be extended.
 asmjit::x86::Gp source_register(const int64_t *addr);
 asmjit::x86::Gp result_register(const int64_t *addr);
+asmjit::x86::Gp result_register(GuestValue value);
 asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
 asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
 
