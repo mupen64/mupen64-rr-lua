@@ -17,7 +17,6 @@
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
 #include <R4300/Dynarec/Codegen.hpp>
-#include <R4300/x86_64/Assemble.hpp>
 #endif
 
 #include <algorithm>
@@ -98,28 +97,6 @@ InstructionOpcode prepare_instruction(
     return opcode;
 }
 
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-struct DelaySlot
-{
-    const int32_t *source{};
-    bool nop{};
-    uint8_t instructions_until_flush{};
-    // Whether the copy for entering the slot on its own gets emitted after the rest of the block.
-    bool standalone{};
-};
-
-DelaySlot g_delay_slot;
-
-bool is_jump(InstructionOpcode opcode)
-{
-    return get_direct_branch(opcode) || opcode == InstructionOpcode::JR || opcode == InstructionOpcode::JALR;
-}
-
-bool is_standalone_delay_slot(InstructionOpcode opcode)
-{
-    return !is_jump(opcode) && opcode != InstructionOpcode::ERET;
-}
-#endif
 } // namespace
 
 bool can_leave_page(const precomp_block &block)
@@ -262,9 +239,6 @@ void init_block(precomp_block &block)
     {
         auto &instruction = block.block[i];
         if (new_block) instruction.addr = block.start + i * 4;
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        instruction.reg_cache_infos.need_cop1_check = false;
-#endif
         instruction.ops = NOTCOMPILED;
         instruction.local_addr = 0;
         instruction.entry_addr = 0;
@@ -337,22 +311,9 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
     const auto previous_code_end = block->code_end;
     if (has_local_code_in_other_pages()) block->code_end = std::max(block->code_end, block->start + end * 4);
 
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    const bool emit_code = g_state.dynacore != 0;
-    if (emit_code) Dynarec::begin_block(*block, start, end, source);
-    // Branches contain a copy of their delay slot. The copies for entering it on its own are rarely used, so they get
-    // emitted after the rest of the code, which lets branches fall through to the instruction after their delay slot.
-    struct StandaloneDelaySlot
-    {
-        int32_t index;
-        InstructionOpcode opcode;
-    };
-    std::vector<StandaloneDelaySlot> standalone_delay_slots;
-    const precomp_instr *last_delay_slot = nullptr;
-#endif
-
-    int32_t i = start;
-    for (; i < end; ++i)
+    std::vector<InstructionOpcode> opcodes;
+    opcodes.reserve(static_cast<size_t>(end - start));
+    for (int32_t i = start; i < end; ++i)
     {
         auto &instruction = block->block[i];
         if (block->start < 0x80000000 || block->start >= 0xc0000000)
@@ -362,79 +323,29 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
             if (alias.ops == NOTCOMPILED) alias.ops = NOTCOMPILED2;
         }
 
-        const bool delay_slot_nop = source[i + 1] == 0;
         instruction.addr = block->start + i * 4;
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        instruction.reg_cache_infos.need_cop1_check = false;
-#endif
-        const auto opcode = prepare_instruction(instruction, source[i], *block, delay_slot_nop);
-        auto *trace_instruction = &instruction;
-        uint32_t trace_word = source[i];
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        const bool emit_later = &instruction == last_delay_slot && is_standalone_delay_slot(opcode);
-        // Runs already have an entry for every instruction inside of them.
-        if (emit_later && !Dynarec::is_coalesced_interior_instruction(instruction.addr))
-            standalone_delay_slots.push_back({i, opcode});
-        if (emit_code && !emit_later)
-        {
-            g_delay_slot.source = source + i;
-            g_delay_slot.nop = delay_slot_nop;
-            Dynarec::begin_instruction(instruction, trace_word);
-            Dynarec::emit_instruction(opcode);
-
-            // A branch emitter can advance the active instruction to its delay slot.
-            trace_instruction = Dynarec::g_recomp.dst;
-            trace_word = Dynarec::g_recomp.src;
-            if (trace_instruction != &instruction) last_delay_slot = trace_instruction;
-        }
-#else
-        (void)opcode;
-#endif
+        opcodes.push_back(prepare_instruction(instruction, source[i], *block, source[i + 1] == 0));
         if (g_ctx.tl_active())
         {
-            trace_instruction->s_ops = trace_instruction->ops;
-            trace_instruction->ops = Tracelog::log_interp_ops;
-            trace_instruction->src = trace_word;
+            instruction.s_ops = instruction.ops;
+            instruction.ops = Tracelog::log_interp_ops;
+            instruction.src = source[i];
         }
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (emit_code)
-        {
-            Dynarec::g_recomp.dst = &instruction;
-            if (g_delay_slot.instructions_until_flush)
-            {
-                --g_delay_slot.instructions_until_flush;
-                Dynarec::flush_registers();
-            }
-        }
-#endif
     }
 
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    const int32_t guest_slots = i - start;
-#endif
     // Other fragments can already have compiled the code behind this one.
-    if (i >= length && !(complete && block->start + i * 4 < previous_code_end))
+    const bool ends_block = end >= length && !(complete && block->start + end * 4 < previous_code_end);
+    if (ends_block)
     {
-        const auto add_block_end = [&](int32_t index) {
-            auto &instruction = block->block[index];
-            instruction.addr = block->start + index * 4;
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-            instruction.reg_cache_infos.need_cop1_check = false;
-#endif
-            instruction.ops = FIN_BLOCK;
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-            if (emit_code) Dynarec::emit_block_end(instruction);
-#endif
-        };
-        for (int32_t slot = 0; slot < block_end_slots; ++slot) add_block_end(i++);
+        for (int32_t i = end; i < end + block_end_slots; ++i) block->block[i].addr = block->start + i * 4;
     }
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    else if (emit_code)
-        Dynarec::emit_link_subblock();
-    for (const auto &[index, opcode] : standalone_delay_slots)
-        Dynarec::emit_standalone_delay_slot(block->block[index], source[index], opcode);
-    if (emit_code) Dynarec::finish_block(*block, addr, start, i, guest_slots);
+    if (g_state.dynacore) Dynarec::compile_fragment(*block, source, start, opcodes, ends_block);
 #endif
+    if (ends_block)
+    {
+        for (int32_t i = end; i < end + block_end_slots; ++i) block->block[i].ops = FIN_BLOCK;
+    }
 }
 
 void free_blocks()
@@ -524,44 +435,3 @@ void recompile(uint32_t addr)
     }
 }
 } // namespace Core::R4300
-
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-namespace Core::Dynarec
-{
-bool delay_slot_is_nop()
-{
-    return R4300::g_delay_slot.nop;
-}
-
-uint32_t delay_slot_word()
-{
-    return static_cast<uint32_t>(R4300::g_delay_slot.source[1]);
-}
-
-void compile_delay_slot()
-{
-    g_recomp.src = *++R4300::g_delay_slot.source;
-    auto &instruction = *++g_recomp.dst;
-    instruction.addr = (g_recomp.dst - 1)->addr + 4;
-    instruction.reg_cache_infos.need_cop1_check = false;
-    auto opcode = R4300::decode_instruction(instruction, g_recomp.src);
-    R4300::g_delay_slot.standalone = R4300::is_standalone_delay_slot(opcode);
-    if (R4300::is_jump(opcode))
-    {
-        instruction.ops = R4300::NOP;
-        opcode = R4300::InstructionOpcode::NOP;
-    }
-    begin_delay_slot_instruction();
-    emit_instruction(opcode);
-    R4300::g_delay_slot.instructions_until_flush = 2;
-}
-
-bool keep_registers_after_delay_slot()
-{
-    // Otherwise the next code belongs to the slot itself, which doesn't get entered from the branch.
-    if (!R4300::g_delay_slot.standalone) return false;
-    R4300::g_delay_slot.instructions_until_flush = 0;
-    return true;
-}
-} // namespace Core::Dynarec
-#endif

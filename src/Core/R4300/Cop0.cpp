@@ -240,7 +240,7 @@ void emit_mfc0()
         emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::MFC0), 0);
         return;
     }
-    const auto rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    const auto rt = result_register(g_recomp.dst->f.r.rt);
     emit(Inst::kIdMovsxd, rt, state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
 }
 
@@ -253,15 +253,14 @@ void emit_dmfc0()
         emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::DMFC0), 0);
         return;
     }
-    const auto rt = allocate_register_w(g_recomp.dst->f.r.rt);
+    const auto rt = result_register(g_recomp.dst->f.r.rt);
     emit(Inst::kIdMov, rt.r32(), state_mem(&R4300::g_state.reg_cop0[nrd], 4));
 }
 
 static void emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
-    const auto rt = allocate_register(g_recomp.dst->f.r.rt);
-    const auto value = allocate_register(0);
-    mov_reg32_reg32(value, rt);
+    const auto value = R4300::x86::r8;
+    mov_reg32_reg32(value, source_register(g_recomp.dst->f.r.rt));
     emit(Inst::kIdAnd, value.r32(), static_cast<int32_t>(mask));
     if (preserve)
     {
@@ -272,14 +271,13 @@ static void emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t pre
     {
         emit(Inst::kIdMov, state_mem(target, 4), value.r32());
     }
-    free_register(value);
 }
 
 void emit_mtc0()
 {
     auto *const rt = g_recomp.dst->f.r.rt;
     auto *const target = &R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd];
-    emit(Inst::kIdMov, state_mem(&R4300::g_state.cop0_latch, 8), allocate_register(rt));
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.cop0_latch, 8), source_register(rt));
     switch (g_recomp.dst->f.r.nrd)
     {
     case 0: // Index
@@ -319,7 +317,7 @@ void emit_mtc0()
     case 18: // WatchLo
     case 19: // WatchHi
     {
-        const auto source = allocate_register(rt);
+        const auto source = source_register(rt);
         emit(Inst::kIdMov, state_mem(target, 4), source.r32());
         break;
     }
@@ -340,8 +338,7 @@ void emit_mtc0()
         emit(Inst::kIdAnd, state_mem(&R4300::Cause(), 4), static_cast<int32_t>(0xFFFF7FFF));
         break;
     case 12: { // Status
-        free_all_registers();
-        simplify_access();
+        flush_registers();
         emit(Inst::kIdMov, R4300::x86::eax, state_mem(rt, 4));
         emit(Inst::kIdXor, R4300::x86::eax, state_mem(target, 4));
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::status_fr));
@@ -358,8 +355,7 @@ void emit_mtc0()
         break;
     }
     case 13: { // Cause (IP1:IP0 only)
-        free_all_registers();
-        simplify_access();
+        flush_registers();
         emit(Inst::kIdMov, R4300::x86::eax, state_mem(rt, 4));
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::cop0_cause_write_mask));
         emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(~R4300::cop0_cause_write_mask));

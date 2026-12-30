@@ -28,6 +28,7 @@
 #include <deque>
 #include <initializer_list>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -175,7 +176,6 @@ struct CodegenInternal
     std::vector<FusedMemRun> fused_mem_runs;
     uint32_t coalesced_run_start{};
     uint32_t coalesced_run_end{};
-    const int32_t *block_source{};
     // Address that the last emitted branch continues at, unless the next instruction already is at that address.
     std::optional<uint32_t> pending_fallthrough;
     uint32_t loop_countdown_addr{};
@@ -461,17 +461,17 @@ void resolve_fallthrough(uint32_t next_addr)
     if (addr && *addr != next_addr) jmp(*addr);
 }
 
-void emit_link_subblock()
+void emit_link_subblock(uint32_t next_addr)
 {
-    resolve_fallthrough(g_recomp.dst->addr + 4);
-    free_all_registers();
-    jmp(g_recomp.dst->addr + 4);
+    resolve_fallthrough(next_addr);
+    flush_registers();
+    jmp(next_addr);
 }
 
 void emit_debug()
 {
     auto &a = assembler();
-    // free_all_registers();
+    // flush_registers();
     a.mov(state_mem(&g_codegeni.eax, 8), x86::rax);
     a.mov(state_mem(&g_codegeni.ebx, 8), x86::rbx);
     a.mov(state_mem(&g_codegeni.ecx, 8), x86::rcx);
@@ -499,8 +499,7 @@ void emit_debug()
 void emit_interpreter_call(uintptr_t addr, int32_t jump)
 {
     auto &a = assembler();
-    free_all_registers();
-    simplify_access();
+    flush_registers();
     if (jump) a.mov(state_mem(&R4300::g_state.dynarec_interp, 1), 1);
     if (g_recomp.dst_block) mov_m64_imm64(&R4300::g_state.actual, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
     mov_m64_imm64((void *)(&R4300::g_state.PC), (uintptr_t)(g_recomp.dst));
@@ -534,7 +533,6 @@ void clear_block_coalesced_counts()
     g_codegeni.coalesced_runs.clear();
     g_codegeni.fused_mem_runs.clear();
     g_codegeni.active_run = nullptr;
-    g_codegeni.block_source = nullptr;
     g_codegeni.pending_fallthrough.reset();
     g_codegeni.loop_countdown_addr = 0;
     g_codegeni.delay_slot_flag_pending = false;
@@ -578,42 +576,6 @@ static bool is_fused_mem_fp_opcode(R4300::InstructionOpcode op)
 {
     using enum R4300::InstructionOpcode;
     return op == LWC1 || op == SWC1;
-}
-
-static bool is_branch_or_jump_opcode(R4300::InstructionOpcode op)
-{
-    using enum R4300::InstructionOpcode;
-    switch (op)
-    {
-    case J:
-    case JAL:
-    case JR:
-    case JALR:
-    case BEQ:
-    case BNE:
-    case BLEZ:
-    case BGTZ:
-    case BEQL:
-    case BNEL:
-    case BLEZL:
-    case BGTZL:
-    case BLTZ:
-    case BGEZ:
-    case BLTZL:
-    case BGEZL:
-    case BLTZAL:
-    case BGEZAL:
-    case BLTZALL:
-    case BGEZALL:
-    case BC1F:
-    case BC1T:
-    case BC1FL:
-    case BC1TL:
-    case ERET:
-        return true;
-    default:
-        return false;
-    }
 }
 
 static const CodegenInternal::FusedMemRun *find_fused_mem_run(uint32_t addr)
@@ -672,7 +634,6 @@ void analyze_block_coalesced_counts(
     const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end)
 {
     clear_block_coalesced_counts();
-    g_codegeni.block_source = source;
     if (!g_params->cfg->is_compiled_jump_enabled || !source || !block.block) return;
 
     // Mapped code and DMEM.
@@ -778,7 +739,7 @@ void analyze_block_coalesced_counts(
     {
         const auto word = static_cast<uint32_t>(source[idx]);
         const auto op = R4300::identify_opcode(word);
-        if (is_branch_or_jump_opcode(op))
+        if (is_jump(op) || op == R4300::InstructionOpcode::ERET)
         {
             if (idx + 1 < end) blocked[static_cast<size_t>(idx + 1)] = true;
             if (op != R4300::InstructionOpcode::J && op != R4300::InstructionOpcode::JAL &&
@@ -905,6 +866,11 @@ void emit_coalesced_run_entry(uint32_t addr)
     assembler().mov(state_mem(&R4300::g_state.last_addr, 4), addr);
 }
 
+bool is_in_coalesced_run(uint32_t addr)
+{
+    return find_coalesced_run(addr) != nullptr;
+}
+
 bool is_coalesced_interior_instruction(uint32_t addr)
 {
     for (const auto &run : g_codegeni.coalesced_runs)
@@ -918,17 +884,17 @@ bool is_coalesced_interior_instruction(uint32_t addr)
     return false;
 }
 
-void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block *block)
+void emit_coalesced_entry_stubs(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries)
 {
     auto &a = assembler();
     auto emit_range = [&](uint32_t start_addr, uint32_t end_addr) {
-        const auto start_idx = static_cast<int32_t>((start_addr - block->start) / 4);
-        const auto end_idx = static_cast<int32_t>((end_addr - block->start) / 4);
+        const auto start_idx = static_cast<int32_t>((start_addr - block.start) / 4);
+        const auto end_idx = static_cast<int32_t>((end_addr - block.start) / 4);
         for (int32_t idx = start_idx + 1; idx < end_idx; ++idx)
         {
-            auto &instr = dest[idx];
+            auto &instr = block.block[idx];
             // The slow path loads what it needs on its own.
-            instr.reg_cache_infos = {};
+            entries[static_cast<size_t>(idx - start)] = {};
             instr.local_addr = current_code_length();
             mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&instr));
             a.mov(state_mem(&g_codegeni.coalesced_run_start, 4), start_addr);
@@ -948,7 +914,7 @@ static bool is_loop_fast_safe_opcode(R4300::InstructionOpcode op);
 static void emit_flagged_delay_slot()
 {
     auto &a = assembler();
-    const bool pending = is_loop_fast_safe_opcode(R4300::identify_opcode(delay_slot_word()));
+    const bool pending = is_loop_fast_safe_opcode(delay_slot_opcode());
     if (!pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
     g_codegeni.delay_slot_flag_pending = pending;
     compile_delay_slot();
@@ -959,7 +925,7 @@ static void emit_flagged_delay_slot()
 void emit_delay_slot()
 {
     emit_flagged_delay_slot();
-    free_all_registers();
+    flush_registers();
     if (!g_codegeni.active_run) emit_update_count(g_recomp.dst->addr + 4);
 }
 
@@ -1516,21 +1482,15 @@ static void emit_equality_flags()
     }
     else if (rs == R4300::g_state.reg || rt == R4300::g_state.reg)
     {
-        const auto host = allocate_register(rs == R4300::g_state.reg ? rt : rs);
+        const auto host = source_register(rs == R4300::g_state.reg ? rt : rs);
         a.test(host, host);
     }
     else
     {
-        const auto lhs = allocate_register(rs);
-        const auto rhs = allocate_register(rt);
+        const auto lhs = source_register(rs);
+        const auto rhs = source_register(rt);
         a.cmp(lhs, rhs);
     }
-}
-
-void emit_beq_test()
-{
-    emit_equality_flags();
-    assembler().set(x86::CondCode::kEqual, branch_result_reg.r8());
 }
 
 static void emit_compare_destination(uint32_t taken, uint32_t fallthrough)
@@ -1735,209 +1695,43 @@ static bool is_loop_fast_safe_opcode(R4300::InstructionOpcode op)
 
 static bool can_emit_fast_countdown_loop(int32_t taken_idx, int32_t branch_idx)
 {
-    if (!g_codegeni.block_source || !g_recomp.dst_block || !active_assembler()) return false;
     if (g_ctx.tl_active && g_ctx.tl_active()) return false;
     if (branch_idx <= taken_idx || branch_idx - taken_idx > 20) return false;
     // Check body instructions [taken_idx, branch_idx) and the delay slot at branch_idx + 1.
     for (int32_t i = taken_idx; i < branch_idx; ++i)
     {
-        if (!is_loop_fast_safe_opcode(R4300::identify_opcode(static_cast<uint32_t>(g_codegeni.block_source[i]))))
+        if (!is_loop_fast_safe_opcode(R4300::identify_opcode(static_cast<uint32_t>(g_fragment.source[i]))))
             return false;
     }
-    const auto ds_op = R4300::identify_opcode(static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]));
+    const auto ds_op = R4300::identify_opcode(static_cast<uint32_t>(g_fragment.source[branch_idx + 1]));
     return is_loop_fast_safe_opcode(ds_op);
 }
 
 // Sets the flags for a branch, and returns the condition for taking it.
 static x86::CondCode emit_local_branch_flags(LocalBranchKind kind);
 
-static void emit_loop_exit_with_countdown(R4300::precomp_instr *branch, LocalBranchKind kind, bool likely, bool nop,
-    bool annul, uint32_t taken, uint32_t fallthrough, int32_t taken_idx, int32_t branch_idx, uint32_t offset,
-    const CacheStateSnapshot &entry_snap)
+struct LoopExit
 {
-    auto &a = assembler();
-    auto *const block = g_recomp.dst_block;
-    auto *const saved_dst = g_recomp.dst;
-    const uint32_t saved_src = g_recomp.src;
-    const uint32_t branch_word = static_cast<uint32_t>(g_codegeni.block_source[branch_idx]);
-    const uint32_t body_delta = (fallthrough - taken) >> 1;
-    const uint32_t exit_delta = annul ? ((branch->addr - taken) >> 1) : body_delta;
+    LocalBranchKind kind;
+    uint32_t taken;
+    uint32_t fallthrough;
+    // Indices of the first instruction in the loop, and the branch at its end.
+    int32_t first;
+    int32_t branch;
+    // Whether the delay slot only runs if the branch is taken.
+    bool annul;
+};
 
-    // First iteration uses the normal Count/last_addr update and interrupt check.
-    emit_count_from(x86::r8d);
-    a.mov(state_mem(&R4300::g_state.last_addr, 4), x86::r12d);
-    a.cmp(x86::r8d, state_mem(&R4300::g_state.next_interrupt, 4));
-    const auto interrupt = code_label();
-    a.jae(interrupt);
-    {
-        const SlowPath path{interrupt};
-        const auto deliver = code_label();
-        if (annul)
-        {
-            emit_compare_destination(taken, fallthrough);
-            a.jne(deliver);
-        }
-        write_back_registers_for_call();
-        if (annul) bind(deliver);
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::r12d);
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
-        call_reg64(x86::rax);
-        reload_registers_after_call();
-        a.mov(x86::r8d, state_mem(&R4300::Count(), 4));
-    }
-
-    const auto fallthrough_label = code_label();
-    const auto loop_slow_taken = code_label();
-    const auto loop_fast = code_label();
-
-    emit_compare_destination(taken, fallthrough);
-    a.jne(fallthrough_label);
-    a.mov(x86::r12d, state_mem(&R4300::g_state.next_interrupt, 4));
-    a.sub(x86::r12d, x86::r8d);
-    a.ja(loop_fast);
-    a.jmp(loop_slow_taken);
-
-    bind(fallthrough_label);
-    if (annul) discard_loop_registers();
-    free_all_registers();
-    jmp(fallthrough);
-
-    bind(loop_slow_taken);
-    jmp_loop_body(offset);
-
-    // Emit the cloned fast loop body with R12 holding remaining cycles until next_interrupt.
-    // All metadata writes are suppressed so the original block's reg_cache_infos stay untouched.
-    a.align(asmjit::AlignMode::kCode, 16);
-    bind(loop_fast);
-
-    const auto saved_snap = save_cache_state();
-    // Date entry values before the body, so the allocator can't mistake them for operands of the current instruction.
-    auto loop_snap = entry_snap;
-    auto *const before_loop = block->block + taken_idx - 1;
-    for (auto *&access : loop_snap.last_access)
-        if (access) access = before_loop;
-    for (auto *&access : loop_snap.xmm_last_access)
-        if (access) access = before_loop;
-    restore_cache_state(loop_snap);
-    set_cache_metadata_suppressed(true);
-    g_codegeni.loop_countdown_addr = taken;
-    g_codegeni.delay_slot_flag_pending = false;
-
-    for (int32_t i = taken_idx; i < branch_idx; ++i)
-    {
-        g_recomp.dst = &block->block[i];
-        g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[i]);
-        begin_instruction_cop1_state();
-        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
-    }
-
-    g_recomp.dst = branch;
-    g_recomp.src = branch_word;
-    begin_instruction_cop1_state();
-    const auto taken_cond = emit_local_branch_flags(kind);
-
-    const auto exit_fast = code_label();
-    a.j(negate(taken_cond), exit_fast);
-
-    const auto pre_delay_snap = save_cache_state();
-    if (!nop)
-    {
-        g_recomp.dst = &block->block[branch_idx + 1];
-        g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
-        g_codegeni.delay_slot_flag_pending = true;
-        begin_instruction_cop1_state();
-        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
-        g_codegeni.delay_slot_flag_pending = false;
-    }
-
-    const auto interrupt_sync = code_label();
-    const bool exact_match = can_match_cache_state(entry_snap);
-    if (exact_match)
-    {
-        emit_match_cache_state_spills(entry_snap);
-        a.sub(x86::r12d, static_cast<int32_t>(body_delta));
-        a.ja(loop_fast);
-        a.jmp(interrupt_sync);
-    }
-    else
-    {
-        // The original loop body expects its entry mapping, so reload it from the written-back values.
-        write_back_registers_for_call();
-        restore_cache_state(entry_snap);
-        reload_registers_after_call();
-        a.sub(x86::r12d, static_cast<int32_t>(body_delta));
-        a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
-        a.sub(x86::r10d, x86::r12d);
-        a.mov(state_mem(&R4300::Count(), 4), x86::r10d);
-        a.mov(state_mem(&R4300::g_state.last_addr, 4), taken);
-        a.jbe(interrupt_sync);
-        a.jmp(loop_slow_taken);
-    }
-
-    {
-        const SlowPath path{interrupt_sync};
-        if (exact_match)
-        {
-            a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
-            a.sub(x86::r10d, x86::r12d);
-            a.mov(state_mem(&R4300::Count(), 4), x86::r10d);
-            a.mov(state_mem(&R4300::g_state.last_addr, 4), taken);
-            write_back_registers_for_call();
-        }
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), taken);
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
-        call_reg64(x86::rax);
-        reload_registers_after_call();
-        a.mov(x86::r12d, state_mem(&R4300::g_state.next_interrupt, 4));
-        a.sub(x86::r12d, state_mem(&R4300::Count(), 4));
-        if (exact_match)
-            a.ja(loop_fast);
-        else
-            a.ja(loop_slow_taken);
-        a.jmp(loop_slow_taken);
-    }
-
-    // Exit path stays in .text so any delay-slot memory instruction can emit its own SlowPath.
-    bind(exit_fast);
-    restore_cache_state(pre_delay_snap);
-    if (!likely && !nop)
-    {
-        g_recomp.dst = &block->block[branch_idx + 1];
-        g_recomp.src = static_cast<uint32_t>(g_codegeni.block_source[branch_idx + 1]);
-        g_codegeni.delay_slot_flag_pending = true;
-        begin_instruction_cop1_state();
-        emit_instruction(R4300::decode_instruction(*g_recomp.dst, g_recomp.src));
-        g_codegeni.delay_slot_flag_pending = false;
-    }
-    write_back_registers_for_call();
-    a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
-    a.sub(x86::r10d, x86::r12d);
-    if (exit_delta) a.add(x86::r10d, static_cast<int32_t>(exit_delta));
-    a.mov(state_mem(&R4300::Count(), 4), x86::r10d);
-    a.mov(state_mem(&R4300::g_state.last_addr, 4), fallthrough);
-    a.cmp(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
-    const auto exit_interrupt = code_label();
-    a.jae(exit_interrupt);
-    {
-        const SlowPath path{exit_interrupt};
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), fallthrough);
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
-        call_reg64(x86::rax);
-    }
-    emit_fallthrough(fallthrough);
-
-    g_codegeni.loop_countdown_addr = 0;
-    g_codegeni.delay_slot_flag_pending = false;
-    set_cache_metadata_suppressed(false);
-    g_recomp.dst = saved_dst;
-    g_recomp.src = saved_src;
-    restore_cache_state(saved_snap);
+static void emit_gen_interrupt()
+{
+    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
+    call_reg64(x86::rax);
 }
 
-static void emit_loop_exit(uint32_t taken, uint32_t fallthrough, uint32_t offset, bool annul)
+// Updates Count behind a loop, leaving it in R8, and handles interrupts. Without the delay slot, the registers have
+// already been written back, and no longer are the ones that the loop expects.
+static void emit_loop_interrupt_check(const LoopExit &loop)
 {
     auto &a = assembler();
     // Count in scratch R8 so even EAX can carry a guest value around the loop.
@@ -1946,29 +1740,141 @@ static void emit_loop_exit(uint32_t taken, uint32_t fallthrough, uint32_t offset
     a.cmp(x86::r8d, state_mem(&R4300::g_state.next_interrupt, 4));
     const auto interrupt = code_label();
     a.jae(interrupt);
+    const SlowPath path{interrupt};
+    const auto deliver = code_label();
+    if (loop.annul)
+    {
+        emit_compare_destination(loop.taken, loop.fallthrough);
+        a.jne(deliver);
+    }
+    write_back_registers_for_call();
+    if (loop.annul) bind(deliver);
+    a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::r12d);
+    emit_gen_interrupt();
+    reload_registers_after_call();
+    a.mov(x86::r8d, state_mem(&R4300::Count(), 4));
+}
+
+static void emit_loop_exit(const LoopExit &loop)
+{
+    emit_loop_interrupt_check(loop);
+    emit_compare_destination(loop.taken, loop.fallthrough);
+    je_loop_body(g_fragment.block->block[loop.first].local_addr);
+    // Only fallthrough reaches here.
+    if (loop.annul) set_current_registers({});
+    clean_registers();
+    emit_fallthrough(loop.fallthrough);
+}
+
+static void emit_countdown_delay_slot(int32_t index)
+{
+    g_codegeni.delay_slot_flag_pending = true;
+    emit_planned_instruction(index);
+    g_codegeni.delay_slot_flag_pending = false;
+}
+
+// Leaves Count in R10.
+static void emit_count_from_countdown(uint32_t elapsed)
+{
+    auto &a = assembler();
+    a.mov(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
+    a.sub(x86::r10d, x86::r12d);
+    if (elapsed) a.add(x86::r10d, static_cast<int32_t>(elapsed));
+    a.mov(state_mem(&R4300::Count(), 4), x86::r10d);
+}
+
+static void emit_loop_exit_with_countdown(const LoopExit &loop)
+{
+    auto &a = assembler();
+    auto *const saved_dst = g_recomp.dst;
+    const uint32_t saved_src = g_recomp.src;
+    const auto &entry = g_fragment.plan(loop.first).entry;
+    const auto &branch_plan = g_fragment.plan(loop.branch);
+    const int32_t slot = loop.branch + 1;
+    const uint32_t body_delta = (loop.fallthrough - loop.taken) >> 1;
+    const uint32_t exit_delta = loop.annul ? body_delta - 4 : body_delta;
+
+    // First iteration uses the normal Count/last_addr update and interrupt check.
+    emit_loop_interrupt_check(loop);
+
+    const auto exit = code_label();
+    const auto fallthrough = code_label();
+    const auto loop_slow = code_label();
+    const auto loop_fast = code_label();
+
+    emit_compare_destination(loop.taken, loop.fallthrough);
+    a.jne(fallthrough);
+    a.mov(x86::r12d, state_mem(&R4300::g_state.next_interrupt, 4));
+    a.sub(x86::r12d, x86::r8d);
+    a.ja(loop_fast);
+    bind(loop_slow);
+    jmp_loop_body(g_fragment.block->block[loop.first].local_addr);
+
+    bind(fallthrough);
+    if (loop.annul) set_current_registers({});
+    clean_registers();
+    a.jmp(exit);
+
+    // Emit a copy of the loop with R12 holding remaining cycles until next_interrupt. It can use the same registers.
+    a.align(asmjit::AlignMode::kCode, 16);
+    bind(loop_fast);
+    set_current_registers(entry);
+    g_codegeni.loop_countdown_addr = loop.taken;
+    for (int32_t i = loop.first; i < loop.branch; ++i) emit_planned_instruction(i);
+
+    g_recomp.dst = &g_fragment.block->block[loop.branch];
+    g_recomp.src = static_cast<uint32_t>(g_fragment.source[loop.branch]);
+    enter_instruction(branch_plan);
+    begin_operands(branch_plan);
+    const auto taken_cond = emit_local_branch_flags(loop.kind);
+    const auto exit_fast = code_label();
+    a.j(negate(taken_cond), exit_fast);
+
+    const auto before_slot = current_registers();
+    emit_countdown_delay_slot(slot);
+    clean_registers(entry);
+    a.sub(x86::r12d, static_cast<int32_t>(body_delta));
+    a.ja(loop_fast);
+    const auto interrupt = code_label();
+    a.jmp(interrupt);
     {
         const SlowPath path{interrupt};
-        // An annulled slot already wrote back the pre-slot state.
-        const auto deliver = code_label();
-        if (annul)
-        {
-            emit_compare_destination(taken, fallthrough);
-            a.jne(deliver);
-        }
+        emit_count_from_countdown(0);
+        a.mov(state_mem(&R4300::g_state.last_addr, 4), loop.taken);
         write_back_registers_for_call();
-        if (annul) bind(deliver);
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::r12d);
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
-        call_reg64(x86::rax);
+        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), loop.taken);
+        emit_gen_interrupt();
+        reload_registers_after_call();
+        a.mov(x86::r12d, state_mem(&R4300::g_state.next_interrupt, 4));
+        a.sub(x86::r12d, state_mem(&R4300::Count(), 4));
+        a.ja(loop_fast);
+        a.jmp(loop_slow);
+    }
+
+    // Exit path stays in .text so any delay-slot memory instruction can emit its own SlowPath.
+    bind(exit_fast);
+    set_current_registers(before_slot);
+    if (!loop.annul) emit_countdown_delay_slot(slot);
+    clean_registers();
+    emit_count_from_countdown(exit_delta);
+    a.mov(state_mem(&R4300::g_state.last_addr, 4), loop.fallthrough);
+    a.cmp(x86::r10d, state_mem(&R4300::g_state.next_interrupt, 4));
+    const auto exit_interrupt = code_label();
+    a.jae(exit_interrupt);
+    {
+        const SlowPath path{exit_interrupt};
+        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), loop.fallthrough);
+        emit_gen_interrupt();
         reload_registers_after_call();
     }
-    emit_compare_destination(taken, fallthrough);
-    je_loop_body(offset);
-    // Only fallthrough reaches here. Likely branches already spilled before annulling.
-    if (annul) discard_loop_registers();
-    free_all_registers();
-    emit_fallthrough(fallthrough);
+    // Both ways out end with the same registers.
+    bind(exit);
+    if (loop.annul) set_current_registers({});
+    emit_fallthrough(loop.fallthrough);
+
+    g_codegeni.loop_countdown_addr = 0;
+    g_recomp.dst = saved_dst;
+    g_recomp.src = saved_src;
 }
 
 static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, x86::CondCode skip_taken)
@@ -2015,7 +1921,7 @@ static x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
         }
         else
         {
-            const auto host = allocate_register(rs);
+            const auto host = source_register(rs);
             a.test(host, host);
         }
         if (kind == LtZero) return x86::CondCode::kSignedLT;
@@ -2035,20 +1941,9 @@ static x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
     std::unreachable();
 }
 
-// Taken branches load what they need from memory again, but the next instructions can keep using the registers.
-static void emit_branch_write_back(const CacheStateSnapshot *annulled = nullptr)
+void emit_branch_condition(LocalBranchKind kind)
 {
-    if (keep_registers_after_delay_slot())
-        retain_registers(annulled);
-    else
-        free_all_registers();
-}
-
-// Delay slots get compiled after the rest of the block, so their address isn't known yet.
-static bool is_delay_slot(int32_t index)
-{
-    return index > 0 &&
-           is_branch_or_jump_opcode(R4300::identify_opcode(static_cast<uint32_t>(g_codegeni.block_source[index - 1])));
+    assembler().set(emit_local_branch_flags(kind), branch_result_reg.r8());
 }
 
 void emit_local_branch(LocalBranchKind kind, bool likely)
@@ -2057,7 +1952,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
     auto *branch = g_recomp.dst;
     const uint32_t taken = branch->addr + 4 + branch->f.i.immediate * 4;
     const uint32_t fallthrough = branch->addr + 8;
-    const bool nop = delay_slot_is_nop();
+    const bool nop = delay_slot_opcode() == R4300::InstructionOpcode::NOP;
     const auto taken_cond = emit_local_branch_flags(kind);
     if (g_codegeni.active_run)
     {
@@ -2065,21 +1960,21 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         {
             // Coalesced NOP slots only emit flag-preserving register stores.
             emit_flagged_delay_slot();
-            emit_branch_write_back();
+            clean_registers();
             emit_coalesced_exit(taken, fallthrough, negate(taken_cond));
         }
         else
         {
             a.set(taken_cond, branch_result_reg.r8());
             emit_flagged_delay_slot();
-            emit_branch_write_back();
+            clean_registers();
             emit_branch_test();
         }
         return;
     }
 
     const bool annul = likely && !nop;
-    CacheStateSnapshot annulled;
+    RegisterMap annulled;
 
     const auto join = code_label();
     // Select the guest PC while the comparison flags are live. R12 survives
@@ -2090,7 +1985,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         const auto execute = code_label();
         a.j(taken_cond, execute);
         write_back_registers_for_call();
-        annulled = save_cache_state();
+        annulled = current_registers().cleaned();
         a.mov(x86::r8d, branch->addr);
         a.jmp(join);
         bind(execute);
@@ -2114,41 +2009,36 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
 
     emit_flagged_delay_slot();
 
-    if (taken < branch->addr && taken >= g_recomp.dst_block->start && !is_coalesced_interior_instruction(taken))
+    const auto branch_index = static_cast<int32_t>(branch - g_fragment.block->block);
+    const auto &slot_plan = g_fragment.plan(branch_index + 1);
+    if (slot_plan.loop_linked)
     {
-        const auto taken_idx = static_cast<int32_t>((taken - g_recomp.dst_block->start) / 4);
-        const auto branch_idx = static_cast<int32_t>((branch->addr - g_recomp.dst_block->start) / 4);
-        auto &target = g_recomp.dst_block->block[taken_idx];
-        if (!is_delay_slot(taken_idx) && prepare_loop_link(target))
-        {
-            if (!likely || annul) a.mov(x86::r8d, fallthrough);
-            if (annul) bind(join);
-            if (can_emit_fast_countdown_loop(taken_idx, branch_idx))
-            {
-                // The copy of the loop starts out with every register that's cached here.
-                use_cached_registers();
-                const auto entry_snap = save_cache_state();
-                emit_loop_exit_with_countdown(branch, kind, likely, nop, annul, taken, fallthrough, taken_idx,
-                    branch_idx, target.local_addr, entry_snap);
-            }
-            else
-            {
-                emit_loop_exit(taken, fallthrough, target.local_addr, annul);
-            }
-            return;
-        }
+        const LoopExit loop{
+            .kind = kind,
+            .taken = taken,
+            .fallthrough = fallthrough,
+            .first = g_fragment.start + slot_plan.loop,
+            .branch = branch_index,
+            .annul = annul,
+        };
+        clean_registers(g_fragment.plan(loop.first).entry);
+        if (!likely || annul) a.mov(x86::r8d, fallthrough);
+        if (annul) bind(join);
+        if (can_emit_fast_countdown_loop(loop.first, loop.branch))
+            emit_loop_exit_with_countdown(loop);
+        else
+            emit_loop_exit(loop);
+        return;
     }
 
-    // The next instruction also gets reached with the slot executed if both paths lead to it.
-    if (annul && taken == fallthrough)
-        free_all_registers();
-    else
-        emit_branch_write_back(annul ? &annulled : nullptr);
+    // Taken branches load what they need from memory again, but the next instructions can keep using the registers.
+    clean_registers();
     // Count in scratch R8, since EAX can carry a guest value.
     if (annul)
     {
         a.mov(x86::r8d, fallthrough);
         bind(join);
+        set_current_registers(annulled);
     }
     else if (!likely)
     {
@@ -2202,30 +2092,6 @@ void emit_branch_test_idle()
     bind(skip);
 }
 
-void emit_bne_test()
-{
-    emit_equality_flags();
-    assembler().set(x86::CondCode::kNotEqual, branch_result_reg.r8());
-}
-
-static void emit_compare_zero(x86::CondCode condition)
-{
-    auto &a = assembler();
-    const auto host = allocate_register(g_recomp.dst->f.i.rs);
-    a.test(host, host);
-    a.set(condition, branch_result_reg.r8());
-}
-
-void emit_blez_test()
-{
-    emit_compare_zero(x86::CondCode::kSignedLE);
-}
-
-void emit_bgtz_test()
-{
-    emit_compare_zero(x86::CondCode::kSignedGT);
-}
-
 static void emit_trapping_add_imm(bool is_64bit);
 
 static void emit_add_imm32()
@@ -2236,12 +2102,12 @@ static void emit_add_imm32()
     if (result == R4300::g_state.reg) return;
     if (g_recomp.dst->f.i.rs == R4300::g_state.reg)
     {
-        mov_reg64_imm32(allocate_register_w(result), imm);
+        mov_reg64_imm32(result_register(result), imm);
         return;
     }
 
-    const auto rs = allocate_register(g_recomp.dst->f.i.rs);
-    const auto rt = allocate_register_w(result);
+    const auto rs = source_register(g_recomp.dst->f.i.rs);
+    const auto rt = result_register(result);
     if (!imm)
     {
         a.movsxd(rt, rs.r32());
@@ -2272,12 +2138,12 @@ static void emit_slt_imm(x86::CondCode condition)
     if (rs == R4300::g_state.reg)
     {
         const bool less = condition == x86::CondCode::kSignedLT ? (0 < imm) : (0u < static_cast<uint32_t>(imm));
-        mov_reg64_imm32(allocate_register_w(result), less ? 1 : 0);
+        mov_reg64_imm32(result_register(result), less ? 1 : 0);
         return;
     }
 
-    const auto rs_reg = allocate_register(rs);
-    const auto rt_reg = allocate_register_w(result);
+    const auto rs_reg = source_register(rs);
+    const auto rt_reg = result_register(result);
     cmp_reg64_imm32(rs_reg, imm);
     set_reg32_cc(rt_reg, condition);
 }
@@ -2299,13 +2165,13 @@ void emit_andi()
     const auto imm = static_cast<uint16_t>(g_recomp.dst->f.i.immediate);
     if (g_recomp.dst->f.i.rs == R4300::g_state.reg || !imm)
     {
-        const auto rt = allocate_register_w(result);
+        const auto rt = result_register(result);
         a.xor_(rt.r32(), rt.r32());
         return;
     }
 
-    const auto rs = allocate_register(g_recomp.dst->f.i.rs);
-    const auto rt = allocate_register_w(result);
+    const auto rs = source_register(g_recomp.dst->f.i.rs);
+    const auto rt = result_register(result);
     mov_reg32_reg32(rt, rs);
     a.and_(rt.r32(), static_cast<int32_t>(imm));
 }
@@ -2316,12 +2182,12 @@ static void emit_add_imm64()
     const auto result = g_recomp.dst->f.i.rt;
     if (g_recomp.dst->f.i.rs == R4300::g_state.reg)
     {
-        mov_reg64_imm32(allocate_register_w(result), imm);
+        mov_reg64_imm32(result_register(result), imm);
         return;
     }
 
-    const auto src = allocate_register(g_recomp.dst->f.i.rs);
-    const auto rt = allocate_register_w(result);
+    const auto src = source_register(g_recomp.dst->f.i.rs);
+    const auto rt = result_register(result);
     if (!imm)
         mov_reg64_reg64(rt, src);
     else if (rt == src)
@@ -2336,12 +2202,12 @@ static void emit_bitwise_imm(uint16_t imm, asmjit::InstId instruction)
     const auto result = g_recomp.dst->f.i.rt;
     if (rs == R4300::g_state.reg)
     {
-        mov_reg64_imm32(allocate_register_w(result), imm);
+        mov_reg64_imm32(result_register(result), imm);
         return;
     }
 
-    const auto src = allocate_register(rs);
-    const auto rt = allocate_register_w(result);
+    const auto src = source_register(rs);
+    const auto rt = result_register(result);
     mov_reg64_reg64(rt, src);
     if (imm) assembler().emit(instruction, rt, imm);
 }
@@ -2358,7 +2224,7 @@ void emit_xori()
 
 void emit_lui()
 {
-    const auto rt = allocate_register_w(g_recomp.dst->f.i.rt);
+    const auto rt = result_register(g_recomp.dst->f.i.rt);
     mov_reg64_imm32(rt, static_cast<int32_t>(static_cast<uint32_t>(g_recomp.dst->f.i.immediate) << 16));
 }
 
@@ -2572,10 +2438,10 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
         if (const auto *run = find_fused_mem_run(g_recomp.dst->addr))
         {
             if (g_recomp.dst->addr == run->start_addr)
-                emit_fused_mem_check(*run, allocate_register(g_recomp.dst->f.i.rs));
+                emit_fused_mem_check(*run, source_register(g_recomp.dst->f.i.rs));
             if (write_target)
             {
-                const x86::Gp dst = reserve_register_w(target);
+                const x86::Gp dst = result_register(target);
                 const auto source = fused_mem_operand(*run, g_recomp.dst->f.i.immediate, 1 << std::to_underlying(size));
                 if (size == MemorySize::Word)
                 {
@@ -2588,14 +2454,13 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
                     a.movsx(dst, source);
                 else
                     a.movzx(dst.r32(), source);
-                commit_register_w(dst, target);
             }
             return;
         }
     }
     void *const load_dst = write_target ? static_cast<void *>(target) : static_cast<void *>(&R4300::g_state.read_temp);
-    const auto base = allocate_register(g_recomp.dst->f.i.rs);
-    const x86::Gp dst = write_target ? reserve_register_w(target) : x86::Gp();
+    const auto base = source_register(g_recomp.dst->f.i.rs);
+    const x86::Gp dst = write_target ? result_register(target) : x86::Gp();
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, size, false, slow);
 
@@ -2643,7 +2508,7 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         mov_m64_imm64(&R4300::g_state.rdword, reinterpret_cast<uintptr_t>(load_dst));
         emit_memory_handler_call(handlers);
-        reload_registers_after_call(write_target ? target : nullptr);
+        reload_registers_after_call();
         emit_call_sync_after();
 
         if (write_target)
@@ -2680,8 +2545,6 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
             emit_address_error_slow_path(false);
         }
     }
-
-    if (write_target) commit_register_w(dst, target);
 }
 
 static void emit_integer_store(MemorySize size)
@@ -2692,8 +2555,8 @@ static void emit_integer_store(MemorySize size)
         if (const auto *run = find_fused_mem_run(g_recomp.dst->addr))
         {
             if (g_recomp.dst->addr == run->start_addr)
-                emit_fused_mem_check(*run, allocate_register(g_recomp.dst->f.i.rs));
-            const auto value = allocate_register(g_recomp.dst->f.i.rt);
+                emit_fused_mem_check(*run, source_register(g_recomp.dst->f.i.rs));
+            const auto value = source_register(g_recomp.dst->f.i.rt);
             const auto destination =
                 fused_mem_operand(*run, g_recomp.dst->f.i.immediate, 1 << std::to_underlying(size));
             if (size == MemorySize::Byte)
@@ -2706,8 +2569,8 @@ static void emit_integer_store(MemorySize size)
         }
     }
     const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
-    const auto base = allocate_register(g_recomp.dst->f.i.rs);
-    const auto value = allocate_register(g_recomp.dst->f.i.rt);
+    const auto base = source_register(g_recomp.dst->f.i.rs);
+    const auto value = source_register(g_recomp.dst->f.i.rt);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, size, true, slow);
 
@@ -2844,7 +2707,10 @@ void emit_slow_path_call(uintptr_t function)
 void emit_check_cop1_unusable()
 {
     auto &a = assembler();
-    if (try_skip_cop1_check()) return;
+    if (current_registers().cop1_checked) return;
+    auto checked = current_registers();
+    checked.cop1_checked = true;
+    set_current_registers(checked);
 
     // CU1 lives in the high byte of the little-endian Status register.
     // Keep cached GPRs alive on the fast path; flush only if raising the exception.
@@ -2861,9 +2727,9 @@ void emit_check_cop1_unusable()
 static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand &right, bool is_64bit, int64_t *result)
 {
     auto &a = assembler();
-    const auto left = allocate_register(g_recomp.dst->f.r.rs);
+    const auto left = source_register(g_recomp.dst->f.r.rs);
     const bool write_result = result != R4300::g_state.reg;
-    const x86::Gp dst = write_result ? reserve_register_w(result) : x86::Gp();
+    const x86::Gp dst = write_result ? result_register(result) : x86::Gp();
     mov_reg64_reg64(x86::r10, left);
     a.emit(instruction, is_64bit ? x86::Gp(x86::r10) : x86::Gp(x86::r10d), right);
     const auto overflow = code_label();
@@ -2877,12 +2743,11 @@ static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand 
         mov_reg64_reg64(dst, x86::r10);
     else
         a.movsxd(dst, x86::r10d);
-    commit_register_w(dst, result);
 }
 
 void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit)
 {
-    const auto right = allocate_register(g_recomp.dst->f.r.rt);
+    const auto right = source_register(g_recomp.dst->f.r.rt);
     emit_trapping_alu(instruction, is_64bit ? right : right.r32(), is_64bit, g_recomp.dst->f.r.rd);
 }
 
@@ -2898,7 +2763,6 @@ static void emit_fp_load(bool is_double)
 
     const uint8_t ft = g_recomp.dst->f.lf.ft;
     const FprWidth width = is_double ? FprWidth::Double : FprWidth::Single;
-    flush_aliasing_fprs(ft, width);
 
     const auto size = is_double ? MemorySize::Doubleword : MemorySize::Word;
     if (!is_double)
@@ -2906,17 +2770,16 @@ static void emit_fp_load(bool is_double)
         if (const auto *run = find_fused_mem_run(g_recomp.dst->addr))
         {
             if (g_recomp.dst->addr == run->start_addr)
-                emit_fused_mem_check(*run, allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]));
-            const x86::Vec dst_xmm = reserve_fpr_w(ft, width);
+                emit_fused_mem_check(*run, source_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]));
+            const x86::Vec dst_xmm = result_fpr(ft, width);
             const auto delta = static_cast<uintptr_t>(static_cast<int32_t>(g_recomp.dst->f.lf.offset) - run->min_disp);
             a.movss(dst_xmm, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4));
-            commit_fpr_w(dst_xmm, ft, width);
             return;
         }
     }
     const auto &handlers = memory_helpers().reads[std::to_underlying(size)];
-    const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
-    const x86::Vec dst_xmm = reserve_fpr_w(ft, width);
+    const auto base = source_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
+    const x86::Vec dst_xmm = result_fpr(ft, width);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, false, slow);
 
@@ -2972,8 +2835,6 @@ static void emit_fp_load(bool is_double)
             emit_address_error_slow_path(false);
         }
     }
-
-    commit_fpr_w(dst_xmm, ft, width);
 }
 
 static void emit_fp_store(bool is_double)
@@ -2989,16 +2850,16 @@ static void emit_fp_store(bool is_double)
         if (const auto *run = find_fused_mem_run(g_recomp.dst->addr))
         {
             if (g_recomp.dst->addr == run->start_addr)
-                emit_fused_mem_check(*run, allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]));
-            const x86::Vec src_xmm = allocate_fpr(ft, width);
+                emit_fused_mem_check(*run, source_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]));
+            const x86::Vec src_xmm = source_fpr(ft, width);
             const auto delta = static_cast<uintptr_t>(static_cast<int32_t>(g_recomp.dst->f.lf.offset) - run->min_disp);
             a.movss(indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4), src_xmm);
             return;
         }
     }
     const auto &handlers = memory_helpers().writes[std::to_underlying(size)];
-    const auto base = allocate_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
-    const x86::Vec src_xmm = allocate_fpr(ft, width);
+    const auto base = source_register(&R4300::g_state.reg[g_recomp.dst->f.lf.base]);
+    const x86::Vec src_xmm = source_fpr(ft, width);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, true, slow);
 

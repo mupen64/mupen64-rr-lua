@@ -9,6 +9,9 @@
 #include <R4300/InstructionDecode.hpp>
 #include <R4300/Precomp.hpp>
 
+#include <cstdint>
+#include <span>
+
 namespace Core::Dynarec
 {
 struct RecompState
@@ -52,15 +55,15 @@ class DynarecAssemblerScope
 };
 
 void init_block_code(R4300::precomp_block &block, int32_t length, bool new_block);
-void begin_block(R4300::precomp_block &block, int32_t start, int32_t end, const int32_t *source);
-void begin_instruction(R4300::precomp_instr &instruction, uint32_t word);
-void begin_delay_slot_instruction();
+/**
+ * Compiles decoded instructions of a block, starting at the one with index `start`.
+ * If `ends_block` is set, they are followed by instructions that look up the next block.
+ */
+void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start,
+    std::span<const R4300::InstructionOpcode> opcodes, bool ends_block);
 void emit_instruction(R4300::InstructionOpcode opcode);
-void emit_block_end(R4300::precomp_instr &instruction);
-/** Emits the copy of a delay slot that runs when it is entered on its own, and continues after it. */
-void emit_standalone_delay_slot(R4300::precomp_instr &instruction, uint32_t word, R4300::InstructionOpcode opcode);
-void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots);
-void flush_registers();
+/** Emits an instruction of the current fragment, using the registers that have been planned for it. */
+void emit_planned_instruction(int32_t index);
 void free_blocks();
 void protect_rdram_page(uint32_t guest_addr);
 void invalidate_rdram_page(uint32_t guest_addr);
@@ -68,21 +71,14 @@ void invalidate_rdram_page(uint32_t guest_addr);
 void redirect_local_jumps(R4300::precomp_block &block);
 void unprotect_all_rdram();
 
-void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block);
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number);
 void finish_assembler(void **block_jumps_table, int32_t *block_jumps_number);
 
 void emit_interpreter_call(uintptr_t addr, int32_t jump);
 
 void compile_delay_slot();
-bool delay_slot_is_nop();
 /** Gets the instruction in the delay slot of the current instruction. */
-uint32_t delay_slot_word();
-/**
- * Keeps the register cache alive for the instruction after the delay slot that was just compiled.
- * Returns false if that isn't possible, in which case the registers have to be freed.
- */
-bool keep_registers_after_delay_slot();
+R4300::InstructionOpcode delay_slot_opcode();
 
 void emit_bnel();
 void emit_blezl();
@@ -228,7 +224,7 @@ void emit_bgtzl_idle();
 void emit_bgtzl_out();
 void emit_daddi();
 void emit_lwu();
-void emit_link_subblock();
+void emit_link_subblock(uint32_t next_addr);
 void emit_delay_slot();
 void emit_check_interrupt_reg();
 void emit_branch_test();
@@ -335,15 +331,11 @@ enum class LocalBranchKind : uint8_t
     Bc1t,
 };
 
+/** Returns whether the jump at an address can be compiled along with its delay slot. */
+bool can_compile_jump(const R4300::precomp_block &block, uint32_t addr);
 bool can_compile_jump();
-void emit_beq_test();
+/** Stores in `branch_result_reg` whether a branch is taken. */
+void emit_branch_condition(LocalBranchKind kind);
 void emit_local_branch(LocalBranchKind kind, bool likely);
-void emit_bne_test();
-void emit_blez_test();
-void emit_bgtz_test();
-void emit_bltz_test();
-void emit_bgez_test();
-void emit_bc1f_test();
-void emit_bc1t_test();
 void emit_branchlink();
 } // namespace Core::Dynarec

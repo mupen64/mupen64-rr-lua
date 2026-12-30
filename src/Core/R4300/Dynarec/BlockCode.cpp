@@ -15,6 +15,7 @@
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
+#include <R4300/x86_64/RegisterPlan.hpp>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -25,6 +26,8 @@
 #include <array>
 #include <cstdlib>
 #include <format>
+#include <span>
+#include <vector>
 
 namespace Core::Dynarec
 {
@@ -121,6 +124,7 @@ void ensure_rdram_fault_handler()
 } // namespace
 
 RecompState g_recomp;
+Fragment g_fragment;
 DynarecState g_state;
 
 DynarecAssemblerScope::DynarecAssemblerScope(bool active)
@@ -162,15 +166,12 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     free(block.jumps_table);
     block.jumps_table = nullptr;
     init_assembler(nullptr, 0);
-    init_cache(block.block);
 
     const auto stub_size = emit_not_compiled_stubs(block.block, length);
     for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
 
     for (int32_t i = 0; i < length; ++i) block.block[i].entry_addr = block.block[i].local_addr;
 
-    if (length) g_recomp.dst = &block.block[length - 1];
-    free_all_registers();
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
     finish_assembler(&block.jumps_table, &block.jumps_number);
@@ -184,63 +185,23 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
         block.start, length, block.code_length, block.max_code_length));
 }
 
-void begin_block(
-    R4300::precomp_block &block, int32_t start, [[maybe_unused]] int32_t end, [[maybe_unused]] const int32_t *source)
+static void begin_block(R4300::precomp_block &block)
 {
     g_recomp.dst_block = &block;
     g_state.assembler.code_length = block.code_length;
     g_state.assembler.max_code_length = block.max_code_length;
     g_state.assembler.inst_pointer = &block.code;
     init_assembler(block.jumps_table, block.jumps_number);
-    init_cache(block.block + start);
+    set_current_registers({});
     begin_asmjit_block();
-    analyze_block_liveness(source, block, start, end);
-    analyze_block_coalesced_counts(source, block, start, end);
 }
 
-void begin_instruction(R4300::precomp_instr &instruction, uint32_t word)
+static void finish_block(
+    R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t guest_slots, std::span<RegisterMap> entries)
 {
-    resolve_fallthrough(instruction.addr);
-    g_recomp.dst = &instruction;
-    g_recomp.src = word;
-    instruction.local_addr = current_code_length();
-    if (perf_map_enabled()) instruction.src = word;
-    begin_instruction_cop1_state();
-    record_entry_dirty_registers();
-    begin_coalesced_instruction(instruction);
-}
-
-void begin_delay_slot_instruction()
-{
-    if (perf_map_enabled() && g_recomp.dst) g_recomp.dst->src = g_recomp.src;
-    begin_instruction_cop1_state();
-}
-
-void emit_standalone_delay_slot(R4300::precomp_instr &instruction, uint32_t word, R4300::InstructionOpcode opcode)
-{
-    init_cache(&instruction);
-    begin_instruction(instruction, word);
-    emit_instruction(opcode);
-    free_all_registers();
-    emit_coalesced_run_entry(instruction.addr + 4);
-    jmp(instruction.addr + 4);
-}
-
-void emit_block_end(R4300::precomp_instr &instruction)
-{
-    resolve_fallthrough(instruction.addr);
-    g_recomp.dst = &instruction;
-    instruction.local_addr = current_code_length();
-    emit_fin_block();
-}
-
-void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t end, int32_t guest_slots)
-{
-    clear_block_liveness();
-    free_all_registers();
     const auto previous_length = block.code_length;
     const auto body_end = current_code_length();
-    finalize_code(block.block, start, end, &block);
+    finalize_code(block, start, entries);
     clear_block_coalesced_counts();
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
@@ -251,9 +212,114 @@ void finish_block(R4300::precomp_block &block, uint32_t addr, int32_t start, int
         g_state.assembler.code_length - body_end, block.code_length, block.max_code_length));
 }
 
-void flush_registers()
+static void select_instruction(int32_t index)
 {
-    free_all_registers();
+    g_recomp.dst = &g_fragment.block->block[index];
+    g_recomp.src = static_cast<uint32_t>(g_fragment.source[index]);
+    if (perf_map_enabled()) g_recomp.dst->src = g_recomp.src;
+}
+
+static void emit_plan(const InstructionPlan &plan)
+{
+    begin_operands(plan);
+    emit_instruction(plan.opcode);
+    // Branches end with the registers of their delay slot, which has its own plan.
+    if (plan.branch == BranchType::None) finish_operands();
+}
+
+void emit_planned_instruction(int32_t index)
+{
+    select_instruction(index);
+    const auto &plan = g_fragment.plan(index);
+    enter_instruction(plan);
+    emit_plan(plan);
+}
+
+// Emits an instruction that the block can be entered at.
+static void emit_entry(int32_t index, const InstructionPlan &plan)
+{
+    auto &instruction = g_fragment.block->block[index];
+    resolve_fallthrough(instruction.addr);
+    select_instruction(index);
+    enter_instruction(plan);
+    instruction.local_addr = current_code_length();
+    begin_coalesced_instruction(instruction);
+    emit_plan(plan);
+}
+
+static void emit_block_end(R4300::precomp_instr &instruction)
+{
+    resolve_fallthrough(instruction.addr);
+    flush_registers();
+    g_recomp.dst = &instruction;
+    instruction.local_addr = current_code_length();
+    emit_fin_block();
+}
+
+void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start,
+    std::span<const R4300::InstructionOpcode> opcodes, bool ends_block)
+{
+    const auto end = start + static_cast<int32_t>(opcodes.size());
+    begin_block(block);
+    g_fragment.block = &block;
+    g_fragment.source = source;
+    g_fragment.start = start;
+    g_fragment.end = end;
+    analyze_block_coalesced_counts(source, block, start, end);
+    plan_fragment(g_fragment, opcodes);
+
+    // The registers that have to be loaded when entering the block at each instruction.
+    std::vector<RegisterMap> entries(opcodes.size() + (ends_block ? R4300::block_end_slots : 0));
+    // Branches contain a copy of their delay slot. The copies for entering it on its own are rarely used, so they get
+    // emitted after the rest of the code, which lets branches fall through to the instruction after their delay slot.
+    std::vector<int32_t> standalone_delay_slots;
+    for (int32_t i = start; i < end; ++i)
+    {
+        const auto &plan = g_fragment.plan(i);
+        if (plan.inline_slot)
+        {
+            // Runs already have an entry for every instruction inside of them.
+            if (!is_coalesced_interior_instruction(static_cast<uint32_t>(block.block[i].addr)))
+                standalone_delay_slots.push_back(i);
+            continue;
+        }
+        entries[static_cast<size_t>(i - start)] = plan.entry;
+        emit_entry(i, plan);
+    }
+
+    if (ends_block)
+    {
+        for (int32_t i = 0; i < R4300::block_end_slots; ++i) emit_block_end(block.block[end + i]);
+    }
+    else
+    {
+        emit_link_subblock(static_cast<uint32_t>(block.start) + end * 4);
+    }
+
+    for (const auto index : standalone_delay_slots)
+    {
+        const auto next = static_cast<uint32_t>(block.block[index].addr) + 4;
+        emit_entry(index, plan_standalone(g_fragment.plan(index)));
+        flush_registers();
+        emit_coalesced_run_entry(next);
+        jmp(next);
+    }
+    finish_block(block, static_cast<uint32_t>(block.start) + start * 4, start, end - start, entries);
+}
+
+R4300::InstructionOpcode delay_slot_opcode()
+{
+    return g_fragment.plan(static_cast<int32_t>(g_recomp.dst - g_fragment.block->block) + 1).opcode;
+}
+
+void compile_delay_slot()
+{
+    const auto index = static_cast<int32_t>(g_recomp.dst - g_fragment.block->block) + 1;
+    // Jumps in delay slots get ignored.
+    if (is_jump(g_fragment.plan(index).opcode))
+        select_instruction(index);
+    else
+        emit_planned_instruction(index);
 }
 
 void protect_rdram_page(uint32_t guest_addr)

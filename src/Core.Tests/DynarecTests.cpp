@@ -457,7 +457,6 @@ constexpr uint32_t kHaltPage = 0xBF00u;
 
 struct CpuSnapshot
 {
-    std::vector<int64_t *> wrapper_inputs;
     std::array<int64_t, 32> reg{};
     int64_t hi{};
     int64_t lo{};
@@ -625,8 +624,6 @@ struct CoreTestEnv
                 REQUIRE(block);
                 const auto &instr = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4];
                 REQUIRE(instr.entry_addr != instr.local_addr);
-                for (auto *input : instr.reg_cache_infos.needed_registers)
-                    if (input) snap.wrapper_inputs.push_back(input);
             }
             if (tcfg.capture_code_at)
             {
@@ -720,7 +717,7 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     CoreTestEnv env;
     DynarecTestConfig cfg;
     std::vector<uint32_t> code;
-    constexpr uint8_t count = Core::R4300::reg_cache_struct::register_count;
+    constexpr uint8_t count = 9;
     for (uint8_t r = 1; r <= count; ++r)
     {
         cfg.initial_reg[r] = (int64_t{r} << 48) | 0xFFFF'FFF0;
@@ -738,11 +735,6 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
     const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
     CoreTestEnv::check_snapshots(dyna, ref, true);
-    for (uint8_t r = 1; r <= count; ++r)
-    {
-        CAPTURE(r);
-        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[r]) == 1);
-    }
 }
 
 TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", "[dynarec][gpr][loop]")
@@ -777,9 +769,8 @@ TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", 
         CoreTestEnv::check_snapshots(dyna, ref, !likely);
         // Existing dynarec timing ends an annulled likely branch at the branch PC, not PC + 8.
         if (likely) CHECK(dyna.count + 4 == ref.count);
-        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[8]) == 1);
 
-        // A direct JE/JMP rel32 must reach the mapped body, bypassing its external reload stub.
+        // A direct JE/JMP must reach the mapped body, bypassing its external reload stub.
         const auto &bytes = dyna.code_from_capture;
         bool direct = false;
         for (size_t i = 0; i + 5 <= bytes.size(); ++i)
@@ -790,6 +781,9 @@ TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", 
                 std::memcpy(&rel, bytes.data() + i + 2, sizeof(rel));
                 direct |= static_cast<int64_t>(i + 6) + rel == dyna.wrapper_body_offset;
             }
+            // JE/JMP rel8
+            if (bytes[i] == 0x74 || bytes[i] == 0xEB)
+                direct |= static_cast<int64_t>(i + 2) + static_cast<int8_t>(bytes[i + 1]) == dyna.wrapper_body_offset;
             if (bytes[i] == 0xE9)
             {
                 int32_t rel;
@@ -2391,10 +2385,10 @@ TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via entry wrapp
 
     // Target FP block at 0x80002000:
     // +0x00: LWC1  $f0, 0($s0)     (inline CU1 check)
-    // +0x04: LWC1  $f2, 4($s0)     (deduplicated -> need_cop1_check=true)
-    // +0x08: ADD.S $f4, $f0, $f2   (deduplicated -> need_cop1_check=true) <-- mid-run jump target!
-    // +0x0C: MUL.S $f4, $f4, $f2   (deduplicated -> need_cop1_check=true)
-    // +0x10: C.EQ.S $f4, $f4       (deduplicated -> need_cop1_check=true)
+    // +0x04: LWC1  $f2, 4($s0)     (deduplicated -> checked by the wrapper)
+    // +0x08: ADD.S $f4, $f0, $f2   (deduplicated -> checked by the wrapper) <-- mid-run jump target!
+    // +0x0C: MUL.S $f4, $f4, $f2   (deduplicated -> checked by the wrapper)
+    // +0x10: C.EQ.S $f4, $f4       (deduplicated -> checked by the wrapper)
     // +0x14: BC1T  +2              (deduplicated -> jumps to +0x20)
     // +0x18:   ADD.S $f4, $f4, $f0 (delay slot of BC1T, deduplicated!)
     // +0x1C: ADDIU $s5, $s5, 999   (skipped by BC1T)

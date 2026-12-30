@@ -135,18 +135,20 @@ if (MUPEN64RR_ENABLE_DYNAREC)
         "R4300/Dynarec/BlockCode.cpp"
         "R4300/Dynarec/Branch.cpp"
         "R4300/Dynarec/EmitInstruction.cpp"
-        "R4300/Dynarec/RegCache.hpp"
         "R4300/x86_64/Assemble.hpp"
         "R4300/x86_64/PerfMap.hpp"
         "R4300/x86_64/RegCache.hpp"
+        "R4300/x86_64/RegisterPlan.hpp"
 
         "R4300/x86_64/Assemble.cpp"
         "R4300/x86_64/GCop1.cpp"
         "R4300/x86_64/GR4300.cpp"
         "R4300/x86_64/GRegImm.cpp"
         "R4300/x86_64/GSpecial.cpp"
+        "R4300/x86_64/Operands.cpp"
         "R4300/x86_64/PerfMap.cpp"
         "R4300/x86_64/RegCache.cpp"
+        "R4300/x86_64/RegisterPlan.cpp"
         "R4300/x86_64/RJump.cpp"
     )
 endif()

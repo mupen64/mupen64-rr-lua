@@ -7,6 +7,7 @@
 #pragma once
 
 #include <R4300/Precomp.hpp>
+#include <R4300/x86_64/RegisterPlan.hpp>
 
 #include <cassert>
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <R4300/Dynarec/AsmJitEncoder.hpp>
 
 #include <cstdint>
+#include <span>
 
 namespace Core::Dynarec
 {
@@ -30,29 +32,11 @@ constexpr int32_t cache_registers[] = {
     asmjit::x86::Gp::kIdR13,
     asmjit::x86::Gp::kIdR14,
 };
-constexpr int32_t cache_register_slots = asmjit::x86::Gp::kIdR14 + 1;
 constexpr int32_t xmm_cache_first = 4;
-constexpr int32_t xmm_cache_count = R4300::reg_cache_struct::xmm_register_count;
 
-static_assert(sizeof(cache_registers) / sizeof(*cache_registers) == R4300::reg_cache_struct::register_count);
+static_assert(sizeof(cache_registers) / sizeof(*cache_registers) == gpr_slot_count);
+static_assert(xmm_cache_first + xmm_slot_count == 16);
 
-} // namespace Core::Dynarec
-
-namespace Core::R4300
-{
-inline int64_t *&reg_cache_struct::needed_register(int32_t host)
-{
-    // Pack the cache_registers order, skipping RSP and the scratch registers.
-    using asmjit::x86::Gp;
-    if (host <= static_cast<int32_t>(Gp::kIdBx)) return needed_registers[host];
-    if (host <= static_cast<int32_t>(Gp::kIdDi)) return needed_registers[host - 1];
-    return needed_registers[7 + host - static_cast<int32_t>(Gp::kIdR13)];
-}
-
-} // namespace Core::R4300
-
-namespace Core::Dynarec
-{
 /** Gets the assembler that code is currently being emitted to. One must be active. */
 inline asmjit::x86::Assembler &assembler()
 {
@@ -98,7 +82,11 @@ void analyze_block_coalesced_counts(
     const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end);
 void clear_block_coalesced_counts();
 void begin_coalesced_instruction(R4300::precomp_instr &instruction);
-void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block *block);
+/** `entries` has the registers that each instruction expects, beginning with the one at index `start`. */
+void emit_coalesced_entry_stubs(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries);
+/** Finishes the code that has been emitted for the instructions which begin at index `start`, and links it. */
+void finalize_code(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries);
+bool is_in_coalesced_run(uint32_t addr);
 bool is_coalesced_interior_instruction(uint32_t addr);
 /** Prepares for falling into the instruction at an address, in case a coalesced run starts there. */
 void emit_coalesced_run_entry(uint32_t addr);
