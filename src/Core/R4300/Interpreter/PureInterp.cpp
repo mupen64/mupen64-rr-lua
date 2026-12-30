@@ -21,7 +21,9 @@
 #include <R4300/Tracelog.hpp>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <format>
+#include <type_traits>
 
 namespace Core::PureInterp
 {
@@ -88,31 +90,32 @@ void write_reg(uint32_t index, int64_t value)
     if (index) cpu.reg[index] = value;
 }
 
-/// Reads the instruction at the current address.
-uint32_t fetch()
+/// Fetches the instruction at the current address from anywhere but RDRAM.
+[[gnu::noinline]] uint32_t fetch_uncommon()
 {
     uint32_t address = g_state.address;
 
-    // RDRAM through KSEG0 or KSEG1
-    if ((address & 0xDF800000) != 0x80000000) [[unlikely]]
+    // If the address isn't mapped, this continues at the exception handler.
+    while (address < 0x80000000 || address >= 0xC0000000)
     {
-        // If the address isn't mapped, this continues at the exception handler.
-        while (address < 0x80000000 || address >= 0xC0000000)
-        {
-            const uint32_t physical = TLB::virtual_to_physical_address(address, 2);
-            address = physical ? physical : g_state.address;
-        }
+        const uint32_t physical = TLB::virtual_to_physical_address(address, 2);
+        address = physical ? physical : g_state.address;
     }
 
-    uint32_t op = 0;
-    if ((address & 0xDF800000) == 0x80000000) [[likely]]
-        op = cpu.rdram[(address & 0x7FFFFF) / 4];
-    else if (address >= 0xA4000000 && address < 0xA4001000)
-        op = cpu.SP_DMEM[(address & 0xFFF) / 4];
-    else if (address > 0xB0000000)
-        op = reinterpret_cast<const uint32_t *>(cpu.rom.data)[(address & 0xFFFFFFF) / 4];
-    else
-        R4300::critical_stop(std::format("Attempted to prefetch unmapped memory at {:#08x}", address));
+    if ((address & 0xDF800000) == 0x80000000) return cpu.rdram[(address & 0x7FFFFF) / 4];
+    if (address >= 0xA4000000 && address < 0xA4001000) return cpu.SP_DMEM[(address & 0xFFF) / 4];
+    if (address > 0xB0000000) return reinterpret_cast<const uint32_t *>(cpu.rom.data)[(address & 0xFFFFFFF) / 4];
+
+    R4300::critical_stop(std::format("Attempted to prefetch unmapped memory at {:#08x}", address));
+    return 0;
+}
+
+/// Reads the instruction at the current address.
+uint32_t fetch()
+{
+    // RDRAM through KSEG0 or KSEG1. Everything else is kept out of this function, so that it can be inlined.
+    const uint32_t address = g_state.address;
+    const uint32_t op = (address & 0xDF800000) == 0x80000000 ? cpu.rdram[(address & 0x7FFFFF) / 4] : fetch_uncommon();
 
     if (Tracelog::active()) [[unlikely]]
         Tracelog::log_pure(g_state.address, op);
@@ -403,12 +406,16 @@ void DDIVU(uint32_t op)
         write_hi_lo(a % b, a / b);
 }
 
-uint64_t *load_target(uint32_t index, uint64_t &sink)
-{
-    return index ? reinterpret_cast<uint64_t *>(&cpu.reg[index]) : &sink;
-}
-
 constexpr uint32_t cop1_condition = 1u << 23;
+
+/// Gets a floating point register. Its type determines which of the two register views gets used.
+template <typename T> T &fpr(uint32_t index)
+{
+    if constexpr (sizeof(T) == sizeof(float))
+        return *reinterpret_cast<T *>(cpu.reg_cop1_simple[index]);
+    else
+        return *reinterpret_cast<T *>(cpu.reg_cop1_double[index]);
+}
 
 /// Skips an idle loop and advances to the next interrupt.
 bool skip_idle()
@@ -1743,711 +1750,249 @@ void COP1(uint32_t op)
     interp_cop1[(op >> 21) & 0x1F](op);
 }
 
-void LDL(uint32_t op)
+constexpr uint32_t uncached_bit = 0x20000000;
+
+/// Gets where RDRAM stores the bytes of an address, for an access of the given size.
+template <typename T> void *rdram_at(uint32_t address)
 {
-    uint64_t word = 0;
-    const uint32_t target = rt(op);
-    const bool write_rt = target != 0;
-    g_state.address += 4;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 7)
+    constexpr uint32_t swizzle = sizeof(T) < 4 ? 4 - sizeof(T) : 0;
+    return reinterpret_cast<uint8_t *>(cpu.rdram) + ((address & 0xFFFFFF) ^ swizzle);
+}
+
+constexpr uint64_t swap_words(uint64_t value)
+{
+    return value << 32 | value >> 32;
+}
+
+/// Reads an unsigned integer from memory. Returns false if that raised an exception.
+template <typename T> bool read_memory(uint32_t address, uint64_t &value)
+{
+    void (*handler)();
+    void (*rdram_handler)();
+    if constexpr (sizeof(T) == 1)
+        handler = cpu.readmemb[address >> 16], rdram_handler = Memory::read_rdramb;
+    else if constexpr (sizeof(T) == 2)
+        handler = cpu.readmemh[address >> 16], rdram_handler = Memory::read_rdramh;
+    else if constexpr (sizeof(T) == 4)
+        handler = cpu.readmem[address >> 16], rdram_handler = Memory::read_rdram;
+    else
+        handler = cpu.readmemd[address >> 16], rdram_handler = Memory::read_rdramd;
+
+    if (handler == rdram_handler) [[likely]]
     {
-    case 0:
-        cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        cpu.rdword = load_target(target, word);
-        Memory::read_dword_in_memory();
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFF) | (word << 8);
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFF) | (word << 16);
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFF) | (word << 24);
-        break;
-    case 4:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFF) | (word << 32);
-        break;
-    case 5:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFLL) | (word << 40);
-        break;
-    case 6:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFFFLL) | (word << 48);
-        break;
-    case 7:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFFFFFLL) | (word << 56);
-        break;
+        T result;
+        std::memcpy(&result, rdram_at<T>(address), sizeof(T));
+        if constexpr (sizeof(T) == 8) result = swap_words(result);
+        value = result;
+        return true;
     }
+
+    cpu.address = address;
+    cpu.rdword = &value;
+    handler();
+    return cpu.address != 0;
 }
 
-void LDR(uint32_t op)
+/// Writes the lower bytes of a register to memory. Returns false if that raised an exception.
+template <typename T> bool write_memory(uint32_t address, uint64_t value)
 {
-    uint64_t word = 0;
-    const uint32_t target = rt(op);
-    const bool write_rt = target != 0;
-    g_state.address += 4;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 7)
+    void (*handler)();
+    void (*rdram_handler)();
+    if constexpr (sizeof(T) == 1)
+        handler = cpu.writememb[address >> 16], rdram_handler = Memory::write_rdramb;
+    else if constexpr (sizeof(T) == 2)
+        handler = cpu.writememh[address >> 16], rdram_handler = Memory::write_rdramh;
+    else if constexpr (sizeof(T) == 4)
+        handler = cpu.writemem[address >> 16], rdram_handler = Memory::write_rdram;
+    else
+        handler = cpu.writememd[address >> 16], rdram_handler = Memory::write_rdramd;
+
+    // Uncached stores can be affected by the repeat mode of the MI, which the handler takes care of.
+    if (handler == rdram_handler && !(address & uncached_bit)) [[likely]]
     {
-    case 0:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFF000000LL) | (word >> 40);
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFF00000000LL) | (word >> 32);
-        break;
-    case 4:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFF0000000000LL) | (word >> 24);
-        break;
-    case 5:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFF000000000000LL) | (word >> 16);
-        break;
-    case 6:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFF00000000000000LL) | (word >> 8);
-        break;
-    case 7:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = load_target(target, word);
-        Memory::read_dword_in_memory();
-        break;
+        const T result = sizeof(T) == 8 ? swap_words(value) : value;
+        std::memcpy(rdram_at<T>(address), &result, sizeof(T));
+        return true;
     }
+
+    cpu.address = address;
+    cpu.byte = value;
+    cpu.hword = value;
+    cpu.word = value;
+    cpu.dword = value;
+    handler();
+    return cpu.address != 0;
 }
 
-void LB(uint32_t op)
+uint32_t memory_address(uint32_t op)
 {
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
+    return R4300::translate64(cpu.reg[rs(op)] + immediate(op));
+}
+
+/// Raises an exception and returns false if an address isn't aligned to the size of an access.
+template <typename T> bool check_alignment(uint32_t address, bool store)
+{
+    if (!(address & (sizeof(T) - 1))) [[likely]]
+        return true;
+    Exception::address_error_exception(address, store);
+    return false;
+}
+
+// NOTE: Loads that raise an exception don't modify their register. LB and the unaligned loads used to extend or merge
+// it regardless, but SM64 and its decomp hacks don't return from the exceptions that this could affect.
+/// Loads an integer and extends it to the size of a register, depending on whether its type is signed.
+template <typename T> void load_op(uint32_t op)
+{
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, false)) return;
     g_state.address += 4;
-    cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    cpu.rdword = load_target(target, sink);
-    Memory::read_byte_in_memory();
-    if (target != 0) R4300::sign_extendedb(cpu.reg[rt(op)]);
+    uint64_t value = 0;
+    if (read_memory<std::make_unsigned_t<T>>(address, value)) write_reg(rt(op), static_cast<T>(value));
 }
 
-void LH(uint32_t op)
+template <typename T> void store_op(uint32_t op)
 {
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 1u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, true)) return;
     g_state.address += 4;
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
-    Memory::read_hword_in_memory();
-    if (cpu.address && target != 0) R4300::sign_extendedh(cpu.reg[rt(op)]);
+    write_memory<T>(address, cpu.reg[rt(op)]);
 }
 
-void LWL(uint32_t op)
+constexpr Handler LB = load_op<int8_t>;
+constexpr Handler LBU = load_op<uint8_t>;
+constexpr Handler LH = load_op<int16_t>;
+constexpr Handler LHU = load_op<uint16_t>;
+constexpr Handler LW = load_op<int32_t>;
+constexpr Handler LWU = load_op<uint32_t>;
+constexpr Handler LD = load_op<int64_t>;
+constexpr Handler SB = store_op<uint8_t>;
+constexpr Handler SH = store_op<uint16_t>;
+constexpr Handler SW = store_op<uint32_t>;
+constexpr Handler SD = store_op<uint64_t>;
+
+/// Loads the bytes from an address up to the end of its word or doubleword into the upper bytes of a register.
+template <typename T> void load_left_op(uint32_t op)
 {
-    uint64_t word = 0;
-    const uint32_t target = rt(op);
-    const bool write_rt = target != 0;
+    constexpr uint32_t offset_mask = sizeof(T) - 1;
+    const uint32_t address = memory_address(op);
     g_state.address += 4;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 3)
-    {
-    case 0:
-        cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        cpu.rdword = load_target(target, word);
-        Memory::read_word_in_memory();
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFF) | (word << 8);
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFF) | (word << 16);
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFF) | (word << 24);
-        break;
-    }
-    if (write_rt) R4300::sign_extended(cpu.reg[rt(op)]);
+    uint64_t value = 0;
+    if (!read_memory<T>(address & ~offset_mask, value)) return;
+
+    const uint32_t shift = (address & offset_mask) * 8;
+    const T kept = static_cast<T>(cpu.reg[rt(op)]) & ((T{1} << shift) - 1);
+    write_reg(rt(op), static_cast<std::make_signed_t<T>>(kept | static_cast<T>(value) << shift));
 }
 
-void LW(uint32_t op)
+/// Loads the bytes from the start of a word or doubleword up to an address into the lower bytes of a register.
+template <typename T> void load_right_op(uint32_t op)
 {
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
+    constexpr uint32_t offset_mask = sizeof(T) - 1;
+    const uint32_t address = memory_address(op);
     g_state.address += 4;
-    Memory::read_word_in_memory();
-    if (cpu.address && target != 0) R4300::sign_extended(cpu.reg[rt(op)]);
+    uint64_t value = 0;
+    if (!read_memory<T>(address & ~offset_mask, value)) return;
+
+    // LWR only sign-extends the register if it loads the whole word.
+    const uint32_t shift = (~address & offset_mask) * 8;
+    const uint64_t kept = shift ? cpu.reg[rt(op)] & ~static_cast<uint64_t>(static_cast<T>(~T{0}) >> shift) : 0;
+    const uint64_t loaded = static_cast<T>(value) >> shift;
+    write_reg(rt(op), shift ? kept | loaded : static_cast<std::make_signed_t<T>>(loaded));
 }
 
-void LBU(uint32_t op)
+/// Implements the unaligned stores, which only replace a part of a word or doubleword.
+template <typename T, bool Left> void store_unaligned_op(uint32_t op)
 {
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
+    constexpr uint32_t offset_mask = sizeof(T) - 1;
+    const uint32_t address = memory_address(op);
     g_state.address += 4;
-    cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    cpu.rdword = load_target(target, sink);
-    Memory::read_byte_in_memory();
+    if (!TLB::check_store(address)) return;
+
+    const uint32_t shift = ((Left ? address : ~address) & offset_mask) * 8;
+    const T value = cpu.reg[rt(op)];
+    uint64_t old_value = 0;
+    if (shift) read_memory<T>(address & ~offset_mask, old_value);
+
+    constexpr T all = ~T{0};
+    const T stored_bits = Left ? all >> shift : all << shift;
+    const T stored = Left ? value >> shift : value << shift;
+    write_memory<T>(address & ~offset_mask, stored | (static_cast<T>(old_value) & ~stored_bits));
 }
 
-void LHU(uint32_t op)
+constexpr Handler LWL = load_left_op<uint32_t>;
+constexpr Handler LWR = load_right_op<uint32_t>;
+constexpr Handler LDL = load_left_op<uint64_t>;
+constexpr Handler LDR = load_right_op<uint64_t>;
+constexpr Handler SWL = store_unaligned_op<uint32_t, true>;
+constexpr Handler SWR = store_unaligned_op<uint32_t, false>;
+constexpr Handler SDL = store_unaligned_op<uint64_t, true>;
+constexpr Handler SDR = store_unaligned_op<uint64_t, false>;
+
+template <typename T> void load_linked_op(uint32_t op)
 {
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 1u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, false)) return;
     g_state.address += 4;
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
-    Memory::read_hword_in_memory();
+    uint64_t value = 0;
+    if (!read_memory<std::make_unsigned_t<T>>(address, value)) return;
+
+    // The handler of mapped addresses replaces them with the physical one.
+    const bool mapped = address < 0x80000000 || address >= 0xC0000000;
+    R4300::LLAddr() = ((mapped ? cpu.address : address) & 0x1FFFFFFF) >> 4;
+    write_reg(rt(op), static_cast<T>(value));
+    cpu.llbit = 1;
 }
 
-void LWR(uint32_t op)
+template <typename T> void store_conditional_op(uint32_t op)
 {
-    uint64_t word = 0;
-    const uint32_t target = rt(op);
-    const bool write_rt = target != 0;
-    g_state.address += 4;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 3)
-    {
-    case 0:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) cpu.reg[rt(op)] = (cpu.reg[rt(op)] & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0xFFFFFF);
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = load_target(target, word);
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::sign_extended(cpu.reg[rt(op)]);
-    }
-}
-
-void LWU(uint32_t op)
-{
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
-    g_state.address += 4;
-    Memory::read_word_in_memory();
-}
-
-void SB(uint32_t op)
-{
-    g_state.address += 4;
-    cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    cpu.byte = (unsigned char)(cpu.reg[rt(op)] & 0xFF);
-    cpu.word = (uint32_t)cpu.reg[rt(op)];
-    Memory::write_byte_in_memory();
-}
-
-void SH(uint32_t op)
-{
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 1u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
-    g_state.address += 4;
-    cpu.address = addr;
-    cpu.hword = (uint16_t)(cpu.reg[rt(op)] & 0xFFFF);
-    cpu.word = (uint32_t)cpu.reg[rt(op)];
-    Memory::write_hword_in_memory();
-}
-
-void SWL(uint32_t op)
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    if (!TLB::check_store(R4300::translate64(immediate(op) + cpu.reg[rs(op)]))) return;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 3)
-    {
-    case 0:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.word = (uint32_t)cpu.reg[rt(op)];
-        Memory::write_word_in_memory();
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &old_word;
-        Memory::read_word_in_memory();
-        cpu.word = ((uint32_t)cpu.reg[rt(op)] >> 8) | (old_word & 0xFF000000);
-        Memory::write_word_in_memory();
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &old_word;
-        Memory::read_word_in_memory();
-        cpu.word = ((uint32_t)cpu.reg[rt(op)] >> 16) | (old_word & 0xFFFF0000);
-        Memory::write_word_in_memory();
-        break;
-    case 3:
-        cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        cpu.byte = (unsigned char)(cpu.reg[rt(op)] >> 24);
-        cpu.word = cpu.byte;
-        Memory::write_byte_in_memory();
-        break;
-    }
-}
-
-void SW(uint32_t op)
-{
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
-    g_state.address += 4;
-    cpu.address = addr;
-    cpu.word = (uint32_t)(cpu.reg[rt(op)] & 0xFFFFFFFF);
-    Memory::write_word_in_memory();
-}
-
-void SDL(uint32_t op)
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    if (!TLB::check_store(R4300::translate64(immediate(op) + cpu.reg[rs(op)]))) return;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 7)
-    {
-    case 0:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.dword = cpu.reg[rt(op)];
-        Memory::write_dword_in_memory();
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 8) | (old_word & 0xFF00000000000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 16) | (old_word & 0xFFFF000000000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 24) | (old_word & 0xFFFFFF0000000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 4:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 32) | (old_word & 0xFFFFFFFF00000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 5:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 40) | (old_word & 0xFFFFFFFFFF000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 6:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 48) | (old_word & 0xFFFFFFFFFFFF0000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 7:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = ((uint64_t)cpu.reg[rt(op)] >> 56) | (old_word & 0xFFFFFFFFFFFFFF00LL);
-        Memory::write_dword_in_memory();
-        break;
-    }
-}
-
-void SDR(uint32_t op)
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    if (!TLB::check_store(R4300::translate64(immediate(op) + cpu.reg[rs(op)]))) return;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 7)
-    {
-    case 0:
-        cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 56) | (old_word & 0x00FFFFFFFFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 48) | (old_word & 0x0000FFFFFFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 40) | (old_word & 0x000000FFFFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 32) | (old_word & 0x00000000FFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 4:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 24) | (old_word & 0x0000000000FFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 5:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 16) | (old_word & 0x000000000000FFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 6:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        cpu.dword = (cpu.reg[rt(op)] << 8) | (old_word & 0x00000000000000FFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 7:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFF8;
-        cpu.dword = cpu.reg[rt(op)];
-        Memory::write_dword_in_memory();
-        break;
-    }
-}
-
-void SWR(uint32_t op)
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    if (!TLB::check_store(R4300::translate64(immediate(op) + cpu.reg[rs(op)]))) return;
-    switch ((R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 3)
-    {
-    case 0:
-        cpu.address = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        cpu.rdword = &old_word;
-        Memory::read_word_in_memory();
-        cpu.word = ((uint32_t)cpu.reg[rt(op)] << 24) | (old_word & 0x00FFFFFF);
-        Memory::write_word_in_memory();
-        break;
-    case 1:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &old_word;
-        Memory::read_word_in_memory();
-        cpu.word = ((uint32_t)cpu.reg[rt(op)] << 16) | (old_word & 0x0000FFFF);
-        Memory::write_word_in_memory();
-        break;
-    case 2:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.rdword = &old_word;
-        Memory::read_word_in_memory();
-        cpu.word = ((uint32_t)cpu.reg[rt(op)] << 8) | (old_word & 0x000000FF);
-        Memory::write_word_in_memory();
-        break;
-    case 3:
-        cpu.address = (R4300::translate64(immediate(op) + cpu.reg[rs(op)])) & 0xFFFFFFFC;
-        cpu.word = (uint32_t)cpu.reg[rt(op)];
-        Memory::write_word_in_memory();
-        break;
-    }
-}
-
-void CACHE(uint32_t op)
-{
-    g_state.address += 4;
-}
-
-void LL(uint32_t op)
-{
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
-    g_state.address += 4;
-    Memory::read_word_in_memory();
-    if (cpu.address)
-    {
-        const uint32_t paddr = ((addr < 0x80000000u || addr >= 0xC0000000u) ? cpu.address : addr) & 0x1FFFFFFFu;
-        R4300::LLAddr() = paddr >> 4;
-        if (target != 0) R4300::sign_extended(cpu.reg[rt(op)]);
-        cpu.llbit = 1;
-    }
-}
-
-void LLD(uint32_t op)
-{
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
-    g_state.address += 4;
-    Memory::read_dword_in_memory();
-    if (cpu.address)
-    {
-        const uint32_t paddr = ((addr < 0x80000000u || addr >= 0xC0000000u) ? cpu.address : addr) & 0x1FFFFFFFu;
-        R4300::LLAddr() = paddr >> 4;
-        cpu.llbit = 1;
-    }
-}
-
-void LWC1(uint32_t op)
-{
-    uint64_t temp;
-    if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    cpu.address = addr;
-    cpu.rdword = &temp;
-    Memory::read_word_in_memory();
-    if (cpu.address) *((int32_t *)cpu.reg_cop1_simple[ft(op)]) = *cpu.rdword;
-}
-
-void LDC1(uint32_t op)
-{
-    if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    cpu.address = addr;
-    cpu.rdword = (uint64_t *)cpu.reg_cop1_double[ft(op)];
-    Memory::read_dword_in_memory();
-}
-
-void LD(uint32_t op)
-{
-    uint64_t sink = 0;
-    const uint32_t target = rt(op);
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    cpu.address = addr;
-    cpu.rdword = load_target(target, sink);
-    Memory::read_dword_in_memory();
-}
-
-void SC(uint32_t op)
-{
-    const uint32_t target = rt(op);
     if (cpu.llbit)
     {
-        const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        if (addr & 3u)
-        {
-            Exception::address_error_exception(addr, 1);
-            return;
-        }
+        const uint32_t address = memory_address(op);
+        if (!check_alignment<T>(address, true)) return;
         g_state.address += 4;
-        cpu.address = addr;
-        cpu.word = (uint32_t)(cpu.reg[rt(op)] & 0xFFFFFFFF);
-        Memory::write_word_in_memory();
-        if (cpu.address)
-        {
-            cpu.llbit = 0;
-            if (target != 0) cpu.reg[rt(op)] = 1;
-        }
+        if (!write_memory<T>(address, cpu.reg[rt(op)])) return;
+        cpu.llbit = 0;
+        write_reg(rt(op), 1);
     }
     else
     {
         g_state.address += 4;
-        if (target != 0) cpu.reg[rt(op)] = 0;
+        write_reg(rt(op), 0);
     }
 }
 
-void SCD(uint32_t op)
-{
-    const uint32_t target = rt(op);
-    if (cpu.llbit)
-    {
-        const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-        if (addr & 7u)
-        {
-            Exception::address_error_exception(addr, 1);
-            return;
-        }
-        g_state.address += 4;
-        cpu.address = addr;
-        cpu.dword = cpu.reg[rt(op)];
-        Memory::write_dword_in_memory();
-        if (cpu.address)
-        {
-            cpu.llbit = 0;
-            if (target != 0) cpu.reg[rt(op)] = 1;
-        }
-    }
-    else
-    {
-        g_state.address += 4;
-        if (target != 0) cpu.reg[rt(op)] = 0;
-    }
-}
+constexpr Handler LL = load_linked_op<int32_t>;
+constexpr Handler LLD = load_linked_op<int64_t>;
+constexpr Handler SC = store_conditional_op<uint32_t>;
+constexpr Handler SCD = store_conditional_op<uint64_t>;
 
-void SWC1(uint32_t op)
+template <typename T> void load_cop1_op(uint32_t op)
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, false)) return;
     g_state.address += 4;
-    cpu.address = addr;
-    cpu.word = *((int32_t *)cpu.reg_cop1_simple[ft(op)]);
-    Memory::write_word_in_memory();
+    uint64_t value = 0;
+    if (read_memory<T>(address, value)) fpr<T>(ft(op)) = value;
 }
 
-void SDC1(uint32_t op)
+template <typename T> void store_cop1_op(uint32_t op)
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, true)) return;
     g_state.address += 4;
-    cpu.address = addr;
-    cpu.dword = *((uint64_t *)cpu.reg_cop1_double[ft(op)]);
-    Memory::write_dword_in_memory();
+    write_memory<T>(address, fpr<T>(ft(op)));
 }
 
-void SD(uint32_t op)
+constexpr Handler LWC1 = load_cop1_op<uint32_t>;
+constexpr Handler LDC1 = load_cop1_op<uint64_t>;
+constexpr Handler SWC1 = store_cop1_op<uint32_t>;
+constexpr Handler SDC1 = store_cop1_op<uint64_t>;
+
+void CACHE(uint32_t)
 {
-    const uint32_t addr = R4300::translate64(immediate(op) + cpu.reg[rs(op)]);
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
     g_state.address += 4;
-    cpu.address = addr;
-    cpu.dword = cpu.reg[rt(op)];
-    Memory::write_dword_in_memory();
 }
 
 const Handler interp_ops[64] = {SPECIAL, REGIMM, J, JAL, BEQ, BNE, BLEZ, BGTZ, ADDI, ADDIU, SLTI, SLTIU, ANDI, ORI,
