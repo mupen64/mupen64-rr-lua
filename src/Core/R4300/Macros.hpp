@@ -319,6 +319,28 @@ constexpr uint32_t &ErrorEPC()
 
 constexpr uint32_t cop1_usable_mask = 1u << 29;
 constexpr uint32_t fcr31_write_mask = 0x0183FFFFu;
+constexpr bool is_cop0_unused_reg(uint32_t reg)
+{
+    return reg == 7 || (reg >= 21 && reg <= 25) || reg == 31;
+}
+
+/// Gets the value of a COP0 register whose value isn't stored in the register file.
+/// Unused registers return the value that was last written to any COP0 register. Random counts down to Wired.
+/// NOTE: SM64 and HackerSM64 never read any of these, nor PRevID, so this can't affect them.
+/// (cf.
+/// https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/r4300/mips_instructions.def#L1255-L1262)
+inline uint64_t read_cop0_computed(uint32_t reg)
+{
+    if (is_cop0_unused_reg(reg)) return g_state.cop0_latch;
+    const uint32_t instructions = peek_count() / 2;
+    return Wired() >= 32 ? 63 - instructions % 64 : 31 - instructions % (32 - Wired());
+}
+
+constexpr bool is_cop0_computed_reg(uint32_t reg)
+{
+    return reg == 1 || is_cop0_unused_reg(reg);
+}
+
 constexpr uint32_t cop0_wired_write_mask = 0x0000003Fu;
 constexpr uint32_t cop0_status_write_mask = 0xFF54FFFFu;
 constexpr uint32_t cop0_status_preserve_mask = 0x00200000u; // TS is read-only (cleared only by reset)

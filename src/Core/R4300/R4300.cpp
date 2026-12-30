@@ -1988,7 +1988,7 @@ void core_start()
     Random() = 31;
     Status() = 0x34000000;
     Config_cop0() = 0x7006e463;
-    PRevID() = 0xb00;
+    PRevID() = 0xb22;
     Count() = 0x5000;
     Cause() = 0x5C;
     Context() = 0x7FFFF0;

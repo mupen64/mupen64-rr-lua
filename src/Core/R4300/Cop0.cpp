@@ -36,7 +36,8 @@ void MFC0()
 {
     if (g_state.PC->f.r.rt != g_state.reg)
     {
-        rrt32() = g_state.reg_cop0[g_state.PC->f.r.nrd];
+        const uint32_t nrd = g_state.PC->f.r.nrd;
+        rrt32() = is_cop0_computed_reg(nrd) ? read_cop0_computed(nrd) : g_state.reg_cop0[nrd];
         sign_extended(rrt());
     }
     g_state.PC++;
@@ -47,7 +48,9 @@ void DMFC0()
     if (g_state.PC->f.r.rt != g_state.reg)
     {
         const uint32_t nrd = g_state.PC->f.r.nrd;
-        rrt() = is_cop0_64bit_reg(nrd) ? cop0_get_64(nrd) : static_cast<uint64_t>(g_state.reg_cop0[nrd]);
+        rrt() = is_cop0_computed_reg(nrd) ? read_cop0_computed(nrd)
+                : is_cop0_64bit_reg(nrd)  ? cop0_get_64(nrd)
+                                          : static_cast<uint64_t>(g_state.reg_cop0[nrd]);
     }
     g_state.PC++;
 }
@@ -99,6 +102,7 @@ static void check_status_interrupts()
 
 void MTC0()
 {
+    g_state.cop0_latch = rrt();
     switch (g_state.PC->f.r.nrd)
     {
     case 0: // Index
@@ -188,7 +192,7 @@ void MTC0()
     case 30: // ErrorEPC
         cop0_set_64(30, static_cast<uint64_t>(rrt()));
         break;
-    case 7: // Unused COP0 registers: writes are ignored on VR4300
+    case 7: // Unused COP0 registers: writes only affect the latch
     case 21:
     case 22:
     case 23:
@@ -279,6 +283,11 @@ static asmjit::x86::Gp low_word(int32_t reg)
 void emit_mfc0()
 {
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
+    if (R4300::is_cop0_computed_reg(g_recomp.dst->f.r.nrd))
+    {
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::MFC0), 0);
+        return;
+    }
     const auto rt = allocate_register_w(reinterpret_cast<R4300::CacheAddress>(g_recomp.dst->f.r.rt));
 #if defined(_M_X64) || defined(__x86_64__)
     emit(Inst::kIdMovsxd, rt, state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
@@ -292,7 +301,7 @@ void emit_dmfc0()
     if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
 #if defined(_M_X64) || defined(__x86_64__)
     const uint32_t nrd = g_recomp.dst->f.r.nrd;
-    if (R4300::is_cop0_64bit_reg(nrd))
+    if (R4300::is_cop0_64bit_reg(nrd) || R4300::is_cop0_computed_reg(nrd))
     {
         emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::DMFC0), 0);
         return;
@@ -326,6 +335,13 @@ void emit_mtc0()
 {
     auto *const rt = reinterpret_cast<uint32_t *>(g_recomp.dst->f.r.rt);
     auto *const target = &R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd];
+#if defined(_M_X64) || defined(__x86_64__)
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.cop0_latch, 8),
+        allocate_register(reinterpret_cast<R4300::CacheAddress>(rt)));
+#else
+    emit(Inst::kIdMov, state_mem(&R4300::g_state.cop0_latch, 4),
+        low_word(allocate_register(reinterpret_cast<R4300::CacheAddress>(rt))));
+#endif
     switch (g_recomp.dst->f.r.nrd)
     {
     case 0: // Index

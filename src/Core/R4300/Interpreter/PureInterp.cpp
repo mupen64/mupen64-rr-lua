@@ -1085,7 +1085,9 @@ static void MFC0()
 {
     if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
     {
-        R4300::rrt32() = R4300::g_state.reg_cop0[R4300::g_state.PC->f.r.nrd];
+        const uint32_t nrd = R4300::g_state.PC->f.r.nrd;
+        R4300::rrt32() =
+            R4300::is_cop0_computed_reg(nrd) ? R4300::read_cop0_computed(nrd) : R4300::g_state.reg_cop0[nrd];
         R4300::sign_extended(R4300::rrt());
     }
     g_state.address += 4;
@@ -1096,14 +1098,16 @@ static void DMFC0()
     if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
     {
         const uint32_t nrd = R4300::g_state.PC->f.r.nrd;
-        R4300::rrt() = R4300::is_cop0_64bit_reg(nrd) ? R4300::cop0_get_64(nrd)
-                                                     : static_cast<uint64_t>(R4300::g_state.reg_cop0[nrd]);
+        R4300::rrt() = R4300::is_cop0_computed_reg(nrd) ? R4300::read_cop0_computed(nrd)
+                       : R4300::is_cop0_64bit_reg(nrd)  ? R4300::cop0_get_64(nrd)
+                                                        : static_cast<uint64_t>(R4300::g_state.reg_cop0[nrd]);
     }
     g_state.address += 4;
 }
 
 static void MTC0()
 {
+    R4300::g_state.cop0_latch = R4300::rrt();
     switch (R4300::g_state.PC->f.r.nrd)
     {
     case 0: // Index
@@ -1226,7 +1230,7 @@ static void MTC0()
     case 30: // ErrorEPC
         R4300::cop0_set_64(30, static_cast<uint64_t>(R4300::rrt()));
         break;
-    case 7: // Unused COP0 registers: writes are ignored on VR4300
+    case 7: // Unused COP0 registers: writes only affect the latch
     case 21:
     case 22:
     case 23:
