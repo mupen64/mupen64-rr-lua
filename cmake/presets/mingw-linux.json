@@ -83,11 +83,11 @@
     },
     {
       "name": "mingw-linux-x86-release-with-symbols",
-      "description": "Linux: cross-build for MinGW 32-bit (i686, release with DWARF symbols)",
+      "description": "Linux: cross-build for MinGW 32-bit (i686, release with DWARF symbols and frame pointers)",
       "inherits": "mingw-linux-x86-release",
       "cacheVariables": {
-        "CMAKE_C_FLAGS": "$penv{CFLAGS} -g",
-        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS} -g"
+        "CMAKE_C_FLAGS": "$penv{CFLAGS} -g -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS} -g -fno-omit-frame-pointer"
       }
     }
   ]
