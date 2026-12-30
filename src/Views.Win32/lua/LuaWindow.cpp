@@ -79,6 +79,9 @@ sol::table window_callbacks(const sol::object &self)
 
 void subscribe(const sol::object &self, const sol::function &callback, const sol::object &remove, uint8_t key)
 {
+    // sol accepts nil for function parameters.
+    if (!callback.valid()) throw sol::error("expected a function");
+
     const auto type = remove.get_type();
     const bool unregister = remove.valid() && (type != sol::type::boolean || remove.as<bool>());
     check_window(self, key == LuaRealmManager::REG_CLOSED && unregister);

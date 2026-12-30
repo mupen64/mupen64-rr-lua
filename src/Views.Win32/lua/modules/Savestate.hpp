@@ -21,6 +21,9 @@ namespace LuaCore::Savestate
 {
 static auto make_callback(sol::main_protected_function handler)
 {
+    // sol accepts nil for function parameters.
+    if (!handler.valid()) throw sol::error("expected a function");
+
     auto *realm = LuaRealmManager::instance().get_by_state(handler.lua_state());
     auto fn = std::make_shared<sol::main_protected_function>(std::move(handler));
     realm->pending_callbacks.insert(fn);

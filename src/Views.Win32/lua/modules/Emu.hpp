@@ -106,6 +106,11 @@ template <LuaRealmManager::callback_key key>
 static void subscribe(sol::main_protected_function callback, sol::object remove, sol::this_state state)
 {
     const bool unregister = truthy(remove);
+
+    // COMPAT: Registering nil has always been silently ignored, so scripts may rely on it not raising an error.
+    // sol accepts nil for function parameters, and calling it later would stop the script.
+    if (!unregister && !callback.valid()) return;
+
     auto *env = LuaRealmManager::instance().get_by_state(state);
     env->register_or_unregister_function(static_cast<uint8_t>(key), std::move(callback), unregister);
 }
