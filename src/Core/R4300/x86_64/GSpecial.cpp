@@ -199,11 +199,10 @@ void emit_jalr()
 
     emit_capture_register_jump_target();
 
+    if (auto *link = g_recomp.dst->f.r.rd; link != R4300::g_state.reg)
+        mov_reg64_imm32(allocate_register_w(link), static_cast<int32_t>(g_recomp.dst->addr + 8));
     emit_delay_slot();
     mov_reg32_reg32(x86::rbx, x86::r12);
-
-    if (auto *link = (g_recomp.dst - 1)->f.r.rd; link != R4300::g_state.reg)
-        mov_m64_imm64(link, static_cast<int32_t>(g_recomp.dst->addr + 4));
 
     emit_register_jump(false);
 #endif

@@ -1422,10 +1422,10 @@ void emit_jal()
         return;
     }
 
+    emit_branchlink();
     emit_delay_slot();
 
     const uint32_t return_pc = g_recomp.dst->addr + 4;
-    mov_m64_imm64(&R4300::g_state.reg[31], static_cast<int32_t>(return_pc));
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
@@ -1453,10 +1453,10 @@ void emit_jal_out()
         return;
     }
 
+    emit_branchlink();
     emit_delay_slot();
 
     const uint32_t return_pc = g_recomp.dst->addr + 4;
-    mov_m64_imm64(&R4300::g_state.reg[31], static_cast<int32_t>(return_pc));
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 

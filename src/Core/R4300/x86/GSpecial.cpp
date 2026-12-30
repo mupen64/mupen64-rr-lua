@@ -224,13 +224,13 @@ void emit_jalr()
     emit(Inst::kIdMov, x86::eax, state_mem((uint32_t *)g_recomp.dst->f.r.rs, 4));
     emit(Inst::kIdMov, state_mem(&R4300::g_state.local_rs, 4), x86::eax);
 
-    emit_delay_slot();
-
-    emit(Inst::kIdMov, state_mem((uint32_t *)(g_recomp.dst - 1)->f.r.rd, 4), g_recomp.dst->addr + 4);
-    if ((g_recomp.dst->addr + 4) & 0x80000000)
-        emit(Inst::kIdMov, state_mem(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 4), 0xFFFFFFFF);
+    emit(Inst::kIdMov, state_mem((uint32_t *)g_recomp.dst->f.r.rd, 4), g_recomp.dst->addr + 8);
+    if ((g_recomp.dst->addr + 8) & 0x80000000)
+        emit(Inst::kIdMov, state_mem(((uint32_t *)g_recomp.dst->f.r.rd) + 1, 4), 0xFFFFFFFF);
     else
-        emit(Inst::kIdMov, state_mem(((uint32_t *)(g_recomp.dst - 1)->f.r.rd) + 1, 4), 0);
+        emit(Inst::kIdMov, state_mem(((uint32_t *)g_recomp.dst->f.r.rd) + 1, 4), 0);
+
+    emit_delay_slot();
 
     emit(Inst::kIdMov, x86::eax, state_mem(&R4300::g_state.local_rs, 4));
     emit(Inst::kIdMov, state_mem(&R4300::g_state.last_addr, 4), x86::eax);

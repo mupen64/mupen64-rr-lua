@@ -341,40 +341,33 @@ void J_IDLE()
 
 void JAL()
 {
+    // The delay slot already sees the new link register.
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.PC++;
     g_state.delay_slot = 1;
     g_state.PC->ops();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
-    {
-        g_state.reg[31] = g_state.PC->addr;
-        sign_extended(g_state.reg[31]);
-
         g_state.PC = g_state.actual->block +
                      (((((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000)) -
                           g_state.actual->start) >>
                          2);
-    }
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void JAL_OUT()
 {
+    // The delay slot already sees the new link register.
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.jump_target = (g_state.PC->addr & 0xF0000000) | (g_state.PC->f.j.inst_index << 2);
     g_state.PC++;
     g_state.delay_slot = 1;
     g_state.PC->ops();
     update_count();
     g_state.delay_slot = 0;
-    if (!g_state.skip_jump)
-    {
-        g_state.reg[31] = g_state.PC->addr;
-        sign_extended(g_state.reg[31]);
-
-        jump_to(g_state.jump_target);
-    }
+    if (!g_state.skip_jump) jump_to(g_state.jump_target);
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }

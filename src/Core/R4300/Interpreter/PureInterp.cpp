@@ -136,6 +136,9 @@ static void JALR()
 {
     uint64_t *dest = (uint64_t *)R4300::g_state.PC->f.r.rd;
     R4300::g_state.local_rs32 = R4300::rrs32();
+    // The delay slot already sees the new link register.
+    if (dest != reinterpret_cast<uint64_t *>(R4300::g_state.reg))
+        *dest = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
     g_state.address += 4;
     R4300::g_state.delay_slot = 1;
     prefetch();
@@ -144,12 +147,6 @@ static void JALR()
     R4300::g_state.delay_slot = 0;
     if (!R4300::g_state.skip_jump)
     {
-        if (dest != reinterpret_cast<uint64_t *>(R4300::g_state.reg))
-        {
-            *dest = g_state.address;
-            R4300::sign_extended(*dest);
-        }
-
         if (static_cast<uint32_t>(R4300::g_state.local_rs32) & 3u)
         {
             Exception::address_error_exception(static_cast<uint32_t>(R4300::g_state.local_rs32), 2);
@@ -2384,19 +2381,15 @@ static void JAL()
     {
         if (skip_idle()) return;
     }
+    // The delay slot already sees the new link register.
+    R4300::g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
     g_state.address += 4;
     R4300::g_state.delay_slot = 1;
     prefetch();
     interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
     R4300::update_count();
     R4300::g_state.delay_slot = 0;
-    if (!R4300::g_state.skip_jump)
-    {
-        R4300::g_state.reg[31] = g_state.address;
-        R4300::sign_extended(R4300::g_state.reg[31]);
-
-        g_state.address = naddr;
-    }
+    if (!R4300::g_state.skip_jump) g_state.address = naddr;
     R4300::g_state.last_addr = g_state.address;
     if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }

@@ -258,13 +258,15 @@ void emit_jal()
         return;
     }
 
-    emit_delay_slot();
-
-    emit(Inst::kIdMov, state_mem((uint32_t *)(R4300::g_state.reg + 31), 4), g_recomp.dst->addr + 4);
-    if (((g_recomp.dst->addr + 4) & 0x80000000))
+    free_all_registers();
+    simplify_access();
+    emit(Inst::kIdMov, state_mem((uint32_t *)(R4300::g_state.reg + 31), 4), g_recomp.dst->addr + 8);
+    if (((g_recomp.dst->addr + 8) & 0x80000000))
         emit(Inst::kIdMov, state_mem((uint32_t *)(&R4300::g_state.reg[31]) + 1, 4), 0xFFFFFFFF);
     else
         emit(Inst::kIdMov, state_mem((uint32_t *)(&R4300::g_state.reg[31]) + 1, 4), 0);
+
+    emit_delay_slot();
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
@@ -287,13 +289,15 @@ void emit_jal_out()
         return;
     }
 
-    emit_delay_slot();
-
-    emit(Inst::kIdMov, state_mem((uint32_t *)(R4300::g_state.reg + 31), 4), g_recomp.dst->addr + 4);
-    if (((g_recomp.dst->addr + 4) & 0x80000000))
+    free_all_registers();
+    simplify_access();
+    emit(Inst::kIdMov, state_mem((uint32_t *)(R4300::g_state.reg + 31), 4), g_recomp.dst->addr + 8);
+    if (((g_recomp.dst->addr + 8) & 0x80000000))
         emit(Inst::kIdMov, state_mem((uint32_t *)(&R4300::g_state.reg[31]) + 1, 4), 0xFFFFFFFF);
     else
         emit(Inst::kIdMov, state_mem((uint32_t *)(&R4300::g_state.reg[31]) + 1, 4), 0);
+
+    emit_delay_slot();
 
     naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
 
