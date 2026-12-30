@@ -9,6 +9,7 @@
 #include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
 #include "Main.hpp"
+#include <exception>
 #include <expected>
 #include <filesystem>
 #include <lua/LuaRealm.hpp>
@@ -21,6 +22,7 @@
 #include <lua/LuaValues.hpp>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,6 +42,22 @@ static const std::string &sandbox_lua_code()
 {
     static const std::string code = load_resource_as_string(IDR_SANDBOX_LUA_FILE, MAKEINTRESOURCE(TEXTFILE));
     return code;
+}
+
+/**
+ * \brief Pushes the message of a C++ exception thrown by an API function, prefixed with the script location like
+ * luaL_error does.
+ */
+static int push_exception_message(lua_State *L, sol::optional<const std::exception &>, sol::string_view message)
+{
+    // Added by sol::error.
+    constexpr std::string_view sol_prefix = "lua: error: ";
+    if (message.starts_with(sol_prefix)) message.remove_prefix(sol_prefix.size());
+
+    luaL_where(L, 1);
+    lua_pushlstring(L, message.data(), message.size());
+    lua_concat(L, 2);
+    return 1;
 }
 
 LuaRealm::LuaRealm(const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print)
@@ -76,6 +94,7 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
         return std::unexpected(std::move(message));
     };
 
+    m_l.set_exception_handler(push_exception_message);
     m_l.open_libraries();
     if (auto result = m_l.safe_script(mupen_api_lua_code(), sol::script_pass_on_error); !result.valid())
         return fail(result);

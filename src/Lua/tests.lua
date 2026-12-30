@@ -468,6 +468,14 @@ retest.describe('mupen64', function()
         end)
     end)
 
+    retest.describe('api_errors', function()
+        retest.it('include_the_script_location', function()
+            local ok, err = pcall(function() emu.get_hint('nonexistent') end)
+            retest.expect(ok).to.equal(false)
+            retest.expect(err:match("tests%.lua:%d+: (.*)$")).to.equal("Unknown hint 'nonexistent'")
+        end)
+    end)
+
     retest.describe('memory', function()
         local RDRAM_SIZE <const> = 0x800000
         local TEST_ADDR_IB <const> = 0x100
