@@ -9,13 +9,14 @@
 #include <R4300/InstructionDecode.hpp>
 #include <R4300/Precomp.hpp>
 
+#include <array>
 #include <cstdint>
-#include <span>
 
 namespace Core::Dynarec
 {
 struct RecompState
 {
+    // Points into the instructions of the current fragment.
     R4300::precomp_instr *dst{};
     R4300::precomp_block *dst_block{};
     uint32_t src{};
@@ -35,10 +36,41 @@ struct DynarecState
     struct RuntimeState
     {
         uintptr_t *return_address{};
+
+        // The only decoded instructions that exist while code runs. PC points to the current one, which just has its
+        // address set unless it's being interpreted. The ones behind it are its delay slot and the instruction after
+        // that, with some more in case there's another jump in the delay slot. The ones in front of it are only here
+        // because handlers of branches look back at them.
+        std::array<R4300::precomp_instr, 10> instructions{};
+
+        struct
+        {
+            void (*handler)(){};
+            uint32_t word{};
+        } interpreter_call;
+
+        // The run of instructions that's being interpreted.
+        const unsigned char *run{};
+        // The block that instructions are being interpreted for, until something jumps out of it.
+        const R4300::precomp_block *block{};
     } runtime;
 };
 
+/** Describes a run of instructions that compiled code can hand over to the interpreter. Lies next to that code. */
+struct RunHeader
+{
+    const R4300::precomp_block *block{};
+    uint32_t start_addr{};
+    uint32_t end_addr{};
+    // Followed by the words that the code has been compiled from.
+};
+
 extern DynarecState g_state;
+
+inline R4300::precomp_instr &current_instruction()
+{
+    return g_state.runtime.instructions[2];
+}
 
 class DynarecAssemblerScope
 {
@@ -54,13 +86,14 @@ class DynarecAssemblerScope
     unsigned char *m_code{};
 };
 
-void init_block_code(R4300::precomp_block &block, int32_t length, bool new_block);
+void init_block_code(R4300::precomp_block &block, int32_t length);
+/** Makes sure that a block has entry points for a number of instructions. Keeps the existing ones. */
+void reserve_entry_points(R4300::precomp_block &block, int32_t count);
 /**
- * Compiles decoded instructions of a block, starting at the one with index `start`.
+ * Compiles the instructions of a block from index `start` to `end`.
  * If `ends_block` is set, they are followed by instructions that look up the next block.
  */
-void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start,
-    std::span<const R4300::InstructionOpcode> opcodes, bool ends_block);
+void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block);
 void emit_instruction(R4300::InstructionOpcode opcode);
 /** Emits an instruction of the current fragment, using the registers that have been planned for it. */
 void emit_planned_instruction(int32_t index);
@@ -74,7 +107,21 @@ void unprotect_all_rdram();
 void init_assembler(void *block_jumps_table, int32_t block_jumps_number);
 void finish_assembler(void **block_jumps_table, int32_t *block_jumps_number);
 
-void emit_interpreter_call(uintptr_t addr, int32_t jump);
+/** Runs the current instruction with a handler of the interpreter. Branches don't return to the emitted code. */
+void emit_interpreter_call(uintptr_t handler, int32_t jump);
+
+/** Makes the helper that has been called by the emitted code return into a block. */
+void resume_at(const R4300::precomp_block &block, uint32_t index);
+
+// Called by the emitted code.
+/** Runs the instruction at PC from memory. */
+void interpret_at_pc();
+/** Runs the instructions of the current run until it ends or something jumps out of it. */
+void interpret_run();
+void run_interpreter_call();
+void run_interpreted_branch();
+void enter_not_compiled();
+void enter_next_block();
 
 void compile_delay_slot();
 /** Gets the instruction in the delay slot of the current instruction. */
@@ -169,7 +216,7 @@ void emit_dsllv();
 void emit_dsrlv();
 void emit_dsra();
 void emit_dsll();
-int32_t emit_not_compiled_stubs(R4300::precomp_instr *first, int32_t count);
+void emit_not_compiled_stubs(uint32_t start, int32_t count);
 void emit_jal_idle();
 void emit_jal_out();
 void emit_debug();

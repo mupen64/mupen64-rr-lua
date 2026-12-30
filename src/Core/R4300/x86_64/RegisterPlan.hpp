@@ -144,9 +144,26 @@ struct Fragment
     // Index of the first instruction in the block.
     int32_t start{};
     int32_t end{};
+    // The decoded instructions, including the ones that follow the end. Only kept while compiling.
+    std::vector<R4300::precomp_instr> instructions;
+    // Offsets of the code for each of those instructions, which expects its guest registers to be loaded.
+    std::vector<uint32_t> code_offsets;
     // Includes the delay slot of the last instruction, if that lies behind the end.
     std::vector<InstructionPlan> plans;
 
+    [[nodiscard]] R4300::precomp_instr &instruction(int32_t index)
+    {
+        return instructions[static_cast<size_t>(index - start)];
+    }
+    [[nodiscard]] const R4300::precomp_instr &instruction(int32_t index) const
+    {
+        return instructions[static_cast<size_t>(index - start)];
+    }
+    [[nodiscard]] int32_t index_of(const R4300::precomp_instr &instruction) const
+    {
+        return start + static_cast<int32_t>(&instruction - instructions.data());
+    }
+    [[nodiscard]] uint32_t &code_offset(int32_t index) { return code_offsets[static_cast<size_t>(index - start)]; }
     [[nodiscard]] InstructionPlan &plan(int32_t index) { return plans[static_cast<size_t>(index - start)]; }
     [[nodiscard]] const InstructionPlan &plan(int32_t index) const { return plans[static_cast<size_t>(index - start)]; }
 };

@@ -1,0 +1,50 @@
+name: Cache dependencies
+
+# Caches saved by a pull request are only visible to that pull request, while caches saved on `main` are visible to all of
+# them. No other workflow sets up Linux on `main`, so without this one every pull request builds all vcpkg packages.
+# (The nightly build does the same for Windows.)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - vcpkg.json
+      - .github/actions/setup-ubuntu-vcpkg/**
+      - .github/workflows/cache-dependencies.yml
+  schedule:
+    # keeps the cache from being evicted, and picks up toolchain updates
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Ubuntu 22.04 + vcpkg
+
+    # Must match `test-linux` in test.yml: the container affects both the cache path and the packages' ABI hashes.
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+    - name: Install git (needed by actions/checkout)
+      run: apt-get update && apt-get install -y git
+
+    - uses: actions/checkout@v6
+
+    - id: setup
+      uses: ./.github/actions/setup-ubuntu-vcpkg
+
+    # Configuring installs the vcpkg packages, which the setup action saves to the cache at the end of the job.
+    - name: CMake configure
+      if: steps.setup.outputs.vcpkg_cache_hit != 'true'
+      run: cmake --preset vcpkg-linux

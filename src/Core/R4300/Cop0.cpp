@@ -186,36 +186,38 @@ void DMTC0()
 #ifdef MUPEN64RR_ENABLE_DYNAREC
 namespace Core::R4300
 {
+// These get called by the code for MTC0, which has already updated the latch.
+static uint32_t written_cop0_value()
+{
+    return static_cast<uint32_t>(g_state.cop0_latch);
+}
+
 static uint32_t prepare_count_write()
 {
     update_count();
     const bool interrupt_due = g_state.next_interrupt <= Count();
     if (interrupt_due) Interrupt::gen_interrupt();
-    const uint32_t count = rrt32();
+    const uint32_t count = written_cop0_value();
     rebase_count(count);
     if (interrupt_due) Count() = count;
-    ++g_state.PC;
     return count;
 }
 
 static void prepare_compare_write()
 {
-    schedule_compare(rrt32());
+    schedule_compare(written_cop0_value());
 }
 
 static void prepare_fr_write()
 {
-    update_fpr_mapping(rrt32());
+    update_fpr_mapping(written_cop0_value());
 }
 
-static void emit_cop0_set_pc(precomp_instr *instr)
+// `addr` is the program counter that the helper sees.
+static void emit_cop0_call(uintptr_t helper, uint32_t addr)
 {
-    Dynarec::mov_m64_imm64(&g_state.PC, reinterpret_cast<uintptr_t>(instr));
-}
-
-static void emit_cop0_call(void (*helper)())
-{
-    Dynarec::mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(helper));
+    Dynarec::emit_set_pc(addr);
+    Dynarec::mov_reg64_imm64(x86::rax, helper);
     Dynarec::call_reg64(x86::rax);
 }
 
@@ -277,6 +279,7 @@ void emit_mtc0()
 {
     auto *const rt = g_recomp.dst->f.r.rt;
     auto *const target = &R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd];
+    const auto addr = static_cast<uint32_t>(g_recomp.dst->addr);
     emit(Inst::kIdMov, state_mem(&R4300::g_state.cop0_latch, 8), source_register(rt));
     switch (g_recomp.dst->f.r.nrd)
     {
@@ -328,11 +331,13 @@ void emit_mtc0()
         emit_masked_cop0_write(target, R4300::cop0_perr_write_mask);
         break;
     case 9: // Count
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::prepare_count_write), 0);
+        flush_registers();
+        R4300::emit_cop0_call(reinterpret_cast<uintptr_t>(R4300::prepare_count_write), addr);
         emit(Inst::kIdMov, state_mem(target, 4), R4300::x86::eax);
         break;
     case 11: // Compare
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::prepare_compare_write), 0);
+        flush_registers();
+        R4300::emit_cop0_call(reinterpret_cast<uintptr_t>(R4300::prepare_compare_write), addr);
         emit(Inst::kIdMov, R4300::x86::eax, state_mem(rt, 4));
         emit(Inst::kIdMov, state_mem(target, 4), R4300::x86::eax);
         emit(Inst::kIdAnd, state_mem(&R4300::Cause(), 4), static_cast<int32_t>(0xFFFF7FFF));
@@ -343,15 +348,13 @@ void emit_mtc0()
         emit(Inst::kIdXor, R4300::x86::eax, state_mem(target, 4));
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::status_fr));
         const auto unchanged = R4300::emit_cop0_jump<Inst::kIdJe>();
-        R4300::emit_cop0_set_pc(g_recomp.dst);
-        R4300::emit_cop0_call(R4300::prepare_fr_write);
+        R4300::emit_cop0_call(reinterpret_cast<uintptr_t>(R4300::prepare_fr_write), addr);
         bind(unchanged);
         emit(Inst::kIdMov, R4300::x86::eax, state_mem(rt, 4));
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::cop0_status_write_mask));
         emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(R4300::cop0_status_preserve_mask));
         emit(Inst::kIdOr, state_mem(target, 4), R4300::x86::eax);
-        R4300::emit_cop0_set_pc(g_recomp.dst + 1);
-        R4300::emit_cop0_call(R4300::check_status_interrupts);
+        R4300::emit_cop0_call(reinterpret_cast<uintptr_t>(R4300::check_status_interrupts), addr + 4);
         break;
     }
     case 13: { // Cause (IP1:IP0 only)
@@ -360,8 +363,7 @@ void emit_mtc0()
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::cop0_cause_write_mask));
         emit(Inst::kIdAnd, state_mem(target, 4), static_cast<int32_t>(~R4300::cop0_cause_write_mask));
         emit(Inst::kIdOr, state_mem(target, 4), R4300::x86::eax);
-        R4300::emit_cop0_set_pc(g_recomp.dst + 1);
-        R4300::emit_cop0_call(R4300::check_status_interrupts);
+        R4300::emit_cop0_call(reinterpret_cast<uintptr_t>(R4300::check_status_interrupts), addr + 4);
         break;
     }
     case 28: // TagLo

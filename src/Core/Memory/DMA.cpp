@@ -104,10 +104,9 @@ static void invalidate_dma_page(uint32_t page, uint32_t first_word, uint32_t las
 {
     if (R4300::g_state.invalid_code[page]) return;
 
-    const auto *instructions = R4300::g_state.blocks[page]->block;
     for (uint32_t word = first_word; word <= last_word; ++word)
     {
-        if (instructions[word].ops != R4300::NOTCOMPILED)
+        if (R4300::is_compiled_from((page << 12) + word * 4))
         {
             R4300::invalidate_page(page);
 #ifdef MUPEN64RR_ENABLE_DYNAREC
