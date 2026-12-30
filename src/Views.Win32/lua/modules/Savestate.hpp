@@ -6,87 +6,73 @@
 
 #pragma once
 
-#include <lua.hpp>
-#include <Common.Views/LuaHelpers.hpp>
-
 #include <Main.hpp>
 #include <ThreadPool.hpp>
+#include <lua/LuaCallback.hpp>
 #include <lua/LuaRealmManager.hpp>
-
 #include <lua/LuaThread.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
+#include <filesystem>
+#include <string_view>
+#include <vector>
 
 namespace LuaCore::Savestate
 {
-static Core::CoreSTJob lua_to_savestate_job(lua_State *l, const int i)
+static auto make_callback(sol::main_protected_function handler)
 {
-    const std::string str = lua_tostring(l, i);
-    return str == "save" ? Core::CoreSTJob::Save : Core::CoreSTJob::Load;
-}
-
-static auto make_callback(lua_State *L)
-{
-    const auto owner = LuaRealmManager::instance().get_by_state(L)->weak_from_this();
-    const auto callback = lua_tocallback(L, 3);
-    return [owner, callback](const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &buf) {
-        LuaThread::invoke([&] {
-            const auto realm = owner.lock();
-            if (!realm || realm->is_stopping) return;
-
-            auto *L = realm->l();
-            lua_pushcallback(L, callback);
-            lua_pushinteger(L, static_cast<lua_Integer>(info.result));
-            lua_pushlstring(L, reinterpret_cast<const char *>(buf.data()), buf.size());
-            if (lua_pcall(L, 2, 0, 0) != LUA_OK) lua_pop(L, 1);
+    auto *realm = LuaRealmManager::instance().get_by_state(handler.lua_state());
+    auto fn = std::make_shared<sol::main_protected_function>(std::move(handler));
+    realm->pending_callbacks.insert(fn);
+    const LuaCallback callback{realm->weak_from_this(), fn};
+    return [callback](const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &buf) {
+        callback.invoke([&](LuaRealm &owner, const auto &fn) {
+            if (!owner.pending_callbacks.erase(fn)) return;
+            (*fn)(static_cast<lua_Integer>(info.result),
+                std::string_view(reinterpret_cast<const char *>(buf.data()), buf.size()));
         });
     };
 }
 
-static int do_file(lua_State *L)
+static void submit_file(const std::filesystem::path &path, std::string_view operation,
+    sol::main_protected_function handler, sol::object warnings)
 {
-    const std::filesystem::path path = lua_tostring(L, 1);
-    const auto job = lua_to_savestate_job(L, 2);
-    const auto callback = make_callback(L);
-    const bool ignore_warnings = lua_toboolean(L, 4);
-
+    const bool ignore_warnings = truthy(warnings);
+    const auto job = operation == "save" ? Core::CoreSTJob::Save : Core::CoreSTJob::Load;
+    const auto callback = make_callback(std::move(handler));
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
         g_main_ctx.core_ctx->st_do_file(path, job, callback, ignore_warnings);
         g_main_ctx.core_ctx->vr_wait_decrement();
     });
-    return 0;
 }
 
-static int do_slot(lua_State *L)
+static void do_file(
+    const std::string &filename, std::string_view operation, sol::main_protected_function handler, sol::object warnings)
 {
-    const auto slot = lua_tointeger(L, 1) - 1;
-    const auto job = lua_to_savestate_job(L, 2);
-    const auto callback = make_callback(L);
-    const bool ignore_warnings = lua_toboolean(L, 4);
-    const auto path = LuaThread::on_ui([&] { return get_st_with_slot_path(slot); });
-
-    g_main_ctx.core_ctx->vr_wait_increment();
-    ThreadPool::submit_task([=] {
-        g_main_ctx.core_ctx->st_do_file(path, job, callback, ignore_warnings);
-        g_main_ctx.core_ctx->vr_wait_decrement();
-    });
-    return 0;
+    submit_file(filename, operation, std::move(handler), std::move(warnings));
 }
 
-static int do_memory(lua_State *L)
+static void do_slot(
+    lua_Integer slot, std::string_view operation, sol::main_protected_function handler, sol::object warnings)
 {
-    size_t buffer_len{};
-    const auto buffer_str = lua_tolstring(L, 1, &buffer_len);
-    const auto job = lua_to_savestate_job(L, 2);
-    const auto callback = make_callback(L);
-    const bool ignore_warnings = lua_toboolean(L, 4);
+    const auto path = LuaThread::on_ui([&] { return get_st_with_slot_path(slot - 1); });
+    submit_file(path, operation, std::move(handler), std::move(warnings));
+}
+
+static void do_memory(sol::optional<std::string_view> data, std::string_view operation,
+    sol::main_protected_function handler, sol::object warnings)
+{
+    const bool ignore_warnings = truthy(warnings);
+    const auto job = operation == "save" ? Core::CoreSTJob::Save : Core::CoreSTJob::Load;
+    const auto callback = make_callback(std::move(handler));
     std::vector<uint8_t> buffer;
-    if (buffer_str) buffer.assign(buffer_str, buffer_str + buffer_len);
+    if (data) buffer.assign(data->begin(), data->end());
 
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([buffer = std::move(buffer), job, callback, ignore_warnings] {
         g_main_ctx.core_ctx->st_do_memory(buffer, job, callback, ignore_warnings);
         g_main_ctx.core_ctx->vr_wait_decrement();
     });
-    return 0;
 }
 } // namespace LuaCore::Savestate

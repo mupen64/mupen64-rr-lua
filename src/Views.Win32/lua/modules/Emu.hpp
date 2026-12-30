@@ -6,10 +6,13 @@
 
 #pragma once
 
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <WinDarkMode.h>
 
-#include <Common.Views/LuaHelpers.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/Messages.hpp>
 
@@ -20,40 +23,30 @@
 
 namespace LuaCore::Emu
 {
-static int get_hint(lua_State *L)
+static std::string get_hint(const char *hint, sol::this_state state)
 {
-    const char *hint = luaL_checkstring(L, 1);
-    auto *env = LuaRealmManager::instance().get_by_state(L);
+    auto *env = LuaRealmManager::instance().get_by_state(state);
 
-    if (!LUA_HINTS.contains(hint)) return luaL_error(L, "Unknown hint '%s'", hint);
+    if (!LUA_HINTS.contains(hint)) throw sol::error(std::string("Unknown hint '") + hint + "'");
 
-    const auto value = env->query_hint(hint);
-    lua_pushstring(L, value.c_str());
-    return 1;
+    return env->query_hint(hint);
 }
 
-static int set_hint(lua_State *L)
+static void set_hint(const char *hint, sol::stack_object value, sol::this_state state)
 {
-    const char *hint = luaL_checkstring(L, 1);
-    const char *value = luaL_checkstring(L, 2);
-
-    auto *env = LuaRealmManager::instance().get_by_state(L);
-    const auto result = env->try_set_hint(hint, value);
-    if (!result) return luaL_error(L, "%s", result.error().c_str());
-
-    return 0;
+    auto *env = LuaRealmManager::instance().get_by_state(state);
+    const auto result = env->try_set_hint(hint, check_string(value));
+    if (!result) throw sol::error(result.error());
 }
 
-static int get_pref(lua_State *L)
+static sol::object get_pref(std::string_view pref, sol::this_state state)
 {
-    const char *pref = luaL_checkstring(L, 1);
-
-    if (!strcmp(pref, "theme"))
+    if (pref == "theme")
     {
         const auto theme = LuaThread::on_ui(WinDarkMode::effective_theme);
-        lua_pushstring(L, theme == WinDarkMode::EffectiveTheme::Dark ? "dark" : "light");
+        return sol::make_object(state, theme == WinDarkMode::EffectiveTheme::Dark ? "dark" : "light");
     }
-    else if (!strcmp(pref, "accent_color"))
+    if (pref == "accent_color")
     {
         DWORD color{};
         BOOL opaque{};
@@ -63,165 +56,82 @@ static int get_pref(lua_State *L)
         else
             rgb = GetSysColor(COLOR_HIGHLIGHT);
 
-        lua_createtable(L, 0, 4);
-        lua_pushnumber(L, GetRValue(rgb) / 255.0);
-        lua_setfield(L, -2, "r");
-        lua_pushnumber(L, GetGValue(rgb) / 255.0);
-        lua_setfield(L, -2, "g");
-        lua_pushnumber(L, GetBValue(rgb) / 255.0);
-        lua_setfield(L, -2, "b");
-        lua_pushnumber(L, 1.0);
-        lua_setfield(L, -2, "a");
+        sol::state_view lua(state);
+        return lua.create_table_with(
+            "r", GetRValue(rgb) / 255.0, "g", GetGValue(rgb) / 255.0, "b", GetBValue(rgb) / 255.0, "a", 1.0);
     }
-    else if (!strcmp(pref, "lang"))
+    if (pref == "lang")
     {
-        lua_pushstring(L, "en_US"); // we only support en_US for now
+        return sol::make_object(state, "en_US");
     }
-    else if (!strcmp(pref, "reduced_motion"))
+    if (pref == "reduced_motion")
     {
         BOOL animations_enabled = TRUE;
         const auto success = SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, &animations_enabled, 0);
-        lua_pushboolean(L, success && !animations_enabled);
+        return sol::make_object(state, success && !animations_enabled);
     }
-    else if (!strcmp(pref, "high_contrast"))
+    if (pref == "high_contrast")
     {
         HIGHCONTRAST high_contrast{};
         high_contrast.cbSize = sizeof(high_contrast);
         const auto success = SystemParametersInfo(SPI_GETHIGHCONTRAST, sizeof(high_contrast), &high_contrast, 0);
-        lua_pushboolean(L, success && (high_contrast.dwFlags & HCF_HIGHCONTRASTON));
+        return sol::make_object(state, success && (high_contrast.dwFlags & HCF_HIGHCONTRASTON));
     }
-    else if (!strcmp(pref, "caret_blink_time"))
+    if (pref == "caret_blink_time")
     {
         const auto blink_time = GetCaretBlinkTime();
-        if (blink_time == INFINITE || blink_time == 0)
-            lua_pushboolean(L, false);
-        else
-            lua_pushinteger(L, blink_time);
-    }
-    else
-    {
-        return luaL_error(L, "Unknown preference '%s'", pref);
+        if (blink_time == INFINITE || blink_time == 0) return sol::make_object(state, false);
+        return sol::make_object(state, static_cast<lua_Integer>(blink_time));
     }
 
-    return 1;
+    throw sol::error(std::string("Unknown preference '") + std::string(pref) + "'");
 }
 
-static int GetVICount(lua_State *L)
+static lua_Integer GetVICount()
 {
-    lua_pushinteger(L, g_main_ctx.core_ctx->vcr_get_current_vi());
-    return 1;
+    return g_main_ctx.core_ctx->vcr_get_current_vi();
 }
 
-static int GetSampleCount(lua_State *L)
+static lua_Integer GetSampleCount()
 {
-    const Core::CoreVCRSeekInfo info = g_main_ctx.core_ctx->vcr_get_seek_info();
-    lua_pushinteger(L, info.current_sample);
-    return 1;
+    return g_main_ctx.core_ctx->vcr_get_seek_info().current_sample;
 }
 
-static int GetInputCount(lua_State *L)
+static lua_Integer GetInputCount()
 {
-    lua_pushinteger(L, LuaRealmManager::instance().input_count);
-    return 1;
+    return LuaRealmManager::instance().input_count;
 }
 
-static int register_callback(lua_State *L, const LuaRealmManager::callback_key key)
+template <LuaRealmManager::callback_key key>
+static void subscribe(sol::main_protected_function callback, sol::object remove, sol::this_state state)
 {
-    auto *env = LuaRealmManager::instance().get_by_state(L);
-    env->register_or_unregister_function(static_cast<uint8_t>(key));
-    return 0;
+    const bool unregister = truthy(remove);
+    auto *env = LuaRealmManager::instance().get_by_state(state);
+    env->register_or_unregister_function(static_cast<uint8_t>(key), std::move(callback), unregister);
 }
 
-static int subscribe_atupdatescreen(lua_State *L)
+static void Screenshot(const char *path)
 {
-    return register_callback(L, LuaRealmManager::REG_ATUPDATESCREEN);
-}
-
-static int subscribe_atvi(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATVI);
-}
-
-static int subscribe_atinput(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATINPUT);
-}
-
-static int subscribe_atstop(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATSTOP);
-}
-
-static int subscribe_atwindowmessage(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_WINDOWMESSAGE);
-}
-
-static int subscribe_atinterval(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATINTERVAL);
-}
-
-static int subscribe_atplaymovie(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATPLAYMOVIE);
-}
-
-static int subscribe_atstopmovie(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATSTOPMOVIE);
-}
-
-static int subscribe_atloadstate(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATLOADSTATE);
-}
-
-static int subscribe_atsavestate(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATSAVESTATE);
-}
-
-static int subscribe_atreset(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATRESET);
-}
-
-static int subscribe_atseekcompleted(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATSEEKCOMPLETED);
-}
-
-static int subscribe_atwarpmodifystatuschanged(lua_State *L)
-{
-    return register_callback(L, LuaRealmManager::REG_ATWARPMODIFYSTATUSCHANGED);
-}
-
-static int Screenshot(lua_State *L)
-{
-    const auto path = luaL_checkstring(L, 1);
     LuaThread::on_ui([&] { PluginUtil::screenshot(path); });
-    return 0;
 }
 
-static int IsMainWindowInForeground(lua_State *L)
+static bool IsMainWindowInForeground()
 {
-    const auto foreground = LuaThread::on_ui(
+    return LuaThread::on_ui(
         [] { return GetForegroundWindow() == g_main_ctx.hwnd || GetActiveWindow() == g_main_ctx.hwnd; });
-    lua_pushboolean(L, foreground);
-    return 1;
 }
 
-static int LuaPlaySound(lua_State *L)
+static sol::object LuaPlaySound(const std::string &path, sol::variadic_args args, sol::this_state state)
 {
-    PlaySound(luaL_checkstring(L, 1), NULL, SND_FILENAME | SND_ASYNC);
-    return 1;
+    PlaySound(path.c_str(), NULL, SND_FILENAME | SND_ASYNC);
+    if (args.size() == 0) return sol::make_object(state, path);
+    return args[args.size() - 1];
 }
 
-static int EmuPause(lua_State *L)
+static void EmuPause(sol::object value)
 {
     // COMPAT: Inverted for compatibility with older scripts
-    const auto pause = !lua_toboolean(L, 1);
+    const auto pause = !truthy(value);
 
     if (pause)
     {
@@ -231,54 +141,42 @@ static int EmuPause(lua_State *L)
     {
         g_main_ctx.core_ctx->vr_resume_emu();
     }
-    return 0;
 }
 
-static int GetEmuPause(lua_State *L)
+static bool GetEmuPause()
 {
-    lua_pushboolean(L, g_main_ctx.core_ctx->vr_get_paused());
-    return 1;
+    return g_main_ctx.core_ctx->vr_get_paused();
 }
 
-static int GetSpeed(lua_State *L)
+static lua_Integer GetSpeed()
 {
-    const auto speed = LuaThread::on_ui([] { return g_config.core.fps_modifier; });
-    lua_pushinteger(L, speed);
-    return 1;
+    return LuaThread::on_ui([] { return g_config.core.fps_modifier; });
 }
 
-static int SetSpeed(lua_State *L)
+static void SetSpeed(lua_Integer speed)
 {
-    const auto speed = luaL_checkinteger(L, 1);
     LuaThread::on_ui([&] {
         g_config.core.fps_modifier = speed;
         g_main_ctx.core_ctx->vr_on_speed_modifier_changed();
     });
-    return 0;
 }
 
-static int get_speed_mode(lua_State *L)
+static lua_Integer get_speed_mode()
 {
-    const auto mode = g_main_ctx.core_ctx->vr_get_speed_mode();
-    lua_pushinteger(L, (lua_Integer)mode);
-    return 1;
+    return static_cast<lua_Integer>(g_main_ctx.core_ctx->vr_get_speed_mode());
 }
 
-static int set_speed_mode(lua_State *L)
+static void set_speed_mode(lua_Integer mode)
 {
-    const auto mode = (Core::CoreSpeedMode)luaL_checkinteger(L, 1);
-    g_main_ctx.core_ctx->vr_set_speed_mode(mode);
-    return 0;
+    g_main_ctx.core_ctx->vr_set_speed_mode(static_cast<Core::CoreSpeedMode>(mode));
 }
 
-static int SetSpeedMode(lua_State *L)
+static void SetSpeedMode(std::string_view mode)
 {
-    const bool normal = !strcmp(luaL_checkstring(L, 1), "normal");
-    LuaThread::on_ui([&] { g_config.core.fps_modifier = normal ? 100 : 10000; });
-    return 0;
+    LuaThread::on_ui([&] { g_config.core.fps_modifier = mode == "normal" ? 100 : 10000; });
 }
 
-static int GetAddress(lua_State *L)
+static lua_Integer GetAddress(sol::stack_object name)
 {
     struct NameAndVariable
     {
@@ -300,22 +198,21 @@ static int GetAddress(lua_State *L)
         B("PIF_RAM", g_main_ctx.core_ctx->pif_ram), {NULL, NULL}};
 #undef A
 #undef B
-    const char *s = lua_tostring(L, 1);
+    // Preserve Lua's legacy string conversion for numeric arguments.
+    const char *s = lua_tolstring(name.lua_state(), name.stack_index(), nullptr);
     for (const NameAndVariable *p = list; p->name; p++)
     {
-        if (lstrcmpiA(p->name, s) == 0)
+        if (s && lstrcmpiA(p->name, s) == 0)
         {
-            lua_pushinteger(L, (lua_Integer)p->pointer);
-            return 1;
+            return reinterpret_cast<lua_Integer>(p->pointer);
         }
     }
-    luaL_error(L, "Invalid variable name. (%s)", s);
-    return 0;
+    throw sol::error(std::string("Invalid variable name. (") + (s ? s : "(null)") + ")");
 }
 
-static int GetMupenVersion(lua_State *L)
+static std::string GetMupenVersion(sol::object version_type)
 {
-    int type = luaL_optnumber(L, 1, 0);
+    const int type = version_type.valid() ? version_type.as<double>() : 0;
 
     // 0 = name + version number
     // 1 = version number
@@ -327,27 +224,23 @@ static int GetMupenVersion(lua_State *L)
         version = version.substr(std::string("Mupen 64 ").size());
     }
 
-    lua_pushstring(L, version.c_str());
-    return 1;
+    return version;
 }
 
 // emu
-static int ConsoleWriteLua(lua_State *L)
+static void ConsoleWriteLua(sol::stack_object str, sol::this_state state)
 {
-    auto lua = LuaRealmManager::instance().get_by_state(L);
-    const auto str = luaL_checkstring(L, 1);
+    auto lua = LuaRealmManager::instance().get_by_state(state);
 
-    lua->print(lua, std::string(str) + "\r\n");
-    return 0;
+    lua->print(lua, std::string(check_string(str)) + "\r\n");
 }
 
-static int StatusbarWrite(lua_State *L)
+static void StatusbarWrite(sol::stack_object value)
 {
-    const auto text = luaL_checkstlstring(L, 1);
+    const std::string text = check_string(value);
     LuaThread::on_ui([&] {
         DialogService::show_notification(
             ViewNotificationId::lua_statusbar_message, text, std::nullopt, Core::CoreMessageTone::Info);
     });
-    return 0;
 }
 } // namespace LuaCore::Emu

@@ -6,8 +6,9 @@
 
 #pragma once
 
-#include <lua.hpp>
-#include <Common.Views/LuaHelpers.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
+#include <string>
 
 #include <SDL3/SDL_keyboard.h>
 #include <array>
@@ -246,9 +247,9 @@ const char *KeyName[256] = {
     "quote",
 };
 
-static int get_keys(lua_State *L)
+static sol::table get_keys(sol::this_state state)
 {
-    lua_newtable(L);
+    auto keys = sol::state_view(state).create_table();
     const auto toggles = LuaThread::on_ui(
         [] { return std::array{GetKeyState(VK_CAPITAL), GetKeyState(VK_NUMLOCK), GetKeyState(VK_SCROLL)}; });
     for (int i = 1; i < 255; i++)
@@ -265,25 +266,18 @@ static int get_keys(lua_State *L)
                 active = toggles[2] & 0x01;
             else
                 active = GetAsyncKeyState(i) & 0x8000;
-            if (active)
-            {
-                lua_pushboolean(L, true);
-                lua_setfield(L, -2, name);
-            }
+            if (active) keys[name] = true;
         }
     }
 
     POINT mouse;
     GetCursorPos(&mouse);
     ScreenToClient(g_main_ctx.hwnd, &mouse);
-    lua_pushinteger(L, mouse.x);
-    lua_setfield(L, -2, "xmouse");
-    lua_pushinteger(L, mouse.y);
-    lua_setfield(L, -2, "ymouse");
+    keys["xmouse"] = mouse.x;
+    keys["ymouse"] = mouse.y;
     const auto wheel = g_main_ctx.last_wheel_delta.load();
-    lua_pushinteger(L, wheel > 0 ? 1 : (wheel < 0 ? -1 : 0));
-    lua_setfield(L, -2, "ywmouse");
-    return 1;
+    keys["ywmouse"] = wheel > 0 ? 1 : (wheel < 0 ? -1 : 0);
+    return keys;
 }
 
 /*
@@ -295,35 +289,19 @@ static int get_keys(lua_State *L)
         oinp = inp
     end)
 */
-static int GetKeyDifference(lua_State *L)
+static sol::table GetKeyDifference(const sol::table &current, const sol::table &previous)
 {
-    if (lua_isnil(L, 1))
+    auto difference = sol::state_view(previous.lua_state()).create_table();
+    for (const auto &[key, value] : current)
     {
-        lua_newtable(L);
-        lua_insert(L, 1);
+        const sol::object old_value = previous[key];
+        if (!old_value.valid()) difference[key] = true;
     }
-    luaL_checktype(L, 2, LUA_TTABLE);
-    lua_newtable(L);
-    lua_pushnil(L);
-    while (lua_next(L, 1))
-    {
-        lua_pushvalue(L, -2);
-        lua_gettable(L, 2);
-        if (lua_isnil(L, -1))
-        {
-            lua_pushvalue(L, -3);
-            lua_pushboolean(L, 1);
-            lua_settable(L, 3);
-        }
-        lua_pop(L, 2);
-    }
-    return 1;
+    return difference;
 }
 
-static int LuaGetKeyNameText(lua_State *L)
+static sol::optional<std::string> LuaGetKeyNameText(lua_Integer vk)
 {
-    const auto vk = luaL_checkinteger(L, 1);
-
     TCHAR name[64]{};
     const auto length = LuaThread::on_ui([&] {
         UINT scan_code = MapVirtualKeyEx(vk, MAPVK_VK_TO_VSC, GetKeyboardLayout(0));
@@ -350,43 +328,27 @@ static int LuaGetKeyNameText(lua_State *L)
 
         return GetKeyNameText(scan_code << 16, name, static_cast<int>(std::size(name)));
     });
-    if (!length)
-    {
-        lua_pushnil(L);
-        return 1;
-    }
-
-    lua_pushstring(L, name);
-    return 1;
+    if (!length) return sol::nullopt;
+    return std::string(name);
 }
 
-static int prompt(lua_State *L)
+static sol::optional<std::string> prompt(const sol::object &caption, const sol::object &text)
 {
-    const auto caption = luaL_optstlstring(L, 1, "input:");
-    const auto text = luaL_optstlstring(L, 2, "");
+    const auto initial_text = text.valid() ? check_string(text) : std::string{};
+    const auto title = caption.valid() ? check_string(caption) : std::string("input:");
+    auto result = LuaThread::on_ui(
+        [&] { return TextEditDialog::show({.parent_hwnd = g_main_ctx.hwnd, .text = initial_text, .caption = title}); });
 
-    const auto result = LuaThread::on_ui(
-        [&] { return TextEditDialog::show({.parent_hwnd = g_main_ctx.hwnd, .text = text, .caption = caption}); });
+    if (!result) return sol::nullopt;
 
-    if (result.has_value())
+    // COMPAT: \r\n is replaced with \n. Not sure why, but we're keeping this old implementation detail.
+    std::string::size_type position = 0;
+    while ((position = result->find("\r\n", position)) != std::string::npos)
     {
-        auto str = result.value();
-
-        // COMPAT: \r\n is replaced with \n. Not sure why, but we're keeping this old implementation detail.
-        std::string::size_type p = 0;
-        while ((p = str.find("\r\n", p)) != std::string::npos)
-        {
-            str.replace(p, 2, "\n");
-            p += 1;
-        }
-
-        lua_pushstlstring(L, str);
-    }
-    else
-    {
-        lua_pushnil(L);
+        result->replace(position, 2, "\n");
+        ++position;
     }
 
-    return 1;
+    return std::move(*result);
 }
 } // namespace LuaCore::Input

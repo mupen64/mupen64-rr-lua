@@ -6,8 +6,9 @@
 
 #pragma once
 
+#include <bit>
 #include <cstdint>
-#include <lua.hpp>
+#include <sol/sol.hpp>
 
 #include <windows.h>
 
@@ -15,326 +16,202 @@
 
 namespace LuaCore::Memory
 {
-static DWORD LuaCheckIntegerU(lua_State *L, int i = -1)
+static ULONGLONG read_qword_table(const sol::table &value)
 {
-    return (DWORD)luaL_checknumber(L, i);
+    const auto high = static_cast<DWORD>(value.get<double>(1));
+    const auto low = static_cast<DWORD>(value.get<double>(2));
+    return (static_cast<ULONGLONG>(high) << 32) | low;
 }
 
-static ULONGLONG LuaCheckQWord(lua_State *L, int i)
+static sol::table make_qword_table(sol::state_view lua, ULONGLONG value)
 {
-    lua_pushinteger(L, 1);
-    lua_gettable(L, i);
-    ULONGLONG n = (ULONGLONG)LuaCheckIntegerU(L) << 32;
-    lua_pop(L, 1);
-    lua_pushinteger(L, 2);
-    lua_gettable(L, i);
-    n |= LuaCheckIntegerU(L);
-    return n;
+    return lua.create_table_with(
+        1, static_cast<lua_Integer>(value >> 32), 2, static_cast<lua_Integer>(value & 0xFFFFFFFF));
 }
 
-static void LuaPushQword(lua_State *L, ULONGLONG x)
+template <typename T, bool n64_order = true> static T read_rdram(uint32_t addr)
 {
-    lua_newtable(L);
-    lua_pushinteger(L, 1);
-    lua_pushinteger(L, x >> 32);
-    lua_settable(L, -3);
-    lua_pushinteger(L, 2);
-    lua_pushinteger(L, x & 0xFFFFFFFF);
-    lua_settable(L, -3);
+    const auto result = Core::rdram_load<T, n64_order>(reinterpret_cast<uint8_t *>(g_main_ctx.core_ctx->rdram), addr);
+    if (!result) throw sol::error("address out of bounds");
+    return *result;
 }
 
-// Read functions
-
-static int read_byte(lua_State *L)
+template <typename T, bool n64_order = true> static void write_rdram(uint32_t addr, T value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<UCHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushinteger(L, result.value());
-    return 1;
+    if (!Core::rdram_store<T, n64_order>(reinterpret_cast<uint8_t *>(g_main_ctx.core_ctx->rdram), addr, value))
+        throw sol::error("address out of bounds");
 }
 
-static int read_byte_signed(lua_State *L)
+static lua_Integer read_byte(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<CHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushinteger(L, result.value());
-    return 1;
+    return read_rdram<UCHAR>(addr);
 }
 
-static int read_word(lua_State *L)
+static lua_Integer read_byte_signed(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<USHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushinteger(L, result.value());
-    return 1;
+    return read_rdram<CHAR>(addr);
 }
 
-static int read_word_signed(lua_State *L)
+static lua_Integer read_word(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<SHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushinteger(L, result.value());
-    return 1;
+    return read_rdram<USHORT>(addr);
 }
 
-static int read_dword(lua_State *L)
+static lua_Integer read_word_signed(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<ULONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushinteger(L, result.value());
-    return 1;
+    return read_rdram<SHORT>(addr);
 }
 
-static int read_dword_signed(lua_State *L)
+static lua_Integer read_dword(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<LONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushinteger(L, result.value());
-    return 1;
+    return read_rdram<ULONG>(addr);
 }
 
-template <bool n64_order = true> static int read_qword(lua_State *L)
+static lua_Integer read_dword_signed(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<ULONGLONG, n64_order>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    LuaPushQword(L, result.value());
-    return 1;
+    return read_rdram<LONG>(addr);
 }
 
-static int read_qword_signed(lua_State *L)
+template <bool n64_order = true> static sol::table read_qword(lua_Integer addr, sol::this_state state)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<LONGLONG, false>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    LuaPushQword(L, result.value());
-    return 1;
+    return make_qword_table(state, read_rdram<ULONGLONG, n64_order>(addr));
 }
 
-static int read_float(lua_State *L)
+static sol::table read_qword_signed(lua_Integer addr, sol::this_state state)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<ULONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    const auto value = std::bit_cast<FLOAT>(result.value());
-    lua_pushnumber(L, value);
-    return 1;
+    return make_qword_table(state, read_rdram<LONGLONG, false>(addr));
 }
 
-template <bool n64_order = true> static int read_double(lua_State *L)
+static float read_float(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto result = Core::rdram_load<ULONGLONG, n64_order>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-    if (!result.has_value()) luaL_error(L, "address out of bounds");
-    lua_pushnumber(L, std::bit_cast<DOUBLE>(result.value()));
-    return 1;
+    return std::bit_cast<float>(read_rdram<ULONG>(addr));
 }
 
-// Write functions
-
-static int write_byte(lua_State *L)
+template <bool n64_order = true> static double read_double(lua_Integer addr)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto value = luaL_checkinteger(L, 2);
-    if (!Core::rdram_store<UCHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, value))
-        luaL_error(L, "address out of bounds");
-    return 0;
+    return std::bit_cast<double>(read_rdram<ULONGLONG, n64_order>(addr));
 }
 
-static int write_word(lua_State *L)
+static void write_byte(lua_Integer addr, lua_Integer value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto value = luaL_checkinteger(L, 2);
-    if (!Core::rdram_store<USHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, value))
-        luaL_error(L, "address out of bounds");
-    return 0;
+    write_rdram<UCHAR>(addr, value);
 }
 
-static int write_dword(lua_State *L)
+static void write_word(lua_Integer addr, lua_Integer value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto value = luaL_checkinteger(L, 2);
-    if (!Core::rdram_store<ULONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, value))
-        luaL_error(L, "address out of bounds");
-    return 0;
+    write_rdram<USHORT>(addr, value);
 }
 
-template <bool n64_order = true> static int write_qword(lua_State *L)
+static void write_dword(lua_Integer addr, lua_Integer value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const auto value = LuaCheckQWord(L, 2);
-    if (!Core::rdram_store<ULONGLONG, n64_order>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, value))
-        luaL_error(L, "address out of bounds");
-    return 0;
+    write_rdram<ULONG>(addr, value);
 }
 
-static int write_float(lua_State *L)
+template <bool n64_order = true> static void write_qword(lua_Integer addr, const sol::table &value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const FLOAT value = luaL_checknumber(L, 2);
-    if (!Core::rdram_store<ULONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, std::bit_cast<ULONG>(value)))
-        luaL_error(L, "address out of bounds");
-    return 0;
+    write_rdram<ULONGLONG, n64_order>(addr, read_qword_table(value));
 }
 
-template <bool n64_order = true> static int write_double(lua_State *L)
+static void write_float(lua_Integer addr, float value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const DOUBLE value = luaL_checknumber(L, 2);
-    if (!Core::rdram_store<ULONGLONG, n64_order>(
-            (uint8_t *)g_main_ctx.core_ctx->rdram, addr, std::bit_cast<ULONGLONG>(value)))
-        luaL_error(L, "address out of bounds");
-    return 0;
+    write_rdram<ULONG>(addr, std::bit_cast<ULONG>(value));
 }
 
-static int read_size(lua_State *L)
+template <bool n64_order = true> static void write_double(lua_Integer addr, double value)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const int32_t size = luaL_checkinteger(L, 2);
-    switch (size)
-    {
-    case 1: {
-        const auto result = Core::rdram_load<UCHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        lua_pushinteger(L, result.value());
-        break;
-    }
-    case 2: {
-        const auto result = Core::rdram_load<USHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        lua_pushinteger(L, result.value());
-        break;
-    }
-    case 4: {
-        const auto result = Core::rdram_load<ULONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        lua_pushinteger(L, result.value());
-        break;
-    }
-    case 8: {
-        const auto result = Core::rdram_load<ULONGLONG, false>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        LuaPushQword(L, result.value());
-        break;
-    }
-    case -1: {
-        const auto result = Core::rdram_load<CHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        lua_pushinteger(L, result.value());
-        break;
-    }
-    case -2: {
-        const auto result = Core::rdram_load<SHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        lua_pushinteger(L, result.value());
-        break;
-    }
-    case -4: {
-        const auto result = Core::rdram_load<LONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        lua_pushinteger(L, result.value());
-        break;
-    }
-    case -8: {
-        const auto result = Core::rdram_load<LONGLONG, false>((uint8_t *)g_main_ctx.core_ctx->rdram, addr);
-        if (!result.has_value()) luaL_error(L, "address out of bounds");
-        LuaPushQword(L, result.value());
-        break;
-    }
-    default:
-        luaL_error(L, "size must be 1, 2, 4, 8, -1, -2, -4, -8");
-    }
-    return 1;
+    write_rdram<ULONGLONG, n64_order>(addr, std::bit_cast<ULONGLONG>(value));
 }
 
-static int write_size(lua_State *L)
+static sol::object read_size(lua_Integer addr, int32_t size, sol::this_state state)
 {
-    const uint32_t addr = luaL_checkinteger(L, 1);
-    const int32_t size = luaL_checkinteger(L, 2);
-    bool result{};
     switch (size)
     {
     case 1:
-        result = Core::rdram_store<UCHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, luaL_checkinteger(L, 3));
+        return sol::make_object(state, read_byte(addr));
+    case 2:
+        return sol::make_object(state, read_word(addr));
+    case 4:
+        return sol::make_object(state, read_dword(addr));
+    case 8:
+        return read_qword<false>(addr, state);
+    case -1:
+        return sol::make_object(state, read_byte_signed(addr));
+    case -2:
+        return sol::make_object(state, read_word_signed(addr));
+    case -4:
+        return sol::make_object(state, read_dword_signed(addr));
+    case -8:
+        return read_qword_signed(addr, state);
+    default:
+        throw sol::error("size must be 1, 2, 4, 8, -1, -2, -4, -8");
+    }
+}
+
+static void write_size(lua_Integer addr, int32_t size, const sol::object &value)
+{
+    switch (size)
+    {
+    case 1:
+        write_byte(addr, value.as<lua_Integer>());
         break;
     case 2:
-        result = Core::rdram_store<USHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, luaL_checkinteger(L, 3));
+        write_word(addr, value.as<lua_Integer>());
         break;
     case 4:
-        result = Core::rdram_store<ULONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, luaL_checkinteger(L, 3));
+        write_dword(addr, value.as<lua_Integer>());
         break;
     case 8:
-        result = Core::rdram_store<ULONGLONG, false>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, LuaCheckQWord(L, 3));
+        write_qword<false>(addr, value.as<sol::table>());
         break;
     case -1:
-        result = Core::rdram_store<CHAR>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, luaL_checkinteger(L, 3));
+        write_rdram<CHAR>(addr, value.as<lua_Integer>());
         break;
     case -2:
-        result = Core::rdram_store<SHORT>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, luaL_checkinteger(L, 3));
+        write_rdram<SHORT>(addr, value.as<lua_Integer>());
         break;
     case -4:
-        result = Core::rdram_store<LONG>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, luaL_checkinteger(L, 3));
+        write_rdram<LONG>(addr, value.as<lua_Integer>());
         break;
     case -8:
-        result = Core::rdram_store<LONGLONG, false>((uint8_t *)g_main_ctx.core_ctx->rdram, addr, LuaCheckQWord(L, 3));
+        write_rdram<LONGLONG, false>(addr, read_qword_table(value.as<sol::table>()));
         break;
     default:
-        luaL_error(L, "size must be 1, 2, 4, 8, -1, -2, -4, -8");
+        throw sol::error("size must be 1, 2, 4, 8, -1, -2, -4, -8");
     }
-    if (!result) luaL_error(L, "address out of bounds");
-    return 0;
 }
 
-static int int_to_float(lua_State *L)
+static float int_to_float(double value)
 {
-    const ULONG n = luaL_checknumber(L, 1);
-    lua_pushnumber(L, std::bit_cast<FLOAT>(n));
-    return 1;
+    return std::bit_cast<float>(static_cast<ULONG>(value));
 }
 
-static int int_to_double(lua_State *L)
+static double int_to_double(const sol::table &value)
 {
-    const ULONGLONG n = LuaCheckQWord(L, 1);
-    lua_pushnumber(L, std::bit_cast<DOUBLE>(n));
-    return 1;
+    return std::bit_cast<double>(read_qword_table(value));
 }
 
-static int float_to_int(lua_State *L)
+static lua_Integer float_to_int(float value)
 {
-    const FLOAT n = luaL_checknumber(L, 1);
-    lua_pushinteger(L, std::bit_cast<ULONG>(n));
-    return 1;
+    return std::bit_cast<ULONG>(value);
 }
 
-static int double_to_int(lua_State *L)
+static sol::table double_to_int(double value, sol::this_state state)
 {
-    const DOUBLE n = luaL_checknumber(L, 1);
-    LuaPushQword(L, std::bit_cast<ULONGLONG>(n));
-    return 1;
+    return make_qword_table(state, std::bit_cast<ULONGLONG>(value));
 }
 
-static int qword_to_number(lua_State *L)
+static double qword_to_number(const sol::table &value)
 {
-    const ULONGLONG n = LuaCheckQWord(L, 1);
-    lua_pushnumber(L, n);
-    return 1;
+    return static_cast<double>(read_qword_table(value));
 }
 
-static int recompile(lua_State *L)
+static void recompile(lua_Integer addr)
 {
-    g_main_ctx.core_ctx->vr_recompile(luaL_checkinteger(L, 1));
-    return 0;
+    g_main_ctx.core_ctx->vr_recompile(addr);
 }
 
-static int recompile_all(lua_State *L)
+static void recompile_all()
 {
     g_main_ctx.core_ctx->vr_recompile(UINT32_MAX);
-    return 0;
 }
 } // namespace LuaCore::Memory
