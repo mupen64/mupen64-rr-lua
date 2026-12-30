@@ -30,6 +30,19 @@ If the user already has a CMake configuration loaded and hasn't specified otherw
 - `vendor/`: small vendored libraries, each exposed as a `vendor::<name>` CMake alias target.
 - Larger dependencies go through `find_package`: `vcpkg.json` on Windows, system packages on Linux. Frontend-specific deps must stay inside `if()` blocks.
 
+## Making core changes
+
+- Sync matters: existing movies have to keep playing back. We only care about it for Super Mario 64 and most of its decomp romhacks.
+  - Before changing anything that can affect timing, interrupt order or memory contents, check whether these games can observe it. Use the [SM64 decomp](https://github.com/n64decomp/sm64) and [HackerSM64](https://github.com/HackerN64/HackerSM64), which many decomp hacks are based on.
+  - If a fix risks desyncs, don't make it. Leave a `// COMPAT:` comment detailing the inaccuracy and the risk instead.
+  - If a risky-looking fix turns out to be safe, make it and add a `// NOTE:` comment explaining why. If there was a `// COMPAT:` comment, replace it.
+- Compare with [mupen64plus-core](https://github.com/mupen64plus/mupen64plus-core) when fixing inaccuracies. When a comment refers to its code, add `(cf. <url>)`, with the URL pointing to the relevant lines at a specific commit hash.
+- Avoid fixes that add a lot of dynarec overhead. Keep new work on slow paths.
+- Run the core tests, including the nemu64 suite, before and after a change (see `.zed/run-tests.sh`).
+  - The nemu64 suite has to run to the end on all three cores (cached interpreter, pure interpreter, dynarec). Not all of its tests have to pass, but there should be no new failures.
+  - `MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS` sets the timeout of each run. Use a short one (e.g. 10) to find hangs, and raise it if needed.
+- Make one commit per batch of related changes, with a lowercase Conventional Commits title, authored by the user. Don't push unless asked.
+
 ## Conventions
 
 - In C/C++ code, include the headers you use where possible. CI is built without precompiled headers to check this.
