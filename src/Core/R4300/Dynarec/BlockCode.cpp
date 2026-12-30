@@ -37,7 +37,6 @@ constexpr size_t rdram_page_count = sizeof(R4300::g_state.rdram) / rdram_page_si
 
 std::array<bool, rdram_page_count> g_rdram_protected{};
 bool g_any_rdram_protected{};
-bool g_fault_handler_installed{};
 
 bool handle_rdram_write_fault(uintptr_t fault_addr)
 {
@@ -95,7 +94,17 @@ void rdram_sigsegv_handler(int sig, siginfo_t *info, void *context)
 
 void ensure_rdram_fault_handler()
 {
-    if (g_fault_handler_installed) return;
+#ifdef _WIN32
+    static bool installed{};
+    if (installed) return;
+#else
+    // Something else can have replaced the handler since it was installed, such as Catch2, which does so for every run
+    // of a test case.
+    struct sigaction current{};
+    if (sigaction(SIGSEGV, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
+        current.sa_sigaction == rdram_sigsegv_handler)
+        return;
+#endif
     if ((reinterpret_cast<uintptr_t>(R4300::g_state.rdram) & (rdram_page_size - 1)) != 0)
     {
         g_params->log_error("[Dynarec] RDRAM is not 4 KiB aligned; cannot enable write protection");
@@ -107,6 +116,7 @@ void ensure_rdram_fault_handler()
         g_params->log_error("[Dynarec] Failed to install RDRAM write-fault handler");
         std::abort();
     }
+    installed = true;
 #else
     struct sigaction sa{};
     sa.sa_sigaction = rdram_sigsegv_handler;
@@ -118,7 +128,6 @@ void ensure_rdram_fault_handler()
         std::abort();
     }
 #endif
-    g_fault_handler_installed = true;
 }
 } // namespace
 
