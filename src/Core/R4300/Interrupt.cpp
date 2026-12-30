@@ -522,6 +522,7 @@ void gen_interrupt()
         remove_interrupt_event();
         R4300::g_state.MI_register.mi_intr_reg |= 0x10;
         R4300::g_state.pi_register.read_pi_status_reg &= ~3; // PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY clear
+        R4300::g_state.pi_register.read_pi_status_reg |= Memory::PI_STATUS_INTERRUPT;
         break;
 
     case AI_INT:

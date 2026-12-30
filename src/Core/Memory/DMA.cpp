@@ -58,6 +58,48 @@ static void copy_rom_to_rdram(uint32_t dram_offset, uint32_t rom_offset, uint32_
         R4300::g_state.rdramb[(dram_offset + i) ^ Memory::S8] = R4300::g_state.rom.data[(rom_offset + i) ^ Memory::S8];
 }
 
+// The PI transfers halfwords, but drops the last byte of short transfers.
+static uint32_t dma_length(uint32_t length)
+{
+    return length >= 0x7F ? (length + 1) & ~1u : length;
+}
+
+static void copy_rom_clamped(uint32_t dram_offset, uint32_t rom_offset, uint32_t length)
+{
+    length = clamp_dma_length(rom_offset, R4300::g_state.rom.size, length);
+    length = clamp_dma_length(dram_offset, sizeof(R4300::g_state.rdram), length);
+    copy_rom_to_rdram(dram_offset, rom_offset, length);
+}
+
+// The PI transfers blocks of up to 128 bytes. If the destination isn't aligned to 8 bytes, the first one is shortened
+// by the misalignment and also loses that many bytes at its end. The next block starts at the next multiple of 8 bytes.
+// It is shortened as well if the end of the RDRAM row left less than 8 bytes for the first one. Returns the end of the
+// transfer. NOTE: SM64 and HackerSM64 only use aligned transfers, which are plain copies.
+static uint32_t copy_rom_blocks(uint32_t dram_offset, uint32_t rom_offset, uint32_t length)
+{
+    const uint32_t misalignment = dram_offset & 7;
+    const uint32_t block_size = 0x80 - misalignment;
+    uint32_t lost = misalignment;
+    bool shortened = misalignment != 0;
+    while (shortened)
+    {
+        const uint32_t row_remaining = 0x800 - (dram_offset & 0x7FF);
+        uint32_t transferred = std::min({length, block_size, row_remaining});
+        if (transferred == block_size - 1) transferred = block_size;
+        const uint32_t written = transferred > lost ? transferred - lost : 0;
+        copy_rom_clamped(dram_offset, rom_offset, written);
+        if (transferred >= length) return dram_offset + written;
+
+        dram_offset = (dram_offset + transferred + 7) & ~7u;
+        rom_offset += transferred;
+        length = (length - transferred + 1) & ~1u;
+        lost = 0;
+        shortened = row_remaining < 8;
+    }
+    copy_rom_clamped(dram_offset, rom_offset, dma_length(length));
+    return dram_offset + length;
+}
+
 static void invalidate_dma_page(uint32_t page, uint32_t first_word, uint32_t last_word)
 {
     if (R4300::g_state.invalid_code[page]) return;
@@ -103,7 +145,7 @@ static bool validate_dma()
     return true;
 }
 
-void pi_read()
+static void transfer_to_cart()
 {
     uint32_t longueur;
     int32_t i;
@@ -170,9 +212,11 @@ void pi_read()
     Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000 /*pi_register.pi_rd_len_reg*/);
 }
 
-void pi_write()
+// Returns the end of the transfer in RDRAM.
+static uint32_t transfer_from_cart()
 {
-    uint32_t longueur;
+    uint32_t longueur = (R4300::g_state.pi_register.pi_wr_len_reg & 0xFFFFFF) + 1;
+    uint32_t dram_end = R4300::g_state.pi_register.pi_dram_addr_reg + longueur;
 
     if (R4300::g_state.pi_register.pi_cart_addr_reg < 0x10000000)
     {
@@ -210,10 +254,8 @@ void pi_write()
         R4300::update_count();
         Interrupt::add_interrupt_event(Interrupt::PI_INT, /*pi_register.pi_wr_len_reg*/ 0x1000);
 
-        return;
+        return dram_end;
     }
-
-    longueur = (R4300::g_state.pi_register.pi_wr_len_reg & 0xFFFFFF) + 1;
 
     if (g_params->cfg->use_summercart && R4300::g_state.pi_register.pi_cart_addr_reg >= 0x1ffe0000 &&
         R4300::g_state.pi_register.pi_cart_addr_reg < 0x1fff0000)
@@ -228,7 +270,7 @@ void pi_write()
         R4300::g_state.pi_register.read_pi_status_reg |= 1;
         R4300::update_count();
         Interrupt::add_interrupt_event(Interrupt::PI_INT, longueur / 8);
-        return;
+        return dram_end;
     }
 
     if (R4300::g_state.pi_register.pi_cart_addr_reg >= 0x1fc00000) // for paper mario
@@ -236,7 +278,7 @@ void pi_write()
         R4300::g_state.pi_register.read_pi_status_reg |= 1;
         R4300::update_count();
         Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000);
-        return;
+        return dram_end;
     }
 
     const uint32_t rom_offset = (R4300::g_state.pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF;
@@ -245,16 +287,20 @@ void pi_write()
         R4300::g_state.pi_register.read_pi_status_reg |= 3;
         R4300::update_count();
         Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000);
-        return;
+        return dram_end;
     }
 
-    longueur = (rom_offset + longueur) > R4300::g_state.rom.size ? (R4300::g_state.rom.size - rom_offset) : longueur;
-    longueur = (R4300::g_state.pi_register.pi_dram_addr_reg + longueur) > 0x7FFFFF
-                   ? (0x7FFFFF - R4300::g_state.pi_register.pi_dram_addr_reg)
-                   : longueur;
+    dram_end = copy_rom_blocks(R4300::g_state.pi_register.pi_dram_addr_reg, rom_offset, longueur);
+    if (!R4300::g_state.interpcore)
+    {
+        const uint32_t dram_offset = R4300::g_state.pi_register.pi_dram_addr_reg;
+        invalidate_rom_dma_code(
+            dram_offset, clamp_dma_length(dram_offset, sizeof(R4300::g_state.rdram), dma_length(longueur)));
+    }
 
-    copy_rom_to_rdram(R4300::g_state.pi_register.pi_dram_addr_reg, rom_offset, longueur);
-    if (!R4300::g_state.interpcore) invalidate_rom_dma_code(R4300::g_state.pi_register.pi_dram_addr_reg, longueur);
+    // Only affects the duration below.
+    longueur = std::min(longueur, static_cast<uint32_t>(R4300::g_state.rom.size) - rom_offset);
+    longueur = std::min(longueur, 0x7FFFFF - R4300::g_state.pi_register.pi_dram_addr_reg);
 
     if ((R4300::g_state.debug_count + R4300::Count()) < 0x100000)
     {
@@ -275,7 +321,30 @@ void pi_write()
     R4300::g_state.pi_register.read_pi_status_reg |= 3;
     R4300::update_count();
     Interrupt::add_interrupt_event(Interrupt::PI_INT, longueur / 8);
-    return;
+    return dram_end;
+}
+
+// NOTE: SM64 and HackerSM64 set both address registers before every DMA and never read them, so advancing them can't
+// affect these games. (cf.
+// https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/pi/pi_controller.c#L110-L122)
+static void advance_pi_addresses(uint32_t length_reg, uint32_t dram_end)
+{
+    auto &pi = R4300::g_state.pi_register;
+    pi.pi_dram_addr_reg = (dram_end + 7) & 0xFFFFF8;
+    pi.pi_cart_addr_reg = (pi.pi_cart_addr_reg + (length_reg & 0xFFFFFF) + 2) & ~1u;
+}
+
+void pi_read()
+{
+    transfer_to_cart();
+    const auto &pi = R4300::g_state.pi_register;
+    advance_pi_addresses(pi.pi_rd_len_reg, pi.pi_dram_addr_reg + (pi.pi_rd_len_reg & 0xFFFFFF) + 1);
+}
+
+void pi_write()
+{
+    const uint32_t dram_end = transfer_from_cart();
+    advance_pi_addresses(R4300::g_state.pi_register.pi_wr_len_reg, dram_end);
 }
 
 // NOTE: Row count, skip, alignment, wrapping and the address registers after a DMA can't affect SM64 and its decomp

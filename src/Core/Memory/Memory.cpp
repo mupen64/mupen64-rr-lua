@@ -2886,12 +2886,22 @@ void read_pid()
                              *R4300::g_state.memory.readpi[address_low() + 4];
 }
 
+static void clear_pi_interrupt()
+{
+    R4300::g_state.MI_register.mi_intr_reg &= 0xFFFFFFEF;
+    R4300::g_state.pi_register.read_pi_status_reg &= ~PI_STATUS_INTERRUPT;
+}
+
 void write_pi()
 {
     switch (address_low())
     {
     case 0x0:
         R4300::g_state.pi_register.pi_dram_addr_reg = R4300::g_state.word & 0x00FFFFFE;
+        return;
+        break;
+    case 0x4:
+        R4300::g_state.pi_register.pi_cart_addr_reg = R4300::g_state.word & ~1u;
         return;
         break;
     case 0x8:
@@ -2905,7 +2915,7 @@ void write_pi()
         return;
         break;
     case 0x10:
-        if (R4300::g_state.word & 2) R4300::g_state.MI_register.mi_intr_reg &= 0xFFFFFFEF;
+        if (R4300::g_state.word & 2) clear_pi_interrupt();
         Interrupt::check_interrupt();
         return;
         break;
@@ -2950,7 +2960,7 @@ void write_pib()
     case 0x11:
     case 0x12:
     case 0x13:
-        if (R4300::g_state.word) R4300::g_state.MI_register.mi_intr_reg &= 0xFFFFFFEF;
+        if (R4300::g_state.word) clear_pi_interrupt();
         Interrupt::check_interrupt();
         return;
         break;
@@ -3005,7 +3015,7 @@ void write_pih()
         break;
     case 0x10:
     case 0x12:
-        if (R4300::g_state.word) R4300::g_state.MI_register.mi_intr_reg &= 0xFFFFFFEF;
+        if (R4300::g_state.word) clear_pi_interrupt();
         Interrupt::check_interrupt();
         return;
         break;
@@ -3040,6 +3050,11 @@ void write_pid()
 {
     switch (address_low())
     {
+    case 0x0:
+        R4300::g_state.pi_register.pi_dram_addr_reg = (R4300::g_state.dword >> 32) & 0x00FFFFFE;
+        R4300::g_state.pi_register.pi_cart_addr_reg = R4300::g_state.dword & ~1u;
+        return;
+        break;
     case 0x8:
         R4300::g_state.pi_register.pi_rd_len_reg = R4300::g_state.dword >> 32;
         DMA::pi_read();
@@ -3048,7 +3063,7 @@ void write_pid()
         return;
         break;
     case 0x10:
-        if (R4300::g_state.word) R4300::g_state.MI_register.mi_intr_reg &= 0xFFFFFFEF;
+        if (R4300::g_state.word) clear_pi_interrupt();
         Interrupt::check_interrupt();
         *R4300::g_state.memory.readpi[address_low() + 4] = R4300::g_state.dword & 0xFF;
         return;
