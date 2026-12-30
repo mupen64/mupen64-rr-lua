@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cassert>
 
 #include "FlashRAM.hpp"
 #include "Memory.hpp"
@@ -133,12 +132,13 @@ void invalidate_rdram_code(uint32_t dram_offset, uint32_t length)
     }
 }
 
-static bool validate_dma()
+static bool validate_dma(uint32_t pif_addr)
 {
-    if (R4300::g_state.si_register.si_pif_addr_wr64b != 0x1FC007C0)
+    // Only the physical address matters. (cf.
+    // https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/si/si_controller.c#L38)
+    if ((pif_addr & 0x1FFFFFFF) != 0x1FC007C0)
     {
-        R4300::critical_stop(
-            std::format("Unknown SI DMA PIF address {:#08x}", R4300::g_state.si_register.si_pif_addr_wr64b));
+        R4300::critical_stop(std::format("Unknown SI DMA PIF address {:#08x}", pif_addr));
         return false;
     }
 
@@ -393,22 +393,36 @@ void sp_read()
     sp_dma(R4300::g_state.sp_register.sp_wr_len_reg, false);
 }
 
+// NOTE: Ignoring the upper address bits and the area after RDRAM can't affect SM64 and its decomp hacks. They only use
+// aligned physical addresses of buffers in RDRAM. (cf.
+// https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/si/si_controller.c#L53-L72)
+static uint32_t si_dram_offset(uint32_t word)
+{
+    return (R4300::g_state.si_register.si_dram_addr + word * 4) & 0xFFFFFC;
+}
+
+void copy_pif_ram_to_rdram()
+{
+    for (uint32_t i = 0; i < 64 / 4; i++)
+    {
+        const uint32_t offset = si_dram_offset(i);
+        if (offset < sizeof(R4300::g_state.rdram))
+            R4300::g_state.rdram[offset / 4] = std::byteswap(R4300::g_state.PIF_RAM[i]);
+    }
+}
+
 void si_write()
 {
-    if (!validate_dma())
+    if (!validate_dma(R4300::g_state.si_register.si_pif_addr_wr64b))
     {
         return;
     }
-    const bool si_register_valid = Memory::check_register_validity(&R4300::g_state.si_register);
-    assert(si_register_valid && "SI DMA exceeds RDRAM");
-    if (!si_register_valid)
+    for (uint32_t i = 0; i < 64 / 4; i++)
     {
-        R4300::critical_stop("Invalid SI register contents in dma_si_write");
-        return;
-    }
-    for (int32_t i = 0; i < (64 / 4); i++)
+        const uint32_t offset = si_dram_offset(i);
         R4300::g_state.PIF_RAM[i] =
-            std::byteswap(R4300::g_state.rdram[R4300::g_state.si_register.si_dram_addr / 4 + i]);
+            offset < sizeof(R4300::g_state.rdram) ? std::byteswap(R4300::g_state.rdram[offset / 4]) : 0;
+    }
     Pif::update_write();
     R4300::update_count();
     Interrupt::add_interrupt_event(Interrupt::SI_INT, /*0x100*/ 0x900);
@@ -416,24 +430,14 @@ void si_write()
 
 void si_read()
 {
-    if (!validate_dma())
+    if (!validate_dma(R4300::g_state.si_register.si_pif_addr_rd64b))
     {
         return;
     }
 
     Pif::update_read();
 
-    const bool si_register_valid = Memory::check_register_validity(&R4300::g_state.si_register);
-    assert(si_register_valid && "SI DMA exceeds RDRAM");
-    if (!si_register_valid)
-    {
-        R4300::critical_stop("Invalid SI register contents in dma_si_read");
-        return;
-    }
-
-    for (int32_t i = 0; i < (64 / 4); i++)
-        R4300::g_state.rdram[R4300::g_state.si_register.si_dram_addr / 4 + i] =
-            std::byteswap(R4300::g_state.PIF_RAM[i]);
+    copy_pif_ram_to_rdram();
 
     // A savestate may have performed the DMA already. PIF RAM still holds the new inputs to copy.
     if (!R4300::g_state.savestate_resume.skip_dma)

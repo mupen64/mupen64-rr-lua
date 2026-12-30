@@ -14,6 +14,7 @@ void pi_write();
 void pi_read();
 void si_write();
 void si_read();
+void copy_pif_ram_to_rdram();
 void sp_write();
 void sp_read();
 // Marks compiled code in an RDRAM range as outdated.

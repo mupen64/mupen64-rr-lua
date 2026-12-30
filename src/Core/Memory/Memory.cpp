@@ -1240,9 +1240,11 @@ void update_DPC()
             (R4300::g_state.dpc_register.start_valid << 10));
 }
 
+constexpr uint32_t si_dram_addr_mask = 0xFFFFF8;
+
 bool check_register_validity(const CoreSIReg *si_reg)
 {
-    return si_reg->si_dram_addr <= sizeof(R4300::g_state.rdram) - 64;
+    return (si_reg->si_dram_addr & ~si_dram_addr_mask) == 0;
 }
 
 void read_nothing()
@@ -3230,12 +3232,30 @@ void read_sid()
                              *R4300::g_state.memory.readsi[address_low() + 4];
 }
 
+// NOTE: Writes that would affect a running SI DMA get rejected. (cf.
+// https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/si/si_controller.c#L44-L48)
+// This can't affect SM64 and its decomp hacks, which wait for the interrupt of each SI DMA before starting another one.
+// Savestates can resume at the write that started the DMA, so it has to be accepted again.
+// COMPAT: The status register doesn't report running DMAs. Exposing them could make games that poll it wait longer.
+static bool reject_si_write()
+{
+    constexpr uint32_t status_offset = 0x18;
+    constexpr uint32_t status_dma_error = 0x8;
+    if (address_low() >= status_offset || R4300::g_state.savestate_resume.skip_dma ||
+        Interrupt::get_event(Interrupt::SI_INT) == 0)
+        return false;
+
+    R4300::g_state.si_register.si_status |= status_dma_error;
+    return true;
+}
+
 void write_si()
 {
+    if (reject_si_write()) return;
     switch (address_low())
     {
     case 0x0:
-        R4300::g_state.si_register.si_dram_addr = R4300::g_state.word;
+        R4300::g_state.si_register.si_dram_addr = R4300::g_state.word & si_dram_addr_mask;
         return;
         break;
     case 0x4:
@@ -3259,6 +3279,7 @@ void write_si()
 
 void write_sib()
 {
+    if (reject_si_write()) return;
     switch (address_low())
     {
     case 0x0:
@@ -3266,6 +3287,7 @@ void write_sib()
     case 0x2:
     case 0x3:
         *((unsigned char *)&R4300::g_state.si_register.si_dram_addr + ((address_low() & 3) ^ S8)) = R4300::g_state.byte;
+        R4300::g_state.si_register.si_dram_addr &= si_dram_addr_mask;
         return;
         break;
     case 0x4:
@@ -3300,12 +3322,14 @@ void write_sib()
 
 void write_sih()
 {
+    if (reject_si_write()) return;
     switch (address_low())
     {
     case 0x0:
     case 0x2:
         *((uint16_t *)((unsigned char *)&R4300::g_state.si_register.si_dram_addr + ((address_low() & 3) ^ S16))) =
             R4300::g_state.hword;
+        R4300::g_state.si_register.si_dram_addr &= si_dram_addr_mask;
         return;
         break;
     case 0x4:
@@ -3334,10 +3358,11 @@ void write_sih()
 
 void write_sid()
 {
+    if (reject_si_write()) return;
     switch (address_low())
     {
     case 0x0:
-        R4300::g_state.si_register.si_dram_addr = R4300::g_state.dword >> 32;
+        R4300::g_state.si_register.si_dram_addr = (R4300::g_state.dword >> 32) & si_dram_addr_mask;
         R4300::g_state.si_register.si_pif_addr_rd64b = R4300::g_state.dword & 0xFFFFFFFF;
         DMA::si_read();
         return;
