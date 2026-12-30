@@ -186,17 +186,11 @@ bool is_coalesce_safe_alu(R4300::InstructionOpcode op)
     case NOP:
     case SYNC:
     case CACHE:
-    case ADD:
     case ADDU:
-    case SUB:
     case SUBU:
-    case ADDI:
     case ADDIU:
-    case DADD:
     case DADDU:
-    case DSUB:
     case DSUBU:
-    case DADDI:
     case DADDIU:
     case AND:
     case OR:
@@ -2191,6 +2185,8 @@ void emit_bgtz_test()
     emit_compare_zero(x86::CondCode::kSignedGT);
 }
 
+static void emit_trapping_add_imm(bool is_64bit);
+
 static void emit_add_imm32()
 {
     auto &a = assembler();
@@ -2222,7 +2218,7 @@ void emit_addi()
 #ifdef INTERPRET_ADDI
     emit_interpreter_call((uintptr_t)R4300::ADDI, 0);
 #else
-    emit_add_imm32();
+    emit_trapping_add_imm(false);
 #endif
 }
 
@@ -2393,8 +2389,7 @@ void emit_daddi()
 #ifdef INTERPRET_DADDI
     emit_interpreter_call((uintptr_t)R4300::DADDI, 0);
 #else
-    if (g_recomp.dst->f.i.rt == R4300::g_state.reg) return;
-    emit_add_imm64();
+    emit_trapping_add_imm(true);
 #endif
 }
 
@@ -2917,6 +2912,46 @@ void emit_check_cop1_unusable()
     call_reg64(x86::rax);
     reload_registers_after_call();
     emit_loop_call_sync_after();
+}
+
+// Works in R10 so that the destination is still intact if the result overflows.
+static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand &right, bool is_64bit, int64_t *result)
+{
+    auto &a = assembler();
+    const auto left = allocate_register(g_recomp.dst->f.r.rs);
+    const bool write_result = result != R4300::g_state.reg;
+    const x86::Gp dst = write_result ? reserve_register_w(result) : x86::Gp();
+    mov_reg64_reg64(x86::r10, left);
+    a.emit(instruction, is_64bit ? x86::Gp(x86::r10) : x86::Gp(x86::r10d), right);
+    const auto overflow = code_label();
+    a.jo(overflow);
+    {
+        const SlowPath path{overflow};
+        write_back_registers_for_call();
+        emit_loop_call_sync_before();
+        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Exception::integer_overflow_exception));
+        call_reg64(x86::rax);
+        reload_registers_after_call();
+        emit_loop_call_sync_after();
+    }
+    if (!write_result) return;
+    if (is_64bit)
+        mov_reg64_reg64(dst, x86::r10);
+    else
+        a.movsxd(dst, x86::r10d);
+    commit_register_w(dst, result);
+}
+
+void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit)
+{
+    const auto right = allocate_register(g_recomp.dst->f.r.rt);
+    emit_trapping_alu(instruction, is_64bit ? right : right.r32(), is_64bit, g_recomp.dst->f.r.rd);
+}
+
+static void emit_trapping_add_imm(bool is_64bit)
+{
+    emit_trapping_alu(x86::Inst::kIdAdd, asmjit::imm(g_recomp.dst->f.i.immediate), is_64bit, g_recomp.dst->f.i.rt);
 }
 
 static void emit_fp_load(bool is_double)

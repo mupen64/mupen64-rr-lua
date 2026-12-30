@@ -326,9 +326,7 @@ void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &b
         case SYNC:
         case CACHE:
             break;
-        case ADD:
         case ADDU:
-        case SUB:
         case SUBU:
         case AND:
         case OR:
@@ -336,9 +334,7 @@ void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &b
         case NOR:
         case SLT:
         case SLTU:
-        case DADD:
         case DADDU:
-        case DSUB:
         case DSUBU:
         case SLLV:
         case SRLV:
@@ -379,14 +375,12 @@ void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &b
         case DDIVU:
             uses = gpr_bit(rs) | gpr_bit(rt);
             break;
-        case ADDI:
         case ADDIU:
         case SLTI:
         case SLTIU:
         case ANDI:
         case ORI:
         case XORI:
-        case DADDI:
         case DADDIU:
             uses = gpr_bit(rs);
             defs = gpr_bit(rt);

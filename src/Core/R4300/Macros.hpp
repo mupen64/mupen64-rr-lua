@@ -72,6 +72,32 @@ constexpr auto &iimmediate(const R4300State &state = g_state)
     return state.PC->f.i.immediate;
 }
 
+/// Computes a + b, returning whether the signed result overflowed.
+constexpr bool add_overflows(int64_t a, int64_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+    return ((a ^ result) & (b ^ result)) < 0;
+}
+
+constexpr bool add_overflows(int32_t a, int32_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(a) + b;
+    return result != static_cast<int32_t>(result);
+}
+
+/// Computes a - b, returning whether the signed result overflowed.
+constexpr bool sub_overflows(int64_t a, int64_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(static_cast<uint64_t>(a) - static_cast<uint64_t>(b));
+    return ((a ^ b) & (a ^ result)) < 0;
+}
+
+constexpr bool sub_overflows(int32_t a, int32_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(a) - b;
+    return result != static_cast<int32_t>(result);
+}
+
 inline int64_t translate64(int64_t a)
 {
     if (a == static_cast<int32_t>(a) || !(g_state.reg_cop0[12] & 0x80)) return a;

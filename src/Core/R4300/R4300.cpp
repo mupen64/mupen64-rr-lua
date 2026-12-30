@@ -571,11 +571,13 @@ void BGTZ_IDLE()
 
 void ADDI()
 {
-    if (g_state.PC->f.i.rt != g_state.reg)
+    int64_t result;
+    if (add_overflows(irs32(), static_cast<int32_t>(iimmediate()), result))
     {
-        irt32() = irs32() + iimmediate();
-        sign_extended(irt());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (g_state.PC->f.i.rt != g_state.reg) irt() = result;
     g_state.PC++;
 }
 
@@ -859,7 +861,13 @@ void BGTZL_IDLE()
 
 void DADDI()
 {
-    if (g_state.PC->f.i.rt != g_state.reg) irt() = irs() + iimmediate();
+    int64_t result;
+    if (add_overflows(irs(), static_cast<int64_t>(iimmediate()), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.i.rt != g_state.reg) irt() = result;
     g_state.PC++;
 }
 

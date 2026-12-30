@@ -408,11 +408,13 @@ static void DDIVU()
 
 static void ADD()
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
+    int64_t result;
+    if (R4300::add_overflows(R4300::rrs32(), R4300::rrt32(), result))
     {
-        R4300::rrd32() = R4300::rrs32() + R4300::rrt32();
-        R4300::sign_extended(R4300::rrd());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = result;
     g_state.address += 4;
 }
 
@@ -428,11 +430,13 @@ static void ADDU()
 
 static void SUB()
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
+    int64_t result;
+    if (R4300::sub_overflows(R4300::rrs32(), R4300::rrt32(), result))
     {
-        R4300::rrd32() = R4300::rrs32() - R4300::rrt32();
-        R4300::sign_extended(R4300::rrd());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = result;
     g_state.address += 4;
 }
 
@@ -485,7 +489,13 @@ static void SLTU()
 
 static void DADD()
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() + R4300::rrt();
+    int64_t result;
+    if (R4300::add_overflows(R4300::rrs(), R4300::rrt(), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = result;
     g_state.address += 4;
 }
 
@@ -497,7 +507,13 @@ static void DADDU()
 
 static void DSUB()
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() - R4300::rrt();
+    int64_t result;
+    if (R4300::sub_overflows(R4300::rrs(), R4300::rrt(), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = result;
     g_state.address += 4;
 }
 
@@ -2461,11 +2477,13 @@ static void BGTZ()
 
 static void ADDI()
 {
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg)
+    int64_t result;
+    if (R4300::add_overflows(R4300::irs32(), static_cast<int32_t>(R4300::iimmediate()), result))
     {
-        R4300::irt32() = R4300::irs32() + R4300::iimmediate();
-        R4300::sign_extended(R4300::irt());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = result;
     g_state.address += 4;
 }
 
@@ -2738,7 +2756,13 @@ static void BGTZL()
 
 static void DADDI()
 {
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() + R4300::iimmediate();
+    int64_t result;
+    if (R4300::add_overflows(R4300::irs(), static_cast<int64_t>(R4300::iimmediate()), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = result;
     g_state.address += 4;
 }
 

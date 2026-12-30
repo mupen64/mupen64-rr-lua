@@ -341,11 +341,13 @@ void DDIVU()
 
 void ADD()
 {
-    if (g_state.PC->f.r.rd != g_state.reg)
+    int64_t result;
+    if (add_overflows(rrs32(), rrt32(), result))
     {
-        rrd32() = rrs32() + rrt32();
-        sign_extended(rrd());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 
@@ -358,11 +360,13 @@ void ADDU()
 
 void SUB()
 {
-    if (g_state.PC->f.r.rd != g_state.reg)
+    int64_t result;
+    if (sub_overflows(rrs32(), rrt32(), result))
     {
-        rrd32() = rrs32() - rrt32();
-        sign_extended(rrd());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 
@@ -417,7 +421,13 @@ void SLTU()
 
 void DADD()
 {
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = rrs() + rrt();
+    int64_t result;
+    if (add_overflows(rrs(), rrt(), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 
@@ -429,7 +439,13 @@ void DADDU()
 
 void DSUB()
 {
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = rrs() - rrt();
+    int64_t result;
+    if (sub_overflows(rrs(), rrt(), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 

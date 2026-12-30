@@ -169,10 +169,10 @@ void TLB_mod_exception()
     R4300::critical_stop("TLB mod exception");
 }
 
-// Unused
 void integer_overflow_exception()
 {
-    R4300::critical_stop("integer overflow exception");
+    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (12u << 2);
+    exception_general();
 }
 
 // Unused, handled somewhere else

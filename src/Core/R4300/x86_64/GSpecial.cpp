@@ -469,7 +469,7 @@ void emit_add()
 #ifdef INTERPRET_ADD
     emit_interpreter_call((uintptr_t)R4300::ADD, 0);
 #else
-    emit_add32();
+    emit_trapping_alu_reg(Inst::kIdAdd, false);
 #endif
 }
 
@@ -592,7 +592,7 @@ void emit_sub()
 #ifdef INTERPRET_SUB
     emit_interpreter_call((uintptr_t)R4300::SUB, 0);
 #else
-    emit_sub32();
+    emit_trapping_alu_reg(Inst::kIdSub, false);
 #endif
 }
 
@@ -708,8 +708,7 @@ void emit_dadd()
 #ifdef INTERPRET_DADD
     emit_interpreter_call((uintptr_t)R4300::DADD, 0);
 #else
-    if (g_recomp.dst->f.r.rd == R4300::g_state.reg) return;
-    gen_alu64<Alu64::Add>(Inst::kIdAdd);
+    emit_trapping_alu_reg(Inst::kIdAdd, true);
 #endif
 }
 
@@ -727,8 +726,7 @@ void emit_dsub()
 #ifdef INTERPRET_DSUB
     emit_interpreter_call((uintptr_t)R4300::DSUB, 0);
 #else
-    if (g_recomp.dst->f.r.rd == R4300::g_state.reg) return;
-    gen_alu64<Alu64::Subtract>(Inst::kIdSub);
+    emit_trapping_alu_reg(Inst::kIdSub, true);
 #endif
 }
 
