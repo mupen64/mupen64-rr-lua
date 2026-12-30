@@ -378,6 +378,11 @@ template <typename T> T &fpr(uint32_t index)
         return *reinterpret_cast<T *>(cpu.reg_cop1_double[index]);
 }
 
+void handle_due_interrupt()
+{
+    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+}
+
 /// Skips an idle loop and advances to the next interrupt.
 bool skip_idle()
 {
@@ -407,7 +412,7 @@ bool run_delay_slot()
 void finish_jump()
 {
     cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    handle_due_interrupt();
 }
 
 void link(uint32_t index)
@@ -577,7 +582,7 @@ void ERET(uint32_t op)
         cpu.next_interrupt = 0;
         return;
     }
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    handle_due_interrupt();
 }
 
 void MFC0(uint32_t op)
@@ -624,7 +629,7 @@ void MTC0(uint32_t op)
         break;
     case 9: // Count
         R4300::update_count();
-        if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+        handle_due_interrupt();
         cpu.debug_count += R4300::Count();
         Interrupt::translate_event_queue(value);
         R4300::Count() = value;
@@ -658,7 +663,7 @@ void MTC0(uint32_t op)
         g_state.address += 4;
         Interrupt::check_interrupt();
         R4300::update_count();
-        if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+        handle_due_interrupt();
         g_state.address -= 4;
         break;
     }
@@ -667,7 +672,7 @@ void MTC0(uint32_t op)
         g_state.address += 4;
         Interrupt::check_interrupt();
         R4300::update_count();
-        if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+        handle_due_interrupt();
         g_state.address -= 4;
         break;
     case 14: // EPC
