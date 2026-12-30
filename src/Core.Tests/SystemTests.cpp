@@ -256,31 +256,30 @@ std::optional<std::string> get_env_var(const char *name)
 #endif
 }
 
+constexpr std::string_view nemu64_end_marker = "Finished in ";
+
 std::optional<std::pair<int64_t, int64_t>> parse_nemu64_summary(std::string_view output)
 {
-    const auto parse_after = [output](std::string_view key) -> std::optional<int64_t> {
-        const size_t pos = output.rfind(key);
+    // Failed <failed> of <total> tests (<rate>% success rate)
+    size_t pos = output.rfind(nemu64_end_marker);
+    if (pos == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    const auto parse_after = [output, &pos](std::string_view key) -> std::optional<int64_t> {
+        pos = output.find(key, pos);
         if (pos == std::string_view::npos)
         {
             return std::nullopt;
         }
-        const char *begin = output.data() + pos + key.size();
-        const char *end = output.data() + output.size();
-        while (begin < end && *begin == ' ')
-        {
-            ++begin;
-        }
         int64_t value = 0;
-        const auto [ptr, ec] = std::from_chars(begin, end, value);
-        if (ec != std::errc{})
-        {
-            return std::nullopt;
-        }
-        return value;
+        const char *begin = output.data() + pos + key.size();
+        const auto [ptr, ec] = std::from_chars(begin, output.data() + output.size(), value);
+        return ec == std::errc{} ? std::optional(value) : std::nullopt;
     };
 
-    const auto tests = parse_after("Tests:");
-    const auto failed = parse_after("Failed:");
+    const auto failed = parse_after("Failed ");
+    const auto tests = parse_after(" of ");
     if (!tests || !failed)
     {
         return std::nullopt;
@@ -648,7 +647,7 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
                 std::fprintf(stderr, "[nemu64-test] Running %s (%s)\n", mode.name, speed.name);
                 std::fflush(stderr);
                 const auto result =
-                    run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout, true);
+                    run_rom_until(rom_path, mode.core_type, speed.speed_mode, nemu64_end_marker, true, timeout, true);
                 INFO("Core: " << mode.name);
                 INFO("Speed mode: " << speed.name);
                 INFO("Output:\n" << result.output);
