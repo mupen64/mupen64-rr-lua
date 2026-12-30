@@ -48,4 +48,10 @@ void probe_entry();
 
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w);
 int32_t probe_nop(uint32_t address);
+
+/**
+ * Checks if an address can be written to, and raises the exception of a store if not. Unaligned stores need this before
+ * they read the old value, which would raise the exception of a load.
+ */
+bool check_store(uint32_t address);
 } // namespace Core::TLB

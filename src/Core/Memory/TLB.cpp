@@ -61,6 +61,12 @@ uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w)
     return 0x00000000;
 }
 
+bool check_store(uint32_t address)
+{
+    if (address >= 0x80000000 && address < 0xC0000000) return true;
+    return virtual_to_physical_address(address, 1) != 0;
+}
+
 int32_t probe_nop(uint32_t address)
 {
     uint32_t a;

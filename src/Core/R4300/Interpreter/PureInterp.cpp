@@ -2960,6 +2960,7 @@ static void SWL()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
+    if (!TLB::check_store(R4300::translate64(R4300::iimmediate() + R4300::irs()))) return;
     switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 3)
     {
     case 0:
@@ -3008,6 +3009,7 @@ static void SDL()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
+    if (!TLB::check_store(R4300::translate64(R4300::iimmediate() + R4300::irs()))) return;
     switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 7)
     {
     case 0:
@@ -3071,6 +3073,7 @@ static void SDR()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
+    if (!TLB::check_store(R4300::translate64(R4300::iimmediate() + R4300::irs()))) return;
     switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 7)
     {
     case 0:
@@ -3134,6 +3137,7 @@ static void SWR()
 {
     uint64_t old_word = 0;
     g_state.address += 4;
+    if (!TLB::check_store(R4300::translate64(R4300::iimmediate() + R4300::irs()))) return;
     switch ((R4300::translate64(R4300::iimmediate() + R4300::irs())) & 3)
     {
     case 0:

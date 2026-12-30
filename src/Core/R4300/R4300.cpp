@@ -1182,6 +1182,7 @@ void SWL()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 3)
     {
     case 0:
@@ -1242,6 +1243,7 @@ void SDL()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 7)
     {
     case 0:
@@ -1334,6 +1336,7 @@ void SDR()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 7)
     {
     case 0:
@@ -1426,6 +1429,7 @@ void SWR()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 3)
     {
     case 0:
