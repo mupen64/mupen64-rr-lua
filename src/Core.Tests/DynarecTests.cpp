@@ -1602,6 +1602,33 @@ TEST_CASE("x64 dynarec matches interpreter on COP1 arithmetic, converts, compare
     }
 }
 
+TEST_CASE("TLB miss in a delay slot ignores an earlier pure interpreter session", "[dynarec][tlb]")
+{
+    constexpr uint32_t stale_addr = 0x80002000u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    std::vector<uint32_t> code = {
+        ADDIU(8, 0, 1),
+        BEQ(0, 0, 2),
+        LW(9, 0x4000, 0), // not mapped
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> refill_handler = {ADDIU(10, 0, 2)};
+    append_halt(refill_handler, 0x80000000u);
+    std::vector<uint32_t> stale_code = {ADDIU(11, 0, 3)};
+    append_halt(stale_code, stale_addr);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine));
+    Core::PureInterp::g_state.address = stale_addr;
+    const auto result =
+        env.run_once({{kEntryAddr, code}, {0x80000000u, refill_handler}, {stale_addr, stale_code}}, tcfg, engine);
+    CHECK(result.reg[8] == 1);
+    CHECK(result.reg[10] == 2);
+    CHECK(result.reg[11] == 0);
+}
+
 TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
 {
     CoreTestEnv env;

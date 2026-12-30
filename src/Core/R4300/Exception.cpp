@@ -172,7 +172,7 @@ void TLB_refill_exception(uint32_t address, int32_t w)
         R4300::g_state.dynarec_interp = 0;
         if (R4300::g_state.delay_slot)
         {
-            if (PureInterp::g_state.address)
+            if (R4300::g_state.interpcore)
                 R4300::g_state.skip_jump = PureInterp::g_state.address;
             else
                 R4300::g_state.skip_jump = R4300::g_state.PC->addr;
