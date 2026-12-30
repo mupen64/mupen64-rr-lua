@@ -156,39 +156,21 @@ template <auto Compute> void immediate_op(uint32_t op)
     g_state.address += 4;
 }
 
-void write_unless_overflowed(uint32_t index, bool overflowed, int64_t result)
+constexpr auto add_overflows = [](auto a, auto b, int64_t &result) { return R4300::add_overflows(a, b, result); };
+constexpr auto sub_overflows = [](auto a, auto b, int64_t &result) { return R4300::sub_overflows(a, b, result); };
+
+/// Implements the additions and subtractions that raise an exception if they overflow.
+template <typename Integer, auto Overflows, bool Immediate = false> void overflow_op(uint32_t op)
 {
-    if (overflowed)
+    const int64_t operand = Immediate ? immediate(op) : cpu.reg[rt(op)];
+    int64_t result;
+    if (Overflows(static_cast<Integer>(cpu.reg[rs(op)]), static_cast<Integer>(operand), result))
     {
         Exception::integer_overflow_exception();
         return;
     }
-    write_reg(index, result);
+    write_reg(Immediate ? rt(op) : rd(op), result);
     g_state.address += 4;
-}
-
-template <typename Integer> void add_op(uint32_t op)
-{
-    int64_t result;
-    const bool overflowed =
-        R4300::add_overflows(static_cast<Integer>(cpu.reg[rs(op)]), static_cast<Integer>(cpu.reg[rt(op)]), result);
-    write_unless_overflowed(rd(op), overflowed, result);
-}
-
-template <typename Integer> void add_immediate_op(uint32_t op)
-{
-    int64_t result;
-    const bool overflowed =
-        R4300::add_overflows(static_cast<Integer>(cpu.reg[rs(op)]), static_cast<Integer>(immediate(op)), result);
-    write_unless_overflowed(rt(op), overflowed, result);
-}
-
-template <typename Integer> void sub_op(uint32_t op)
-{
-    int64_t result;
-    const bool overflowed =
-        R4300::sub_overflows(static_cast<Integer>(cpu.reg[rs(op)]), static_cast<Integer>(cpu.reg[rt(op)]), result);
-    write_unless_overflowed(rd(op), overflowed, result);
 }
 
 void raise_exception(uint32_t code)
@@ -259,12 +241,12 @@ constexpr Handler ORI = immediate_op<[](int64_t rs, uint16_t immediate) { return
 constexpr Handler XORI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs ^ immediate; }>;
 constexpr Handler LUI = immediate_op<[](int64_t, uint32_t immediate) { return word(immediate << 16); }>;
 
-constexpr Handler ADD = add_op<int32_t>;
-constexpr Handler SUB = sub_op<int32_t>;
-constexpr Handler ADDI = add_immediate_op<int32_t>;
-constexpr Handler DADD = add_op<int64_t>;
-constexpr Handler DSUB = sub_op<int64_t>;
-constexpr Handler DADDI = add_immediate_op<int64_t>;
+constexpr Handler ADD = overflow_op<int32_t, add_overflows>;
+constexpr Handler SUB = overflow_op<int32_t, sub_overflows>;
+constexpr Handler ADDI = overflow_op<int32_t, add_overflows, true>;
+constexpr Handler DADD = overflow_op<int64_t, add_overflows>;
+constexpr Handler DSUB = overflow_op<int64_t, sub_overflows>;
+constexpr Handler DADDI = overflow_op<int64_t, add_overflows, true>;
 
 constexpr Handler TGE = trap_op<greater_equal>;
 constexpr Handler TGEU = trap_op<greater_equal_unsigned>;
