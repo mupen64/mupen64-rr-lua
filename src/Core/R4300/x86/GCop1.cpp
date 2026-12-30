@@ -658,13 +658,13 @@ void emit_c_eq_s()
     emit(Inst::kIdFld, x86::dword_ptr(x86::eax));
     emit(Inst::kIdFucomip, x86::st(1));
     emit(Inst::kIdFfree, x86::st(0));
-    const auto unordered = code_label();
     const auto condition_failed = code_label();
     const auto done = code_label();
-    if (g_params->cfg->c_eq_s_nan_accurate) emit_short(Inst::kIdJp, unordered);
+    // COMPAT: On hardware, comparing a NaN is always false. The legacy dynarec treated it as true, so movies recorded
+    // with it might desync with the accurate behaviour if the game compares a NaN.
+    if (g_params->cfg->c_eq_s_nan_accurate) emit_short(Inst::kIdJp, condition_failed);
     emit_short(Inst::kIdJne, condition_failed);
     emit(Inst::kIdOr, state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(0x800000));
-    if (g_params->cfg->c_eq_s_nan_accurate) bind(unordered);
     emit_short(Inst::kIdJmp, done);
     bind(condition_failed);
     emit(Inst::kIdAnd, state_mem(&R4300::g_state.FCR31, 4), static_cast<int32_t>(~0x800000));

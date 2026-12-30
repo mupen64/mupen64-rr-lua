@@ -21,6 +21,7 @@
 #include <Core/R4300/Precomp.hpp>
 #include <Core/R4300/R4300.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -482,6 +483,7 @@ struct DynarecTestConfig
     uint32_t capture_code_at{};
     bool fast_memory = true;
     bool float_exception_emulation = false;
+    bool c_eq_s_nan_accurate = true;
     bool check_pure_interp = true;
     bool check_count_vs_interp = true;
     uint32_t rdram_check_base = 0x00010000u;
@@ -541,6 +543,7 @@ struct CoreTestEnv
         const std::vector<ProgramPlacement> &sections, const DynarecTestConfig &tcfg, ExecEngine engine)
     {
         cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
+        cfg.c_eq_s_nan_accurate = tcfg.c_eq_s_nan_accurate ? 1 : 0;
         cfg.is_compiled_jump_enabled = 1;
 
         Core::R4300::free_blocks();
@@ -1597,6 +1600,52 @@ TEST_CASE("x64 dynarec matches interpreter on COP1 arithmetic, converts, compare
         tcfg.fast_memory = false;
         env.verify_equivalent({{kEntryAddr, code}}, tcfg);
     }
+}
+
+TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.c_eq_s_nan_accurate = GENERATE(true, false);
+    CAPTURE(tcfg.c_eq_s_nan_accurate);
+    tcfg.initial_data = {{0x80010000u, {0x7FBFFFFFu, 0x3F800000u, 0x40000000u}}}; // NaN, 1.0, 2.0
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        LWC1(0, 0, 16),
+        LWC1(2, 4, 16),
+        LWC1(4, 8, 16),
+    };
+    // Stores the condition bit of each comparison in its own register. Every comparison runs with the condition bit
+    // both set and clear beforehand, so that a result left over from the previous comparison is noticed.
+    const auto compare = [&code](uint8_t fs, uint8_t ft, uint8_t result_reg) {
+        code.push_back(FP_CMP(FMT_S, fs, ft, 0x02)); // C.EQ.S
+        code.push_back(CFC1(result_reg, 31));
+    };
+    compare(2, 2, 8); // 1.0 == 1.0, sets the condition bit
+    compare(0, 0, 9); // NaN == NaN
+    compare(2, 2, 24);
+    compare(0, 2, 10); // NaN == 1.0
+    compare(2, 4, 11); // 1.0 == 2.0, clears the condition bit
+    compare(0, 0, 12);
+    compare(2, 4, 25);
+    compare(2, 0, 13); // 1.0 == NaN
+    append_halt(code, kEntryAddr);
+
+    const auto dyna = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
+    const auto condition = [&dyna](size_t reg) { return (dyna.reg[reg] & 0x800000) != 0; };
+    CHECK(condition(8));
+    CHECK(condition(24));
+    CHECK_FALSE(condition(11));
+    CHECK_FALSE(condition(25));
+    for (const size_t reg : {9, 10, 12, 13})
+    {
+        INFO("GPR $" << reg);
+        CHECK(condition(reg) == !tcfg.c_eq_s_nan_accurate);
+    }
+
+    // The interpreters are always accurate.
+    if (tcfg.c_eq_s_nan_accurate) env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
 
 TEST_CASE("x64 dynarec matches interpreter on FP exception emulation normal and denormal paths", "[dynarec]")

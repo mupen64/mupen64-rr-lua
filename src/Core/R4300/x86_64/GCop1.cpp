@@ -707,7 +707,9 @@ void emit_c_eq_s()
 #ifdef INTERPRET_C_EQ_S
     emit_interpreter_call((uintptr_t)R4300::C_EQ_S, 0);
 #else
-    emit_ccond_branchless<float>(FpComparePred::Equal, true);
+    // COMPAT: On hardware, comparing a NaN is always false. The legacy dynarec treated it as true, so movies recorded
+    // with it might desync with the accurate behaviour if the game compares a NaN.
+    emit_ccond_branchless<float>(FpComparePred::Equal, g_params->cfg->c_eq_s_nan_accurate != 0);
 #endif
 }
 
