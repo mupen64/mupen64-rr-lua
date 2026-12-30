@@ -20,7 +20,7 @@ void BC1F()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if ((g_state.FCR31 & 0x800000) == 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if ((g_state.FCR31 & 0x800000) == 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -62,7 +62,7 @@ void BC1T()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if ((g_state.FCR31 & 0x800000) != 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if ((g_state.FCR31 & 0x800000) != 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -106,7 +106,7 @@ void BC1FL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
         g_state.PC += 2;
@@ -157,7 +157,7 @@ void BC1TL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
         g_state.PC += 2;

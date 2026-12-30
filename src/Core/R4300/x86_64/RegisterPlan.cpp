@@ -187,7 +187,7 @@ class Allocator
         branch.next = index + 1;
         if (branch.branch == BranchType::Other) return {};
 
-        const auto &instruction = m_fragment.block->block[m_fragment.start + index];
+        const auto &instruction = m_fragment.instruction(m_fragment.start + index);
         const int32_t target = index + 1 + instruction.f.i.immediate;
         const int32_t following = index + 2;
         const bool annul = branch.branch == BranchType::LocalLikely && slot.opcode != R4300::InstructionOpcode::NOP;
@@ -384,11 +384,11 @@ bool is_inline_delay_slot(R4300::InstructionOpcode opcode)
 
 static void describe_instructions(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
 {
-    auto &block = *fragment.block;
+    const auto &block = *fragment.block;
     fragment.plans.assign(opcodes.size(), {});
     const auto describe = [&](InstructionPlan &plan, R4300::InstructionOpcode opcode, int32_t index) {
         plan.opcode = opcode;
-        plan.operands = describe_operands(opcode, block.block[index]);
+        plan.operands = describe_operands(opcode, fragment.instruction(index));
     };
     for (size_t i = 0; i < opcodes.size(); ++i)
     {
@@ -397,15 +397,14 @@ static void describe_instructions(Fragment &fragment, std::span<const R4300::Ins
         describe(plan, opcodes[i], index);
         if (!is_jump(opcodes[i])) continue;
         // Otherwise the interpreter runs the branch and its delay slot.
-        if (can_compile_jump(block, static_cast<uint32_t>(block.block[index].addr)))
+        if (can_compile_jump(block, static_cast<uint32_t>(fragment.instruction(index).addr)))
             plan.branch = get_branch_type(opcodes[i]);
         else
             plan.operands = {.flush = true};
     }
     if (!fragment.plans.empty() && fragment.plans.back().branch != BranchType::None)
     {
-        auto &slot = block.block[fragment.end];
-        slot.addr = block.start + fragment.end * 4;
+        auto &slot = fragment.instruction(fragment.end);
         const auto opcode = R4300::decode_instruction(slot, static_cast<uint32_t>(fragment.source[fragment.end]));
         describe(fragment.plans.emplace_back(), opcode, fragment.end);
     }
@@ -422,7 +421,7 @@ InstructionPlan plan_standalone(const Fragment &fragment, int32_t index)
 {
     InstructionPlan result;
     result.opcode = fragment.plan(index).opcode;
-    result.operands = describe_operands(result.opcode, fragment.block->block[index]);
+    result.operands = describe_operands(result.opcode, fragment.instruction(index));
     Fragment empty;
     Allocator{empty}.allocate(result, {}, 0);
     return result;

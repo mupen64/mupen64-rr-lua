@@ -37,7 +37,7 @@ static const int32_t g_n64_rounding_modes[4] = {
 static void emit_call_noret(void (*fn)())
 {
     write_back_registers_for_call();
-    mov_m64_imm64((void *)(&R4300::g_state.PC), (uintptr_t)(g_recomp.dst));
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
     mov_reg64_imm64(x86::rax, (uintptr_t)fn);
     call_reg64(x86::rax);
     // COMPAT: Trap if exception dispatch returns to the faulting JIT instruction.

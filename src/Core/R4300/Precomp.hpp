@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <bitset>
 #include <cstdint>
 
 namespace Core::R4300
@@ -52,10 +53,6 @@ struct precomp_instr
     } f;
 
     uintptr_t addr;
-    // Offset of the compiled instruction in the code of its block. Can expect guest registers to be loaded.
-    uint32_t local_addr;
-    // Offset of the code for entering the block at this instruction, which loads those registers first.
-    uint32_t entry_addr;
     uint32_t src;
     void (*s_ops)();
 };
@@ -81,7 +78,15 @@ inline constexpr int32_t block_end_slots = 2;
  */
 struct precomp_block
 {
+    // The decoded instructions. Only the cached interpreter has them, the dynarec just decodes them while compiling.
     precomp_instr *block;
+    // Offsets of the code for entering the block at each instruction, which first loads the guest registers that the
+    // compiled instruction expects. Only exists in the dynarec.
+    uint32_t *entry_points;
+    int32_t entry_point_count;
+    // The instructions of the page that code has been compiled from, including code of other blocks. Only used by the
+    // dynarec, since the cached interpreter keeps track of this in the instructions.
+    std::bitset<page_slots> compiled_words;
     uintptr_t start;
     uintptr_t end;
     // End of the instructions that code in this block can branch to. Past `end` if the block runs into other pages.
