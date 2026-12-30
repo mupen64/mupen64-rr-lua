@@ -423,3 +423,6 @@ docs/lua/export/doc.md
 
 # QML Language Server configuration
 **/.qmlls.ini
+
+# Vendored libraries have to be committed completely.
+!vendor/**
