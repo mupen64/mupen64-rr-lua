@@ -7,30 +7,35 @@
 #pragma once
 
 #include <CaptureManager.hpp>
-#include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
 #include <lua.hpp>
 
 namespace LuaCore::Avi
 {
-static int start(lua_State *L)
+static int StartCapture(lua_State *L)
 {
-    const char *path = luaL_checkstring(L, 1);
-    const auto callback = LuaRealmManager::completion_callback(L, 2);
-    const auto encoder = LuaThread::on_ui([] { return g_config.encoder_type; });
-    CaptureManager::start_capture(path, encoder, false, callback);
+    const char *fname = lua_tostring(L, 1);
+
+    if (!CaptureManager::is_capturing())
+    {
+        // FIXME: Lua side has no callback to check the operation status
+        const auto encoder = LuaThread::on_ui([] { return g_config.encoder_type; });
+        CaptureManager::start_capture(fname, encoder, false);
+    }
+    else
+        luaL_error(L, "Tried to start AVI capture when one was already in progress");
     return 0;
 }
 
-static int stop(lua_State *L)
+static int StopCapture(lua_State *L)
 {
-    CaptureManager::stop_capture(LuaRealmManager::completion_callback(L, 1));
+    if (CaptureManager::is_capturing())
+    {
+        // FIXME: Lua side has no callback to check the operation status
+        CaptureManager::stop_capture();
+    }
+    else
+        luaL_error(L, "Tried to end AVI capture when none was in progress");
     return 0;
-}
-
-static int capturing(lua_State *L)
-{
-    lua_pushboolean(L, CaptureManager::is_capturing());
-    return 1;
 }
 } // namespace LuaCore::Avi

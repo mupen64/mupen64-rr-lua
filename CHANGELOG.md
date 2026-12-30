@@ -13,7 +13,6 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added F3DEX3 microcode support to TASVideo.
 - Overhauled the piano roll to accept inputs from TASInput.
 - Added `memory.readqword2`, `memory.writeqword2`, `memory.readdouble2`, and `memory.writedouble2`.
-- Added new functions to the `avi` API (`avi.start`, `avi.stop`, `avi.capturing`).
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
 - Added a "More..." button to the config dialog with "Open config folder" and "Reset all settings" options.
@@ -58,6 +57,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed screenshots not respecting configured screenshot directory.
 - Fixed certain settings not being saved when changed from outside the config dialog.
 - Fixed captures started too early or right after savestate loads having buggy audio.
+- Fixed captures missing their first frame when started while the game is running.
 - Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.
 - Fixed Unicode text input and clipboard text in Lua scripts.

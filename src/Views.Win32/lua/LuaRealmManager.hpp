@@ -66,12 +66,6 @@ class LuaRealmManager
 
     static LuaRealmManager &instance();
 
-    /**
-     * Converts an optional Lua function into a one-shot boolean completion callback.
-     * Invoke it to queue delivery on the Lua thread.
-     */
-    static std::function<void(bool)> completion_callback(lua_State *L, int index);
-
     bool has_realms() const { return m_has_realms.load(); }
 
     // The modified control data to be pushed the next frame.
