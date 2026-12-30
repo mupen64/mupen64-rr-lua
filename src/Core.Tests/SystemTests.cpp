@@ -30,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -336,6 +337,87 @@ std::optional<std::pair<int64_t, int64_t>> parse_nemu64_summary(std::string_view
     return std::make_pair(*tests, *failed);
 }
 
+constexpr std::string_view accu64_end_marker = "ACCU64/1 END ";
+
+struct Accu64Summary
+{
+    int64_t passed{};
+    int64_t failed{};
+    int64_t skipped{};
+};
+
+// Whether Accu64 expects a test to be skipped for this reason, e.g. because it has to be started manually. It counts
+// all other skipped tests as failed (cf.
+// https://github.com/rcombs/Accu64/blob/e2cf56c515656a7aaecc8fea3cf9676f2fbed110/src/report.c#L280-L305).
+bool is_accu64_skip_expected(uint32_t reason)
+{
+    switch (reason)
+    {
+    case 0x00020000: // Fast mode
+    case 0x00040000: // Cold restart
+    case 0x00080000: // Targeted
+    case 0x00100000: // On demand
+    case 0x00200000: // Expansion
+    case 0x01000000: // Boot fixture
+    case 0x02000000: // No EEPROM
+    case 0x08000000: // Runtime config
+    case 0x10000000: // TV region
+        return true;
+    default:
+        reason &= ~0xFu;
+        return reason == 0x400 || reason == 0x800; // Controller
+    }
+}
+
+// Counts the results like Accu64 does in its own summary, which it only shows on the screen.
+std::optional<Accu64Summary> parse_accu64_results(std::string_view output)
+{
+    // ACCU64/1 BEGIN <run> <number of tests>
+    // ACCU64/1 <id> <result> <value> <lower> <upper> [<offset> <outside>] <name>
+    // ACCU64/1 END <run>
+    const size_t begin = output.rfind("ACCU64/1 BEGIN ");
+    if (begin == std::string_view::npos) return std::nullopt;
+
+    std::istringstream lines{std::string(output.substr(begin))};
+    std::string line;
+    std::string word;
+    int64_t test_count = 0;
+    std::getline(lines, line);
+    std::istringstream(line) >> word >> word >> word >> test_count;
+
+    Accu64Summary summary;
+    while (std::getline(lines, line))
+    {
+        std::istringstream fields(line);
+        std::string id;
+        std::string kind;
+        std::string value;
+        fields >> word >> id >> kind >> value;
+        if (word != "ACCU64/1" || id.empty() || !std::ranges::all_of(id, [](char c) { return c >= '0' && c <= '9'; }))
+            continue;
+
+        if (kind == "SKIPPED")
+        {
+            uint32_t reason = 0;
+            std::from_chars(value.data(), value.data() + value.size(), reason, 16);
+            ++(is_accu64_skip_expected(reason) ? summary.skipped : summary.failed);
+        }
+        else if (kind.starts_with("TIMING"))
+        {
+            std::string outside;
+            fields >> word >> word >> word >> outside;
+            ++(outside == "0" || outside == "+0" ? summary.passed : summary.failed);
+        }
+        else
+        {
+            const bool passed = kind == "MATCH" || kind == "MATCH_EXPECTED" || kind == "EXPECTED" || kind == "OBSERVED";
+            ++(passed ? summary.passed : summary.failed);
+        }
+    }
+    if (test_count <= 0 || summary.passed + summary.failed + summary.skipped != test_count) return std::nullopt;
+    return summary;
+}
+
 struct RunResult
 {
     Core::CoreResult start_result{};
@@ -535,7 +617,7 @@ struct HeadlessCoreFixture
 
     RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, Core::CoreSpeedMode speed_mode,
         std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout,
-        bool report_progress = false)
+        std::string_view progress_tag = {})
     {
         cfg.core_type = core_type;
         ctx->vr_set_speed_mode(speed_mode);
@@ -573,7 +655,7 @@ struct HeadlessCoreFixture
             const auto start = std::chrono::steady_clock::now();
             const auto deadline = start + timeout;
             constexpr auto report_interval = std::chrono::seconds(10);
-            auto next_check = report_progress ? std::min(start + report_interval, deadline) : deadline;
+            auto next_check = !progress_tag.empty() ? std::min(start + report_interval, deadline) : deadline;
             for (;;)
             {
                 result.matched = output_cv.wait_until(lock, next_check, finished);
@@ -584,8 +666,8 @@ struct HeadlessCoreFixture
                 const auto now = std::chrono::steady_clock::now();
                 const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
                 lock.unlock();
-                std::fprintf(
-                    stderr, "[nemu64-test] Still running after %lld seconds\n", static_cast<long long>(elapsed));
+                std::fprintf(stderr, "[%.*s] Still running after %lld seconds\n", static_cast<int>(progress_tag.size()),
+                    progress_tag.data(), static_cast<long long>(elapsed));
                 std::fflush(stderr);
                 lock.lock();
                 next_check = std::min(now + report_interval, deadline);
@@ -675,20 +757,29 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "Boot code can overwrite itself", "[system
     }
 }
 
+static std::chrono::seconds get_timeout(const char *env_name, std::chrono::seconds default_timeout)
+{
+    const auto value = get_env_var(env_name);
+    if (!value) return default_timeout;
+
+    int64_t seconds = 0;
+    const auto [ptr, ec] = std::from_chars(value->data(), value->data() + value->size(), seconds);
+    return ec == std::errc{} && seconds > 0 ? std::chrono::seconds(seconds) : default_timeout;
+}
+
+static void apply_accuracy_settings(HeadlessCoreFixture &fixture, const AccuracySettings &settings)
+{
+    fixture.cfg.c_eq_s_nan_accurate = settings.c_eq_s_nan_accurate;
+    fixture.cfg.accurate_rdp_completion = settings.accurate_rdp_completion;
+    fixture.cfg.float_exception_emulation = settings.float_exception_emulation;
+}
+
 static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
 {
-    std::string rom_path_str;
-    if (auto env_path = get_env_var("MUPEN64RR_NEMU64_TEST_ROM"); env_path && !env_path->empty())
-    {
-        rom_path_str = std::move(*env_path);
-    }
+    std::string rom_path_str = get_env_var("MUPEN64RR_NEMU64_TEST_ROM").value_or("");
 #if defined(MUPEN64RR_NEMU64_TEST_ROM)
-    else
-    {
-        rom_path_str = MUPEN64RR_NEMU64_TEST_ROM;
-    }
+    if (rom_path_str.empty()) rom_path_str = MUPEN64RR_NEMU64_TEST_ROM;
 #endif
-
     if (rom_path_str.empty())
     {
         SKIP("Set MUPEN64RR_NEMU64_TEST_ROM (CMake option or env var) to run nemu64-test");
@@ -697,20 +788,8 @@ static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
     const std::filesystem::path rom_path(rom_path_str);
     REQUIRE(std::filesystem::exists(rom_path));
 
-    auto timeout = std::chrono::seconds(60);
-    if (auto env_timeout = get_env_var("MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS"); env_timeout && !env_timeout->empty())
-    {
-        int64_t seconds = 0;
-        const auto [ptr, ec] = std::from_chars(env_timeout->data(), env_timeout->data() + env_timeout->size(), seconds);
-        if (ec == std::errc{} && seconds > 0)
-        {
-            timeout = std::chrono::seconds(seconds);
-        }
-    }
-
-    fixture.cfg.c_eq_s_nan_accurate = settings.c_eq_s_nan_accurate;
-    fixture.cfg.accurate_rdp_completion = settings.accurate_rdp_completion;
-    fixture.cfg.float_exception_emulation = settings.float_exception_emulation;
+    const auto timeout = get_timeout("MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS", std::chrono::seconds(60));
+    apply_accuracy_settings(fixture, settings);
 
     for (const auto &speed : kSpeedModes)
     {
@@ -720,7 +799,7 @@ static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode,
             std::fprintf(stderr, "[nemu64-test] Running %s\n", name.c_str());
             std::fflush(stderr);
             const auto result = fixture.run_rom_until(
-                rom_path, mode.core_type, speed.speed_mode, nemu64_end_marker, true, timeout, true);
+                rom_path, mode.core_type, speed.speed_mode, nemu64_end_marker, true, timeout, "nemu64-test");
             INFO("Configuration: " << name);
             INFO("Output:\n" << result.output);
             INFO("Logs:\n" << fixture.logs);
@@ -753,4 +832,59 @@ NEMU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
 NEMU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
 NEMU64_TEST_CASES("Dynarec", kCoreModes[2])
+#endif
+
+static void run_accu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
+{
+    std::string rom_path_str = get_env_var("MUPEN64RR_ACCU64_TEST_ROM").value_or("");
+#if defined(MUPEN64RR_ACCU64_TEST_ROM)
+    if (rom_path_str.empty()) rom_path_str = MUPEN64RR_ACCU64_TEST_ROM;
+#endif
+    if (rom_path_str.empty())
+    {
+        SKIP("Set MUPEN64RR_ACCU64_TEST_ROM (CMake option or env var) to run Accu64");
+    }
+
+    const std::filesystem::path rom_path(rom_path_str);
+    REQUIRE(std::filesystem::exists(rom_path));
+
+    const auto timeout = get_timeout("MUPEN64RR_ACCU64_TEST_TIMEOUT_SECONDS", std::chrono::seconds(180));
+    apply_accuracy_settings(fixture, settings);
+
+    // The suite takes several minutes of emulated time, so it only runs at the highest speed.
+    const auto name = std::string(mode.name) + ", " + settings.name;
+    std::fprintf(stderr, "[accu64] Running %s\n", name.c_str());
+    std::fflush(stderr);
+    const auto result = fixture.run_rom_until(
+        rom_path, mode.core_type, Core::CoreSpeedMode::UltraFastForward, accu64_end_marker, true, timeout, "accu64");
+    INFO("Configuration: " << name);
+    INFO("Output:\n" << result.output);
+    INFO("Logs:\n" << fixture.logs);
+    REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+    REQUIRE(result.matched);
+
+    const auto summary = parse_accu64_results(result.output);
+    REQUIRE(summary.has_value());
+    std::fprintf(stderr, "[accu64] %s finished with %lld passed, %lld failed and %lld skipped tests\n", name.c_str(),
+        static_cast<long long>(summary->passed), static_cast<long long>(summary->failed),
+        static_cast<long long>(summary->skipped));
+    std::fflush(stderr);
+    CHECK(summary->passed > 0);
+    CHECK(summary->failed == 0);
+}
+
+#define ACCU64_TEST_CASES(name, mode)                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (legacy settings)", "[system][accu64]")              \
+    {                                                                                                                  \
+        run_accu64_suite(*this, mode, kLegacySettings);                                                                \
+    }                                                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "accu64 suite: " name " (accurate settings)", "[system][accu64]")            \
+    {                                                                                                                  \
+        run_accu64_suite(*this, mode, kAccurateSettings);                                                              \
+    }
+
+ACCU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
+ACCU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
+#if defined(MUPEN64RR_ENABLE_DYNAREC)
+ACCU64_TEST_CASES("Dynarec", kCoreModes[2])
 #endif

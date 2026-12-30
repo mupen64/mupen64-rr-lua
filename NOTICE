@@ -40,6 +40,26 @@ linked_list_allocator 0.10.6, spinning_top 0.2.5, arrayref 0.3.9,
 oorandom 11.1.5, arbitrary-int 2.1.1, bitbybit 2.0.0, num-traits 0.2.19,
 lock_api 0.4.14, scopeguard 1.2.0.
 
+The following assets are licensed under the MIT License, Copyright (c) 2026 Accu64 contributors:
+
+- tools/roms/accu64.z64 (license text: tools/roms/accu64.LICENSE.txt)
+
+Accu64, an accuracy test ROM from https://github.com/rcombs/Accu64 at commit
+e2cf56c515656a7aaecc8fea3cf9676f2fbed110. Built with the Reality Development
+Kit (The Unlicense, https://github.com/n64brew/realitydevkit).
+It includes parts of the following projects:
+- ZXing, Copyright 2006 Jeremias Maerki, https://github.com/zxing/zxing
+  (Apache License 2.0, modified: tools/roms/accu64-ZXing-NOTICE.txt,
+  license text: tools/roms/accu64-Apache-2.0.txt)
+- ares, Copyright (c) 2004-2025 ares team, Near et al, https://ares-emu.net
+  (ISC License, license text: tools/roms/accu64-ares.txt)
+- nemu64-test, Copyright (c) 2021 lemmy-64,
+  https://github.com/thelemmy/nemu64-test
+  (MIT License, license text: tools/roms/accu64-nemu64-test.txt)
+- N64-CPU-Tests by Thar0, https://github.com/Thar0/N64-CPU-Tests
+  (Creative Commons Attribution-ShareAlike 4.0 International,
+  license text: tools/roms/accu64-Thar0-N64-CPU-Tests.txt)
+
 The following assets are licensed under Apache License 2.0:
 
 - src/Views.Win32/icons/symbols/*

@@ -59,7 +59,7 @@
     "reveal": "no_focus",
     "save": "all",
     "cwd": "$ZED_WORKTREE_ROOT",
-    "command": "bash",
-    "args": [".zed/run-tests.sh"],
+    "command": "python3",
+    "args": [".zed/run-tests.py"],
   },
 ]

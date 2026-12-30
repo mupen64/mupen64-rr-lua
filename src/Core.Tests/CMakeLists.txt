@@ -10,6 +10,7 @@ if (NOT BUILD_TESTING)
 endif()
 
 set(MUPEN64RR_NEMU64_TEST_ROM "" CACHE FILEPATH "Optional path to a nemu64-test (or compatible ISViewer) ROM for headless core system tests.")
+set(MUPEN64RR_ACCU64_TEST_ROM "" CACHE FILEPATH "Optional path to an Accu64 ROM for headless core system tests.")
 
 add_executable(Mupen64RR_Core_Tests
     "Common.hpp"
@@ -40,6 +41,9 @@ if (MUPEN64RR_ENABLE_DYNAREC)
 endif()
 if (MUPEN64RR_NEMU64_TEST_ROM)
     target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_NEMU64_TEST_ROM=\"${MUPEN64RR_NEMU64_TEST_ROM}\"")
+endif()
+if (MUPEN64RR_ACCU64_TEST_ROM)
+    target_compile_definitions(Mupen64RR_Core_Tests PRIVATE "MUPEN64RR_ACCU64_TEST_ROM=\"${MUPEN64RR_ACCU64_TEST_ROM}\"")
 endif()
 if (MUPEN64RR_BUILD_QT6)
     windeployqt6(

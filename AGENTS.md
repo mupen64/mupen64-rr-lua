@@ -38,9 +38,9 @@ If the user already has a CMake configuration loaded and hasn't specified otherw
   - If a risky-looking fix turns out to be safe, make it and add a `// NOTE:` comment explaining why. If there was a `// COMPAT:` comment, replace it.
 - Compare with [mupen64plus-core](https://github.com/mupen64plus/mupen64plus-core) when fixing inaccuracies. When a comment refers to its code, add `(cf. <url>)`, with the URL pointing to the relevant lines at a specific commit hash.
 - Avoid fixes that add a lot of dynarec overhead. Keep new work on slow paths.
-- Run the core tests, including the nemu64 suite, before and after a change (see `.zed/run-tests.sh`).
-  - The nemu64 suite has to run to the end on all three cores (cached interpreter, pure interpreter, dynarec). Not all of its tests have to pass, but there should be no new failures.
-  - `MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS` sets the timeout of each run. Use a short one (e.g. 10) to find hangs, and raise it if needed.
+- Run the core tests, including the nemu64 and Accu64 suites, before and after a change (`python3 .zed/run-tests.py`).
+  - Both suites have to run to the end on all three cores (cached interpreter, pure interpreter, dynarec). Not all of their tests have to pass, but there should be no new failures.
+  - `MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS` and `MUPEN64RR_ACCU64_TEST_TIMEOUT_SECONDS` set the timeout of each run. Use a short one to find hangs (e.g. 10 for nemu64; Accu64 takes about a minute), and raise it if needed.
 - Make one commit per batch of related changes, with a lowercase Conventional Commits title, authored by the user. Don't push unless asked.
 
 ## Conventions
