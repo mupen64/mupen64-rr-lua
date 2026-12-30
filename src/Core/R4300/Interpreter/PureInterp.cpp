@@ -14,6 +14,7 @@
 #include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
+#include <R4300/Ops.hpp>
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
@@ -604,112 +605,9 @@ void DMFC0(uint32_t op)
 
 void MTC0(uint32_t op)
 {
-    const uint64_t value = cpu.reg[rt(op)];
-    cpu.cop0_latch = value;
-    switch (rd(op))
-    {
-    case 0: // Index
-        R4300::Index() = value & 0x8000003F;
-        break;
-    case 2: // EntryLo0
-        R4300::EntryLo0() = value & 0x3FFFFFFF;
-        break;
-    case 3: // EntryLo1
-        R4300::EntryLo1() = value & 0x3FFFFFFF;
-        break;
-    case 4: // Context
-        R4300::cop0_set_64(4, (value & 0xFFFFFFFFFF800000ULL) | (R4300::cop0_get_64(4) & 0x00000000007FFFF0ULL));
-        break;
-    case 5: // PageMask
-        R4300::PageMask() = value & 0x01FFE000;
-        break;
-    case 6: // Wired
-        R4300::Wired() = value & R4300::cop0_wired_write_mask;
-        R4300::Random() = 31;
-        break;
-    case 9: // Count
-        R4300::update_count();
-        handle_due_interrupt();
-        cpu.debug_count += R4300::Count();
-        Interrupt::translate_event_queue(value);
-        R4300::Count() = value;
-        cpu.debug_count -= R4300::Count();
-        break;
-    case 10: // EntryHi
-        R4300::cop0_set_64(10, value & 0xC00000FFFFFFE0FFULL);
-        break;
-    case 11: // Compare
-        R4300::update_count();
-        Interrupt::remove_event(Interrupt::COMPARE_INT);
-        Interrupt::add_interrupt_event_count(Interrupt::COMPARE_INT, value);
-        R4300::Compare() = value;
-        R4300::Cause() = R4300::Cause() & 0xFFFF7FFF; // Timer interrupt is clear
-        break;
-    case 12: { // Status
-        const uint32_t new_status =
-            (R4300::Status() & R4300::cop0_status_preserve_mask) | (value & R4300::cop0_status_write_mask);
-        const bool fr = new_status & 0x04000000;
-        if (fr != static_cast<bool>(R4300::Status() & 0x04000000))
-        {
-            // Without FR, pairs of registers share the 64 bits of the even one.
-            for (int32_t i = 0; i < 32; i++)
-            {
-                auto *const storage = &cpu.reg_cop1_fgr_64[fr ? i : i & ~1];
-                cpu.reg_cop1_double[i] = reinterpret_cast<double *>(storage);
-                cpu.reg_cop1_simple[i] = reinterpret_cast<float *>(storage) + (fr ? 0 : i & 1);
-            }
-        }
-        R4300::Status() = new_status;
-        g_state.address += 4;
-        Interrupt::check_interrupt();
-        R4300::update_count();
-        handle_due_interrupt();
-        g_state.address -= 4;
-        break;
-    }
-    case 13: // Cause
-        R4300::Cause() = (R4300::Cause() & ~R4300::cop0_cause_write_mask) | (value & R4300::cop0_cause_write_mask);
-        g_state.address += 4;
-        Interrupt::check_interrupt();
-        R4300::update_count();
-        handle_due_interrupt();
-        g_state.address -= 4;
-        break;
-    case 14: // EPC
-        R4300::cop0_set_64(14, value);
-        break;
-    case 16: // Config
-        R4300::Config_cop0() =
-            (R4300::Config_cop0() & ~R4300::cop0_config_write_mask) | (value & R4300::cop0_config_write_mask);
-        break;
-    case 17: // LLAddr
-        R4300::LLAddr() = value;
-        break;
-    case 18: // WatchLo
-        R4300::WatchLo() = value;
-        break;
-    case 19: // WatchHi
-        R4300::WatchHi() = value;
-        break;
-    case 20: // XContext (bits 63:33 are PTEBase R/W; lower 33 bits are R/BadVPN2/0, read-only)
-        R4300::cop0_set_64(20, (value & 0xFFFFFFFE00000000ULL) | (R4300::cop0_get_64(20) & 0x00000001FFFFFFF0ULL));
-        break;
-    case 26: // PErr
-        R4300::PErr() = value & R4300::cop0_perr_write_mask;
-        break;
-    case 28: // TagLo
-        R4300::TagLo() = value & 0x0FFFFFC0;
-        break;
-    case 29: // TagHi
-        R4300::TagHi() = 0;
-        break;
-    case 30: // ErrorEPC
-        R4300::cop0_set_64(30, value);
-        break;
-    default: // The others are read-only or unused. Writes to them only affect the latch.
-        break;
-    }
+    const bool check_interrupts = R4300::write_cop0(rd(op), cpu.reg[rt(op)]);
     g_state.address += 4;
+    if (check_interrupts) R4300::check_status_interrupts();
 }
 
 void TLB(uint32_t op)

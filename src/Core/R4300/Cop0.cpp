@@ -10,7 +10,6 @@
 #include <R4300/Ops.hpp>
 #include <R4300/Interrupt.hpp>
 #include <cstdint>
-#include <format>
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
 #include <R4300/Dynarec/Codegen.hpp>
@@ -55,156 +54,131 @@ void DMFC0()
     g_state.PC++;
 }
 
-static uint32_t rebase_count()
+static void rebase_count(uint32_t count)
 {
     g_state.debug_count += Count();
-    Interrupt::translate_event_queue(rrt32());
-    const uint32_t count = rrt32();
+    Interrupt::translate_event_queue(count);
     g_state.debug_count -= count;
-    return count;
 }
 
-static void schedule_compare()
+static void schedule_compare(uint32_t compare)
 {
     update_count();
     Interrupt::remove_event(Interrupt::COMPARE_INT);
-    Interrupt::add_interrupt_event_count(Interrupt::COMPARE_INT, rrt32());
+    Interrupt::add_interrupt_event_count(Interrupt::COMPARE_INT, compare);
 }
 
 static constexpr uint32_t status_fr = 0x04000000;
 
-static void update_fpr_mapping()
+static void update_fpr_mapping(uint32_t status)
 {
-    if (rrt32() & status_fr)
+    // Without FR, pairs of registers share the 64 bits of the even one.
+    const bool fr = status & status_fr;
+    for (int32_t i = 0; i < 32; ++i)
     {
-        for (int32_t i = 0; i < 32; ++i)
-        {
-            g_state.reg_cop1_double[i] = reinterpret_cast<double *>(&g_state.reg_cop1_fgr_64[i]);
-            g_state.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_state.reg_cop1_fgr_64[i]);
-        }
-    }
-    else
-    {
-        for (int32_t i = 0; i < 32; ++i)
-        {
-            g_state.reg_cop1_double[i] = reinterpret_cast<double *>(&g_state.reg_cop1_fgr_64[i & ~1]);
-            g_state.reg_cop1_simple[i] = reinterpret_cast<float *>(&g_state.reg_cop1_fgr_64[i & ~1]) + (i & 1);
-        }
+        auto *const storage = &g_state.reg_cop1_fgr_64[fr ? i : i & ~1];
+        g_state.reg_cop1_double[i] = reinterpret_cast<double *>(storage);
+        g_state.reg_cop1_simple[i] = reinterpret_cast<float *>(storage) + (fr ? 0 : i & 1);
     }
 }
 
-static void check_status_interrupts()
+void check_status_interrupts()
 {
     Interrupt::check_interrupt();
     update_count();
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
-void MTC0()
+bool write_cop0(uint32_t index, uint64_t value)
 {
-    g_state.cop0_latch = rrt();
-    switch (g_state.PC->f.r.nrd)
+    g_state.cop0_latch = value;
+    switch (index)
     {
     case 0: // Index
-        Index() = rrt() & 0x8000003F;
-        break;
-    case 1: // Random
+        Index() = value & 0x8000003F;
         break;
     case 2: // EntryLo0
-        EntryLo0() = rrt() & 0x3FFFFFFF;
+        EntryLo0() = value & 0x3FFFFFFF;
         break;
     case 3: // EntryLo1
-        EntryLo1() = rrt() & 0x3FFFFFFF;
+        EntryLo1() = value & 0x3FFFFFFF;
         break;
     case 4: // Context
-        cop0_set_64(
-            4, (static_cast<uint64_t>(rrt()) & 0xFFFFFFFFFF800000ULL) | (cop0_get_64(4) & 0x00000000007FFFF0ULL));
+        cop0_set_64(4, (value & 0xFFFFFFFFFF800000ULL) | (cop0_get_64(4) & 0x00000000007FFFF0ULL));
         break;
     case 5: // PageMask
-        PageMask() = rrt() & 0x01FFE000;
+        PageMask() = value & 0x01FFE000;
         break;
     case 6: // Wired
-        Wired() = rrt() & cop0_wired_write_mask;
+        Wired() = value & cop0_wired_write_mask;
         Random() = 31;
         break;
-    case 8: // BadVAddr
-        break;
     case 9: // Count
+        // NOTE: The cached interpreter used to read the register again after handling the interrupt, even if that moved
+        // PC to another instruction. Only the boot code of SM64 and HackerSM64 writes to Count, with interrupts off.
         update_count();
         if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
-        Count() = rebase_count();
+        rebase_count(value);
+        Count() = value;
         break;
     case 10: // EntryHi
-        cop0_set_64(10, static_cast<uint64_t>(rrt()) & 0xC00000FFFFFFE0FFULL);
+        cop0_set_64(10, value & 0xC00000FFFFFFE0FFULL);
         break;
     case 11: // Compare
-        schedule_compare();
-        Compare() = rrt();
+        schedule_compare(value);
+        Compare() = value;
         Cause() = Cause() & 0xFFFF7FFF; // Timer interrupt is clear
         break;
     case 12: { // Status
-        const uint32_t new_status = (Status() & cop0_status_preserve_mask) | (rrt32() & cop0_status_write_mask);
-        if ((new_status ^ Status()) & status_fr) update_fpr_mapping();
+        const uint32_t new_status = (Status() & cop0_status_preserve_mask) | (value & cop0_status_write_mask);
+        if ((new_status ^ Status()) & status_fr) update_fpr_mapping(new_status);
         Status() = new_status;
-        g_state.PC++;
-        check_status_interrupts();
-        g_state.PC--;
-        break;
+        return true;
     }
     case 13: // Cause
-        Cause() = (Cause() & ~cop0_cause_write_mask) | (rrt32() & cop0_cause_write_mask);
-        g_state.PC++;
-        check_status_interrupts();
-        g_state.PC--;
-        break;
+        Cause() = (Cause() & ~cop0_cause_write_mask) | (value & cop0_cause_write_mask);
+        return true;
     case 14: // EPC
-        cop0_set_64(14, static_cast<uint64_t>(rrt()));
-        break;
-    case 15: // PRevID
+        cop0_set_64(14, value);
         break;
     case 16: // Config
-        Config_cop0() = (Config_cop0() & ~cop0_config_write_mask) | (rrt32() & cop0_config_write_mask);
+        Config_cop0() = (Config_cop0() & ~cop0_config_write_mask) | (value & cop0_config_write_mask);
         break;
     case 17: // LLAddr
-        LLAddr() = rrt();
+        LLAddr() = value;
         break;
     case 18: // WatchLo
-        WatchLo() = rrt() & 0xFFFFFFFF;
+        WatchLo() = value;
         break;
     case 19: // WatchHi
-        WatchHi() = rrt() & 0xFFFFFFFF;
+        WatchHi() = value;
         break;
     case 20: // XContext (bits 63:33 are PTEBase R/W; lower 33 bits are R/BadVPN2/0, read-only)
-        cop0_set_64(
-            20, (static_cast<uint64_t>(rrt()) & 0xFFFFFFFE00000000ULL) | (cop0_get_64(20) & 0x00000001FFFFFFF0ULL));
+        cop0_set_64(20, (value & 0xFFFFFFFE00000000ULL) | (cop0_get_64(20) & 0x00000001FFFFFFF0ULL));
         break;
     case 26: // PErr
-        PErr() = rrt32() & cop0_perr_write_mask;
-        break;
-    case 27: // CacheErr
+        PErr() = value & cop0_perr_write_mask;
         break;
     case 28: // TagLo
-        TagLo() = rrt() & 0x0FFFFFC0;
+        TagLo() = value & 0x0FFFFFC0;
         break;
     case 29: // TagHi
         TagHi() = 0;
         break;
     case 30: // ErrorEPC
-        cop0_set_64(30, static_cast<uint64_t>(rrt()));
+        cop0_set_64(30, value);
         break;
-    case 7: // Unused COP0 registers: writes only affect the latch
-    case 21:
-    case 22:
-    case 23:
-    case 24:
-    case 25:
-    case 31:
-        break;
-    default:
-        critical_stop(std::format("unknown mtc0 write : {}\n", g_state.PC->f.r.nrd));
+    default: // The others are read-only or unused. Writes to them only affect the latch.
         break;
     }
+    return false;
+}
+
+void MTC0()
+{
+    const bool check_interrupts = write_cop0(g_state.PC->f.r.nrd, rrt());
     g_state.PC++;
+    if (check_interrupts) check_status_interrupts();
 }
 
 void DMTC0()
@@ -228,10 +202,21 @@ static uint32_t prepare_count_write()
     update_count();
     const bool interrupt_due = g_state.next_interrupt <= Count();
     if (interrupt_due) Interrupt::gen_interrupt();
-    const uint32_t count = rebase_count();
+    const uint32_t count = rrt32();
+    rebase_count(count);
     if (interrupt_due) Count() = count;
     ++g_state.PC;
     return count;
+}
+
+static void prepare_compare_write()
+{
+    schedule_compare(rrt32());
+}
+
+static void prepare_fr_write()
+{
+    update_fpr_mapping(rrt32());
 }
 
 static void emit_cop0_set_pc(precomp_instr *instr)
@@ -396,7 +381,7 @@ void emit_mtc0()
         emit(Inst::kIdMov, state_mem(target, 4), R4300::x86::eax);
         break;
     case 11: // Compare
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::schedule_compare), 0);
+        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::prepare_compare_write), 0);
         emit(Inst::kIdMov, R4300::x86::eax, state_mem(rt, 4));
         emit(Inst::kIdMov, state_mem(target, 4), R4300::x86::eax);
         emit(Inst::kIdAnd, state_mem(&R4300::Cause(), 4), static_cast<int32_t>(0xFFFF7FFF));
@@ -409,7 +394,7 @@ void emit_mtc0()
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::status_fr));
         const auto unchanged = R4300::emit_cop0_jump<Inst::kIdJe>();
         R4300::emit_cop0_set_pc(g_recomp.dst);
-        R4300::emit_cop0_call(R4300::update_fpr_mapping);
+        R4300::emit_cop0_call(R4300::prepare_fr_write);
         bind(unchanged);
         emit(Inst::kIdMov, R4300::x86::eax, state_mem(rt, 4));
         emit(Inst::kIdAnd, R4300::x86::eax, static_cast<int32_t>(R4300::cop0_status_write_mask));
