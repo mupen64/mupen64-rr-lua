@@ -4,8 +4,27 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include <Common.Views/App.hpp>
+#include "Main.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstddef>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <windows.h>
+#include <commctrl.h>
+
+#include <Common/IOUtils.hpp>
 #include <Common/Assert.hpp>
+#include <Core/Types.hpp>
+#include <WinDarkMode.h>
+
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 
@@ -13,15 +32,16 @@
 
 namespace
 {
-const std::vector<std::string> ALWAYS_LOUD_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_ABOUT};
-const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_ABOUT};
-StrUtils::unordered_string_map<size_t> dialog_choice_map;
+const std::vector<std::string> ALWAYS_LOUD_IDS = {
+    VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
+const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
 } // namespace
 
 namespace DialogService
 {
 size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::string> &choices, std::string_view str,
-    std::optional<std::string_view> title, CoreMessageTone type, void *hwnd, std::optional<std::string_view> details)
+    std::optional<std::string_view> title, Core::CoreMessageTone type, void *hwnd,
+    std::optional<std::string_view> details)
 {
     const auto wstr = IOUtils::to_wide_string(str);
     const auto wtitle = title ? std::make_optional(IOUtils::to_wide_string(*title)) : std::nullopt;
@@ -41,8 +61,9 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
         return std::stoi(default_index);
     }
 
-    auto result = dialog_choice_map.find(id);
-    if (result != dialog_choice_map.end())
+    auto &dialog_choices = g_config.dont_ask_again_dialog_choices;
+    const auto result = dialog_choices.find(id);
+    if (result != dialog_choices.end() && result->second < wchoices.size())
     {
         const auto answer = result->second;
         g_view_logger->trace(
@@ -61,13 +82,13 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
     auto icon = TD_ERROR_ICON;
     switch (type)
     {
-    case CoreMessageTone::Error:
+    case Core::CoreMessageTone::Error:
         icon = TD_ERROR_ICON;
         break;
-    case CoreMessageTone::Warn:
+    case Core::CoreMessageTone::Warn:
         icon = TD_WARNING_ICON;
         break;
-    case CoreMessageTone::Info:
+    case Core::CoreMessageTone::Info:
         icon = TD_INFORMATION_ICON;
         break;
     }
@@ -97,43 +118,45 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
 
     int pressed_button = -1;
     BOOL dont_show_again = false;
-    TaskDialogIndirect(&task_dialog_config, &pressed_button, nullptr, &dont_show_again);
+    const auto dialog_result =
+        WinDarkMode::task_dialog_indirect(&task_dialog_config, &pressed_button, nullptr, &dont_show_again);
+    const auto valid_choice =
+        SUCCEEDED(dialog_result) && pressed_button >= 0 && static_cast<size_t>(pressed_button) < wchoices.size();
 
-    if (dont_show_again && std::ranges::find(NO_DONT_ASK_AGAIN_IDS, id) == NO_DONT_ASK_AGAIN_IDS.end())
+    if (valid_choice && dont_show_again && task_dialog_config.pszVerificationText)
     {
-        // directly construct key
-        dialog_choice_map.emplace(
-            std::piecewise_construct, std::forward_as_tuple(id), std::forward_as_tuple(pressed_button));
+        dialog_choices.insert_or_assign(std::string(id), static_cast<size_t>(pressed_button));
+        if (AppConfig::is_persistent_dialog_choice(id)) AppConfig::save();
     }
 
     g_view_logger->trace(L"[FrontendService] show_multiple_choice_dialog: '{}', manual answer: {}, dont show again: {}",
-        wstr, pressed_button > 0 ? wchoices[pressed_button] : L"?", dont_show_again);
+        wstr, valid_choice ? wchoices[pressed_button] : L"?", dont_show_again);
 
-    return pressed_button;
+    return valid_choice ? static_cast<size_t>(pressed_button) : static_cast<size_t>(-1);
 }
 
 bool show_ask_dialog(
     std::string_view id, std::string_view str, std::optional<std::string_view> title, bool warning, void *hwnd)
 {
-    return show_multiple_choice_dialog(
-               id, {"Yes", "No"}, str, title, warning ? CoreMessageTone::Warn : CoreMessageTone::Info, hwnd) == 0;
+    return show_multiple_choice_dialog(id, {"Yes", "No"}, str, title,
+               warning ? Core::CoreMessageTone::Warn : Core::CoreMessageTone::Info, hwnd) == 0;
 }
 
-void show_dialog(std::string_view str, std::optional<std::string_view> title, CoreMessageTone type, void *hwnd)
+void show_dialog(std::string_view str, std::optional<std::string_view> title, Core::CoreMessageTone type, void *hwnd)
 {
     int icon = 0;
 
     switch (type)
     {
-    case CoreMessageTone::Error:
+    case Core::CoreMessageTone::Error:
         g_view_logger->error("[FrontendService] {}", str);
         icon = MB_ICONERROR;
         break;
-    case CoreMessageTone::Warn:
+    case Core::CoreMessageTone::Warn:
         g_view_logger->warn("[FrontendService] {}", str);
         icon = MB_ICONWARNING;
         break;
-    case CoreMessageTone::Info:
+    case Core::CoreMessageTone::Info:
         g_view_logger->info("[FrontendService] {}", str);
         icon = MB_ICONINFORMATION;
         break;
@@ -148,9 +171,13 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title, Co
     }
 }
 
-void show_notification(
-    std::string str, std::optional<std::string> title, CoreMessageTone type, std::optional<std::string> subtitle)
+void show_notification(std::string_view id, std::string str, std::optional<std::string> title,
+    Core::CoreMessageTone type, std::optional<std::string> subtitle)
 {
-    Toasts::show({.content = str, .title = title, .tone = type, .subtitle = subtitle});
+    Toasts::show({.id = std::string(id),
+        .content = std::move(str),
+        .title = std::move(title),
+        .tone = type,
+        .subtitle = std::move(subtitle)});
 }
 } // namespace DialogService

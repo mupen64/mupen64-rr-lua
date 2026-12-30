@@ -5,28 +5,37 @@
  */
 #pragma once
 
-#include <future>
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
 #include <functional>
+#include <future>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include <QObject>
 #include <QPointer>
+#include <QMetaMethod>
 #include <QQuickItem>
+#include <QThreadPool>
 #include <QUrl>
 #include <qqmlintegration.h>
 
 #include <Core/API.hpp>
-#include "plugin/Plugin.hpp"
+#include "Plugins/Plugin.hpp"
 
 #include "CoreEnums.hpp"
 #include "RomManager.hpp"
+#include "VideoSource.hpp"
 
 class EmuOptions;
 class EmuPaths;
 
 /**
  * @brief QML-owned singleton holding the core and related objects.
+ *
  * Implemented as a non-singleton, but will throw a tantrum if instantiated more than once.
  */
 class EmuContext : public QQuickItem
@@ -47,6 +56,8 @@ class EmuContext : public QQuickItem
     // CoreCfg properties
     Q_PROPERTY(int32_t speedModifier READ speedModifier WRITE setSpeedModifier NOTIFY speedModifierChanged)
     Q_PROPERTY(bool vcrReadonly READ isVcrReadonly WRITE setVcrReadonly NOTIFY vcrReadonlyChanged)
+    Q_PROPERTY(bool vcrOverwriteInPlace READ isVcrOverwriteInPlace WRITE setVcrOverwriteInPlace NOTIFY
+            vcrOverwriteInPlaceChanged)
     Q_PROPERTY(bool movieLoopEnabled READ isMovieLoopEnabled WRITE setMovieLoopEnabled NOTIFY movieLoopEnabledChanged)
     Q_PROPERTY(bool waitAtMovieEnd READ isWaitAtMovieEnd WRITE setWaitAtMovieEnd NOTIFY waitAtMovieEndChanged)
 
@@ -56,15 +67,14 @@ class EmuContext : public QQuickItem
     // extra properties
     Q_PROPERTY(EmuOptions *options READ options)
     Q_PROPERTY(EmuPaths *paths READ paths)
+    Q_PROPERTY(int savestateSlotOffset READ savestateSlotOffset NOTIFY savestateSlotOffsetChanged)
   public:
-    static constexpr size_t num_save_slots = 10;
-
     EmuContext(QQuickItem *parent = nullptr);
     virtual ~EmuContext();
 
     static EmuContext *instance();
 
-    static CoreCtx *rawContext()
+    static Core::CoreCtx *rawContext()
     {
         auto *inst = instance();
         return (inst != nullptr) ? inst->m_core_ctx : nullptr;
@@ -82,14 +92,20 @@ class EmuContext : public QQuickItem
     // -> vr_reset_rom
     Q_INVOKABLE void resetROM(bool resetSaveData, bool stopVCR);
 
-    // -> vr_invalidate_visuals
-    Q_INVOKABLE void invalidateVisuals();
-
     // -> vr_frame_advance
     Q_INVOKABLE void frameAdvance(size_t frames);
 
+    // -> vr_recompile; UINT32_MAX queues every block
+    void recompile(uint32_t addr);
+
+    // -> dbg_disassemble
+    std::string disassemble(const Core::CoreDbgCPUState &state);
+
     // st_* functions
     // ==========================
+
+    int savestateSlotOffset() const { return m_savestate_slot_offset; }
+    Q_INVOKABLE void moveSavestateRow(bool down);
 
     // -> st_do_file (to save slot)
     Q_INVOKABLE void saveSlot(uint32_t index);
@@ -97,17 +113,32 @@ class EmuContext : public QQuickItem
     // -> st_do_file
     Q_INVOKABLE void saveFile(const QString &path);
 
-    // -> st_do_file (to save slot)
+    // -> st_do_file (to load slot)
     Q_INVOKABLE void loadSlot(uint32_t index);
 
     // -> st_do_file
     Q_INVOKABLE void loadFile(const QString &path);
 
+    /** @brief Receives a savestate job's result and buffer on the thread finishing it. */
+    using SavestateCallback = std::function<void(Core::CoreResult result, const std::vector<uint8_t> &buffer)>;
+
+    // -> st_do_file
+    void doSavestateFile(
+        const std::filesystem::path &path, Core::CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
+    // -> st_do_file (to a slot, counted from 0 across all rows)
+    void doSavestateSlot(size_t slot, Core::CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
+    // -> st_do_memory
+    void doSavestateMemory(
+        std::vector<uint8_t> &&buffer, Core::CoreSTJob job, SavestateCallback callback, bool ignoreWarnings);
+
     // vcr_* functions
     // ==========================
 
-    // -> vcr_start_playback
-    Q_INVOKABLE void vcrStartPlayback(const QString &path, const QVariant &author, const QVariant &description);
+    // -> vcr_start_playback; Lua scripts pass showErrors = false, as on Windows
+    Q_INVOKABLE void vcrStartPlayback(
+        const QString &path, const QVariant &author, const QVariant &description, bool showErrors = true);
 
     // -> vcr_start_recording
     Q_INVOKABLE void vcrStartRecording(
@@ -147,6 +178,8 @@ class EmuContext : public QQuickItem
     void setSpeedMode(QmlCoreSpeedMode::Value speedMode);
 
     QmlCoreVCRTask::Value vcrTask() const;
+    // -> vcr_get_path
+    std::filesystem::path vcrPath() const;
 
     // CoreCfg properties
     // ==========================
@@ -158,6 +191,10 @@ class EmuContext : public QQuickItem
     // -> .vcr_readonly
     bool isVcrReadonly() const;
     void setVcrReadonly(bool value);
+
+    // -> .vcr_overwrite_in_place
+    bool isVcrOverwriteInPlace() const;
+    void setVcrOverwriteInPlace(bool value);
 
     // -> .is_movie_loop_enabled
     bool isMovieLoopEnabled() const;
@@ -172,23 +209,53 @@ class EmuContext : public QQuickItem
 
     /**
      * @brief Gets the EmuOptions object associated with this context.
+     *
      * This contains many config options that don't make sense being in the main object.
      */
     Q_INVOKABLE EmuOptions *options();
 
     /**
-     * @brief Gets the EmuOptions object associated with this context.
-     * This contains many config options that don't make sense being in the main object.
+     * @brief Gets the EmuPaths object associated with this context.
      */
     Q_INVOKABLE EmuPaths *paths();
 
     /**
-     * @brief Calls the video plugin's `ReadVideo` function, reading out to an image.
-     * @note May reallocate the image if needed.
-     *
-     * @param image The image to read to.
+     * @brief The source of frames from the video plugin, for the display to read on its render thread.
      */
-    void readVideoOutput(QImage &image);
+    std::shared_ptr<VideoSource> videoSource() const { return m_video_source; }
+
+    /**
+     * @brief Called by the display once per displayed frame while a ROM is running; emits displayFrame().
+     */
+    void notifyDisplayFrame();
+
+    // Lua-related state
+    // ============================================
+
+    /**
+     * @brief Queues a controller input override, to be applied by the next `callbacks.input` invocation.
+     *
+     * Used by Lua scripts (joypad.set).
+     */
+    void luaSetControllerInput(int32_t controller, Core::CoreButtons keys);
+
+    /**
+     * @brief Returns the last controller input observed by the Lua engine for a port (joypad.get).
+     */
+    Core::CoreButtons luaControllerInput(int32_t controller) const;
+
+    /** @brief Input polls since the emulator context was created; thread-safe (emu.inputcount). */
+    uint64_t inputPollCount() const { return m_input_poll_count.load(std::memory_order_relaxed); }
+
+    // GUI thread
+    // ============================================
+
+    /**
+     * @brief Runs `fn` on the GUI thread and waits for it to finish; callable from any thread.
+     * @param fn Must not throw.
+     * @return False if the application is closing, in which case `fn` may not have run.
+     */
+    bool invokeOnGuiBlocking(const std::function<void()> &fn);
 
     // Dialog service
     // ============================================
@@ -206,6 +273,11 @@ class EmuContext : public QQuickItem
 
     RomManager *romManager();
     void setRomManager(RomManager *value);
+
+    // Misc. overrides
+    // ==========================
+
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
   signals:
 
@@ -242,13 +314,59 @@ class EmuContext : public QQuickItem
     // -> .vcr_readonly
     void vcrReadonlyChanged(bool value);
 
+    // -> .vcr_overwrite_in_place
+    void vcrOverwriteInPlaceChanged(bool value);
+
     // -> .wait_at_movie_end
     void waitAtMovieEndChanged(bool value);
+
+    // Lua signals
+    // ==========================
+
+    // -> callbacks.vi
+    void newVI();
+
+    // -> callbacks.input
+    void overrideInput(int32_t index);
+
+    // -> callbacks.interval
+    void interval();
+
+    // -> callbacks.save_state
+    void stateSaved();
+
+    // -> callbacks.load_state
+    void stateLoaded();
+
+    // -> callbacks.reset
+    void emuReset();
+
+    // -> callbacks.play_movie
+    void moviePlayed();
+
+    // -> callbacks.stop_movie
+    void movieStopped();
+
+    // -> callbacks.emu_launched_changed(true); the core waits for handlers, so scripts restart before it runs
+    void emuLaunched();
+
+    // -> callbacks.emu_launched_changed(true), after emuLaunched; the core waits for handlers, so the scripts that
+    // emuLaunched restarted finish their top level before it runs
+    void scriptsRestored();
+
+    // -> callbacks.emu_stopping; the core waits for handlers, so scripts stop before it does
+    void emuStopping();
+
+    /**
+     * @brief Emitted once per displayed frame while a ROM is running.
+     */
+    void displayFrame();
 
     // extra properties
     // ==========================
 
     void romManagerChanged();
+    void savestateSlotOffsetChanged();
 
     // Graphics signals
     // ============================================
@@ -260,11 +378,6 @@ class EmuContext : public QQuickItem
      * @param height The requested height.
      */
     void gfxRequestSize(uint32_t width, uint32_t height);
-
-    /**
-     * @brief Requests that the video output be updated.
-     */
-    void updateScreen();
 
     // Dialog service
     // ============================================
@@ -301,19 +414,47 @@ class EmuContext : public QQuickItem
      */
     void openInfoDialog(int id, QString title, QString content, QmlCoreMessageTone::Value type);
 
+  protected:
   private:
+    // Set once the application quit has been postponed to close the ROM first; only touched on the GUI thread.
+    bool m_quit_after_close{false};
+
+    /** @brief Registers a dialog from any thread; if dispatch is disabled, finishes it with -1 and returns -1. */
     int registerDialog(std::move_only_function<void(int)> finish);
-    void cancelPendingDialogs();
-    void startDialogForCoreResult(CoreResult result);
+    void startDialogForCoreResult(Core::CoreResult result);
+    void queueSavestateJob(const std::filesystem::path &path, Core::CoreSTJob job);
+    Core::CoreSTCallback toCoreCallback(SavestateCallback callback);
+    void queueSavestateSlotJob(uint32_t index, Core::CoreSTJob job);
+    int m_savestate_slot_offset = 0;
 
-    CoreCfg *m_core_cfg;
-    CoreParams *m_core_params;
-    CoreCtx *m_core_ctx;
+    // Lua-related state
+    // ============================================
 
-    mutable std::mutex m_read_video_mutex;
+    /** @brief Applies a pending Lua controller input override on the core thread (see luaSetControllerInput()). */
+    bool luaApplyControllerInput(int32_t controller, Core::CoreButtons *input);
+    /** @brief Stashes the current controller input for Lua scripts (see luaControllerInput()). */
+    void luaStashControllerInput(int32_t controller, const Core::CoreButtons &input);
+    /** @brief Like invokeOnGuiBlocking(), but skips the round trip if `signal` has no receivers. */
+    void emitOnGuiBlocking(const QMetaMethod &signal, const std::function<void()> &emitFn);
+    /** @brief Releases all pending GUI requests (blocking calls, dialogs, ROM list) and refuses new ones. */
+    void closePendingRequests();
+
+    Core::CoreCfg *m_core_cfg;
+    Core::CoreParams *m_core_params;
+    Core::CoreCtx *m_core_ctx;
+
+    // locked while the video plugin is loaded or unloaded, see VideoSource
+    std::shared_ptr<VideoSource> m_video_source;
+
+    // Lua controller overrides (joypad.set), protected against the core thread
+    mutable std::mutex m_lua_controller_mutex;
+    Core::CoreButtons m_lua_controller_data[4]{};
+    bool m_lua_controller_overwrite[4]{};
+    Core::CoreButtons m_lua_last_controller_data[4]{};
+    std::atomic<uint64_t> m_input_poll_count{0};
 
     std::optional<PluginSet> m_plugins;
-    M64RRSpec::PtrReadVideo m_fn_read_video;
+    M64RRSpec::PtrVerticalInterrupt m_fn_vertical_interrupt{};
 
     QPointer<RomManager> m_rom_manager;
 
@@ -325,8 +466,37 @@ class EmuContext : public QQuickItem
         std::move_only_function<void(int)> finish;
     };
 
+    struct GuiInvocation
+    {
+        std::function<void()> fn;
+        // whether fn ran
+        std::promise<bool> done;
+        // set by whichever of the GUI thread or disableGuiDispatch() completes `done` first
+        bool finished{};
+    };
+
+    struct RomListRequest
+    {
+        std::promise<RomManager::RomList> promise;
+        std::atomic_flag finished;
+
+        /** @brief Fulfils the request unless it was already fulfilled. */
+        void complete(const RomManager::RomList &list)
+        {
+            if (!finished.test_and_set()) promise.set_value(list);
+        }
+    };
+
+    // runs this object's background tasks; waited for on destruction, as the tasks use this object
+    QThreadPool m_task_pool;
+
+    // guards the fields below, which other threads read and write
+    std::mutex m_gui_dispatch_mutex;
+    bool m_gui_dispatch_enabled{true};
+    std::vector<std::shared_ptr<GuiInvocation>> m_gui_invocations;
     std::unordered_map<int, PendingDialog> m_pending_dialogs;
     int m_next_dialog_id = 0;
+    std::vector<std::shared_ptr<RomListRequest>> m_rom_list_requests;
 };
 
 /**
@@ -566,7 +736,13 @@ class EmuPaths : public QObject
     std::filesystem::path m_backup_dir;
 };
 
+/**
+ * @brief Utility functions directly related to the core.
+ */
 namespace CoreUtil
 {
-void clear_plugin_funcs(CoreParams &params);
-}
+/**
+ * @brief Clears all the plugin callbacks in a `CoreParams`.
+ */
+void clearPluginFuncs(Core::CoreParams &params);
+} // namespace CoreUtil

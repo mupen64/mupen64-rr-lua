@@ -5,8 +5,8 @@ SPDX-License-Identifier: GPL-2.0-or-later
 ]===]
 
 add_subdirectory(Utils)
-add_subdirectory(Actions)
 add_subdirectory(Components)
+add_subdirectory(Actions)
 add_subdirectory(Config)
 add_subdirectory(Core)
 add_subdirectory(Lua)
@@ -26,6 +26,8 @@ set_target_properties(Mupen64RR_Views_Qt6 PROPERTIES
     OUTPUT_NAME "mupen64-qt6"
     RUNTIME_OUTPUT_DIRECTORY "${MUPEN64RR_OUT_DIR}"
     PDB_OUTPUT_DIRECTORY "${MUPEN64RR_OUT_DIR}"
+    # only debug builds get a console on Windows
+    WIN32_EXECUTABLE $<NOT:$<CONFIG:Debug>>
 )
 target_include_directories(Mupen64RR_Views_Qt6 PRIVATE ".")
 target_link_libraries(Mupen64RR_Views_Qt6 PRIVATE
@@ -69,61 +71,6 @@ if (MSVC)
     target_link_options(Mupen64RR_Views_Qt6 PRIVATE "/MANIFESTUAC:NO")
 endif()
 
-# QML FILES
-# ===================================
-
-# set(qml_sources
-#     "Views/ConfigWindow.qml"
-#     "Views/DialogService.qml"
-#     "Views/MainWindow.qml"
-#     "Views/RomBrowser.qml"
-#     "Views/RomBrowserCell.qml"
-# )
-# set(qml_settings_sources
-#     "Views/Settings/Actions.qml"
-#     "Views/Settings/Core.qml"
-#     "Views/Settings/Paths.qml"
-# )
-# set(qml_config_pages
-#     "Views/Config/EmulationPage.qml"
-#     "Views/Config/FoldersPage.qml"
-#     "Views/Config/HotkeysPage.qml"
-# )
-# # rename settings pages and mark singletons
-# foreach(item IN LISTS qml_settings_sources)
-#     string(REGEX REPLACE
-#         "Views/Settings/(.+)\\.qml" "Settings\\1" page_typename
-#         "${item}"
-#     )
-#     set_source_files_properties("${item}" PROPERTIES
-#         QT_QML_SOURCE_TYPENAME "${page_typename}"
-#     )
-# endforeach()
-# # rename config type names
-# foreach(item IN LISTS qml_config_pages)
-#     string(REGEX REPLACE
-#         "Views/Config/(.+)\\.qml" "Config\\1" page_typename
-#         "${item}"
-#     )
-#     # message(STATUS "${item} -> ${page_typename}")
-#     set_source_files_properties("${item}" PROPERTIES
-#         QT_QML_SOURCE_TYPENAME "${page_typename}"
-#     )
-# endforeach()
-
-# qt_add_qml_module(Mupen64RR_Views_Qt6
-#     URI "Mupen64"
-#     IMPORTS
-#         TARGET Mupen64RR_Views_Qt6_Actions
-#         TARGET Mupen64RR_Views_Qt6_Components
-#         TARGET Mupen64RR_Views_Qt6_Config
-#         TARGET Mupen64RR_Views_Qt6_Core
-#         TARGET Mupen64RR_Views_Qt6_Utils
-#         TARGET Mupen64RR_Views_Qt6_Views
-#     SOURCES
-#         "Main.cpp"
-# )
-
 # ASSETS
 # ===================================
 
@@ -155,14 +102,51 @@ set(fallback_ts_name "${PROJECT_NAME}_${QT_I18N_SOURCE_LANGUAGE}.ts")
 set(ts_dir "${CMAKE_CURRENT_SOURCE_DIR}/Translations")
 set(fallback_ts "${ts_dir}/${fallback_ts_name}")
 
-qt_collect_translation_source_targets(all_i18n_targets DIRECTORY "..")
+# Collects the project's own sources (those under src/) from the given targets.
+# Sources linked in from other targets (e.g. vendored headers) and generated files are left out.
+function(mupen64_collect_i18n_sources out_var)
+    set(src_dir "${PROJECT_SOURCE_DIR}/src")
+    set(result "")
+    foreach(target IN LISTS ARGN)
+        get_target_property(target_sources ${target} SOURCES)
+        get_target_property(target_dir ${target} SOURCE_DIR)
+        if(NOT target_sources)
+            continue()
+        endif()
+        foreach(source IN LISTS target_sources)
+            if(source MATCHES "\\$<")
+                continue()
+            endif()
+            cmake_path(ABSOLUTE_PATH source BASE_DIRECTORY "${target_dir}" NORMALIZE)
+            cmake_path(IS_PREFIX src_dir "${source}" NORMALIZE in_src)
+            if(in_src AND source MATCHES "\\.(cpp|hpp|h|qml|js)$")
+                list(APPEND result "${source}")
+            endif()
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES result)
+    set(${out_var} "${result}" PARENT_SCOPE)
+endfunction()
 
-qt_add_translations(Mupen64RR_Views_Qt6
-    TARGETS ${all_i18n_targets}
-    SOURCE_TARGETS ${all_i18n_targets}
-    TS_OUTPUT_DIRECTORY "${ts_dir}"
+qt_collect_translation_source_targets(all_i18n_targets DIRECTORY "..")
+mupen64_collect_i18n_sources(i18n_sources ${all_i18n_targets})
+
+# Sources only, not targets: lupdate follows #includes through a target's include paths, and vendored headers like
+# sol.hpp exhaust its memory. All translations are ID-based, so include paths aren't needed.
+qt_add_lupdate(
+    LUPDATE_TARGET "${PROJECT_NAME}_lupdate"
+    SOURCES ${i18n_sources}
     TS_FILES "${fallback_ts}"
-    IMMEDIATE_CALL
+)
+qt_add_lrelease(
+    LRELEASE_TARGET "${PROJECT_NAME}_lrelease"
+    TS_FILES "${fallback_ts}"
+    QM_FILES_OUTPUT_VARIABLE qm_files
+)
+qt_add_resources(Mupen64RR_Views_Qt6 "Mupen64RR_Views_Qt6_translations"
+    PREFIX "/i18n"
+    BASE "${CMAKE_CURRENT_BINARY_DIR}"
+    FILES ${qm_files}
 )
 
 add_custom_command(TARGET mupen64-rr_lupdate POST_BUILD

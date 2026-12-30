@@ -4,11 +4,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include <print>
-
+#include "Logging.hpp"
 #include "QtIconImageProvider.hpp"
 #include <Common/VersionNameHelpers.hpp>
-#include <Common.Views/App.hpp>
 
 #include <QApplication>
 #include <QDirIterator>
@@ -18,6 +16,15 @@
 #include <QtQml/QQmlExtensionPlugin>
 
 #include <QQuickStyle>
+#include <qbytearrayview.h>
+#include <qcoreapplication.h>
+#include <qguiapplication.h>
+#include <qhashfunctions.h>
+#include <qlatin1stringview.h>
+#include <qnamespace.h>
+#include <qobject.h>
+#include <qurl.h>
+#include <stdexcept>
 
 // Q_IMPORT_QML_PLUGIN(Mupen64ActionsPlugin)
 // Q_IMPORT_QML_PLUGIN(Mupen64ComponentsPlugin)
@@ -41,6 +48,15 @@ int main(int argc, char *argv[])
 {
     using namespace Qt::Literals;
 
+    QApplication::setOrganizationDomain(ORG_DOMAIN);
+    QApplication::setOrganizationName(ORG_NAME);
+    QApplication::setApplicationName(DESKTOP_FILE_NAME);
+    QApplication::setApplicationVersion(CURRENT_VERSION);
+    QApplication::setApplicationDisplayName(DISPLAY_NAME);
+
+    // Needs the names above for the log path; goes before QApplication to catch its messages.
+    Logging::init();
+
     // Force QtQuick.Controls MenuBar to use the native menu bar.
     QApplication::setAttribute(Qt::AA_DontUseNativeMenuBar);
 
@@ -49,11 +65,6 @@ int main(int argc, char *argv[])
     // is slightly bugged.
     // TODO: provide and package .desktop file for Linux.
     QApplication app(argc, argv);
-    QApplication::setOrganizationDomain(ORG_DOMAIN);
-    QApplication::setOrganizationName(ORG_NAME);
-    QApplication::setApplicationName(DESKTOP_FILE_NAME);
-    QApplication::setApplicationVersion(CURRENT_VERSION);
-    QApplication::setApplicationDisplayName(DISPLAY_NAME);
 
     // Load fallback translations first
     auto *fallbackTranslator = new QTranslator(&app);
@@ -78,7 +89,7 @@ int main(int argc, char *argv[])
     QObject::connect(
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
         [](const QUrl &url) {
-            std::println("objectCreationFailed: {}", url.toString().toStdString());
+            qCCritical(Logging::lcView) << "Failed to create QML object:" << url;
             QCoreApplication::exit(-1);
         },
         Qt::QueuedConnection);

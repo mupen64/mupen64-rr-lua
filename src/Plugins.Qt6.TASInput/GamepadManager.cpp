@@ -5,12 +5,21 @@
  */
 
 #include "GamepadManager.hpp"
+#include "Main.hpp"
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_joystick.h>
+#include <SDL3/SDL_stdinc.h>
 #include <algorithm>
 #include <cmath>
 
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_init.h>
+#include <cstdint>
+#include <qlogging.h>
+#include <qobject.h>
+
+using namespace BuiltinTAS::TASInput_Qt6;
 
 namespace
 {
@@ -32,7 +41,7 @@ TASGamepadManager::TASGamepadManager(QObject *parent) : QObject(parent)
     m_sdl_ready = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     if (!m_sdl_ready)
     {
-        qWarning() << "TASInput: failed to init SDL gamepad subsystem:" << SDL_GetError();
+        qCWarning(lcTASInput) << "TASInput: failed to init SDL gamepad subsystem:" << SDL_GetError();
         return;
     }
     SDL_SetJoystickEventsEnabled(false);
@@ -71,7 +80,7 @@ void TASGamepadManager::openGamepad()
         {
             const char *name = SDL_GetGamepadName(m_gamepad);
             m_device_name = name ? QString::fromUtf8(name) : QString();
-            qInfo() << "TASInput: using gamepad" << m_device_name;
+            qCInfo(lcTASInput) << "TASInput: using gamepad" << m_device_name;
             connectedChanged();
         }
     }

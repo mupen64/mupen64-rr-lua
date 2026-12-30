@@ -17,7 +17,7 @@ class WinVFWEncoder final : public Encoder
     std::optional<std::string> start(Params params) override;
     bool stop() override;
     bool append_video(uint8_t *image) override;
-    bool append_audio(uint8_t *audio, size_t length, uint8_t bitrate, uint32_t source_rate) override;
+    bool append_audio(std::span<const int16_t> pcm, uint32_t source_rate) override;
     std::string get_desired_extension() const override;
 
   private:
@@ -25,7 +25,6 @@ class WinVFWEncoder final : public Encoder
     static constexpr size_t max_pending_work_items = 128;
     static constexpr size_t max_pending_work_bytes = 64 * 1024 * 1024;
 
-    bool append_video_impl(uint8_t *image);
     bool save_options() const;
     bool load_options();
     bool stop_impl(bool fail_stop = true);
@@ -39,9 +38,6 @@ class WinVFWEncoder final : public Encoder
 
     size_t m_frame = 0;
     size_t m_sample = 0;
-    size_t m_video_frame = 0;
-    double m_audio_frame = 0;
-    size_t m_audio_samples = 0;
 
     BITMAPINFOHEADER m_info_hdr{};
     PAVIFILE m_avi_file{};

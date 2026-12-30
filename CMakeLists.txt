@@ -6,7 +6,7 @@ SPDX-License-Identifier: GPL-2.0-or-later
 
 cmake_minimum_required(VERSION 3.22.1 FATAL_ERROR)
 project(mupen64-rr
-    VERSION 1.5.0
+    VERSION 1.6.0
     DESCRIPTION "Powerful N64 TASing emulator with Lua scripting support"
     LANGUAGES C CXX
 )
@@ -14,9 +14,14 @@ project(mupen64-rr
 # Options
 # ===========================================
 
-# The dynarec only supports x86 and x86_64; building for any other
-# architecture (e.g. ARM64) errors out (see src/Core/CMakeLists.txt).
-set(MUPEN64RR_ENABLE_DYNAREC ON CACHE BOOL "If on, enables the dynamic recompiler.")
+# The dynarec only supports x86_64, other architectures always build without it.
+set(MUPEN64RR_ENABLE_DYNAREC ON CACHE BOOL "If on, enables the dynamic recompiler (x86_64 only).")
+# With Clang, the compile triplet determines the architecture instead of CMAKE_SYSTEM_PROCESSOR.
+if(MUPEN64RR_ENABLE_DYNAREC AND NOT (CMAKE_SIZEOF_VOID_P EQUAL 8
+    AND "${CMAKE_C_COMPILER_TARGET} ${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(amd64|x86_64)-| (AMD64|amd64|x86_64)$"))
+    message(STATUS "The dynamic recompiler only supports x86_64, building without it")
+    set(MUPEN64RR_ENABLE_DYNAREC OFF)
+endif()
 
 # The Windows view can, of course, only be compiled on Windows.
 # This is in place to allow future frontends to be written separately.
@@ -94,7 +99,6 @@ find_package(spdlog CONFIG REQUIRED)
 pkg_check_modules(speexdsp IMPORTED_TARGET GLOBAL "speexdsp")
 pkg_check_modules(libav IMPORTED_TARGET GLOBAL "libavformat" "libavcodec" "libavutil")
 pkg_check_modules(lz4 IMPORTED_TARGET GLOBAL "liblz4")
-pkg_check_modules(glew IMPORTED_TARGET GLOBAL "glew")
 
 # libsafec (required on most runtimes to support C11 Annex K)
 if(NOT WIN32)
@@ -122,8 +126,8 @@ endif()
 
 if(MUPEN64RR_BUILD_QT6)
     find_package(Qt6 CONFIG REQUIRED COMPONENTS
-        Core Gui Widgets
-        Qml Quick QuickControls2
+        Core Gui GuiPrivate Widgets
+        Qml Quick QuickControls2 CanvasPainter
         LinguistTools
     )
     qt_policy(SET QTP0001 NEW)
@@ -172,12 +176,21 @@ function(mupen64rr_copy_mingw_runtime target)
     string(REGEX REPLACE "-g\\+\\+.*$" "" _mingw_prefix "${_compiler_name}")
     set(_mingw_bindir "/usr/${_mingw_prefix}/bin")
 
+    set(_mingw_runtime_dlls
+        "${_mingw_bindir}/libstdc++-6.dll"
+        "${_mingw_bindir}/libwinpthread-1.dll"
+    )
+    foreach(_libgcc_name libgcc_s_seh-1.dll libgcc_s_dw2-1.dll libgcc_s_sjlj-1.dll)
+        if(EXISTS "${_mingw_bindir}/${_libgcc_name}")
+            list(PREPEND _mingw_runtime_dlls "${_mingw_bindir}/${_libgcc_name}")
+            break()
+        endif()
+    endforeach()
+
     add_custom_command(
         TARGET "${target}" POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${_mingw_bindir}/libgcc_s_seh-1.dll"
-        "${_mingw_bindir}/libstdc++-6.dll"
-        "${_mingw_bindir}/libwinpthread-1.dll"
+        ${_mingw_runtime_dlls}
         "$<TARGET_FILE_DIR:${target}>"
         VERBATIM
     )
@@ -246,11 +259,6 @@ include(Catch)
 # Avoid "lib" prefixes for plugins (e.g. libTASVideo.dll instead of TASVideo.dll).
 set(CMAKE_SHARED_MODULE_PREFIX "")
 
-# if(WIN32)
-#     # Use UTF-16 versions of functions
-#     add_compile_definitions(UNICODE _UNICODE)
-# endif()
-
 if(MSVC)
     # Include linker options to:
     # - disable Address-Space Layout Randomization (ASLR)
@@ -270,8 +278,7 @@ if(MSVC)
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i[346]86|x86_64|AMD64|amd64|x64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^GNU$|Clang$")
-    # Enable SSSE3 instructions where applicable
-    add_compile_options(-mssse3)
+    add_compile_options(-msse4.1)
 endif()
 
 # define _DEBUG for debug builds

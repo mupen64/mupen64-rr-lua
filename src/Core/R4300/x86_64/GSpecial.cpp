@@ -9,1180 +9,638 @@
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/RegCache.hpp>
+#include <cstdint>
+#include <utility>
 
-void gensll()
+namespace Core::Dynarec
 {
-#ifdef INTERPRET_SLL
-    gencallinterp((uintptr_t)SLL, 0);
-#else
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
+namespace x86 = asmjit::x86;
+namespace Inst = x86::Inst;
 
-    mov_reg32_reg32(rd, rt);
-    shl_reg32_imm8(rd, dst->f.r.sa);
-#endif
-}
-
-void gensrl()
+static void emit_capture_register_jump_target()
 {
-#ifdef INTERPRET_SRL
-    gencallinterp((uintptr_t)SRL, 0);
-#else
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd, rt);
-    shr_reg32_imm8(rd, dst->f.r.sa);
-#endif
-}
-
-void gensra()
-{
-#ifdef INTERPRET_SRA
-    gencallinterp((uintptr_t)SRA, 0);
-#else
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd, rt);
-    sar_reg32_imm8(rd, dst->f.r.sa);
-#endif
-}
-
-void gensllv()
-{
-#ifdef INTERPRET_SLLV
-    gencallinterp((uintptr_t)SLLV, 0);
-#else
-    int32_t rt, rd;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
-
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rd != ECX)
-    {
-        mov_reg32_reg32(rd, rt);
-        shl_reg32_cl(rd);
-    }
+    if (g_recomp.dst->f.r.rs == R4300::g_state.reg)
+        assembler().xor_(x86::r12d, x86::r12d);
     else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rt);
-        shl_reg32_cl(temp);
-        mov_reg32_reg32(rd, temp);
-    }
-#endif
+        mov_reg64_reg64(x86::r12, source_register(g_recomp.dst->f.r.rs));
 }
 
-void gensrlv()
+static void emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = false)
 {
-#ifdef INTERPRET_SRLV
-    gencallinterp((uintptr_t)SRLV, 0);
-#else
-    int32_t rt, rd;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
-
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rd != ECX)
+    auto &a = assembler();
+    const auto result = g_recomp.dst->f.r.rd;
+    if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
-        mov_reg32_reg32(rd, rt);
-        shr_reg32_cl(rd);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rt);
-        shr_reg32_cl(temp);
-        mov_reg32_reg32(rd, temp);
-    }
-#endif
-}
-
-void gensrav()
-{
-#ifdef INTERPRET_SRAV
-    gencallinterp((uintptr_t)SRAV, 0);
-#else
-    int32_t rt, rd;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
-
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rd != ECX)
-    {
-        mov_reg32_reg32(rd, rt);
-        sar_reg32_cl(rd);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rt);
-        sar_reg32_cl(temp);
-        mov_reg32_reg32(rd, temp);
-    }
-#endif
-}
-
-void genjr()
-{
-#ifdef INTERPRET_JR
-    gencallinterp((uintptr_t)JR, 1);
-#else
-    static uint32_t precomp_instr_size = sizeof(precomp_instr);
-    uintptr_t diff = (uintptr_t)(&dst->local_addr) - (uintptr_t)(dst);
-    uintptr_t diff_need = (uintptr_t)(&dst->reg_cache_infos.need_map) - (uintptr_t)(dst);
-    uintptr_t diff_wrap = (uintptr_t)(&dst->reg_cache_infos.jump_wrapper) - (uintptr_t)(dst);
-    uint32_t temp, temp2;
-
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
-    {
-        gencallinterp((uintptr_t)JR, 1);
+        const auto rd = result_register(result);
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.i.rs);
-    mov_memoffs32_eax((uint32_t *)&local_rs);
-
-    gendelayslot();
-
-    mov_eax_memoffs32((uint32_t *)&local_rs);
-    mov_memoffs32_eax((uint32_t *)&last_addr);
-
-    gencheck_interrupt_reg();
-
-    mov_eax_memoffs32((uint32_t *)&local_rs);
-    mov_reg32_reg32(EBX, EAX);
-    and_eax_imm32(0xFFFFF000);
-    cmp_eax_imm32(dst_block->start & 0xFFFFF000);
-    je_near_rj(0);
-    temp = code_length;
-
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
-
-    // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
-    // computation below (an out-of-page target would build a bogus local_addr and jump into
-    // uncompiled/zeroed code). Mirrors genj_out: leave the sequence after the call.
-    jmp_imm(0);
-    int32_t jr_skip = code_length - 4;
-
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
-
-    mov_reg32_reg32(EAX, EBX);
-    sub_eax_imm32(dst_block->start);
-    shr_reg32_imm8(EAX, 2);
-    mul_m32((uint32_t *)(&precomp_instr_size));
-
-    // x64: block/code are 64-bit pointers; the old x86 tail truncated them to 32 bits, so the
-    // computed target landed in a low non-executable address (crash). Compute full 64-bit targets.
-
-    // RDX = byte offset into block[] (32-bit mul zeroes the high half of RDX/RAX)
-    mov_reg32_reg32(EDX, EAX);
-
-    // EBX = block[index].need_map, loaded via a full 64-bit base
-    mov_reg64_imm64(ECX, (uintptr_t)dst_block->block + diff_need);
-    add_reg64_reg64(ECX, EDX);
-    mov_reg32_preg64(EBX, ECX);
-    cmp_reg32_imm32(EBX, 1);
-    jne_near_rj(16); // skip the need_map branch (10 + 3 + 3 = 16 bytes)
-
-    // need_map == 1: jump to block[index].jump_wrapper[0]
-    mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff_wrap); // 10
-    add_reg64_reg64(EAX, EDX);                                     // 3
-    jmp_reg64(EAX);                                                // 3
-
-    // need_map == 0: jump to block->code + block[index].local_addr
-    mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff); // 10
-    add_reg64_reg64(EAX, EDX);                                // 3  -> RAX = &block[index].local_addr
-    mov_reg64_preg64(EAX, EAX);                               // 3  -> RAX = local_addr
-    // Read dst_block->code at RUNTIME, not a baked imm64: the code buffer moves when it grows, so
-    // a captured base goes stale (jump into the abandoned pre-grow buffer). The field ADDRESS is stable.
-    mov_reg64_imm64(ECX, (uintptr_t)&dst_block->code); // 10 -> RCX = &block->code
-    mov_reg64_preg64(ECX, ECX);                        // 3  -> RCX = block->code (live)
-    add_reg64_reg64(EAX, ECX);                         // 3  -> RAX = code + local_addr
-    jmp_reg64(EAX);                                    // 3
-
-    rj_patch_near(jr_skip); // out-of-block path lands here (past the in-block jump)
-#endif
+    const x86::Gp rt = source_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = result_register(result);
+    const uint8_t sa = g_recomp.dst->f.r.sa & 31;
+    if (!sa)
+    {
+        a.movsxd(rd, rt.r32());
+        return;
+    }
+    mov_reg32_reg32(rd, rt);
+    a.emit(shift, rd.r32(), sa);
+    if (!always_non_negative) a.movsxd(rd, rd.r32());
 }
 
-void genjalr()
+void emit_sll()
 {
-#ifdef INTERPRET_JALR
-    gencallinterp((uintptr_t)JALR, 0);
-#else
-    static uint32_t precomp_instr_size = sizeof(precomp_instr);
-    uintptr_t diff = (uintptr_t)(&dst->local_addr) - (uintptr_t)(dst);
-    uintptr_t diff_need = (uintptr_t)(&dst->reg_cache_infos.need_map) - (uintptr_t)(dst);
-    uintptr_t diff_wrap = (uintptr_t)(&dst->reg_cache_infos.jump_wrapper) - (uintptr_t)(dst);
-    uint32_t temp, temp2;
+    emit_shift_imm32(Inst::kIdShl);
+}
 
-    if (((dst->addr & 0xFFF) == 0xFFC && (dst->addr < 0x80000000 || dst->addr >= 0xC0000000)) ||
-        !g_core->cfg->is_compiled_jump_enabled)
+void emit_srl()
+{
+    emit_shift_imm32(Inst::kIdShr, true);
+}
+
+void emit_sra()
+{
+    auto &a = assembler();
+    const auto result = g_recomp.dst->f.r.rd;
+    if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
-        gencallinterp((uintptr_t)JALR, 1);
+        const auto rd = result_register(result);
+        a.xor_(rd.r32(), rd.r32());
         return;
     }
 
-    free_all_registers();
-    simplify_access();
-    mov_eax_memoffs32((uint32_t *)dst->f.r.rs);
-    mov_memoffs32_eax((uint32_t *)&local_rs);
-
-    gendelayslot();
-
-    mov_m32_imm32((uint32_t *)(dst - 1)->f.r.rd, dst->addr + 4);
-    if ((dst->addr + 4) & 0x80000000)
-        mov_m32_imm32(((uint32_t *)(dst - 1)->f.r.rd) + 1, 0xFFFFFFFF);
-    else
-        mov_m32_imm32(((uint32_t *)(dst - 1)->f.r.rd) + 1, 0);
-
-    mov_eax_memoffs32((uint32_t *)&local_rs);
-    mov_memoffs32_eax((uint32_t *)&last_addr);
-
-    gencheck_interrupt_reg();
-
-    mov_eax_memoffs32((uint32_t *)&local_rs);
-    mov_reg32_reg32(EBX, EAX);
-    and_eax_imm32(0xFFFFF000);
-    cmp_eax_imm32(dst_block->start & 0xFFFFF000);
-    je_near_rj(0);
-    temp = code_length;
-
-    mov_m32_reg32(&jump_to_address, EBX);
-    mov_m64_imm64((void *)(&PC), (uintptr_t)(dst + 1));
-    mov_reg64_imm64(EAX, (uintptr_t)jump_to_func);
-    call_reg64(EAX);
-
-    // Out-of-block target: jump_to_func set up the deferred redirect. Skip the in-block address
-    // computation below (an out-of-page target would build a bogus local_addr and jump into
-    // uncompiled/zeroed code). Mirrors genj_out: leave the sequence after the call.
-    jmp_imm(0);
-    int32_t jr_skip = code_length - 4;
-
-    temp2 = code_length;
-    code_length = temp - 4;
-    put32(temp2 - temp);
-    code_length = temp2;
-
-    mov_reg32_reg32(EAX, EBX);
-    sub_eax_imm32(dst_block->start);
-    shr_reg32_imm8(EAX, 2);
-    mul_m32((uint32_t *)(&precomp_instr_size));
-
-    // x64: use full 64-bit bases for block[]/->code. The old 32-bit tail folded
-    // dst_block->block/->code into 32-bit adds, truncating the high half so the
-    // jump landed at a bogus low (non-executable) address. Mirror genjr.
-    mov_reg32_reg32(EDX, EAX); // RDX = byte offset into block[]
-
-    mov_reg64_imm64(ECX, (uintptr_t)dst_block->block + diff_need);
-    add_reg64_reg64(ECX, EDX);
-    mov_reg32_preg64(EBX, ECX);
-    cmp_reg32_imm32(EBX, 1);
-    jne_near_rj(16); // skip the need_map branch (10 + 3 + 3 = 16 bytes)
-
-    // need_map == 1: jump to block[index].jump_wrapper[0]
-    mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff_wrap); // 10
-    add_reg64_reg64(EAX, EDX);                                     // 3
-    jmp_reg64(EAX);                                                // 3
-
-    // need_map == 0: jump to block->code + block[index].local_addr
-    mov_reg64_imm64(EAX, (uintptr_t)dst_block->block + diff); // 10
-    add_reg64_reg64(EAX, EDX);                                // 3
-    mov_reg64_preg64(EAX, EAX);                               // 3
-    mov_reg64_imm64(ECX, (uintptr_t)&dst_block->code);        // 10
-    mov_reg64_preg64(ECX, ECX);                               // 3
-    add_reg64_reg64(EAX, ECX);                                // 3
-    jmp_reg64(EAX);                                           // 3
-
-    rj_patch_near(jr_skip); // out-of-block path lands here (past the in-block jump)
-#endif
+    const x86::Gp rt = source_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = result_register(result);
+    const uint8_t sa = g_recomp.dst->f.r.sa & 31;
+    if (!sa)
+    {
+        a.movsxd(rd, rt.r32());
+        return;
+    }
+    // VR4300 SRA shifts the full 64-bit source before sign-extending bit 31.
+    mov_reg64_reg64(x86::r8, rt);
+    a.sar(x86::r8, sa);
+    a.movsxd(rd, x86::r8d);
 }
 
-void gensyscall()
+// Shifts R8 by a guest register.
+static void emit_shift_var(asmjit::InstId shift, const x86::Gp &value)
 {
-#ifdef INTERPRET_SYSCALL
-    gencallinterp((uintptr_t)SYSCALL, 0);
-#else
-    free_all_registers();
-    simplify_access();
-    mov_m32_imm32(&core_Cause, 8 << 2);
-    gencallinterp((uintptr_t)exception_general, 0);
-#endif
+    auto &a = assembler();
+    const x86::Gp rs = source_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = source_register(g_recomp.dst->f.r.rt);
+    mov_reg64_reg64(x86::r8, rt);
+    // The shift amount has to be in CL, which can hold another guest register.
+    a.mov(x86::r9, x86::rcx);
+    mov_reg32_reg32(x86::rcx, rs);
+    a.emit(shift, value, x86::cl);
+    a.mov(x86::rcx, x86::r9);
 }
 
-void gensync()
+static void emit_shift_var32(asmjit::InstId shift)
+{
+    emit_shift_var(shift, x86::r8d);
+    assembler().movsxd(result_register(g_recomp.dst->f.r.rd), x86::r8d);
+}
+
+static void emit_shift_var64(asmjit::InstId shift)
+{
+    emit_shift_var(shift, x86::r8);
+    mov_reg64_reg64(result_register(g_recomp.dst->f.r.rd), x86::r8);
+}
+
+void emit_sllv()
+{
+    emit_shift_var32(Inst::kIdShl);
+}
+
+void emit_srlv()
+{
+    emit_shift_var32(Inst::kIdShr);
+}
+
+void emit_srav()
+{
+    auto &a = assembler();
+    // VR4300 SRAV shifts the full 64-bit source by (rs & 31) before sign-extending bit 31.
+    const x86::Gp rs = source_register(g_recomp.dst->f.r.rs);
+    const x86::Gp rt = source_register(g_recomp.dst->f.r.rt);
+    mov_reg64_reg64(x86::r8, rt);
+    a.mov(x86::r9, x86::rcx);
+    mov_reg32_reg32(x86::rcx, rs);
+    a.and_(x86::ecx, 0x1F);
+    a.sar(x86::r8, x86::cl);
+    a.mov(x86::rcx, x86::r9);
+    a.movsxd(result_register(g_recomp.dst->f.r.rd), x86::r8d);
+}
+
+void emit_jr()
+{
+    if (!can_compile_jump())
+    {
+        emit_interpreter_call((uintptr_t)R4300::JR, 1);
+        return;
+    }
+
+    const bool returns_via_ra = g_recomp.dst->f.r.rs == &R4300::g_state.reg[31];
+    emit_capture_register_jump_target();
+
+    emit_delay_slot();
+    mov_reg32_reg32(x86::rbx, x86::r12);
+
+    emit_register_jump(returns_via_ra);
+}
+
+void emit_jalr()
+{
+    if (!can_compile_jump())
+    {
+        emit_interpreter_call((uintptr_t)R4300::JALR, 1);
+        return;
+    }
+
+    emit_capture_register_jump_target();
+
+    if (auto *link = g_recomp.dst->f.r.rd; link != R4300::g_state.reg)
+    {
+        mov_reg64_imm32(result_register(link), static_cast<int32_t>(g_recomp.dst->addr + 8));
+        commit_results();
+    }
+    emit_delay_slot();
+    mov_reg32_reg32(x86::rbx, x86::r12);
+
+    emit_register_jump(false);
+}
+
+void emit_syscall()
+{
+    emit_interpreter_call((uintptr_t)R4300::SYSCALL, 0);
+}
+
+void emit_sync()
 {
 #ifdef LUA_BREAKPOINTSYNC_DYNA
 
 #endif
 }
 
-void genmfhi()
+void emit_mfhi()
 {
-#ifdef INTERPRET_MFHI
-    gencallinterp((uintptr_t)MFHI, 0);
-#else
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-    int32_t hi1 = allocate_64_register1((uintptr_t)&hi);
-    int32_t hi2 = allocate_64_register2((uintptr_t)&hi);
-
-    mov_reg32_reg32(rd1, hi1);
-    mov_reg32_reg32(rd2, hi2);
-#endif
+    const x86::Gp hi = source_register(&R4300::g_state.hi);
+    const x86::Gp rd = result_register(g_recomp.dst->f.r.rd);
+    mov_reg64_reg64(rd, hi);
 }
 
-void genmthi()
+void emit_mthi()
 {
-#ifdef INTERPRET_MTHI
-    gencallinterp((uintptr_t)MTHI, 0);
-#else
-    int32_t hi1 = allocate_64_register1_w((uintptr_t)&hi);
-    int32_t hi2 = allocate_64_register2_w((uintptr_t)&hi);
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-
-    mov_reg32_reg32(hi1, rs1);
-    mov_reg32_reg32(hi2, rs2);
-#endif
+    const x86::Gp rs = source_register(g_recomp.dst->f.r.rs);
+    const x86::Gp hi = result_register(&R4300::g_state.hi);
+    mov_reg64_reg64(hi, rs);
 }
 
-void genmflo()
+void emit_mflo()
 {
-#ifdef INTERPRET_MFLO
-    gencallinterp((uintptr_t)MFLO, 0);
-#else
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-    int32_t lo1 = allocate_64_register1((uintptr_t)&lo);
-    int32_t lo2 = allocate_64_register2((uintptr_t)&lo);
-
-    mov_reg32_reg32(rd1, lo1);
-    mov_reg32_reg32(rd2, lo2);
-#endif
+    const x86::Gp lo = source_register(&R4300::g_state.lo);
+    const x86::Gp rd = result_register(g_recomp.dst->f.r.rd);
+    mov_reg64_reg64(rd, lo);
 }
 
-void genmtlo()
+void emit_mtlo()
 {
-#ifdef INTERPRET_MTLO
-    gencallinterp((uintptr_t)MTLO, 0);
-#else
-    int32_t lo1 = allocate_64_register1_w((uintptr_t)&lo);
-    int32_t lo2 = allocate_64_register2_w((uintptr_t)&lo);
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-
-    mov_reg32_reg32(lo1, rs1);
-    mov_reg32_reg32(lo2, rs2);
-#endif
+    const x86::Gp rs = source_register(g_recomp.dst->f.r.rs);
+    const x86::Gp lo = result_register(&R4300::g_state.lo);
+    mov_reg64_reg64(lo, rs);
 }
 
-void gendsllv()
+void emit_dsllv()
 {
-#ifdef INTERPRET_DSLLV
-    gencallinterp((uintptr_t)DSLLV, 0);
-#else
-    int32_t rt1, rt2, rd1, rd2;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
+    emit_shift_var64(Inst::kIdShl);
+}
 
-    rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
+void emit_dsrlv()
+{
+    emit_shift_var64(Inst::kIdShr);
+}
 
-    if (rd1 != ECX && rd2 != ECX)
+void emit_dsrav()
+{
+    emit_shift_var64(Inst::kIdSar);
+}
+
+// Clobbers R10.
+static void emit_word_product()
+{
+    auto &a = assembler();
+    a.movsxd(result_register(&R4300::g_state.lo), x86::r10d);
+    a.sar(x86::r10, 32);
+    mov_reg64_reg64(result_register(&R4300::g_state.hi), x86::r10);
+}
+
+void emit_mult()
+{
+    // See R4300::mult_word.
+    auto &a = assembler();
+    mov_reg64_reg64(x86::r10, source_register(g_recomp.dst->f.r.rt));
+    a.shl(x86::r10, 29);
+    a.sar(x86::r10, 29);
+    a.imul(x86::r10, source_register(g_recomp.dst->f.r.rs));
+    emit_word_product();
+}
+
+void emit_multu()
+{
+    mov_reg32_reg32(x86::r10, source_register(g_recomp.dst->f.r.rs));
+    mov_reg32_reg32(x86::r9, source_register(g_recomp.dst->f.r.rt));
+    assembler().imul(x86::r10, x86::r9);
+    emit_word_product();
+}
+
+// Runs code that needs RAX and RDX, which can hold other guest registers. Gives it rs in R10 and rt in R11, and expects
+// LO in RAX and HI in RDX.
+template <typename Emit> static void emit_with_rax_rdx(const Emit &emit_operation)
+{
+    auto &a = assembler();
+    const x86::Gp lo = result_register(&R4300::g_state.lo);
+    const x86::Gp hi = result_register(&R4300::g_state.hi);
+    mov_reg64_reg64(x86::r10, source_register(g_recomp.dst->f.r.rs));
+    mov_reg64_reg64(x86::r11, source_register(g_recomp.dst->f.r.rt));
+    a.mov(x86::r8, x86::rax);
+    a.mov(x86::r9, x86::rdx);
+    emit_operation();
+    a.mov(x86::r10, x86::rax);
+    a.mov(x86::r11, x86::rdx);
+    a.mov(x86::rax, x86::r8);
+    a.mov(x86::rdx, x86::r9);
+    a.mov(lo, x86::r10);
+    a.mov(hi, x86::r11);
+}
+
+static void emit_div32(bool is_signed)
+{
+    emit_with_rax_rdx([&] {
+        auto &a = assembler();
+        a.test(x86::r11d, x86::r11d);
+        const auto nonzero = code_label();
+        a.short_().jne(nonzero);
+        mov_reg32_reg32(x86::rdx, x86::r10);
+        a.mov(x86::eax, -1);
+        if (is_signed)
+        {
+            a.test(x86::edx, x86::edx);
+            const auto pos = code_label();
+            a.short_().jns(pos);
+            a.mov(x86::eax, 1);
+            bind(pos);
+        }
+        const auto extend = code_label();
+        a.short_().jmp(extend);
+        bind(nonzero);
+        mov_reg32_reg32(x86::rax, x86::r10);
+        if (is_signed)
+        {
+            // IDIV faults for INT32_MIN / -1. NEG gives the wrapping word result.
+            a.cmp(x86::r11d, -1);
+            const auto divide = code_label();
+            a.short_().jne(divide);
+            a.neg(x86::eax);
+            a.xor_(x86::edx, x86::edx);
+            a.short_().jmp(extend);
+            bind(divide);
+            a.cdq();
+            a.idiv(x86::r11d);
+        }
+        else
+        {
+            a.xor_(x86::edx, x86::edx);
+            a.div(x86::r11d);
+        }
+        bind(extend);
+        a.movsxd(x86::rax, x86::eax);
+        a.movsxd(x86::rdx, x86::edx);
+    });
+}
+
+void emit_div()
+{
+    emit_div32(true);
+}
+
+void emit_divu()
+{
+    emit_div32(false);
+}
+
+void emit_dmultu()
+{
+    emit_with_rax_rdx([] {
+        assembler().mov(x86::rax, x86::r10);
+        assembler().mul(x86::r11);
+    });
+}
+
+static void emit_add32()
+{
+    auto &a = assembler();
+    auto *rs = g_recomp.dst->f.r.rs;
+    auto *rt = g_recomp.dst->f.r.rt;
+    const auto result = g_recomp.dst->f.r.rd;
+    if (result == R4300::g_state.reg) return;
+    if (rs == R4300::g_state.reg || rt == R4300::g_state.reg)
     {
-        mov_reg32_reg32(rd1, rt1);
-        mov_reg32_reg32(rd2, rt2);
-        shld_reg32_reg32_cl(rd2, rd1);
-        shl_reg32_cl(rd1);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd2, rd1); // 2
-        xor_reg32_reg32(rd1, rd1); // 2
+        auto *source = rs == R4300::g_state.reg ? rt : rs;
+        if (source == R4300::g_state.reg)
+        {
+            const auto rd = result_register(result);
+            a.xor_(rd.r32(), rd.r32());
+        }
+        else
+        {
+            const auto input = source_register(source);
+            a.movsxd(result_register(result), input.r32());
+        }
+        return;
+    }
+
+    const auto left = source_register(rs);
+    const auto right = source_register(rt);
+    const auto rd = result_register(result);
+    if (rd == left)
+        a.add(rd.r32(), right.r32());
+    else if (rd == right)
+        a.add(rd.r32(), left.r32());
+    else
+        a.lea(rd.r32(), x86::ptr(left, right));
+    a.movsxd(rd, rd.r32());
+}
+
+void emit_add()
+{
+    emit_trapping_alu_reg(Inst::kIdAdd, false);
+}
+
+void emit_addu()
+{
+    emit_add32();
+}
+
+static void emit_sub32()
+{
+    auto &a = assembler();
+    auto *rs = g_recomp.dst->f.r.rs;
+    auto *rt = g_recomp.dst->f.r.rt;
+    const auto result = g_recomp.dst->f.r.rd;
+    if (result == R4300::g_state.reg) return;
+    if (rs == rt)
+    {
+        const auto rd = result_register(result);
+        a.xor_(rd.r32(), rd.r32());
+        return;
+    }
+
+    if (rt == R4300::g_state.reg)
+    {
+        const auto left = source_register(rs);
+        a.movsxd(result_register(result), left.r32());
+        return;
+    }
+
+    const auto right = source_register(rt);
+    if (rs == R4300::g_state.reg)
+    {
+        const auto rd = result_register(result);
+        mov_reg32_reg32(rd, right);
+        a.neg(rd.r32());
+        a.movsxd(rd, rd.r32());
+        return;
+    }
+
+    const auto left = source_register(rs);
+    const auto rd = result_register(result);
+    const x86::Gp output = rd == right ? x86::Gp(x86::r10) : rd;
+    mov_reg32_reg32(output, left);
+    a.sub(output.r32(), right.r32());
+    a.movsxd(rd, output.r32());
+}
+
+enum class Alu64
+{
+    Add,
+    Subtract,
+    And,
+    Or,
+    Xor,
+    Nor,
+};
+
+template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
+{
+    auto &a = assembler();
+    auto *left = g_recomp.dst->f.r.rs;
+    auto *right = g_recomp.dst->f.r.rt;
+    auto *result = g_recomp.dst->f.r.rd;
+
+    if constexpr (op != Alu64::Subtract)
+    {
+        // Keep the destination on the left for two-operand instructions.
+        if (right == result || left == R4300::g_state.reg) std::swap(left, right);
+    }
+
+    if ((left == R4300::g_state.reg && right == R4300::g_state.reg) ||
+        (op == Alu64::And && right == R4300::g_state.reg) ||
+        ((op == Alu64::Subtract || op == Alu64::Xor) && left == right))
+    {
+        mov_reg64_imm32(result_register(result), op == Alu64::Nor ? -1 : 0);
+        return;
+    }
+
+    if (left == R4300::g_state.reg) // Only 0 - rt remains.
+    {
+        const auto rt = source_register(right);
+        const auto rd = result_register(result);
+        mov_reg64_reg64(rd, rt);
+        a.neg(rd);
+        return;
+    }
+
+    const auto rs = source_register(left);
+    if (right == R4300::g_state.reg || (left == right && op != Alu64::Add))
+    {
+        const auto rd = result_register(result);
+        mov_reg64_reg64(rd, rs);
+        if constexpr (op == Alu64::Nor) a.not_(rd);
+        return;
+    }
+
+    const auto rt = source_register(right);
+    const auto rd = result_register(result);
+    if (op == Alu64::Add && rd != rs)
+        a.lea(rd, x86::ptr(rs, rt));
+    else if (op == Alu64::Subtract && rd == rt)
+    {
+        a.neg(rd);
+        a.add(rd, rs);
     }
     else
     {
-        int32_t temp1, temp2;
-        force_32(ECX);
-        temp1 = lru_register();
-        temp2 = lru_register_exc1(temp1);
-        free_register(temp1);
-        free_register(temp2);
-
-        mov_reg32_reg32(temp1, rt1);
-        mov_reg32_reg32(temp2, rt2);
-        shld_reg32_reg32_cl(temp2, temp1);
-        shl_reg32_cl(temp1);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp2, temp1); // 2
-        xor_reg32_reg32(temp1, temp1); // 2
-
-        mov_reg32_reg32(rd1, temp1);
-        mov_reg32_reg32(rd2, temp2);
+        mov_reg64_reg64(rd, rs);
+        a.emit(instruction, rd, rt);
     }
-#endif
+    if constexpr (op == Alu64::Nor) a.not_(rd);
 }
 
-void gendsrlv()
+void emit_sub()
 {
-#ifdef INTERPRET_DSRLV
-    gencallinterp((uintptr_t)DSRLV, 0);
-#else
-    int32_t rt1, rt2, rd1, rd2;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
-
-    rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rd1 != ECX && rd2 != ECX)
-    {
-        mov_reg32_reg32(rd1, rt1);
-        mov_reg32_reg32(rd2, rt2);
-        shrd_reg32_reg32_cl(rd1, rd2);
-        shr_reg32_cl(rd2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(rd1, rd2); // 2
-        xor_reg32_reg32(rd2, rd2); // 2
-    }
-    else
-    {
-        int32_t temp1, temp2;
-        force_32(ECX);
-        temp1 = lru_register();
-        temp2 = lru_register_exc1(temp1);
-        free_register(temp1);
-        free_register(temp2);
-
-        mov_reg32_reg32(temp1, rt1);
-        mov_reg32_reg32(temp2, rt2);
-        shrd_reg32_reg32_cl(temp1, temp2);
-        shr_reg32_cl(temp2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(4);
-        mov_reg32_reg32(temp1, temp2); // 2
-        xor_reg32_reg32(temp2, temp2); // 2
-
-        mov_reg32_reg32(rd1, temp1);
-        mov_reg32_reg32(rd2, temp2);
-    }
-#endif
+    emit_trapping_alu_reg(Inst::kIdSub, false);
 }
 
-void gendsrav()
+void emit_subu()
 {
-#ifdef INTERPRET_DSRAV
-    gencallinterp((uintptr_t)DSRAV, 0);
-#else
-    int32_t rt1, rt2, rd1, rd2;
-    allocate_register_manually(ECX, (uintptr_t)dst->f.r.rs);
-
-    rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rd1 != ECX && rd2 != ECX)
-    {
-        mov_reg32_reg32(rd1, rt1);
-        mov_reg32_reg32(rd2, rt2);
-        shrd_reg32_reg32_cl(rd1, rd2);
-        sar_reg32_cl(rd2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(rd1, rd2); // 2
-        sar_reg32_imm8(rd2, 31);   // 3
-    }
-    else
-    {
-        int32_t temp1, temp2;
-        force_32(ECX);
-        temp1 = lru_register();
-        temp2 = lru_register_exc1(temp1);
-        free_register(temp1);
-        free_register(temp2);
-
-        mov_reg32_reg32(temp1, rt1);
-        mov_reg32_reg32(temp2, rt2);
-        shrd_reg32_reg32_cl(temp1, temp2);
-        sar_reg32_cl(temp2);
-        test_reg32_imm32(ECX, 0x20);
-        je_rj(5);
-        mov_reg32_reg32(temp1, temp2); // 2
-        sar_reg32_imm8(temp2, 31);     // 3
-
-        mov_reg32_reg32(rd1, temp1);
-        mov_reg32_reg32(rd2, temp2);
-    }
-#endif
+    emit_sub32();
 }
 
-void genmult()
+void emit_and()
 {
-#ifdef INTERPRET_MULT
-    gencallinterp((uintptr_t)MULT, 0);
-#else
-    int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    mov_reg32_reg32(EAX, rs);
-    imul_reg32(rt);
-#endif
+    gen_alu64<Alu64::And>(Inst::kIdAnd);
 }
 
-void genmultu()
+void emit_or()
 {
-#ifdef INTERPRET_MULTU
-    gencallinterp((uintptr_t)MULTU, 0);
-#else
-    int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    mov_reg32_reg32(EAX, rs);
-    mul_reg32(rt);
-#endif
+    gen_alu64<Alu64::Or>(Inst::kIdOr);
 }
 
-void gendiv()
+void emit_xor()
 {
-#ifdef INTERPRET_DIV
-    gencallinterp((uintptr_t)DIV, 0);
-#else
-    int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    cmp_reg32_imm32(rt, 0);
-    je_rj((rs == EAX ? 0 : 2) + 1 + 2);
-    mov_reg32_reg32(EAX, rs); // 0 or 2
-    cdq();                    // 1
-    idiv_reg32(rt);           // 2
-#endif
+    gen_alu64<Alu64::Xor>(Inst::kIdXor);
 }
 
-void gendivu()
+void emit_nor()
 {
-#ifdef INTERPRET_DIVU
-    gencallinterp((uintptr_t)DIVU, 0);
-#else
-    int32_t rs, rt;
-    allocate_register_manually_w(EAX, (uintptr_t)&lo, 0);
-    allocate_register_manually_w(EDX, (uintptr_t)&hi, 0);
-    rs = allocate_register((uintptr_t)dst->f.r.rs);
-    rt = allocate_register((uintptr_t)dst->f.r.rt);
-    cmp_reg32_imm32(rt, 0);
-    je_rj((rs == EAX ? 0 : 2) + 2 + 2);
-    mov_reg32_reg32(EAX, rs);  // 0 or 2
-    xor_reg32_reg32(EDX, EDX); // 2
-    div_reg32(rt);             // 2
-#endif
+    gen_alu64<Alu64::Nor>(Inst::kIdOr);
 }
 
-void gendmult()
+static void emit_slt_reg(x86::CondCode condition)
 {
-    gencallinterp((uintptr_t)DMULT, 0);
-}
-
-void gendmultu()
-{
-#ifdef INTERPRET_DMULTU
-    gencallinterp((uintptr_t)DMULTU, 0);
-#else
-    free_all_registers();
-    simplify_access();
-
-    mov_eax_memoffs32((uint32_t *)dst->f.r.rs);
-    mul_m32((uint32_t *)dst->f.r.rt); // EDX:EAX = temp1
-    mov_memoffs32_eax((uint32_t *)(&lo));
-
-    mov_reg32_reg32(EBX, EDX); // EBX = temp1>>32
-    mov_eax_memoffs32((uint32_t *)dst->f.r.rs);
-    mul_m32((uint32_t *)(dst->f.r.rt) + 1);
-    add_reg32_reg32(EBX, EAX);
-    adc_reg32_imm32(EDX, 0);
-    mov_reg32_reg32(ECX, EDX); // ECX:EBX = temp2
-
-    mov_eax_memoffs32((uint32_t *)(dst->f.r.rs) + 1);
-    mul_m32((uint32_t *)dst->f.r.rt); // EDX:EAX = temp3
-
-    add_reg32_reg32(EBX, EAX);
-    adc_reg32_imm32(ECX, 0); // ECX:EBX = result2
-    mov_m32_reg32((uint32_t *)(&lo) + 1, EBX);
-
-    mov_reg32_reg32(ESI, EDX); // ESI = temp3>>32
-    mov_eax_memoffs32((uint32_t *)(dst->f.r.rs) + 1);
-    mul_m32((uint32_t *)(dst->f.r.rt) + 1);
-    add_reg32_reg32(EAX, ESI);
-    adc_reg32_imm32(EDX, 0); // EDX:EAX = temp4
-
-    add_reg32_reg32(EAX, ECX);
-    adc_reg32_imm32(EDX, 0); // EDX:EAX = result3
-    mov_memoffs32_eax((uint32_t *)(&hi));
-    mov_m32_reg32((uint32_t *)(&hi) + 1, EDX);
-#endif
-}
-
-void genddiv()
-{
-    gencallinterp((uintptr_t)DDIV, 0);
-}
-
-void genddivu()
-{
-    gencallinterp((uintptr_t)DDIVU, 0);
-}
-
-void genadd()
-{
-#ifdef INTERPRET_ADD
-    gencallinterp((uintptr_t)ADD, 0);
-#else
-    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rt != rd && rs != rd)
+    auto &a = assembler();
+    auto *rs = g_recomp.dst->f.r.rs;
+    auto *rt = g_recomp.dst->f.r.rt;
+    const auto result = g_recomp.dst->f.r.rd;
+    if (rs == rt)
     {
-        mov_reg32_reg32(rd, rs);
-        add_reg32_reg32(rd, rt);
+        const auto rd = result_register(result);
+        a.xor_(rd.r32(), rd.r32());
+        return;
     }
-    else
+
+    if (rt == R4300::g_state.reg)
     {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs);
-        add_reg32_reg32(temp, rt);
-        mov_reg32_reg32(rd, temp);
+        if (condition == x86::CondCode::kUnsignedLT)
+        {
+            const auto rd_reg = result_register(result);
+            a.xor_(rd_reg.r32(), rd_reg.r32()); // unsigned x < 0 is always false
+            return;
+        }
+        const auto rs_reg = source_register(rs);
+        const auto rd_reg = result_register(result);
+        a.test(rs_reg, rs_reg);
+        set_reg32_cc(rd_reg, x86::CondCode::kSignedLT);
+        return;
     }
-#endif
+    if (rs == R4300::g_state.reg)
+    {
+        const auto rt_reg = source_register(rt);
+        const auto rd_reg = result_register(result);
+        a.test(rt_reg, rt_reg);
+        set_reg32_cc(
+            rd_reg, condition == x86::CondCode::kSignedLT ? x86::CondCode::kSignedGT : x86::CondCode::kNotEqual);
+        return;
+    }
+
+    const auto rs_reg = source_register(rs);
+    const auto rt_reg = source_register(rt);
+    const auto rd_reg = result_register(result);
+    a.cmp(rs_reg, rt_reg);
+    set_reg32_cc(rd_reg, condition);
 }
 
-void genaddu()
+void emit_slt()
 {
-#ifdef INTERPRET_ADDU
-    gencallinterp((uintptr_t)ADDU, 0);
-#else
-    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rt != rd && rs != rd)
-    {
-        mov_reg32_reg32(rd, rs);
-        add_reg32_reg32(rd, rt);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs);
-        add_reg32_reg32(temp, rt);
-        mov_reg32_reg32(rd, temp);
-    }
-#endif
+    emit_slt_reg(x86::CondCode::kSignedLT);
 }
 
-void gensub()
+void emit_sltu()
 {
-#ifdef INTERPRET_SUB
-    gencallinterp((uintptr_t)SUB, 0);
-#else
-    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rt != rd && rs != rd)
-    {
-        mov_reg32_reg32(rd, rs);
-        sub_reg32_reg32(rd, rt);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs);
-        sub_reg32_reg32(temp, rt);
-        mov_reg32_reg32(rd, temp);
-    }
-#endif
+    emit_slt_reg(x86::CondCode::kUnsignedLT);
 }
 
-void gensubu()
+void emit_dadd()
 {
-#ifdef INTERPRET_SUBU
-    gencallinterp((uintptr_t)SUBU, 0);
-#else
-    int32_t rs = allocate_register((uintptr_t)dst->f.r.rs);
-    int32_t rt = allocate_register((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    if (rt != rd && rs != rd)
-    {
-        mov_reg32_reg32(rd, rs);
-        sub_reg32_reg32(rd, rt);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs);
-        sub_reg32_reg32(temp, rt);
-        mov_reg32_reg32(rd, temp);
-    }
-#endif
+    emit_trapping_alu_reg(Inst::kIdAdd, true);
 }
 
-void genand()
+void emit_daddu()
 {
-#ifdef INTERPRET_AND
-    gencallinterp((uintptr_t)AND, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        and_reg32_reg32(rd1, rt1);
-        and_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        and_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        and_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    gen_alu64<Alu64::Add>(Inst::kIdAdd);
 }
 
-void genor()
+void emit_dsub()
 {
-#ifdef INTERPRET_OR
-    gencallinterp((uintptr_t)OR, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        or_reg32_reg32(rd1, rt1);
-        or_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        or_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        or_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    emit_trapping_alu_reg(Inst::kIdSub, true);
 }
 
-void genxor()
+void emit_dsubu()
 {
-#ifdef INTERPRET_XOR
-    gencallinterp((uintptr_t)XOR, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        xor_reg32_reg32(rd1, rt1);
-        xor_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        xor_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        xor_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    gen_alu64<Alu64::Subtract>(Inst::kIdSub);
 }
 
-void gennor()
+static void emit_shift_imm64(asmjit::InstId shift, uint8_t extra_shift)
 {
-#ifdef INTERPRET_NOR
-    gencallinterp((uintptr_t)NOR, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
+    auto &a = assembler();
+    const auto result = g_recomp.dst->f.r.rd;
+    if (g_recomp.dst->f.r.rt == R4300::g_state.reg)
     {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        or_reg32_reg32(rd1, rt1);
-        or_reg32_reg32(rd2, rt2);
-        not_reg32(rd1);
-        not_reg32(rd2);
+        const x86::Gp rd = result_register(result);
+        a.xor_(rd.r32(), rd.r32());
+        return;
     }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        or_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        or_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-        not_reg32(rd1);
-        not_reg32(rd2);
-    }
-#endif
+
+    const x86::Gp rt = source_register(g_recomp.dst->f.r.rt);
+    const x86::Gp rd = result_register(result);
+    mov_reg64_reg64(rd, rt);
+    const uint8_t sa = static_cast<uint8_t>((g_recomp.dst->f.r.sa & 31) + extra_shift);
+    if (sa) a.emit(shift, rd, sa);
 }
 
-void genslt()
+void emit_dsll()
 {
-#ifdef INTERPRET_SLT
-    gencallinterp((uintptr_t)SLT, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    cmp_reg32_reg32(rs2, rt2);
-    jl_rj(13);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jl_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
-#endif
+    emit_shift_imm64(Inst::kIdShl, 0);
 }
 
-void gensltu()
+void emit_dsrl()
 {
-#ifdef INTERPRET_SLTU
-    gencallinterp((uintptr_t)SLTU, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    cmp_reg32_reg32(rs2, rt2);
-    jb_rj(13);
-    jne_rj(4);                 // 2
-    cmp_reg32_reg32(rs1, rt1); // 2
-    jb_rj(7);                  // 2
-    mov_reg32_imm32(rd, 0);    // 5
-    jmp_imm_short(5);          // 2
-    mov_reg32_imm32(rd, 1);    // 5
-#endif
+    emit_shift_imm64(Inst::kIdShr, 0);
 }
 
-void gendadd()
+void emit_dsra()
 {
-#ifdef INTERPRET_DADD
-    gencallinterp((uintptr_t)DADD, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        add_reg32_reg32(rd1, rt1);
-        adc_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        add_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        adc_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    emit_shift_imm64(Inst::kIdSar, 0);
 }
 
-void gendaddu()
+void emit_dsll32()
 {
-#ifdef INTERPRET_DADDU
-    gencallinterp((uintptr_t)DADDU, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        add_reg32_reg32(rd1, rt1);
-        adc_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        add_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        adc_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    emit_shift_imm64(Inst::kIdShl, 32);
 }
 
-void gendsub()
+void emit_dsrl32()
 {
-#ifdef INTERPRET_DSUB
-    gencallinterp((uintptr_t)DSUB, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        sub_reg32_reg32(rd1, rt1);
-        sbb_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        sub_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        sbb_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    emit_shift_imm64(Inst::kIdShr, 32);
 }
 
-void gendsubu()
+void emit_dsra32()
 {
-#ifdef INTERPRET_DSUBU
-    gencallinterp((uintptr_t)DSUBU, 0);
-#else
-    int32_t rs1 = allocate_64_register1((uintptr_t)dst->f.r.rs);
-    int32_t rs2 = allocate_64_register2((uintptr_t)dst->f.r.rs);
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    if (rt1 != rd1 && rs1 != rd1)
-    {
-        mov_reg32_reg32(rd1, rs1);
-        mov_reg32_reg32(rd2, rs2);
-        sub_reg32_reg32(rd1, rt1);
-        sbb_reg32_reg32(rd2, rt2);
-    }
-    else
-    {
-        int32_t temp = lru_register();
-        free_register(temp);
-        mov_reg32_reg32(temp, rs1);
-        sub_reg32_reg32(temp, rt1);
-        mov_reg32_reg32(rd1, temp);
-        mov_reg32_reg32(temp, rs2);
-        sbb_reg32_reg32(temp, rt2);
-        mov_reg32_reg32(rd2, temp);
-    }
-#endif
+    emit_shift_imm64(Inst::kIdSar, 32);
 }
-
-void genteq()
-{
-    gencallinterp((uintptr_t)TEQ, 0);
-}
-
-void gendsll()
-{
-#ifdef INTERPRET_DSLL
-    gencallinterp((uintptr_t)DSLL, 0);
-#else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd1, rt1);
-    mov_reg32_reg32(rd2, rt2);
-    shld_reg32_reg32_imm8(rd2, rd1, dst->f.r.sa);
-    shl_reg32_imm8(rd1, dst->f.r.sa);
-    if (dst->f.r.sa & 0x20)
-    {
-        mov_reg32_reg32(rd2, rd1);
-        xor_reg32_reg32(rd1, rd1);
-    }
-#endif
-}
-
-void gendsrl()
-{
-#ifdef INTERPRET_DSRL
-    gencallinterp((uintptr_t)DSRL, 0);
-#else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd1, rt1);
-    mov_reg32_reg32(rd2, rt2);
-    shrd_reg32_reg32_imm8(rd1, rd2, dst->f.r.sa);
-    shr_reg32_imm8(rd2, dst->f.r.sa);
-    if (dst->f.r.sa & 0x20)
-    {
-        mov_reg32_reg32(rd1, rd2);
-        xor_reg32_reg32(rd2, rd2);
-    }
-#endif
-}
-
-void gendsra()
-{
-#ifdef INTERPRET_DSRA
-    gencallinterp((uintptr_t)DSRA, 0);
-#else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd1, rt1);
-    mov_reg32_reg32(rd2, rt2);
-    shrd_reg32_reg32_imm8(rd1, rd2, dst->f.r.sa);
-    sar_reg32_imm8(rd2, dst->f.r.sa);
-    if (dst->f.r.sa & 0x20)
-    {
-        mov_reg32_reg32(rd1, rd2);
-        sar_reg32_imm8(rd2, 31);
-    }
-#endif
-}
-
-void gendsll32()
-{
-#ifdef INTERPRET_DSLL32
-    gencallinterp((uintptr_t)DSLL32, 0);
-#else
-    int32_t rt1 = allocate_64_register1((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd2, rt1);
-    shl_reg32_imm8(rd2, dst->f.r.sa);
-    xor_reg32_reg32(rd1, rd1);
-#endif
-}
-
-void gendsrl32()
-{
-#ifdef INTERPRET_DSRL32
-    gencallinterp((uintptr_t)DSRL32, 0);
-#else
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd1 = allocate_64_register1_w((uintptr_t)dst->f.r.rd);
-    int32_t rd2 = allocate_64_register2_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd1, rt2);
-    shr_reg32_imm8(rd1, dst->f.r.sa);
-    xor_reg32_reg32(rd2, rd2);
-#endif
-}
-
-void gendsra32()
-{
-#ifdef INTERPRET_DSRA32
-    gencallinterp((uintptr_t)DSRA32, 0);
-#else
-    int32_t rt2 = allocate_64_register2((uintptr_t)dst->f.r.rt);
-    int32_t rd = allocate_register_w((uintptr_t)dst->f.r.rd);
-
-    mov_reg32_reg32(rd, rt2);
-    sar_reg32_imm8(rd, dst->f.r.sa);
-#endif
-}
+} // namespace Core::Dynarec

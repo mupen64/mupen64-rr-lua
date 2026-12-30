@@ -6,9 +6,26 @@
 
 // ReSharper disable CppCStyleCast
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common.Win32/WinUtils.hpp"
+#include "Common/Assert.hpp"
+#include "Core/Types.hpp"
+#include "Loggers.hpp"
+#include "Main.hpp"
+#include "Views.Win32/ZESpec.h"
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <format>
+#include <memory>
 #include <plugin/Plugin.hpp>
 
+#include <atomic>
 #include <latch>
 
 #include <Common.Views/Config.hpp>
@@ -17,12 +34,17 @@
 #include <plugin/M64RRPlugin.hpp>
 #include <plugin/ZEPlugin.hpp>
 
-#include <components/ConfigDialog.hpp>
-#include <components/Statusbar.hpp>
 #include <components/MGECompositor.hpp>
 
 #include <ThreadPool.hpp>
 #include <Common.Views/Messages.hpp>
+#include <ranges>
+#include <stop_token>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 ZESpec::VideoPluginInfo gfx_info{};
 ZESpec::AudioPluginInfo audio_info{};
@@ -134,8 +156,34 @@ void PluginUtil::read_video(void *buffer)
     g_plugin_funcs.video_read_video(&buffer);
 }
 
+std::optional<uint64_t> PluginUtil::get_video_sequence()
+{
+    if (!g_plugin_funcs.video_get_video_sequence) return std::nullopt;
+    return g_plugin_funcs.video_get_video_sequence();
+}
+
+// Whether the video is read on demand from the render thread rather than on VI. Only false for ZE video plugins.
+static std::atomic<bool> g_video_on_demand{false};
+// Held while reading the video on demand, so that the video plugin isn't stopped mid-read.
+static std::mutex g_refresh_mutex;
+
+bool PluginUtil::video_reads_on_demand()
+{
+    return g_video_on_demand;
+}
+
+void PluginUtil::refresh_screen()
+{
+    std::lock_guard lock(g_refresh_mutex);
+    if (g_video_on_demand) MGECompositor::update_screen();
+}
+
 void PluginUtil::update_screen()
 {
+    if (g_plugin_funcs.video_vertical_interrupt) g_plugin_funcs.video_vertical_interrupt();
+
+    if (g_video_on_demand) return;
+
     if (PluginUtil::mge_available())
         MGECompositor::update_screen();
     else
@@ -202,7 +250,7 @@ Plugin::~Plugin()
     if (m_module && !FreeLibrary(m_module))
     {
         DialogService::show_dialog(
-            std::format("Failed to free library {}.", (void *)m_module), "Core", CoreMessageTone::Error);
+            std::format("Failed to free library {}.", (void *)m_module), "Core", Core::CoreMessageTone::Error);
     }
 }
 
@@ -286,7 +334,7 @@ PluginDiscoveryResult PluginUtil::discover_plugins(const std::filesystem::path &
     for (const auto &file : {g_config.selected_video_plugin, g_config.selected_audio_plugin,
              g_config.selected_input_plugin, g_config.selected_rsp_plugin})
     {
-        if (file.empty() || file.starts_with("<builtin>/")) continue;
+        if (file.empty() || file.begin()->native() == L"<builtin>") continue;
 
         auto it = std::find_if(results.begin(), results.end(), [&](const auto &pair) {
             std::error_code ec;
@@ -324,7 +372,6 @@ bool PluginUtil::mge_available()
 
 void PluginUtil::start_plugins()
 {
-    g_main_ctx.core.video_process_dlist = g_plugin_funcs.video_process_dlist;
     g_main_ctx.core.video_process_rdp_list = g_plugin_funcs.video_process_rdp_list;
     g_main_ctx.core.video_show_cfb = g_plugin_funcs.video_show_cfb;
     g_main_ctx.core.video_vi_status_changed = g_plugin_funcs.video_vi_status_changed;
@@ -332,7 +379,7 @@ void PluginUtil::start_plugins()
     g_main_ctx.core.video_get_video_size = g_plugin_funcs.video_get_video_size;
     g_main_ctx.core.video_fb_read = g_plugin_funcs.video_fb_read;
     g_main_ctx.core.video_fb_write = g_plugin_funcs.video_fb_write;
-    g_main_ctx.core.video_fb_get_frame_buffer_info = [](CoreFBInfo info[6]) {
+    g_main_ctx.core.video_fb_get_frame_buffer_info = [](Core::CoreFBInfo info[6]) {
         ZESpec::FBInfo z_fb[6]{};
         g_plugin_funcs.video_fb_get_frame_buffer_info(z_fb);
 
@@ -351,12 +398,12 @@ void PluginUtil::start_plugins()
     g_main_ctx.core.audio_process_alist = g_plugin_funcs.audio_process_alist;
 
     g_main_ctx.core.input_controller_command = g_plugin_funcs.input_controller_command;
-    g_main_ctx.core.input_get_keys = [](int32_t controller, CoreButtons *keys) {
+    g_main_ctx.core.input_get_keys = [](int32_t controller, Core::CoreButtons *keys) {
         ZESpec::Buttons z_keys{};
         g_plugin_funcs.input_get_keys(controller, &z_keys);
         keys->value = z_keys.value;
     };
-    g_main_ctx.core.input_set_keys = [](int32_t controller, CoreButtons keys) {
+    g_main_ctx.core.input_set_keys = [](int32_t controller, Core::CoreButtons keys) {
         ZESpec::Buttons z_keys{keys.value};
         g_plugin_funcs.input_set_keys(controller, z_keys);
     };
@@ -368,11 +415,17 @@ void PluginUtil::start_plugins()
     g_plugin_funcs.input_rom_open();
     g_plugin_funcs.audio_rom_open();
 
+    g_video_on_demand = mge_available() && g_plugin_funcs.video_reads_on_demand;
+
     start_audio_thread();
 }
 
 void PluginUtil::stop_plugins()
 {
+    {
+        std::lock_guard lock(g_refresh_mutex);
+        g_video_on_demand = false;
+    }
     g_plugin_funcs.video_rom_closed();
     g_plugin_funcs.audio_rom_closed();
     g_plugin_funcs.input_rom_closed();
@@ -398,10 +451,10 @@ bool PluginUtil::load_plugins()
         input_plugin.reset();
         rsp_plugin.reset();
 
-        g_view_logger->trace("Loading video plugin: {}", g_config.selected_video_plugin);
-        g_view_logger->trace("Loading audio plugin: {}", g_config.selected_audio_plugin);
-        g_view_logger->trace("Loading input plugin: {}", g_config.selected_input_plugin);
-        g_view_logger->trace("Loading RSP plugin: {}", g_config.selected_rsp_plugin);
+        g_view_logger->trace("Loading video plugin: {}", g_config.selected_video_plugin.string());
+        g_view_logger->trace("Loading audio plugin: {}", g_config.selected_audio_plugin.string());
+        g_view_logger->trace("Loading input plugin: {}", g_config.selected_input_plugin.string());
+        g_view_logger->trace("Loading RSP plugin: {}", g_config.selected_rsp_plugin.string());
 
         Main::init_sdl();
 

@@ -5,39 +5,64 @@
  */
 
 #include "Common.hpp"
+#include "Core/API.hpp"
+#include "Core/Types.hpp"
+#include "R4300/Rom.hpp"
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 
 #include <Common/IOUtils.hpp>
+#include <Core/Memory/Savestates.hpp>
 #include <Core/R4300/VCR.hpp>
 #include <Core/R4300/R4300.hpp>
+#include <vector>
 
-static CoreCfg g_cfg{};
+static Core::CoreCfg g_cfg{};
+static std::string g_last_notification_id{};
 static std::string g_last_notification_message{};
 static std::string g_last_notification_title{};
-static CoreMessageTone g_last_notification_tone{};
-static CoreParams g_core_params{};
-static CoreCtx *g_core_ctx = nullptr;
+static Core::CoreMessageTone g_last_notification_tone{};
+static Core::CoreParams g_core_params{};
+static Core::CoreCtx *g_core_ctx = nullptr;
 
 struct VcrFixture
 {
     VcrFixture()
     {
         g_core_params.callbacks = {};
-        vcr_stop_all();
+        Core::VCR::stop_all();
 
         std::filesystem::remove("test.m64");
         std::filesystem::remove("test.st");
         std::filesystem::remove("test.cht");
 
-        vcr = {};
+        Core::VCR::g_state = {};
         g_cfg = {};
         g_core_params.cfg = &g_cfg;
-        g_core_params.input_get_keys = [](int32_t, CoreButtons *) {};
-        g_core_params.input_set_keys = [](int32_t, CoreButtons) {};
+        g_core_params.input_get_keys = [](int32_t, Core::CoreButtons *) {};
+        g_core_params.input_set_keys = [](int32_t, Core::CoreButtons) {};
         g_core_params.callbacks = {};
-        core_create(&g_core_params, &g_core_ctx);
+        Core::create(&g_core_params, &g_core_ctx);
         g_core_ctx->cht_set_list({});
+    }
+
+    ~VcrFixture()
+    {
+        // Other tests reset the VCR state without stopping the movie, which would leave its cheats active.
+        g_core_params.callbacks = {};
+        Core::VCR::stop_all();
     }
 };
 
@@ -45,10 +70,10 @@ static bool is_vcr_lock_held()
 {
     bool unlocked;
     std::thread([&] {
-        unlocked = vcr_mtx.try_lock();
+        unlocked = Core::VCR::g_mutex.try_lock();
         if (unlocked)
         {
-            vcr_mtx.unlock();
+            Core::VCR::g_mutex.unlock();
         }
     }).join();
     return !unlocked;
@@ -60,10 +85,10 @@ TEST_CASE_METHOD(VcrFixture, "reset_pending_returns_unmodified_input", "vcr_on_c
 {
     const auto INPUT_VALUE = 0xDEAD;
 
-    vcr.reset_pending = true;
+    Core::VCR::g_state.reset_pending = true;
 
-    CoreButtons input = {INPUT_VALUE};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input = {INPUT_VALUE};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == INPUT_VALUE);
 }
@@ -72,10 +97,10 @@ TEST_CASE_METHOD(VcrFixture, "seek_savestate_loading_returns_unmodified_input", 
 {
     const auto INPUT_VALUE = 0xDEAD;
 
-    vcr.seek_savestate_loading = true;
+    Core::VCR::g_state.seek_savestate_loading = true;
 
-    CoreButtons input = {INPUT_VALUE};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input = {INPUT_VALUE};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == INPUT_VALUE);
 }
@@ -84,26 +109,26 @@ TEST_CASE_METHOD(VcrFixture, "idle_task_returns_input_from_getkeys", "vcr_on_con
 {
     const auto INPUT_VALUE = 0xDEAD;
 
-    g_core_params.input_get_keys = [](int32_t index, CoreButtons *input) { *input = {INPUT_VALUE}; };
+    g_core_params.input_get_keys = [](int32_t index, Core::CoreButtons *input) { *input = {INPUT_VALUE}; };
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == INPUT_VALUE);
 }
 
 TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input", "vcr_on_controller_poll")
 {
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 2;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 2;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == inputs[2].value);
 }
@@ -113,7 +138,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input", "vcr_on_controlle
  */
 TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_2", "vcr_on_controller_poll")
 {
-    const auto inputs = std::vector<CoreButtons>{
+    const auto inputs = std::vector<Core::CoreButtons>{
         {0},
         {0},
         {1},
@@ -122,30 +147,30 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_2", "vcr_on_control
         {2},
     };
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(1);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 0;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0) | Core::controller_present_mask(1);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 0;
 
-    CoreButtons input{};
+    Core::CoreButtons input{};
 
-    vcr_on_controller_poll(0, &input);
+    Core::VCR::on_controller_poll(0, &input);
     REQUIRE(input.value == inputs[0].value);
 
-    vcr_on_controller_poll(1, &input);
+    Core::VCR::on_controller_poll(1, &input);
     REQUIRE(input.value == inputs[1].value);
 
-    vcr_on_controller_poll(0, &input);
+    Core::VCR::on_controller_poll(0, &input);
     REQUIRE(input.value == inputs[2].value);
 
-    vcr_on_controller_poll(1, &input);
+    Core::VCR::on_controller_poll(1, &input);
     REQUIRE(input.value == inputs[3].value);
 
-    vcr_on_controller_poll(0, &input);
+    Core::VCR::on_controller_poll(0, &input);
     REQUIRE(input.value == inputs[4].value);
 
-    vcr_on_controller_poll(1, &input);
+    Core::VCR::on_controller_poll(1, &input);
     REQUIRE(input.value == inputs[5].value);
 }
 
@@ -154,7 +179,7 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_2", "vcr_on_control
  */
 TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_3", "vcr_on_controller_poll")
 {
-    const auto inputs = std::vector<CoreButtons>{
+    const auto inputs = std::vector<Core::CoreButtons>{
         {0},
         {0},
         {0},
@@ -166,95 +191,262 @@ TEST_CASE_METHOD(VcrFixture, "playback_returns_correct_input_3", "vcr_on_control
         {2},
     };
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0) | CONTROLLER_X_PRESENT(2) | CONTROLLER_X_PRESENT(3);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 0;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags =
+        Core::controller_present_mask(0) | Core::controller_present_mask(2) | Core::controller_present_mask(3);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 0;
 
-    CoreButtons input{};
+    Core::CoreButtons input{};
 
-    vcr_on_controller_poll(0, &input);
+    Core::VCR::on_controller_poll(0, &input);
     REQUIRE(input.value == inputs[0].value);
 
-    vcr_on_controller_poll(2, &input);
+    Core::VCR::on_controller_poll(2, &input);
     REQUIRE(input.value == inputs[1].value);
 
-    vcr_on_controller_poll(3, &input);
+    Core::VCR::on_controller_poll(3, &input);
     REQUIRE(input.value == inputs[2].value);
 
-    vcr_on_controller_poll(0, &input);
+    Core::VCR::on_controller_poll(0, &input);
     REQUIRE(input.value == inputs[3].value);
 
-    vcr_on_controller_poll(2, &input);
+    Core::VCR::on_controller_poll(2, &input);
     REQUIRE(input.value == inputs[4].value);
 
-    vcr_on_controller_poll(3, &input);
+    Core::VCR::on_controller_poll(3, &input);
     REQUIRE(input.value == inputs[5].value);
 
-    vcr_on_controller_poll(0, &input);
+    Core::VCR::on_controller_poll(0, &input);
     REQUIRE(input.value == inputs[6].value);
 
-    vcr_on_controller_poll(2, &input);
+    Core::VCR::on_controller_poll(2, &input);
     REQUIRE(input.value == inputs[7].value);
 
-    vcr_on_controller_poll(3, &input);
+    Core::VCR::on_controller_poll(3, &input);
     REQUIRE(input.value == inputs[8].value);
+}
+
+TEST_CASE_METHOD(
+    VcrFixture, "controller_index_for_sample_returns_contiguous_controller", "vcr_controller_index_for_sample")
+{
+    Core::VCR::g_state.inputs.resize(8);
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0) | Core::controller_present_mask(1);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+
+    REQUIRE(Core::VCR::controller_index_for_sample(0) == 0);
+    REQUIRE(Core::VCR::controller_index_for_sample(1) == 1);
+    REQUIRE(Core::VCR::controller_index_for_sample(2) == 0);
+    REQUIRE(Core::VCR::controller_index_for_sample(7) == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_sparse_controller", "vcr_controller_index_for_sample")
+{
+    Core::VCR::g_state.inputs.resize(8);
+    Core::VCR::g_state.hdr.controller_flags =
+        Core::controller_present_mask(0) | Core::controller_present_mask(2) | Core::controller_present_mask(3);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+
+    REQUIRE(Core::VCR::controller_index_for_sample(0) == 0);
+    REQUIRE(Core::VCR::controller_index_for_sample(1) == 2);
+    REQUIRE(Core::VCR::controller_index_for_sample(2) == 3);
+    REQUIRE(Core::VCR::controller_index_for_sample(3) == 0);
+    REQUIRE(Core::VCR::controller_index_for_sample(7) == 2);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_works_while_recording", "vcr_controller_index_for_sample")
+{
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(1) | Core::controller_present_mask(3);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+
+    REQUIRE(Core::VCR::controller_index_for_sample(0) == 1);
+    REQUIRE(Core::VCR::controller_index_for_sample(1) == 3);
+    REQUIRE(Core::VCR::controller_index_for_sample(2) == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "controller_index_for_sample_returns_no_controller_when_movie_has_none",
+    "vcr_controller_index_for_sample")
+{
+    Core::VCR::g_state.inputs.resize(1);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+
+    REQUIRE(Core::VCR::controller_index_for_sample(0) == -1);
+}
+
+TEST_CASE_METHOD(
+    VcrFixture, "controller_index_for_sample_returns_no_controller_when_idle", "vcr_controller_index_for_sample")
+{
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+
+    REQUIRE(Core::VCR::controller_index_for_sample(0) == -1);
 }
 
 TEST_CASE_METHOD(VcrFixture, "record_appends_input", "vcr_on_controller_poll")
 {
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    g_cfg.vcr_overwrite_in_place = GENERATE(false, true);
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 4;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 4;
 
-    CoreButtons input{0xDEAD};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{0xDEAD};
+    Core::VCR::on_controller_poll(0, &input);
 
-    REQUIRE(vcr.inputs.back().value == 0xDEAD);
+    REQUIRE(Core::VCR::g_state.inputs.back().value == 0xDEAD);
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_overwrites_only_the_current_input_sample", "vcr_on_controller_poll")
+{
+    g_cfg.vcr_overwrite_in_place = true;
+    g_core_params.input_get_keys = [](int32_t, Core::CoreButtons *input) { input->value = 0x10; };
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int32_t) { input->value |= 0x20; };
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 1;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0) | Core::controller_present_mask(2);
+    Core::VCR::g_state.seek_savestates = {{0, {}}, {1, {}}, {3, {}}};
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(2, &input);
+
+    REQUIRE(input.value == 0x30);
+    REQUIRE(Core::VCR::g_state.current_sample == 2);
+    REQUIRE(Core::VCR::g_state.inputs.size() == 4);
+    REQUIRE(Core::VCR::g_state.hdr.length_samples == 4);
+    CHECK(Core::VCR::g_state.inputs[0].value == 1);
+    CHECK(Core::VCR::g_state.inputs[1].value == 0x30);
+    CHECK(Core::VCR::g_state.inputs[2].value == 3);
+    CHECK(Core::VCR::g_state.inputs[3].value == 4);
+    REQUIRE(Core::VCR::g_state.seek_savestates.size() == 1);
+    CHECK(Core::VCR::g_state.seek_savestates.contains(0));
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_replays_existing_input_when_overwrite_is_blocked", "vcr_on_controller_poll")
+{
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 1;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    g_core_params.input_get_keys = [](int32_t, Core::CoreButtons *input) { input->value = 0x10; };
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int32_t) { input->value = 0x20; };
+
+    SECTION("Overwrite is off")
+    {
+    }
+
+    SECTION("Read-Only is on")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        g_cfg.vcr_readonly = true;
+    }
+
+    SECTION("Seeking")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        Core::VCR::g_state.seek_to_frame = 2;
+    }
+
+    SECTION("Completing a seek")
+    {
+        g_cfg.vcr_overwrite_in_place = true;
+        Core::VCR::g_state.seek_to_frame = 1;
+    }
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+
+    REQUIRE(input.value == 2);
+    CHECK(Core::VCR::g_state.inputs[1].value == 2);
 }
 
 TEST_CASE_METHOD(VcrFixture, "seek_continues_when_end_not_reached", "vcr_on_controller_poll")
 {
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 1;
-    vcr.seek_to_frame = std::make_optional(3);
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 1;
+    Core::VCR::g_state.seek_to_frame = std::make_optional(3);
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
-    REQUIRE(vcr.seek_to_frame.has_value());
+    REQUIRE(Core::VCR::g_state.seek_to_frame.has_value());
 }
 
 TEST_CASE_METHOD(VcrFixture, "seek_stops_when_end_reached", "vcr_on_controller_poll")
 {
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 3;
-    vcr.seek_to_frame = std::make_optional(3);
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 3;
+    Core::VCR::g_state.seek_to_frame = std::make_optional(3);
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
-    REQUIRE(!vcr.seek_to_frame.has_value());
+    REQUIRE(!Core::VCR::g_state.seek_to_frame.has_value());
+}
+
+TEST_CASE_METHOD(VcrFixture, "seek_savestate_eviction_uses_the_oldest_eligible_sample", "[vcr_on_controller_poll]")
+{
+    g_cfg.seek_savestate_interval = 1;
+    g_cfg.seek_savestate_max_count = 2;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.inputs.resize(10'000);
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.current_sample = 9'900;
+    Core::VCR::g_state.seek_savestates = {{0, {0}}, {10'000, {1}}, {10'001, {2}}};
+
+    std::vector<size_t> expected_evictions;
+    SECTION("Evicts the oldest of multiple eligible checkpoints")
+    {
+        Core::VCR::g_state.seek_savestates[9'600] = {3};
+        Core::VCR::g_state.seek_savestates[4'800] = {4};
+        expected_evictions = {4'800};
+    }
+    SECTION("Keeps sample zero and checkpoints at or beyond the movie end")
+    {
+    }
+
+    auto expected_savestates = Core::VCR::g_state.seek_savestates;
+    for (const auto sample : expected_evictions) expected_savestates.erase(sample);
+
+    std::vector<size_t> evicted_samples;
+    g_core_params.callbacks.seek_savestate_changed = [&](size_t sample) {
+        CHECK_FALSE(is_vcr_lock_held());
+        evicted_samples.push_back(sample);
+    };
+    // Savestates are only queued while the core is executing.
+    Core::R4300::g_state.core_executing = true;
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+
+    Core::R4300::g_state.core_executing = false;
+    Core::Savestates::on_core_stop();
+    g_core_params.callbacks = {};
+    CHECK(Core::VCR::g_state.seek_savestates == expected_savestates);
+    CHECK(evicted_samples == expected_evictions);
 }
 
 TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_start", "vcr_get_generated_file_info")
 {
-    CoreVCRGeneratedFileInfo info = vcr_get_generated_file_info("test.m64", MOVIE_START_FROM_NOTHING);
+    Core::CoreVCRGeneratedFileInfo info =
+        Core::VCR::get_generated_file_info("test.m64", Core::MOVIE_START_FROM_NOTHING);
 
     REQUIRE(info.movie_path == "test.m64");
     REQUIRE(info.st_path.empty());
@@ -263,7 +455,8 @@ TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_start"
 
 TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_savestate", "vcr_get_generated_file_info")
 {
-    CoreVCRGeneratedFileInfo info = vcr_get_generated_file_info("test.m64", MOVIE_START_FROM_SNAPSHOT);
+    Core::CoreVCRGeneratedFileInfo info =
+        Core::VCR::get_generated_file_info("test.m64", Core::MOVIE_START_FROM_SNAPSHOT);
 
     REQUIRE(info.movie_path == "test.m64");
     REQUIRE(info.st_path == "test.st");
@@ -272,7 +465,7 @@ TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_savest
 
 TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_eeprom", "vcr_get_generated_file_info")
 {
-    CoreVCRGeneratedFileInfo info = vcr_get_generated_file_info("test.m64", MOVIE_START_FROM_EEPROM);
+    Core::CoreVCRGeneratedFileInfo info = Core::VCR::get_generated_file_info("test.m64", Core::MOVIE_START_FROM_EEPROM);
 
     REQUIRE(info.movie_path == "test.m64");
     REQUIRE(info.st_path.empty());
@@ -281,10 +474,10 @@ TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_start_type_from_eeprom
 
 TEST_CASE_METHOD(VcrFixture, "produces_correct_paths_with_cheats", "vcr_get_generated_file_info")
 {
-    CoreCheat cheat{};
+    Core::CoreCheat cheat{};
     g_core_ctx->cht_set_list({cheat});
 
-    CoreVCRGeneratedFileInfo info = vcr_get_generated_file_info("test.m64", MOVIE_START_FROM_EEPROM);
+    Core::CoreVCRGeneratedFileInfo info = Core::VCR::get_generated_file_info("test.m64", Core::MOVIE_START_FROM_EEPROM);
 
     REQUIRE(info.movie_path == "test.m64");
     REQUIRE(info.st_path.empty());
@@ -295,28 +488,29 @@ TEST_CASE_METHOD(VcrFixture, "writes_zero_extended_header_when_extended_format_i
 {
     g_cfg.vcr_write_extended_format = false;
     g_cfg.cpu_cf = 1.0;
-    g_core_params.input_get_keys = [](int32_t, CoreButtons *input) { input->value = 1; };
+    g_core_params.input_get_keys = [](int32_t, Core::CoreButtons *input) { input->value = 1; };
 
-    const auto start_result = vcr_start_record("test.m64", MOVIE_START_FROM_NOTHING, "author", "description");
-    REQUIRE(start_result == CoreResult::Res_Ok);
+    const auto start_result =
+        Core::VCR::start_record("test.m64", Core::MOVIE_START_FROM_NOTHING, "author", "description");
+    REQUIRE(start_result == Core::CoreResult::Res_Ok);
 
-    vcr.task = CoreVCRTask::Recording;
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
-    REQUIRE(vcr.hdr.length_samples == 1);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+    REQUIRE(Core::VCR::g_state.hdr.length_samples == 1);
 
-    const auto stop_result = vcr_stop_all();
-    REQUIRE(stop_result == CoreResult::Res_Ok);
+    const auto stop_result = Core::VCR::stop_all();
+    REQUIRE(stop_result == Core::CoreResult::Res_Ok);
 
     const auto bytes = IOUtils::read_entire_file("test.m64");
-    REQUIRE(bytes.size() >= sizeof(CoreVCRMovieHeader));
+    REQUIRE(bytes.size() >= sizeof(Core::CoreVCRMovieHeader));
 
-    CoreVCRMovieHeader written_header{};
+    Core::CoreVCRMovieHeader written_header{};
     std::memcpy(&written_header, bytes.data(), sizeof(written_header));
     REQUIRE(written_header.extended_version == 0);
     REQUIRE(written_header.extended_flags.data == 0);
 
-    const auto extended_data_offset = offsetof(CoreVCRMovieHeader, extended_data);
+    const auto extended_data_offset = offsetof(Core::CoreVCRMovieHeader, extended_data);
     for (size_t i = 0; i < sizeof(written_header.extended_data); ++i)
     {
         REQUIRE(bytes[extended_data_offset + i] == 0);
@@ -328,22 +522,22 @@ TEST_CASE_METHOD(VcrFixture, "stores_zero_rcp_lag_factor_when_emulation_is_disab
     g_cfg.rcp_lag_emulation = 0;
     g_cfg.rcp_lag_factor = 1.0;
 
-    const auto result = vcr_start_record("test.m64", MOVIE_START_FROM_NOTHING, "author", "description");
+    const auto result = Core::VCR::start_record("test.m64", Core::MOVIE_START_FROM_NOTHING, "author", "description");
 
-    REQUIRE(result == CoreResult::Res_Ok);
-    REQUIRE(vcr.hdr.extended_data.rcp_lag_factor == 0.0);
-    REQUIRE(vcr.hdr.extended_data.rcp_lag_factor != 1.0);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    REQUIRE(Core::VCR::g_state.hdr.extended_data.rcp_lag_factor == 0.0);
+    REQUIRE(Core::VCR::g_state.hdr.extended_data.rcp_lag_factor != 1.0);
 }
 
 TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version", "vcr_start_playback")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.magic = 0x1a34364d;
     header.version = 3;
-    header.extended_version = CoreVCRMovieHeader{}.extended_version + 1;
-    std::memcpy(header.rom_name, ROM_HEADER.nom, sizeof(ROM_HEADER.nom));
-    header.rom_crc1 = ROM_HEADER.CRC1;
-    header.rom_country = ROM_HEADER.Country_code;
+    header.extended_version = Core::CoreVCRMovieHeader{}.extended_version + 1;
+    std::memcpy(header.rom_name, Core::R4300::g_state.rom.header.nom, sizeof(Core::R4300::g_state.rom.header.nom));
+    header.rom_crc1 = Core::R4300::g_state.rom.header.CRC1;
+    header.rom_country = Core::R4300::g_state.rom.header.Country_code;
 
     std::ofstream movie("test.m64", std::ios::binary);
     REQUIRE(movie.good());
@@ -351,24 +545,28 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     movie.close();
     REQUIRE(movie.good());
 
+    g_last_notification_id.clear();
     g_last_notification_message.clear();
     g_last_notification_title.clear();
-    g_core_params.show_notification = [](const char *message, const char *title, CoreMessageTone tone) {
+    g_core_params.show_notification = [](std::string_view id, const char *message, const char *title,
+                                          Core::CoreMessageTone tone) {
+        g_last_notification_id = id;
         g_last_notification_message = message;
         g_last_notification_title = title;
         g_last_notification_tone = tone;
     };
 
-    const auto previous_core_executing = core_executing;
-    core_executing = true;
-    const auto result = vcr_start_playback("test.m64");
-    core_executing = previous_core_executing;
+    const auto previous_core_executing = Core::R4300::g_state.core_executing;
+    Core::R4300::g_state.core_executing = true;
+    const auto result = Core::VCR::start_playback("test.m64");
+    Core::R4300::g_state.core_executing = previous_core_executing;
     g_core_params.show_notification = [](const auto &...) {};
 
-    REQUIRE(result == CoreResult::Res_Ok);
-    REQUIRE(g_last_notification_message == VCR::extended_format_from_future);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    REQUIRE(g_last_notification_id == "vcr_newer_movie_format");
+    REQUIRE(g_last_notification_message == Core::VCR::extended_format_from_future);
     REQUIRE(g_last_notification_title == "VCR");
-    REQUIRE(g_last_notification_tone == CoreMessageTone::Warn);
+    REQUIRE(g_last_notification_tone == Core::CoreMessageTone::Warn);
 }
 
 #pragma endregion
@@ -379,18 +577,18 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
 TEST_CASE_METHOD(VcrFixture, "input_callback_called_when_using_input_buffer_during_recording", "vcr_on_controller_poll")
 {
     static bool called = false;
-    g_core_params.callbacks.input = [](CoreButtons *input, int index) { called = true; };
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int index) { called = true; };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 2;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 2;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(called);
 }
@@ -398,7 +596,7 @@ TEST_CASE_METHOD(VcrFixture, "input_callback_called_when_using_input_buffer_duri
 // 94e3d9d
 TEST_CASE_METHOD(VcrFixture, "sample_length_gets_clamped_to_buffer_max", "read_movie_header")
 {
-    CoreVCRMovieHeader hdr{};
+    Core::CoreVCRMovieHeader hdr{};
     hdr.magic = 0x1a34364d;
     hdr.version = 3;
     hdr.length_samples = 3;
@@ -408,8 +606,8 @@ TEST_CASE_METHOD(VcrFixture, "sample_length_gets_clamped_to_buffer_max", "read_m
     bytes.insert(bytes.end(), {0, 0, 0, 0});
     bytes.insert(bytes.end(), {0, 0, 0, 0});
 
-    CoreVCRMovieHeader out_hdr{};
-    vcr_read_movie_header(bytes, &out_hdr);
+    Core::CoreVCRMovieHeader out_hdr{};
+    Core::VCR::read_movie_header(bytes, &out_hdr);
 
     REQUIRE(out_hdr.length_samples == 2);
 }
@@ -419,11 +617,11 @@ TEST_CASE_METHOD(VcrFixture, "sample_length_gets_clamped_to_buffer_max", "read_m
  */
 TEST_CASE_METHOD(VcrFixture, "input_callback_override_works_when_idle", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [](CoreButtons *input, int index) { *input = {0xDEAD}; };
-    vcr.task = CoreVCRTask::Idle;
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int index) { *input = {0xDEAD}; };
+    Core::VCR::g_state.task = Core::CoreVCRTask::Idle;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == 0xDEAD);
 }
@@ -431,18 +629,18 @@ TEST_CASE_METHOD(VcrFixture, "input_callback_override_works_when_idle", "vcr_on_
 TEST_CASE_METHOD(VcrFixture, "input_callback_called_on_last_frame_of_movie", "vcr_on_controller_poll")
 {
     static bool called = false;
-    g_core_params.callbacks.input = [](CoreButtons *input, int index) { called = true; };
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int index) { called = true; };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 4;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 4;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(called);
 }
@@ -453,15 +651,15 @@ TEST_CASE_METHOD(VcrFixture, "input_callback_called_on_last_frame_of_movie", "vc
  */
 TEST_CASE_METHOD(VcrFixture, "input_callback_override_works_when_recording", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [](CoreButtons *input, int index) { *input = {0xDEAD}; };
-    vcr.inputs = {};
-    vcr.hdr.length_samples = 0;
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 0;
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int index) { *input = {0xDEAD}; };
+    Core::VCR::g_state.inputs = {};
+    Core::VCR::g_state.hdr.length_samples = 0;
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 0;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == 0xDEAD);
 }
@@ -472,15 +670,15 @@ TEST_CASE_METHOD(VcrFixture, "input_callback_override_works_when_recording", "vc
  */
 TEST_CASE_METHOD(VcrFixture, "input_callback_override_works_when_playback", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [](CoreButtons *input, int index) { *input = {0xDEAD}; };
-    vcr.inputs = {{1}, {2}, {3}, {4}};
-    vcr.hdr.length_samples = vcr.inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 1;
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int index) { *input = {0xDEAD}; };
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 1;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(input.value == 0xDEAD);
 }
@@ -492,24 +690,24 @@ TEST_CASE_METHOD(VcrFixture, "input_callback_override_works_when_playback", "vcr
 TEST_CASE_METHOD(
     VcrFixture, "correct_sample_appended_by_input_callback_override_during_recording", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [](CoreButtons *input, int index) { *input = {0xDEAD}; };
-    vcr.inputs = {{1}, {2}, {3}, {4}};
-    vcr.hdr.length_samples = vcr.inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = vcr.hdr.length_samples;
+    g_core_params.callbacks.input = [](Core::CoreButtons *input, int index) { *input = {0xDEAD}; };
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = Core::VCR::g_state.hdr.length_samples;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
-    REQUIRE(vcr.inputs.back().value == 0xDEAD);
+    REQUIRE(Core::VCR::g_state.inputs.back().value == 0xDEAD);
 }
 
 TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
 {
     struct seek_test_params
     {
-        VCRState vcr{};
+        Core::VCR::VCRState vcr{};
         std::string str{};
         size_t expected_frame{};
     };
@@ -518,21 +716,21 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
         seek_test_params{
             .vcr =
                 {
-                    .task = CoreVCRTask::Playback,
+                    .task = Core::CoreVCRTask::Playback,
                     .hdr =
                         {
                             .magic = 0x1a34364d,
                             .version = 3,
                             .length_samples = 5,
-                            .controller_flags = CONTROLLER_X_PRESENT(0),
+                            .controller_flags = Core::controller_present_mask(0),
                         },
                     .inputs =
                         {
-                            CoreButtons{0x01},
-                            CoreButtons{0x02},
-                            CoreButtons{0x03},
-                            CoreButtons{0x04},
-                            CoreButtons{0x05},
+                            Core::CoreButtons{0x01},
+                            Core::CoreButtons{0x02},
+                            Core::CoreButtons{0x03},
+                            Core::CoreButtons{0x04},
+                            Core::CoreButtons{0x05},
                         },
                     .current_sample = 0,
                 },
@@ -543,21 +741,21 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
         seek_test_params{
             .vcr =
                 {
-                    .task = CoreVCRTask::Playback,
+                    .task = Core::CoreVCRTask::Playback,
                     .hdr =
                         {
                             .magic = 0x1a34364d,
                             .version = 3,
                             .length_samples = 5,
-                            .controller_flags = CONTROLLER_X_PRESENT(0),
+                            .controller_flags = Core::controller_present_mask(0),
                         },
                     .inputs =
                         {
-                            CoreButtons{0x01},
-                            CoreButtons{0x02},
-                            CoreButtons{0x03},
-                            CoreButtons{0x04},
-                            CoreButtons{0x05},
+                            Core::CoreButtons{0x01},
+                            Core::CoreButtons{0x02},
+                            Core::CoreButtons{0x03},
+                            Core::CoreButtons{0x04},
+                            Core::CoreButtons{0x05},
                         },
                     .current_sample = 3,
                 },
@@ -568,21 +766,21 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
         seek_test_params{
             .vcr =
                 {
-                    .task = CoreVCRTask::Playback,
+                    .task = Core::CoreVCRTask::Playback,
                     .hdr =
                         {
                             .magic = 0x1a34364d,
                             .version = 3,
                             .length_samples = 5,
-                            .controller_flags = CONTROLLER_X_PRESENT(0),
+                            .controller_flags = Core::controller_present_mask(0),
                         },
                     .inputs =
                         {
-                            CoreButtons{0x01},
-                            CoreButtons{0x02},
-                            CoreButtons{0x03},
-                            CoreButtons{0x04},
-                            CoreButtons{0x05},
+                            Core::CoreButtons{0x01},
+                            Core::CoreButtons{0x02},
+                            Core::CoreButtons{0x03},
+                            Core::CoreButtons{0x04},
+                            Core::CoreButtons{0x05},
                         },
                     .current_sample = 3,
                 },
@@ -593,21 +791,21 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
         seek_test_params{
             .vcr =
                 {
-                    .task = CoreVCRTask::Playback,
+                    .task = Core::CoreVCRTask::Playback,
                     .hdr =
                         {
                             .magic = 0x1a34364d,
                             .version = 3,
                             .length_samples = 5,
-                            .controller_flags = CONTROLLER_X_PRESENT(0),
+                            .controller_flags = Core::controller_present_mask(0),
                         },
                     .inputs =
                         {
-                            CoreButtons{0x01},
-                            CoreButtons{0x02},
-                            CoreButtons{0x03},
-                            CoreButtons{0x04},
-                            CoreButtons{0x05},
+                            Core::CoreButtons{0x01},
+                            Core::CoreButtons{0x02},
+                            Core::CoreButtons{0x03},
+                            Core::CoreButtons{0x04},
+                            Core::CoreButtons{0x05},
                         },
                     .current_sample = 3,
                 },
@@ -615,33 +813,33 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
             .expected_frame = 4,
         });
 
-    vcr = param.vcr;
+    Core::VCR::g_state = param.vcr;
 
     bool seek_completed = false;
     g_core_params.callbacks.seek_completed = [&] { seek_completed = true; };
 
     g_core_ctx->vr_start_rom = [](std::filesystem::path path) {
-        emu_launched = true;
-        core_executing = true;
-        return CoreResult::Res_Ok;
+        Core::R4300::g_state.emu_launched = true;
+        Core::R4300::g_state.core_executing = true;
+        return Core::CoreResult::Res_Ok;
     };
 
     g_core_ctx->vcr_start_playback = [](std::filesystem::path path) {
-        vcr.task = CoreVCRTask::Playback;
-        vcr.current_sample = 0;
-        return CoreResult::Res_Ok;
+        Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+        Core::VCR::g_state.current_sample = 0;
+        return Core::CoreResult::Res_Ok;
     };
 
     const auto result = g_core_ctx->vcr_begin_seek(param.str, false);
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
 
     while (!seek_completed)
     {
-        CoreButtons input{};
-        vcr_on_controller_poll(0, &input);
+        Core::CoreButtons input{};
+        Core::VCR::on_controller_poll(0, &input);
     }
 
-    REQUIRE(vcr.current_sample == param.expected_frame + 1);
+    REQUIRE(Core::VCR::g_state.current_sample == param.expected_frame + 1);
 }
 
 /*
@@ -649,8 +847,8 @@ TEST_CASE_METHOD(VcrFixture, "seek_stops_at_expected_frame", "seek")
  */
 TEST_CASE_METHOD(VcrFixture, "returns_false_when_idle", "vcr_freeze")
 {
-    vcr_freeze_info freeze{};
-    const auto result = vcr_freeze(freeze);
+    Core::VCR::freeze_info freeze{};
+    const auto result = Core::VCR::freeze(freeze);
 
     REQUIRE(!result);
 }
@@ -662,19 +860,19 @@ TEST_CASE_METHOD(VcrFixture, "out_freeze_is_correct", "vcr_freeze")
 {
     struct freeze_test_params
     {
-        VCRState vcr{};
-        vcr_freeze_info expected_freeze{};
+        Core::VCR::VCRState vcr{};
+        Core::VCR::freeze_info expected_freeze{};
     };
 
     const auto param = GENERATE(freeze_test_params{
         .vcr =
             {
-                .task = CoreVCRTask::Playback,
+                .task = Core::CoreVCRTask::Playback,
                 .hdr =
                     {
                         .uid = 0xDEAD,
                         .length_samples = 5,
-                        .controller_flags = CONTROLLER_X_PRESENT(0),
+                        .controller_flags = Core::controller_present_mask(0),
                     },
                 .inputs = {{1}, {2}, {3}, {4}, {5}},
                 .current_sample = 2,
@@ -688,10 +886,10 @@ TEST_CASE_METHOD(VcrFixture, "out_freeze_is_correct", "vcr_freeze")
             .input_buffer = {{1}, {2}, {3}, {4}, {5}, {0}}},
     });
 
-    vcr = param.vcr;
+    Core::VCR::g_state = param.vcr;
 
-    vcr_freeze_info freeze{};
-    const auto result = vcr_freeze(freeze);
+    Core::VCR::freeze_info freeze{};
+    const auto result = Core::VCR::freeze(freeze);
 
     REQUIRE(result);
     REQUIRE(freeze.size == param.expected_freeze.size);
@@ -707,10 +905,10 @@ TEST_CASE_METHOD(VcrFixture, "out_freeze_is_correct", "vcr_freeze")
  */
 TEST_CASE_METHOD(VcrFixture, "fails_when_idle", "vcr_unfreeze")
 {
-    vcr_freeze_info freeze{};
-    const auto result = vcr_unfreeze(freeze);
+    Core::VCR::freeze_info freeze{};
+    const auto result = Core::VCR::unfreeze(freeze);
 
-    REQUIRE(result == CoreResult::VCR_NeedsPlaybackOrRecording);
+    REQUIRE(result == Core::CoreResult::VCR_NeedsPlaybackOrRecording);
 }
 
 /*
@@ -719,14 +917,14 @@ TEST_CASE_METHOD(VcrFixture, "fails_when_idle", "vcr_unfreeze")
  */
 TEST_CASE_METHOD(VcrFixture, "fails_when_size_too_small", "vcr_unfreeze")
 {
-    vcr.task = CoreVCRTask::Recording;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
 
-    vcr_freeze_info freeze{
+    Core::VCR::freeze_info freeze{
         .size = 15,
     };
-    const auto result = vcr_unfreeze(freeze);
+    const auto result = Core::VCR::unfreeze(freeze);
 
-    REQUIRE(result == CoreResult::VCR_InvalidFormat);
+    REQUIRE(result == Core::CoreResult::VCR_InvalidFormat);
 }
 
 /*
@@ -735,16 +933,16 @@ TEST_CASE_METHOD(VcrFixture, "fails_when_size_too_small", "vcr_unfreeze")
  */
 TEST_CASE_METHOD(VcrFixture, "fails_when_uid_incompatible", "vcr_unfreeze")
 {
-    vcr.task = CoreVCRTask::Recording;
-    vcr.hdr.uid = 0xBEEF;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.hdr.uid = 0xBEEF;
 
-    vcr_freeze_info freeze{
+    Core::VCR::freeze_info freeze{
         .size = 16,
         .uid = 0xDEAD,
     };
-    const auto result = vcr_unfreeze(freeze);
+    const auto result = Core::VCR::unfreeze(freeze);
 
-    REQUIRE(result == CoreResult::VCR_NotFromThisMovie);
+    REQUIRE(result == Core::CoreResult::VCR_NotFromThisMovie);
 }
 
 /*
@@ -756,18 +954,18 @@ TEST_CASE_METHOD(VcrFixture, "fails_when_desync_risk", "vcr_unfreeze")
 {
     g_cfg.vcr_readonly = true;
 
-    vcr.task = CoreVCRTask::Recording;
-    vcr.hdr.uid = 0xDEAD;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.hdr.uid = 0xDEAD;
 
-    vcr_freeze_info freeze{
+    Core::VCR::freeze_info freeze{
         .size = 16,
         .uid = 0xDEAD,
         .current_sample = 10,
         .length_samples = 5,
     };
-    const auto result = vcr_unfreeze(freeze);
+    const auto result = Core::VCR::unfreeze(freeze);
 
-    REQUIRE(result == CoreResult::VCR_InvalidFrame);
+    REQUIRE(result == Core::CoreResult::VCR_InvalidFrame);
 }
 
 /*
@@ -778,19 +976,19 @@ TEST_CASE_METHOD(VcrFixture, "fails_when_malformed_input_size", "vcr_unfreeze")
 {
     g_cfg.vcr_readonly = false;
 
-    vcr.task = CoreVCRTask::Recording;
-    vcr.hdr.uid = 0xDEAD;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.hdr.uid = 0xDEAD;
 
-    vcr_freeze_info freeze{
-        .size = 16 + sizeof(CoreButtons) * 1,
+    Core::VCR::freeze_info freeze{
+        .size = 16 + sizeof(Core::CoreButtons) * 1,
         .uid = 0xDEAD,
         .current_sample = 10,
         .length_samples = 5,
         .input_buffer = {{1}, {2}},
     };
-    const auto result = vcr_unfreeze(freeze);
+    const auto result = Core::VCR::unfreeze(freeze);
 
-    REQUIRE(result == CoreResult::VCR_InvalidFormat);
+    REQUIRE(result == Core::CoreResult::VCR_InvalidFormat);
 }
 
 /*
@@ -801,30 +999,108 @@ TEST_CASE_METHOD(VcrFixture, "input_buffer_doesnt_change_if_seeking_while_record
 {
     g_cfg.vcr_readonly = false;
 
-    vcr.task = CoreVCRTask::Recording;
-    vcr.hdr.uid = 0xDEAD;
-    vcr.seek_to_frame = std::make_optional(1);
-    vcr.current_sample = 2;
-    vcr.inputs = {{0xDEAD}, {0xBEEF}, {0xCAFE}};
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.hdr.uid = 0xDEAD;
+    Core::VCR::g_state.seek_to_frame = std::make_optional(1);
+    Core::VCR::g_state.current_sample = 2;
+    Core::VCR::g_state.inputs = {{0xDEAD}, {0xBEEF}, {0xCAFE}};
 
-    vcr_freeze_info freeze{
-        .size = 16 + sizeof(CoreButtons) * 2,
+    Core::VCR::freeze_info freeze{
+        .size = 16 + sizeof(Core::CoreButtons) * 2,
         .uid = 0xDEAD,
         .current_sample = 0,
         .length_samples = 5,
         .input_buffer = {{1}, {2}},
     };
-    const auto result = vcr_unfreeze(freeze);
+    const auto result = Core::VCR::unfreeze(freeze);
 
-    REQUIRE(result == CoreResult::Res_Ok);
-    REQUIRE(vcr.inputs.size() == 3);
-    REQUIRE(vcr.inputs[0].value == 0xDEAD);
-    REQUIRE(vcr.inputs[1].value == 0xBEEF);
-    REQUIRE(vcr.inputs[2].value == 0xCAFE);
-    REQUIRE(vcr.current_sample == 0);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    REQUIRE(Core::VCR::g_state.inputs.size() == 3);
+    REQUIRE(Core::VCR::g_state.inputs[0].value == 0xDEAD);
+    REQUIRE(Core::VCR::g_state.inputs[1].value == 0xBEEF);
+    REQUIRE(Core::VCR::g_state.inputs[2].value == 0xCAFE);
+    REQUIRE(Core::VCR::g_state.current_sample == 0);
 }
 
-// TODO: More coverage for vcr_unfreeze!
+struct VcrBackupFixture : VcrFixture
+{
+    const std::filesystem::path test_directory = "vcr-backup-test";
+    const std::filesystem::path backup_directory = test_directory / "backups";
+
+    VcrBackupFixture()
+    {
+        REQUIRE(std::filesystem::create_directories(backup_directory));
+        g_core_params.get_backups_directory = [this] { return backup_directory; };
+        g_cfg.vcr_readonly = false;
+        Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+        Core::VCR::g_state.movie_path = test_directory / "test.m64";
+        Core::VCR::g_state.hdr.magic = 0x1a34364d;
+        Core::VCR::g_state.hdr.version = 3;
+        Core::VCR::g_state.hdr.uid = 1;
+        Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    }
+
+    ~VcrBackupFixture()
+    {
+        g_core_params.get_backups_directory = [] { return std::filesystem::path{}; };
+        Core::VCR::g_state.task = Core::CoreVCRTask::Idle;
+        std::error_code error;
+        std::filesystem::remove_all(test_directory, error);
+    }
+};
+
+TEST_CASE_METHOD(VcrBackupFixture, "read_write_load_preserves_the_full_previous_movie_in_its_backup", "[vcr_unfreeze]")
+{
+    const std::vector<Core::CoreButtons> previous_inputs{{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.inputs = previous_inputs;
+    Core::VCR::g_state.hdr.length_samples = previous_inputs.size();
+    Core::VCR::g_state.hdr.length_vis = 10;
+    Core::VCR::g_state.hdr.rerecord_count = 7;
+    Core::VCR::g_state.current_sample = Core::VCR::g_state.hdr.length_samples;
+    Core::VCR::g_state.current_vi = Core::VCR::g_state.hdr.length_vis;
+
+    const auto restored_inputs = GENERATE(
+        std::vector<Core::CoreButtons>{{9}, {8}}, std::vector<Core::CoreButtons>{{9}, {8}, {7}, {6}, {5}, {4}});
+    const auto restored_sample_count = static_cast<uint32_t>(restored_inputs.size());
+    Core::VCR::freeze_info freeze{
+        .size = 16 + static_cast<uint32_t>(sizeof(Core::CoreButtons)) * (restored_sample_count + 1),
+        .uid = Core::VCR::g_state.hdr.uid,
+        .current_sample = restored_sample_count,
+        .current_vi = restored_sample_count * 2,
+        .length_samples = restored_sample_count,
+        .input_buffer = restored_inputs,
+    };
+    freeze.input_buffer.emplace_back();
+    REQUIRE(Core::VCR::unfreeze(freeze) == Core::CoreResult::Res_Ok);
+
+    auto backup = std::filesystem::directory_iterator(backup_directory);
+    REQUIRE(backup != std::filesystem::directory_iterator{});
+    const auto previous_backup_path = backup->path();
+    Core::CoreVCRMovieHeader backup_header{};
+    REQUIRE(Core::VCR::parse_header(previous_backup_path, &backup_header) == Core::CoreResult::Res_Ok);
+    REQUIRE(backup_header.length_samples == previous_inputs.size());
+    REQUIRE(backup_header.length_vis == 10);
+    REQUIRE(backup_header.rerecord_count == 7);
+
+    std::vector<Core::CoreButtons> written_inputs;
+    REQUIRE(Core::VCR::read_movie_inputs(previous_backup_path, written_inputs) == Core::CoreResult::Res_Ok);
+    REQUIRE(written_inputs == previous_inputs);
+    REQUIRE(++backup == std::filesystem::directory_iterator{});
+
+    REQUIRE(Core::VCR::read_movie_inputs(Core::VCR::g_state.movie_path, written_inputs) == Core::CoreResult::Res_Ok);
+    REQUIRE(written_inputs == restored_inputs);
+    REQUIRE(Core::VCR::g_state.hdr.rerecord_count == 8);
+
+    REQUIRE(Core::VCR::write_backup() == Core::CoreResult::Res_Ok);
+    size_t backup_count = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(backup_directory))
+    {
+        REQUIRE(Core::VCR::read_movie_inputs(entry.path(), written_inputs) == Core::CoreResult::Res_Ok);
+        REQUIRE(written_inputs == (entry.path() == previous_backup_path ? previous_inputs : restored_inputs));
+        ++backup_count;
+    }
+    REQUIRE(backup_count == 2);
+}
 
 /*
  * Tests that vcr_on_controller_poll unlocks the VCR mutex during the input callback when idle.
@@ -833,10 +1109,10 @@ TEST_CASE_METHOD(VcrFixture, "input_buffer_doesnt_change_if_seeking_while_record
  */
 TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_idle", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [&](CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
+    g_core_params.callbacks.input = [&](Core::CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 }
 
 /*
@@ -846,18 +1122,18 @@ TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_
  */
 TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_recording_1", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [&](CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
+    g_core_params.callbacks.input = [&](Core::CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 4;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 4;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 }
 
 /*
@@ -867,18 +1143,18 @@ TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_
  */
 TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_recording_2", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [&](CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
+    g_core_params.callbacks.input = [&](Core::CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 2;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 2;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 }
 
 /*
@@ -888,18 +1164,18 @@ TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_
  */
 TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_input_callback_called_while_playback", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [&](CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
+    g_core_params.callbacks.input = [&](Core::CoreButtons *input, int index) { REQUIRE(!is_vcr_lock_held()); };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 3;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 3;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 }
 
 /*
@@ -917,17 +1193,17 @@ TEST_CASE_METHOD(VcrFixture,
         REQUIRE(!is_vcr_lock_held());
     };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
     g_cfg.wait_at_movie_end = true;
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Playback;
-    vcr.current_sample = 3;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.current_sample = 3;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(called);
 }
@@ -938,22 +1214,22 @@ TEST_CASE_METHOD(VcrFixture,
 TEST_CASE_METHOD(
     VcrFixture, "stopping_vcr_during_input_callback_while_recording_doesnt_do_recording_work", "vcr_on_controller_poll")
 {
-    g_core_params.callbacks.input = [&](CoreButtons *input, int index) { vcr_stop_all(); };
+    g_core_params.callbacks.input = [&](Core::CoreButtons *input, int index) { Core::VCR::stop_all(); };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}, {4}};
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}, {4}};
 
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 4;
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 4;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
-    REQUIRE(vcr.task == CoreVCRTask::Idle);
-    REQUIRE(vcr.hdr.length_samples == inputs.size());
-    REQUIRE(vcr.current_sample == 4);
+    REQUIRE(Core::VCR::g_state.task == Core::CoreVCRTask::Idle);
+    REQUIRE(Core::VCR::g_state.hdr.length_samples == inputs.size());
+    REQUIRE(Core::VCR::g_state.current_sample == 4);
 }
 
 /*
@@ -973,9 +1249,9 @@ TEST_CASE_METHOD(VcrFixture, "mutex_unlocked_during_callbacks_with_playback_task
         REQUIRE(!is_vcr_lock_held());
     };
 
-    vcr.task = CoreVCRTask::Playback;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
 
-    vcr_stop_all();
+    Core::VCR::stop_all();
 
     REQUIRE(task_changed_called);
     REQUIRE(stop_movie_called);
@@ -995,27 +1271,123 @@ TEST_CASE_METHOD(
         REQUIRE(!is_vcr_lock_held());
     };
 
-    const auto inputs = std::vector<CoreButtons>{{1}, {2}, {3}};
-    vcr.inputs = inputs;
-    vcr.hdr.length_samples = inputs.size();
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.task = CoreVCRTask::Recording;
-    vcr.current_sample = 1;
-    vcr.seek_start_sample = 0;
-    vcr.seek_to_frame = std::make_optional(1);
-    vcr.seek_pause_at_end = true;
+    const auto inputs = std::vector<Core::CoreButtons>{{1}, {2}, {3}};
+    Core::VCR::g_state.inputs = inputs;
+    Core::VCR::g_state.hdr.length_samples = inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 1;
+    Core::VCR::g_state.seek_start_sample = 0;
+    Core::VCR::g_state.seek_to_frame = std::make_optional(1);
+    Core::VCR::g_state.seek_pause_at_end = true;
 
-    CoreButtons input{};
-    vcr_on_controller_poll(0, &input);
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
 
     REQUIRE(called);
 }
 
+TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr_on_controller_poll")
+{
+    bool dialog_called{};
+    g_core_params.show_dialog = [&](const char *, const char *, Core::CoreMessageTone) {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        CHECK(g_core_ctx->vcr_get_seek_info().seek_target_sample == SIZE_MAX);
+    };
+
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 2;
+    Core::VCR::g_state.seek_to_frame = 1;
+    Core::VCR::g_state.seek_pause_at_end = true;
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+
+    REQUIRE(dialog_called);
+    CHECK_FALSE(Core::VCR::g_state.seek_to_frame.has_value());
+}
+
+struct VcrCheatFixture : VcrFixture
+{
+    const std::filesystem::path test_directory = "vcr-cheat-test";
+    const bool previous_core_executing = Core::R4300::g_state.core_executing;
+
+    VcrCheatFixture()
+    {
+        std::filesystem::create_directories(test_directory);
+        g_core_params.get_plugin_names = [](char *, char *, char *, char *) {};
+        g_cfg.vcr_backups = false;
+        Core::R4300::g_state.core_executing = true;
+    }
+
+    ~VcrCheatFixture()
+    {
+        Core::VCR::stop_all();
+        Core::R4300::g_state.core_executing = previous_core_executing;
+        std::error_code error;
+        std::filesystem::remove_all(test_directory, error);
+    }
+
+    std::filesystem::path create_movie(std::string_view name, std::string_view cheats) const
+    {
+        Core::CoreVCRMovieHeader header{};
+        header.magic = 0x1a34364d;
+        header.version = 3;
+        header.start_flags = Core::MOVIE_START_FROM_NOTHING;
+        std::memcpy(header.rom_name, Core::R4300::g_state.rom.header.nom, sizeof(Core::R4300::g_state.rom.header.nom));
+        header.rom_crc1 = Core::R4300::g_state.rom.header.CRC1;
+        header.rom_country = Core::R4300::g_state.rom.header.Country_code;
+
+        auto path = test_directory / name;
+        std::ofstream(path.replace_extension(".cht"), std::ios::binary) << cheats;
+        std::ofstream(path.replace_extension(".m64"), std::ios::binary)
+            .write(reinterpret_cast<const char *>(&header), sizeof(header));
+        return path;
+    }
+
+    static std::string active_cheat()
+    {
+        std::vector<Core::CoreCheat> cheats;
+        g_core_ctx->cht_get_list(cheats);
+        return cheats.size() == 1 ? cheats[0].name : "";
+    }
+};
+
+TEST_CASE_METHOD(VcrCheatFixture, "uses_the_cheats_of_the_new_movie_when_another_one_is_playing", "vcr_start_playback")
+{
+    const auto first = create_movie("first", "--First\n80000000 0001\n");
+    const auto second = create_movie("second", "--Second\n80000000 0002\n");
+
+    REQUIRE(Core::VCR::start_playback(first) == Core::CoreResult::Res_Ok);
+    CHECK(active_cheat() == "First");
+    REQUIRE(Core::VCR::start_playback(second) == Core::CoreResult::Res_Ok);
+    CHECK(active_cheat() == "Second");
+
+    REQUIRE(Core::VCR::stop_all() == Core::CoreResult::Res_Ok);
+    CHECK_FALSE(g_core_ctx->cht_has_override());
+}
+
+TEST_CASE_METHOD(VcrCheatFixture, "removes_the_cheats_of_the_movie_after_continuing_its_recording", "vcr_stop_all")
+{
+    const auto movie = create_movie("movie", "--Movie\n80000000 0001\n");
+    REQUIRE(Core::VCR::start_playback(movie) == Core::CoreResult::Res_Ok);
+
+    REQUIRE(Core::VCR::continue_recording() == Core::CoreResult::Res_Ok);
+    CHECK(active_cheat() == "Movie");
+
+    REQUIRE(Core::VCR::stop_all() == Core::CoreResult::Res_Ok);
+    CHECK_FALSE(g_core_ctx->cht_has_override());
+}
+
 TEST_CASE_METHOD(VcrFixture, "fails_when_not_playback", "vcr_continue_recording")
 {
-    vcr.task = CoreVCRTask::Idle;
-    const auto result = vcr_continue_recording();
-    REQUIRE(result == CoreResult::VCR_NeedsPlayback);
+    Core::VCR::g_state.task = Core::CoreVCRTask::Idle;
+    const auto result = Core::VCR::continue_recording();
+    REQUIRE(result == Core::CoreResult::VCR_NeedsPlayback);
 }
 
 TEST_CASE_METHOD(VcrFixture, "changes_task_and_header_and_inputs", "vcr_continue_recording")
@@ -1024,20 +1396,20 @@ TEST_CASE_METHOD(VcrFixture, "changes_task_and_header_and_inputs", "vcr_continue
 
     g_cfg.vcr_backups = false;
 
-    vcr.task = CoreVCRTask::Playback;
-    vcr.hdr.length_samples = 5;
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.inputs = {{1}, {2}, {3}, {4}, {5}};
-    vcr.current_sample = 2;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.current_sample = 2;
 
-    const auto result = vcr_continue_recording();
+    const auto result = Core::VCR::continue_recording();
 
-    REQUIRE(result == CoreResult::Res_Ok);
-    REQUIRE(vcr.task == CoreVCRTask::Recording);
-    REQUIRE(vcr.hdr.length_samples == 2);
-    REQUIRE(vcr.inputs.size() == 2);
-    REQUIRE(vcr.inputs[0].value == 1);
-    REQUIRE(vcr.inputs[1].value == 2);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    REQUIRE(Core::VCR::g_state.task == Core::CoreVCRTask::Recording);
+    REQUIRE(Core::VCR::g_state.hdr.length_samples == 2);
+    REQUIRE(Core::VCR::g_state.inputs.size() == 2);
+    REQUIRE(Core::VCR::g_state.inputs[0].value == 1);
+    REQUIRE(Core::VCR::g_state.inputs[1].value == 2);
 }
 
 TEST_CASE_METHOD(VcrFixture, "invokes_task_callback_correctly", "vcr_continue_recording")
@@ -1051,13 +1423,13 @@ TEST_CASE_METHOD(VcrFixture, "invokes_task_callback_correctly", "vcr_continue_re
 
     g_cfg.vcr_backups = false;
 
-    vcr.task = CoreVCRTask::Playback;
-    vcr.hdr.length_samples = 5;
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.inputs = {{1}, {2}, {3}, {4}, {5}};
-    vcr.current_sample = 2;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.current_sample = 2;
 
-    const auto result = vcr_continue_recording();
+    const auto result = Core::VCR::continue_recording();
 
     REQUIRE(called);
 }
@@ -1067,20 +1439,20 @@ TEST_CASE_METHOD(VcrFixture, "doesnt_deadlock", "vcr_begin_warp_modify")
     g_cfg.vcr_backups = false;
     g_cfg.seek_savestate_interval = 100;
 
-    vcr.task = CoreVCRTask::Recording;
-    vcr.hdr.length_samples = 5;
-    vcr.hdr.controller_flags = CONTROLLER_X_PRESENT(0);
-    vcr.inputs = {{1}, {2}, {3}, {4}, {5}};
-    vcr.current_sample = 4;
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.current_sample = 4;
 
-    const auto result = vcr_begin_warp_modify({{0}, {0}, {0}, {0}});
+    const auto result = Core::VCR::begin_warp_modify({{0}, {0}, {0}, {0}});
 
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_0", "vcr_get_sync_data_from_header")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.extended_version = 0;
     header.extended_flags.wii_vc = true;
     header.extended_flags.c_eq_s_accurate = true;
@@ -1088,7 +1460,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_0",
     header.extended_data.cpu_cf = 2.0;
     header.extended_data.rcp_lag_factor = 1.5;
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
+    const auto sync_data = Core::VCR::get_sync_data_from_header(header);
 
     REQUIRE(sync_data.has_value());
     REQUIRE(sync_data->wii_vc == false);
@@ -1100,11 +1472,11 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_0",
 
 TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_1", "vcr_get_sync_data_from_header")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.extended_version = 1;
     header.extended_flags.wii_vc = true;
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
+    const auto sync_data = Core::VCR::get_sync_data_from_header(header);
 
     REQUIRE(sync_data.has_value());
     REQUIRE(sync_data->wii_vc == true);
@@ -1116,12 +1488,12 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_1",
 
 TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_2", "vcr_get_sync_data_from_header")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.extended_version = 2;
     header.extended_flags.wii_vc = true;
     header.extended_flags.c_eq_s_accurate = true;
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
+    const auto sync_data = Core::VCR::get_sync_data_from_header(header);
 
     REQUIRE(sync_data.has_value());
     REQUIRE(sync_data->wii_vc == true);
@@ -1133,13 +1505,13 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_2",
 
 TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_3", "vcr_get_sync_data_from_header")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.extended_version = 3;
     header.extended_flags.wii_vc = false;
     header.extended_flags.c_eq_s_accurate = true;
     header.extended_flags.accurate_rdp_completion = true;
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
+    const auto sync_data = Core::VCR::get_sync_data_from_header(header);
 
     REQUIRE(sync_data.has_value());
     REQUIRE(sync_data->wii_vc == false);
@@ -1151,7 +1523,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_3",
 
 TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_4", "vcr_get_sync_data_from_header")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.extended_version = 4;
     header.extended_flags.wii_vc = true;
     header.extended_flags.c_eq_s_accurate = false;
@@ -1159,7 +1531,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_4",
     header.extended_data.cpu_cf = 2.0;
     header.extended_data.rcp_lag_factor = 1.5;
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
+    const auto sync_data = Core::VCR::get_sync_data_from_header(header);
 
     REQUIRE(sync_data.has_value());
     REQUIRE(sync_data->wii_vc == true);
@@ -1171,10 +1543,10 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_4",
 
 TEST_CASE_METHOD(VcrFixture, "returns_nullopt_for_invalid_extended_version", "vcr_get_sync_data_from_header")
 {
-    CoreVCRMovieHeader header{};
+    Core::CoreVCRMovieHeader header{};
     header.extended_version = 5;
 
-    const auto sync_data = vcr_get_sync_data_from_header(header);
+    const auto sync_data = Core::VCR::get_sync_data_from_header(header);
 
     REQUIRE(!sync_data.has_value());
 }
@@ -1189,7 +1561,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_sync_data_matches_config"
     g_cfg.rcp_lag_factor = 1.5;
     g_cfg.rcp_lag_emulation = true;
 
-    SyncData sync_data{
+    Core::VCR::SyncData sync_data{
         .wii_vc = true,
         .c_eq_s_accurate = true,
         .accurate_rdp_completion = true,
@@ -1197,7 +1569,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_sync_data_matches_config"
         .rcp_lag_factor = 1.5,
     };
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
+    const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.empty());
 }
@@ -1207,7 +1579,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
     g_cfg.wii_vc_emulation = false;
     g_cfg.accurate_rdp_completion = false;
 
-    SyncData sync_data{
+    Core::VCR::SyncData sync_data{
         .wii_vc = false,
         .c_eq_s_accurate = std::nullopt,
         .accurate_rdp_completion = false,
@@ -1215,10 +1587,10 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
         .rcp_lag_factor = std::nullopt,
     };
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
+    const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 3);
-    REQUIRE(warnings[0] == "C.EQ.S correctness not specified in movie.");
+    REQUIRE(warnings[0].starts_with("C.EQ.S correctness not specified in movie."));
     REQUIRE(warnings[1] == "CPU counter factor not specified in movie.");
     REQUIRE(warnings[2] == "RCP lag factor not specified in movie.");
 }
@@ -1226,14 +1598,18 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config", "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = true;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    g_cfg.core_type = GENERATE(0, 1, 2);
+#else
+    g_cfg.core_type = GENERATE(0, 2);
+#endif
+    g_cfg.c_eq_s_nan_accurate = g_cfg.core_type == 1;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 1.0;
     g_cfg.rcp_lag_emulation = true;
 
-    SyncData sync_data{
+    Core::VCR::SyncData sync_data{
         .wii_vc = true,
         .c_eq_s_accurate = false,
         .accurate_rdp_completion = true,
@@ -1241,33 +1617,42 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
         .rcp_lag_factor = 1.0,
     };
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
+    const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 3);
     REQUIRE(warnings[0] == "WiiVC mode enabled in movie, but disabled in emulator.");
-    REQUIRE(warnings[1] == "C.EQ.S correctness disabled in movie, but enabled in emulator.");
+    const std::string ceqs_warning = "C.EQ.S correctness disabled in movie, but enabled in emulator.";
+    if (g_cfg.core_type == 1)
+    {
+        REQUIRE(warnings[1] == ceqs_warning);
+    }
+    else
+    {
+        REQUIRE(
+            warnings[1] ==
+            ceqs_warning + " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.");
+    }
     REQUIRE(warnings[2] == "RDP completion accuracy enabled in movie, but disabled in emulator.");
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_config", "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = false;
+    g_cfg.core_type = 0;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 2.5;
     g_cfg.rcp_lag_factor = 1.5;
     g_cfg.rcp_lag_emulation = true;
 
-    SyncData sync_data{
+    Core::VCR::SyncData sync_data{
         .wii_vc = false,
-        .c_eq_s_accurate = false,
+        .c_eq_s_accurate = true,
         .accurate_rdp_completion = false,
         .cpu_cf = 1.5,
         .rcp_lag_factor = 0.5,
     };
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
+    const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 2);
     REQUIRE(warnings[0] == "CPU counter factor 1.5 in movie, but 2.5 in emulator.");
@@ -1278,22 +1663,21 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_rcp_lag_factor_mismatch_w
     "vcr_get_sync_warnings")
 {
     g_cfg.wii_vc_emulation = false;
-    g_cfg.core_type = 1;
-    g_cfg.c_eq_s_nan_accurate = false;
+    g_cfg.core_type = 0;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 2.0;
     g_cfg.rcp_lag_emulation = 0;
 
-    SyncData sync_data{
+    Core::VCR::SyncData sync_data{
         .wii_vc = false,
-        .c_eq_s_accurate = false,
+        .c_eq_s_accurate = true,
         .accurate_rdp_completion = false,
         .cpu_cf = 1.0,
         .rcp_lag_factor = 0.0,
     };
 
-    const auto warnings = vcr_get_sync_warnings(sync_data);
+    const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 0);
 }
@@ -1304,7 +1688,7 @@ constexpr auto replace_movie_path = "test_replace_author.m64";
 
 void create_test_movie(const std::string &author, const std::string &description)
 {
-    CoreVCRMovieHeader hdr{};
+    Core::CoreVCRMovieHeader hdr{};
     hdr.magic = 0x1a34364d;
     hdr.version = 3;
     hdr.length_samples = 0;
@@ -1342,9 +1726,9 @@ TEST_CASE_METHOD(VcrFixture, "replaces_author_only_keeps_description", "vcr_repl
 {
     create_test_movie("old author", "old description");
 
-    const auto result = vcr_replace_author_info(replace_movie_path, std::string("new author"), std::nullopt);
+    const auto result = Core::VCR::replace_author_info(replace_movie_path, std::string("new author"), std::nullopt);
 
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(read_movie_author() == "new author");
     REQUIRE(read_movie_description() == "old description");
 }
@@ -1353,9 +1737,10 @@ TEST_CASE_METHOD(VcrFixture, "replaces_description_only_keeps_author", "vcr_repl
 {
     create_test_movie("old author", "old description");
 
-    const auto result = vcr_replace_author_info(replace_movie_path, std::nullopt, std::string("new description"));
+    const auto result =
+        Core::VCR::replace_author_info(replace_movie_path, std::nullopt, std::string("new description"));
 
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(read_movie_author() == "old author");
     REQUIRE(read_movie_description() == "new description");
 }
@@ -1365,9 +1750,9 @@ TEST_CASE_METHOD(VcrFixture, "replaces_author_and_description", "vcr_replace_aut
     create_test_movie("old author", "old description");
 
     const auto result =
-        vcr_replace_author_info(replace_movie_path, std::string("new author"), std::string("new description"));
+        Core::VCR::replace_author_info(replace_movie_path, std::string("new author"), std::string("new description"));
 
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(read_movie_author() == "new author");
     REQUIRE(read_movie_description() == "new description");
 }
@@ -1376,9 +1761,9 @@ TEST_CASE_METHOD(VcrFixture, "nullopt_fields_leave_movie_unchanged", "vcr_replac
 {
     create_test_movie("old author", "old description");
 
-    const auto result = vcr_replace_author_info(replace_movie_path, std::nullopt, std::nullopt);
+    const auto result = Core::VCR::replace_author_info(replace_movie_path, std::nullopt, std::nullopt);
 
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(read_movie_author() == "old author");
     REQUIRE(read_movie_description() == "old description");
 }
@@ -1388,9 +1773,9 @@ TEST_CASE_METHOD(VcrFixture, "identical_values_leave_movie_unchanged", "vcr_repl
     create_test_movie("same author", "same description");
 
     const auto result =
-        vcr_replace_author_info(replace_movie_path, std::string("same author"), std::string("same description"));
+        Core::VCR::replace_author_info(replace_movie_path, std::string("same author"), std::string("same description"));
 
-    REQUIRE(result == CoreResult::Res_Ok);
+    REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(read_movie_author() == "same author");
     REQUIRE(read_movie_description() == "same description");
 }
@@ -1399,9 +1784,9 @@ TEST_CASE_METHOD(VcrFixture, "author_longer_than_222_returns_invalid_format", "v
 {
     create_test_movie("old author", "old description");
 
-    const auto result = vcr_replace_author_info(replace_movie_path, std::string(223, 'a'), std::nullopt);
+    const auto result = Core::VCR::replace_author_info(replace_movie_path, std::string(223, 'a'), std::nullopt);
 
-    REQUIRE(result == CoreResult::VCR_InvalidFormat);
+    REQUIRE(result == Core::CoreResult::VCR_InvalidFormat);
     REQUIRE(read_movie_author() == "old author");
 }
 
@@ -1409,9 +1794,9 @@ TEST_CASE_METHOD(VcrFixture, "description_longer_than_256_returns_invalid_format
 {
     create_test_movie("old author", "old description");
 
-    const auto result = vcr_replace_author_info(replace_movie_path, std::nullopt, std::string(257, 'b'));
+    const auto result = Core::VCR::replace_author_info(replace_movie_path, std::nullopt, std::string(257, 'b'));
 
-    REQUIRE(result == CoreResult::VCR_InvalidFormat);
+    REQUIRE(result == Core::CoreResult::VCR_InvalidFormat);
     REQUIRE(read_movie_description() == "old description");
 }
 
@@ -1419,9 +1804,9 @@ TEST_CASE_METHOD(VcrFixture, "missing_file_returns_bad_file", "vcr_replace_autho
 {
     std::filesystem::remove(replace_movie_path);
 
-    const auto result = vcr_replace_author_info(replace_movie_path, std::string("new author"), std::nullopt);
+    const auto result = Core::VCR::replace_author_info(replace_movie_path, std::string("new author"), std::nullopt);
 
-    REQUIRE(result == CoreResult::VCR_BadFile);
+    REQUIRE(result == Core::CoreResult::VCR_BadFile);
 }
 
 #pragma endregion

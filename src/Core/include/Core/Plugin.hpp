@@ -32,8 +32,7 @@
 #endif
 
 #ifdef MUPEN64RR_BUILD_QT6
-// forward-declared for Qt6
-class QQuickWindow;
+#include <QQuickWindow>
 #endif
 
 namespace M64RRSpec
@@ -103,19 +102,17 @@ extern "C"
         uint8_t *dmem;
         uint8_t *imem;
 
-        CoreRDRAMReg *rdram_register;
-        CoreMIPSReg *mi_register;
-        CorePIReg *pi_register;
-        CoreSPReg *sp_register;
-        CoreRSPReg *rsp_register;
-        CoreSIReg *si_register;
-        CoreVIReg *vi_register;
-        CoreRIReg *ri_register;
-        CoreAIReg *ai_register;
-        CoreDPCReg *dpc_register;
-        CoreDPSReg *dps_register;
-
-        void(CALL *process_dlist)(void);
+        Core::CoreRDRAMReg *rdram_register;
+        Core::CoreMIPSReg *mi_register;
+        Core::CorePIReg *pi_register;
+        Core::CoreSPReg *sp_register;
+        Core::CoreRSPReg *rsp_register;
+        Core::CoreSIReg *si_register;
+        Core::CoreVIReg *vi_register;
+        Core::CoreRIReg *ri_register;
+        Core::CoreAIReg *ai_register;
+        Core::CoreDPCReg *dpc_register;
+        Core::CoreDPSReg *dps_register;
 
         /**
          * \brief Logs the specified message at the trace level.
@@ -141,12 +138,7 @@ extern "C"
          * \brief Gets the effective speed mode.
          * \return The current effective speed mode.
          */
-        CoreSpeedMode (*get_effective_speed_mode)();
-
-        /**
-         * \brief See `CoreCtx::vr_get_frame_skipped`.
-         */
-        bool (*frame_skipped)();
+        Core::CoreSpeedMode (*get_effective_speed_mode)();
 
         /**
          * @brief Gets the path to the configuration directory, as a UTF-8 string.
@@ -171,6 +163,13 @@ extern "C"
          * \param height The desired height of the window.
          */
         void (*request_size)(uint32_t width, uint32_t height);
+
+        /**
+         * \brief Notifies the host that input was applied for a controller.
+         * \param controller_index The index of the controller that received the input.
+         * \param buttons The input that was applied to the controller.
+         */
+        void (*apply_input)(uint8_t controller_index, Core::CoreButtons buttons);
 
         PluginInit() = default;
         PluginInit(const PluginInit &) = delete;
@@ -214,7 +213,7 @@ extern "C"
         {
             Type type;
             // Write into these controllers to configure them.
-            CoreController *controllers; // [4]
+            Core::CoreController *controllers; // [4]
         };
 
         struct InitializeDisplayEvent
@@ -244,15 +243,20 @@ extern "C"
     typedef void(CALL *PtrShowConfig)(WindowHandle parent_window);
     typedef void(CALL *PtrGetWindows)(WindowHandle *windows, size_t *count);
 
-    typedef void(CALL *PtrProcessDList)();
     typedef void(CALL *PtrProcessRDPList)();
     typedef void(CALL *PtrReadVideo)(void *buffer, int32_t *width, int32_t *height);
+    typedef uint64_t(CALL *PtrGetVideoSequence)();
+    typedef void(CALL *PtrVerticalInterrupt)();
 
-    typedef void(CALL *PtrAIDacrateChanged)(CoreSystemType system_type);
+    typedef void(CALL *PtrFBRead)(uint32_t addr);
+    typedef void(CALL *PtrFBWrite)(uint32_t addr, uint32_t size);
+    typedef void(CALL *PtrFBGetFrameBufferInfo)(Core::CoreFBInfo info[6]);
+
+    typedef void(CALL *PtrAIDacrateChanged)(Core::CoreSystemType system_type);
     typedef void(CALL *PtrAILenChanged)();
 
-    typedef void(CALL *PtrGetKeys)(int32_t index, CoreButtons *buttons);
-    typedef void(CALL *PtrSetKeys)(int32_t index, CoreButtons buttons);
+    typedef void(CALL *PtrGetKeys)(int32_t index, Core::CoreButtons *buttons);
+    typedef void(CALL *PtrSetKeys)(int32_t index, Core::CoreButtons buttons);
     typedef void(CALL *PtrReadController)(int32_t controller, unsigned char *command);
 
     typedef uint32_t(CALL *PtrDoRSPCycles)(uint32_t);
@@ -264,10 +268,13 @@ extern "C"
 
 #ifdef PLUGIN_NAMESPACE
 namespace PLUGIN_NAMESPACE
-#else
-extern "C"
-#endif
 {
+#else
+namespace M64RRSpec
+{
+extern "C"
+{
+#endif
 // ReSharper disable CppInconsistentNaming
 
 /**
@@ -300,12 +307,6 @@ EXPORT void CALL M64RRGetWindows(::M64RRSpec::WindowHandle *windows, size_t *cou
 // ---
 
 /**
- * \brief Processes high-level display lists.
- * \note This should only be implemented for HLE graphics plugins.
- */
-EXPORT void CALL M64RRProcessDList(void);
-
-/**
  * \brief Processes low-level display lists.
  * \note This should only be implemented for LLE graphics plugins.
  */
@@ -313,17 +314,49 @@ EXPORT void CALL M64RRProcessRDPList(void);
 
 /**
  * \brief Reads video data.
- * \param buffer The buffer to store the video data. Can be `nullptr`.
+ * \param buffer The destination for the latest frame. Pass `nullptr` to query dimensions without requesting pixels.
  * \param width The width of the video. Can be `nullptr`.
  * \param height The height of the video. Can be `nullptr`.
  */
 EXPORT void CALL M64RRReadVideo(void *buffer, int32_t *width, int32_t *height);
 
 /**
+ * \brief Gets a number that changes whenever the frame `M64RRReadVideo` would return changes.
+ * \note Lets the frontend skip reading back unchanged frames and tell frames produced after a point in time (e.g. a
+ * savestate load) apart from older ones.
+ * \threadsafe This function is thread-safe.
+ */
+EXPORT uint64_t CALL M64RRGetVideoSequence(void);
+
+/**
+ * \brief Called on VI.
+ */
+EXPORT void CALL M64RRVerticalInterrupt(void);
+
+/**
+ * \brief Notifies the plugin of a framebuffer read.
+ * \param addr The address being read.
+ */
+EXPORT void CALL M64RRFBRead(uint32_t addr);
+
+/**
+ * \brief Notifies the plugin of a framebuffer write.
+ * \param addr The address being written.
+ * \param size The size of the write in bytes.
+ */
+EXPORT void CALL M64RRFBWrite(uint32_t addr, uint32_t size);
+
+/**
+ * \brief Retrieves information about up to six framebuffers.
+ * \param info The array to receive framebuffer information.
+ */
+EXPORT void CALL M64RRFBGetFrameBufferInfo(::Core::CoreFBInfo info[6]);
+
+/**
  * \brief Called when the audio DAC rate changes.
  * \param system_type The system type.
  */
-EXPORT void CALL M64RRAIDacrateChanged(::CoreSystemType system_type);
+EXPORT void CALL M64RRAIDacrateChanged(::Core::CoreSystemType system_type);
 
 /**
  * \brief Called when the audio length changes.
@@ -337,14 +370,14 @@ EXPORT void CALL M64RRAILenChanged(void);
  * \param controller The controller index.
  * \param keys The buttons to be filled in.
  */
-EXPORT void CALL M64RRGetKeys(int32_t index, ::CoreButtons *buttons);
+EXPORT void CALL M64RRGetKeys(int32_t index, ::Core::CoreButtons *buttons);
 
 /**
  * \brief Notifies the plugin that the keys for the specified controller have changed.
  * \param controller The controller index.
  * \param keys The buttons to be set.
  */
-EXPORT void CALL M64RRSetKeys(int32_t index, ::CoreButtons buttons);
+EXPORT void CALL M64RRSetKeys(int32_t index, ::Core::CoreButtons buttons);
 
 /**
  * \brief Notifies the plugin of a controller command.
@@ -363,6 +396,10 @@ EXPORT uint32_t CALL M64RRDoRSPCycles(uint32_t cycles);
 
 // ReSharper restore CppInconsistentNaming
 }
+
+#ifndef PLUGIN_NAMESPACE
+} // namespace M64RRSpec
+#endif
 
 #endif
 

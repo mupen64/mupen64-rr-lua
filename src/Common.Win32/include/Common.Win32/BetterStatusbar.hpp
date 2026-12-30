@@ -463,7 +463,7 @@ inline bool set_parts(HWND hwnd, std::span<const Part> parts, bool scale_down = 
         entry.initialized = true;
     }
     if (batch_redraw) SendMessage(hwnd, WM_SETREDRAW, TRUE, 0);
-    if (layout_changed)
+    if (layout_changed || ctx->rects_dirty)
         InvalidateRect(hwnd, nullptr, TRUE);
     else
         for (const auto &entry : ctx->entries)

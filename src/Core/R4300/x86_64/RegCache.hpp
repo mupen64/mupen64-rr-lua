@@ -6,27 +6,46 @@
 
 #pragma once
 
-#include <R4300/Recomp.hpp>
+#include <R4300/x86_64/RegisterPlan.hpp>
 
-void init_cache(precomp_instr *start);
-void free_all_registers();
-void free_register(int32_t reg);
-int32_t allocate_register(uintptr_t addr);
-int32_t allocate_64_register1(uintptr_t addr);
-int32_t allocate_64_register2(uintptr_t addr);
-int32_t is64(uintptr_t addr);
-void build_wrapper(precomp_instr *, unsigned char *, precomp_block *);
-void build_wrappers(precomp_instr *, int32_t, int32_t, precomp_block *);
-int32_t lru_register();
-int32_t allocate_register_w(uintptr_t addr);
-int32_t allocate_64_register1_w(uintptr_t addr);
-int32_t allocate_64_register2_w(uintptr_t addr);
-void set_register_state(int32_t reg, uintptr_t addr, int32_t dirty);
-void set_64_register_state(int32_t reg1, int32_t reg2, uintptr_t addr, int32_t dirty);
-void lock_register(int32_t reg);
-void unlock_register(int32_t reg);
-void allocate_register_manually(int32_t reg, uintptr_t addr);
-void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load);
-void force_32(int32_t reg);
-int32_t lru_register_exc1(int32_t exc1);
-void simplify_access();
+#include <asmjit/x86.h>
+
+#include <cstdint>
+
+/** Emits the loads and stores that carry out the register plans, and gives emitters access to the registers. */
+namespace Core::Dynarec
+{
+/** Gets the guest registers that are loaded at the current point in the code. */
+const RegisterMap &current_registers();
+/** Tells what is loaded at a point in the code that gets reached in another way than from the code in front of it. */
+void set_current_registers(const RegisterMap &registers);
+
+/** Has to be called in front of the point where an instruction can be entered. */
+void enter_instruction(const InstructionPlan &plan);
+/** Loads the inputs of an instruction, and frees the registers for its results. */
+void begin_operands(const InstructionPlan &plan);
+/** Has to be called after emitting an instruction that isn't a branch. */
+void finish_operands();
+/**
+ * Makes the results of the current instruction a part of the current registers. This happens on its own at the end of
+ * the instruction, unless there's more code that needs to know about them.
+ */
+void commit_results();
+
+// Every loaded GPR, HI and LO holds its architectural 64-bit value, so word results have to be extended.
+asmjit::x86::Gp source_register(const int64_t *addr);
+asmjit::x86::Gp result_register(const int64_t *addr);
+asmjit::x86::Gp result_register(GuestValue value);
+asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
+asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
+
+/** Loads all registers of a map from the CPU state. */
+void emit_register_loads(const RegisterMap &registers);
+/** Writes modified registers back in a slow path. They still count as modified in the code behind it. */
+void write_back_registers_for_call();
+void reload_registers_after_call();
+/** Writes modified registers back, unless the target of a jump also expects them to be modified. */
+void clean_registers(const RegisterMap &target = {});
+/** Writes modified registers back and drops all of them. */
+void flush_registers();
+} // namespace Core::Dynarec

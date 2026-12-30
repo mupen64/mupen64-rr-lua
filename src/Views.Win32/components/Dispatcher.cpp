@@ -6,6 +6,9 @@
 
 #include "Dispatcher.hpp"
 
+#include <exception>
+#include <functional>
+#include <mutex>
 #include <stdexcept>
 #include <system_error>
 #include <utility>

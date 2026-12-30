@@ -7,57 +7,53 @@
 #pragma once
 
 #include <Core/Types.hpp>
+#include <R4300/R4300.hpp>
 
-#define S8 3
-#define S16 2
-#define Sh16 1
+namespace Core::Memory
+{
+/// Set in PI_STATUS while the PI interrupt is pending.
+/// NOTE: SM64 and HackerSM64 only check the busy bits of PI_STATUS, so this can't affect them.
+constexpr uint32_t PI_STATUS_INTERRUPT = 1u << 3;
 
-int32_t init_memory();
+inline constexpr int S8 = 3;
+inline constexpr int S16 = 2;
+inline constexpr int Sh16 = 1;
+
+int32_t init();
+void sync_rdram_framebuffers();
 constexpr uint32_t addr_mask = 0x7FFFFF;
-#define read_word_in_memory() readmem[address >> 16]()
-#define read_byte_in_memory() readmemb[address >> 16]()
-#define read_hword_in_memory() readmemh[address >> 16]()
-#define read_dword_in_memory() readmemd[address >> 16]()
-#define write_word_in_memory() writemem[address >> 16]()
-#define write_byte_in_memory() writememb[address >> 16]()
-#define write_hword_in_memory() writememh[address >> 16]()
-#define write_dword_in_memory() writememd[address >> 16]()
-extern uint32_t SP_DMEM[0x1000 / 4 * 2];
-extern unsigned char *SP_DMEMb;
-extern uint32_t *SP_IMEM;
-extern uint32_t PIF_RAM[0x40 / 4];
-extern unsigned char *PIF_RAMb;
-extern uint32_t rdram[0x800000 / 4];
-extern uint8_t *rdramb;
-extern uint8_t sram[0x8000];
-extern uint8_t flashram[0x20000];
-extern uint8_t eeprom[0x800];
-extern uint8_t mempack[4][0x8000];
-extern uint32_t address, word;
-extern unsigned char g_byte;
-extern uint16_t hword;
-extern uint64_t dword, *rdword;
-
-extern void (*readmem[0x10000])();
-extern void (*readmemb[0x10000])();
-extern void (*readmemh[0x10000])();
-extern void (*readmemd[0x10000])();
-extern void (*writemem[0x10000])();
-extern void (*writememb[0x10000])();
-extern void (*writememh[0x10000])();
-extern void (*writememd[0x10000])();
-
-extern CoreRDRAMReg rdram_register;
-extern CorePIReg pi_register;
-extern CoreMIPSReg MI_register;
-extern CoreSPReg sp_register;
-extern CoreSIReg si_register;
-extern CoreVIReg vi_register;
-extern CoreRSPReg rsp_register;
-extern CoreRIReg ri_register;
-extern CoreAIReg ai_register;
-extern CoreDPCReg dpc_register;
-extern CoreDPSReg dps_register;
+constexpr void read_word_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmem[state.address >> 16]();
+}
+constexpr void read_byte_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmemb[state.address >> 16]();
+}
+constexpr void read_hword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmemh[state.address >> 16]();
+}
+constexpr void read_dword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.readmemd[state.address >> 16]();
+}
+constexpr void write_word_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writemem[state.address >> 16]();
+}
+constexpr void write_byte_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writememb[state.address >> 16]();
+}
+constexpr void write_hword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writememh[state.address >> 16]();
+}
+constexpr void write_dword_in_memory(const R4300::R4300State &state = R4300::g_state)
+{
+    state.writememd[state.address >> 16]();
+}
 
 void read_nothing();
 void read_nothingh();
@@ -213,6 +209,9 @@ void write_flashram_commandb();
 void write_flashram_commandh();
 void write_flashram_commandd();
 void write_rom();
+void write_romb();
+void write_romh();
+void write_romd();
 void write_pif();
 void write_pifb();
 void write_pifh();
@@ -229,3 +228,4 @@ void update_DPC();
  * \brief Checks whether the provided register contents are valid.
  */
 bool check_register_validity(const CoreSIReg *si_reg);
+} // namespace Core::Memory

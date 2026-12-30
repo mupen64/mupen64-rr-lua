@@ -4,13 +4,27 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common/IOUtils.hpp"
+#include "Common/StrUtils.hpp"
+#include "Common/VersionNameHelpers.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
+#include <array>
+#include <charconv>
+#include <cstddef>
+#include <format>
+#include <nlohmann/json_fwd.hpp>
+#include <ranges>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <winhttp.h>
 #include <components/TextEditDialog.hpp>
 #include <components/UpdateChecker.hpp>
-#include <nlohmann/json.hpp>
 
 namespace UpdateChecker
 {
@@ -154,8 +168,9 @@ void show_connectivity_error(bool manual)
 {
     if (manual)
     {
-        DialogService::show_notification(
-            "Failed to fetch update information. Please try again later.", "Update Error", CoreMessageTone::Error);
+        DialogService::show_notification(ViewNotificationId::update_check_failed,
+            "Failed to fetch update information. Please try again later.", "Update Error",
+            Core::CoreMessageTone::Error);
     }
 }
 
@@ -209,8 +224,8 @@ void check(bool manual)
     {
         if (manual)
         {
-            DialogService::show_notification(
-                "You are already up-to-date.", "Already up-to-date", CoreMessageTone::Info);
+            DialogService::show_notification(ViewNotificationId::update_already_current, "You are already up-to-date.",
+                "Already up-to-date", Core::CoreMessageTone::Info);
         }
 
         return;
@@ -220,7 +235,7 @@ show_prompt:
 
     const auto result = DialogService::show_multiple_choice_dialog(VIEW_DLG_UPDATE_DIALOG,
         {"Update Now", "Show Changelog", "Skip Version", "Remind Me Later"},
-        std::format("Mupen64 {} is available for download.", version), "Update Available", CoreMessageTone::Info);
+        std::format("Mupen64 {} is available for download.", version), "Update Available", Core::CoreMessageTone::Info);
 
     switch (result)
     {
@@ -235,7 +250,10 @@ show_prompt:
         goto show_prompt;
     }
     case 2:
-        g_config.ignored_version = version;
+        g_main_ctx.dispatcher->post([version] {
+            g_config.ignored_version = version;
+            AppConfig::save();
+        });
         break;
     default:
         break;

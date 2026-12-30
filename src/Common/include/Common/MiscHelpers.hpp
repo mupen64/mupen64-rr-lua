@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,10 +59,10 @@ inline std::vector<uint8_t> compress_lz4(std::span<const uint8_t> in)
     return compressed;
 }
 
-inline std::vector<uint8_t> decompress_gzip(const std::vector<uint8_t> &vec, const size_t initial_size)
+inline std::vector<uint8_t> decompress_gzip(const std::vector<uint8_t> &vec, const size_t initial_size, size_t max_size)
 {
     // The gzip header does not include the uncompressed size, so grow the output buffer until it fits.
-    size_t buf_size = std::max(initial_size, size_t{1});
+    size_t buf_size = std::clamp(initial_size, size_t{1}, max_size);
     auto decompressor = libdeflate_alloc_decompressor();
     if (!decompressor) return {};
 
@@ -74,12 +75,12 @@ inline std::vector<uint8_t> decompress_gzip(const std::vector<uint8_t> &vec, con
             decompressor, vec.data(), vec.size(), out_vec.data(), out_vec.size(), &actual_size);
         if (result == LIBDEFLATE_SHORT_OUTPUT || result == LIBDEFLATE_INSUFFICIENT_SPACE)
         {
-            if (buf_size > std::numeric_limits<size_t>::max() / 2)
+            if (buf_size == max_size)
             {
                 libdeflate_free_decompressor(decompressor);
                 return {};
             }
-            buf_size *= 2;
+            buf_size += std::min(buf_size, max_size - buf_size);
             continue;
         }
 
@@ -91,9 +92,9 @@ inline std::vector<uint8_t> decompress_gzip(const std::vector<uint8_t> &vec, con
     }
 }
 
-inline std::vector<uint8_t> decompress_lz4(const std::vector<uint8_t> &vec, const size_t initial_size)
+inline std::vector<uint8_t> decompress_lz4(const std::vector<uint8_t> &vec, const size_t initial_size, size_t max_size)
 {
-    size_t buf_size = std::max(initial_size, size_t{1});
+    size_t buf_size = std::clamp(initial_size, size_t{1}, max_size);
 
     LZ4F_dctx *dctx = nullptr;
     if (LZ4F_isError(LZ4F_createDecompressionContext(&dctx, LZ4F_VERSION))) return {};
@@ -122,15 +123,15 @@ inline std::vector<uint8_t> decompress_lz4(const std::vector<uint8_t> &vec, cons
             return out_vec;
         }
 
-        if (src_pos == vec.size()) break;
+        if (src_pos == vec.size() || (!src_size && !dst_size)) break;
 
         if (dst_pos == out_vec.size())
         {
-            if (buf_size > std::numeric_limits<size_t>::max() / 2)
+            if (buf_size == max_size)
             {
                 break;
             }
-            buf_size *= 2;
+            buf_size += std::min(buf_size, max_size - buf_size);
         }
     }
 
@@ -167,26 +168,51 @@ inline std::vector<uint8_t> compress(Compressor compressor, std::span<const uint
 }
 
 /**
+ * \brief Automatically decompresses the given buffer using caller-provided storage.
+ * \param vec The buffer to decompress.
+ * \param initial_size The initial size of the output buffer. Set it to a reasonable value to avoid unnecessary
+ * reallocations.
+ * \param[out] storage Receives the decoded bytes for gzip or LZ4 input, or an empty vector on decompression failure.
+ * \param max_size Maximum decoded size, including for raw input.
+ * \return A reference to storage for gzip or LZ4 input, or to vec for raw input. The referenced vector must outlive
+ * any use of the result.
+ */
+inline const std::vector<uint8_t> &auto_decompress(const std::vector<uint8_t> &vec, const size_t initial_size,
+    std::vector<uint8_t> &storage, size_t max_size = std::numeric_limits<size_t>::max())
+{
+    if (!max_size)
+    {
+        storage.clear();
+        return storage;
+    }
+
+    if (vec.size() >= 2 && vec[0] == 0x1F && vec[1] == 0x8B)
+        storage = details::decompress_gzip(vec, initial_size, max_size);
+    else if (vec.size() >= 4 && vec[0] == 0x04 && vec[1] == 0x22 && vec[2] == 0x4D && vec[3] == 0x18)
+        storage = details::decompress_lz4(vec, initial_size, max_size);
+    else if (vec.size() > max_size)
+        storage.clear();
+    else
+        return vec;
+
+    return storage;
+}
+
+/**
  * \brief Automatically decompresses the given buffer using the appropriate decompression algorithm.
  * \param vec The buffer to decompress.
  * \param initial_size The initial size of the output buffer. Set it to a reasonable value to avoid unnecessary
  * reallocations.
- * \return The decompressed buffer, or an empty vector on failure.
+ * \return The decompressed buffer, a copy of raw input, or an empty vector on failure.
  */
 inline std::vector<uint8_t> auto_decompress(const std::vector<uint8_t> &vec, const size_t initial_size)
 {
-    // Unsure...
-    if (vec.size() < 8) return vec;
-
-    if (vec[0] == 0x1F && vec[1] == 0x8B) return details::decompress_gzip(vec, initial_size);
-    if (vec[0] == 0x04 && vec[1] == 0x22 && vec[2] == 0x4D && vec[3] == 0x18)
-        return details::decompress_lz4(vec, initial_size);
-
-    // Uncompressed probably
-    return vec;
+    std::vector<uint8_t> storage;
+    if (&auto_decompress(vec, initial_size, storage) == &vec) return vec;
+    return storage;
 }
 
-inline void memread(uint8_t **src, void *dest, const unsigned int len)
+inline void memread(const uint8_t **src, void *dest, const unsigned int len)
 {
     memcpy(dest, *src, len);
     *src += len;
@@ -194,7 +220,8 @@ inline void memread(uint8_t **src, void *dest, const unsigned int len)
 
 inline bool iequals(std::string_view lhs, std::string_view rhs)
 {
-    return std::ranges::equal(lhs, rhs, [](const char a, const char b) { return std::tolower(a) == std::tolower(b); });
+    return std::ranges::equal(
+        lhs, rhs, [](const unsigned char a, const unsigned char b) { return std::tolower(a) == std::tolower(b); });
 }
 
 inline std::string to_lower(std::string a)

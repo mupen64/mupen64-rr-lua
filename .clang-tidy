@@ -23,6 +23,7 @@ Checks: >
   -readability-function-cognitive-complexity,
   -readability-identifier-length,
   -readability-magic-numbers,
+  -readability-math-missing-parentheses,
   -readability-named-parameter,
   -readability-uppercase-literal-suffix,
   -readability-use-anyofallof,
@@ -94,3 +95,5 @@ CheckOptions:
     value: true
   - key: misc-include-cleaner.UnusedIncludes
     value: true
+  - key: misc-include-cleaner.IgnoreHeaders
+    value: '.*Windows Kits[/\\].*;.*MSVC[/\\].*;windows\.h;(lua|lauxlib|lualib|luaconf)\.h;lua.hpp'

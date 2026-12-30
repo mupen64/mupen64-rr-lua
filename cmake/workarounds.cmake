@@ -23,16 +23,16 @@ if ("${CMAKE_HOST_SYSTEM_NAME}" STREQUAL "Linux")
         endif()
 
         set("${var_name}" "${var_value}" PARENT_SCOPE)
-        # message("${var_name} = ${var_value}")
     endforeach()
 endif()
 endblock()
 
 # workaround for https://github.com/mupen64/mupen64-rr-lua/issues/970
-# provide spdlog via FetchContent
+# provide spdlog via FetchContent (not needed when vcpkg provides it)
 if (
-    ("${CMAKE_HOST_SYSTEM_NAME}" STREQUAL "Linux") 
+    ("${CMAKE_HOST_SYSTEM_NAME}" STREQUAL "Linux")
     AND ("${OS_RELEASE_ID} ${OS_RELEASE_ID_LIKE}" MATCHES "ubuntu")
+    AND NOT VCPKG_TOOLCHAIN
 )
     block()
     include(FetchContent)

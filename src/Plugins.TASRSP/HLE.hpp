@@ -59,5 +59,8 @@ extern uint16_t AudioInBuffer, AudioOutBuffer, AudioCount;
 extern uint16_t AudioAuxA, AudioAuxC, AudioAuxE;
 extern uint32_t loopval;
 
-void decode_input_block(uint8_t *buffer, uint16_t &inPtr, int32_t *inp, uint8_t code, int32_t vscale);
-void compute_and_pack_block(int32_t *inp, int16_t *book1, int16_t *book2, int32_t &l1, int32_t &l2, int16_t *&out);
+void resample_audio_per_tap(
+    uint32_t address, uint32_t pitch, uint32_t source, uint32_t destination, int output_samples, bool initialize);
+void mix_audio_buffer(int16_t *dst, const int16_t *src, int32_t byte_count, int16_t gain);
+void interleave_audio_buffer(uint16_t *dst, const uint16_t *src_l, const uint16_t *src_r, uint32_t byte_count);
+void dmem_move_buffer(uint8_t *buffer, uint32_t dst, uint32_t src, uint32_t count);

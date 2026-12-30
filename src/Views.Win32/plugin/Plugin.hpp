@@ -8,6 +8,7 @@
 
 #include <Views.Win32/ZESpec.h>
 #include <Core/Plugin.hpp>
+#include <optional>
 
 struct ZESpecFuncs
 {
@@ -31,12 +32,15 @@ struct ZESpecFuncs
     ZESpec::MOVESCREEN video_move_screen;
     ZESpec::CAPTURESCREEN video_capture_screen;
     ZESpec::READVIDEO video_read_video;
+    M64RRSpec::PtrGetVideoSequence video_get_video_sequence;
+    M64RRSpec::PtrVerticalInterrupt video_vertical_interrupt;
+    bool video_reads_on_demand;
 
     M64RRSpec::PluginInit audio_init;
     ZESpec::ROMOPEN audio_rom_open;
     ZESpec::ROMCLOSED audio_rom_closed;
     ZESpec::CLOSEDLL audio_close_dll_audio;
-    std::function<void(CoreSystemType system_type)> audio_ai_dacrate_changed;
+    std::function<void(Core::CoreSystemType system_type)> audio_ai_dacrate_changed;
     ZESpec::AILENCHANGED audio_ai_len_changed;
     ZESpec::AIREADLENGTH audio_ai_read_length;
     ZESpec::PROCESSALIST audio_process_alist;
@@ -239,7 +243,28 @@ ZESpec::DLLCRTFREE get_free_function_in_module(HMODULE module);
 
 void get_video_size(int32_t *width, int32_t *height);
 void read_video(void *buffer);
+
+/**
+ * \brief Gets the video plugin's video sequence, or nothing if the plugin doesn't provide one. See
+ * M64RRGetVideoSequence.
+ */
+std::optional<uint64_t> get_video_sequence();
+/**
+ * \brief Called on the emulator thread on every VI. Updates the screen when the video isn't read on demand.
+ */
 void update_screen();
+
+/**
+ * \brief Gets whether the video plugin's output is read on demand from the render thread instead of on VI.
+ */
+bool video_reads_on_demand();
+
+/**
+ * \brief Updates the screen from the video plugin's latest output if it's read on demand. Called once per UI frame
+ * from the render thread.
+ */
+void refresh_screen();
+
 void key_down(uint32_t wParam, int32_t lParam);
 void key_up(uint32_t wParam, int32_t lParam);
 void move_screen(uint32_t wParam, int32_t lParam);

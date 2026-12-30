@@ -8,12 +8,13 @@
 
 #include <expected>
 
+#include <lua.hpp>
+
 #include <Core/API.hpp>
 
 #include <lua/LuaTypes.hpp>
 #include <lua/LuaRenderer.hpp>
 #include <lua/LuaWindow.hpp>
-#include <lua.h>
 
 class LuaRealm;
 
@@ -74,9 +75,10 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
     LuaRenderer &current_renderer() { return active_renderer ? *active_renderer : renderer; }
     std::unique_ptr<LuaWindow> main_window;
     std::vector<std::unique_ptr<LuaWindow>> windows;
-    std::vector<ActionManager::action_path> registered_actions;
+    // Action ID to the original path supplied by the script.
+    std::unordered_map<ActionManager::action_path, std::string> registered_actions;
     std::unordered_map<std::string, std::vector<ActionParamMeta>> param_meta_map;
-    std::vector<std::pair<CoreBreakpointId, uintptr_t *>> active_breakpoints;
+    std::vector<std::pair<Core::CoreBreakpointId, uintptr_t *>> active_breakpoints;
     std::vector<uintptr_t *> step_callbacks;
     LuaStoppingFn stopping;
     LuaPrintFn print;

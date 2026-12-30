@@ -4,11 +4,25 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Core/Types.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
+#include <algorithm>
 #include <components/MovieDialog.hpp>
 #include <Common.Views/Config.hpp>
-#include <Common.Views/IDialogService.hpp>
 #include <components/FilePicker.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <format>
+#include <functional>
+#include <iterator>
+#include <string>
+#include <utility>
+#include <vector>
 
 struct MovieDialogContext
 {
@@ -21,7 +35,7 @@ struct MovieDialogContext
 
 static MovieDialogContext g_ctx{};
 
-static size_t count_button_presses(const std::vector<CoreButtons> &buttons, const int mask)
+static size_t count_button_presses(const std::vector<Core::CoreButtons> &buttons, const int mask)
 {
     size_t accumulator = 0;
     bool pressed = false;
@@ -42,7 +56,7 @@ static size_t count_button_presses(const std::vector<CoreButtons> &buttons, cons
     return accumulator;
 }
 
-static size_t count_unused_inputs(const std::vector<CoreButtons> &buttons)
+static size_t count_unused_inputs(const std::vector<Core::CoreButtons> &buttons)
 {
     size_t accumulator = 0;
     for (const auto btn : buttons)
@@ -55,7 +69,7 @@ static size_t count_unused_inputs(const std::vector<CoreButtons> &buttons)
     return accumulator;
 }
 
-static size_t count_joystick_frames(const std::vector<CoreButtons> &buttons)
+static size_t count_joystick_frames(const std::vector<Core::CoreButtons> &buttons)
 {
     size_t accumulator = 0;
     for (const auto btn : buttons)
@@ -68,10 +82,10 @@ static size_t count_joystick_frames(const std::vector<CoreButtons> &buttons)
     return accumulator;
 }
 
-static size_t count_input_changes(const std::vector<CoreButtons> &buttons)
+static size_t count_input_changes(const std::vector<Core::CoreButtons> &buttons)
 {
     size_t accumulator = 0;
-    CoreButtons last_input = {0};
+    Core::CoreButtons last_input = {0};
     for (const auto btn : buttons)
     {
         if (btn.value != last_input.value)
@@ -120,16 +134,16 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         {
             EnableWindow(GetDlgItem(hwnd, id), false);
         }
-        SendMessage(GetDlgItem(hwnd, IDC_INI_DESCRIPTION), EM_SETLIMITTEXT, sizeof(CoreVCRMovieHeader::description), 0);
-        SendMessage(GetDlgItem(hwnd, IDC_INI_AUTHOR), EM_SETLIMITTEXT, sizeof(CoreVCRMovieHeader::author), 0);
+        SendMessage(
+            GetDlgItem(hwnd, IDC_INI_DESCRIPTION), EM_SETLIMITTEXT, sizeof(Core::CoreVCRMovieHeader::description), 0);
+        SendMessage(GetDlgItem(hwnd, IDC_INI_AUTHOR), EM_SETLIMITTEXT, sizeof(Core::CoreVCRMovieHeader::author), 0);
 
         SetDlgItemText(hwnd, IDC_INI_AUTHOR, g_config.last_movie_author.c_str());
         SetDlgItemText(hwnd, IDC_INI_DESCRIPTION, "");
 
         SetDlgItemText(hwnd, IDC_INI_MOVIEFILE, g_ctx.user_result.path.string().c_str());
 
-        // workaround because initial selected button is "Start"
-        SetFocus(GetDlgItem(hwnd, IDC_INI_AUTHOR));
+        SetFocus(GetDlgItem(hwnd, IDC_MOVIE_BROWSE));
 
         WinDarkMode::attach(hwnd);
         return FALSE;
@@ -147,16 +161,13 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         switch (LOWORD(wparam))
         {
         case IDOK: {
-            g_config.last_movie_type = g_ctx.user_result.start_flag;
-
-            char author[sizeof(CoreVCRMovieHeader::author)] = {0};
+            char author[sizeof(Core::CoreVCRMovieHeader::author)] = {0};
             GetDlgItemText(hwnd, IDC_INI_AUTHOR, author, std::size(author));
 
             g_ctx.user_result.author = author;
             if (g_ctx.user_result.author.empty()) g_ctx.user_result.author = "(unspecified)";
-            g_config.last_movie_author = g_ctx.user_result.author;
 
-            char description[sizeof(CoreVCRMovieHeader::description)] = {0};
+            char description[sizeof(Core::CoreVCRMovieHeader::description)] = {0};
             GetDlgItemText(hwnd, IDC_INI_DESCRIPTION, description, std::size(description));
 
             g_ctx.user_result.description = description;
@@ -166,6 +177,14 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             if (!should_close)
             {
                 break;
+            }
+
+            const auto movie_type = static_cast<Config::MovieStart>(g_ctx.user_result.start_flag);
+            if (g_config.last_movie_type != movie_type || g_config.last_movie_author != g_ctx.user_result.author)
+            {
+                g_config.last_movie_type = movie_type;
+                g_config.last_movie_author = g_ctx.user_result.author;
+                AppConfig::save();
             }
 
             EndDialog(hwnd, IDOK);
@@ -215,19 +234,19 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             EnableWindow(GetDlgItem(hwnd, IDC_MOVIE_BROWSE), 1);
             EnableWindow(GetDlgItem(hwnd, IDC_INI_MOVIEFILE), 1);
             EnableWindow(GetDlgItem(hwnd, IDC_INI_MOVIEFILE_TEXT), 1);
-            g_ctx.user_result.start_flag = MOVIE_START_FROM_EEPROM;
+            g_ctx.user_result.start_flag = Core::MOVIE_START_FROM_EEPROM;
             break;
         case IDC_RADIO_FROM_ST:
             EnableWindow(GetDlgItem(hwnd, IDC_MOVIE_BROWSE), 1);
             EnableWindow(GetDlgItem(hwnd, IDC_INI_MOVIEFILE), 1);
             EnableWindow(GetDlgItem(hwnd, IDC_INI_MOVIEFILE_TEXT), 1);
-            g_ctx.user_result.start_flag = MOVIE_START_FROM_SNAPSHOT;
+            g_ctx.user_result.start_flag = Core::MOVIE_START_FROM_SNAPSHOT;
             break;
         case IDC_RADIO_FROM_START:
             EnableWindow(GetDlgItem(hwnd, IDC_MOVIE_BROWSE), 1);
             EnableWindow(GetDlgItem(hwnd, IDC_INI_MOVIEFILE), 1);
             EnableWindow(GetDlgItem(hwnd, IDC_INI_MOVIEFILE_TEXT), 1);
-            g_ctx.user_result.start_flag = MOVIE_START_FROM_NOTHING;
+            g_ctx.user_result.start_flag = Core::MOVIE_START_FROM_NOTHING;
             break;
         default:
             break;
@@ -239,16 +258,16 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     return FALSE;
 
 refresh:
-    CoreVCRMovieHeader header = {};
+    Core::CoreVCRMovieHeader header = {};
 
-    if (g_main_ctx.core_ctx->vcr_parse_header(g_ctx.user_result.path, &header) != CoreResult::Res_Ok)
+    if (g_main_ctx.core_ctx->vcr_parse_header(g_ctx.user_result.path, &header) != Core::CoreResult::Res_Ok)
     {
         return FALSE;
     }
 
-    std::vector<CoreButtons> inputs = {};
+    std::vector<Core::CoreButtons> inputs = {};
 
-    if (g_main_ctx.core_ctx->vcr_read_movie_inputs(g_ctx.user_result.path, inputs) != CoreResult::Res_Ok)
+    if (g_main_ctx.core_ctx->vcr_read_movie_inputs(g_ctx.user_result.path, inputs) != Core::CoreResult::Res_Ok)
     {
         return FALSE;
     }
@@ -278,10 +297,10 @@ refresh:
     {
         std::string desc;
 
-        desc += header.controller_flags & CONTROLLER_X_PRESENT(i) ? "Present" : "Disconnected";
+        desc += header.controller_flags & Core::controller_present_mask(i) ? "Present" : "Disconnected";
 
-        if (header.controller_flags & CONTROLLER_X_MEMPAK(i)) desc += " with mempak";
-        if (header.controller_flags & CONTROLLER_X_RUMBLE(i)) desc += " with rumble";
+        if (header.controller_flags & Core::controller_mempak_mask(i)) desc += " with mempak";
+        if (header.controller_flags & Core::controller_rumble_mask(i)) desc += " with rumble";
 
         metadata.emplace_back(std::make_pair(std::format("Controller {}", i + 1), desc));
     }
@@ -324,9 +343,9 @@ refresh:
     SetDlgItemText(hwnd, IDC_INI_AUTHOR, header.author);
     SetDlgItemText(hwnd, IDC_INI_DESCRIPTION, header.description);
 
-    CheckDlgButton(hwnd, IDC_RADIO_FROM_ST, header.start_flags == MOVIE_START_FROM_SNAPSHOT);
-    CheckDlgButton(hwnd, IDC_RADIO_FROM_START, header.start_flags == MOVIE_START_FROM_NOTHING);
-    CheckDlgButton(hwnd, IDC_RADIO_FROM_EEPROM, header.start_flags == MOVIE_START_FROM_EEPROM);
+    CheckDlgButton(hwnd, IDC_RADIO_FROM_ST, header.start_flags == Core::MOVIE_START_FROM_SNAPSHOT);
+    CheckDlgButton(hwnd, IDC_RADIO_FROM_START, header.start_flags == Core::MOVIE_START_FROM_NOTHING);
+    CheckDlgButton(hwnd, IDC_RADIO_FROM_EEPROM, header.start_flags == Core::MOVIE_START_FROM_EEPROM);
 
     LVITEM lv_item = {0};
     lv_item.mask = LVIF_TEXT | LVIF_DI_SETITEM;
@@ -369,7 +388,7 @@ MovieDialog::Result MovieDialog::show(bool readonly, const std::function<bool(co
     g_ctx.is_readonly = readonly;
     g_ctx.on_confirm = on_confirm;
     g_ctx.user_result.path = get_default_movie_path(readonly);
-    g_ctx.user_result.start_flag = g_config.last_movie_type;
+    g_ctx.user_result.start_flag = static_cast<decltype(g_ctx.user_result.start_flag)>(g_config.last_movie_type);
     g_ctx.user_result.author = g_config.last_movie_author;
     g_ctx.user_result.description = "";
     g_ctx.is_closing = false;

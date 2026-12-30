@@ -6,16 +6,40 @@
 
 // ReSharper disable CppCStyleCast
 
-#include "Common.hpp"
+#include "Common.Views/App.hpp"
+#include "Common/VersionNameHelpers.hpp"
+#include "Main.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <format>
+#include <iterator>
+#include <memory>
 #include <plugin/ZEPlugin.hpp>
 
 #include <Common/Assert.hpp>
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
-#include <components/MGECompositor.hpp>
 #include <components/Statusbar.hpp>
 #include <plugin/Plugin.hpp>
+
+#include <Common/Assert.hpp>
+#include <string.h>
+
+#include <Core/Types.hpp>
+#include <Core/Plugin.hpp>
+#include <Common.Views/Config.hpp>
+#include <Common.Views/IDialogService.hpp>
+
+#include <Views.Win32/ZESpec.h>
+#include <components/Statusbar.hpp>
+#include <plugin/Plugin.hpp>
+#include <plugin/ZEPlugin.hpp>
+#include <string>
+#include <string_view>
+#include <utility>
 
 ZESpec::VideoPluginInfo dummy_video_info{};
 ZESpec::AudioPluginInfo dummy_audio_info{};
@@ -182,7 +206,7 @@ void ZEPlugin::config(HWND hwnd)
     else
     {
         DialogService::show_dialog(
-            std::format("'{}' has no configuration.", this->name()), "Plugin", CoreMessageTone::Error, hwnd);
+            std::format("'{}' has no configuration.", this->name()), "Plugin", Core::CoreMessageTone::Error, hwnd);
     }
 
     deinitiate_dummy();
@@ -229,6 +253,9 @@ void ZEPlugin::initiate(ZESpecFuncs &funcs)
             "ReadScreen");
         FUNC(funcs.video_get_video_size, ZESpec::GETVIDEOSIZE, nullptr, "mge_get_video_size");
         FUNC(funcs.video_read_video, ZESpec::READVIDEO, nullptr, "mge_read_video2");
+        funcs.video_get_video_sequence = nullptr;
+        funcs.video_vertical_interrupt = nullptr;
+        funcs.video_reads_on_demand = false;
         FUNC(funcs.video_fb_read, ZESpec::FBREAD, dummy_fb_read, "FBRead");
         FUNC(funcs.video_fb_write, ZESpec::FBWRITE, dummy_fb_write, "FBWrite");
         FUNC(funcs.video_fb_get_frame_buffer_info, ZESpec::FBGETFRAMEBUFFERINFO, dummy_fb_get_framebuffer_info,
@@ -277,7 +304,7 @@ void ZEPlugin::initiate(ZESpecFuncs &funcs)
         {
             const auto msg = std::format(
                 "The plugin {} is incompatible with this version of Mupen64 and may not work properly.", m_name);
-            DialogService::show_dialog(msg, "Plugin Incompatibility", CoreMessageTone::Error);
+            DialogService::show_dialog(msg, "Plugin Incompatibility", Core::CoreMessageTone::Error);
         }
 
         break;
@@ -291,14 +318,14 @@ void ZEPlugin::initiate(ZESpecFuncs &funcs)
         ZESpec::AIDACRATECHANGED audio_ai_dacrate_changed{};
         FUNC(audio_ai_dacrate_changed, ZESpec::AIDACRATECHANGED, dummy_ai_dacrate_changed, "AiDacrateChanged");
 
-        funcs.audio_ai_dacrate_changed = [=](CoreSystemType system_type) {
+        funcs.audio_ai_dacrate_changed = [=](Core::CoreSystemType system_type) {
             int32_t ze_system_type{};
             switch (system_type)
             {
-            case CoreSystemType::NTSC:
+            case Core::CoreSystemType::NTSC:
                 ze_system_type = 0;
                 break;
-            case CoreSystemType::PAL:
+            case Core::CoreSystemType::PAL:
                 ze_system_type = 1;
                 break;
             }
@@ -436,7 +463,7 @@ void ZEPlugin::initiate_dummy()
             const auto initiate_gfx = (ZESpec::INITIATEGFX)GetProcAddress(m_module, "InitiateGFX");
             if (initiate_gfx && !initiate_gfx(dummy_video_info))
             {
-                DialogService::show_dialog("Couldn't initialize video plugin.", "Core", CoreMessageTone::Info);
+                DialogService::show_dialog("Couldn't initialize video plugin.", "Core", Core::CoreMessageTone::Info);
             }
         }
 
@@ -448,7 +475,7 @@ void ZEPlugin::initiate_dummy()
             const auto initiate_audio = (ZESpec::INITIATEAUDIO)GetProcAddress(m_module, "InitiateAudio");
             if (initiate_audio && !initiate_audio(dummy_audio_info))
             {
-                DialogService::show_dialog("Couldn't initialize audio plugin.", "Core", CoreMessageTone::Info);
+                DialogService::show_dialog("Couldn't initialize audio plugin.", "Core", Core::CoreMessageTone::Info);
             }
         }
 

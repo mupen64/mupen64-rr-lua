@@ -90,6 +90,11 @@ enum class Message
     CurrentSampleChanged,
 
     /**
+     * \brief Input was applied to a controller
+     */
+    InputApplied,
+
+    /**
      * \brief A VCR unfreeze operation has completed
      */
     UnfreezeCompleted,
@@ -128,8 +133,6 @@ enum class Message
      * \brief The config has been loaded and values have changed
      */
     ConfigLoaded,
-
-    ConfigNeedsPatching,
 
     /**
      * \brief The rerecord count of the currently recorded movie changed
@@ -234,11 +237,15 @@ template <> struct MessageData<Message::ReadonlyChanged>
 };
 template <> struct MessageData<Message::TaskChanged>
 {
-    using type = CoreVCRTask;
+    using type = Core::CoreVCRTask;
 };
 template <> struct MessageData<Message::CurrentSampleChanged>
 {
     using type = int32_t;
+};
+template <> struct MessageData<Message::InputApplied>
+{
+    using type = std::pair<uint8_t, Core::CoreButtons>;
 };
 template <> struct MessageData<Message::UnfreezeCompleted>
 {
@@ -271,10 +278,6 @@ template <> struct MessageData<Message::ConfigSaving>
 template <> struct MessageData<Message::ConfigLoaded>
 {
     using type = void;
-};
-template <> struct MessageData<Message::ConfigNeedsPatching>
-{
-    using type = Config &;
 };
 template <> struct MessageData<Message::RerecordsChanged>
 {
@@ -310,7 +313,7 @@ template <> struct MessageData<Message::EmuStartingChanged>
 };
 template <> struct MessageData<Message::DacrateChanged>
 {
-    using type = CoreSystemType;
+    using type = Core::CoreSystemType;
 };
 template <> struct MessageData<Message::FastForwardNeedsUpdate>
 {

@@ -8,6 +8,8 @@
 
 #include <CaptureManager.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
+#include <lua.hpp>
 
 namespace LuaCore::Avi
 {
@@ -15,7 +17,8 @@ static int start(lua_State *L)
 {
     const char *path = luaL_checkstring(L, 1);
     const auto callback = LuaRealmManager::completion_callback(L, 2);
-    CaptureManager::start_capture(path, static_cast<Config::EncoderType>(g_config.encoder_type), false, callback);
+    const auto encoder = LuaThread::on_ui([] { return g_config.encoder_type; });
+    CaptureManager::start_capture(path, encoder, false, callback);
     return 0;
 }
 

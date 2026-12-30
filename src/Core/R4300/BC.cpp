@@ -5,46 +5,49 @@
  */
 
 #include "R4300.hpp"
+#include <R4300/Precomp.hpp>
 #include "Ops.hpp"
 #include "Macros.hpp"
 #include "Interrupt.hpp"
+#include <cstdint>
 
+namespace Core::R4300
+{
 void BC1F()
 {
     if (check_cop1_unusable()) return;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_state.PC++;
+    run_delay_slot();
     update_count();
-    delay_slot = 0;
-    if ((FCR31 & 0x800000) == 0 && !skip_jump) PC += (PC - 2)->f.i.immediate - 1;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if ((g_state.FCR31 & 0x800000) == 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1F_OUT()
 {
     if (check_cop1_unusable()) return;
-    jump_target = (int32_t)PC->f.i.immediate;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+    g_state.PC++;
+    run_delay_slot();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump && (FCR31 & 0x800000) == 0) jump_to(PC->addr + ((jump_target - 1) << 2));
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (!g_state.skip_jump && (g_state.FCR31 & 0x800000) == 0)
+        jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1F_IDLE()
 {
     int32_t skip;
-    if ((FCR31 & 0x800000) == 0)
+    if ((g_state.FCR31 & 0x800000) == 0)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BC1F();
     }
@@ -55,39 +58,38 @@ void BC1F_IDLE()
 void BC1T()
 {
     if (check_cop1_unusable()) return;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_state.PC++;
+    run_delay_slot();
     update_count();
-    delay_slot = 0;
-    if ((FCR31 & 0x800000) != 0 && !skip_jump) PC += (PC - 2)->f.i.immediate - 1;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if ((g_state.FCR31 & 0x800000) != 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1T_OUT()
 {
     if (check_cop1_unusable()) return;
-    jump_target = (int32_t)PC->f.i.immediate;
-    PC++;
-    delay_slot = 1;
-    PC->ops();
+    g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+    g_state.PC++;
+    run_delay_slot();
     update_count();
-    delay_slot = 0;
-    if (!skip_jump && (FCR31 & 0x800000) != 0) jump_to(PC->addr + ((jump_target - 1) << 2));
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+    g_state.delay_slot = 0;
+    if (!g_state.skip_jump && (g_state.FCR31 & 0x800000) != 0)
+        jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1T_IDLE()
 {
     int32_t skip;
-    if ((FCR31 & 0x800000) != 0)
+    if ((g_state.FCR31 & 0x800000) != 0)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BC1T();
     }
@@ -98,49 +100,47 @@ void BC1T_IDLE()
 void BC1FL()
 {
     if (check_cop1_unusable()) return;
-    if ((FCR31 & 0x800000) == 0)
+    if ((g_state.FCR31 & 0x800000) == 0)
     {
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_state.PC++;
+        run_delay_slot();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) PC += (PC - 2)->f.i.immediate - 1;
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
     }
     else
-        PC += 2;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1FL_OUT()
 {
     if (check_cop1_unusable()) return;
-    if ((FCR31 & 0x800000) == 0)
+    if ((g_state.FCR31 & 0x800000) == 0)
     {
-        jump_target = (int32_t)PC->f.i.immediate;
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+        g_state.PC++;
+        run_delay_slot();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) jump_to(PC->addr + ((jump_target - 1) << 2));
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
     }
     else
-        PC += 2;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1FL_IDLE()
 {
     int32_t skip;
-    if ((FCR31 & 0x800000) == 0)
+    if ((g_state.FCR31 & 0x800000) == 0)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BC1FL();
     }
@@ -151,52 +151,51 @@ void BC1FL_IDLE()
 void BC1TL()
 {
     if (check_cop1_unusable()) return;
-    if ((FCR31 & 0x800000) != 0)
+    if ((g_state.FCR31 & 0x800000) != 0)
     {
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_state.PC++;
+        run_delay_slot();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) PC += (PC - 2)->f.i.immediate - 1;
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
     }
     else
-        PC += 2;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1TL_OUT()
 {
     if (check_cop1_unusable()) return;
-    if ((FCR31 & 0x800000) != 0)
+    if ((g_state.FCR31 & 0x800000) != 0)
     {
-        jump_target = (int32_t)PC->f.i.immediate;
-        PC++;
-        delay_slot = 1;
-        PC->ops();
+        g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
+        g_state.PC++;
+        run_delay_slot();
         update_count();
-        delay_slot = 0;
-        if (!skip_jump) jump_to(PC->addr + ((jump_target - 1) << 2));
+        g_state.delay_slot = 0;
+        if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
     }
     else
-        PC += 2;
-    last_addr = PC->addr;
-    if (next_interrupt <= core_Count) gen_interrupt();
+        g_state.PC += 2;
+    g_state.last_addr = g_state.PC->addr;
+    if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void BC1TL_IDLE()
 {
     int32_t skip;
-    if ((FCR31 & 0x800000) != 0)
+    if ((g_state.FCR31 & 0x800000) != 0)
     {
         update_count();
-        skip = next_interrupt - core_Count;
+        skip = g_state.next_interrupt - Count();
         if (skip > 3)
-            core_Count += (skip & 0xFFFFFFFC);
+            Count() += (skip & 0xFFFFFFFC);
         else
             BC1TL();
     }
     else
         BC1TL();
 }
+} // namespace Core::R4300

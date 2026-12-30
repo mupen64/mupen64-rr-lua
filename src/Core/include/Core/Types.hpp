@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+namespace Core
+{
 /**
  * An enum containing results that can be returned by the core.
  */
@@ -199,8 +201,7 @@ enum class CoreSpeedMode
 
     /**
      * \brief Ultra fast forward speed mode. The speed cap is not affected by the FPS modifier.
-     * Achieves maximum performance by unconditionally skipping invalidation, RSP, and potentially other miscellaneous
-     * steps.
+     * Achieves maximum performance by unconditionally skipping certain aspects of emulation, like audio.
      * May affect video or audio fidelity.
      */
     UltraFastForward = 2
@@ -222,10 +223,14 @@ struct CoreCfg
     /// The currently selected core type
     /// <para/>
     /// 0 - Cached Interpreter
-    /// 1 - Dynamic Recompiler
+    /// 1 - Dynamic Recompiler (treated as 0 in builds without `MUPEN64RR_ENABLE_DYNAREC`)
     /// 2 - Pure Interpreter
     /// </summary>
+#ifdef MUPEN64RR_ENABLE_DYNAREC
     int32_t core_type = 1;
+#else
+    int32_t core_type = 0;
+#endif
 
     /// <summary>
     /// The target FPS modifier as a percentage
@@ -327,6 +332,11 @@ struct CoreCfg
     int32_t vcr_readonly;
 
     /// <summary>
+    /// Whether recording replaces existing movie input samples in place
+    /// </summary>
+    int32_t vcr_overwrite_in_place = 0;
+
+    /// <summary>
     /// Whether VCR creates movie backups
     /// </summary>
     int32_t vcr_backups = 1;
@@ -349,20 +359,15 @@ struct CoreCfg
     int32_t max_lag = 480;
 
     /// <summary>
-    /// Throttles game rendering to 60 FPS.
+    /// Allows UltraFastForward. Capture disables it to keep audio output.
     /// </summary>
-    int32_t render_throttling = 1;
+    int32_t allow_ultra_fast_forward = 1;
 
     bool operator==(const CoreCfg &) const = default;
 };
 
 // #pragma region Emulator
 // ==========================================
-
-typedef std::common_type_t<std::chrono::duration<int64_t, std::ratio<1, 1000000000>>,
-    std::chrono::duration<int64_t, std::ratio<1, 1000000000>>>
-    CoreTimerDelta;
-constexpr uint8_t core_timer_max_deltas = 60;
 
 struct CoreRDRAMReg
 {
@@ -578,9 +583,18 @@ enum
     MOVIE_START_FROM_EEPROM = (1 << 2),
 };
 
-#define CONTROLLER_X_PRESENT(x) (1 << (x))
-#define CONTROLLER_X_MEMPAK(x) (1 << ((x) + 4))
-#define CONTROLLER_X_RUMBLE(x) (1 << ((x) + 8))
+constexpr int controller_present_mask(int index)
+{
+    return 1 << index;
+}
+constexpr int controller_mempak_mask(int index)
+{
+    return 1 << (index + 4);
+}
+constexpr int controller_rumble_mask(int index)
+{
+    return 1 << (index + 8);
+}
 
 #pragma pack(push, 1)
 /**
@@ -946,3 +960,4 @@ enum class CoreMessageTone
 };
 
 #pragma endregion
+} // namespace Core

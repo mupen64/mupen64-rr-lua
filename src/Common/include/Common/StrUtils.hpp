@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <ranges>
 #include <sstream>
 #include <string_view>
@@ -194,5 +196,16 @@ template <class CharT, class Traits = std::char_traits<CharT>> struct StringHash
 
 // map using std::string as the key that can perform efficient lookup with other string types.
 template <class V> using unordered_string_map = std::unordered_map<std::string, V, StringHash<char>, std::equal_to<>>;
+
+/** A string literal usable as a template argument. */
+template <std::size_t N> struct StringLiteral
+{
+    using ArrayRef = const char (&)[N];
+
+    consteval StringLiteral(const char (&str)[N]) { std::copy_n(str, N, value); }
+    char value[N];
+
+    constexpr operator ArrayRef() const { return value; }
+};
 
 } // namespace StrUtils

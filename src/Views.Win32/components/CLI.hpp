@@ -16,5 +16,5 @@ void init();
 /**
  * Gets the speed mode desired by the CLI.
  */
-CoreSpeedMode desired_speed_mode();
+Core::CoreSpeedMode desired_speed_mode();
 } // namespace CLI

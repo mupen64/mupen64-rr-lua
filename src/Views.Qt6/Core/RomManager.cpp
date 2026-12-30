@@ -5,6 +5,19 @@
  */
 #include "RomManager.hpp"
 
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <initializer_list>
+#include <ios>
+#include <qabstractitemmodel.h>
+#include <qhash.h>
+#include <qnamespace.h>
+#include <qobject.h>
+#include <qobjectdefs.h>
+#include <qstringview.h>
+#include <qtmetamacros.h>
 #include <ranges>
 
 #include <Common/Assert.hpp>
@@ -15,7 +28,11 @@
 #include <QThreadPool>
 #include <QFileInfo>
 #include <QtTranslation>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 
+#include "Core/Types.hpp"
 #include "EmuContext.hpp"
 
 template <class T, class U> static inline bool is_one_of(const U &x, std::initializer_list<T> objs)
@@ -29,7 +46,7 @@ RomData::RomData(const std::filesystem::path &path, uintmax_t size, const std::f
     // read ROM header
     {
         auto file = std::ifstream{path, std::ios::binary};
-        file.read((char *)&m_rawHeader, sizeof(CoreROMHeader));
+        file.read((char *)&m_rawHeader, sizeof(Core::CoreROMHeader));
     }
     // perform endianness correction
     vrByteswap((uint8_t *)&m_rawHeader);
@@ -95,7 +112,7 @@ QVariant RomManager::data(const QModelIndex &index, int role) const
         const auto &item = m_rom_data[index.row()];
         if (role != Qt::DisplayRole) return {};
         //% "%1 MB"
-        return qtTrId("misc.units.MiB").arg(item->size() >> 20);
+        return qtTrId("misc.units.mib").arg(item->size() >> 20);
     }
     break;
     default:
@@ -113,13 +130,13 @@ QVariant RomManager::headerData(int section, Qt::Orientation orientation, int ro
         return u""_s;
     case 1:
         //% "ROM Name"
-        return qtTrId("romBrowser.headers.romName");
+        return qtTrId("rom-browser.headers.rom-name");
     case 2:
         //% "Filename"
-        return qtTrId("romBrowser.headers.filename");
+        return qtTrId("rom-browser.headers.filename");
     case 3:
         //% "Size"
-        return qtTrId("romBrowser.headers.size");
+        return qtTrId("rom-browser.headers.size");
     default:
         return {};
     }
@@ -169,7 +186,6 @@ Q_INVOKABLE void RomManager::reloadRomList(const QString &romDir, bool recursive
             return entry.is_regular_file() && is_one_of(entry.path().extension(), {".n64", ".v64", ".z64", ".rom"});
         });
         auto returnRomData = [self, vrByteswap](const std::filesystem::directory_entry &entry) {
-            // std::println("adding {}", entry.path().string());
             auto *romData = new RomData(entry.path(), entry.file_size(), vrByteswap);
 
             if (!self)

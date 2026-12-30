@@ -9,14 +9,30 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <map>
+#include <memory>
+#include <optional>
 #include <string>
-
+#include <vector>
 #include <Common.Win32/Common.hpp>
-#include <wil/resource.h>
+#include <Common/IOUtils.hpp>
+#include <shobjidl.h>
 #include <spdlog/spdlog.h>
-#include <Common.Views/IDialogService.hpp>
+
+// NOTE: Fix for GCC
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__)
+#pragma push_macro("__annotation")
+#ifndef __annotation
+#define __annotation(...) ((void)0)
+#endif
+#endif
+#include <wil/resource.h>
+#if defined(__MINGW32__) && defined(__GNUC__) && !defined(__clang__)
+#pragma pop_macro("__annotation")
+#endif
 
 #define ComboBox_ResetContentKeepEdit(hwnd)                                                                            \
     do                                                                                                                 \
@@ -39,6 +55,9 @@ inline HRESULT hit_test_text_layout_point(IDWriteTextLayout *layout, UINT32 text
 
     result = {};
     result.is_inside = x >= 0 && y >= 0 && x <= layout_width && y <= layout_height;
+
+    if (text_length == 0) return S_OK;
+
     float best_distance = std::numeric_limits<float>::infinity();
     UINT32 position = 0;
     const auto distance_to_axis = [](float value, float start, float end) {
@@ -194,6 +213,50 @@ inline RECT get_window_rect_client_space(HWND parent, HWND child)
 }
 
 /**
+ * \brief Registers hover tooltips during dialog initialization. The dialog owns the tooltip window.
+ * \param dialog The dialog window handle.
+ * \param tips The UTF-8 tooltip text keyed by dialog item ID.
+ * \param show_when_disabled IDs of fixed-position items that also need tooltips while disabled.
+ */
+inline void set_dlg_item_tooltips(
+    HWND dialog, const std::map<int, std::string> &tips, std::initializer_list<int> show_when_disabled = {})
+{
+    if (tips.empty()) return;
+
+    const auto tooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, dialog, nullptr, GetModuleHandle(nullptr), nullptr);
+    if (!tooltip) return;
+
+    SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, 0, 360);
+
+    for (const auto &[id, text] : tips)
+    {
+        const auto control = GetDlgItem(dialog, id);
+        if (!control) continue;
+
+        auto wide_text = IOUtils::to_wide_string(text);
+        if (wide_text.empty()) continue;
+
+        TOOLINFOW tool{sizeof(tool)};
+        tool.hwnd = dialog;
+        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+        tool.uId = reinterpret_cast<UINT_PTR>(control);
+        tool.lpszText = wide_text.data();
+        SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+
+        // Mouse messages over disabled items are delivered to the dialog.
+        if (std::find(show_when_disabled.begin(), show_when_disabled.end(), id) != show_when_disabled.end())
+        {
+            GetWindowRect(control, &tool.rect);
+            MapWindowRect(HWND_DESKTOP, dialog, &tool.rect);
+            tool.uFlags = TTF_SUBCLASS;
+            tool.uId = id;
+            SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        }
+    }
+}
+
+/**
  * \brief Sets a statusbar's parts.
  * \param hwnd The statusbar window handle.
  * \param parts The parts to set, as a vector of widths in pixels.
@@ -214,8 +277,9 @@ inline void set_statusbar_parts(HWND hwnd, std::vector<int32_t> parts)
  * \brief Copies a string to the clipboard
  * \param owner The clipboard content's owner window
  * \param str The string to be copied
+ * \param logger The logger used to report a copy failure
  */
-inline void copy_to_clipboard(void *owner, const std::string &str)
+inline void copy_to_clipboard(void *owner, const std::string &str, spdlog::logger &logger)
 {
     OpenClipboard((HWND)owner);
     EmptyClipboard();
@@ -230,7 +294,7 @@ inline void copy_to_clipboard(void *owner, const std::string &str)
     }
     else
     {
-        g_view_logger->info("Failed to copy");
+        logger.info("Failed to copy");
         CloseClipboard();
     }
 }
@@ -323,6 +387,88 @@ inline std::filesystem::path get_desktop_path()
     char path[MAX_PATH + 1] = {0};
     SHGetSpecialFolderPath(HWND_DESKTOP, path, CSIDL_DESKTOP, FALSE);
     return path;
+}
+
+/**
+ * \brief Checks whether Windows uses the given executable by default for a file extension. Requires COM.
+ */
+inline bool is_default_file_handler(const wchar_t *extension, const std::wstring &exe_path)
+{
+    Microsoft::WRL::ComPtr<IApplicationAssociationRegistration> registration;
+    if (FAILED(CoCreateInstance(CLSID_ApplicationAssociationRegistration, nullptr, CLSCTX_INPROC_SERVER,
+            IID_PPV_ARGS(registration.GetAddressOf()))))
+    {
+        return false;
+    }
+
+    wchar_t *default_prog_id = nullptr;
+    const auto result = registration->QueryCurrentDefault(extension, AT_FILEEXTENSION, AL_EFFECTIVE, &default_prog_id);
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> prog_id(default_prog_id, CoTaskMemFree);
+    if (FAILED(result) || !prog_id) return false;
+
+    constexpr auto flags = static_cast<ASSOCF>(ASSOCF_INIT_FIXED_PROGID | ASSOCF_NOTRUNCATE | ASSOCF_NOFIXUPS);
+    DWORD size = 0;
+    if (AssocQueryStringW(flags, ASSOCSTR_EXECUTABLE, prog_id.get(), nullptr, nullptr, &size) != S_FALSE || size == 0)
+    {
+        return false;
+    }
+
+    std::wstring handler(size, L'\0');
+    return AssocQueryStringW(flags, ASSOCSTR_EXECUTABLE, prog_id.get(), nullptr, handler.data(), &size) == S_OK &&
+           CompareStringOrdinal(handler.c_str(), -1, exe_path.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+struct FileAssociationRegistration
+{
+    const wchar_t *extension;
+    const wchar_t *prog_id;
+    const wchar_t *file_type_name;
+    const wchar_t *app_name;
+    const wchar_t *app_description;
+    const wchar_t *capabilities_key;
+};
+
+/**
+ * \brief Registers an executable as a candidate handler for the current user.
+ */
+inline bool register_file_association(
+    const FileAssociationRegistration &association, const std::wstring &exe_path, spdlog::logger &logger)
+{
+    const auto set_value = [&logger](const std::wstring &key, const wchar_t *name, const std::wstring &value) {
+        const auto size = static_cast<DWORD>((value.size() + 1) * sizeof(wchar_t));
+        const auto result = RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, value.c_str(), size);
+        if (result != ERROR_SUCCESS) logger.warn("File association registration failed ({})", result);
+        return result == ERROR_SUCCESS;
+    };
+
+    const auto prog_id_key = std::wstring(L"Software\\Classes\\") + association.prog_id;
+    const std::wstring capabilities_key = association.capabilities_key;
+    if (!set_value(prog_id_key, nullptr, association.file_type_name) ||
+        !set_value(prog_id_key + L"\\shell\\open\\command", nullptr, L"\"" + exe_path + L"\" \"%1\"") ||
+        !set_value(capabilities_key, L"ApplicationName", association.app_name) ||
+        !set_value(capabilities_key, L"ApplicationDescription", association.app_description) ||
+        !set_value(capabilities_key + L"\\FileAssociations", association.extension, association.prog_id) ||
+        !set_value(L"Software\\RegisteredApplications", association.app_name, capabilities_key))
+    {
+        return false;
+    }
+
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    return true;
+}
+
+/**
+ * \brief Opens Default Apps for the current user and falls back to the main Default Apps page.
+ * \param registered_app_uri_name The URI-escaped RegisteredApplications value name.
+ */
+inline bool open_default_apps_settings(HWND owner, const std::wstring &registered_app_uri_name)
+{
+    const auto uri = L"ms-settings:defaultapps?registeredAppUser=" + registered_app_uri_name;
+    const auto result = ShellExecuteW(owner, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) > 32) return true;
+
+    const auto fallback = ShellExecuteW(owner, L"open", L"ms-settings:defaultapps", nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<INT_PTR>(fallback) > 32;
 }
 
 /**
@@ -542,15 +688,16 @@ inline void attach_no_resize_subproc(const HWND hwnd)
 }
 
 /**
- * \brief Loads an embedded PNG's alpha mask as a scaled, uniformly tinted icon.
+ * \brief Loads an embedded PNG as a scaled icon.
  * \param module The module containing the PNG as an RCDATA resource.
  * \param resource_id The resource identifier of the PNG.
  * \param size The icon dimensions in pixels; both must be positive.
- * \param tint The color replacing the source RGB channels; source alpha is preserved.
+ * \param tint If set, the color replacing the source RGB channels; source alpha is preserved.
  * \return An owning icon handle, or an empty handle on failure.
  * \remark GDI+ must be initialized. The icon uses premultiplied BGRA for DrawIconEx.
  */
-inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id, SIZE size, COLORREF tint)
+inline wil::unique_hicon load_png_icon(
+    HINSTANCE module, int resource_id, SIZE size, std::optional<COLORREF> tint = std::nullopt)
 {
     if (size.cx <= 0 || size.cy <= 0) return {};
     const auto resource = FindResource(module, MAKEINTRESOURCE(resource_id), RT_RCDATA);
@@ -604,8 +751,9 @@ inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id,
                     bitmap.GetPixel(x, y, &pixel);
                     const DWORD alpha = pixel.GetAlpha();
                     const auto premultiply = [alpha](BYTE channel) { return (channel * alpha + 127) / 255; };
-                    pixels[y * width + x] = (alpha << 24) | (premultiply(GetRValue(tint)) << 16) |
-                                            (premultiply(GetGValue(tint)) << 8) | premultiply(GetBValue(tint));
+                    const COLORREF rgb = tint.value_or(pixel.ToCOLORREF());
+                    pixels[y * width + x] = (alpha << 24) | (premultiply(GetRValue(rgb)) << 16) |
+                                            (premultiply(GetGValue(rgb)) << 8) | premultiply(GetBValue(rgb));
                 }
             ICONINFO icon_info{};
             icon_info.fIcon = TRUE;
@@ -617,6 +765,15 @@ inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id,
         if (color) DeleteObject(color);
     }
     return icon;
+}
+
+/**
+ * \brief Loads an embedded PNG's alpha mask as a scaled, uniformly tinted icon.
+ * \see load_png_icon
+ */
+inline wil::unique_hicon load_tinted_png_icon(HINSTANCE module, int resource_id, SIZE size, COLORREF tint)
+{
+    return load_png_icon(module, resource_id, size, tint);
 }
 
 /**

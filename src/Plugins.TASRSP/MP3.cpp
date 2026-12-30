@@ -7,7 +7,7 @@
 #include "Main.hpp"
 #include "HLE.hpp"
 
-#include <immintrin.h>
+#include <cstdint>
 #include <cstring>
 
 using namespace BuiltinTAS::TASRSP;
@@ -252,14 +252,6 @@ static void InnerLoop()
     uint32_t t1 = t6 + 0x200;
     uint32_t t2 = t5 + 0x100;
     uint32_t t3 = t5 + 0x200;
-    /*RSP_GPR[0x8].W = t0;
-    RSP_GPR[0x9].W = t1;
-    RSP_GPR[0xA].W = t2;
-    RSP_GPR[0xB].W = t3;
-
-    RSP_Vect[0].DW[1] = 0xB504A57E00016A09;
-    RSP_Vect[0].DW[0] = 0x0002D4130005A827;
-*/
     if ((t1 | t2 | t3 | t5 | t6) & 0x1)
         //					__asm int32_t 3;
         do
@@ -645,11 +637,6 @@ static void InnerLoop()
     int32_t hi0 = mult6;
     int32_t hi1 = mult4;
     int32_t v;
-    /*
-    if (hi0 & 0xffff)
-        __asm int32_t 3;
-    if (hi1 & 0xffff)
-        __asm int32_t 3;*/
     hi0 = (int32_t)hi0 >> 0x10;
     hi1 = (int32_t)hi1 >> 0x10;
     for (i = 0; i < 8; i++)
@@ -684,49 +671,4 @@ static void InnerLoop()
         *(int16_t *)((uint8_t *)mp3data + ((tmp - 0xE) ^ 2)) = v;
         tmp += 2;
     }
-}
-
-void decode_input_block(uint8_t *buffer, uint16_t &inPtr, int32_t *inp, uint8_t code, int32_t vscale)
-{
-    for (int j = 0; j < 8; j += 2)
-    {
-        uint8_t icode = buffer[(AudioInBuffer + inPtr++) ^ 3];
-
-        inp[j] = (int16_t)((icode & 0xf0) << 8);
-        inp[j + 1] = (int16_t)((icode & 0x0f) << 12);
-
-        if (code < 12)
-        {
-            inp[j] = (inp[j] * vscale) >> 16;
-            inp[j + 1] = (inp[j + 1] * vscale) >> 16;
-        }
-    }
-}
-
-void compute_and_pack_block(int32_t *inp, int16_t *book1, int16_t *book2, int32_t &l1, int32_t &l2, int16_t *&out)
-{
-    int32_t a[8];
-
-    for (int i = 0; i < 8; i++)
-    {
-        a[i] = (book1[i] * l1) + (book2[i] * l2) + (inp[i] * 2048);
-        for (int j = 0; j < i; j++)
-        {
-            a[i] += book2[i - j - 1] * inp[j];
-        }
-    }
-
-    __m128i a_lo = _mm_set_epi32(a[2], a[3], a[0], a[1]);
-    __m128i a_hi = _mm_set_epi32(a[6], a[7], a[4], a[5]);
-
-    a_lo = _mm_srai_epi32(a_lo, 11);
-    a_hi = _mm_srai_epi32(a_hi, 11);
-
-    __m128i packed = _mm_packs_epi32(a_lo, a_hi);
-
-    _mm_storeu_si128((__m128i *)out, packed);
-    out += 8;
-
-    l2 = *(out - 2);
-    l1 = *(out - 1);
 }

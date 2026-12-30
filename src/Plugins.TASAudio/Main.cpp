@@ -5,8 +5,11 @@
  */
 
 #include "Main.hpp"
-#include "Main_Win32.hpp"
 
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <format>
 #include <iostream>
 #include <fstream>
 
@@ -14,6 +17,10 @@
 #include "SDLBackend.hpp"
 #include <Core/Types.hpp>
 #include <Core/Plugin.hpp>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace BuiltinTAS::TASAudio
 {
@@ -25,15 +32,15 @@ static bool g_sdl_is_init = false;
 
 #define CONFIG_FILE_NAME "TASAudio.json"
 
-static uint32_t compute_sample_rate(CoreSystemType system_type, uint32_t dacrate)
+static uint32_t compute_sample_rate(Core::CoreSystemType system_type, uint32_t dacrate)
 {
     uint32_t vi_clock = 0;
     switch (system_type)
     {
-    case CoreSystemType::NTSC:
+    case Core::CoreSystemType::NTSC:
         vi_clock = 48681812;
         break;
-    case CoreSystemType::PAL:
+    case Core::CoreSystemType::PAL:
         vi_clock = 49656530;
         break;
     default:
@@ -104,7 +111,7 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
     }
 }
 
-EXPORT void CALL M64RRAIDacrateChanged(CoreSystemType system_type)
+EXPORT void CALL M64RRAIDacrateChanged(Core::CoreSystemType system_type)
 {
     // update sample rate
     if (!g_plugin || !g_backend) return;
@@ -122,7 +129,7 @@ EXPORT void CALL M64RRAIDacrateChanged(CoreSystemType system_type)
 EXPORT void CALL M64RRAILenChanged()
 {
     const auto effective_speed_mode = g_plugin->get_effective_speed_mode();
-    if (effective_speed_mode == CoreSpeedMode::UltraFastForward) return;
+    if (effective_speed_mode == Core::CoreSpeedMode::UltraFastForward) return;
 
     // push new samples
     if (!g_plugin || !g_backend) return;

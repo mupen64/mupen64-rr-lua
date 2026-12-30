@@ -1,0 +1,2 @@
+# Qt Linguist translation files are XML, not TypeScript
+src/Views.Qt6/**/*.ts linguist-language=XML

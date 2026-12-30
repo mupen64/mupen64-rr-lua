@@ -18,7 +18,9 @@ ApplicationWindow {
     id: window
     visible: true
     //% "mupen64-rr"
-    title: qsTrId("appName")
+    title: qsTrId("app-name")
+
+    ActionScope.scope: "window.builtin.main"
 
     // WINDOW SIZE
     // =====================================
@@ -28,11 +30,32 @@ ApplicationWindow {
     minimumHeight: root.implicitHeight + topPadding + bottomPadding
 
     // lock the window size when the emulator is running
+    // minSize check is needed to ensure that everything is actually set
+    readonly property bool sizeLocked: core.launched && minimumWidth > 0 && minimumHeight > 0
+
     Binding {
-        // minSize check is needed to ensure that everything is actually set
-        when: core.launched && window.minimumWidth > 0 && window.minimumHeight > 0
+        when: window.sizeLocked
         window.maximumWidth: window.minimumWidth
         window.maximumHeight: window.minimumHeight
+    }
+
+    // the compositor can apply a stale size after the lock changes (e.g. KWin on a focus change), so restore it
+    function restoreLockedSize() {
+        if (!sizeLocked)
+            return;
+        if (width !== minimumWidth)
+            width = minimumWidth;
+        if (height !== minimumHeight)
+            height = minimumHeight;
+    }
+    Connections {
+        target: window
+        function onWidthChanged() {
+            Qt.callLater(window.restoreLockedSize);
+        }
+        function onHeightChanged() {
+            Qt.callLater(window.restoreLockedSize);
+        }
     }
 
     // INITIALIZATION
@@ -44,9 +67,6 @@ ApplicationWindow {
         // sync settings
         settingsCore.sync();
         settingsPaths.sync();
-
-        // rebuild menu bar
-        menuBar.rebuildMenu();
     }
 
     // MENU BAR
@@ -54,7 +74,7 @@ ApplicationWindow {
 
     header: ActionMenuBar {
         id: menuBar
-        actions: settingsActions
+        manager: appActions
     }
 
     // CONTENT VIEW
@@ -73,19 +93,12 @@ ApplicationWindow {
             Layout.fillHeight: true
             Layout.fillWidth: true
         }
-        Item {
-            // All children in the game view will be fixed in size.
-            // Use their bounding box as the minimum size.
-            implicitWidth: childrenRect.width
-            implicitHeight: childrenRect.height
+        EmuDisplay {
+            id: coreDisplay
+            context: core
 
-            EmuDisplay {
-                id: coreDisplay
-                context: core
-                anchors.top: parent.top
-                anchors.left: parent.left
-            }
-            // TODO: Lua canvas management (separate PR)
+            Layout.fillHeight: true
+            Layout.fillWidth: true
         }
     }
 
@@ -99,8 +112,7 @@ ApplicationWindow {
         romManager: romList
 
         // Graphics integration
-        onGfxRequestSize: (width, height) => coreDisplay.reserveSize(width, height)
-        onUpdateScreen: coreDisplay.readPixels()
+        onGfxRequestSize: (width, height) => coreDisplay.resizeArea(width, height)
 
         // Dialog service
         onOpenInfoDialog: function (id: int, title: string, content: string, type: int) {
@@ -138,21 +150,16 @@ ApplicationWindow {
         paths.screenshotDir: settingsPaths.screenshotDir
         paths.backupDir: settingsPaths.backupDir
 
-
         Component.onDestruction: {
-            dialogService.discardDialogs()
+            dialogService.discardDialogs();
         }
     }
 
     RomManager {
         id: romList
 
-
         function reloadWithSettings() {
-            reloadRomList(
-                String(settingsPaths.romDir),
-                false
-            );
+            reloadRomList(String(settingsPaths.romDir), false);
         }
 
         Component.onCompleted: {
@@ -160,20 +167,33 @@ ApplicationWindow {
         }
     }
 
-    // invalidateVisuals() must be called on each UI frame to
-    // request a new frame from the core
-    FrameAnimation {
-        running: core.launched
-        onTriggered: core.invalidateVisuals()
+    LuaScriptManager {
+        id: luaManager
+        context: core
+        mainDisplay: coreDisplay
+
+        onHotkeyPromptRequested: (script, caption) => {
+            diaHotkeyPrompt.script = script;
+            diaHotkeyPrompt.prompt(caption);
+        }
+        onHotkeyPromptCancelled: diaHotkeyPrompt.close()
     }
 
     // Settings objects
     // =====================================
 
-    SettingsCore { id: settingsCore }
-    SettingsPaths { id: settingsPaths }
-    SettingsActions {
-        id: settingsActions
+    SettingsCore {
+        id: settingsCore
+    }
+    SettingsPaths {
+        id: settingsPaths
+    }
+
+    // Actions
+    // =====================================
+
+    AppActions {
+        id: appActions
 
         // core objects
         core: core
@@ -189,25 +209,39 @@ ApplicationWindow {
 
     DialogService {
         id: dialogService
-        onDialogFinished: function(id, result) {
+        onDialogFinished: function (id, result) {
             core.finishDialog(id, result);
         }
     }
 
     ConfigWindow {
         id: winConfig
-        settingsActions: settingsActions
+        actions: appActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
     }
 
-    LuaInstanceManager {
-        id: luaManager
-        context: core
-    }
-
-    LuaScriptManager {
+    LuaScriptWindow {
         id: diaLuaManager
         instanceManager: luaManager
+    }
+
+    // Shown by Lua's hotkey.prompt().
+    HotkeyDialog {
+        id: diaHotkeyPrompt
+        manager: appActions
+
+        // the script waiting for the answer
+        property LuaScript script: null
+
+        onPromptAnswered: combo => {
+            if (!script || script.answerHotkeyPrompt(combo))
+                close();
+        }
+        onPromptClosed: {
+            // does nothing if the prompt was answered
+            script?.cancelHotkeyPrompt();
+            script = null;
+        }
     }
 }

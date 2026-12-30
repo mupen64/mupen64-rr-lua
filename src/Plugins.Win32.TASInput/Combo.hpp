@@ -25,7 +25,7 @@ struct Combo
     /**
      * \brief The combo's samples.
      */
-    std::vector<CoreButtons> samples{};
+    std::vector<Core::CoreButtons> samples{};
 
     /**
      * \return Whether any sample utilizes the joystick (magnitude > 0).

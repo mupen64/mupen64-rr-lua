@@ -1,0 +1,13 @@
+/*
+ * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+
+#pragma once
+
+#define CURRENT_VERSION "@PROJECT_VERSION@"
+#define MUPEN64RR_NUMERIC_VERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+#define MUPEN64RR_DISPLAY_VERSION "@PROJECT_VERSION@@MUPEN64RR_VERSION_SUFFIX@"
+
+#define VERSION_NAME_HELPER_GEN_NAME(base_name) base_name

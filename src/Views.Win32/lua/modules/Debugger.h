@@ -6,13 +6,18 @@
 
 #pragma once
 
+#include <lua.hpp>
+#include <Common.Views/LuaHelpers.hpp>
+
+#include "Main.hpp"
 #include <lua/LuaRenderer.hpp>
 #include <lua/LuaRealmManager.hpp>
+#include <lua/LuaThread.hpp>
 
 namespace LuaCore::Debugger
 {
 
-static void push_cpu_state(lua_State *L, const CoreDbgCPUState &state)
+static void push_cpu_state(lua_State *L, const Core::CoreDbgCPUState &state)
 {
     lua_newtable(L);
     lua_pushinteger(L, state.address);
@@ -28,19 +33,27 @@ static int add_breakpoint(lua_State *L)
     const uintptr_t address = luaL_checkinteger(L, 1);
     const auto callback = lua_optcallback(L, 2);
 
-    const auto functor = [=](const CoreDbgCPUState &state) {
-        if (!callback || !LuaRealmManager::instance().get_by_state(L)) return;
-        lua_pushcallback(L, callback, false);
-        push_cpu_state(L, state);
-        lua_pcall(L, 1, 0, 0);
-    };
+    const auto id = std::make_shared<Core::CoreBreakpointId>();
+    *id = g_main_ctx.core_ctx->dbg_add_breakpoint(
+        address, [owner = env->weak_from_this(), id, callback](const Core::CoreDbgCPUState &state) {
+            if (!callback) return;
+            LuaThread::invoke([&] {
+                const auto realm = owner.lock();
+                if (!realm || realm->is_stopping) return;
+                const auto entry = std::ranges::find(
+                    realm->active_breakpoints, *id, &std::pair<Core::CoreBreakpointId, uintptr_t *>::first);
+                if (entry == realm->active_breakpoints.end()) return;
 
-    const auto id = g_main_ctx.core_ctx->dbg_add_breakpoint(
-        address, [=](const CoreDbgCPUState &state) { g_main_ctx.dispatcher->invoke([=] { functor(state); }); });
+                auto *L = realm->l();
+                lua_pushcallback(L, callback, false);
+                push_cpu_state(L, state);
+                if (lua_pcall(L, 1, 0, 0) != LUA_OK) lua_pop(L, 1);
+            });
+        });
 
-    env->active_breakpoints.emplace_back(std::make_pair(id, callback));
+    env->active_breakpoints.emplace_back(*id, callback);
 
-    lua_pushinteger(L, id);
+    lua_pushinteger(L, *id);
     return 1;
 }
 
@@ -48,12 +61,12 @@ static int remove_breakpoint(lua_State *L)
 {
     const auto env = LuaRealmManager::instance().get_by_state(L);
 
-    const CoreBreakpointId id = luaL_checkinteger(L, 1);
+    const Core::CoreBreakpointId id = luaL_checkinteger(L, 1);
 
     g_main_ctx.core_ctx->dbg_remove_breakpoint(id);
 
     const auto it = std::find_if(env->active_breakpoints.begin(), env->active_breakpoints.end(),
-        [&](const std::pair<CoreBreakpointId, uintptr_t *> &v) { return v.first == id; });
+        [&](const std::pair<Core::CoreBreakpointId, uintptr_t *> &v) { return v.first == id; });
     if (it != env->active_breakpoints.end())
     {
         lua_freecallback(L, it->second);

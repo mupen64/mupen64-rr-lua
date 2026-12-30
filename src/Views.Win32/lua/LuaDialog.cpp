@@ -4,24 +4,45 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include <lua/LuaThread.hpp>
+#include "Common.Views/Config.hpp"
+#include "Common.Win32/ResizeAnchor.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Main.hpp"
+#include "WinDarkMode.h"
+#include "lua/LuaRealm.hpp"
+#include "lua/LuaTypes.hpp"
 #include <Common.Views/Messages.hpp>
+#include <algorithm>
+#include <array>
+#include <commctrl.h>
 #include <components/FilePicker.hpp>
 #include <components/ReorderableListView.hpp>
+#include <cstddef>
+#include <filesystem>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaDialog.hpp>
+#include <memory>
+#include <string>
+#include <vector>
+#include <wil/resource.h>
 
 // wParam: either nullptr, or a pointer to a InstanceContext whose running state has changed
 #define MUPM_RUNNING_STATE_CHANGED (WM_USER + 24)
 
 #define MUPM_REBUILD_INSTANCE_LIST (WM_USER + 25)
 
-struct InstanceContext
+struct InstanceContext : std::enable_shared_from_this<InstanceContext>
 {
     HWND hwnd{};
     std::filesystem::path typed_path{};
     std::string logs{};
-    std::shared_ptr<LuaRealm> env{};
+    std::filesystem::path running_path{};
+    size_t start_id{};
+    bool running{};
+    /// @thread_owner{lua_thread}
+    std::weak_ptr<LuaRealm> env{};
 
     [[nodiscard]] bool trusted() const { return g_config.trusted_lua_paths.contains(typed_path.string()); }
 };
@@ -33,22 +54,103 @@ struct DialogState
     HWND inst_hwnd{};
     HWND placeholder_hwnd{};
     RECT initial_rect{};
+    wil::unique_hicon running_icon{};
+    wil::unique_hicon trusted_icon{};
+    int icon_size{};
+    int icon_label_gap{};
     std::vector<std::shared_ptr<InstanceContext>> stored_contexts{};
 };
 
 static DialogState g_dlg{};
 static std::vector<std::shared_ptr<InstanceContext>> g_lua_instance_wnd_ctxs{};
 
-static InstanceContext *get_instance_context(const LuaRealm *env)
+static void refresh_script_icons(HWND list)
 {
-    for (const auto &ctx : g_lua_instance_wnd_ctxs)
+    const auto dpi = GetDpiForWindow(list);
+    const int size = MulDiv(16, dpi, 96);
+    if (size != g_dlg.icon_size || !ListView_GetImageList(list, LVSIL_SMALL))
     {
-        if (ctx->env.get() == env)
-        {
-            return ctx.get();
-        }
+        const auto indent_images = ImageList_Create(1, size, ILC_COLOR32, 1, 0);
+        if (!indent_images) return;
+        const wil::unique_himagelist old_images(ListView_SetImageList(list, indent_images, LVSIL_SMALL));
     }
-    return nullptr;
+    const bool dark = WinDarkMode::effective_theme() == WinDarkMode::EffectiveTheme::Dark;
+    const auto running_color = dark ? RGB(255, 255, 255) : RGB(0, 0, 0);
+    g_dlg.running_icon = load_tinted_png_icon(g_main_ctx.hinst, 29002, {size, size}, running_color);
+    g_dlg.trusted_icon = load_tinted_png_icon(g_main_ctx.hinst, 29022, {size, size}, RGB(224, 169, 0));
+    g_dlg.icon_size = size;
+    g_dlg.icon_label_gap = MulDiv(4, dpi, 96);
+    InvalidateRect(list, nullptr, FALSE);
+}
+
+static std::array<HICON, 2> script_icons(const InstanceContext &ctx)
+{
+    return {ctx.running ? g_dlg.running_icon.get() : nullptr, ctx.trusted() ? g_dlg.trusted_icon.get() : nullptr};
+}
+
+static int script_icon_indent(const std::array<HICON, 2> &icons)
+{
+    const int count = static_cast<int>(icons.size() - std::ranges::count(icons, HICON{}));
+    return count ? count * g_dlg.icon_size + g_dlg.icon_label_gap : 0;
+}
+
+static void draw_script_icons(HWND list, HDC dc, int index, const InstanceContext &ctx)
+{
+    const auto icons = script_icons(ctx);
+    const int indent = script_icon_indent(icons);
+    if (!indent) return;
+
+    RECT label{};
+    if (!ListView_GetItemRect(list, index, &label, LVIR_LABEL)) return;
+
+    const int size = g_dlg.icon_size;
+    int x = label.left - indent;
+    const int y = label.top + (label.bottom - label.top - size) / 2;
+    for (const auto icon : icons)
+    {
+        if (!icon) continue;
+        DrawIconEx(dc, x, y, icon, size, size, 0, nullptr, DI_NORMAL);
+        x += size;
+    }
+}
+
+static void draw_visible_script_icons(HWND list, HDC dc)
+{
+    const int first = std::max(0, ListView_GetTopIndex(list));
+    const int end =
+        std::min(first + ListView_GetCountPerPage(list) + 1, static_cast<int>(g_lua_instance_wnd_ctxs.size()));
+    for (int i = first; i < end; ++i) draw_script_icons(list, dc, i, *g_lua_instance_wnd_ctxs[i]);
+}
+
+static LRESULT CALLBACK script_list_subclass_proc(
+    HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_PAINT)
+    {
+        RECT repaint{};
+        if (!GetUpdateRect(hwnd, &repaint, FALSE)) return DefSubclassProc(hwnd, msg, wparam, lparam);
+
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        repaint.left = client.left;
+        repaint.right = client.right;
+        InvalidateRect(hwnd, &repaint, TRUE);
+
+        const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (const auto dc = GetDC(hwnd))
+        {
+            IntersectClipRect(dc, repaint.left, repaint.top, repaint.right, repaint.bottom);
+            draw_visible_script_icons(hwnd, dc);
+            ReleaseDC(hwnd, dc);
+        }
+        return result;
+    }
+
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, script_list_subclass_proc, id);
+    const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+    if (msg == WM_PRINTCLIENT && wparam) draw_visible_script_icons(hwnd, reinterpret_cast<HDC>(wparam));
+    if (msg == WM_THEMECHANGED || msg == WM_DPICHANGED_AFTERPARENT) refresh_script_icons(hwnd);
+    return result;
 }
 
 /**
@@ -59,13 +161,18 @@ static void update_config_paths()
     // Prevent updating config paths while the application is exiting so we don't write an empty list :P
     if (g_main_ctx.exiting) return;
 
-    g_config.lua_paths.clear();
-    g_config.lua_paths.reserve(g_lua_instance_wnd_ctxs.size());
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(g_lua_instance_wnd_ctxs.size());
 
-    for (const auto &ctx : g_lua_instance_wnd_ctxs)
+    for (auto it = g_lua_instance_wnd_ctxs.rbegin(); it != g_lua_instance_wnd_ctxs.rend(); ++it)
     {
-        g_config.lua_paths.insert(g_config.lua_paths.begin(), ctx->typed_path.string());
+        paths.push_back((*it)->typed_path);
     }
+
+    if (paths == g_config.lua_paths) return;
+
+    g_config.lua_paths = std::move(paths);
+    g_main_ctx.dispatcher->post(AppConfig::save);
 }
 
 /**
@@ -115,63 +222,68 @@ static void print(InstanceContext &ctx, const std::string &text)
     }
 }
 
-/**
- * \brief Stops the Lua realm associated with the given context if it exists.
- */
-static void stop(InstanceContext &ctx)
+static void update_running_state(const InstanceContext &ctx)
 {
-    if (!ctx.env)
-    {
-        return;
-    }
-
-    ctx.env->stop();
-    ctx.env.reset();
-}
-
-/**
- * \brief Starts a Lua realm for the given context using the specified script path.
- */
-static void start(InstanceContext &ctx, const std::filesystem::path &path)
-{
-    stop(ctx);
-
-    ctx.env = LuaRealm::create(
-        path,
-        [](const LuaRealm *env) {
-            const auto ctx = get_instance_context(env);
-
-            if (ctx)
-            {
-                ctx->env.reset();
-                PostMessage(ctx->hwnd, MUPM_RUNNING_STATE_CHANGED, 0, 0);
-            }
-
-            PostMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
-        },
-        [](const LuaRealm *env, const std::string &text) {
-            const auto ctx = get_instance_context(env);
-            if (!ctx)
-            {
-                return;
-            }
-
-            print(*ctx, text);
-        });
-    LuaRealmManager::instance().add(ctx.env);
-
-    const auto start_result = ctx.env->start(ctx.trusted());
-
-    if (!start_result.has_value())
-    {
-        ctx.env.reset();
-        print(ctx, start_result.error());
-        return;
-    }
-
-    Messenger::broadcast<Messenger::Message::ScriptStarted>(path);
     PostMessage(ctx.hwnd, MUPM_RUNNING_STATE_CHANGED, 0, 0);
     PostMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
+}
+
+static void stop_realm(InstanceContext &ctx)
+{
+    if (const auto realm = ctx.env.lock()) realm->stop();
+}
+
+static void stop(InstanceContext &ctx)
+{
+    ++ctx.start_id;
+    ctx.running = false;
+    ctx.running_path.clear();
+    update_running_state(ctx);
+    LuaThread::post([ctx = ctx.shared_from_this()] { stop_realm(*ctx); });
+}
+
+static void start(InstanceContext &ctx, const std::filesystem::path &path)
+{
+    if (g_main_ctx.exiting) return;
+
+    const auto id = ++ctx.start_id;
+    ctx.running = true;
+    ctx.running_path = path;
+    update_running_state(ctx);
+
+    LuaThread::post([ctx = ctx.shared_from_this(), id, path, trusted = ctx.trusted()] {
+        stop_realm(*ctx);
+        const auto weak = ctx->weak_from_this();
+        const auto realm = LuaRealm::create(
+            path,
+            [weak, id](const LuaRealm *) {
+                if (const auto ctx = weak.lock()) ctx->env.reset();
+                g_main_ctx.dispatcher->post([weak, id] {
+                    if (const auto ctx = weak.lock(); ctx && ctx->start_id == id)
+                    {
+                        ctx->running = false;
+                        ctx->running_path.clear();
+                        update_running_state(*ctx);
+                    }
+                });
+            },
+            [weak](const LuaRealm *, const std::string &text) {
+                LuaThread::on_ui([&] {
+                    if (const auto ctx = weak.lock()) print(*ctx, text);
+                });
+            });
+        ctx->env = realm;
+        LuaRealmManager::instance().add(realm);
+
+        const auto result = realm->start(trusted);
+        if (!result)
+        {
+            realm->print(realm.get(), result.error());
+            return;
+        }
+
+        g_main_ctx.dispatcher->post([path] { Messenger::broadcast<Messenger::Message::ScriptStarted>(path); });
+    });
 }
 
 /**
@@ -183,7 +295,6 @@ static std::shared_ptr<InstanceContext> add_instance(const std::filesystem::path
     ctx->typed_path = path;
 
     g_lua_instance_wnd_ctxs.insert(g_lua_instance_wnd_ctxs.begin(), ctx);
-    update_config_paths();
 
     if (!IsWindow(g_dlg.mgr_hwnd))
     {
@@ -196,23 +307,13 @@ static std::shared_ptr<InstanceContext> add_instance(const std::filesystem::path
 }
 
 /**
- * \brief Inserts multiple instances to the list of Lua instances.
- */
-static void add_instances(const std::vector<std::filesystem::path> &paths)
-{
-    for (const auto &path : paths)
-    {
-        add_instance(path);
-    }
-}
-
-/**
  * \brief Performs the same operation as `add_instance`, but also selects the newly added instance in the manager
  * dialog.
  */
 static std::shared_ptr<InstanceContext> add_and_select_instance(const std::filesystem::path &path)
 {
     const auto ctx = add_instance(path);
+    update_config_paths();
 
     select_instance(*ctx);
 
@@ -289,6 +390,7 @@ static void add_recent_scripts_to_instance_list()
             add_instance(path);
         }
     }
+    update_config_paths();
 }
 
 /**
@@ -341,7 +443,7 @@ static INT_PTR CALLBACK lua_instance_dialog_proc(HWND hwnd, UINT msg, WPARAM wpa
         ctx->hwnd = nullptr;
         break;
     case MUPM_RUNNING_STATE_CHANGED: {
-        const bool running = ctx->env != nullptr;
+        const bool running = ctx->running;
         const auto start_hwnd = GetDlgItem(hwnd, IDC_START);
         const auto stop_hwnd = GetDlgItem(hwnd, IDC_STOP);
 
@@ -362,6 +464,7 @@ static INT_PTR CALLBACK lua_instance_dialog_proc(HWND hwnd, UINT msg, WPARAM wpa
             }
 
             ctx->typed_path = path;
+            update_config_paths();
 
             Edit_SetText(GetDlgItem(hwnd, IDC_PATH), path.string().c_str());
             SendMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
@@ -408,6 +511,7 @@ static INT_PTR CALLBACK lua_instance_dialog_proc(HWND hwnd, UINT msg, WPARAM wpa
                     {
                         g_config.trusted_lua_paths[ctx->typed_path.string()] = "";
                     }
+                    AppConfig::save();
                 }
 
                 PostMessage(g_dlg.mgr_hwnd, MUPM_REBUILD_INSTANCE_LIST, 0, 0);
@@ -475,6 +579,8 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
         create_placeholder_dialog(g_dlg);
 
         WinDarkMode::attach(hwnd);
+        refresh_script_icons(g_dlg.lv_hwnd);
+        SetWindowSubclass(g_dlg.lv_hwnd, script_list_subclass_proc, 0, 0);
         return TRUE;
     }
     case WM_CLOSE:
@@ -485,21 +591,23 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
         DestroyWindow(g_dlg.inst_hwnd);
         g_dlg.inst_hwnd = nullptr;
         g_dlg.mgr_hwnd = nullptr;
+        g_dlg.running_icon.reset();
+        g_dlg.trusted_icon.reset();
         break;
     case MUPM_REBUILD_INSTANCE_LIST: {
         ListView_DeleteAllItems(g_dlg.lv_hwnd);
 
         LV_ITEM lv_item = {0};
-        lv_item.mask = LVIF_TEXT | LVIF_PARAM;
+        lv_item.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_INDENT;
         lv_item.pszText = LPSTR_TEXTCALLBACK;
+        lv_item.iImage = I_IMAGENONE;
+        lv_item.iIndent = I_INDENTCALLBACK;
 
-        size_t i = 0;
-        for (const auto &ctx : g_lua_instance_wnd_ctxs)
+        const int count = static_cast<int>(g_lua_instance_wnd_ctxs.size());
+        for (int i = 0; i < count; ++i)
         {
-            lv_item.lParam = (int)i;
-            lv_item.iItem = (int)i;
+            lv_item.iItem = i;
             ListView_InsertItem(g_dlg.lv_hwnd, &lv_item);
-            i++;
         }
         break;
     }
@@ -525,8 +633,8 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
         const auto &selected_ctx = g_lua_instance_wnd_ctxs[selected_index];
 
         HMENU h_menu = CreatePopupMenu();
-        const int disable_if_stopped = selected_ctx->env ? MF_ENABLED : MF_DISABLED;
-        AppendMenu(h_menu, MF_STRING, 1, selected_ctx->env ? "Restart" : "Start");
+        const int disable_if_stopped = selected_ctx->running ? MF_ENABLED : MF_DISABLED;
+        AppendMenu(h_menu, MF_STRING, 1, selected_ctx->running ? "Restart" : "Start");
         AppendMenu(h_menu, disable_if_stopped | MF_STRING, 2, "Stop");
         AppendMenu(h_menu, MF_STRING, 3, "Remove");
         AppendMenu(h_menu, MF_SEPARATOR, 4, "");
@@ -587,23 +695,27 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
         {
         case LVN_GETDISPINFOA:
         case LVN_GETDISPINFOW: {
-            auto fill = [&](auto *plvdi) {
-                const auto &ctx = g_lua_instance_wnd_ctxs[plvdi->item.lParam];
-                if (plvdi->item.iSubItem != 0) return;
+            const auto &notification = *reinterpret_cast<const NMHDR *>(lparam);
+            if (notification.hwndFrom != g_dlg.lv_hwnd) break;
 
-                std::string display_name;
-                if (ctx->env) display_name += "* ";
-                const auto &effective_path = ctx->env ? ctx->env->path() : ctx->typed_path;
-                display_name += effective_path.filename().string();
-                if (ctx->trusted()) display_name += " (trusted)";
+            const auto fill = [](auto &item) {
+                if (item.iSubItem != 0 || item.iItem < 0 ||
+                    static_cast<size_t>(item.iItem) >= g_lua_instance_wnd_ctxs.size())
+                    return;
 
-                copy_listview_text(plvdi->item.pszText, plvdi->item.cchTextMax, display_name);
+                const auto &ctx = *g_lua_instance_wnd_ctxs[item.iItem];
+                if (item.mask & LVIF_INDENT) item.iIndent = script_icon_indent(script_icons(ctx));
+                if ((item.mask & LVIF_TEXT) && item.pszText)
+                {
+                    const auto &path = ctx.running ? ctx.running_path : ctx.typed_path;
+                    copy_listview_text(item.pszText, item.cchTextMax, path.filename().string());
+                }
             };
 
-            if (((LPNMHDR)lparam)->code == LVN_GETDISPINFOA)
-                fill(reinterpret_cast<NMLVDISPINFOA *>(lparam));
+            if (notification.code == LVN_GETDISPINFOA)
+                fill(reinterpret_cast<NMLVDISPINFOA *>(lparam)->item);
             else
-                fill(reinterpret_cast<NMLVDISPINFOW *>(lparam));
+                fill(reinterpret_cast<NMLVDISPINFOW *>(lparam)->item);
             break;
         }
         case LVN_ITEMCHANGED: {
@@ -663,8 +775,10 @@ static INT_PTR CALLBACK lua_manager_dialog_proc(HWND hwnd, UINT msg, WPARAM wpar
 
 void LuaDialog::init()
 {
-    const auto paths = std::vector<std::filesystem::path>(g_config.lua_paths.begin(), g_config.lua_paths.end());
-    add_instances(paths);
+    for (const auto &path : g_config.lua_paths)
+    {
+        add_instance(path);
+    }
 }
 
 void LuaDialog::show()
@@ -682,7 +796,7 @@ void LuaDialog::show()
 void LuaDialog::start_and_add_if_needed(const std::filesystem::path &path)
 {
     const auto existing_ctx = std::ranges::find_if(
-        g_lua_instance_wnd_ctxs, [&](const auto &ctx) { return ctx->typed_path == path && ctx->env == nullptr; });
+        g_lua_instance_wnd_ctxs, [&](const auto &ctx) { return ctx->typed_path == path && !ctx->running; });
 
     if (existing_ctx == g_lua_instance_wnd_ctxs.end())
     {
@@ -718,44 +832,34 @@ void LuaDialog::close_all()
 
 void LuaDialog::store_and_stop_all()
 {
-    g_dlg.stored_contexts.clear();
-    for (const auto &ctx : g_lua_instance_wnd_ctxs)
-    {
-        if (!ctx->env) continue;
-        if (ctx->env->query_hint(LUA_HINT_RESTART_WITH_EMU) == "0") continue;
-
-        g_dlg.stored_contexts.emplace_back(ctx);
-    }
-
-    for (const auto &ctx : g_dlg.stored_contexts)
-    {
-        stop(*ctx.get());
-    }
+    std::vector<std::shared_ptr<InstanceContext>> contexts;
+    g_main_ctx.dispatcher->invoke([&] { contexts = g_lua_instance_wnd_ctxs; });
+    const auto store = [contexts = std::move(contexts)] {
+        std::vector<std::shared_ptr<InstanceContext>> stored;
+        for (const auto &ctx : contexts)
+        {
+            const auto realm = ctx->env.lock();
+            if (realm && realm->query_hint(LUA_HINT_RESTART_WITH_EMU) != "0")
+            {
+                stored.push_back(ctx);
+                realm->stop();
+            }
+        }
+        LuaThread::on_ui([&] { g_dlg.stored_contexts = std::move(stored); });
+    };
+    if (is_on_gui_thread())
+        LuaThread::post(store);
+    else
+        LuaThread::invoke(store);
 }
 
 void LuaDialog::restore()
 {
     for (const auto &ctx : g_dlg.stored_contexts)
     {
-        start(*ctx, ctx->typed_path);
+        if (instance_context_alive(ctx.get())) start(*ctx, ctx->typed_path);
     }
     g_dlg.stored_contexts.clear();
-}
-
-void LuaDialog::print(const LuaRealm &ctx, const std::string &text)
-{
-    // Find the context for the given Lua realm
-    for (const auto &wnd_ctx : g_lua_instance_wnd_ctxs)
-    {
-        if (!wnd_ctx->env || wnd_ctx->env.get() != &ctx)
-        {
-            continue;
-        }
-
-        ::print(*wnd_ctx, text);
-
-        return;
-    }
 }
 
 HWND LuaDialog::hwnd()

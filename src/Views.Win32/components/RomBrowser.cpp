@@ -4,20 +4,69 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common.Views/App.hpp"
+#include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
+#include "Common/IOUtils.hpp"
+#include "Common/MiscHelpers.hpp"
+#include "Main.hpp"
 #include <Common.Views/Config.hpp>
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <chrono>
 #include <components/RomBrowser.hpp>
 #include <components/Statusbar.hpp>
 #include <action/AppActions.hpp>
 #include <Common.Views/Messages.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <iterator>
+#include <mutex>
+#include <numeric>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace RomBrowser
 {
+
+static constexpr int region_column = 0;
+static constexpr int name_column = 1;
+
+static constexpr std::array region_icons{
+    IDR_REGION_BETA,
+    IDR_REGION_UNKNOWN,
+    IDR_REGION_AU,
+    IDR_REGION_BR,
+    IDR_REGION_CA,
+    IDR_REGION_CN,
+    IDR_REGION_DE,
+    IDR_REGION_ES,
+    IDR_REGION_EU,
+    IDR_REGION_FR,
+    IDR_REGION_IT,
+    IDR_REGION_JP,
+    IDR_REGION_KR,
+    IDR_REGION_NL,
+    IDR_REGION_SE,
+    IDR_REGION_US,
+};
 
 struct RombrowserContext
 {
     HWND hwnd{};
     std::vector<SimpleROMInfo> discovered_roms;
+    std::vector<size_t> rows;
     std::mutex mutex;
 };
 
@@ -79,50 +128,75 @@ std::vector<std::filesystem::path> discover_roms()
     return filtered_rom_paths;
 }
 
-int CALLBACK rombrowser_compare(LPARAM lParam1, LPARAM lParam2, LPARAM _)
+static bool rombrowser_compare(size_t first_index, size_t second_index)
 {
-    auto first = g_ctx.discovered_roms[g_config.rombrowser_sort_ascending ? lParam1 : lParam2];
-    auto second = g_ctx.discovered_roms[g_config.rombrowser_sort_ascending ? lParam2 : lParam1];
-
-    int32_t result = 0;
+    if (!g_config.rombrowser_sort_ascending) std::swap(first_index, second_index);
+    const auto &first = g_ctx.discovered_roms[first_index];
+    const auto &second = g_ctx.discovered_roms[second_index];
 
     switch (g_config.rombrowser_sorted_column)
     {
     case 0:
-        result = first.header.Country_code - second.header.Country_code;
-        break;
-    case 1: {
-        std::string first_name((const char *)first.header.nom, sizeof(first.header.nom));
-        std::string second_name((const char *)second.header.nom, sizeof(second.header.nom));
-        result = first_name.compare(second_name);
-        break;
+        return first.header.Country_code < second.header.Country_code;
+    case name_column: {
+        const std::string_view first_name((const char *)first.header.nom, sizeof(first.header.nom));
+        const std::string_view second_name((const char *)second.header.nom, sizeof(second.header.nom));
+        return first_name < second_name;
     }
     case 2:
-        result = first.path.compare(second.path);
-        break;
+        return first.path < second.path;
     case 3:
-        result = first.size - second.size;
-        break;
-    default:
-        assert(false);
-        break;
+        return first.size < second.size;
     }
-
-    if (result > 1)
-    {
-        result = 1;
-    }
-    if (result < -1)
-    {
-        result = -1;
-    }
-
-    return result;
+    return false;
 }
 
 void rombrowser_update_sort()
 {
-    ListView_SortItems(g_ctx.hwnd, rombrowser_compare, nullptr);
+    const auto hwnd = g_ctx.hwnd;
+    const int selected = ListView_GetNextItem(hwnd, -1, LVNI_SELECTED);
+    const int focused = ListView_GetNextItem(hwnd, -1, LVNI_FOCUSED);
+    const auto selected_rom = selected == -1 ? 0 : g_ctx.rows[selected];
+    const auto focused_rom = focused == -1 ? 0 : g_ctx.rows[focused];
+
+    std::stable_sort(g_ctx.rows.begin(), g_ctx.rows.end(), rombrowser_compare);
+
+    if (selected != -1)
+    {
+        const int row = std::ranges::find(g_ctx.rows, selected_rom) - g_ctx.rows.begin();
+        if (row != selected)
+        {
+            ListView_SetItemState(hwnd, selected, 0, LVIS_SELECTED);
+            ListView_SetItemState(hwnd, row, LVIS_SELECTED, LVIS_SELECTED);
+        }
+        ListView_SetSelectionMark(hwnd, row);
+        ListView_EnsureVisible(hwnd, row, FALSE);
+    }
+    if (focused != -1)
+    {
+        const int row = std::ranges::find(g_ctx.rows, focused_rom) - g_ctx.rows.begin();
+        ListView_SetItemState(hwnd, row, LVIS_FOCUSED, LVIS_FOCUSED);
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+// HACK: Windows doesn't automatically invalidate columns with non-left-aligned content
+static LRESULT CALLBACK list_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR)
+{
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, list_subclass_proc, id);
+
+    const auto result = DefSubclassProc(hwnd, msg, wparam, lparam);
+
+    if (msg == WM_NOTIFY)
+    {
+        const auto code = reinterpret_cast<LPNMHDR>(lparam)->code;
+        if ((code == HDN_ITEMCHANGEDW || code == HDN_ITEMCHANGEDA) &&
+            reinterpret_cast<LPNMHEADER>(lparam)->iItem == region_column)
+        {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+    return result;
 }
 
 void rombrowser_create()
@@ -133,26 +207,30 @@ void rombrowser_create()
     GetClientRect(g_main_ctx.hwnd, &rcl);
     GetWindowRect(Statusbar::hwnd(), &rstatus);
 
-    g_ctx.hwnd = CreateWindowEx(WS_EX_CLIENTEDGE, WC_LISTVIEW, NULL,
-        WS_TABSTOP | WS_VISIBLE | WS_CHILD | LVS_SINGLESEL | LVS_REPORT | LVS_SHOWSELALWAYS, 0,
+    g_ctx.hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, NULL,
+        WS_TABSTOP | WS_VISIBLE | WS_CHILD | LVS_SINGLESEL | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_OWNERDATA, 0,
         rtool.bottom - rtool.top, rcl.right - rcl.left,
         rcl.bottom - rcl.top - rtool.bottom + rtool.top - rstatus.bottom + rstatus.top, g_main_ctx.hwnd,
         (HMENU)IDC_ROMLIST, g_main_ctx.hinst, NULL);
+    ListView_SetUnicodeFormat(g_ctx.hwnd, TRUE);
     ListView_SetExtendedListViewStyle(g_ctx.hwnd, LVS_EX_GRIDLINES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
 
-    const HIMAGELIST h_small = ImageList_Create(16, 16, ILC_COLOR32 | ILC_MASK, 11, 0);
+    SetWindowSubclass(g_ctx.hwnd, list_subclass_proc, 0, 0);
 
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_GERMANY);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_USA);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_JAPAN);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_EUROPE);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_AUSTRALIA);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_ITALIA);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_FRANCE);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_SPAIN);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_UNKNOWN);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_DEMO);
-    ImageList_AddMaskedFromBitmap(h_small, g_main_ctx.hinst, IDB_FLAG_BETA);
+    const int icon_size = MulDiv(16, GetDpiForWindow(g_ctx.hwnd), 96);
+    const HIMAGELIST h_small =
+        ImageList_Create(icon_size, icon_size, ILC_COLOR32 | ILC_MASK, static_cast<int>(region_icons.size()), 0);
+
+    for (const int resource_id : region_icons)
+    {
+        const auto icon = load_png_icon(g_main_ctx.hinst, resource_id, {icon_size, icon_size});
+        const int index = icon ? ImageList_AddIcon(h_small, icon.get()) : -1;
+        if (index == -1)
+        {
+            g_view_logger->error("[Rombrowser] Failed to load region icon {}", resource_id);
+            ImageList_SetImageCount(h_small, ImageList_GetImageCount(h_small) + 1);
+        }
+    }
 
     ListView_SetImageList(g_ctx.hwnd, h_small, LVSIL_SMALL);
 
@@ -164,8 +242,8 @@ void rombrowser_create()
     ListView_InsertColumn(g_ctx.hwnd, 0, &lv_column);
 
     lv_column.pszText = const_cast<LPSTR>("Name");
-    lv_column.cx = g_config.rombrowser_column_widths[1];
-    ListView_InsertColumn(g_ctx.hwnd, 1, &lv_column);
+    lv_column.cx = g_config.rombrowser_column_widths[name_column];
+    ListView_InsertColumn(g_ctx.hwnd, name_column, &lv_column);
 
     lv_column.pszText = const_cast<LPSTR>("Filename");
     lv_column.cx = g_config.rombrowser_column_widths[2];
@@ -178,38 +256,59 @@ void rombrowser_create()
     BringWindowToTop(g_ctx.hwnd);
 }
 
-int32_t rombrowser_country_code_to_image_index(uint16_t country_code)
+static int region_icon_from_country_code(uint16_t country_code)
 {
     switch (country_code & 0xFF)
     {
-    case 0:
-        return 9;
+    case 0x00:
     case '7':
-        return 10;
-    case 0x44:
-        return 0; // IDI_GERMANY
-    case 0x45:
-        return 1; // IDI_USA
-    case 0x4A:
-        return 2; // IDI_JAPAN
+        return IDR_REGION_BETA;
+    case 'A': // Asian (NTSC)
+    case 'J':
+        return IDR_REGION_JP;
+    case 'B':
+        return IDR_REGION_BR;
+    case 'C':
+        return IDR_REGION_CN;
+    case 'D':
+        return IDR_REGION_DE;
+    case 'E':
+    case 'G': // Gateway 64 (NTSC)
+        return IDR_REGION_US;
+    case 'F':
+        return IDR_REGION_FR;
+    case 'H':
+        return IDR_REGION_NL;
+    case 'I':
+        return IDR_REGION_IT;
+    case 'K':
+        return IDR_REGION_KR;
+    case 'N':
+        return IDR_REGION_CA;
+    case 'S':
+        return IDR_REGION_ES;
+    case 'U':
+        return IDR_REGION_AU;
+    case 'W': // Scandinavian
+        return IDR_REGION_SE;
     case 0x20:
     case 0x21:
     case 0x38:
     case 0x70:
-    case 0x50:
-    case 0x58:
-        return 3; // IDI_EUROPE
-    case 0x55:
-        return 4; // IDI_AUSTRALIA
-    case 'I':
-        return 5; // Italy
-    case 0x46:    // IDI_FRANCE
-        return 6;
-    case 'S': // SPAIN
-        return 7;
+    case 'L': // Gateway 64 (PAL)
+    case 'P':
+    case 'X':
+    case 'Y':
+        return IDR_REGION_EU;
     default:
-        return 8; // IDI_N64CART
+        return IDR_REGION_UNKNOWN;
     }
+}
+
+static int rombrowser_country_code_to_image_index(uint16_t country_code)
+{
+    const auto it = std::ranges::find(region_icons, region_icon_from_country_code(country_code));
+    return static_cast<int>(it - region_icons.begin());
 }
 
 static void build_impl()
@@ -223,12 +322,6 @@ static void build_impl()
 
     const auto start_time = std::chrono::high_resolution_clock::now();
 
-    g_main_ctx.dispatcher->invoke([] {
-        SendMessage(g_ctx.hwnd, WM_SETREDRAW, FALSE, 0);
-        ListView_DeleteAllItems(g_ctx.hwnd);
-    });
-
-    g_ctx.discovered_roms.clear();
     const auto rom_paths = discover_roms();
 
     std::vector<SimpleROMInfo> results(rom_paths.size());
@@ -249,9 +342,9 @@ static void build_impl()
             entry.path = path.string();
             entry.size = len;
 
-            if (len > sizeof(CoreROMHeader))
+            if (len > sizeof(Core::CoreROMHeader))
             {
-                CoreROMHeader header{};
+                Core::CoreROMHeader header{};
                 fread(&header, sizeof(header), 1, f);
 
                 g_main_ctx.core_ctx->vr_byteswap((uint8_t *)&header);
@@ -274,24 +367,16 @@ static void build_impl()
     t1.join();
     t2.join();
 
-    g_ctx.discovered_roms = std::move(results);
+    std::erase_if(results, [](const SimpleROMInfo &entry) { return entry.path.empty(); });
 
-    g_main_ctx.dispatcher->invoke([] {
-        for (size_t i = 0; i < g_ctx.discovered_roms.size(); i++)
-        {
-            const auto &entry = g_ctx.discovered_roms[i];
-
-            LV_ITEM lv_item = {0};
-            lv_item.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
-            lv_item.pszText = LPSTR_TEXTCALLBACK;
-            lv_item.lParam = i;
-            lv_item.iItem = i;
-            lv_item.iImage = rombrowser_country_code_to_image_index(entry.header.Country_code);
-            ListView_InsertItem(g_ctx.hwnd, &lv_item);
-        }
-        rombrowser_update_sort();
-
-        SendMessage(g_ctx.hwnd, WM_SETREDRAW, TRUE, 0);
+    g_main_ctx.dispatcher->invoke([&results] {
+        ListView_DeleteAllItems(g_ctx.hwnd);
+        g_ctx.discovered_roms = std::move(results);
+        g_ctx.rows.resize(g_ctx.discovered_roms.size());
+        std::iota(g_ctx.rows.begin(), g_ctx.rows.end(), size_t{0});
+        std::stable_sort(g_ctx.rows.begin(), g_ctx.rows.end(), rombrowser_compare);
+        ListView_SetItemCount(g_ctx.hwnd, g_ctx.rows.size());
+        InvalidateRect(g_ctx.hwnd, nullptr, TRUE);
     });
 
     g_view_logger->info("Rombrowser loading took {}ms",
@@ -329,11 +414,61 @@ void invoke_selected_item()
 
     if (i == -1) return;
 
-    LVITEM item = {0};
-    item.mask = LVIF_PARAM;
-    item.iItem = i;
-    ListView_GetItem(g_ctx.hwnd, &item);
-    AppActions::load_rom_from_path(g_ctx.discovered_roms[item.lParam].path);
+    AppActions::load_rom_from_path(g_ctx.discovered_roms[g_ctx.rows[i]].path);
+}
+
+static int find_rom_by_name(std::wstring_view query, int start, UINT flags)
+{
+    const bool partial = (flags & LVFI_PARTIAL) != 0;
+    const int count = static_cast<int>(g_ctx.rows.size());
+    if (query.empty() || count == 0 || !(flags & (LVFI_PARTIAL | LVFI_STRING))) return -1;
+
+    if (partial && std::ranges::all_of(query, [first = query.front()](wchar_t character) {
+            return CompareStringOrdinal(&first, 1, &character, 1, TRUE) == CSTR_EQUAL;
+        }))
+    {
+        int current = ListView_GetNextItem(g_ctx.hwnd, -1, LVNI_FOCUSED);
+        if (current == -1) current = ListView_GetNextItem(g_ctx.hwnd, -1, LVNI_SELECTED);
+        if (current != -1) start = current + 1;
+        query = query.substr(0, 1);
+    }
+
+    start = std::clamp(start, 0, count);
+    const int search_count = flags & LVFI_WRAP ? count : count - start;
+    for (int offset = 0; offset < search_count; ++offset)
+    {
+        const int row = (start + offset) % count;
+        const auto &rom = g_ctx.discovered_roms[g_ctx.rows[row]];
+        const auto name = IOUtils::to_wide_string(IOUtils::rom_name_to_string(rom.header.nom));
+        const auto candidate = partial ? std::wstring_view{name}.substr(0, query.size()) : std::wstring_view{name};
+        if (candidate.size() == query.size() &&
+            CompareStringOrdinal(candidate.data(), static_cast<int>(candidate.size()), query.data(),
+                static_cast<int>(query.size()), TRUE) == CSTR_EQUAL)
+            return row;
+    }
+    return -1;
+}
+
+static void draw_region_icon(HDC dc, size_t row)
+{
+    if (row >= g_ctx.rows.size()) return;
+
+    RECT cell{};
+    if (!ListView_GetItemRect(g_ctx.hwnd, static_cast<int>(row), &cell, LVIR_BOUNDS)) return;
+    cell.right = cell.left + ListView_GetColumnWidth(g_ctx.hwnd, region_column);
+
+    const auto images = ListView_GetImageList(g_ctx.hwnd, LVSIL_SMALL);
+    int width{}, height{};
+    if (!ImageList_GetIconSize(images, &width, &height)) return;
+
+    const auto &rom = g_ctx.discovered_roms[g_ctx.rows[row]];
+    const int x = cell.left + (cell.right - cell.left - width) / 2;
+    const int y = cell.top + (cell.bottom - cell.top - height) / 2;
+
+    const int saved_dc = SaveDC(dc);
+    IntersectClipRect(dc, cell.left, cell.top, cell.right, cell.bottom);
+    ImageList_Draw(images, rombrowser_country_code_to_image_index(rom.header.Country_code), dc, x, y, ILD_TRANSPARENT);
+    RestoreDC(dc, saved_dc);
 }
 
 LRESULT
@@ -352,16 +487,35 @@ notify(LPARAM lparam)
         g_config.rombrowser_sorted_column = lv->iSubItem;
 
         rombrowser_update_sort();
+        AppConfig::save();
         break;
+    }
+    case LVN_ODFINDITEMA: {
+        const auto &find = *reinterpret_cast<const NMLVFINDITEMA *>(lparam);
+        if (!(find.lvfi.flags & (LVFI_PARTIAL | LVFI_STRING)) || !find.lvfi.psz) return -1;
+        return find_rom_by_name(IOUtils::to_wide_string(find.lvfi.psz), find.iStart, find.lvfi.flags);
+    }
+    case LVN_ODFINDITEMW: {
+        const auto &find = *reinterpret_cast<const NMLVFINDITEMW *>(lparam);
+        if (!(find.lvfi.flags & (LVFI_PARTIAL | LVFI_STRING)) || !find.lvfi.psz) return -1;
+        return find_rom_by_name(find.lvfi.psz, find.iStart, find.lvfi.flags);
     }
     case LVN_GETDISPINFOA:
     case LVN_GETDISPINFOW: {
         auto fill = [&](auto *plvdi) {
-            const SimpleROMInfo &rombrowser_entry = g_ctx.discovered_roms[plvdi->item.lParam];
-            std::string text;
-            switch (plvdi->item.iSubItem)
+            auto &item = plvdi->item;
+            if (item.iItem < 0 || static_cast<size_t>(item.iItem) >= g_ctx.rows.size()) return;
+            const auto &rombrowser_entry = g_ctx.discovered_roms[g_ctx.rows[item.iItem]];
+            if (item.mask & LVIF_IMAGE)
             {
-            case 1:
+                item.iImage = I_IMAGENONE;
+            }
+            if (!(item.mask & LVIF_TEXT) || !item.pszText) return;
+
+            std::string text;
+            switch (item.iSubItem)
+            {
+            case name_column:
                 text = IOUtils::rom_name_to_string((const char *)rombrowser_entry.header.nom);
                 break;
             case 2: {
@@ -375,9 +529,9 @@ notify(LPARAM lparam)
                 text = std::format("{} MB", rombrowser_entry.size / (1024 * 1024));
                 break;
             default:
-                return;
+                break;
             }
-            copy_listview_text(plvdi->item.pszText, plvdi->item.cchTextMax, text);
+            copy_listview_text(item.pszText, item.cchTextMax, text);
         };
 
         if (((LPNMHDR)lparam)->code == LVN_GETDISPINFOA)
@@ -401,6 +555,20 @@ notify(LPARAM lparam)
 
         break;
     }
+    case NM_CUSTOMDRAW: {
+        const auto &draw = reinterpret_cast<LPNMLVCUSTOMDRAW>(lparam)->nmcd;
+        switch (draw.dwDrawStage)
+        {
+        case CDDS_PREPAINT:
+            return CDRF_NOTIFYITEMDRAW;
+        case CDDS_ITEMPREPAINT:
+            return CDRF_NOTIFYPOSTPAINT;
+        case CDDS_ITEMPOSTPAINT:
+            draw_region_icon(draw.hdc, draw.dwItemSpec);
+            break;
+        }
+        return CDRF_DODEFAULT;
+    }
     case NM_DBLCLK:
         invoke_selected_item();
         break;
@@ -408,7 +576,7 @@ notify(LPARAM lparam)
     return 0;
 }
 
-std::filesystem::path find_available_rom(const std::function<bool(const CoreROMHeader &)> &predicate)
+std::filesystem::path find_available_rom(const std::function<bool(const Core::CoreROMHeader &)> &predicate)
 {
     auto rom_paths = discover_roms();
     for (auto rom_path : rom_paths)
@@ -424,10 +592,10 @@ std::filesystem::path find_available_rom(const std::function<bool(const CoreROMH
         uint64_t len = ftell(f);
         fseek(f, 0, SEEK_SET);
 
-        if (len > sizeof(CoreROMHeader))
+        if (len > sizeof(Core::CoreROMHeader))
         {
-            auto header = (CoreROMHeader *)malloc(sizeof(CoreROMHeader));
-            fread(header, sizeof(CoreROMHeader), 1, f);
+            auto header = (Core::CoreROMHeader *)malloc(sizeof(Core::CoreROMHeader));
+            fread(header, sizeof(Core::CoreROMHeader), 1, f);
 
             g_main_ctx.core_ctx->vr_byteswap((uint8_t *)header);
 
@@ -447,7 +615,8 @@ std::filesystem::path find_available_rom(const std::function<bool(const CoreROMH
     return "";
 }
 
-std::vector<std::filesystem::path> find_available_roms(const std::function<bool(const CoreROMHeader &)> &predicate)
+std::vector<std::filesystem::path> find_available_roms(
+    const std::function<bool(const Core::CoreROMHeader &)> &predicate)
 {
     std::vector<std::filesystem::path> matching_roms;
     auto rom_paths = discover_roms();
@@ -464,10 +633,10 @@ std::vector<std::filesystem::path> find_available_roms(const std::function<bool(
         uint64_t len = ftell(f);
         fseek(f, 0, SEEK_SET);
 
-        if (len > sizeof(CoreROMHeader))
+        if (len > sizeof(Core::CoreROMHeader))
         {
-            auto header = (CoreROMHeader *)malloc(sizeof(CoreROMHeader));
-            fread(header, sizeof(CoreROMHeader), 1, f);
+            auto header = (Core::CoreROMHeader *)malloc(sizeof(Core::CoreROMHeader));
+            fread(header, sizeof(Core::CoreROMHeader), 1, f);
 
             g_main_ctx.core_ctx->vr_byteswap((uint8_t *)header);
 
@@ -492,9 +661,12 @@ std::vector<SimpleROMInfo> get_discovered_roms()
 
 void emu_launched_changed(bool value)
 {
-    ShowWindow(g_ctx.hwnd, !value ? SW_SHOW : SW_HIDE);
-    EnableWindow(g_ctx.hwnd, !value);
-    rombrowser_update_size();
+    g_main_ctx.dispatcher->invoke([value] {
+        ShowWindow(g_ctx.hwnd, !value ? SW_SHOW : SW_HIDE);
+        EnableWindow(g_ctx.hwnd, !value);
+        if (!value && GetFocus() == g_main_ctx.hwnd) SetFocus(g_ctx.hwnd);
+        rombrowser_update_size();
+    });
 }
 
 void create()

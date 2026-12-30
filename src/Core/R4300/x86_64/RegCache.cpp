@@ -4,849 +4,218 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "RegCache.hpp"
+#include <Core.hpp>
+#include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/R4300.hpp>
-#include <R4300/Recomp.hpp>
-#include <R4300/Recomph.hpp>
+#include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/RegCache.hpp>
 
-static uintptr_t reg_content[8];
-static precomp_instr *last_access[8];
-static precomp_instr *free_since[8];
-static int32_t dirty[8];
-static int32_t r64[8];
-static uintptr_t r0;
+#include <asmjit/x86.h>
 
-void init_cache(precomp_instr *start)
+#include <cstdint>
+#include <cstdlib>
+#include <format>
+#include <string_view>
+
+namespace Core::Dynarec
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
-    {
-        last_access[i] = NULL;
-        free_since[i] = start;
-    }
-    r0 = (uintptr_t)reg;
+namespace x86 = asmjit::x86;
+
+namespace
+{
+RegisterMap g_registers;
+const InstructionPlan *g_plan{};
+// Bit mask of the current instruction's results that its emitter has asked for.
+uint32_t g_requested_results{};
+
+// Continuing would run wrong code.
+[[noreturn]] void fail(std::string_view reason)
+{
+    g_params->log_error(std::format("[Dynarec] FATAL: {} (address={:#010x}, word={:#010x})", reason,
+        static_cast<uint32_t>(g_recomp.dst->addr), g_recomp.src));
+    std::abort();
 }
 
-void free_all_registers()
+x86::Gp gpr_host(int32_t slot)
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i])
-            free_register(i);
-        else
-        {
-            while (free_since[i] <= dst)
-            {
-                free_since[i]->reg_cache_infos.needed_registers[i] = NULL;
-                free_since[i]++;
-            }
-        }
-    }
+    return x86::gpq(cache_registers[slot]);
 }
 
-// this function frees a specific X86 GPR
-void free_register(int32_t reg)
+x86::Vec xmm_host(int32_t slot)
 {
-    precomp_instr *last;
+    return x86::xmm(xmm_cache_first + slot - gpr_slot_count);
+}
 
-    if (last_access[reg] != NULL && r64[reg] != -1 &&
-        (uintptr_t)reg_content[reg] != (uintptr_t)reg_content[r64[reg]] - 4)
-    {
-        free_register(r64[reg]);
-        return;
-    }
+const int64_t *gpr_address(GuestValue value)
+{
+    if (value == value_hi) return &R4300::g_state.hi;
+    if (value == value_lo) return &R4300::g_state.lo;
+    return &R4300::g_state.reg[value];
+}
 
-    if (last_access[reg] != NULL)
-        last = last_access[reg] + 1;
+// Gets the location of an FPR. Clobbers R10, so that R8 and R9 survive.
+x86::Mem fpr_mem(GuestValue value)
+{
+    const bool is_double = value >= value_fpr_double;
+    const auto fpr = value - (is_double ? value_fpr_double : value_fpr_single);
+    const uint32_t size = is_double ? 8 : 4;
+    if (fpr == 0) return state_mem(&R4300::g_state.reg_cop1_fgr_64[0], size);
+
+    const void *pointer = is_double ? static_cast<const void *>(&R4300::g_state.reg_cop1_double[fpr])
+                                    : static_cast<const void *>(&R4300::g_state.reg_cop1_simple[fpr]);
+    assembler().mov(x86::r10, state_mem(pointer, 8));
+    return x86::ptr(x86::r10, 0, size);
+}
+
+void emit_load(int32_t slot, GuestValue value)
+{
+    auto &a = assembler();
+    if (value == 0)
+        a.xor_(gpr_host(slot).r32(), gpr_host(slot).r32());
+    else if (!is_fpr(value))
+        a.mov(gpr_host(slot), state_mem(gpr_address(value), 8));
+    else if (value >= value_fpr_double)
+        a.movsd(xmm_host(slot), fpr_mem(value));
     else
-        last = free_since[reg];
-
-    while (last <= dst)
-    {
-        if (last_access[reg] != NULL && dirty[reg])
-            last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
-        else
-            last->reg_cache_infos.needed_registers[reg] = NULL;
-
-        if (last_access[reg] != NULL && r64[reg] != -1)
-        {
-            if (dirty[r64[reg]])
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
-            else
-                last->reg_cache_infos.needed_registers[r64[reg]] = NULL;
-        }
-
-        last++;
-    }
-    if (last_access[reg] == NULL)
-    {
-        free_since[reg] = dst + 1;
-        return;
-    }
-
-    if (dirty[reg])
-    {
-        if (r64[reg] == -1)
-        {
-            // Standalone 32-bit value: the x86 register holds a 32-bit result
-            // whose canonical 64-bit form is its sign extension. 32-bit x86 ALU
-            // ops zero-extend into the upper 32 bits, so storing the raw 64-bit
-            // register would zero-extend (wrong). Sign-extend first.
-            movsxd_reg64_reg32(reg, reg);
-            mov_m64_reg64((void *)reg_content[reg], reg);
-        }
-        else
-        {
-            // 64-bit pair: low and high halves live in two separate x86
-            // registers. Write each as an independent 32-bit store so the high
-            // 32 bits survive (a single 64-bit store of the low register would
-            // zero reg[]'s high dword and drop the high half entirely).
-            mov_m32_reg32((void *)reg_content[reg], reg);
-            mov_m32_reg32((void *)reg_content[r64[reg]], r64[reg]);
-            dirty[r64[reg]] = 0;
-        }
-        dirty[reg] = 0;
-    }
-    last_access[reg] = NULL;
-    free_since[reg] = dst + 1;
-    if (r64[reg] != -1)
-    {
-        last_access[r64[reg]] = NULL;
-        free_since[r64[reg]] = dst + 1;
-    }
+        a.movss(xmm_host(slot), fpr_mem(value));
 }
 
-int32_t lru_register()
+void emit_store(int32_t slot, GuestValue value)
 {
-    uintptr_t oldest_access = static_cast<uintptr_t>(-1);
-    int32_t i, reg = 0;
-    for (i = 0; i < 8; i++)
-    {
-        if (i != ESP && (uintptr_t)last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)last_access[i];
-            reg = i;
-        }
-    }
-    return reg;
-}
-
-int32_t lru_register_exc1(int32_t exc1)
-{
-    uintptr_t oldest_access = static_cast<uintptr_t>(-1);
-    int32_t i, reg = 0;
-    for (i = 0; i < 8; i++)
-    {
-        if (i != ESP && i != exc1 && (uintptr_t)last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)last_access[i];
-            reg = i;
-        }
-    }
-    return reg;
-}
-
-// this function finds a register to put the data contained in addr,
-// if there was another value before it's cleanly removed of the
-// register cache. After that, the register number is returned.
-// If data are already cached, the function only returns the register number
-int32_t allocate_register(uintptr_t addr)
-{
-    uintptr_t oldest_access = UINTPTR_MAX;
-    int32_t reg = 0, i;
-
-    // is it already cached ?
-    if (addr != 0)
-    {
-        for (i = 0; i < 8; i++)
-        {
-            if (last_access[i] != NULL && (uintptr_t)reg_content[i] == addr)
-            {
-                precomp_instr *last = last_access[i] + 1;
-
-                while (last <= dst)
-                {
-                    last->reg_cache_infos.needed_registers[i] = (void *)reg_content[i];
-                    last++;
-                }
-                last_access[i] = dst;
-                if (r64[i] != -1)
-                {
-                    last = last_access[r64[i]] + 1;
-
-                    while (last <= dst)
-                    {
-                        last->reg_cache_infos.needed_registers[r64[i]] = (void *)reg_content[r64[i]];
-                        last++;
-                    }
-                    last_access[r64[i]] = dst;
-                }
-
-                return i;
-            }
-        }
-    }
-
-    // if it's not cached, we take the least recently used register
-    for (i = 0; i < 8; i++)
-    {
-        if (i != ESP && (uintptr_t)last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)last_access[i];
-            reg = i;
-        }
-    }
-
-    if (last_access[reg])
-        free_register(reg);
+    auto &a = assembler();
+    if (!is_fpr(value))
+        a.mov(state_mem(gpr_address(value), 8), gpr_host(slot));
+    else if (value >= value_fpr_double)
+        a.movsd(fpr_mem(value), xmm_host(slot));
     else
-    {
-        while (free_since[reg] <= dst)
-        {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
-            free_since[reg]++;
-        }
-    }
-
-    last_access[reg] = dst;
-    reg_content[reg] = addr;
-    dirty[reg] = 0;
-    r64[reg] = -1;
-
-    if (addr != 0)
-    {
-        if (addr == r0 || addr == r0 + 1)
-            xor_reg32_reg32(reg, reg);
-        else
-            mov_reg64_m64(reg, (void *)addr);
-    }
-
-    return reg;
+        a.movss(fpr_mem(value), xmm_host(slot));
 }
 
-// this function is similar to allocate_register except it loads
-// a 64 bits value, and return the register number of the LSB part
-int32_t allocate_64_register1(uintptr_t addr)
+void emit_stores(uint32_t slots)
 {
-    int32_t reg1, reg2, i;
-
-    // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            if (r64[i] == -1)
-            {
-                allocate_register(addr);
-                reg2 = allocate_register(dirty[i] ? 0 : addr + 4);
-                r64[i] = reg2;
-                r64[reg2] = i;
-
-                if (dirty[i])
-                {
-                    reg_content[reg2] = addr + 4;
-                    dirty[reg2] = 1;
-                    mov_reg32_reg32(reg2, i);
-                    sar_reg32_imm8(reg2, 31);
-                }
-
-                return i;
-            }
-        }
-    }
-
-    reg1 = allocate_register(addr);
-    reg2 = allocate_register(addr + 4);
-    r64[reg1] = reg2;
-    r64[reg2] = reg1;
-
-    return reg1;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        if (slots & (uint32_t{1} << slot)) emit_store(slot, g_registers.values[slot]);
 }
 
-// this function is similar to allocate_register except it loads
-// a 64 bits value, and return the register number of the MSB part
-int32_t allocate_64_register2(uintptr_t addr)
+int32_t find_source(GuestValue value)
 {
-    int32_t reg1, reg2, i;
-
-    // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            if (r64[i] == -1)
-            {
-                allocate_register(addr);
-                reg2 = allocate_register(dirty[i] ? 0 : addr + 4);
-                r64[i] = reg2;
-                r64[reg2] = i;
-
-                if (dirty[i])
-                {
-                    reg_content[reg2] = addr + 4;
-                    dirty[reg2] = 1;
-                    mov_reg32_reg32(reg2, i);
-                    sar_reg32_imm8(reg2, 31);
-                }
-
-                return reg2;
-            }
-        }
-    }
-
-    reg1 = allocate_register(addr);
-    reg2 = allocate_register(addr + 4);
-    r64[reg1] = reg2;
-    r64[reg2] = reg1;
-
-    return reg2;
+    // The results might already have been committed, which leaves the inputs intact.
+    const auto slot = g_plan->active.find(value);
+    if (slot < 0) fail("instruction reads a register that it isn't known to use");
+    return slot;
 }
 
-// this function checks if the data located at addr are cached in a register
-// and then, it returns 1  if it's a 64 bit value
-//                      0  if it's a 32 bit value
-//                      -1 if it's not cached
-int32_t is64(uintptr_t addr)
+int32_t find_result(GuestValue value)
 {
-    int32_t i;
-    for (i = 0; i < 8; i++)
+    for (size_t i = 0; i < g_plan->write_slots.size(); ++i)
     {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            if (r64[i] == -1) return 0;
-            return 1;
-        }
+        if (g_plan->operands.writes[i] != value || g_plan->write_slots[i] < 0) continue;
+        g_requested_results |= 1u << i;
+        return g_plan->write_slots[i];
     }
-    return -1;
+    fail("instruction writes a register that it isn't known to use");
 }
+} // namespace
 
-int32_t allocate_register_w(uintptr_t addr)
+const RegisterMap &current_registers()
 {
-    uintptr_t oldest_access = UINTPTR_MAX;
-    int32_t reg = 0, i;
-
-    // is it already cached ?
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            precomp_instr *last = last_access[i] + 1;
-
-            while (last <= dst)
-            {
-                last->reg_cache_infos.needed_registers[i] = NULL;
-                last++;
-            }
-            last_access[i] = dst;
-            dirty[i] = 1;
-            if (r64[i] != -1)
-            {
-                last = last_access[r64[i]] + 1;
-                while (last <= dst)
-                {
-                    last->reg_cache_infos.needed_registers[r64[i]] = NULL;
-                    last++;
-                }
-                free_since[r64[i]] = dst + 1;
-                last_access[r64[i]] = NULL;
-                r64[i] = -1;
-            }
-
-            return i;
-        }
-    }
-
-    // if it's not cached, we take the least recently used register
-    for (i = 0; i < 8; i++)
-    {
-        if (i != ESP && (uintptr_t)last_access[i] < oldest_access)
-        {
-            oldest_access = (uintptr_t)last_access[i];
-            reg = i;
-        }
-    }
-
-    if (last_access[reg])
-        free_register(reg);
-    else
-    {
-        while (free_since[reg] <= dst)
-        {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
-            free_since[reg]++;
-        }
-    }
-
-    last_access[reg] = dst;
-    reg_content[reg] = addr;
-    dirty[reg] = 1;
-    r64[reg] = -1;
-
-    return reg;
+    return g_registers;
 }
 
-int32_t allocate_64_register1_w(uintptr_t addr)
+void set_current_registers(const RegisterMap &registers)
 {
-    int32_t reg1, reg2, i;
-
-    // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            if (r64[i] == -1)
-            {
-                allocate_register_w(addr);
-                reg2 = lru_register();
-                if (last_access[reg2]) free_register(reg2);
-                r64[i] = reg2;
-                r64[reg2] = i;
-                last_access[reg2] = dst;
-
-                reg_content[reg2] = addr + 4;
-                dirty[reg2] = 1;
-                mov_reg32_reg32(reg2, i);
-                sar_reg32_imm8(reg2, 31);
-
-                return i;
-            }
-            else
-            {
-                last_access[i] = dst;
-                last_access[r64[i]] = dst;
-                dirty[i] = dirty[r64[i]] = 1;
-                return i;
-            }
-        }
-    }
-
-    reg1 = allocate_register_w(addr);
-    reg2 = lru_register();
-    if (last_access[reg2])
-        free_register(reg2);
-    else
-    {
-        while (free_since[reg2] <= dst)
-        {
-            free_since[reg2]->reg_cache_infos.needed_registers[reg2] = NULL;
-            free_since[reg2]++;
-        }
-    }
-    r64[reg1] = reg2;
-    r64[reg2] = reg1;
-    last_access[reg2] = dst;
-    reg_content[reg2] = addr + 4;
-    dirty[reg2] = 1;
-
-    return reg1;
+    g_registers = registers;
 }
 
-int32_t allocate_64_register2_w(uintptr_t addr)
+void enter_instruction(const InstructionPlan &plan)
 {
-    int32_t reg1, reg2, i;
-
-    // is it already cached as a 32 bits value ?
-    for (i = 0; i < 8; i++)
+    clean_registers(plan.entry);
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
     {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            if (r64[i] == -1)
-            {
-                allocate_register_w(addr);
-                reg2 = lru_register();
-                if (last_access[reg2]) free_register(reg2);
-                r64[i] = reg2;
-                r64[reg2] = i;
-                last_access[reg2] = dst;
-
-                reg_content[reg2] = addr + 4;
-                dirty[reg2] = 1;
-                mov_reg32_reg32(reg2, i);
-                sar_reg32_imm8(reg2, 31);
-
-                return reg2;
-            }
-            else
-            {
-                last_access[i] = dst;
-                last_access[r64[i]] = dst;
-                dirty[i] = dirty[r64[i]] = 1;
-                return r64[i];
-            }
-        }
+        const auto value = plan.entry.values[slot];
+        if (value != value_none && value != g_registers.values[slot]) fail("register plan doesn't match the code");
     }
-
-    reg1 = allocate_register_w(addr);
-    reg2 = lru_register();
-    if (last_access[reg2])
-        free_register(reg2);
-    else
-    {
-        while (free_since[reg2] <= dst)
-        {
-            free_since[reg2]->reg_cache_infos.needed_registers[reg2] = NULL;
-            free_since[reg2]++;
-        }
-    }
-    r64[reg1] = reg2;
-    r64[reg2] = reg1;
-    last_access[reg2] = dst;
-    reg_content[reg2] = addr + 4;
-    dirty[reg2] = 1;
-
-    return reg2;
+    g_registers = plan.entry;
 }
 
-void set_register_state(int32_t reg, uintptr_t addr, int32_t d)
+void begin_operands(const InstructionPlan &plan)
 {
-    last_access[reg] = dst;
-    reg_content[reg] = addr;
-    r64[reg] = -1;
-    dirty[reg] = d;
+    g_plan = &plan;
+    g_requested_results = 0;
+    clean_registers(plan.active);
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+    {
+        const auto value = plan.active.values[slot];
+        if (value != value_none && value != g_registers.values[slot]) emit_load(slot, value);
+    }
+    g_registers = plan.active;
 }
 
-void set_64_register_state(int32_t reg1, int32_t reg2, uintptr_t addr, int32_t d)
+void commit_results()
 {
-    last_access[reg1] = dst;
-    last_access[reg2] = dst;
-    reg_content[reg1] = addr;
-    reg_content[reg2] = addr + 4;
-    r64[reg1] = reg2;
-    r64[reg2] = reg1;
-    dirty[reg1] = d;
-    dirty[reg2] = d;
+    g_registers = g_plan->exit;
 }
 
-void lock_register(int32_t reg)
+void finish_operands()
 {
-    free_register(reg);
-    last_access[reg] = (precomp_instr *)UINTPTR_MAX;
-    reg_content[reg] = 0;
+    for (size_t i = 0; i < g_plan->write_slots.size(); ++i)
+        if (g_plan->write_slots[i] >= 0 && !(g_requested_results & (1u << i)))
+            fail("instruction doesn't write a register that it is supposed to");
+    if (g_plan->operands.flush && !g_registers.empty()) fail("instruction doesn't write its registers back");
+    commit_results();
 }
 
-void unlock_register(int32_t reg)
+x86::Gp source_register(const int64_t *addr)
 {
-    last_access[reg] = NULL;
+    return gpr_host(find_source(gpr_value(addr)));
 }
 
-void force_32(int32_t reg)
+x86::Gp result_register(const int64_t *addr)
 {
-    if (r64[reg] != -1)
-    {
-        precomp_instr *last = last_access[reg] + 1;
-
-        while (last <= dst)
-        {
-            if (dirty[reg])
-                last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
-            else
-                last->reg_cache_infos.needed_registers[reg] = NULL;
-
-            if (dirty[r64[reg]])
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
-            else
-                last->reg_cache_infos.needed_registers[r64[reg]] = NULL;
-
-            last++;
-        }
-
-        if (dirty[reg])
-        {
-            // Collapsing a 64-bit pair down to a 32-bit value: the surviving low
-            // half must be sign-extended (its former high half is discarded).
-            // movsxd keeps the low 32 bits intact and sets the upper 32 to the
-            // sign, so reg stays a valid live register afterwards.
-            movsxd_reg64_reg32(reg, reg);
-            mov_m64_reg64((void *)reg_content[reg], reg);
-            dirty[reg] = 0;
-        }
-        last_access[r64[reg]] = NULL;
-        free_since[r64[reg]] = dst + 1;
-        r64[reg] = -1;
-    }
+    return result_register(gpr_value(addr));
 }
 
-void allocate_register_manually(int32_t reg, uintptr_t addr)
+x86::Gp result_register(GuestValue value)
 {
-    int32_t i;
-
-    if (last_access[reg] != NULL && reg_content[reg] == addr)
-    {
-        precomp_instr *last = last_access[reg] + 1;
-
-        while (last <= dst)
-        {
-            last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
-            last++;
-        }
-        last_access[reg] = dst;
-        if (r64[reg] != -1)
-        {
-            last = last_access[r64[reg]] + 1;
-
-            while (last <= dst)
-            {
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
-                last++;
-            }
-            last_access[r64[reg]] = dst;
-        }
-        return;
-    }
-
-    if (last_access[reg])
-        free_register(reg);
-    else
-    {
-        while (free_since[reg] <= dst)
-        {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
-            free_since[reg]++;
-        }
-    }
-
-    // is it already cached ?
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            precomp_instr *last = last_access[i] + 1;
-
-            while (last <= dst)
-            {
-                last->reg_cache_infos.needed_registers[i] = (void *)reg_content[i];
-                last++;
-            }
-            last_access[i] = dst;
-            if (r64[i] != -1)
-            {
-                last = last_access[r64[i]] + 1;
-
-                while (last <= dst)
-                {
-                    last->reg_cache_infos.needed_registers[r64[i]] = (void *)reg_content[r64[i]];
-                    last++;
-                }
-                last_access[r64[i]] = dst;
-            }
-
-            mov_reg32_reg32(reg, i);
-            last_access[reg] = dst;
-            r64[reg] = r64[i];
-            if (r64[reg] != -1) r64[r64[reg]] = reg;
-            dirty[reg] = dirty[i];
-            reg_content[reg] = reg_content[i];
-            free_since[i] = dst + 1;
-            last_access[i] = NULL;
-
-            return;
-        }
-    }
-
-    last_access[reg] = dst;
-    reg_content[reg] = addr;
-    dirty[reg] = 0;
-    r64[reg] = -1;
-
-    if (addr != 0)
-    {
-        if (addr == r0 || addr == r0 + 1)
-            xor_reg32_reg32(reg, reg);
-        else
-            mov_reg64_m64(reg, (void *)addr);
-    }
+    return gpr_host(find_result(value));
 }
 
-void allocate_register_manually_w(int32_t reg, uintptr_t addr, int32_t load)
+x86::Vec source_fpr(uint8_t fpr, FprWidth width)
 {
-    int32_t i;
-
-    if (last_access[reg] != NULL && reg_content[reg] == addr)
-    {
-        precomp_instr *last = last_access[reg] + 1;
-
-        while (last <= dst)
-        {
-            last->reg_cache_infos.needed_registers[reg] = (void *)reg_content[reg];
-            last++;
-        }
-        last_access[reg] = dst;
-
-        if (r64[reg] != -1)
-        {
-            last = last_access[r64[reg]] + 1;
-
-            while (last <= dst)
-            {
-                last->reg_cache_infos.needed_registers[r64[reg]] = (void *)reg_content[r64[reg]];
-                last++;
-            }
-            last_access[r64[reg]] = NULL;
-            free_since[r64[reg]] = dst + 1;
-            r64[reg] = -1;
-        }
-        dirty[reg] = 1;
-        return;
-    }
-
-    if (last_access[reg])
-        free_register(reg);
-    else
-    {
-        while (free_since[reg] <= dst)
-        {
-            free_since[reg]->reg_cache_infos.needed_registers[reg] = NULL;
-            free_since[reg]++;
-        }
-    }
-
-    // is it already cached ?
-    for (i = 0; i < 8; i++)
-    {
-        if (last_access[i] != NULL && reg_content[i] == addr)
-        {
-            precomp_instr *last = last_access[i] + 1;
-
-            while (last <= dst)
-            {
-                last->reg_cache_infos.needed_registers[i] = (void *)reg_content[i];
-                last++;
-            }
-            last_access[i] = dst;
-            if (r64[i] != -1)
-            {
-                last = last_access[r64[i]] + 1;
-                while (last <= dst)
-                {
-                    last->reg_cache_infos.needed_registers[r64[i]] = NULL;
-                    last++;
-                }
-                free_since[r64[i]] = dst + 1;
-                last_access[r64[i]] = NULL;
-                r64[i] = -1;
-            }
-
-            if (load) mov_reg32_reg32(reg, i);
-            last_access[reg] = dst;
-            dirty[reg] = 1;
-            r64[reg] = -1;
-            reg_content[reg] = reg_content[i];
-            free_since[i] = dst + 1;
-            last_access[i] = NULL;
-
-            return;
-        }
-    }
-
-    last_access[reg] = dst;
-    reg_content[reg] = addr;
-    dirty[reg] = 1;
-    r64[reg] = -1;
-
-    if (addr != 0 && load)
-    {
-        if (addr == r0 || addr == r0 + 1)
-            xor_reg32_reg32(reg, reg);
-        else
-            mov_reg64_m64(reg, (void *)addr);
-    }
+    return xmm_host(find_source(fpr_value(fpr, width)));
 }
 
-// 0x81 0xEC 0x4 0x0 0x0 0x0  sub esp, 4
-// 0xA1            0xXXXXXXXX mov eax, XXXXXXXX (&code start)
-// 0x05            0xXXXXXXXX add eax, XXXXXXXX (local_addr)
-// 0x89 0x04 0x24             mov [esp], eax
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov eax, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ebx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ecx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov edx, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov ebp, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov esi, [XXXXXXXX]
-// 0x8B (reg<<3)|5 0xXXXXXXXX mov edi, [XXXXXXXX]
-// 0xC3 ret
-// total : 62 bytes
-void build_wrapper(precomp_instr *instr, unsigned char *code, precomp_block *block)
+x86::Vec result_fpr(uint8_t fpr, FprWidth width)
 {
-    int32_t i;
-    int32_t j = 0;
-
-    // Reload needed registers, then jump to block->code + local_addr (R10 scratch, R11 target).
-    // Must NOT touch RSP: always entered via `jmp` at the block's canonical RSP%16==8 (passe2 stub,
-    // genjr/jalr fast paths, and the dyna_jump thunk which already did `add rsp,8`). A `sub rsp,8`
-    // here would misalign the whole block and crash AVX-aligned C callees (e.g. std::format).
-
-    for (i = 0; i < 8; i++)
-    {
-        if (instr->reg_cache_infos.needed_registers[i] != NULL)
-        {
-            // mov r10, imm64
-            code[j++] = 0x49;
-            code[j++] = 0xBA;
-            *((uintptr_t *)&code[j]) = (uintptr_t)instr->reg_cache_infos.needed_registers[i];
-            j += 8;
-
-            // mov reg32_i, [r10]
-            code[j++] = 0x41;
-            code[j++] = 0x8B;
-            code[j++] = (i << 3) | 0x02;
-        }
-    }
-
-    // Compute the target at RUNTIME from the live fields, not a baked absolute: block->code moves
-    // on realloc and local_addr is recomputed on re-recompile, so a baked value would go stale.
-    // Their *addresses* are stable, so load through them each run. R10 scratch, R11 target.
-
-    // mov r10, imm64(&block->code)
-    code[j++] = 0x49;
-    code[j++] = 0xBA;
-    *((uintptr_t *)&code[j]) = (uintptr_t)&block->code;
-    j += 8;
-
-    // mov r11, [r10]        (r11 = block->code, live)
-    code[j++] = 0x4D;
-    code[j++] = 0x8B;
-    code[j++] = 0x1A;
-
-    // mov r10, imm64(&instr->local_addr)
-    code[j++] = 0x49;
-    code[j++] = 0xBA;
-    *((uintptr_t *)&code[j]) = (uintptr_t)&instr->local_addr;
-    j += 8;
-
-    // add r11, [r10]        (r11 += instr->local_addr, live)
-    code[j++] = 0x4D;
-    code[j++] = 0x03;
-    code[j++] = 0x1A;
-
-    // jmp r11
-    code[j++] = 0x49;
-    code[j++] = 0xFF;
-    code[j++] = 0xE3;
+    return xmm_host(find_result(fpr_value(fpr, width)));
 }
 
-void build_wrappers(precomp_instr *instr, int32_t start, int32_t end, precomp_block *block)
+void emit_register_loads(const RegisterMap &registers)
 {
-    int32_t i, reg;
-    ;
-    for (i = start; i < end; i++)
-    {
-        instr[i].reg_cache_infos.need_map = 0;
-        for (reg = 0; reg < 8; reg++)
-        {
-            if (instr[i].reg_cache_infos.needed_registers[reg] != NULL)
-            {
-                instr[i].reg_cache_infos.need_map = 1;
-                build_wrapper(&instr[i], instr[i].reg_cache_infos.jump_wrapper, block);
-                break;
-            }
-        }
-    }
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        if (registers.values[slot] != value_none) emit_load(slot, registers.values[slot]);
 }
 
-void simplify_access()
+void write_back_registers_for_call()
 {
-    int32_t i;
-    dst->local_addr = code_length;
-    for (i = 0; i < 8; i++) dst->reg_cache_infos.needed_registers[i] = NULL;
+    emit_stores(g_registers.dirty);
 }
+
+void reload_registers_after_call()
+{
+    emit_register_loads(g_registers);
+}
+
+void clean_registers(const RegisterMap &target)
+{
+    const auto kept = g_registers.matching(target) & target.dirty;
+    emit_stores(g_registers.dirty & ~kept);
+    g_registers.dirty &= kept;
+}
+
+void flush_registers()
+{
+    clean_registers();
+    g_registers = {};
+}
+} // namespace Core::Dynarec

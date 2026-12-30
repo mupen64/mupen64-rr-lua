@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include "Common/VersionNameHelpers.hpp"
+#include "Core/Plugin.hpp"
+#include "Core/Types.hpp"
 #include <Common/DummyPluginStub.hpp>
 
 #define PLUGIN_NAME VERSION_NAME_HELPER_GEN_NAME("No Input")
@@ -22,7 +25,7 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         {
             controllers[i].present = 0;
             controllers[i].raw = 0;
-            controllers[i].plugin = CoreControllerExtension::None;
+            controllers[i].plugin = Core::CoreControllerExtension::None;
         }
 
         controllers[0].present = 1;

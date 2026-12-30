@@ -6,6 +6,12 @@
 
 #pragma once
 
+#include <filesystem>
+#include <functional>
+#include <span>
+
+#include <Common.Views/Config.hpp>
+
 /**
  * Provides capturing functionality to the view.
  * \warning This namespace is not thread-safe unless otherwise specified.
@@ -37,6 +43,14 @@ void start_capture(std::filesystem::path path, Config::EncoderType encoder_type,
     const std::function<void(bool)> &callback = nullptr);
 
 /**
+ * \brief Like `start_capture`, but starts synchronously.
+ * \remarks This function must be called from a thread that isn't directly or indirectly interlocked with the
+ * emulator thread.
+ */
+bool start_capture_sync(
+    const std::filesystem::path &path, Config::EncoderType encoder_type, bool ask_for_capture_settings);
+
+/**
  * \brief Stops capturing a video.
  * \param callback The callback that will be invoked when the operation completes. Can be null.
  * \remarks This function must be called from a thread that isn't directly or indirectly interlocked with the emulator
@@ -55,9 +69,14 @@ void vi();
 void input();
 
 /**
- * \brief Notifies the capture manager of the audio changing
+ * \brief Adds PCM for the current VI.
  */
-void ai_len_changed();
+void new_audio_available(std::span<const int16_t> pcm, uint32_t sample_rate);
+
+/**
+ * \brief Discards audio from the unfinished VI after a savestate load.
+ */
+void discard_pending_audio();
 
 /**
  * Gets the current video frame index.

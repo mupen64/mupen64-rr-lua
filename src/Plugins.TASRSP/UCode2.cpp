@@ -6,13 +6,17 @@
 
 #include "Main.hpp"
 #include "HLE.hpp"
+#include "ADPCM.hpp"
 
 #include <cassert>
+#include <cstdint>
 #include <cstring>
+#include <format>
+#include <smmintrin.h>
 
 using namespace BuiltinTAS::TASRSP;
 
-extern uint8_t BufferSpace[0x10000];
+extern uint8_t BufferSpace[0x10008];
 
 static void SPNOOP()
 {
@@ -25,35 +29,13 @@ extern uint16_t AudioCount;     // 0x0004(T8)
 extern uint32_t loopval;        // 0x0010(T8)
 extern uint32_t SEGMENTS[0x10];
 
-extern uint16_t adpcmtable[0x88];
-
-extern uint16_t ResampleLUT[0x200];
-
 bool isMKABI = false;
 bool isZeldaABI = false;
 
 static void LOADADPCM2()
 {
-    // Loads an ADPCM table - Works 100% Now 03-13-01
-    uint32_t v0;
-    v0 = (inst2 & 0xffffff);                              // + SEGMENTS[(inst2>>24)&0xf];
-    uint16_t *table = (uint16_t *)(g_plugin->rdram + v0); // Zelda2 Specific...
-
-    for (uint32_t x = 0; x < ((inst1 & 0xffff) >> 0x4); x++)
-    {
-        adpcmtable[0x1 + (x << 3)] = table[0];
-        adpcmtable[0x0 + (x << 3)] = table[1];
-
-        adpcmtable[0x3 + (x << 3)] = table[2];
-        adpcmtable[0x2 + (x << 3)] = table[3];
-
-        adpcmtable[0x5 + (x << 3)] = table[4];
-        adpcmtable[0x4 + (x << 3)] = table[5];
-
-        adpcmtable[0x7 + (x << 3)] = table[6];
-        adpcmtable[0x6 + (x << 3)] = table[7];
-        table += 8;
-    }
+    const uint32_t v0 = inst2 & 0xffffff;
+    load_adpcm_table(reinterpret_cast<const uint16_t *>(g_plugin->rdram + v0), inst1 & 0xffff);
 }
 
 static void SETLOOP2()
@@ -70,312 +52,13 @@ static void SETBUFF2()
 
 static void ADPCM2()
 {
-    // Verified to be 100% Accurate...
-    uint8_t Flags = (uint8_t)(inst1 >> 16) & 0xff;
-    uint16_t Gain = (uint16_t)(inst1 & 0xffff);
-    uint32_t Address = (inst2 & 0xffffff); // + SEGMENTS[(inst2>>24)&0xf];
-    uint16_t inPtr = 0;
-    // int16_t *out=(int16_t *)(testbuff+(AudioOutBuffer>>2));
-    int16_t *out = (int16_t *)(BufferSpace + AudioOutBuffer);
-    uint8_t *in = (uint8_t *)(BufferSpace + AudioInBuffer);
-    int16_t count = (int16_t)AudioCount;
-    uint8_t icode;
-    uint8_t code;
-    int32_t vscale;
-    uint16_t index;
-    uint16_t j;
-    int32_t a[8];
-    int16_t *book1, *book2;
-
-    uint8_t srange;
-    uint8_t inpinc;
-    uint8_t mask1;
-    uint8_t mask2;
-    uint8_t shifter;
-
-    memset(out, 0, 32);
-
-    if (Flags & 0x4)
-    {
-        // Tricky lil Zelda MM and ABI2!!! hahaha I know your secrets! :DDD
-        srange = 0xE;
-        inpinc = 0x5;
-        mask1 = 0xC0;
-        mask2 = 0x30;
-        shifter = 10;
-    }
+    const uint8_t flags = inst1 >> 16;
+    const uint32_t address = inst2 & 0xffffff;
+    const int16_t count = static_cast<int16_t>(AudioCount);
+    if (flags & 4)
+        decode_adpcm<2>(BufferSpace, AudioInBuffer, 0, AudioOutBuffer, count, flags, g_plugin->rdram, address, loopval);
     else
-    {
-        srange = 0xC;
-        inpinc = 0x9;
-        mask1 = 0xf0;
-        mask2 = 0x0f;
-        shifter = 12;
-    }
-
-    if (!(Flags & 0x1))
-    {
-        if (Flags & 0x2)
-        {
-            /*
-                        for(int32_t i=0;i<16;i++)
-                        {
-                            out[i]=*(int16_t *)&rsp->rdram[(loopval+i*2)^2];
-                        }*/
-            memcpy(out, &g_plugin->rdram[loopval], 32);
-        }
-        else
-        {
-            /*
-                        for(int32_t i=0;i<16;i++)
-                        {
-                            out[i]=*(int16_t *)&rsp->rdram[(Address+i*2)^2];
-                        }*/
-            memcpy(out, &g_plugin->rdram[Address], 32);
-        }
-    }
-
-    int32_t l1 = out[15];
-    int32_t l2 = out[14];
-    int32_t inp1[8];
-    int32_t inp2[8];
-    out += 16;
-    while (count > 0)
-    {
-        code = BufferSpace[(AudioInBuffer + inPtr) ^ 3];
-        index = code & 0xf;
-        index <<= 4;
-        book1 = (int16_t *)&adpcmtable[index];
-        book2 = book1 + 8;
-        code >>= 4;
-        vscale = (0x8000 >> ((srange - code) - 1));
-
-        inPtr++;
-        j = 0;
-
-        while (j < 8)
-        {
-            icode = BufferSpace[(AudioInBuffer + inPtr) ^ 3];
-            inPtr++;
-
-            inp1[j] = (int16_t)((icode & mask1) << 8); // this will in effect be signed
-            if (code < srange)
-                inp1[j] = ((int32_t)((int32_t)inp1[j] * (int32_t)vscale) >> 16);
-            else
-                int32_t catchme = 1;
-            j++;
-
-            inp1[j] = (int16_t)((icode & mask2) << shifter);
-            if (code < srange)
-                inp1[j] = ((int32_t)((int32_t)inp1[j] * (int32_t)vscale) >> 16);
-            else
-                int32_t catchme = 1;
-            j++;
-
-            if (Flags & 4)
-            {
-                inp1[j] = (int16_t)((icode & 0xC) << 12); // this will in effect be signed
-                if (code < 0xE)
-                    inp1[j] = ((int32_t)((int32_t)inp1[j] * (int32_t)vscale) >> 16);
-                else
-                    int32_t catchme = 1;
-                j++;
-
-                inp1[j] = (int16_t)((icode & 0x3) << 14);
-                if (code < 0xE)
-                    inp1[j] = ((int32_t)((int32_t)inp1[j] * (int32_t)vscale) >> 16);
-                else
-                    int32_t catchme = 1;
-                j++;
-            } // end flags
-        } // end while
-
-        j = 0;
-        while (j < 8)
-        {
-            icode = BufferSpace[(AudioInBuffer + inPtr) ^ 3];
-            inPtr++;
-
-            inp2[j] = (int16_t)((icode & mask1) << 8);
-            if (code < srange)
-                inp2[j] = ((int32_t)((int32_t)inp2[j] * (int32_t)vscale) >> 16);
-            else
-                int32_t catchme = 1;
-            j++;
-
-            inp2[j] = (int16_t)((icode & mask2) << shifter);
-            if (code < srange)
-                inp2[j] = ((int32_t)((int32_t)inp2[j] * (int32_t)vscale) >> 16);
-            else
-                int32_t catchme = 1;
-            j++;
-
-            if (Flags & 4)
-            {
-                inp2[j] = (int16_t)((icode & 0xC) << 12);
-                if (code < 0xE)
-                    inp2[j] = ((int32_t)((int32_t)inp2[j] * (int32_t)vscale) >> 16);
-                else
-                    int32_t catchme = 1;
-                j++;
-
-                inp2[j] = (int16_t)((icode & 0x3) << 14);
-                if (code < 0xE)
-                    inp2[j] = ((int32_t)((int32_t)inp2[j] * (int32_t)vscale) >> 16);
-                else
-                    int32_t catchme = 1;
-                j++;
-            } // end flags
-        }
-
-        a[0] = (int32_t)book1[0] * (int32_t)l1;
-        a[0] += (int32_t)book2[0] * (int32_t)l2;
-        a[0] += (int32_t)inp1[0] * (int32_t)2048;
-
-        a[1] = (int32_t)book1[1] * (int32_t)l1;
-        a[1] += (int32_t)book2[1] * (int32_t)l2;
-        a[1] += (int32_t)book2[0] * inp1[0];
-        a[1] += (int32_t)inp1[1] * (int32_t)2048;
-
-        a[2] = (int32_t)book1[2] * (int32_t)l1;
-        a[2] += (int32_t)book2[2] * (int32_t)l2;
-        a[2] += (int32_t)book2[1] * inp1[0];
-        a[2] += (int32_t)book2[0] * inp1[1];
-        a[2] += (int32_t)inp1[2] * (int32_t)2048;
-
-        a[3] = (int32_t)book1[3] * (int32_t)l1;
-        a[3] += (int32_t)book2[3] * (int32_t)l2;
-        a[3] += (int32_t)book2[2] * inp1[0];
-        a[3] += (int32_t)book2[1] * inp1[1];
-        a[3] += (int32_t)book2[0] * inp1[2];
-        a[3] += (int32_t)inp1[3] * (int32_t)2048;
-
-        a[4] = (int32_t)book1[4] * (int32_t)l1;
-        a[4] += (int32_t)book2[4] * (int32_t)l2;
-        a[4] += (int32_t)book2[3] * inp1[0];
-        a[4] += (int32_t)book2[2] * inp1[1];
-        a[4] += (int32_t)book2[1] * inp1[2];
-        a[4] += (int32_t)book2[0] * inp1[3];
-        a[4] += (int32_t)inp1[4] * (int32_t)2048;
-
-        a[5] = (int32_t)book1[5] * (int32_t)l1;
-        a[5] += (int32_t)book2[5] * (int32_t)l2;
-        a[5] += (int32_t)book2[4] * inp1[0];
-        a[5] += (int32_t)book2[3] * inp1[1];
-        a[5] += (int32_t)book2[2] * inp1[2];
-        a[5] += (int32_t)book2[1] * inp1[3];
-        a[5] += (int32_t)book2[0] * inp1[4];
-        a[5] += (int32_t)inp1[5] * (int32_t)2048;
-
-        a[6] = (int32_t)book1[6] * (int32_t)l1;
-        a[6] += (int32_t)book2[6] * (int32_t)l2;
-        a[6] += (int32_t)book2[5] * inp1[0];
-        a[6] += (int32_t)book2[4] * inp1[1];
-        a[6] += (int32_t)book2[3] * inp1[2];
-        a[6] += (int32_t)book2[2] * inp1[3];
-        a[6] += (int32_t)book2[1] * inp1[4];
-        a[6] += (int32_t)book2[0] * inp1[5];
-        a[6] += (int32_t)inp1[6] * (int32_t)2048;
-
-        a[7] = (int32_t)book1[7] * (int32_t)l1;
-        a[7] += (int32_t)book2[7] * (int32_t)l2;
-        a[7] += (int32_t)book2[6] * inp1[0];
-        a[7] += (int32_t)book2[5] * inp1[1];
-        a[7] += (int32_t)book2[4] * inp1[2];
-        a[7] += (int32_t)book2[3] * inp1[3];
-        a[7] += (int32_t)book2[2] * inp1[4];
-        a[7] += (int32_t)book2[1] * inp1[5];
-        a[7] += (int32_t)book2[0] * inp1[6];
-        a[7] += (int32_t)inp1[7] * (int32_t)2048;
-
-        for (j = 0; j < 8; j++)
-        {
-            a[j ^ 1] >>= 11;
-            if (a[j ^ 1] > 32767)
-                a[j ^ 1] = 32767;
-            else if (a[j ^ 1] < -32768)
-                a[j ^ 1] = -32768;
-            *(out++) = a[j ^ 1];
-        }
-        l1 = a[6];
-        l2 = a[7];
-
-        a[0] = (int32_t)book1[0] * (int32_t)l1;
-        a[0] += (int32_t)book2[0] * (int32_t)l2;
-        a[0] += (int32_t)inp2[0] * (int32_t)2048;
-
-        a[1] = (int32_t)book1[1] * (int32_t)l1;
-        a[1] += (int32_t)book2[1] * (int32_t)l2;
-        a[1] += (int32_t)book2[0] * inp2[0];
-        a[1] += (int32_t)inp2[1] * (int32_t)2048;
-
-        a[2] = (int32_t)book1[2] * (int32_t)l1;
-        a[2] += (int32_t)book2[2] * (int32_t)l2;
-        a[2] += (int32_t)book2[1] * inp2[0];
-        a[2] += (int32_t)book2[0] * inp2[1];
-        a[2] += (int32_t)inp2[2] * (int32_t)2048;
-
-        a[3] = (int32_t)book1[3] * (int32_t)l1;
-        a[3] += (int32_t)book2[3] * (int32_t)l2;
-        a[3] += (int32_t)book2[2] * inp2[0];
-        a[3] += (int32_t)book2[1] * inp2[1];
-        a[3] += (int32_t)book2[0] * inp2[2];
-        a[3] += (int32_t)inp2[3] * (int32_t)2048;
-
-        a[4] = (int32_t)book1[4] * (int32_t)l1;
-        a[4] += (int32_t)book2[4] * (int32_t)l2;
-        a[4] += (int32_t)book2[3] * inp2[0];
-        a[4] += (int32_t)book2[2] * inp2[1];
-        a[4] += (int32_t)book2[1] * inp2[2];
-        a[4] += (int32_t)book2[0] * inp2[3];
-        a[4] += (int32_t)inp2[4] * (int32_t)2048;
-
-        a[5] = (int32_t)book1[5] * (int32_t)l1;
-        a[5] += (int32_t)book2[5] * (int32_t)l2;
-        a[5] += (int32_t)book2[4] * inp2[0];
-        a[5] += (int32_t)book2[3] * inp2[1];
-        a[5] += (int32_t)book2[2] * inp2[2];
-        a[5] += (int32_t)book2[1] * inp2[3];
-        a[5] += (int32_t)book2[0] * inp2[4];
-        a[5] += (int32_t)inp2[5] * (int32_t)2048;
-
-        a[6] = (int32_t)book1[6] * (int32_t)l1;
-        a[6] += (int32_t)book2[6] * (int32_t)l2;
-        a[6] += (int32_t)book2[5] * inp2[0];
-        a[6] += (int32_t)book2[4] * inp2[1];
-        a[6] += (int32_t)book2[3] * inp2[2];
-        a[6] += (int32_t)book2[2] * inp2[3];
-        a[6] += (int32_t)book2[1] * inp2[4];
-        a[6] += (int32_t)book2[0] * inp2[5];
-        a[6] += (int32_t)inp2[6] * (int32_t)2048;
-
-        a[7] = (int32_t)book1[7] * (int32_t)l1;
-        a[7] += (int32_t)book2[7] * (int32_t)l2;
-        a[7] += (int32_t)book2[6] * inp2[0];
-        a[7] += (int32_t)book2[5] * inp2[1];
-        a[7] += (int32_t)book2[4] * inp2[2];
-        a[7] += (int32_t)book2[3] * inp2[3];
-        a[7] += (int32_t)book2[2] * inp2[4];
-        a[7] += (int32_t)book2[1] * inp2[5];
-        a[7] += (int32_t)book2[0] * inp2[6];
-        a[7] += (int32_t)inp2[7] * (int32_t)2048;
-
-        for (j = 0; j < 8; j++)
-        {
-            a[j ^ 1] >>= 11;
-            if (a[j ^ 1] > 32767)
-                a[j ^ 1] = 32767;
-            else if (a[j ^ 1] < -32768)
-                a[j ^ 1] = -32768;
-            *(out++) = a[j ^ 1];
-        }
-        l1 = a[6];
-        l2 = a[7];
-
-        count -= 32;
-    }
-    out -= 16;
-    memcpy(&g_plugin->rdram[Address], out, 32);
+        decode_adpcm<4>(BufferSpace, AudioInBuffer, 0, AudioOutBuffer, count, flags, g_plugin->rdram, address, loopval);
 }
 
 static void CLEARBUFF2()
@@ -405,112 +88,27 @@ static void SAVEBUFF2()
 
 static void MIXER2()
 {
-    // Needs accuracy verification...
-    uint16_t dmemin = (uint16_t)(inst2 >> 0x10);
-    uint16_t dmemout = (uint16_t)(inst2 & 0xFFFF);
-    uint32_t count = ((inst1 >> 12) & 0xFF0);
-    int32_t gain = (int16_t)(inst1 & 0xFFFF) * 2;
-    int32_t temp;
-
-    for (int32_t x = 0; x < count; x += 2)
-    {
-        // I think I can do this a lot easier
-
-        temp = (*(int16_t *)(BufferSpace + dmemin + x) * gain) >> 16;
-        temp += *(int16_t *)(BufferSpace + dmemout + x);
-
-        if ((int32_t)temp > 32767) temp = 32767;
-        if ((int32_t)temp < -32768) temp = -32768;
-
-        *(uint16_t *)(BufferSpace + dmemout + x) = (uint16_t)(temp & 0xFFFF);
-    }
+    const uint16_t dmemin = static_cast<uint16_t>(inst2 >> 0x10);
+    const uint16_t dmemout = static_cast<uint16_t>(inst2 & 0xFFFF);
+    const int32_t count = static_cast<int32_t>((inst1 >> 12) & 0xFF0);
+    const int16_t gain = static_cast<int16_t>(inst1 & 0xFFFF);
+    mix_audio_buffer(reinterpret_cast<int16_t *>(BufferSpace + dmemout),
+        reinterpret_cast<const int16_t *>(BufferSpace + dmemin), count, gain);
 }
 
 static void RESAMPLE2()
 {
-    uint8_t Flags = (uint8_t)((inst1 >> 16) & 0xff);
-    uint32_t Pitch = ((inst1 & 0xffff)) << 1;
-    uint32_t addy = (inst2 & 0xffffff); // + SEGMENTS[(inst2>>24)&0xf];
-    uint32_t Accum = 0;
-    uint32_t location;
-    int16_t *lut;
-    int16_t *dst;
-    int16_t *src;
-    dst = (int16_t *)(BufferSpace);
-    src = (int16_t *)(BufferSpace);
-    uint32_t srcPtr = (AudioInBuffer / 2);
-    uint32_t dstPtr = (AudioOutBuffer / 2);
-    int32_t temp;
-    int32_t accum;
-
-    if (addy > (1024 * 1024 * 8)) addy = (inst2 & 0xffffff);
-
-    srcPtr -= 4;
-
-    if ((Flags & 0x1) == 0)
-    {
-        for (int32_t x = 0; x < 4; x++) // memcpy (src+srcPtr, rsp->rdram+addy, 0x8);
-            src[(srcPtr + x) ^ 1] = ((uint16_t *)g_plugin->rdram)[((addy / 2) + x) ^ 1];
-        Accum = *(uint16_t *)(g_plugin->rdram + addy + 10);
-    }
-    else
-    {
-        for (int32_t x = 0; x < 4; x++) src[(srcPtr + x) ^ 1] = 0; //*(uint16_t *)(rsp.rdram+((addy+x)^2));
-    }
-
-    const auto output_samples = ((AudioCount + 0xf) & 0xFFF0) / 2;
-    const auto lut_phases = 64;
-    const auto lut_taps = 4;
-
-    for (int32_t i = 0; i < output_samples; i++)
-    {
-        const int32_t phase = (Accum * lut_phases) >> 16;
-        const int16_t *coeff = (int16_t *)((uint8_t *)ResampleLUT + phase * lut_taps * sizeof(int16_t));
-        int32_t accum = 0;
-
-        for (int32_t tap = 0; tap < lut_taps; tap++)
-        {
-            int16_t sample = *(int16_t *)(src + ((srcPtr + tap) ^ 1));
-            int16_t c = coeff[tap];
-
-            accum += ((int32_t)sample * c) >> 15;
-        }
-
-        if (accum > INT16_MAX) accum = INT16_MAX;
-        if (accum < INT16_MIN) accum = INT16_MIN;
-
-        dst[dstPtr ^ 1] = (int16_t)accum;
-
-        dstPtr++;
-        Accum += Pitch;
-        srcPtr += (Accum >> 16);
-        Accum &= 0xFFFF;
-    }
-
-    for (int32_t x = 0; x < 4; x++) ((uint16_t *)g_plugin->rdram)[((addy / 2) + x) ^ 1] = src[(srcPtr + x) ^ 1];
-    *(uint16_t *)(g_plugin->rdram + addy + 10) = (uint16_t)Accum;
-    // memcpy (RSWORK, src+srcPtr, 0x8);
+    resample_audio_per_tap(inst2 & 0xffffff, (inst1 & 0xffff) << 1, AudioInBuffer / 2, AudioOutBuffer / 2,
+        ((AudioCount + 0xf) & 0xfff0) / 2, inst1 & 0x10000);
 }
 
 static void DMEMMOVE2()
 {
-    // Needs accuracy verification...
-    uint32_t v0, v1;
-    uint32_t cnt;
     if ((inst2 & 0xffff) == 0) return;
-    v0 = (inst1 & 0xFFFF);
-    v1 = (inst2 >> 0x10);
-    // assert ((v1 & 0x3) == 0);
-    // assert ((v0 & 0x3) == 0);
-    uint32_t count = ((inst2 + 3) & 0xfffc);
-    // v0 = (v0) & 0xfffc;
-    // v1 = (v1) & 0xfffc;
-
-    // memcpy (dmem+v1, dmem+v0, count-1);
-    for (cnt = 0; cnt < count; cnt++)
-    {
-        *(uint8_t *)(BufferSpace + ((cnt + v1) ^ 3)) = *(uint8_t *)(BufferSpace + ((cnt + v0) ^ 3));
-    }
+    const uint32_t v0 = inst1 & 0xFFFF;
+    const uint32_t v1 = inst2 >> 0x10;
+    const uint32_t count = (inst2 + 3) & 0xfffc;
+    dmem_move_buffer(BufferSpace, v1, v0, count);
 }
 
 uint32_t t3, s5, s6;
@@ -549,130 +147,62 @@ static void ENVSETUP2()
 
 static void ENVMIXER2()
 {
-    // fprintf (dfile, "ENVMIXER: inst1 = %08X, inst2 = %08X\n", inst1, inst2);
+    auto *input = reinterpret_cast<int16_t *>(BufferSpace + ((inst1 >> 12) & 0xff0));
+    auto *dry_l = reinterpret_cast<int16_t *>(BufferSpace + ((inst2 >> 20) & 0xff0));
+    auto *dry_r = reinterpret_cast<int16_t *>(BufferSpace + ((inst2 >> 12) & 0xff0));
+    auto *wet_l = reinterpret_cast<int16_t *>(BufferSpace + ((inst2 >> 4) & 0xff0));
+    auto *wet_r = reinterpret_cast<int16_t *>(BufferSpace + ((inst2 << 4) & 0xff0));
+    const auto dry_l_mask = _mm_set1_epi16(-static_cast<int16_t>((inst1 & 0x2) >> 1));
+    const auto dry_r_mask = _mm_set1_epi16(-static_cast<int16_t>(inst1 & 0x1));
+    const auto wet_l_mask = _mm_set1_epi16(-static_cast<int16_t>((inst1 & 0x8) >> 1));
+    const auto wet_r_mask = _mm_set1_epi16(-static_cast<int16_t>((inst1 & 0x4) >> 1));
 
-    int16_t *bufft6, *bufft7, *buffs0, *buffs1;
-    int16_t *buffs3;
-    int32_t count;
-    uint32_t adder;
-
-    int16_t vec9, vec10;
-
-    int16_t v2[8];
-
-    //__asm int32_t 3;
-
-    buffs3 = (int16_t *)(BufferSpace + ((inst1 >> 0x0c) & 0x0ff0));
-    bufft6 = (int16_t *)(BufferSpace + ((inst2 >> 0x14) & 0x0ff0));
-    bufft7 = (int16_t *)(BufferSpace + ((inst2 >> 0x0c) & 0x0ff0));
-    buffs0 = (int16_t *)(BufferSpace + ((inst2 >> 0x04) & 0x0ff0));
-    buffs1 = (int16_t *)(BufferSpace + ((inst2 << 0x04) & 0x0ff0));
-
-    v2[0] = 0 - (int16_t)((inst1 & 0x2) >> 1);
-    v2[1] = 0 - (int16_t)((inst1 & 0x1));
-    v2[2] = 0 - (int16_t)((inst1 & 0x8) >> 1);
-    v2[3] = 0 - (int16_t)((inst1 & 0x4) >> 1);
-
-    count = (inst1 >> 8) & 0xff;
-
-    if (!isMKABI)
+    int32_t count = (inst1 >> 8) & 0xff;
+    const int32_t adder = isMKABI ? 8 : 16;
+    if (isMKABI)
+    {
+        inst1 = 0;
+        t3 = 0;
+    }
+    else
     {
         s5 *= 2;
         s6 *= 2;
         t3 *= 2;
-        adder = 0x10;
     }
-    else
-    {
-        inst1 = 0;
-        adder = 0x8;
-        t3 = 0;
-    }
+
+    const bool swap_wet = inst1 & 0x10;
+    const auto scale = [](__m128i samples, uint16_t gain, __m128i mask) {
+        const auto gains = _mm_set1_epi16(static_cast<int16_t>(gain));
+        const auto correction = _mm_and_si128(_mm_srai_epi16(samples, 15), gains);
+        return _mm_xor_si128(_mm_sub_epi16(_mm_mulhi_epu16(samples, gains), correction), mask);
+    };
+    const auto accumulate = [](int16_t *buffer, __m128i samples) {
+        auto *vector = reinterpret_cast<__m128i *>(buffer);
+        _mm_storeu_si128(vector, _mm_adds_epi16(_mm_loadu_si128(vector), samples));
+    };
 
     while (count > 0)
     {
-        int32_t temp, x;
-        for (x = 0; x < 0x8; x++)
+        for (int32_t offset = 0; offset < adder; offset += 8)
         {
-            vec9 = (int16_t)(((int32_t)buffs3[x ^ 1] * (uint32_t)env[0]) >> 0x10) ^ v2[0];
-            vec10 = (int16_t)(((int32_t)buffs3[x ^ 1] * (uint32_t)env[2]) >> 0x10) ^ v2[1];
-            temp = bufft6[x ^ 1] + vec9;
-            if (temp > 32767) temp = 32767;
-            if (temp < -32768) temp = -32768;
-            bufft6[x ^ 1] = temp;
-            temp = bufft7[x ^ 1] + vec10;
-            if (temp > 32767) temp = 32767;
-            if (temp < -32768) temp = -32768;
-            bufft7[x ^ 1] = temp;
-            vec9 = (int16_t)(((int32_t)vec9 * (uint32_t)env[4]) >> 0x10) ^ v2[2];
-            vec10 = (int16_t)(((int32_t)vec10 * (uint32_t)env[4]) >> 0x10) ^ v2[3];
-            if (inst1 & 0x10)
-            {
-                temp = buffs0[x ^ 1] + vec10;
-                if (temp > 32767) temp = 32767;
-                if (temp < -32768) temp = -32768;
-                buffs0[x ^ 1] = temp;
-                temp = buffs1[x ^ 1] + vec9;
-                if (temp > 32767) temp = 32767;
-                if (temp < -32768) temp = -32768;
-                buffs1[x ^ 1] = temp;
-            }
-            else
-            {
-                temp = buffs0[x ^ 1] + vec9;
-                if (temp > 32767) temp = 32767;
-                if (temp < -32768) temp = -32768;
-                buffs0[x ^ 1] = temp;
-                temp = buffs1[x ^ 1] + vec10;
-                if (temp > 32767) temp = 32767;
-                if (temp < -32768) temp = -32768;
-                buffs1[x ^ 1] = temp;
-            }
+            const auto channel = offset / 8;
+            const auto samples = _mm_loadu_si128(reinterpret_cast<const __m128i *>(input + offset));
+            const auto left = scale(samples, env[channel], dry_l_mask);
+            const auto right = scale(samples, env[channel + 2], dry_r_mask);
+            const auto wet_left = scale(left, env[channel + 4], wet_l_mask);
+            const auto wet_right = scale(right, env[channel + 4], wet_r_mask);
+            accumulate(dry_l + offset, left);
+            accumulate(dry_r + offset, right);
+            accumulate(wet_l + offset, swap_wet ? wet_right : wet_left);
+            accumulate(wet_r + offset, swap_wet ? wet_left : wet_right);
         }
 
-        if (!isMKABI)
-            for (x = 0x8; x < 0x10; x++)
-            {
-                vec9 = (int16_t)(((int32_t)buffs3[x ^ 1] * (uint32_t)env[1]) >> 0x10) ^ v2[0];
-                vec10 = (int16_t)(((int32_t)buffs3[x ^ 1] * (uint32_t)env[3]) >> 0x10) ^ v2[1];
-                temp = bufft6[x ^ 1] + vec9;
-                if (temp > 32767) temp = 32767;
-                if (temp < -32768) temp = -32768;
-                bufft6[x ^ 1] = temp;
-                temp = bufft7[x ^ 1] + vec10;
-                if (temp > 32767) temp = 32767;
-                if (temp < -32768) temp = -32768;
-                bufft7[x ^ 1] = temp;
-                vec9 = (int16_t)(((int32_t)vec9 * (uint32_t)env[5]) >> 0x10) ^ v2[2];
-                vec10 = (int16_t)(((int32_t)vec10 * (uint32_t)env[5]) >> 0x10) ^ v2[3];
-                if (inst1 & 0x10)
-                {
-                    temp = buffs0[x ^ 1] + vec10;
-                    if (temp > 32767) temp = 32767;
-                    if (temp < -32768) temp = -32768;
-                    buffs0[x ^ 1] = temp;
-                    temp = buffs1[x ^ 1] + vec9;
-                    if (temp > 32767) temp = 32767;
-                    if (temp < -32768) temp = -32768;
-                    buffs1[x ^ 1] = temp;
-                }
-                else
-                {
-                    temp = buffs0[x ^ 1] + vec9;
-                    if (temp > 32767) temp = 32767;
-                    if (temp < -32768) temp = -32768;
-                    buffs0[x ^ 1] = temp;
-                    temp = buffs1[x ^ 1] + vec10;
-                    if (temp > 32767) temp = 32767;
-                    if (temp < -32768) temp = -32768;
-                    buffs1[x ^ 1] = temp;
-                }
-            }
-        bufft6 += adder;
-        bufft7 += adder;
-        buffs0 += adder;
-        buffs1 += adder;
-        buffs3 += adder;
+        dry_l += adder;
+        dry_r += adder;
+        wet_l += adder;
+        wet_r += adder;
+        input += adder;
         count -= adder;
         env[0] += (uint16_t)s5;
         env[1] += (uint16_t)s5;
@@ -753,40 +283,22 @@ static void INTERL2()
 
 static void INTERLEAVE2()
 {
-    // Needs accuracy verification...
-    uint32_t inL, inR;
+    uint32_t count = (inst1 >> 12) & 0xFF0;
     uint16_t *outbuff;
-    uint16_t *inSrcR;
-    uint16_t *inSrcL;
-    uint16_t Left, Right;
-    uint32_t count;
-    count = ((inst1 >> 12) & 0xFF0);
     if (count == 0)
     {
-        outbuff = (uint16_t *)(AudioOutBuffer + BufferSpace);
+        outbuff = reinterpret_cast<uint16_t *>(BufferSpace + AudioOutBuffer);
         count = AudioCount;
     }
     else
     {
-        outbuff = (uint16_t *)((inst1 & 0xFFFF) + BufferSpace);
+        outbuff = reinterpret_cast<uint16_t *>(BufferSpace + (inst1 & 0xFFFF));
     }
 
-    inR = inst2 & 0xFFFF;
-    inL = (inst2 >> 16) & 0xFFFF;
-
-    inSrcR = (uint16_t *)(BufferSpace + inR);
-    inSrcL = (uint16_t *)(BufferSpace + inL);
-
-    for (uint32_t x = 0; x < (count / 4); x++)
-    {
-        Left = *(inSrcL++);
-        Right = *(inSrcR++);
-
-        *(outbuff++) = *(inSrcR++);
-        *(outbuff++) = *(inSrcL++);
-        *(outbuff++) = (uint16_t)Right;
-        *(outbuff++) = (uint16_t)Left;
-    }
+    const uint32_t inR = inst2 & 0xFFFF;
+    const uint32_t inL = (inst2 >> 16) & 0xFFFF;
+    interleave_audio_buffer(outbuff, reinterpret_cast<const uint16_t *>(BufferSpace + inL),
+        reinterpret_cast<const uint16_t *>(BufferSpace + inR), count);
 }
 
 static void ADDMIXER()
@@ -812,24 +324,30 @@ static void ADDMIXER()
 static void HILOGAIN()
 {
     uint16_t cnt = inst1 & 0xffff;
-    uint16_t out = (inst2 >> 16) & 0xffff;
-    int16_t hi = (int16_t)((inst1 >> 4) & 0xf000);
-    uint16_t lo = (inst1 >> 20) & 0xf;
-    int16_t *src;
+    const uint16_t out = (inst2 >> 16) & 0xffff;
+    const int16_t hi = static_cast<int16_t>((inst1 >> 4) & 0xf000);
+    const uint16_t lo = (inst1 >> 20) & 0xf;
+    auto *src = reinterpret_cast<int16_t *>(BufferSpace + out);
 
-    src = (int16_t *)(BufferSpace + out);
-    int32_t tmp, val;
-
+    const auto vhi = _mm_set1_epi32(hi);
+    const auto vlo = _mm_set1_epi32(lo);
+    while (cnt >= 8)
+    {
+        const auto v = _mm_cvtepi16_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(src)));
+        const auto tmp = _mm_add_epi32(_mm_srai_epi32(_mm_mullo_epi32(v, vhi), 16), _mm_mullo_epi32(v, vlo));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(src), _mm_packs_epi32(tmp, tmp));
+        src += 4;
+        cnt -= 8;
+    }
     while (cnt)
     {
-        val = (int32_t)*src;
-        // tmp = ((val * (int32_t)hi) + ((uint64_t)(val * lo) << 16) >> 16);
-        tmp = ((val * (int32_t)hi) >> 16) + (uint32_t)(val * lo);
-        if ((int32_t)tmp > 32767)
+        const int32_t val = static_cast<int32_t>(*src);
+        int32_t tmp = ((val * static_cast<int32_t>(hi)) >> 16) + static_cast<uint32_t>(val * lo);
+        if (tmp > 32767)
             tmp = 32767;
-        else if ((int32_t)tmp < -32768)
+        else if (tmp < -32768)
             tmp = -32768;
-        *src = tmp;
+        *src = static_cast<int16_t>(tmp);
         src++;
         cnt -= 2;
     }
@@ -869,95 +387,42 @@ static void FILTER2()
         a = (lutt5[x] + lutt6[x]) >> 1;
         lutt5[x] = lutt6[x] = (int16_t)a;
     }
-    int16_t *inp1, *inp2;
-    int32_t out1[8];
     int16_t outbuff[0x3c0], *outp;
-    uint32_t inPtr = (uint32_t)(inst1 & 0xffff);
-    inp1 = (int16_t *)(save);
+    const uint32_t inPtr = static_cast<uint32_t>(inst1 & 0xffff);
+    const auto *inp1 = reinterpret_cast<const int16_t *>(save);
     outp = outbuff;
-    inp2 = (int16_t *)(BufferSpace + inPtr);
+    const auto *inp2 = reinterpret_cast<const int16_t *>(BufferSpace + inPtr);
+
+    const auto coeffs = _mm_shuffle_epi32(
+        _mm_loadu_si128(reinterpret_cast<const __m128i *>(lutt6)), _MM_SHUFFLE(0, 1, 2, 3)); // [6, 7, 4, 5, 2, 3, 0, 1]
+    const auto swap16 = _mm_setr_epi8(2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+    const auto pack_trunc_swap = _mm_setr_epi8(4, 5, 0, 1, 12, 13, 8, 9, -1, -1, -1, -1, -1, -1, -1, -1);
+    const auto rounding = _mm_set1_epi32(0x4000);
+
+    auto prev_lin = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(inp1)), swap16);
     for (x = 0; x < cnt; x += 0x10)
     {
-        out1[1] = inp1[0] * lutt6[6];
-        out1[1] += inp1[3] * lutt6[7];
-        out1[1] += inp1[2] * lutt6[4];
-        out1[1] += inp1[5] * lutt6[5];
-        out1[1] += inp1[4] * lutt6[2];
-        out1[1] += inp1[7] * lutt6[3];
-        out1[1] += inp1[6] * lutt6[0];
-        out1[1] += inp2[1] * lutt6[1]; // 1
+        const auto curr_lin = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(inp2)), swap16);
 
-        out1[0] = inp1[3] * lutt6[6];
-        out1[0] += inp1[2] * lutt6[7];
-        out1[0] += inp1[5] * lutt6[4];
-        out1[0] += inp1[4] * lutt6[5];
-        out1[0] += inp1[7] * lutt6[2];
-        out1[0] += inp1[6] * lutt6[3];
-        out1[0] += inp2[1] * lutt6[0];
-        out1[0] += inp2[0] * lutt6[1];
+        const auto m0 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 2), coeffs);
+        const auto m1 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 4), coeffs);
+        const auto m2 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 6), coeffs);
+        const auto m3 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 8), coeffs);
+        const auto lo32 =
+            _mm_srai_epi32(_mm_add_epi32(_mm_hadd_epi32(_mm_hadd_epi32(m0, m1), _mm_hadd_epi32(m2, m3)), rounding), 15);
 
-        out1[3] = inp1[2] * lutt6[6];
-        out1[3] += inp1[5] * lutt6[7];
-        out1[3] += inp1[4] * lutt6[4];
-        out1[3] += inp1[7] * lutt6[5];
-        out1[3] += inp1[6] * lutt6[2];
-        out1[3] += inp2[1] * lutt6[3];
-        out1[3] += inp2[0] * lutt6[0];
-        out1[3] += inp2[3] * lutt6[1];
+        const auto m4 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 10), coeffs);
+        const auto m5 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 12), coeffs);
+        const auto m6 = _mm_madd_epi16(_mm_alignr_epi8(curr_lin, prev_lin, 14), coeffs);
+        const auto m7 = _mm_madd_epi16(curr_lin, coeffs);
+        const auto hi32 =
+            _mm_srai_epi32(_mm_add_epi32(_mm_hadd_epi32(_mm_hadd_epi32(m4, m5), _mm_hadd_epi32(m6, m7)), rounding), 15);
 
-        out1[2] = inp1[5] * lutt6[6];
-        out1[2] += inp1[4] * lutt6[7];
-        out1[2] += inp1[7] * lutt6[4];
-        out1[2] += inp1[6] * lutt6[5];
-        out1[2] += inp2[1] * lutt6[2];
-        out1[2] += inp2[0] * lutt6[3];
-        out1[2] += inp2[3] * lutt6[0];
-        out1[2] += inp2[2] * lutt6[1];
+        const auto lo16 = _mm_shuffle_epi8(lo32, pack_trunc_swap);
+        const auto hi16 = _mm_shuffle_epi8(hi32, pack_trunc_swap);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(outp), _mm_unpacklo_epi64(lo16, hi16));
 
-        out1[5] = inp1[4] * lutt6[6];
-        out1[5] += inp1[7] * lutt6[7];
-        out1[5] += inp1[6] * lutt6[4];
-        out1[5] += inp2[1] * lutt6[5];
-        out1[5] += inp2[0] * lutt6[2];
-        out1[5] += inp2[3] * lutt6[3];
-        out1[5] += inp2[2] * lutt6[0];
-        out1[5] += inp2[5] * lutt6[1];
-
-        out1[4] = inp1[7] * lutt6[6];
-        out1[4] += inp1[6] * lutt6[7];
-        out1[4] += inp2[1] * lutt6[4];
-        out1[4] += inp2[0] * lutt6[5];
-        out1[4] += inp2[3] * lutt6[2];
-        out1[4] += inp2[2] * lutt6[3];
-        out1[4] += inp2[5] * lutt6[0];
-        out1[4] += inp2[4] * lutt6[1];
-
-        out1[7] = inp1[6] * lutt6[6];
-        out1[7] += inp2[1] * lutt6[7];
-        out1[7] += inp2[0] * lutt6[4];
-        out1[7] += inp2[3] * lutt6[5];
-        out1[7] += inp2[2] * lutt6[2];
-        out1[7] += inp2[5] * lutt6[3];
-        out1[7] += inp2[4] * lutt6[0];
-        out1[7] += inp2[7] * lutt6[1];
-
-        out1[6] = inp2[1] * lutt6[6];
-        out1[6] += inp2[0] * lutt6[7];
-        out1[6] += inp2[3] * lutt6[4];
-        out1[6] += inp2[2] * lutt6[5];
-        out1[6] += inp2[5] * lutt6[2];
-        out1[6] += inp2[4] * lutt6[3];
-        out1[6] += inp2[7] * lutt6[0];
-        out1[6] += inp2[6] * lutt6[1];
-        outp[1] = /*CLAMP*/ ((out1[1] + 0x4000) >> 0xF);
-        outp[0] = /*CLAMP*/ ((out1[0] + 0x4000) >> 0xF);
-        outp[3] = /*CLAMP*/ ((out1[3] + 0x4000) >> 0xF);
-        outp[2] = /*CLAMP*/ ((out1[2] + 0x4000) >> 0xF);
-        outp[5] = /*CLAMP*/ ((out1[5] + 0x4000) >> 0xF);
-        outp[4] = /*CLAMP*/ ((out1[4] + 0x4000) >> 0xF);
-        outp[7] = /*CLAMP*/ ((out1[7] + 0x4000) >> 0xF);
-        outp[6] = /*CLAMP*/ ((out1[6] + 0x4000) >> 0xF);
-        inp1 = inp2;
+        prev_lin = curr_lin;
         inp2 += 8;
         outp += 8;
     }

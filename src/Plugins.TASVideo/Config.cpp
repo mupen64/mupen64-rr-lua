@@ -6,14 +6,19 @@
 
 #include "Config.hpp"
 
+#include <exception>
+#include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
+#include <string>
 
-#include "Common.hpp"
 #include "TASVideo.hpp"
-#include "RSP.hpp"
 #include "Textures.hpp"
 #include "OpenGL.hpp"
-#include <nlohmann/json.hpp>
+
+using BuiltinTAS::TASVideo::g_plugin;
 using nlohmann::json;
 
 #define CONFIG_FILE_NAME "TASVideo.json"
@@ -37,6 +42,8 @@ static void Config_SetDefaults()
     OGL.textureFilter = TextureFilter::None;
     OGL.usePolygonStipple = FALSE;
     OGL.aspectMode = default_aspect_mode;
+    OGL.stretchBackgrounds = true;
+    OGL.stretchFullscreenRects = true;
 }
 
 void Config_LoadConfig()
@@ -68,6 +75,8 @@ void Config_LoadConfig()
         OGL.ignoreScissor = j["ignore_scissor"];
         OGL.clear_override = j["clear_override"];
         OGL.aspectMode = to_aspect_mode(j.value("aspect_mode", (int)default_aspect_mode));
+        OGL.stretchBackgrounds = j.value("stretch_backgrounds", true);
+        OGL.stretchFullscreenRects = j.value("stretch_fullscreen_rects", true);
     }
     catch (const std::exception &e)
     {
@@ -91,6 +100,8 @@ void Config_SaveConfig()
         {"ignore_scissor", (bool)OGL.ignoreScissor},
         {"clear_override", (bool)OGL.clear_override},
         {"aspect_mode", (int)OGL.aspectMode},
+        {"stretch_backgrounds", OGL.stretchBackgrounds},
+        {"stretch_fullscreen_rects", OGL.stretchFullscreenRects},
     });
 
     std::ofstream ofs(get_config_path());

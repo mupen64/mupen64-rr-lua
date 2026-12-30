@@ -25,11 +25,11 @@ class WinFFmpegEncoder : public Encoder
     std::optional<std::string> start(Params params) override;
     bool stop() override;
     bool append_video(uint8_t *image) override;
-    bool append_audio(uint8_t *audio, size_t length, uint8_t bitrate, uint32_t source_rate) override;
+    bool append_audio(std::span<const int16_t> pcm, uint32_t source_rate) override;
     std::string get_desired_extension() const override;
 
   private:
-    bool write_av_packet(int stream_index, uint8_t *data, int size, int64_t pts, int64_t duration);
+    bool write_av_packet(int stream_index, const uint8_t *data, int size, int64_t pts, int64_t duration);
 
     Params m_params{};
     Resampler m_resampler;
@@ -47,10 +47,4 @@ class WinFFmpegEncoder : public Encoder
 
     int64_t m_video_pts = 0;
     int64_t m_audio_pts = 0;
-
-    size_t m_video_frame = 0;
-    double_t m_audio_frame = 0.0;
-    size_t m_in_sample = 0;
-    size_t m_dropped_frames = 0;
-    bool m_last_write_was_video = false;
 };

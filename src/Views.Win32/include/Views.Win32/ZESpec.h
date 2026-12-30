@@ -62,32 +62,32 @@ extern "C"
         int32_t raw;
         ControllerExtension plugin;
 
-        CoreController to_core_controller() const
+        Core::CoreController to_core_controller() const
         {
-            CoreControllerExtension extension;
+            Core::CoreControllerExtension extension;
             switch (plugin)
             {
             case ControllerExtension::None:
-                extension = CoreControllerExtension::None;
+                extension = Core::CoreControllerExtension::None;
                 break;
             case ControllerExtension::Mempak:
-                extension = CoreControllerExtension::Mempak;
+                extension = Core::CoreControllerExtension::Mempak;
                 break;
             case ControllerExtension::Rumblepak:
-                extension = CoreControllerExtension::Rumblepak;
+                extension = Core::CoreControllerExtension::Rumblepak;
                 break;
             case ControllerExtension::Transferpak:
-                extension = CoreControllerExtension::Transferpak;
+                extension = Core::CoreControllerExtension::Transferpak;
                 break;
             case ControllerExtension::Raw:
-                extension = CoreControllerExtension::Raw;
+                extension = Core::CoreControllerExtension::Raw;
                 break;
             default:
                 assert(false && "Unknown controller extension");
                 break;
             }
 
-            return CoreController{
+            return Core::CoreController{
                 .present = present ? 1 : 0,
                 .raw = raw ? 1 : 0,
                 .plugin = extension,

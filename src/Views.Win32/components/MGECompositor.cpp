@@ -9,16 +9,27 @@
 
 #include <Common/Assert.hpp>
 
+#include <lua/LuaRenderer.hpp>
+#include <d3d10.h>
+#include <algorithm>
+#include <atomic>
+#include <unordered_map>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <plugin/Plugin.hpp>
 #include <Common.Views/Messages.hpp>
-#include <lua/LuaRealmManager.hpp>
+#include <string>
+#include <utility>
 
 constexpr auto control_class_name = "game_control";
+
 constexpr DXGI_FORMAT texture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
-constexpr float clear_color[4] = {0, 0, 0, 1};
 
 const std::string VERTEX_SHADER = R"(
-    cbuffer CB : register(b0) {}
     struct VSOut { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
     VSOut main(uint vid : SV_VertexID)
     {
@@ -52,94 +63,136 @@ const std::string FRAGMENT_SHADER = R"(
     Texture2D tex : register(t0);
     SamplerState samp : register(s0);
     struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
-    float4 main(PSIn input) : SV_TARGET
+    float4 game(PSIn input) : SV_TARGET
     {
-        float4 c = tex.Sample(samp, input.uv);
-        return c;
+        return tex.Sample(samp, input.uv);
+    }
+    float4 overlay(PSIn input) : SV_TARGET
+    {
+        return tex.Sample(samp, float2(input.uv.x, 1 - input.uv.y));
+    }
+    float4 gdi(PSIn input) : SV_TARGET
+    {
+        float3 rgb = overlay(input).rgb;
+        return all(rgb == float3(1, 0, 1)) ? float4(0, 0, 0, 0) : float4(rgb, 1);
     }
     )";
 
-struct MgeContext
+struct MgeFrame
 {
-    int32_t last_width{};
-    int32_t last_height{};
     int32_t width{};
     int32_t height{};
-    void *rgba_buffer{};
+    std::shared_ptr<void> buffer;
+    uint64_t revision{};
+};
 
-    HWND hwnd{};
-
-    ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11DeviceContext> context;
+struct Output
+{
+    D2D1_SIZE_U size{};
     ComPtr<IDXGISwapChain1> swapchain;
+    ComPtr<IDXGISurface1> surface;
     ComPtr<ID3D11RenderTargetView> rtv;
+};
+
+struct MgeGpu
+{
+    ComPtr<ID3D11Device> device;
+    ComPtr<IDXGIFactory2> factory;
+    ComPtr<ID3D11DeviceContext> context;
+    ComPtr<ID3D11SamplerState> sampler;
+    ComPtr<ID3D11BlendState> blend;
+    ComPtr<ID3D11VertexShader> vs;
+    ComPtr<ID3D11PixelShader> game_ps, overlay_ps, gdi_ps;
+
+    int32_t width{};
+    int32_t height{};
+    uint64_t uploaded_revision{};
     ComPtr<ID3D11Texture2D> texture;
     ComPtr<ID3D11ShaderResourceView> srv;
-    ComPtr<ID3D11SamplerState> sampler;
-    ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> ps;
+
+    Output main;
+    Output transparent;
+    std::unordered_map<HWND, Output> windows;
+};
+
+struct MgeContext
+{
+    HWND hwnd{};
+    HWND transparent{};
+    std::atomic_bool enabled{};
+    std::mutex device_mutex;
+    ComPtr<ID3D11Device> device;
+    std::mutex frame_mutex;
+    MgeFrame frame;
+    std::optional<uint64_t> video_sequence;
 };
 
 static MgeContext mge_context{};
+static MgeGpu mge_gpu;
 
-static void create_d3d(const HWND hwnd)
+static ComPtr<ID3D11Device> create_device()
 {
-    UINT flags = 0;
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 #if defined(_DEBUG)
     flags |= D3D11_CREATE_DEVICE_DEBUG;
 #endif
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    need(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &device,
+             nullptr, &context),
+        "D3D11CreateDevice");
 
-    D3D_FEATURE_LEVEL feature_levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+    ComPtr<ID3D10Multithread> multithread;
+    need(context.As(&multithread), "Query D3D multithread protection");
+    multithread->SetMultithreadProtected(TRUE);
+    return device;
+}
 
-    ID3D11Device *device_raw{};
-    ID3D11DeviceContext *context_raw{};
+ComPtr<ID3D11Device> MGECompositor::device()
+{
+    std::lock_guard lock(mge_context.device_mutex);
+    if (!mge_context.device) mge_context.device = create_device();
+    return mge_context.device;
+}
 
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, feature_levels,
-        ARRAYSIZE(feature_levels), D3D11_SDK_VERSION, &device_raw, nullptr, &context_raw);
-    need(hr, "D3D11CreateDevice");
+std::mutex &MGECompositor::draw_mutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
 
-    mge_context.device.Attach(device_raw);
-    mge_context.context.Attach(context_raw);
+struct DeviceLost
+{
+    const char *operation;
+    HRESULT error;
+    HRESULT reason;
+};
 
+static void check_device(const MgeGpu &gpu, HRESULT hr, const char *operation)
+{
+    if (SUCCEEDED(hr)) return;
+    const auto reason = gpu.device->GetDeviceRemovedReason();
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG ||
+        FAILED(reason))
+        throw DeviceLost{operation, hr, reason};
+}
+
+static void require_resource(const MgeGpu &gpu, HRESULT hr, const char *operation)
+{
+    check_device(gpu, hr, operation);
+    need(hr, operation);
+}
+
+static void create_pipeline(MgeGpu &gpu)
+{
+    gpu.device = MGECompositor::device();
+    auto *device = gpu.device.Get();
+    device->GetImmediateContext(&gpu.context);
     ComPtr<IDXGIDevice> dxgi_device;
-    hr = mge_context.device.As(&dxgi_device);
-    need(hr, "Get IDXGIDevice");
-
+    need(device->QueryInterface(IID_PPV_ARGS(&dxgi_device)), "Get IDXGIDevice");
     ComPtr<IDXGIAdapter> adapter;
-    hr = dxgi_device->GetAdapter(&adapter);
-    need(hr, "GetAdapter");
-
-    ComPtr<IDXGIFactory2> factory;
-    hr = adapter->GetParent(IID_PPV_ARGS(&factory));
-    need(hr, "GetParent IDXGIFactory2");
-
-    DXGI_SWAP_CHAIN_DESC1 scdesc = {};
-    scdesc.Width = 0;
-    scdesc.Height = 0;
-    scdesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-    scdesc.SampleDesc.Count = 1;
-    scdesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    scdesc.BufferCount = 2;
-    scdesc.Scaling = DXGI_SCALING_STRETCH;
-    scdesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    scdesc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-    scdesc.Flags = 0;
-
-    IDXGISwapChain1 *swap_raw{};
-    hr = factory->CreateSwapChainForHwnd(mge_context.device.Get(), hwnd, &scdesc, nullptr, nullptr, &swap_raw);
-    need(hr, "CreateSwapChainForHwnd");
-
-    mge_context.swapchain.Attach(swap_raw);
-
-    factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-
-    // create RTV for swapchain back buffer
-    ComPtr<ID3D11Texture2D> back_buffer;
-    hr = mge_context.swapchain->GetBuffer(0, IID_PPV_ARGS(&back_buffer));
-    need(hr, "GetBuffer");
-
-    hr = mge_context.device->CreateRenderTargetView(back_buffer.Get(), nullptr, &mge_context.rtv);
-    need(hr, "CreateRenderTargetView");
+    need(dxgi_device->GetAdapter(&adapter), "GetAdapter");
+    need(adapter->GetParent(IID_PPV_ARGS(&gpu.factory)), "GetParent IDXGIFactory2");
 
     // Point sampler for nearest-neighbour scaling
     D3D11_SAMPLER_DESC sampdesc = {};
@@ -150,172 +203,248 @@ static void create_d3d(const HWND hwnd)
     sampdesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
     sampdesc.MinLOD = 0;
     sampdesc.MaxLOD = D3D11_FLOAT32_MAX;
-    hr = mge_context.device->CreateSamplerState(&sampdesc, &mge_context.sampler);
-    need(hr, "CreateSamplerState");
+    require_resource(gpu, device->CreateSamplerState(&sampdesc, &gpu.sampler), "CreateSamplerState");
 
-    ComPtr<ID3DBlob> vs_blob, ps_blob, err_blob;
-    hr = D3DCompile(VERTEX_SHADER.data(), VERTEX_SHADER.size(), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0,
-        &vs_blob, &err_blob);
-    need(hr, "D3DCompile");
+    D3D11_BLEND_DESC blend{};
+    auto &target = blend.RenderTarget[0];
+    target.BlendEnable = TRUE;
+    target.SrcBlend = target.SrcBlendAlpha = D3D11_BLEND_ONE;
+    target.DestBlend = target.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+    target.BlendOp = target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    require_resource(gpu, device->CreateBlendState(&blend, &gpu.blend), "CreateBlendState");
 
-    hr = D3DCompile(FRAGMENT_SHADER.data(), FRAGMENT_SHADER.size(), nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0,
-        &ps_blob, &err_blob);
-    need(hr, "D3DCompile");
-
-    hr = mge_context.device->CreateVertexShader(
-        vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &mge_context.vs);
-    need(hr, "CreateVertexShader");
-
-    hr = mge_context.device->CreatePixelShader(
-        ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nullptr, &mge_context.ps);
-    need(hr, "CreatePixelShader");
-
-    // Set up the pipeline
-    mge_context.context->VSSetShader(mge_context.vs.Get(), nullptr, 0);
-    mge_context.context->PSSetShader(mge_context.ps.Get(), nullptr, 0);
-    ID3D11SamplerState *samps[] = {mge_context.sampler.Get()};
-    mge_context.context->PSSetSamplers(0, 1, samps);
-    mge_context.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ComPtr<ID3DBlob> vs;
+    need(D3DCompile(VERTEX_SHADER.data(), VERTEX_SHADER.size(), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, &vs,
+             nullptr),
+        "Compile vertex shader");
+    require_resource(gpu, device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &gpu.vs),
+        "CreateVertexShader");
+    const auto pixel_shader = [&](const char *entry, ID3D11PixelShader **shader) {
+        ComPtr<ID3DBlob> ps;
+        need(D3DCompile(FRAGMENT_SHADER.data(), FRAGMENT_SHADER.size(), nullptr, nullptr, nullptr, entry, "ps_4_0", 0,
+                 0, &ps, nullptr),
+            entry);
+        require_resource(gpu, device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, shader),
+            "CreatePixelShader");
+    };
+    pixel_shader("game", &gpu.game_ps);
+    pixel_shader("overlay", &gpu.overlay_ps);
+    pixel_shader("gdi", &gpu.gdi_ps);
 }
 
-static void destroy_d3d()
+static void upload_game(MgeGpu &gpu)
 {
-    mge_context.srv.Reset();
-    mge_context.texture.Reset();
-    mge_context.rtv.Reset();
-    mge_context.swapchain.Reset();
-    mge_context.context.Reset();
-    mge_context.device.Reset();
-    mge_context.vs.Reset();
-    mge_context.ps.Reset();
-    mge_context.sampler.Reset();
-}
-
-static void ensure_texture_exists_with_size(const int w, const int h)
-{
-    if (mge_context.texture && mge_context.last_width == w && mge_context.last_height == h) return;
-
-    mge_context.srv.Reset();
-    mge_context.texture.Reset();
-
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = (UINT)w;
-    desc.Height = (UINT)h;
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = texture_format;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    desc.CPUAccessFlags = 0;
-    desc.MiscFlags = 0;
-
-    HRESULT hr = mge_context.device->CreateTexture2D(&desc, nullptr, &mge_context.texture);
-    need(hr, "CreateTexture2D");
-
-    D3D11_SHADER_RESOURCE_VIEW_DESC srvd = {};
-    srvd.Format = desc.Format;
-    srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    srvd.Texture2D.MipLevels = 1;
-    hr = mge_context.device->CreateShaderResourceView(mge_context.texture.Get(), &srvd, &mge_context.srv);
-    need(hr, "CreateShaderResourceView");
-
-    mge_context.last_width = w;
-    mge_context.last_height = h;
-}
-
-static void upload_rgb32_buffer()
-{
-    if (!mge_context.texture) return;
-
-    D3D11_BOX db = {};
-    db.left = 0;
-    db.top = 0;
-    db.front = 0;
-    db.right = mge_context.width;
-    db.bottom = mge_context.height;
-    db.back = 1;
-
-    mge_context.context->UpdateSubresource(
-        mge_context.texture.Get(), 0, &db, mge_context.rgba_buffer, mge_context.width * 4, 0);
-}
-
-static void render_and_present()
-{
-    need(mge_context.context && mge_context.rtv && mge_context.srv, "D3D context not initialized");
-
-    ID3D11RenderTargetView *rtv = mge_context.rtv.Get();
-    mge_context.context->OMSetRenderTargets(1, &rtv, nullptr);
-
-    ComPtr<ID3D11Texture2D> bb;
-    HRESULT hr = mge_context.swapchain->GetBuffer(0, IID_PPV_ARGS(&bb));
-    need(hr, "GetBuffer");
-
-    D3D11_TEXTURE2D_DESC bbdesc;
-    bb->GetDesc(&bbdesc);
-    D3D11_VIEWPORT vp;
-    vp.TopLeftX = 0;
-    vp.TopLeftY = 0;
-    vp.Width = (float)bbdesc.Width;
-    vp.Height = (float)bbdesc.Height;
-    vp.MinDepth = 0.0f;
-    vp.MaxDepth = 1.0f;
-    mge_context.context->RSSetViewports(1, &vp);
-
-    mge_context.context->ClearRenderTargetView(mge_context.rtv.Get(), clear_color);
-
-    // Bind SRV
-    ID3D11ShaderResourceView *srvs[] = {mge_context.srv.Get()};
-    mge_context.context->PSSetShaderResources(0, 1, srvs);
-
-    // Draw fullscreen quad
-    mge_context.context->Draw(6, 0);
-
-    // Unbind SRV to allow UpdateSubresource
-    ID3D11ShaderResourceView *null_srv[1] = {nullptr};
-    mge_context.context->PSSetShaderResources(0, 1, null_srv);
-
-    hr = mge_context.swapchain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-}
-
-static void recreate_mge_context_d3d()
-{
-    g_view_logger->info("Creating MGE (D3D11) context with size {}x{}...", mge_context.width, mge_context.height);
-
-    if (!mge_context.device)
+    MgeFrame frame;
     {
-        create_d3d(mge_context.hwnd);
+        const std::unique_lock lock(mge_context.frame_mutex, std::try_to_lock);
+        if (!lock || !mge_context.frame.buffer || mge_context.frame.revision == gpu.uploaded_revision) return;
+        frame = mge_context.frame;
     }
-
-    _aligned_free(mge_context.rgba_buffer);
-
-    const auto buffer_size = mge_context.width * mge_context.height * 4;
-
-    mge_context.rgba_buffer = _aligned_malloc(buffer_size, 16);
-    need(mge_context.rgba_buffer, "Failed to allocate MGE buffers");
-
-    ZeroMemory(mge_context.rgba_buffer, buffer_size);
-
-    RECT rc;
-    need(GetClientRect(mge_context.hwnd, &rc), "GetClientRect failed");
-    const UINT w = static_cast<UINT>(rc.right - rc.left);
-    const UINT h = static_cast<UINT>(rc.bottom - rc.top);
-
-    if (mge_context.swapchain)
+    if (frame.width != gpu.width || frame.height != gpu.height)
     {
-        mge_context.rtv.Reset();
-        HRESULT hr = mge_context.swapchain->ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-        need(hr, "ResizeBuffers");
-
-        ComPtr<ID3D11Texture2D> backBuffer;
-        hr = mge_context.swapchain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
-        need(hr, "GetBuffer");
-
-        hr = mge_context.device->CreateRenderTargetView(backBuffer.Get(), nullptr, &mge_context.rtv);
-        need(hr, "CreateRenderTargetView");
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = frame.width;
+        desc.Height = frame.height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = texture_format;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        require_resource(gpu, gpu.device->CreateTexture2D(&desc, nullptr, &gpu.texture), "Create game texture");
+        require_resource(gpu, gpu.device->CreateShaderResourceView(gpu.texture.Get(), nullptr, &gpu.srv),
+            "Create game texture view");
+        gpu.width = frame.width;
+        gpu.height = frame.height;
     }
+    std::lock_guard lock(MGECompositor::draw_mutex());
+    gpu.context->UpdateSubresource(gpu.texture.Get(), 0, nullptr, frame.buffer.get(), frame.width * 4, 0);
+    gpu.uploaded_revision = frame.revision;
+}
 
-    ensure_texture_exists_with_size(mge_context.width, mge_context.height);
+static void reset_output(MgeGpu &gpu, Output &output, const char *operation, HRESULT hr)
+{
+    check_device(gpu, hr, operation);
+    g_view_logger->warn("MGE {} failed ({:#x}), recreating swap chain", operation, static_cast<UINT>(hr));
+    output = {};
+    std::lock_guard lock(MGECompositor::draw_mutex());
+    gpu.context->Flush();
+}
+
+static bool prepare_output(MgeGpu &gpu, Output &output, HWND hwnd, D2D1_SIZE_U size)
+{
+    if (output.rtv && size.width == output.size.width && size.height == output.size.height) return true;
+    output.rtv.Reset();
+    auto *device = gpu.device.Get();
+    ComPtr<ID3D11Texture2D> buffer;
+    if (hwnd == mge_context.transparent)
+    {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = size.width;
+        desc.Height = size.height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = texture_format;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+        require_resource(gpu, device->CreateTexture2D(&desc, nullptr, &buffer), "Create transparent output");
+        need(buffer.As(&output.surface), "Query transparent surface");
+    }
+    else
+    {
+        if (!output.swapchain)
+        {
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            desc.Width = size.width;
+            desc.Height = size.height;
+            desc.Format = texture_format;
+            desc.SampleDesc.Count = 1;
+            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            desc.BufferCount = 2;
+            desc.Scaling = DXGI_SCALING_STRETCH;
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+            const auto hr =
+                gpu.factory->CreateSwapChainForHwnd(device, hwnd, &desc, nullptr, nullptr, &output.swapchain);
+            check_device(gpu, hr, "CreateSwapChainForHwnd");
+            if (FAILED(hr)) return false;
+            gpu.factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+        }
+        else
+        {
+            {
+                std::lock_guard lock(MGECompositor::draw_mutex());
+                gpu.context->ClearState();
+                gpu.context->Flush();
+            }
+            const auto hr = output.swapchain->ResizeBuffers(0, size.width, size.height, DXGI_FORMAT_UNKNOWN, 0);
+            if (FAILED(hr))
+            {
+                reset_output(gpu, output, "ResizeBuffers", hr);
+                return false;
+            }
+        }
+        const auto hr = output.swapchain->GetBuffer(0, IID_PPV_ARGS(&buffer));
+        if (FAILED(hr))
+        {
+            reset_output(gpu, output, "GetBuffer", hr);
+            return false;
+        }
+    }
+    require_resource(gpu, device->CreateRenderTargetView(buffer.Get(), nullptr, &output.rtv), "CreateRenderTargetView");
+    output.size = size;
+    return true;
+}
+
+static void compose(MgeGpu &gpu, Output &output, HWND hwnd, D2D1_SIZE_U size, std::span<const LuaLayer> layers)
+{
+    if (!prepare_output(gpu, output, hwnd, size)) return;
+    auto *context = gpu.context.Get();
+    std::unique_lock lock(MGECompositor::draw_mutex());
+    context->OMSetRenderTargets(1, output.rtv.GetAddressOf(), nullptr);
+    constexpr float clear[4]{};
+    context->ClearRenderTargetView(output.rtv.Get(), clear);
+    context->VSSetShader(gpu.vs.Get(), nullptr, 0);
+    context->PSSetSamplers(0, 1, gpu.sampler.GetAddressOf());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const auto draw = [&](ID3D11ShaderResourceView *view, ID3D11PixelShader *shader, UINT width, UINT height) {
+        D3D11_VIEWPORT viewport{};
+        viewport.Width = static_cast<float>(width);
+        viewport.Height = static_cast<float>(height);
+        viewport.MaxDepth = 1.0f;
+        context->RSSetViewports(1, &viewport);
+        context->PSSetShader(shader, nullptr, 0);
+        context->PSSetShaderResources(0, 1, &view);
+        context->Draw(6, 0);
+    };
+
+    if (hwnd == mge_context.hwnd && gpu.srv)
+    {
+        context->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+        draw(gpu.srv.Get(), gpu.game_ps.Get(), gpu.width, gpu.height);
+    }
+    context->OMSetBlendState(gpu.blend.Get(), nullptr, UINT_MAX);
+    for (const auto &layer : layers)
+    {
+        if (layer.window && layer.window != hwnd) continue;
+        if (layer.size.width != size.width || layer.size.height != size.height) continue;
+        if (layer.gdi) draw(layer.gdi.Get(), gpu.gdi_ps.Get(), layer.size.width, layer.size.height);
+        if (layer.d2d) draw(layer.d2d.Get(), gpu.overlay_ps.Get(), layer.size.width, layer.size.height);
+    }
+    ID3D11ShaderResourceView *none{};
+    context->PSSetShaderResources(0, 1, &none);
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    lock.unlock();
+
+    if (output.swapchain)
+    {
+        const auto hr = output.swapchain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+        if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING) reset_output(gpu, output, "Present", hr);
+        return;
+    }
+    HDC dc{};
+    const auto hr = output.surface->GetDC(false, &dc);
+    check_device(gpu, hr, "GetDC");
+    if (FAILED(hr)) return;
+    POINT origin{};
+    SIZE extent{static_cast<LONG>(size.width), static_cast<LONG>(size.height)};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(hwnd, nullptr, nullptr, &extent, dc, &origin, 0, &blend, ULW_ALPHA);
+    check_device(gpu, output.surface->ReleaseDC(nullptr), "ReleaseDC");
+}
+
+void MGECompositor::present(std::span<const LuaLayer> layers)
+try
+{
+    auto &gpu = mge_gpu;
+    const bool game = mge_context.enabled;
+    const auto main = std::ranges::find(layers, nullptr, &LuaLayer::window);
+    const bool transparent = !game && main != layers.end();
+    if (!transparent && gpu.transparent.rtv)
+    {
+        ShowWindowAsync(mge_context.transparent, SW_HIDE);
+        gpu.transparent = {};
+    }
+    std::erase_if(gpu.windows,
+        [&](const auto &entry) { return std::ranges::find(layers, entry.first, &LuaLayer::window) == layers.end(); });
+    if (!game && layers.empty()) return;
+    if (!gpu.context) create_pipeline(gpu);
+    if (game)
+    {
+        upload_game(gpu);
+        RECT rect{};
+        GetClientRect(mge_context.hwnd, &rect);
+        if (rect.right > 0 && rect.bottom > 0)
+            compose(gpu, gpu.main, mge_context.hwnd, {static_cast<UINT>(rect.right), static_cast<UINT>(rect.bottom)},
+                layers);
+    }
+    else if (transparent)
+    {
+        const bool show = !gpu.transparent.rtv;
+        compose(gpu, gpu.transparent, mge_context.transparent, main->size, layers);
+        if (show) ShowWindowAsync(mge_context.transparent, SW_SHOWNOACTIVATE);
+    }
+    for (const auto &layer : layers)
+    {
+        if (!layer.window || !IsWindowVisible(layer.window) || IsIconic(layer.window)) continue;
+        compose(gpu, gpu.windows[layer.window], layer.window, layer.size, {&layer, 1});
+    }
+}
+catch (const DeviceLost &error)
+{
+    g_view_logger->warn("MGE {} failed ({:#x}), device removal reason {:#x}, recreating D3D11 device", error.operation,
+        static_cast<UINT>(error.error), static_cast<UINT>(error.reason));
+    if (mge_gpu.transparent.rtv) ShowWindowAsync(mge_context.transparent, SW_HIDE);
+    release_render_resources();
+    auto replacement = create_device();
+    std::lock_guard lock(mge_context.device_mutex);
+    mge_context.device = std::move(replacement);
+}
+
+void MGECompositor::release_render_resources()
+{
+    mge_gpu = {};
 }
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -328,25 +457,33 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         return MA_NOACTIVATE;
     case WM_SIZE:
         return 0;
-    case WM_NCDESTROY:
-        destroy_d3d();
-        break;
     default:
         break;
     }
     return DefWindowProc(hwnd, msg, wparam, lparam);
 }
 
+static void resize_control()
+{
+    const auto info = get_window_info();
+    MoveWindow(mge_context.hwnd, 0, 0, std::max(1L, info.width), std::max(1L, info.height), TRUE);
+}
+
 void MGECompositor::create(HWND hwnd)
 {
     mge_context.hwnd = CreateWindowEx(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, control_class_name, "",
         WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, hwnd, nullptr, g_main_ctx.hinst, nullptr);
+    mge_context.transparent = CreateWindowEx(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE, control_class_name,
+        "", WS_CHILD, 0, 0, 1, 1, hwnd, nullptr, g_main_ctx.hinst, nullptr);
+    resize_control();
+    Messenger::subscribe<Messenger::Message::SizeChanged>([](const auto &) { resize_control(); });
+    Messenger::subscribe<Messenger::Message::StatusbarVisibilityChanged>([](bool) { resize_control(); });
 }
 
 void MGECompositor::init()
 {
     WNDCLASS wndclass = {0};
-    wndclass.style = CS_GLOBALCLASS | CS_HREDRAW | CS_VREDRAW | CS_OWNDC | CS_DBLCLKS;
+    wndclass.style = CS_GLOBALCLASS | CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wndclass.lpfnWndProc = (WNDPROC)wndproc;
     wndclass.hInstance = g_main_ctx.hinst;
     wndclass.hCursor = LoadCursor(NULL, IDC_ARROW);
@@ -354,7 +491,8 @@ void MGECompositor::init()
     RegisterClass(&wndclass);
 
     Messenger::subscribe<Messenger::Message::EmuLaunchedChanged>([](bool value) {
-        if (value && PluginUtil::mge_available())
+        mge_context.enabled = value && PluginUtil::mge_available();
+        if (mge_context.enabled)
             SetWindowPos(
                 mge_context.hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         else
@@ -362,23 +500,41 @@ void MGECompositor::init()
     });
 }
 
+static size_t frame_size(const MgeFrame &frame)
+{
+    return static_cast<size_t>(frame.width) * frame.height * 4;
+}
+
+static void make_frame_writable(MgeFrame &frame, const bool resized)
+{
+    if (!resized && frame.buffer.use_count() == 1) return;
+
+    auto *buffer = _aligned_malloc(frame_size(frame), 16);
+    need(buffer, "Failed to allocate MGE buffers");
+    ZeroMemory(buffer, frame_size(frame));
+    frame.buffer = std::shared_ptr<void>(buffer, _aligned_free);
+}
+
 void MGECompositor::update_screen()
 {
-    PluginUtil::get_video_size(&mge_context.width, &mge_context.height);
+    std::lock_guard lock(mge_context.frame_mutex);
+    int32_t width{};
+    int32_t height{};
+    PluginUtil::get_video_size(&width, &height);
+    if (width <= 0 || height <= 0) return;
 
-    if (mge_context.width != mge_context.last_width || mge_context.height != mge_context.last_height)
-    {
-        MoveWindow(mge_context.hwnd, 0, 0, mge_context.width, mge_context.height, TRUE);
-        recreate_mge_context_d3d();
-    }
+    auto &frame = mge_context.frame;
+    const bool resized = width != frame.width || height != frame.height;
 
-    PluginUtil::read_video(mge_context.rgba_buffer);
+    const auto sequence = PluginUtil::get_video_sequence();
+    if (!resized && sequence && sequence == mge_context.video_sequence) return;
 
-    upload_rgb32_buffer();
-    render_and_present();
-
-    mge_context.last_width = mge_context.width;
-    mge_context.last_height = mge_context.height;
+    frame.width = width;
+    frame.height = height;
+    make_frame_writable(frame, resized);
+    PluginUtil::read_video(frame.buffer.get());
+    mge_context.video_sequence = sequence;
+    ++frame.revision;
 }
 
 HWND MGECompositor::hwnd()
@@ -388,26 +544,33 @@ HWND MGECompositor::hwnd()
 
 void MGECompositor::get_video_size(int32_t *width, int32_t *height)
 {
+    std::lock_guard lock(mge_context.frame_mutex);
     if (width)
     {
-        *width = mge_context.width;
+        *width = mge_context.frame.width;
     }
     if (height)
     {
-        *height = mge_context.height;
+        *height = mge_context.frame.height;
     }
 }
 
 void MGECompositor::copy_video(void *buffer)
 {
-    memcpy(buffer, mge_context.rgba_buffer, mge_context.width * mge_context.height * 4);
+    std::lock_guard lock(mge_context.frame_mutex);
+    const auto &frame = mge_context.frame;
+    if (!frame.buffer) return;
+    memcpy(buffer, frame.buffer.get(), frame_size(frame));
 }
 
 void MGECompositor::load_screen(void *data)
 {
-    memcpy(mge_context.rgba_buffer, data, mge_context.width * mge_context.height * 4);
+    std::lock_guard lock(mge_context.frame_mutex);
+    auto &frame = mge_context.frame;
+    if (!frame.buffer) return;
 
-    ensure_texture_exists_with_size(mge_context.width, mge_context.height);
-    upload_rgb32_buffer();
-    render_and_present();
+    make_frame_writable(frame, false);
+    memcpy(frame.buffer.get(), data, frame_size(frame));
+    mge_context.video_sequence = PluginUtil::get_video_sequence();
+    ++frame.revision;
 }

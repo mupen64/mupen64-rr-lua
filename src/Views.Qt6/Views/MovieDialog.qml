@@ -20,9 +20,9 @@ ApplicationWindow {
         id: priv
 
         //% "Record Movie"
-        readonly property string recordTitle: qsTrId("dialogs.movie.recTitle")
+        readonly property string recordTitle: qsTrId("dialogs.movie.rec-title")
         //% "Play Movie"
-        readonly property string playTitle: qsTrId("dialogs.movie.playTitle")
+        readonly property string playTitle: qsTrId("dialogs.movie.play-title")
     }
     function resetDialog() {
         currentPath = "";
@@ -158,7 +158,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     //% "Start from"
-                    title: qsTrId("dialogs.movie.startFrom")
+                    title: qsTrId("dialogs.movie.start-from")
 
                     ColumnLayout {
                         ButtonGroup {
@@ -175,7 +175,7 @@ ApplicationWindow {
                         RadioButton {
                             ButtonGroup.group: groupStartFrom
                             //% "Savestate"
-                            text: qsTrId("dialogs.movie.startFrom.save")
+                            text: qsTrId("dialogs.movie.start-from.save")
                             enabled: !root.forPlayback
 
                             readonly property int value: VCRStartFrom.Snapshot
@@ -183,7 +183,7 @@ ApplicationWindow {
                         RadioButton {
                             ButtonGroup.group: groupStartFrom
                             //% "Reset"
-                            text: qsTrId("dialogs.movie.startFrom.reset")
+                            text: qsTrId("dialogs.movie.start-from.reset")
                             enabled: !root.forPlayback
 
                             readonly property int value: VCRStartFrom.Nothing
@@ -191,7 +191,7 @@ ApplicationWindow {
                         RadioButton {
                             ButtonGroup.group: groupStartFrom
                             //% "EEPROM"
-                            text: qsTrId("dialogs.movie.startFrom.eeprom")
+                            text: qsTrId("dialogs.movie.start-from.eeprom")
                             enabled: !root.forPlayback
 
                             readonly property int value: VCRStartFrom.Eeprom

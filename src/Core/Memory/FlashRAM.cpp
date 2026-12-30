@@ -6,14 +6,18 @@
 
 #include "FlashRAM.hpp"
 
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 #include "Memory.hpp"
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
+#include <format>
 
-int32_t use_flashram;
-
+namespace Core::FlashRAM
+{
 typedef enum flashram_mode
 {
     NOPES_MODE = 0,
@@ -23,158 +27,175 @@ typedef enum flashram_mode
     STATUS_MODE
 } Flashram_mode;
 
-static int32_t mode;
-static uint64_t status;
-static uint32_t erase_offset, write_pointer;
-
-void save_flashram_infos(char *buf)
+void save_infos(char *buf)
 {
+    const int32_t use_flashram = R4300::g_state.flashram_state.use_flashram;
+    const int32_t mode = R4300::g_state.flashram_state.mode;
     memcpy(buf + 0, &use_flashram, 4);
     memcpy(buf + 4, &mode, 4);
-    memcpy(buf + 8, &status, 8);
-    memcpy(buf + 16, &erase_offset, 4);
-    memcpy(buf + 20, &write_pointer, 4);
+    memcpy(buf + 8, &R4300::g_state.flashram_state.status, 8);
+    memcpy(buf + 16, &R4300::g_state.flashram_state.erase_offset, 4);
+    memcpy(buf + 20, &R4300::g_state.flashram_state.write_pointer, 4);
 }
 
-void load_flashram_infos(char *buf)
+void load_infos(char *buf)
 {
+    int32_t use_flashram, mode;
     memcpy(&use_flashram, buf + 0, 4);
     memcpy(&mode, buf + 4, 4);
-    memcpy(&status, buf + 8, 8);
-    memcpy(&erase_offset, buf + 16, 4);
-    memcpy(&write_pointer, buf + 20, 4);
+    R4300::g_state.flashram_state.use_flashram =
+        use_flashram == -1 || use_flashram == 1 ? static_cast<int8_t>(use_flashram) : 0;
+    R4300::g_state.flashram_state.mode =
+        mode >= NOPES_MODE && mode <= STATUS_MODE ? static_cast<uint8_t>(mode) : UINT8_MAX;
+    memcpy(&R4300::g_state.flashram_state.status, buf + 8, 8);
+    memcpy(&R4300::g_state.flashram_state.erase_offset, buf + 16, 4);
+    memcpy(&R4300::g_state.flashram_state.write_pointer, buf + 20, 4);
 }
 
-bool check_flashram_infos(uint8_t *buf)
+bool check_infos(const uint8_t *buf)
 {
     uint32_t erase_offset, write_pointer;
     memcpy(&erase_offset, buf + 16, 4);
     memcpy(&write_pointer, buf + 20, 4);
 
-    return erase_offset <= sizeof(flashram) - 128 && write_pointer <= sizeof(rdram) - 128;
+    return erase_offset <= sizeof(R4300::g_state.flashram) - 128 && write_pointer <= sizeof(R4300::g_state.rdram) - 128;
 }
 
-void init_flashram()
+void init()
 {
-    mode = NOPES_MODE;
-    status = 0;
+    R4300::g_state.flashram_state.mode = NOPES_MODE;
+    R4300::g_state.flashram_state.status = 0;
 }
 
-uint32_t flashram_status()
+uint32_t status()
 {
-    return (status >> 32);
+    return (R4300::g_state.flashram_state.status >> 32);
 }
 
-void flashram_command(uint32_t command)
+void command(uint32_t command)
 {
     switch (command & 0xff000000)
     {
     case 0x4b000000:
-        erase_offset = (command & 0xffff) * 128;
+        R4300::g_state.flashram_state.erase_offset = (command & 0xffff) * 128;
         break;
     case 0x78000000:
-        mode = ERASE_MODE;
-        status = 0x1111800800c20000LL;
+        R4300::g_state.flashram_state.mode = ERASE_MODE;
+        R4300::g_state.flashram_state.status = 0x1111800800c20000LL;
         break;
     case 0xa5000000:
-        erase_offset = (command & 0xffff) * 128;
-        status = 0x1111800400c20000LL;
+        R4300::g_state.flashram_state.erase_offset = (command & 0xffff) * 128;
+        R4300::g_state.flashram_state.status = 0x1111800400c20000LL;
         break;
     case 0xb4000000:
-        mode = WRITE_MODE;
+        R4300::g_state.flashram_state.mode = WRITE_MODE;
         break;
     case 0xd2000000: // execute
-        switch (mode)
+        switch (R4300::g_state.flashram_state.mode)
         {
         case NOPES_MODE:
             break;
         case ERASE_MODE: {
-            if (erase_offset > sizeof(flashram) - 128) break;
+            if (R4300::g_state.flashram_state.erase_offset > sizeof(R4300::g_state.flashram) - 128) break;
 
-            fseek(g_sram_file, 0, SEEK_SET);
-            fread(flashram, 1, 0x20000, g_sram_file);
+            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
+            fread(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
 
-            for (int32_t i = erase_offset; i < (erase_offset + 128); i++) flashram[i ^ S8] = 0xff;
+            for (int32_t i = R4300::g_state.flashram_state.erase_offset;
+                i < (R4300::g_state.flashram_state.erase_offset + 128); i++)
+                R4300::g_state.flashram[i ^ Memory::S8] = 0xff;
 
-            fseek(g_sram_file, 0, SEEK_SET);
-            fwrite(flashram, 1, 0x20000, g_sram_file);
+            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
+            fwrite(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
         }
         break;
         case WRITE_MODE: {
-            if (erase_offset > sizeof(flashram) - 128 || write_pointer > sizeof(rdram) - 128) break;
+            if (R4300::g_state.flashram_state.erase_offset > sizeof(R4300::g_state.flashram) - 128 ||
+                R4300::g_state.flashram_state.write_pointer > sizeof(R4300::g_state.rdram) - 128)
+                break;
 
-            fseek(g_sram_file, 0, SEEK_SET);
-            fread(flashram, 1, 0x20000, g_sram_file);
+            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
+            fread(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
 
             for (int32_t i = 0; i < 128; i++)
-                flashram[(erase_offset + i) ^ S8] = ((unsigned char *)rdram)[(write_pointer + i) ^ S8];
+                R4300::g_state.flashram[(R4300::g_state.flashram_state.erase_offset + i) ^ Memory::S8] =
+                    ((unsigned char *)
+                            R4300::g_state.rdram)[(R4300::g_state.flashram_state.write_pointer + i) ^ Memory::S8];
 
-            fseek(g_sram_file, 0, SEEK_SET);
-            fwrite(flashram, 1, 0x20000, g_sram_file);
+            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
+            fwrite(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
         }
         break;
         case STATUS_MODE:
             break;
         default:
-            critical_stop(std::format("Unknown flashram command with mode {:#06x}", (int32_t)mode));
+            R4300::critical_stop(
+                std::format("Unknown flashram command with mode {:#06x}", (int32_t)R4300::g_state.flashram_state.mode));
         }
-        mode = NOPES_MODE;
+        R4300::g_state.flashram_state.mode = NOPES_MODE;
         break;
     case 0xe1000000:
-        mode = STATUS_MODE;
-        status = 0x1111800100c20000LL;
+        R4300::g_state.flashram_state.mode = STATUS_MODE;
+        R4300::g_state.flashram_state.status = 0x1111800100c20000LL;
         break;
     case 0xf0000000:
-        mode = READ_MODE;
-        status = 0x11118004f0000000LL;
+        R4300::g_state.flashram_state.mode = READ_MODE;
+        R4300::g_state.flashram_state.status = 0x11118004f0000000LL;
         break;
     default:
-        g_core->log_warn(std::format("unknown flashram command:{:#06x}", (int32_t)command));
+        g_params->log_warn(std::format("unknown flashram command:{:#06x}", (int32_t)command));
         // stop=1;
     }
 }
 
-void dma_read_flashram()
+void dma_read()
 {
     int32_t i;
 
-    switch (mode)
+    switch (R4300::g_state.flashram_state.mode)
     {
     case STATUS_MODE:
-        if (pi_register.pi_dram_addr_reg <= sizeof(rdram) - 8)
+        if (R4300::g_state.pi_register.pi_dram_addr_reg <= sizeof(R4300::g_state.rdram) - 8)
         {
-            rdram[pi_register.pi_dram_addr_reg / 4] = (uint32_t)(status >> 32);
-            rdram[pi_register.pi_dram_addr_reg / 4 + 1] = (uint32_t)(status);
+            R4300::g_state.rdram[R4300::g_state.pi_register.pi_dram_addr_reg / 4] =
+                (uint32_t)(R4300::g_state.flashram_state.status >> 32);
+            R4300::g_state.rdram[R4300::g_state.pi_register.pi_dram_addr_reg / 4 + 1] =
+                (uint32_t)(R4300::g_state.flashram_state.status);
         }
         break;
     case READ_MODE: {
-        const uint32_t flash_offset = ((pi_register.pi_cart_addr_reg - 0x08000000) & 0xFFFF) * 2;
-        uint32_t length = (pi_register.pi_wr_len_reg & 0x0FFFFFF) + 1;
-        length = flash_offset < sizeof(flashram) ? std::min(length, (uint32_t)sizeof(flashram) - flash_offset) : 0;
-        length = pi_register.pi_dram_addr_reg < sizeof(rdram)
-                     ? std::min(length, (uint32_t)sizeof(rdram) - pi_register.pi_dram_addr_reg)
+        const uint32_t flash_offset = ((R4300::g_state.pi_register.pi_cart_addr_reg - 0x08000000) & 0xFFFF) * 2;
+        uint32_t length = (R4300::g_state.pi_register.pi_wr_len_reg & 0x0FFFFFF) + 1;
+        length = flash_offset < sizeof(R4300::g_state.flashram)
+                     ? std::min(length, (uint32_t)sizeof(R4300::g_state.flashram) - flash_offset)
                      : 0;
+        length =
+            R4300::g_state.pi_register.pi_dram_addr_reg < sizeof(R4300::g_state.rdram)
+                ? std::min(length, (uint32_t)sizeof(R4300::g_state.rdram) - R4300::g_state.pi_register.pi_dram_addr_reg)
+                : 0;
 
-        fseek(g_fram_file, 0, SEEK_SET);
-        fread(flashram, 1, 0x20000, g_fram_file);
+        fseek(R4300::g_state.fram_file, 0, SEEK_SET);
+        fread(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.fram_file);
 
         for (uint32_t i = 0; i < length; i++)
-            ((unsigned char *)rdram)[(pi_register.pi_dram_addr_reg + i) ^ S8] = flashram[(flash_offset + i) ^ S8];
+            ((unsigned char *)R4300::g_state.rdram)[(R4300::g_state.pi_register.pi_dram_addr_reg + i) ^ Memory::S8] =
+                R4300::g_state.flashram[(flash_offset + i) ^ Memory::S8];
         break;
     }
     default:
-        critical_stop(std::format("Unknown dma_read_flashram {:#06x}", mode));
+        R4300::critical_stop(std::format("Unknown dma_read_flashram {:#06x}", R4300::g_state.flashram_state.mode));
     }
 }
 
-void dma_write_flashram()
+void dma_write()
 {
-    switch (mode)
+    switch (R4300::g_state.flashram_state.mode)
     {
     case WRITE_MODE:
-        write_pointer = pi_register.pi_dram_addr_reg;
+        R4300::g_state.flashram_state.write_pointer = R4300::g_state.pi_register.pi_dram_addr_reg;
         break;
     default:
-        critical_stop(std::format("Unknown dma_read_flashram {:#06x}", mode));
+        R4300::critical_stop(std::format("Unknown dma_read_flashram {:#06x}", R4300::g_state.flashram_state.mode));
     }
 }
+} // namespace Core::FlashRAM

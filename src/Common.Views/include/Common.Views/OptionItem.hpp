@@ -9,6 +9,7 @@
 #include <variant>
 #include <functional>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <format>
 #include <Core/Plugin.hpp>
@@ -26,11 +27,12 @@ struct OptionItem
         Number,
         Enum,
         String,
+        Path,
         Hotkey,
         Folder,
     };
 
-    typedef std::variant<int32_t, double, std::string, Hotkey> DataVariant;
+    typedef std::variant<int32_t, bool, double, std::string, std::filesystem::path, Hotkey> DataVariant;
 
     struct ReadableProp
     {

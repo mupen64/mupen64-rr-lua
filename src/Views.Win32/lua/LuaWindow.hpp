@@ -7,7 +7,7 @@
 #pragma once
 
 #include <lua/LuaRenderer.hpp>
-#include <lua.h>
+#include <lua.hpp>
 
 class LuaRealm;
 
@@ -15,6 +15,7 @@ class LuaWindow
 {
   public:
     LuaRealm *realm{};
+    std::weak_ptr<LuaRealm> owner;
     HWND hwnd{};
     std::string id;
     std::string anchor;

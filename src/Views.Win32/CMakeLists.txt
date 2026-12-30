@@ -39,8 +39,10 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "action/ActionMenu.hpp"
     "action/AppActions.hpp"
     "Main.hpp"
+    "Locales.hpp"
     "lua/LuaTypes.hpp"
     "lua/LuaRealm.hpp"
+    "lua/LuaThread.hpp"
     "lua/LuaWindow.hpp"
     "lua/LuaRealmManager.hpp"
 
@@ -62,9 +64,6 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "lua/modules/Hotkey.hpp"
     "lua/modules/Clipboard.hpp"
     "lua/modules/Dialogs.hpp"
-    "lua/presenters/DCompPresenter.hpp"
-    "lua/presenters/GDIPresenter.hpp"
-    "lua/presenters/Presenter.hpp"
     "plugin/Plugin.hpp"
     "plugin/BuiltinTAS.hpp"
     "plugin/ZEPlugin.hpp"
@@ -73,6 +72,7 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "resource.h"
     "../Plugins.TASAudio/Resource.rc"
     "../Plugins.TASVideo/Resource.rc"
+    "../Plugins.TASRSP/Graphics/Resource.rc"
     "../Plugins.Win32.TASInput/Resource.rc"
 
     # sources
@@ -105,18 +105,18 @@ add_executable(Mupen64RR_Views_Win32 WIN32
     "components/Toasts.cpp"
     "components/ReorderableListView.cpp"
     "Loggers.cpp"
+    "Locales.cpp"
     "action/ActionMenu.cpp"
     "action/AppActions.cpp"
     "Main.cpp"
     "lua/LuaRealm.cpp"
+    "lua/LuaThread.cpp"
     "lua/LuaRealmManager_Callbacks.cpp"
     "lua/LuaRealmManager_Storage.cpp"
     "lua/LuaRealmManager_Registry.cpp"
     "lua/LuaRenderer.cpp"
     "lua/LuaWindow.cpp"
     "lua/LuaDialog.cpp"
-    "lua/presenters/DCompPresenter.cpp"
-    "lua/presenters/GDIPresenter.cpp"
     "plugin/Plugin.cpp"
     "plugin/ZEPlugin.cpp"
     "plugin/M64RRPlugin.cpp"
@@ -148,7 +148,7 @@ add_custom_command(TARGET Mupen64RR_Views_Win32 POST_BUILD
 # Dependencies of the resource file. These are specified manually,
 # but it wouldn't be impossible to write a scanner to gather this info automagically.
 set_source_files_properties(Resource.rc PROPERTIES OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/api.lua;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/sandbox.lua;${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/lua-modules/inspect.lua"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest;${PROJECT_BINARY_DIR}/generated/Common/VersionNameHelpers.hpp;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/api.lua;${CMAKE_CURRENT_SOURCE_DIR}/../Lua/sandbox.lua;${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/lua-modules/inspect.lua"
 )
 target_include_directories(Mupen64RR_Views_Win32 PRIVATE ".")
 target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
@@ -188,7 +188,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     d2d1
     dwrite
     dbghelp
-    dcomp
     d3d11
     dxgi
     dxguid
@@ -199,10 +198,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
 
 target_compile_definitions(Mupen64RR_Views_Win32 PRIVATE
     "MINI_CASE_SENSITIVE"
-    "VERSION_SUFFIX=\"${MUPEN64RR_VERSION_SUFFIX}\""
-    "MUPEN64RR_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}"
-    "MUPEN64RR_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
-    "MUPEN64RR_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
     "$<$<BOOL:${MUPEN64RR_NIGHTLY}>:NIGHTLY>"
 )
 

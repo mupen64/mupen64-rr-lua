@@ -5,6 +5,7 @@ Only Windows supports compiling the full emulator. However, the core and VCR tes
 ## Windows dependencies
 
 Install Visual Studio 2026 with:
+
 - MSVC
 - Windows SDK
 - LLVM tools
@@ -14,51 +15,107 @@ Install Visual Studio 2026 with:
 
 Most of these are included by default on the **Desktop Development with C++** workload.
 
-### Qt frontend 
-You'll also need a Qt installation to build the Qt frontend; install with:
-- MSVC *(note: these are the Qt libraries as built for MSVC)*
+### Qt frontend
 
-Set the environment variable `CMAKE_PREFIX_PATH` to `C:\Qt\6.11.1\msvc2022_64`. If you installed Qt to a directory other than `C:\Qt`, change that path accordingly.
+Install Qt via the official installer. When prompted, select the **MSVC** libraries and the following modules:
 
-If you want to save space, you can skip installing Qt Creator, CMake, Ninja; the only thing needed from the Qt install is the prebuilt libraries.
+- Qt Canvas Painter
+- Qt Task Tree
+
+Add `C:\Qt\[version]\msvc2022_64` to your `CMAKE_PREFIX_PATH` (it's a semicolon-separated list). Adjust accordingly if your Qt installation is at a different path.
+
+If you want to save space, you can skip installing Qt Creator, CMake, and Ninja; the only thing needed from the Qt install is the prebuilt libraries.
 
 ## Linux dependencies
 
-Arch (and relatives):
+There are two ways you can provide dependencies for Linux: from your system, or from vcpkg.
+
+### System packages
+
+For distros where dependencies are reasonably up-to-date (e.g. latest Ubuntu, latest Fedora, Arch). On Arch, these are the necessary packages:
+
 ```sh
 # core dependencies
-sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua glew
+sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua
 yay -S --needed libsafec
 
 # Qt frontend
-sudo pacman -S --needed qt6-base qt6-declarative qt6-tools
+sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter
+```
 
-# MinGW cross-compilation
+Find equivalent packages for your distro as needed.
+
+### vcpkg + manual Qt install
+
+For distros tracking LTS releases (e.g. Debian stable, Linux Mint). You will still need some newer tooling and libraries, some from external repositories:
+
+```sh
+packages=(
+    # Build tools (project + vcpkg ports)
+    build-essential ninja-build pkg-config
+    autoconf autoconf-archive automake libtool nasm
+    python3 python3-pip python3-venv
+    # Newer CMake (from https://apt.kitware.com)
+    cmake
+    # Newer Clang (from https://apt.llvm.org)
+    clang-22 lld-22 clang-tidy-22
+    # Newer GCC/libstdc++ (from ppa:ubuntu-toolchain-r/test)
+    gcc-16 libstdc++-16-dev
+)
+sudo apt-get install "${packages[@]}"
+```
+
+The presets expect `clang`/`clang++` to be at their default paths, which is not true for the Ubuntu packages listed above. You can get around this by manually specifying `CMAKE_C_COMPILER`/`CMAKE_CXX_COMPILER`:
+
+```
+cmake --preset vcpkg-linux -DCMAKE_C_COMPILER=clang-22 -DCMAKE_CXX_COMPILER=clang++-22
+```
+
+Install Qt via the official installer. When prompted, add the following modules:
+
+- Qt Canvas Painter
+- Qt Task Tree
+
+Add `/opt/Qt/[version]/gcc_64` to your `CMAKE_PREFIX_PATH` (it's a colon-separated list). Adjust accordingly if your Qt installation is at a different path.
+
+Install vcpkg to a folder of your choice. Ensure the vcpkg binary is available on your `PATH`.
+
+### Cross-compiling from Linux to Windows via MinGW
+
+It is possible to cross-compile the Windows frontend from Linux. On Arch, these are the necessary packages:
+
+```sh
+# only for cross-compiling to Windows via MinGW
 sudo pacman -S mingw-w64-gcc vcpkg
 source /etc/profile.d/vcpkg.sh
 ```
 
-Find equivalent packages for your distro if it isn't listed here.
+Note that this is not entirely supported.
 
 ## CMake Presets and Options
+
 Compiling is as easy as using one of the provided configure presets. All platforms generally use `clang` as the compiler and `Ninja` as the generator. All presets have release-build counterparts bearing a `-release` suffix (`vcpkg-win64-x64-release`, `sys-linux-release`, etc.).
 
-|Preset|Platform|
-|:--|:--|
-|`vcpkg-win64-x64`|**64-bit target** on **64-bit Windows** host, dependencies via `vcpkg`|
-|`vcpkg-win64-x86`|**32-bit** target on **64-bit Windows** host, dependencies via `vcpkg`|
-|`sys-linux`|compile for **Linux** host, dependencies via system|
-|`mingw-linux-x64`|**64-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|
-|`mingw-linux-x86`|**32-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg`|
+| Preset            | Platform                                                                                                  |
+| :---------------- | :-------------------------------------------------------------------------------------------------------- |
+| `vcpkg-win64-x64` | **64-bit target** on **64-bit Windows** host, dependencies via `vcpkg`                                    |
+| `vcpkg-win64-x86` | **32-bit target** on **64-bit Windows** host, dependencies via `vcpkg`                                    |
+| `sys-linux`       | compile for **Linux** host, dependencies via system                                                       |
+| `vcpkg-linux`     | compile for **Linux** host, dependencies via `vcpkg`                                                      |
+| `mingw-linux-x64` | **64-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg` |
+| `mingw-linux-x86` | **32-bit** MinGW cross-compile from **Linux** to **Windows**, dependencies via system or optional `vcpkg` |
 
 The two available GUI frontends are:
+
 - Win32 (option `MUPEN64RR_BUILD_WIN32`): enabled by default on Windows, disabled elsewhere
-- Qt (***experimental***, option `MUPEN64RR_BUILD_QT6`): enabled by default on Linux, disabled elsewhere
+- Qt (_**experimental**_, option `MUPEN64RR_BUILD_QT6`): enabled by default on Linux, disabled elsewhere
 
 Additional options are described at the top of the root `CMakeLists.txt` file; see there or use `ccmake` for more information.
 
 ### Command line
-This should be familiar to CMake users. *(Windows)* Ensure this is run in a Visual Studio developer console.
+
+This should be familiar to CMake users. _(Windows)_ Ensure this is run in a Visual Studio developer console.
+
 ```sh
 # building
 cmake --preset "<preset-name>"
@@ -68,41 +125,45 @@ ctest --test-dir build
 ```
 
 ### Visual Studio Code + CMake Tools
+
 - Configure presets should be made available via CMake Tools, see above.
-- *(Windows)* Add `"cmake.useVsDeveloperEnvironment": "always"` in your workspace settings to ensure CMake Tools sets up a Visual Studio environment.
+- _(Windows)_ Add `"cmake.useVsDeveloperEnvironment": "always"` in your workspace settings to ensure CMake Tools sets up a Visual Studio environment.
 
 ### CLion
+
 - Make sure to set the CMake profile to use the desired preset (`vcpkg-win64-x86` or `vcpkg-win64-x64`), enabling it if needed.
 - If you aren't presented with a CMake profile selection dialog on startup, you can change the active profile by going to `File -> Settings -> Build, Execution, Deployment -> CMake`.
 
 ### Zed
+
 - All tasks required for development are available in the task panel.
 - Visual Studio 2026 must be installed on the `C:` drive.
 
 ## MinGW cross-compilation
+
 Compile and build using the provided `mingw-linux-*` presets. MinGW runtime DLLs (`libgcc_s_seh-1.dll`, `libstdc++-6.dll`, `libwinpthread-1.dll`) will be automatically copied to the output directory at build time.
+
+Use `mingw-linux-x64-release-with-symbols` or `mingw-linux-x86-release-with-symbols` for an optimized build with DWARF debug information.
 
 # Dependencies
 
 ## Major dependencies
 
-If you need to include a large cross-platform library, it should be found via `find_package`. By platform:
-  - **Windows**: add the dependency to `vcpkg.json`
-  - **Linux**: rely on the system package.
+If you need to include a large cross-platform library, it should be found via `find_package` (exception is asmjit which is outdated on vcpkg :/).
 
-> **Note:** Qt is an exception on Windows, as it should be provided by a Qt installation.
+- Add it to `vcpkg.json`; be sure to specify platform restrictions if they are necessary.
+- Restrict versions to those available in the **latest Ubuntu** and **latest Fedora**.
+  - These are updated every 6 months; it should be a decent baseline for not requiring bundled packages.
 
-Dependencies should be provided in this fashion if a package is available for it on both **the latest Ubuntu LTS** (currently 26.04 "resolute") and **the latest Fedora release**.
+> **Note:** This excludes Qt; Qt should be provided by a Qt installation.
 
-Ensure that dependencies specific to a frontend and/or plugins are wrapped inside an `if()` block.
-
-> **Note:** the Windows GUI components are gated behind `MUPEN64RR_BUILD_WIN32`. 
+Ensure that dependencies specific to a frontend and/or certain plugins are wrapped inside an `if()` block.
 
 ```cmake
 # example: GLEW and SDL3 are specifically for the windows
 if (MUPEN64RR_BUILD_WIN32)
-  find_package(glew CONFIG REQUIRED) 
-  find_package(SDL3 CONFIG REQUIRED) 
+  find_package(glew CONFIG REQUIRED)
+  find_package(SDL3 CONFIG REQUIRED)
 endif()
 ```
 
@@ -115,14 +176,41 @@ add_subdirectory(argh)
 add_library(vendor::argh ALIAS argh)
 ```
 
+# Branching and Pull Requests
 
-# Branching
+### For contributors
 
-For contributors: PRs should target `main`. That's all you need to care about.
+- **Target branch:** All pull requests should target `main`.
+- **Branching:** Always branch from an up-to-date `origin/main` to avoid accidentally including commits from other branches:
+  ```bash
+  git fetch origin
+  git checkout -b <type>/<short-description> origin/main
+  ```
+  Recommended branch prefixes include `feat/`, `fix/`, `docs/`, `refactor/`, `chore/`, etc.
+- **Keeping your branch updated:** Rebase onto `origin/main` rather than creating merge commits:
+  ```bash
+  git fetch origin
+  git rebase origin/main
+  ```
+- **Checking your work:** Before opening a PR, verify that only your intended commits and changes are present:
+  ```bash
+  git log origin/main..HEAD
+  git diff origin/main...HEAD
+  ```
+- **AI-assisted contributions:** Follow the guidelines in `AGENTS.md` (attribution Git trailers, code reuse, clean comments).
 
-For maintainers:
+### Pull Request Guidelines
 
-Release branches are named `release/<version>` and created from `main`. 
+- **Title:** Adhere to Conventional Commits (e.g. `feat(VCR): ...` or `fix(Views.Win32): ...`), matching what will become the squash merge commit.
+- **Description:** Provide a clear overview:
+  - **Summary & Context:** What problem does this PR address and why?
+  - **Changes:** Bullet points of modified components or key logic.
+  - **Testing:** Describe how the changes were verified (Linux/Windows build, core tests, Lua test scripts).
+- **Checks:** Ensure CI passes (formatting, copyright headers, and tests).
+
+### For maintainers
+
+Release branches are named `release/<version>` and created from `main`.
 
 All development happens on `main`. We cherry-pick from `main` into release branches as needed and are free to rewrite history in release branches if necessary.
 
@@ -163,7 +251,7 @@ Failure to comply will fail the check-format workflow.
 
 Naming must abide by the [.clang-tidy](https://github.com/mupen64/mupen64-rr-lua/blob/master/.clang-tidy) file provided in the repository root, except for the `Views.Qt6` module, where they should follow Qt conventions.
 
-CMake targets must remain 
+CMake targets must remain valid C identifiers.
 
 # Merge/Release Checklist
 
@@ -179,13 +267,13 @@ Before merging a pull request into main or pushing out a release, verify that:
 
 # Shipping releases
 
-*Nightly releases*
+_Nightly releases_
 
 No work is necessary to ship a nightly release.
 
 It's automated in the [repack](https://github.com/mupen64/repack) repository.
 
-*Stable releases*
+_Stable releases_
 
 To create a stable release:
 

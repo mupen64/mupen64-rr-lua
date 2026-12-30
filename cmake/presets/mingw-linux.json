@@ -42,7 +42,19 @@
       "inherits": "mingw-linux-x64",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS": "$penv{CFLAGS}",
+        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS}"
+      }
+    },
+    {
+      "name": "mingw-linux-x64-release-with-symbols",
+      "description": "Linux: cross-build for MinGW 64-bit (x86_64, release with DWARF symbols)",
+
+      "inherits": "mingw-linux-x64-release",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "$penv{CFLAGS} -g",
+        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS} -g"
       }
     },
     {
@@ -64,7 +76,18 @@
       "inherits": "mingw-linux-x86",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release"
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS": "$penv{CFLAGS}",
+        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS}"
+      }
+    },
+    {
+      "name": "mingw-linux-x86-release-with-symbols",
+      "description": "Linux: cross-build for MinGW 32-bit (i686, release with DWARF symbols and frame pointers)",
+      "inherits": "mingw-linux-x86-release",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "$penv{CFLAGS} -g -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "$penv{CXXFLAGS} -g -fno-omit-frame-pointer"
       }
     }
   ]

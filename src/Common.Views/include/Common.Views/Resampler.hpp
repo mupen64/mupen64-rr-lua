@@ -16,7 +16,7 @@ struct SpeexResamplerState_;
 class Resampler
 {
   public:
-    bool process(std::span<const short> input, uint32_t source_rate, uint32_t output_rate, bool swap_channels);
+    bool process(std::span<const short> input, uint32_t source_rate, uint32_t output_rate);
     bool active() const { return static_cast<bool>(m_state); }
     std::span<short> output() { return m_output; }
 

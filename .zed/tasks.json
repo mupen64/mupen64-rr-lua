@@ -14,6 +14,13 @@
     "args": ["--preset", "mingw-linux-x86-release"],
   },
   {
+    "label": "configure release with symbols (mingw x86)",
+    "reveal": "no_focus",
+    "save": "all",
+    "command": "cmake",
+    "args": ["--preset", "mingw-linux-x86-release-with-symbols"],
+  },
+  {
     "label": "configure (mingw x64)",
     "reveal": "no_focus",
     "save": "all",
@@ -26,6 +33,13 @@
     "save": "all",
     "command": "cmake",
     "args": ["--preset", "mingw-linux-x64-release"],
+  },
+  {
+    "label": "configure release with symbols (mingw x64)",
+    "reveal": "no_focus",
+    "save": "all",
+    "command": "cmake",
+    "args": ["--preset", "mingw-linux-x64-release-with-symbols"],
   },
   {
     "label": "configure (linux native)",
@@ -42,10 +56,25 @@
     "args": ["--build", "build"],
   },
   {
-    "label": "test",
+    "label": "run with sampler (mingw)",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "command": "bash",
+    "args": [".zed/run-with-sampler.sh"],
+  },
+  {
+    "label": "test (minimal)",
     "reveal": "no_focus",
     "save": "all",
-    "command": "ctest",
-    "args": ["--test-dir", "build"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "command": "python3",
+    "args": [".zed/run-tests.py", "--minimal"],
+  },
+  {
+    "label": "test (full)",
+    "reveal": "no_focus",
+    "save": "all",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "command": "python3",
+    "args": [".zed/run-tests.py", "--full"],
   },
 ]
