@@ -84,9 +84,17 @@ void redirect_local_jumps(R4300::precomp_block &block)
     }
 }
 
-void finalize_code(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries)
+void emit_fin_block()
 {
-    auto *const dest = block.block;
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(enter_next_block));
+    call_reg64(x86::rax);
+    assembler().ud2();
+}
+
+void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries)
+{
+    const auto start = g_fragment.start;
     const auto end = start + static_cast<int32_t>(entries.size());
     const auto hot_start = static_cast<int32_t>(block.code_length);
     const auto hot_end = current_code_length();
@@ -96,7 +104,7 @@ void finalize_code(R4300::precomp_block &block, int32_t start, std::span<Registe
     begin_asmjit_block();
     auto &a = assembler();
     const auto coalesced_start = current_code_length();
-    emit_coalesced_entry_stubs(block, start, entries);
+    emit_coalesced_entry_stubs(block, entries);
     const auto coalesced_end = current_code_length();
 
     struct PendingMapEntry
@@ -124,7 +132,7 @@ void finalize_code(R4300::precomp_block &block, int32_t start, std::span<Registe
         const auto [it, inserted] = exits.emplace(jump.mi_addr, current_code_length());
         if (inserted)
         {
-            mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&dest[(jump.mi_addr - dest[0].addr) / 4]));
+            emit_set_pc(jump.mi_addr);
             mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(leave_block));
             call_reg64(x86::rax);
             a.ud2();
@@ -135,34 +143,34 @@ void finalize_code(R4300::precomp_block &block, int32_t start, std::span<Registe
     // Code can only be entered at any instruction once the registers that it expects have been loaded.
     for (int32_t i = start; i < end; ++i)
     {
-        auto &instr = dest[i];
+        const auto addr = static_cast<uint32_t>(g_fragment.instruction(i).addr);
+        const auto code_offset = g_fragment.code_offset(i);
+        auto &entry_point = block.entry_points[i];
         const auto &registers = entries[static_cast<size_t>(i - start)];
-        instr.entry_addr = instr.local_addr;
+        entry_point = code_offset;
         if (registers.empty() && !registers.cop1_checked) continue;
 
         const auto wrapper_start = current_code_length();
-        instr.entry_addr = static_cast<uint32_t>(wrapper_start);
+        entry_point = static_cast<uint32_t>(wrapper_start);
         if (registers.cop1_checked)
         {
             const auto usable = code_label();
             emit_cop1_usable_test();
             a.short_().jne(usable);
-            mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&instr));
+            emit_set_pc(addr);
             emit_jump_cop1_unusable();
             bind(usable);
         }
         emit_register_loads(registers);
-        patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(instr.local_addr)});
-        if (record_map)
-            wrapper_entries.push_back(
-                {wrapper_start, current_code_length() - wrapper_start, static_cast<uint32_t>(instr.addr)});
+        patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(code_offset)});
+        if (record_map) wrapper_entries.push_back({wrapper_start, current_code_length() - wrapper_start, addr});
     }
 
     // Revisit every jump in the block, since this fragment may have compiled the target of an older one.
     for (const auto &jump : jumps())
     {
-        const auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
-        patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target.entry_addr)});
+        const auto target = block.entry_points[(jump.mi_addr - block.start) / 4];
+        patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target)});
     }
     end_asmjit_block();
     for (const auto &patch : patches) patch_rel32(patch.disp_pos, patch.target);
@@ -179,9 +187,10 @@ void finalize_code(R4300::precomp_block &block, int32_t start, std::span<Registe
         instrs.reserve(static_cast<size_t>(std::max(0, end - start)));
         for (int32_t i = start; i < end; ++i)
         {
-            const auto loc = dest[i].local_addr;
+            const auto loc = g_fragment.code_offset(i);
             if (static_cast<int32_t>(loc) >= hot_start && static_cast<int32_t>(loc) < hot_end)
-                instrs.push_back({loc, static_cast<uint32_t>(dest[i].addr), dest[i].src});
+                instrs.push_back({loc, static_cast<uint32_t>(g_fragment.instruction(i).addr),
+                    static_cast<uint32_t>(g_fragment.source[i])});
         }
         std::sort(instrs.begin(), instrs.end(),
             [](const InstrRange &lhs, const InstrRange &rhs) { return lhs.local_addr < rhs.local_addr; });
@@ -358,6 +367,16 @@ void mov_m64_imm64(void *_m64, uintptr_t imm64)
 
     mov_reg64_imm64(x86::rax, imm64);
     a.mov(state_mem(_m64, 8), x86::rax);
+}
+
+void emit_set_pc(uint32_t addr)
+{
+    assembler().mov(state_mem(&current_instruction().addr, 4), addr);
+}
+
+void emit_set_pc(const x86::Gp &addr)
+{
+    assembler().mov(state_mem(&current_instruction().addr, 4), addr.r32());
 }
 
 void je_loop_body(uint32_t offset)

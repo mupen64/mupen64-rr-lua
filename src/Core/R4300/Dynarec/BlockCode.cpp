@@ -23,7 +23,9 @@
 #include <sys/mman.h>
 #endif
 
+#include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <span>
@@ -143,8 +145,24 @@ DynarecAssemblerScope::~DynarecAssemblerScope()
     *m_saved.inst_pointer = m_code;
 }
 
-void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused]] bool new_block)
+void reserve_entry_points(R4300::precomp_block &block, int32_t count)
 {
+    if (count <= block.entry_point_count) return;
+    auto *const entry_points =
+        static_cast<uint32_t *>(realloc(block.entry_points, static_cast<size_t>(count) * sizeof(uint32_t)));
+    if (!entry_points)
+    {
+        g_params->log_error(std::format("[Dynarec] Failed to allocate entry points for block {:#010x}", block.start));
+        std::abort();
+    }
+    std::fill(entry_points + block.entry_point_count, entry_points + count, 0);
+    block.entry_points = entry_points;
+    block.entry_point_count = count;
+}
+
+void init_block_code(R4300::precomp_block &block, int32_t length)
+{
+    reserve_entry_points(block, length + R4300::block_end_slots);
     if (!block.code)
     {
         block.code = Alloc::alloc_dynarec_code(R4300::CODE_BLOCK_SIZE);
@@ -167,10 +185,8 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     block.jumps_table = nullptr;
     init_assembler(nullptr, 0);
 
-    const auto stub_size = emit_not_compiled_stubs(block.block, length);
-    for (int32_t i = 0; i < length; ++i) block.block[i].local_addr = i * stub_size;
-
-    for (int32_t i = 0; i < length; ++i) block.block[i].entry_addr = block.block[i].local_addr;
+    emit_not_compiled_stubs(static_cast<uint32_t>(block.start), length);
+    for (int32_t i = 0; i < length; ++i) block.entry_points[i] = static_cast<uint32_t>(i * not_compiled_stub_size);
 
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
@@ -197,11 +213,11 @@ static void begin_block(R4300::precomp_block &block)
 }
 
 static void finish_block(
-    R4300::precomp_block &block, uint32_t addr, int32_t start, int32_t guest_slots, std::span<RegisterMap> entries)
+    R4300::precomp_block &block, uint32_t addr, int32_t guest_slots, std::span<RegisterMap> entries)
 {
     const auto previous_length = block.code_length;
     const auto body_end = current_code_length();
-    finalize_code(block, start, entries);
+    finalize_code(block, entries);
     clear_block_coalesced_counts();
     block.code_length = g_state.assembler.code_length;
     block.max_code_length = g_state.assembler.max_code_length;
@@ -214,9 +230,8 @@ static void finish_block(
 
 static void select_instruction(int32_t index)
 {
-    g_recomp.dst = &g_fragment.block->block[index];
+    g_recomp.dst = &g_fragment.instruction(index);
     g_recomp.src = static_cast<uint32_t>(g_fragment.source[index]);
-    if (perf_map_enabled()) g_recomp.dst->src = g_recomp.src;
 }
 
 static void emit_plan(const InstructionPlan &plan)
@@ -241,33 +256,55 @@ void emit_planned_instruction(int32_t index)
 // Emits an instruction that the block can be entered at.
 static void emit_entry(int32_t index, const InstructionPlan &plan)
 {
-    auto &instruction = g_fragment.block->block[index];
+    const auto &instruction = g_fragment.instruction(index);
     resolve_fallthrough(instruction.addr);
     select_instruction(index);
     enter_instruction(plan);
-    instruction.local_addr = current_code_length();
-    begin_coalesced_instruction(instruction);
+    g_fragment.code_offset(index) = static_cast<uint32_t>(current_code_length());
+    begin_coalesced_instruction(static_cast<uint32_t>(instruction.addr));
     emit_plan(plan);
 }
 
-static void emit_block_end(R4300::precomp_instr &instruction)
+static void emit_block_end(int32_t index)
 {
+    auto &instruction = g_fragment.instruction(index);
     resolve_fallthrough(instruction.addr);
     flush_registers();
     g_recomp.dst = &instruction;
-    instruction.local_addr = current_code_length();
+    g_fragment.code_offset(index) = static_cast<uint32_t>(current_code_length());
     emit_fin_block();
 }
 
-void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start,
-    std::span<const R4300::InstructionOpcode> opcodes, bool ends_block)
+// Decodes the instructions of the current fragment.
+static std::vector<R4300::InstructionOpcode> decode_fragment()
 {
-    const auto end = start + static_cast<int32_t>(opcodes.size());
+    const auto &block = *g_fragment.block;
+    // The delay slot of the last instruction and the ones that end the block follow the end.
+    const auto count = static_cast<size_t>(g_fragment.end - g_fragment.start + R4300::block_end_slots);
+    g_fragment.instructions.assign(count, {});
+    g_fragment.code_offsets.assign(count, 0);
+    const auto start_addr = static_cast<uint32_t>(block.start) + g_fragment.start * 4;
+    for (size_t i = 0; i < count; ++i) g_fragment.instructions[i].addr = start_addr + static_cast<uint32_t>(i) * 4;
+
+    std::vector<R4300::InstructionOpcode> opcodes;
+    opcodes.reserve(static_cast<size_t>(g_fragment.end - g_fragment.start));
+    for (int32_t i = g_fragment.start; i < g_fragment.end; ++i)
+    {
+        const auto word = static_cast<uint32_t>(g_fragment.source[i]);
+        opcodes.push_back(
+            R4300::prepare_instruction(g_fragment.instruction(i), word, block, g_fragment.source[i + 1] == 0));
+    }
+    return opcodes;
+}
+
+void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
+{
     begin_block(block);
     g_fragment.block = &block;
     g_fragment.source = source;
     g_fragment.start = start;
     g_fragment.end = end;
+    const auto opcodes = decode_fragment();
     analyze_block_coalesced_counts(source, block, start, end);
     plan_fragment(g_fragment, opcodes);
 
@@ -281,8 +318,9 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
     {
         const auto &plan = g_fragment.plan(i);
         // Runs already have an entry for every instruction inside of them.
-        const bool needs_copy = (plan.inline_slot || plan.expects_constants) &&
-                                !is_coalesced_interior_instruction(static_cast<uint32_t>(block.block[i].addr));
+        const bool needs_copy =
+            (plan.inline_slot || plan.expects_constants) &&
+            !is_coalesced_interior_instruction(static_cast<uint32_t>(g_fragment.instruction(i).addr));
         if (needs_copy) standalone_copies.push_back(i);
         if (plan.inline_slot) continue;
         if (!needs_copy) entries[static_cast<size_t>(i - start)] = plan.entry;
@@ -291,7 +329,7 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
 
     if (ends_block)
     {
-        for (int32_t i = 0; i < R4300::block_end_slots; ++i) emit_block_end(block.block[end + i]);
+        for (int32_t i = 0; i < R4300::block_end_slots; ++i) emit_block_end(end + i);
     }
     else
     {
@@ -300,23 +338,25 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
 
     for (const auto index : standalone_copies)
     {
-        const auto next = static_cast<uint32_t>(block.block[index].addr) + 4;
+        const auto next = static_cast<uint32_t>(g_fragment.instruction(index).addr) + 4;
         emit_entry(index, plan_standalone(g_fragment, index));
         flush_registers();
         emit_coalesced_run_entry(next);
         jmp(next);
     }
-    finish_block(block, static_cast<uint32_t>(block.start) + start * 4, start, end - start, entries);
+    finish_block(block, static_cast<uint32_t>(block.start) + start * 4, end - start, entries);
+    g_recomp = {};
+    g_fragment = {};
 }
 
 R4300::InstructionOpcode delay_slot_opcode()
 {
-    return g_fragment.plan(static_cast<int32_t>(g_recomp.dst - g_fragment.block->block) + 1).opcode;
+    return g_fragment.plan(g_fragment.index_of(*g_recomp.dst) + 1).opcode;
 }
 
 void compile_delay_slot()
 {
-    const auto index = static_cast<int32_t>(g_recomp.dst - g_fragment.block->block) + 1;
+    const auto index = g_fragment.index_of(*g_recomp.dst) + 1;
     // Jumps in delay slots get ignored.
     if (is_jump(g_fragment.plan(index).opcode))
         select_instruction(index);

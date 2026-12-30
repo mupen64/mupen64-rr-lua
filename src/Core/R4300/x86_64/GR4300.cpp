@@ -147,7 +147,6 @@ struct CoalescedCountRun
 
 struct CodegenInternal
 {
-    R4300::precomp_instr fake_instr{};
     uint64_t eax{};
     uint64_t ebx{};
     uint64_t ecx{};
@@ -174,8 +173,6 @@ struct CodegenInternal
         int32_t alignment{};
     };
     std::vector<FusedMemRun> fused_mem_runs;
-    uint32_t coalesced_run_start{};
-    uint32_t coalesced_run_end{};
     // Address that the last emitted branch continues at, unless the next instruction already is at that address.
     std::optional<uint32_t> pending_fallthrough;
     uint32_t loop_countdown_addr{};
@@ -256,20 +253,6 @@ const CoalescedCountRun *find_coalesced_run(uint32_t addr)
         if (addr >= run.start_addr && addr < run.end_addr) return &run;
     }
     return nullptr;
-}
-
-void run_coalesced_slow_path()
-{
-    const uint32_t start = g_codegeni.coalesced_run_start;
-    const uint32_t end = g_codegeni.coalesced_run_end;
-    while (!R4300::g_state.stop && R4300::g_state.PC->addr >= start && R4300::g_state.PC->addr < end)
-    {
-        R4300::g_state.PC->ops();
-    }
-    if (R4300::g_state.stop)
-        stop();
-    else
-        jump();
 }
 } // namespace
 
@@ -374,12 +357,12 @@ static void resolve_and_link_out()
     if (R4300::g_state.invalid_code[page] || R4300::g_state.invalid_code[alias_page]) return;
 
     const R4300::precomp_block *block = R4300::g_state.blocks[page];
-    if (!block || !block->block || !block->code) return;
+    if (!block || !block->code) return;
 
-    const R4300::precomp_instr &instr = block->block[(target & 0xFFF) >> 2];
-    if (instr.ops == R4300::NOTCOMPILED || instr.ops == R4300::NOTCOMPILED2) return;
+    const auto entry_point = block->entry_points[(target & 0xFFF) >> 2];
+    if (entry_point < not_compiled_stubs_size) return;
 
-    const unsigned char *resolved = block->code + instr.entry_addr;
+    const unsigned char *resolved = block->code + entry_point;
 
     unsigned char *patch_end = g_codegeni.link_request.patch_end;
     unsigned char *patch_addr = patch_end - 5;
@@ -408,21 +391,8 @@ static void resolve_and_link_out()
     g_codegeni.link_request.resolved_target = resolved;
 }
 
-static void enter_not_compiled()
+void emit_not_compiled_stubs(uint32_t start, int32_t count)
 {
-    const auto addr = static_cast<uint32_t>(R4300::g_state.PC->addr);
-    // Outdated blocks don't get any new code. Looking up the address replaces them.
-    if (R4300::g_state.invalid_code[addr >> 12] && !R4300::g_state.skip_jump)
-        R4300::jump_to(addr);
-    else
-        R4300::NOTCOMPILED();
-}
-
-int32_t emit_not_compiled_stubs(R4300::precomp_instr *first, int32_t count)
-{
-    if (count == 0) return 0;
-
-    constexpr int32_t stub_size = not_compiled_stub_size;
     begin_asmjit_block();
     auto &a = assembler();
     const auto dispatch = code_label();
@@ -437,15 +407,15 @@ int32_t emit_not_compiled_stubs(R4300::precomp_instr *first, int32_t count)
     a.pop(x86::rax);
     a.lea(x86::rcx, x86::ptr(first_return));
     a.sub(x86::eax, x86::ecx);
-    a.imul(x86::eax, x86::eax, static_cast<int32_t>(0xCCCCCCCDu * static_cast<uint32_t>(sizeof(R4300::precomp_instr))));
-    mov_reg64_imm64(x86::rcx, reinterpret_cast<uintptr_t>(first));
-    a.add(x86::rax, x86::rcx);
-    a.mov(state_mem(&R4300::g_state.PC, 8), x86::rax);
+    // Multiplies by the inverse of the stub size, which turns the offset of a stub into the one of its instruction.
+    static_assert(not_compiled_stub_size * 0xCCCCCCCDu == 1);
+    a.imul(x86::eax, x86::eax, static_cast<int32_t>(0xCCCCCCCDu * 4));
+    a.add(x86::eax, start);
+    emit_set_pc(x86::eax);
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(enter_not_compiled));
     call_reg64(x86::rax);
     a.ud2();
     end_asmjit_block();
-    return stub_size;
 }
 
 // Continues at an address after a branch. Has to be the last thing that the branch emits.
@@ -481,7 +451,7 @@ void emit_debug()
     a.mov(state_mem(&g_codegeni.esi, 8), x86::rsi);
     a.mov(state_mem(&g_codegeni.edi, 8), x86::rdi);
 
-    mov_m64_imm64((void *)(&R4300::g_state.PC), (uintptr_t)(g_recomp.dst));
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
     a.mov(state_mem(&R4300::g_state.vr_op, 4), (uintptr_t)(g_recomp.src));
     mov_reg64_imm64(x86::rax, (uintptr_t)debug);
     call_reg64(x86::rax);
@@ -496,21 +466,17 @@ void emit_debug()
     a.mov(x86::rdi, state_mem(&g_codegeni.edi, 8));
 }
 
-void emit_interpreter_call(uintptr_t addr, int32_t jump)
+void emit_interpreter_call(uintptr_t handler, int32_t jump)
 {
     auto &a = assembler();
     flush_registers();
-    if (jump) a.mov(state_mem(&R4300::g_state.dynarec_interp, 1), 1);
-    if (g_recomp.dst_block) mov_m64_imm64(&R4300::g_state.actual, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
-    mov_m64_imm64((void *)(&R4300::g_state.PC), (uintptr_t)(g_recomp.dst));
-    mov_reg64_imm64(x86::rax, addr);
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+    a.mov(state_mem(&g_state.runtime.interpreter_call.word, 4), g_recomp.src);
+    mov_m64_imm64(&g_state.runtime.interpreter_call.handler, handler);
+    if (jump) mov_m64_imm64(&g_state.runtime.block, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(jump ? run_interpreted_branch : run_interpreter_call));
     call_reg64(x86::rax);
-    if (jump)
-    {
-        a.mov(state_mem(&R4300::g_state.dynarec_interp, 1), 0);
-        mov_reg64_imm64(x86::rax, (uintptr_t)jump);
-        call_reg64(x86::rax);
-    }
+    if (jump) a.ud2();
 }
 
 static void emit_count_from(const x86::Gp &count)
@@ -589,6 +555,26 @@ static const CodegenInternal::FusedMemRun *find_fused_mem_run(uint32_t addr)
     return nullptr;
 }
 
+static void emit_interpret_run(const asmjit::Label &header)
+{
+    auto &a = assembler();
+    a.lea(x86::rcx, x86::ptr(header));
+    a.mov(state_mem(&g_state.runtime.run, 8), x86::rcx);
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(interpret_run));
+    call_reg64(x86::rax);
+    a.ud2();
+}
+
+static void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uint32_t end_addr)
+{
+    auto &a = assembler();
+    bind(label);
+    const RunHeader header{g_fragment.block, start_addr, end_addr};
+    a.embed(&header, sizeof(header));
+    const auto *const words = g_fragment.source + (start_addr - static_cast<uint32_t>(g_fragment.block->start)) / 4;
+    a.embed(words, end_addr - start_addr);
+}
+
 static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const x86::Gp &base)
 {
     auto &a = assembler();
@@ -605,12 +591,10 @@ static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const 
     {
         const SlowPath path{slow};
         write_back_registers_for_call();
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
-        a.mov(state_mem(&g_codegeni.coalesced_run_start, 4), run.start_addr);
-        a.mov(state_mem(&g_codegeni.coalesced_run_end, 4), run.end_addr);
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(run_coalesced_slow_path));
-        call_reg64(x86::rax);
-        a.ud2();
+        emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+        const auto header = code_label();
+        emit_interpret_run(header);
+        emit_run_header(header, run.start_addr, run.end_addr);
     }
 }
 
@@ -634,7 +618,7 @@ void analyze_block_coalesced_counts(
     const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end)
 {
     clear_block_coalesced_counts();
-    if (!g_params->cfg->is_compiled_jump_enabled || !source || !block.block) return;
+    if (!g_params->cfg->is_compiled_jump_enabled || !source) return;
 
     // Mapped code and DMEM.
     if (block.start < 0x80000000 || block.start >= 0xc0000000 || block.start == 0xa4000000) return;
@@ -826,11 +810,11 @@ void analyze_block_coalesced_counts(
     }
 }
 
-void begin_coalesced_instruction(R4300::precomp_instr &instruction)
+void begin_coalesced_instruction(uint32_t addr)
 {
     auto &a = assembler();
-    g_codegeni.active_run = find_coalesced_run(instruction.addr);
-    if (!g_codegeni.active_run || instruction.addr != g_codegeni.active_run->start_addr) return;
+    g_codegeni.active_run = find_coalesced_run(addr);
+    if (!g_codegeni.active_run || addr != g_codegeni.active_run->start_addr) return;
 
     const auto &run = *g_codegeni.active_run;
     const uint32_t total_delta = (run.end_addr - run.start_addr) >> 1;
@@ -848,12 +832,10 @@ void begin_coalesced_instruction(R4300::precomp_instr &instruction)
     {
         const SlowPath path{slow};
         write_back_registers_for_call();
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&instruction));
-        a.mov(state_mem(&g_codegeni.coalesced_run_start, 4), run.start_addr);
-        a.mov(state_mem(&g_codegeni.coalesced_run_end, 4), run.end_addr);
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(run_coalesced_slow_path));
-        call_reg64(x86::rax);
-        a.ud2();
+        emit_set_pc(addr);
+        const auto header = code_label();
+        emit_interpret_run(header);
+        emit_run_header(header, run.start_addr, run.end_addr);
     }
 }
 
@@ -884,25 +866,21 @@ bool is_coalesced_interior_instruction(uint32_t addr)
     return false;
 }
 
-void emit_coalesced_entry_stubs(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries)
+void emit_coalesced_entry_stubs(const R4300::precomp_block &block, std::span<RegisterMap> entries)
 {
-    auto &a = assembler();
     auto emit_range = [&](uint32_t start_addr, uint32_t end_addr) {
+        const auto header = code_label();
         const auto start_idx = static_cast<int32_t>((start_addr - block.start) / 4);
         const auto end_idx = static_cast<int32_t>((end_addr - block.start) / 4);
         for (int32_t idx = start_idx + 1; idx < end_idx; ++idx)
         {
-            auto &instr = block.block[idx];
             // The slow path loads what it needs on its own.
-            entries[static_cast<size_t>(idx - start)] = {};
-            instr.local_addr = current_code_length();
-            mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&instr));
-            a.mov(state_mem(&g_codegeni.coalesced_run_start, 4), start_addr);
-            a.mov(state_mem(&g_codegeni.coalesced_run_end, 4), end_addr);
-            mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(run_coalesced_slow_path));
-            call_reg64(x86::rax);
-            a.ud2();
+            entries[static_cast<size_t>(idx - g_fragment.start)] = {};
+            g_fragment.code_offset(idx) = static_cast<uint32_t>(current_code_length());
+            emit_set_pc(static_cast<uint32_t>(g_fragment.instruction(idx).addr));
+            emit_interpret_run(header);
         }
+        emit_run_header(header, start_addr, end_addr);
     };
     for (const auto &run : g_codegeni.coalesced_runs) emit_range(run.start_addr, run.end_addr);
     for (const auto &run : g_codegeni.fused_mem_runs) emit_range(run.start_addr, run.end_addr);
@@ -938,7 +916,7 @@ void emit_reserved()
     emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::RESERVED), 0);
 }
 
-void emit_check_interrupt(uintptr_t instr_structure)
+void emit_check_interrupt(uint32_t addr)
 {
     auto &a = assembler();
     a.mov(x86::eax, state_mem(&R4300::g_state.next_interrupt, 4));
@@ -946,7 +924,7 @@ void emit_check_interrupt(uintptr_t instr_structure)
     const auto slow = code_label();
     a.jbe(slow);
     const SlowPath path{slow};
-    mov_m64_imm64((void *)(&R4300::g_state.PC), instr_structure);
+    emit_set_pc(addr);
     mov_reg64_imm64(x86::rax, (uintptr_t)Interrupt::gen_interrupt);
     call_reg64(x86::rax);
 }
@@ -960,20 +938,19 @@ static void emit_check_interrupt_out(uint32_t addr)
     const auto slow = code_label();
     a.jae(slow);
     const SlowPath path{slow};
-    a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), addr);
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+    emit_set_pc(addr);
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
     call_reg64(x86::rax);
 }
 
-// RCX points to the instruction and RDX points to the block.
-static void emit_jump_to_slot()
+// RDX points to the block and EBX has an address in its page. Leaves the offset of the entry point in EAX.
+static void emit_load_entry_point()
 {
     auto &a = assembler();
-    a.mov(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
-    a.mov(x86::edx, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(R4300::precomp_instr, entry_addr)), 4));
-    a.add(x86::rax, x86::rdx);
-    a.jmp(x86::rax);
+    mov_reg32_reg32(x86::rax, x86::rbx);
+    a.and_(x86::eax, static_cast<int32_t>(0xFFC));
+    a.add(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, entry_points), 8));
+    a.mov(x86::eax, x86::ptr(x86::rax, 0, 4));
 }
 
 static void emit_dispatch_interrupt_check()
@@ -985,8 +962,7 @@ static void emit_dispatch_interrupt_check()
     const auto slow = code_label();
     a.jbe(slow);
     const SlowPath path{slow};
-    a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+    emit_set_pc(x86::ebx);
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
     call_reg64(x86::rax);
 }
@@ -1068,25 +1044,11 @@ static JumpDispatcher build_jump_dispatcher()
     a.test(x86::rdx, x86::rdx);
     a.je(fallback_entry);
 
-    a.mov(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, block), 8));
-    a.test(x86::rax, x86::rax);
-    a.je(fallback_entry);
-
-    mov_reg32_reg32(x86::rcx, x86::rbx);
-    a.and_(x86::ecx, static_cast<int32_t>(0xFFF));
-    a.shr(x86::ecx, 2);
-    a.imul(x86::ecx, x86::ecx, static_cast<int32_t>(sizeof(R4300::precomp_instr)));
-    a.add(x86::rcx, x86::rax);
-    a.mov(x86::rax, x86::ptr(x86::rcx, offsetof(R4300::precomp_instr, ops), 8));
-    mov_reg64_imm64(x86::r11, reinterpret_cast<uintptr_t>(R4300::NOTCOMPILED));
-    a.cmp(x86::rax, x86::r11);
-    a.je(fallback_entry);
-    mov_reg64_imm64(x86::r11, reinterpret_cast<uintptr_t>(R4300::NOTCOMPILED2));
-    a.cmp(x86::rax, x86::r11);
-    a.je(fallback_entry);
-
+    // Blocks without any code count as invalid, so this one has entry points.
+    emit_load_entry_point();
+    a.cmp(x86::eax, not_compiled_stubs_size);
+    a.jb(fallback_entry);
     a.mov(x86::r10, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
-    a.mov(x86::eax, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(R4300::precomp_instr, entry_addr)), 4));
     a.add(x86::r10, x86::rax);
 
     emit_jump_cache_offset(x86::rax, x86::rcx);
@@ -1124,7 +1086,7 @@ static JumpDispatcher build_jump_dispatcher()
 
     const auto fallback = current_code_length();
     a.mov(state_mem(&R4300::g_state.jump_to_address, 4), x86::ebx);
-    a.mov(state_mem(&R4300::g_state.PC, 8), x86::r14);
+    emit_set_pc(x86::r14);
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(R4300::jump_to_func));
     call_reg64(x86::rax);
     a.mov(x86::eax, state_mem(&R4300::Count(), 4));
@@ -1157,7 +1119,7 @@ static void emit_dispatch_jump(bool check_interrupt)
     const auto *entry = check_interrupt ? dispatcher->immediate : dispatcher->after_interrupt;
     if (entry)
     {
-        mov_reg64_imm64(x86::r14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+        a.mov(x86::r14d, static_cast<uint32_t>(g_recomp.dst->addr) + 4);
         const auto continuation = code_label();
         a.lea(x86::r13, x86::ptr(continuation));
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(entry));
@@ -1168,7 +1130,7 @@ static void emit_dispatch_jump(bool check_interrupt)
 
     if (check_interrupt) emit_dispatch_interrupt_check();
     a.mov(state_mem(&R4300::g_state.jump_to_address, 4), x86::ebx);
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(R4300::jump_to_func));
     call_reg64(x86::rax);
 }
@@ -1216,8 +1178,7 @@ void emit_register_jump(bool returns_via_ra)
     a.jbe(interrupt_slow);
     {
         const SlowPath path{interrupt_slow};
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::ebx);
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+        emit_set_pc(x86::ebx);
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
         call_reg64(x86::rax);
     }
@@ -1235,14 +1196,10 @@ void emit_register_jump(bool returns_via_ra)
         a.short_().jne(cross_page);
 
         // Same-page jumps can index the originating block directly.
-        mov_reg32_reg32(x86::rcx, x86::rbx);
-        a.and_(x86::ecx, static_cast<int32_t>(0xFFF));
-        a.shr(x86::ecx, 2);
-        a.imul(x86::ecx, x86::ecx, static_cast<int32_t>(sizeof(R4300::precomp_instr)));
-        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(g_recomp.dst_block->block));
-        a.add(x86::rcx, x86::rax);
         mov_reg64_imm64(x86::rdx, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
-        emit_jump_to_slot();
+        emit_load_entry_point();
+        a.add(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
+        a.jmp(x86::rax);
     }
 
     bind(cross_page);
@@ -1298,7 +1255,7 @@ static void emit_jump_out_to(uint32_t target)
     const auto trampoline = code_label();
     a.pop(x86::r13);
     a.mov(x86::ebx, target);
-    mov_reg64_imm64(x86::r14, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+    a.mov(x86::r14d, static_cast<uint32_t>(g_recomp.dst->addr) + 4);
     a.lea(x86::r9, x86::ptr(trampoline));
     a.jmp(state_mem(&dispatcher->link_out, 8));
 
@@ -1315,8 +1272,7 @@ void emit_check_interrupt_reg() // addr is in EAX
     a.cmp(x86::ebx, state_mem(&R4300::Count(), 4));
     const auto skip = code_label();
     a.short_().ja(skip);
-    a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::eax);
-    mov_m64_imm64((void *)(&R4300::g_state.PC), (uintptr_t)(&g_codegeni.fake_instr));
+    emit_set_pc(x86::eax);
     mov_reg64_imm64(x86::rax, (uintptr_t)Interrupt::gen_interrupt);
     call_reg64(x86::rax);
     bind(skip);
@@ -1512,8 +1468,7 @@ static void emit_selected_exit(uint32_t taken, uint32_t fallthrough, const x86::
     a.jae(slow);
     {
         const SlowPath path{slow};
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::r12d);
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
+        emit_set_pc(x86::r12d);
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
         call_reg64(x86::rax);
         reload_registers_after_call();
@@ -1724,7 +1679,6 @@ struct LoopExit
 
 static void emit_gen_interrupt()
 {
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&g_codegeni.fake_instr));
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(Interrupt::gen_interrupt));
     call_reg64(x86::rax);
 }
@@ -1749,7 +1703,7 @@ static void emit_loop_interrupt_check(const LoopExit &loop)
     }
     write_back_registers_for_call();
     if (loop.annul) bind(deliver);
-    a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), x86::r12d);
+    emit_set_pc(x86::r12d);
     emit_gen_interrupt();
     reload_registers_after_call();
     a.mov(x86::r8d, state_mem(&R4300::Count(), 4));
@@ -1759,7 +1713,7 @@ static void emit_loop_exit(const LoopExit &loop)
 {
     emit_loop_interrupt_check(loop);
     emit_compare_destination(loop.taken, loop.fallthrough);
-    je_loop_body(g_fragment.block->block[loop.first].local_addr);
+    je_loop_body(g_fragment.code_offset(loop.first));
     // Only fallthrough reaches here.
     if (loop.annul) set_current_registers({});
     clean_registers();
@@ -1808,7 +1762,7 @@ static void emit_loop_exit_with_countdown(const LoopExit &loop)
     a.sub(x86::r12d, x86::r8d);
     a.ja(loop_fast);
     bind(loop_slow);
-    jmp_loop_body(g_fragment.block->block[loop.first].local_addr);
+    jmp_loop_body(g_fragment.code_offset(loop.first));
 
     bind(fallthrough);
     if (loop.annul) set_current_registers({});
@@ -1822,7 +1776,7 @@ static void emit_loop_exit_with_countdown(const LoopExit &loop)
     g_codegeni.loop_countdown_addr = loop.taken;
     for (int32_t i = loop.first; i < loop.branch; ++i) emit_planned_instruction(i);
 
-    g_recomp.dst = &g_fragment.block->block[loop.branch];
+    g_recomp.dst = &g_fragment.instruction(loop.branch);
     g_recomp.src = static_cast<uint32_t>(g_fragment.source[loop.branch]);
     enter_instruction(branch_plan);
     begin_operands(branch_plan);
@@ -1842,7 +1796,7 @@ static void emit_loop_exit_with_countdown(const LoopExit &loop)
         emit_count_from_countdown(0);
         a.mov(state_mem(&R4300::g_state.last_addr, 4), loop.taken);
         write_back_registers_for_call();
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), loop.taken);
+        emit_set_pc(loop.taken);
         emit_gen_interrupt();
         reload_registers_after_call();
         a.mov(x86::r12d, state_mem(&R4300::g_state.next_interrupt, 4));
@@ -1863,7 +1817,7 @@ static void emit_loop_exit_with_countdown(const LoopExit &loop)
     a.jae(exit_interrupt);
     {
         const SlowPath path{exit_interrupt};
-        a.mov(state_mem(&g_codegeni.fake_instr.addr, 4), loop.fallthrough);
+        emit_set_pc(loop.fallthrough);
         emit_gen_interrupt();
         reload_registers_after_call();
     }
@@ -2009,7 +1963,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
 
     emit_flagged_delay_slot();
 
-    const auto branch_index = static_cast<int32_t>(branch - g_fragment.block->block);
+    const auto branch_index = g_fragment.index_of(*branch);
     const auto &slot_plan = g_fragment.plan(branch_index + 1);
     if (slot_plan.loop_linked)
     {
@@ -2338,7 +2292,7 @@ static void emit_address_error_slow_path(bool is_store)
 {
     write_back_registers_for_call();
     emit_call_sync_before();
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
     assembler().mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
     mov_reg64_imm64(
         x86::rax, reinterpret_cast<uintptr_t>(is_store ? raise_address_error_store : raise_address_error_load));
@@ -2504,7 +2458,7 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
             handlers, base, g_recomp.dst->f.i.immediate, size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
-        mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
+        emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         mov_m64_imm64(&R4300::g_state.rdword, reinterpret_cast<uintptr_t>(load_dst));
         emit_memory_handler_call(handlers);
@@ -2621,7 +2575,7 @@ static void emit_integer_store(MemorySize size)
             a.mov(state_mem(&R4300::g_state.dword, 8), value);
             break;
         }
-        mov_m64_imm64(&R4300::g_state.PC, (uintptr_t)(g_recomp.dst + 1));
+        emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
         emit_memory_handler_call(handlers);
         reload_registers_after_call();
         emit_call_sync_after();
@@ -2697,7 +2651,7 @@ void emit_slow_path_call(uintptr_t function)
 {
     write_back_registers_for_call();
     emit_call_sync_before();
-    mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst));
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
     mov_reg64_imm64(x86::rax, function);
     call_reg64(x86::rax);
     reload_registers_after_call();
@@ -2805,7 +2759,7 @@ static void emit_fp_load(bool is_double)
             handlers, base, g_recomp.dst->f.lf.offset, size, false, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+        emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         if (is_double)
         {
@@ -2885,7 +2839,7 @@ static void emit_fp_store(bool is_double)
             handlers, base, g_recomp.dst->f.lf.offset, size, true, path.continuation(), addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
-        mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(g_recomp.dst + 1));
+        emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
         a.mov(x86::r10, state_mem(fpr_slot, 8));
         if (is_double)

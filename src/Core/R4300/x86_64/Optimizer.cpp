@@ -114,7 +114,7 @@ std::vector<bool> find_branch_targets(const Fragment &fragment)
     {
         const auto branch = fragment.plans[static_cast<size_t>(i)].branch;
         if (branch != BranchType::Local && branch != BranchType::LocalLikely) continue;
-        const int32_t target = i + 1 + fragment.block->block[fragment.start + i].f.i.immediate;
+        const int32_t target = i + 1 + fragment.instruction(fragment.start + i).f.i.immediate;
         if (target >= 0 && target < count) targets[static_cast<size_t>(target)] = true;
     }
     return targets;
@@ -145,7 +145,7 @@ void fold_constants(Fragment &fragment)
         if (writes && !(reads & ~known))
         {
             const auto get = [&](GuestValue value) { return value == value_none ? 0 : constants[value]; };
-            plan.constant = evaluate(plan.opcode, fragment.block->block[fragment.start + static_cast<int32_t>(i)],
+            plan.constant = evaluate(plan.opcode, fragment.instruction(fragment.start + static_cast<int32_t>(i)),
                 get(operands.reads[0]), get(operands.reads[1]));
         }
         known &= ~writes;

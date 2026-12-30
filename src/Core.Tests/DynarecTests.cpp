@@ -481,6 +481,22 @@ enum class ExecEngine
     Dynarec,
 };
 
+// Finds the code of an instruction, skipping the wrapper that loads its registers if there's one. Wrappers end with a
+// jump back to that code, and are followed by either the next one or the end of the code.
+uint32_t find_body(const Core::R4300::precomp_block &block, uint32_t index)
+{
+    constexpr uint32_t jump_size = 5;
+    const uint32_t entry = block.entry_points[index];
+    uint32_t end = block.code_length;
+    for (int32_t i = 0; i < block.entry_point_count; ++i)
+        if (block.entry_points[i] > entry) end = std::min(end, block.entry_points[i]);
+    if (end < entry + jump_size || block.code[end - jump_size] != 0xE9) return entry;
+    int32_t displacement;
+    std::memcpy(&displacement, block.code + end - sizeof(displacement), sizeof(displacement));
+    const auto target = end + static_cast<uint32_t>(displacement);
+    return target < entry ? target : entry;
+}
+
 struct DynarecTestConfig
 {
     uint32_t inspect_wrapper_at{};
@@ -618,22 +634,28 @@ struct CoreTestEnv
             Core::R4300::init_blocks();
             Core::R4300::g_state.last_addr = 0xa4000040;
             Core::Dynarec::start();
+            for (const auto &sec : sections)
+            {
+                // Decoded instructions only exist while compiling or interpreting them.
+                const auto *block = Core::R4300::g_state.blocks[sec.addr >> 12];
+                REQUIRE((!block || !block->block));
+            }
             if (tcfg.inspect_wrapper_at)
             {
                 auto *block = Core::R4300::g_state.blocks[tcfg.inspect_wrapper_at >> 12];
                 REQUIRE(block);
-                const auto &instr = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4];
-                REQUIRE(instr.entry_addr != instr.local_addr);
+                const auto index = (tcfg.inspect_wrapper_at & 0xFFF) / 4;
+                REQUIRE(find_body(*block, index) != block->entry_points[index]);
             }
             if (tcfg.capture_code_at)
             {
                 auto *block = Core::R4300::g_state.blocks[tcfg.capture_code_at >> 12];
                 REQUIRE(block);
-                const auto offset = block->block[(tcfg.capture_code_at & 0xFFF) / 4].local_addr;
-                const auto end = block->block[((tcfg.capture_code_at & 0xFFF) + 8) / 4].local_addr;
+                const auto offset = find_body(*block, (tcfg.capture_code_at & 0xFFF) / 4);
+                const auto end = find_body(*block, ((tcfg.capture_code_at & 0xFFF) + 8) / 4);
                 if (tcfg.inspect_wrapper_at)
                 {
-                    const auto body = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].local_addr;
+                    const auto body = find_body(*block, (tcfg.inspect_wrapper_at & 0xFFF) / 4);
                     snap.wrapper_body_offset = static_cast<int32_t>(body) - static_cast<int32_t>(offset);
                 }
                 REQUIRE(offset < end);
@@ -2316,7 +2338,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, wrapped en
 
         std::vector<uint32_t> driver = {
             LUI(8, 0x8001),
-            // Compile KSEG1 alias page first (via JR) so blocks[0xA0003]->block[0].ops != NOTCOMPILED.
+            // Compile KSEG1 alias page first (via JR) so that is_compiled_from(0xA0003000) is true.
             LUI(9, 0xA000),
             ORI(9, 9, 0x3000),
             JALR(31, 9),
@@ -3457,7 +3479,7 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
 
     auto *blk = Core::R4300::g_state.blocks[kEntryAddr >> 12];
     REQUIRE(blk != nullptr);
-    const auto entry_off = blk->block[3].local_addr;
+    const auto entry_off = find_body(*blk, 3);
     // Expect:
     //   45 8b 87 ... (mov r8d, [Count()])
     //   45 8b 8f ... (mov r9d, [next_interrupt])
@@ -4214,6 +4236,61 @@ TEST_CASE("x64 dynarec can enter optimized code at any instruction", "[dynarec][
     cfg.rdram_check_words = (length + 1) * 16;
     cfg.check_count_vs_interp = !likely;
     env.verify_equivalent({{kEntryAddr, code}}, cfg);
+}
+
+TEST_CASE("x64 dynarec interprets runs like it has compiled them", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    const uint32_t patched = ADDIU(10, 10, 64);
+    std::vector<uint32_t> code = {
+        LUI(9, static_cast<uint16_t>(patched >> 16)),
+        ORI(9, 9, static_cast<uint16_t>(patched & 0xFFFF)),
+        LUI(8, static_cast<uint16_t>(kEntryAddr >> 16)),
+        ORI(8, 8, static_cast<uint16_t>(kEntryAddr & 0xFFFF)),
+        BNE(0, 0, 9),     // 4: A run can only start behind a branch.
+        NOP(),            // 5
+        ADDIU(10, 10, 1), // 6: The run starts here.
+        BNE(0, 0, 6),     // 7
+        ADDIU(10, 10, 2), // 8: Gets changed, but the current block keeps running the old code.
+        BNE(0, 0, 4),     // 9
+        ADDIU(10, 10, 4), // 10
+        BNE(11, 0, 2),    // 11: Leaves after the second time.
+        ADDIU(11, 11, 1), // 12
+        BEQ(0, 0, -7),    // 13: Enters the middle of the run, which gets interpreted.
+        SW(9, 8 * 4, 8),  // 14
+    };
+    append_halt(code, kEntryAddr);
+    // Keeps the block from continuing in the next page, which would make it notice the change.
+    code.insert(code.end(), {JR(31), NOP()});
+    const auto ref = env.run_once({{kEntryAddr, code}}, {}, ExecEngine::CachedInterp);
+    const auto dyna = env.run_once({{kEntryAddr, code}}, {}, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, ref, true);
+    CHECK(dyna.reg[10] == 1 + 2 + 4 + 2 + 4);
+}
+
+TEST_CASE("x64 dynarec runs branches whose delay slot is in the next page", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80005FF8;
+    std::vector<uint32_t> code = {
+        ADDIU(20, 0, 3),
+        JAL_OP(function),
+        NOP(),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -4),
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+    for (const auto branch : {JR(31), BEQ(0, 0, 2), BNEL(0, 0, 2), BEQL(0, 0, 2)})
+    {
+        CAPTURE(branch);
+        const std::vector<uint32_t> callee = {
+            ADDIU(8, 8, 1), branch, ADDIU(8, 8, 16), ADDIU(8, 8, 256), JR(31), ADDIU(8, 8, 4096)};
+        DynarecTestConfig cfg;
+        const auto ref = env.run_once({{kEntryAddr, code}, {function, callee}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}, {function, callee}}, cfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(dyna, ref, false);
+    }
 }
 
 #endif

@@ -21,7 +21,7 @@ void BLTZ()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs < 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs < 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -62,7 +62,7 @@ void BGEZ()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs >= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs >= 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -104,7 +104,7 @@ void BLTZL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
         g_state.PC += 2;
@@ -153,7 +153,7 @@ void BGEZL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
         g_state.PC += 2;
@@ -202,7 +202,7 @@ void BLTZAL()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs < 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs < 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -245,7 +245,7 @@ void BGEZAL()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs >= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs >= 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -290,7 +290,7 @@ void BLTZALL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
         g_state.PC += 2;
@@ -343,7 +343,7 @@ void BGEZALL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
         g_state.PC += 2;

@@ -7,10 +7,13 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace Core::R4300
 {
 struct precomp_block;
+struct precomp_instr;
+enum class InstructionOpcode : uint16_t;
 
 struct Fragment
 {
@@ -28,9 +31,24 @@ bool is_local_address(const precomp_block &block, uint32_t addr);
 /** Marks the code of a page as outdated, along with the blocks that run into the page. */
 void invalidate_page(uint32_t page);
 precomp_block &get_or_create_block(uint32_t addr);
+/** Returns whether code has been compiled from an address, whose page needs to have a valid block. */
+bool is_compiled_from(uint32_t addr);
 void init_blocks();
 void free_blocks();
 void init_block(precomp_block &block);
+/** Decodes an instruction of a block, and picks its handler. Its address has to be set already. */
+InstructionOpcode prepare_instruction(
+    precomp_instr &instruction, uint32_t word, const precomp_block &block, bool delay_slot_nop);
 void prepare_block(int32_t *source, precomp_block *block, uint32_t addr);
 void recompile(uint32_t addr);
+
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+/** Reads the instruction at an address, which raises a TLB exception and returns nothing if it isn't mapped. */
+std::optional<uint32_t> fetch_instruction(uint32_t addr);
+/**
+ * Decodes an instruction for running it on its own. Its address has to be set already. Without a block, branches use
+ * the handlers that look up their target.
+ */
+void decode_detached(precomp_instr &instruction, uint32_t word, const precomp_block *block = nullptr);
+#endif
 } // namespace Core::R4300

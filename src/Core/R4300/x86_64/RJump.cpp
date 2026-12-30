@@ -33,12 +33,13 @@ namespace x86 = asmjit::x86;
 
 namespace
 {
+// Both the code and the entry points of the block can still move before resuming.
 struct ResumeTarget
 {
-    unsigned char *const *code;
-    const uint32_t *offset;
+    const R4300::precomp_block *block;
+    uint32_t index;
 };
-static_assert(offsetof(ResumeTarget, offset) == 8);
+static_assert(offsetof(ResumeTarget, index) == 8);
 
 struct RJumpInternal
 {
@@ -59,52 +60,25 @@ struct RJumpInternal
 RJumpInternal g_rjumpi;
 } // namespace
 
-// Returns the block of an instruction that lies in a later page than the start of its block.
-static R4300::precomp_block *find_block_running_into_page(const R4300::precomp_instr *instruction)
+void resume_at(const R4300::precomp_block &block, uint32_t index)
 {
-    const auto page = static_cast<uint32_t>(instruction->addr) >> 12;
-    constexpr uint32_t max_pages = (R4300::max_block_slots + R4300::page_slots - 1) / R4300::page_slots;
-    for (uint32_t i = 1; i < max_pages && i <= page; ++i)
-    {
-        auto *block = R4300::g_state.blocks[page - i];
-        if (!block || !block->block || block->code_end <= block->end) continue;
-        const auto slots = static_cast<int32_t>((block->code_end - block->start) / 4) + R4300::block_end_slots;
-        if (instruction >= block->block + R4300::page_slots && instruction < block->block + slots) return block;
-    }
-    return nullptr;
+    g_state.runtime.run = nullptr;
+    g_state.runtime.block = nullptr;
+    // An invalidated block has a stub for every instruction that isn't compiled, which looks up the address again.
+    g_rjumpi.resume_target.block = &block;
+    g_rjumpi.resume_target.index = index;
+    *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
 void jump()
 {
-    // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
-    // whose ->entry_addr describes the OLD layout. Pairing a stale entry_addr with the CURRENT
-    // block->code overruns into non-executable memory (DEP fault).
-    // Re-derive the instr from the current block so code/entry_addr are both from the live
-    // compilation (mirrors jump_to_func). A freshly-invalidated block yields a
-    // NOTCOMPILED stub, which triggers compilation for the selected instruction.
-    R4300::precomp_block *block = R4300::g_state.blocks[R4300::g_state.PC->addr >> 12];
-    R4300::precomp_instr *cur;
-    if (auto *other = find_block_running_into_page(R4300::g_state.PC))
-    {
-        block = other;
-        cur = R4300::g_state.PC;
-    }
-    else if (!block || !block->block)
-    {
-        // Page has no live block: nothing to re-derive from, and no newer compilation means PC
-        // can't be stale here. Fall back to the pair x86 uses (see x86/RJump.cpp). Keep going
-        // through the thunk below -- its `add rsp,8` balances the generated caller's `push r11`.
-        block = R4300::g_state.actual;
-        cur = R4300::g_state.PC;
-    }
+    const auto addr = static_cast<uint32_t>(R4300::g_state.PC->addr);
+    const auto *block = R4300::g_state.blocks[addr >> 12];
+    if (block && block->code)
+        resume_at(*block, (addr & 0xFFF) / 4);
     else
-    {
-        cur = block->block + ((R4300::g_state.PC->addr - block->start) >> 2);
-    }
-
-    g_rjumpi.resume_target.code = &block->code;
-    g_rjumpi.resume_target.offset = &cur->entry_addr;
-    *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
+        // This comes back here once the block exists.
+        R4300::jump_to(addr);
 }
 
 // dynarec_stop() jumps out of recompiled code back to dynarec_start() over the intervening JIT/C frames.
@@ -160,18 +134,18 @@ static void emit_enter(x86::Assembler &a)
 }
 
 /// Emits the thunk that helpers return through after jump() has filled RJumpInternal::resume_target.
-/// Drops the caller's saved R11 and jumps to `*code + *offset`.
+/// Drops the caller's saved R11 and enters the block at the instruction with that index.
 static void emit_jump_thunk(x86::Assembler &a)
 {
     a.add(x86::rsp, 8);
     a.mov(x86::r11, reinterpret_cast<uintptr_t>(&g_rjumpi.resume_target));
-    a.mov(x86::r10, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, offset)));
-    a.mov(x86::r11, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, code)));
-    // Follow the code pointer of the block to the live buffer.
-    a.mov(x86::r11, x86::qword_ptr(x86::r11));
+    a.mov(x86::r10d, x86::dword_ptr(x86::r11, offsetof(ResumeTarget, index)));
+    a.mov(x86::r11, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, block)));
+    a.shl(x86::r10, 2);
+    a.add(x86::r10, x86::qword_ptr(x86::r11, offsetof(R4300::precomp_block, entry_points)));
     a.mov(x86::r10d, x86::dword_ptr(x86::r10));
-    a.add(x86::r11, x86::r10);
-    a.jmp(x86::r11);
+    a.add(x86::r10, x86::qword_ptr(x86::r11, offsetof(R4300::precomp_block, code)));
+    a.jmp(x86::r10);
 }
 
 static void build_enter()
@@ -204,7 +178,12 @@ static void build_enter()
 
 void start()
 {
-    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->entry_addr);
+    // Can still be set if the last run has been stopped while interpreting.
+    g_state.runtime.run = nullptr;
+    g_state.runtime.block = nullptr;
+    const auto addr = static_cast<uint32_t>(current_instruction().addr);
+    const auto &block = *R4300::g_state.blocks[addr >> 12];
+    const auto code = reinterpret_cast<void (*)()>(block.code + block.entry_points[(addr & 0xFFF) / 4]);
     R4300::g_state.core_executing = true;
     g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
 

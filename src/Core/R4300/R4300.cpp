@@ -88,8 +88,7 @@ static inline void check_memory()
     for (const uint32_t address : {g_state.address, g_state.address ^ alias_bit})
     {
         const auto page = address >> 12;
-        if (g_state.invalid_code[page] || g_state.blocks[page]->block[(address & 0xFFF) / 4].ops == NOTCOMPILED)
-            continue;
+        if (g_state.invalid_code[page] || !is_compiled_from(address)) continue;
 
         invalidate_page(page);
 #ifdef MUPEN64RR_ENABLE_DYNAREC
@@ -287,31 +286,21 @@ void FIN_BLOCK()
     {
         jump_to((g_state.PC - 1)->addr + 4);
         g_state.PC->ops();
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (g_state.dynacore) Dynarec::jump();
-#endif
     }
     else
     {
         precomp_block *blk = g_state.actual;
         precomp_instr *inst = g_state.PC;
-        const auto dynarec_interp = g_state.dynarec_interp;
         jump_to((g_state.PC - 1)->addr + 4);
 
         if (!g_state.skip_jump)
         {
-            // jump_to clears this, but exceptions in the delay slot still have to know that the branch is interpreted.
-            g_state.dynarec_interp = dynarec_interp;
             g_state.PC->ops();
             g_state.actual = blk;
             g_state.PC = inst + 1;
         }
         else
             g_state.PC->ops();
-
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (g_state.dynacore) Dynarec::jump();
-#endif
     }
 }
 
@@ -322,10 +311,7 @@ void J()
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
-        g_state.PC = g_state.actual->block +
-                     (((((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000)) -
-                          g_state.actual->start) >>
-                         2);
+        jump_in_block(((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000));
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -362,10 +348,7 @@ void JAL()
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
-        g_state.PC = g_state.actual->block +
-                     (((((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000)) -
-                          g_state.actual->start) >>
-                         2);
+        jump_in_block(((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000));
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -403,8 +386,7 @@ void BEQ()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs == g_state.local_rt && !g_state.skip_jump && !g_state.beq_ignore_jmp)
-        g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs == g_state.local_rt && !g_state.skip_jump && !g_state.beq_ignore_jmp) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -448,7 +430,7 @@ void BNE()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs != g_state.local_rt && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs != g_state.local_rt && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -491,7 +473,7 @@ void BLEZ()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs <= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs <= 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -532,7 +514,7 @@ void BGTZ()
     run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs > 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs > 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -636,7 +618,7 @@ void BEQL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -691,7 +673,7 @@ void BNEL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -746,7 +728,7 @@ void BLEZL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -801,7 +783,7 @@ void BGTZL()
         run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -1714,19 +1696,7 @@ void NOTCOMPILED()
         else
             g_params->log_info("not compiled exception");
     }
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    // The first run of the instruction is interpreted, which matters if it's a branch and its delay slot raises an
-    // exception.
-    if (g_state.dynacore) g_state.dynarec_interp = 1;
-#endif
     g_state.PC->ops();
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_state.dynacore)
-    {
-        g_state.dynarec_interp = 0;
-        Dynarec::jump();
-    }
-#endif
 }
 
 void NOTCOMPILED2()
@@ -1783,15 +1753,17 @@ void jump_to_func()
         g_state.actual = &get_or_create_block(addr);
         init_block(*g_state.actual);
     }
-    g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_state.dynacore)
     {
+        Dynarec::set_pc(addr & ~3u);
         g_state.dynarec_interp = 0;
         Dynarec::jump();
+        return;
     }
 #endif
+    g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);
 }
 
 void raise_cop_unusable(uint32_t cop)
