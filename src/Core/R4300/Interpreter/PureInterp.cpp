@@ -611,11 +611,6 @@ void ERET(uint32_t op)
     if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }
 
-constexpr Handler interp_tlb[64] = {NOP, TLBR, TLBWI, NOP, NOP, NOP, TLBWR, NOP, TLBP, NOP, NOP, NOP, NOP, NOP, NOP,
-    NOP, NI, NOP, NOP, NOP, NOP, NOP, NOP, NOP, ERET, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
-    NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
-    NOP, NOP, NOP};
-
 void MFC0(uint32_t op)
 {
     const uint32_t index = rd(op);
@@ -745,7 +740,23 @@ void MTC0(uint32_t op)
 
 void TLB(uint32_t op)
 {
-    interp_tlb[op & 0x3F](op);
+    switch (op & 0x3F)
+    {
+    case 0x01:
+        return TLBR(op);
+    case 0x02:
+        return TLBWI(op);
+    case 0x06:
+        return TLBWR(op);
+    case 0x08:
+        return TLBP(op);
+    case 0x10:
+        return NI(op);
+    case 0x18:
+        return ERET(op);
+    default:
+        return NOP(op);
+    }
 }
 
 constexpr Handler interp_cop0[32] = {MFC0, DMFC0, NOP, NI, MTC0, MTC0, NOP, NI, NOP, NI, NI, NI, NI, NI, NI, NI, TLB,
@@ -968,11 +979,22 @@ void BC(uint32_t op)
     interp_cop1_bc[(op >> 16) & 3](op);
 }
 
-constexpr Handler interp_cop1[32] = {MFC1, DMFC1, CFC1, UNIMPLEMENTED, MTC1, DMTC1, CTC1, UNIMPLEMENTED, BC,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    cop1_format<interp_cop1_s>, cop1_format<interp_cop1_d>, UNIMPLEMENTED, UNIMPLEMENTED, cop1_format<interp_cop1_w>,
-    cop1_format<interp_cop1_l>, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED};
+constexpr auto interp_cop1 = [] {
+    std::array<Handler, 32> table;
+    table.fill(UNIMPLEMENTED);
+    table[0x00] = MFC1;
+    table[0x01] = DMFC1;
+    table[0x02] = CFC1;
+    table[0x04] = MTC1;
+    table[0x05] = DMTC1;
+    table[0x06] = CTC1;
+    table[0x08] = BC;
+    table[0x10] = cop1_format<interp_cop1_s>;
+    table[0x11] = cop1_format<interp_cop1_d>;
+    table[0x14] = cop1_format<interp_cop1_w>;
+    table[0x15] = cop1_format<interp_cop1_l>;
+    return table;
+}();
 
 void SPECIAL(uint32_t op)
 {
