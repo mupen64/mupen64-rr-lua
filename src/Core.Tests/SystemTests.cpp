@@ -144,6 +144,10 @@ constexpr uint32_t sd(uint8_t rt, uint16_t off, uint8_t base)
 {
     return mips_i(0x3F, base, rt, off);
 }
+constexpr uint32_t jr(uint8_t rs)
+{
+    return mips_r(0x00, rs, 0, 0, 0, 0x08);
+}
 constexpr uint32_t bne(uint8_t rs, uint8_t rt, int16_t off)
 {
     return mips_i(0x05, rs, rt, static_cast<uint16_t>(off));
@@ -242,6 +246,39 @@ std::filesystem::path create_isviewer_smoke_rom(const std::filesystem::path &dir
     }
 
     const auto rom_path = dir / "isviewer_smoke.z64";
+    std::ofstream out(rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    return rom_path;
+}
+
+// Generates a ROM whose boot code prints a character, overwrites the instruction that loads it and jumps back.
+std::filesystem::path create_self_modifying_rom(const std::filesystem::path &dir)
+{
+    constexpr uint32_t boot_pc = 0xA4000040u;
+    constexpr size_t loop_index = 5;
+    constexpr uint32_t loop_pc = boot_pc + loop_index * 4;
+    const std::vector<uint32_t> code = {
+        lui(kT0, 0xB3FF),
+        lui(kT1, loop_pc >> 16),
+        ori(kT1, kT1, loop_pc & 0xFFFF),
+        lui(kT2, ori(kT3, kZero, 'B') >> 16),
+        ori(kT5, kZero, 1),
+        // loop:
+        ori(kT3, kZero, 'A'),
+        sb(kT3, 0x20, kT0),
+        sw(kT5, 0x14, kT0),
+        ori(kT4, kT2, 'B'),
+        sw(kT4, 0, kT1),
+        jr(kT1),
+        nop(),
+    };
+
+    std::vector<uint8_t> rom(0x10000, 0);
+    write_be32(rom, 0, 0x80371240);
+    rom[0x3E] = 'E';
+    for (size_t i = 0; i < code.size(); ++i) write_be32(rom, 0x40 + i * 4, code[i]);
+
+    const auto rom_path = dir / "self_modifying.z64";
     std::ofstream out(rom_path, std::ios::binary);
     out.write(reinterpret_cast<const char *>(rom.data()), static_cast<std::streamsize>(rom.size()));
     return rom_path;
@@ -618,6 +655,22 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores"
             REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
             REQUIRE(result.matched);
             REQUIRE(result.output == "OKSHSW34SD5678!\n");
+        }
+    }
+}
+
+TEST_CASE_METHOD(HeadlessCoreFixture, "Boot code can overwrite itself", "[system]")
+{
+    const auto rom_path = create_self_modifying_rom(temp_dir);
+
+    for (const auto &mode : kCoreModes)
+    {
+        SECTION(mode.name)
+        {
+            const auto result = run_rom_until(
+                rom_path, mode.core_type, Core::CoreSpeedMode::Normal, "AB", false, std::chrono::seconds(5));
+            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+            CHECK(result.matched);
         }
     }
 }

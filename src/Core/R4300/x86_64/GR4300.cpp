@@ -1221,21 +1221,25 @@ void emit_register_jump(bool returns_via_ra)
 
     if (returns_via_ra) emit_shadow_return();
 
-    mov_reg32_reg32(x86::rax, x86::rbx);
-    a.shr(x86::eax, 12);
-    a.cmp(x86::eax, g_recomp.dst_block->start >> 12);
+    // Code in DMEM can have been overwritten since the block was compiled, so always look it up again.
     const auto cross_page = code_label();
-    a.short_().jne(cross_page);
+    if (g_recomp.dst_block->start != 0xa4000000)
+    {
+        mov_reg32_reg32(x86::rax, x86::rbx);
+        a.shr(x86::eax, 12);
+        a.cmp(x86::eax, g_recomp.dst_block->start >> 12);
+        a.short_().jne(cross_page);
 
-    // Same-page jumps can index the originating block directly.
-    mov_reg32_reg32(x86::rcx, x86::rbx);
-    a.and_(x86::ecx, static_cast<int32_t>(0xFFF));
-    a.shr(x86::ecx, 2);
-    a.imul(x86::ecx, x86::ecx, static_cast<int32_t>(sizeof(R4300::precomp_instr)));
-    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(g_recomp.dst_block->block));
-    a.add(x86::rcx, x86::rax);
-    mov_reg64_imm64(x86::rdx, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
-    emit_jump_to_slot();
+        // Same-page jumps can index the originating block directly.
+        mov_reg32_reg32(x86::rcx, x86::rbx);
+        a.and_(x86::ecx, static_cast<int32_t>(0xFFF));
+        a.shr(x86::ecx, 2);
+        a.imul(x86::ecx, x86::ecx, static_cast<int32_t>(sizeof(R4300::precomp_instr)));
+        mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(g_recomp.dst_block->block));
+        a.add(x86::rcx, x86::rax);
+        mov_reg64_imm64(x86::rdx, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
+        emit_jump_to_slot();
+    }
 
     bind(cross_page);
     // 2-way per-site inline cache: keep both return addresses hot at shared callees.

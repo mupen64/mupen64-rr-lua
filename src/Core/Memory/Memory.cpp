@@ -1650,6 +1650,22 @@ static uint32_t bus_word(uint32_t offset_mask)
     return R4300::g_state.word << (8 * (~R4300::g_state.address & offset_mask));
 }
 
+// The boot code can overwrite itself. The interpreters check for that after every store, but the dynarec only detects
+// it for RDRAM.
+static void invalidate_dmem_code()
+{
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    constexpr uint32_t dmem_start = 0xa4000000;
+    constexpr uint32_t dmem_page = dmem_start >> 12;
+    const uint32_t address = rsp_mem_address();
+    if (!R4300::g_state.dynacore || address >= 0x1000 || R4300::g_state.invalid_code[dmem_page]) return;
+    if (R4300::g_state.blocks[dmem_page]->block[address / 4].ops == R4300::NOTCOMPILED) return;
+
+    R4300::g_state.invalid_code[dmem_page] = 1;
+    Dynarec::invalidate_rdram_page(dmem_start);
+#endif
+}
+
 void read_rsp_mem()
 {
     *R4300::g_state.rdword = *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address());
@@ -1674,21 +1690,25 @@ void read_rsp_memd()
 void write_rsp_mem()
 {
     *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address()) = R4300::g_state.word;
+    invalidate_dmem_code();
 }
 
 void write_rsp_memb()
 {
     *(uint32_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() & ~3)) = bus_word(3);
+    invalidate_dmem_code();
 }
 
 void write_rsp_memh()
 {
     *(uint32_t *)(R4300::g_state.SP_DMEMb + (rsp_mem_address() & ~3)) = bus_word(2);
+    invalidate_dmem_code();
 }
 
 void write_rsp_memd()
 {
     *(uint32_t *)(R4300::g_state.SP_DMEMb + rsp_mem_address()) = R4300::g_state.dword >> 32;
+    invalidate_dmem_code();
 }
 
 void read_rsp_reg()
