@@ -408,300 +408,153 @@ uint64_t *load_target(uint32_t index, uint64_t &sink)
     return index ? reinterpret_cast<uint64_t *>(&cpu.reg[index]) : &sink;
 }
 
-void JR(uint32_t op)
+constexpr uint32_t cop1_condition = 1u << 23;
+
+/// Skips an idle loop and advances to the next interrupt.
+bool skip_idle()
 {
-    cpu.local_rs32 = cpu.reg[rs(op)];
+    if (!TLB::probe_nop(g_state.address + 4)) return false;
+
+    R4300::update_count();
+    const int32_t skip = cpu.next_interrupt - R4300::Count();
+    if (skip <= 3) return false;
+
+    R4300::Count() += skip & 0xFFFFFFFC;
+    return true;
+}
+
+/// Runs the delay slot of a jump. Returns false if it raised an exception or loaded a savestate that already set the
+/// address, in which case the jump has to be abandoned.
+bool run_delay_slot()
+{
     g_state.address += 4;
     cpu.delay_slot = 1;
+    cpu.beq_ignore_jmp = false;
     execute(fetch());
     R4300::update_count();
     cpu.delay_slot = 0;
-    if (static_cast<uint32_t>(cpu.local_rs32) & 3u)
-    {
-        Exception::address_error_exception(static_cast<uint32_t>(cpu.local_rs32), 2);
-        return;
-    }
-    g_state.address = cpu.local_rs32;
+    return !cpu.skip_jump && !cpu.beq_ignore_jmp;
+}
+
+void finish_jump()
+{
     cpu.last_addr = g_state.address;
     if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }
 
-void JALR(uint32_t op)
+void link(uint32_t index)
 {
-    cpu.local_rs32 = cpu.reg[rs(op)];
-    // The delay slot already sees the new link register.
-    write_reg(rd(op), word(g_state.address + 8));
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (!cpu.skip_jump)
+    write_reg(index, word(g_state.address + 8));
+}
+
+constexpr uint32_t LIKELY = 1;
+constexpr uint32_t LINK = 2;
+// COMPAT: The instructions in front of a likely branch that isn't taken don't advance Count. The cached interpreter
+// does the same, and fixing it would change the timing of existing movies.
+constexpr uint32_t UNCOUNTED = 4;
+// COMPAT: The condition should be evaluated before the delay slot, but compilers might have moved a comparison there.
+constexpr uint32_t LATE = 8;
+
+// NOTE: Idle loops only get skipped if the branch is taken. This didn't use to be the case for BGTZ, but SM64 and its
+// decomp hacks don't have loops that consist of a single BGTZ.
+template <auto Condition, uint32_t Flags = 0> void branch(uint32_t op)
+{
+    bool taken = Condition(op);
+    if constexpr (Flags & LINK) link(31);
+    if (taken && immediate(op) == -1 && skip_idle()) return;
+
+    if ((Flags & LIKELY) && !taken)
     {
-        if (static_cast<uint32_t>(cpu.local_rs32) & 3u)
+        g_state.address += 8;
+        if constexpr (!(Flags & UNCOUNTED)) R4300::update_count();
+    }
+    else
+    {
+        const bool completed = run_delay_slot();
+        if constexpr (Flags & LATE) taken = Condition(op);
+        // This is relative to the end of the delay slot, because likely branches in there can skip another instruction.
+        if (taken && completed) g_state.address += (immediate(op) - 1) * 4;
+    }
+    finish_jump();
+}
+
+constexpr auto rs_equals_rt = [](uint32_t op) { return cpu.reg[rs(op)] == cpu.reg[rt(op)]; };
+constexpr auto rs_differs_from_rt = [](uint32_t op) { return cpu.reg[rs(op)] != cpu.reg[rt(op)]; };
+constexpr auto rs_negative = [](uint32_t op) { return cpu.reg[rs(op)] < 0; };
+constexpr auto rs_not_negative = [](uint32_t op) { return cpu.reg[rs(op)] >= 0; };
+constexpr auto rs_positive = [](uint32_t op) { return cpu.reg[rs(op)] > 0; };
+constexpr auto rs_not_positive = [](uint32_t op) { return cpu.reg[rs(op)] <= 0; };
+constexpr auto cop1_true = [](uint32_t) { return (cpu.FCR31 & cop1_condition) != 0; };
+constexpr auto cop1_false = [](uint32_t) { return (cpu.FCR31 & cop1_condition) == 0; };
+
+constexpr Handler BEQ = branch<rs_equals_rt>;
+constexpr Handler BNE = branch<rs_differs_from_rt>;
+constexpr Handler BLEZ = branch<rs_not_positive>;
+constexpr Handler BGTZ = branch<rs_positive>;
+constexpr Handler BEQL = branch<rs_equals_rt, LIKELY>;
+constexpr Handler BNEL = branch<rs_differs_from_rt, LIKELY>;
+constexpr Handler BLEZL = branch<rs_not_positive, LIKELY>;
+constexpr Handler BGTZL = branch<rs_positive, LIKELY>;
+
+constexpr Handler BLTZ = branch<rs_negative>;
+constexpr Handler BGEZ = branch<rs_not_negative>;
+constexpr Handler BLTZL = branch<rs_negative, LIKELY | UNCOUNTED>;
+constexpr Handler BGEZL = branch<rs_not_negative, LIKELY | UNCOUNTED>;
+constexpr Handler BLTZAL = branch<rs_negative, LINK>;
+constexpr Handler BGEZAL = branch<rs_not_negative, LINK>;
+constexpr Handler BLTZALL = branch<rs_negative, LIKELY | LINK | UNCOUNTED>;
+constexpr Handler BGEZALL = branch<rs_not_negative, LIKELY | LINK | UNCOUNTED>;
+
+constexpr Handler BC1F = branch<cop1_false, LATE>;
+constexpr Handler BC1T = branch<cop1_true, LATE>;
+constexpr Handler BC1FL = branch<cop1_false, LIKELY | UNCOUNTED>;
+constexpr Handler BC1TL = branch<cop1_true, LIKELY | UNCOUNTED>;
+
+template <bool Link> void jump_op(uint32_t op)
+{
+    const uint32_t target = (op & 0x3FFFFFF) << 2 | (g_state.address & 0xF0000000);
+    if (target == g_state.address && skip_idle()) return;
+    // The delay slot already sees the new link register.
+    if constexpr (Link) link(31);
+    if (run_delay_slot()) g_state.address = target;
+    finish_jump();
+}
+
+constexpr Handler J = jump_op<false>;
+constexpr Handler JAL = jump_op<true>;
+
+// NOTE: An exception in the delay slot takes precedence over an unaligned target. JR used to raise both, but SM64 and
+// its decomp hacks don't jump to unaligned addresses.
+void jump_to_register(uint32_t target)
+{
+    if (run_delay_slot())
+    {
+        if (target & 3)
         {
-            Exception::address_error_exception(static_cast<uint32_t>(cpu.local_rs32), 2);
+            Exception::address_error_exception(target, 2);
             return;
         }
-
-        g_state.address = cpu.local_rs32;
+        g_state.address = target;
     }
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    finish_jump();
+}
+
+void JR(uint32_t op)
+{
+    jump_to_register(cpu.reg[rs(op)]);
+}
+
+void JALR(uint32_t op)
+{
+    const uint32_t target = cpu.reg[rs(op)];
+    link(rd(op));
+    jump_to_register(target);
 }
 
 constexpr Handler interp_special[64] = {SLL, NI, SRL, SRA, SLLV, NI, SRLV, SRAV, JR, JALR, NI, NI, SYSCALL, BREAK, NI,
     SYNC, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV, DDIVU, ADD,
     ADDU, SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, TGE, TGEU, TLT, TLTU, TEQ, NI, TNE,
     NI, DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
-
-void BLTZ(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.local_rs < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs < 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BGEZ(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.local_rs >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs >= 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BLTZL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.reg[rs(op)] < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.reg[rs(op)] < 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-        g_state.address += 8;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BGEZL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.reg[rs(op)] >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.reg[rs(op)] >= 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-        g_state.address += 8;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BLTZAL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.local_rs < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs < 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BGEZAL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.local_rs >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs >= 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BLTZALL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.local_rs < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.local_rs < 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-        g_state.address += 8;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BGEZALL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.local_rs >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.local_rs >= 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-        g_state.address += 8;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
 
 constexpr Handler interp_regimm[32] = {BLTZ, BGEZ, BLTZL, BGEZL, NI, NI, NI, NI, TGEI, TGEIU, TLTI, TLTIU, TEQI, NI,
     TNEI, NI, BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
@@ -914,124 +767,6 @@ void TLB(uint32_t op)
 
 constexpr Handler interp_cop0[32] = {MFC0, DMFC0, NOP, NI, MTC0, MTC0, NOP, NI, NOP, NI, NI, NI, NI, NI, NI, NI, TLB,
     TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB};
-
-void BC1F(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((cpu.FCR31 & 0x800000) == 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if ((cpu.FCR31 & 0x800000) == 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BC1T(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((cpu.FCR31 & 0x800000) != 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if ((cpu.FCR31 & 0x800000) != 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BC1FL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((cpu.FCR31 & 0x800000) == 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if ((cpu.FCR31 & 0x800000) == 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-        g_state.address += 8;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BC1TL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((cpu.FCR31 & 0x800000) != 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if ((cpu.FCR31 & 0x800000) != 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-        g_state.address += 8;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
 
 constexpr Handler interp_cop1_bc[4] = {BC1F, BC1T, BC1FL, BC1TL};
 
@@ -1954,129 +1689,6 @@ void REGIMM(uint32_t op)
     interp_regimm[(op >> 16) & 0x1F](op);
 }
 
-// skips idle loop and advances to next interrupt
-bool skip_idle()
-{
-    if (!TLB::probe_nop(g_state.address + 4)) return false;
-
-    R4300::update_count();
-    const int32_t skip = cpu.next_interrupt - R4300::Count();
-    if (skip <= 3) return false;
-
-    R4300::Count() += skip & 0xFFFFFFFC;
-    return true;
-}
-
-void J(uint32_t op)
-{
-    uint32_t naddr = ((op & 0x3FFFFFF) << 2) | (g_state.address & 0xF0000000);
-    if (naddr == g_state.address)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    g_state.address = naddr;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void JAL(uint32_t op)
-{
-    uint32_t naddr = ((op & 0x3FFFFFF) << 2) | (g_state.address & 0xF0000000);
-    if (naddr == g_state.address)
-    {
-        if (skip_idle()) return;
-    }
-    // The delay slot already sees the new link register.
-    cpu.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (!cpu.skip_jump) g_state.address = naddr;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BEQ(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.local_rt = cpu.reg[rt(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address && cpu.local_rs == cpu.local_rt)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs == cpu.local_rt && !cpu.beq_ignore_jmp) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BNE(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.local_rt = cpu.reg[rt(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address && cpu.local_rs != cpu.local_rt)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs != cpu.local_rt) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BLEZ(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address && cpu.local_rs <= 0)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs <= 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BGTZ(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address && cpu.local_rs <= 0)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    cpu.delay_slot = 1;
-    execute(fetch());
-    R4300::update_count();
-    cpu.delay_slot = 0;
-    if (cpu.local_rs > 0) g_state.address += (local_immediate - 1) * 4;
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
 void COP0(uint32_t op)
 {
     interp_cop0[(op >> 21) & 0x1F](op);
@@ -2129,152 +1741,6 @@ void COP1(uint32_t op)
 {
     if (R4300::check_cop1_unusable()) return;
     interp_cop1[(op >> 21) & 0x1F](op);
-}
-
-void BEQL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.local_rt = cpu.reg[rt(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.reg[rs(op)] == cpu.reg[rt(op)])
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.local_rs == cpu.local_rt)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BNEL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    cpu.local_rt = cpu.reg[rt(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.reg[rs(op)] != cpu.reg[rt(op)])
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.local_rs != cpu.local_rt)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BLEZL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.reg[rs(op)] <= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.local_rs <= 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-void BGTZL(uint32_t op)
-{
-    int16_t local_immediate = immediate(op);
-    cpu.local_rs = cpu.reg[rs(op)];
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (cpu.reg[rs(op)] > 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = cpu.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (cpu.local_rs > 0)
-    {
-        g_state.address += 4;
-        cpu.delay_slot = 1;
-        execute(fetch());
-        R4300::update_count();
-        cpu.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    cpu.last_addr = g_state.address;
-    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }
 
 void LDL(uint32_t op)
@@ -3009,7 +2475,6 @@ void run()
             Debug::call_breakpoints_and_wait({.address = g_state.address, .opcode = op});
 
         execute(op);
-        cpu.beq_ignore_jmp = false;
     }
     cpu.PC->addr = g_state.address;
 }
