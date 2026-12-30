@@ -19,6 +19,7 @@
 #include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -782,870 +783,201 @@ void UNIMPLEMENTED(uint32_t)
     R4300::raise_cop1_unimplemented();
 }
 
-void ADD_S(uint32_t op)
+template <typename Float, auto Compute> void float_op(uint32_t op)
 {
     R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[ft(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = *cpu.reg_cop1_simple[fs(op)] + *cpu.reg_cop1_simple[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_simple[fd(op)])) return;
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    if (R4300::reject_float_input(fpr<Float>(ft(op)))) return;
+    fpr<Float>(fd(op)) = Compute(fpr<Float>(fs(op)), fpr<Float>(ft(op)));
+    if (R4300::reject_float_output(fpr<Float>(fd(op)))) return;
     g_state.address += 4;
 }
 
-void SUB_S(uint32_t op)
+template <typename Float> void DIV_FMT(uint32_t op)
+{
+    if ((cpu.FCR31 & 0x400) && fpr<Float>(ft(op)) == 0) g_params->log_info("float division by 0");
+    float_op<Float, [](Float a, Float b) { return a / b; }>(op);
+}
+
+template <typename Float> void SQRT_FMT(uint32_t op)
 {
     R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[ft(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = *cpu.reg_cop1_simple[fs(op)] - *cpu.reg_cop1_simple[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_simple[fd(op)])) return;
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    fpr<Float>(fd(op)) = sqrt(fpr<Float>(fs(op)));
+    if (R4300::reject_float_output(fpr<Float>(fd(op)))) return;
     g_state.address += 4;
 }
 
-void MUL_S(uint32_t op)
+template <typename Float> void ABS_FMT(uint32_t op)
+{
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    fpr<Float>(fd(op)) = fabs(fpr<Float>(fs(op)));
+    g_state.address += 4;
+}
+
+template <typename Float> void NEG_FMT(uint32_t op)
+{
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    fpr<Float>(fd(op)) = -fpr<Float>(fs(op));
+    g_state.address += 4;
+}
+
+template <typename Float> void MOV_FMT(uint32_t op)
+{
+    fpr<Float>(fd(op)) = fpr<Float>(fs(op));
+    g_state.address += 4;
+}
+
+/// Implements the conversions to integers. The ones that use the rounding mode of FCR31 write their result to another
+/// register view than the others.
+// NOTE: TRUNC.L.D used to keep the host's rounding mode if its conversion raised an exception. Games can't observe
+// that, because all instructions that round set the mode first. The cached interpreter always restores it too.
+template <typename Float, typename Integer, int Mode = R4300::use_current_rounding> void to_integer_op(uint32_t op)
+{
+    using Destination = std::conditional_t<Mode == R4300::use_current_rounding, Float, double>;
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    if constexpr (Mode == R4300::use_current_rounding) R4300::set_rounding();
+    R4300::convert_to_integer<Integer, Mode>(&fpr<Float>(fs(op)), &fpr<Destination>(fd(op)));
+    if (R4300::reject_float_conversion()) return;
+    g_state.address += 4;
+}
+
+template <typename Integer, typename Float> void from_integer_op(uint32_t op)
 {
     R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[ft(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = *cpu.reg_cop1_simple[fs(op)] * *cpu.reg_cop1_simple[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_simple[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void DIV_S(uint32_t op)
-{
-    if ((cpu.FCR31 & 0x400) && *cpu.reg_cop1_simple[ft(op)] == 0)
-    {
-        g_params->log_info("div_s by 0");
-    }
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[ft(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = *cpu.reg_cop1_simple[fs(op)] / *cpu.reg_cop1_simple[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_simple[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void SQRT_S(uint32_t op)
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = sqrt(*cpu.reg_cop1_simple[fs(op)]);
-    if (R4300::reject_float_output(*cpu.reg_cop1_simple[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void ABS_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = fabs(*cpu.reg_cop1_simple[fs(op)]);
-    g_state.address += 4;
-}
-
-void MOV_S(uint32_t op)
-{
-    *cpu.reg_cop1_simple[fd(op)] = *cpu.reg_cop1_simple[fs(op)];
-    g_state.address += 4;
-}
-
-void NEG_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    *cpu.reg_cop1_simple[fd(op)] = -(*cpu.reg_cop1_simple[fs(op)]);
-    g_state.address += 4;
-}
-
-void ROUND_L_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_NEAREST>(
-        cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void TRUNC_L_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_TRUNC>(
-        cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void CEIL_L_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_CEIL>(cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void FLOOR_L_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_FLOOR>(
-        cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void ROUND_W_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_NEAREST>(
-        cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void TRUNC_W_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_TRUNC>(
-        cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void CEIL_W_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_CEIL>(cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void FLOOR_W_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_FLOOR>(
-        cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
+    fpr<Float>(fd(op)) = fpr<Integer>(fs(op));
     g_state.address += 4;
 }
 
 void CVT_D_S(uint32_t op)
 {
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = *cpu.reg_cop1_simple[fs(op)];
-    g_state.address += 4;
-}
-
-void CVT_W_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int32_t>(cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_simple[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void CVT_L_S(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_simple[fs(op)])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int64_t>(cpu.reg_cop1_simple[fs(op)], cpu.reg_cop1_simple[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void C_F_S(uint32_t op)
-{
-    cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_UN_S(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)]))
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_EQ_S(uint32_t op)
-{
-    if (!std::isnan(*cpu.reg_cop1_simple[fs(op)]) && !std::isnan(*cpu.reg_cop1_simple[ft(op)]) &&
-        *cpu.reg_cop1_simple[fs(op)] == *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_UEQ_S(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)]) ||
-        *cpu.reg_cop1_simple[fs(op)] == *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_OLT_S(uint32_t op)
-{
-    if (!std::isnan(*cpu.reg_cop1_simple[fs(op)]) && !std::isnan(*cpu.reg_cop1_simple[ft(op)]) &&
-        *cpu.reg_cop1_simple[fs(op)] < *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_ULT_S(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)]) ||
-        *cpu.reg_cop1_simple[fs(op)] < *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_OLE_S(uint32_t op)
-{
-    if (!std::isnan(*cpu.reg_cop1_simple[fs(op)]) && !std::isnan(*cpu.reg_cop1_simple[ft(op)]) &&
-        *cpu.reg_cop1_simple[fs(op)] <= *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_ULE_S(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)]) ||
-        *cpu.reg_cop1_simple[fs(op)] <= *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_SF_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGLE_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_SEQ_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_simple[fs(op)] == *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGL_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_simple[fs(op)] == *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_LT_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_simple[fs(op)] < *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGE_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_simple[fs(op)] < *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_LE_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_simple[fs(op)] <= *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGT_S(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_simple[fs(op)]) || std::isnan(*cpu.reg_cop1_simple[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_simple[fs(op)] <= *cpu.reg_cop1_simple[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-constexpr Handler interp_cop1_s[64] = {ADD_S, SUB_S, MUL_S, DIV_S, SQRT_S, ABS_S, MOV_S, NEG_S, ROUND_L_S, TRUNC_L_S,
-    CEIL_L_S, FLOOR_L_S, ROUND_W_S, TRUNC_W_S, CEIL_W_S, FLOOR_W_S, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, CVT_D_S,
-    UNIMPLEMENTED, UNIMPLEMENTED, CVT_W_S, CVT_L_S, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, C_F_S, C_UN_S, C_EQ_S,
-    C_UEQ_S, C_OLT_S, C_ULT_S, C_OLE_S, C_ULE_S, C_SF_S, C_NGLE_S, C_SEQ_S, C_NGL_S, C_LT_S, C_NGE_S, C_LE_S, C_NGT_S};
-
-void ADD_D(uint32_t op)
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[ft(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = *cpu.reg_cop1_double[fs(op)] + *cpu.reg_cop1_double[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_double[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void SUB_D(uint32_t op)
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[ft(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = *cpu.reg_cop1_double[fs(op)] - *cpu.reg_cop1_double[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_double[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void MUL_D(uint32_t op)
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[ft(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = *cpu.reg_cop1_double[fs(op)] * *cpu.reg_cop1_double[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_double[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void DIV_D(uint32_t op)
-{
-    if ((cpu.FCR31 & 0x400) && *cpu.reg_cop1_double[ft(op)] == 0)
-    {
-        // FCR31 |= 0x8020;
-        /*FCR31 |= 0x8000;
-        R4300::Cause() = 15 << 2;
-        exception_general();*/
-        g_params->log_info("div_d by 0");
-        // return;
-    }
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[ft(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = *cpu.reg_cop1_double[fs(op)] / *cpu.reg_cop1_double[ft(op)];
-    if (R4300::reject_float_output(*cpu.reg_cop1_double[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void SQRT_D(uint32_t op)
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = sqrt(*cpu.reg_cop1_double[fs(op)]);
-    if (R4300::reject_float_output(*cpu.reg_cop1_double[fd(op)])) return;
-    g_state.address += 4;
-}
-
-void ABS_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = fabs(*cpu.reg_cop1_double[fs(op)]);
-    g_state.address += 4;
-}
-
-void MOV_D(uint32_t op)
-{
-    *cpu.reg_cop1_double[fd(op)] = *cpu.reg_cop1_double[fs(op)];
-    g_state.address += 4;
-}
-
-void NEG_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    *cpu.reg_cop1_double[fd(op)] = -(*cpu.reg_cop1_double[fs(op)]);
-    g_state.address += 4;
-}
-
-void ROUND_L_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_NEAREST>(
-        cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void TRUNC_L_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    // COMPAT: TRUNC.L.D checks exceptions before restoring the rounding mode???
-    R4300::set_rounding(R4300::MUP_ROUND_TRUNC);
-    R4300::convert_to_integer<int64_t>(cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    R4300::set_rounding();
-    g_state.address += 4;
-}
-
-void CEIL_L_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_CEIL>(cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void FLOOR_L_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_FLOOR>(
-        cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void ROUND_W_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_NEAREST>(
-        cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void TRUNC_W_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_TRUNC>(
-        cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void CEIL_W_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_CEIL>(cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void FLOOR_W_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_FLOOR>(
-        cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
+    if (R4300::reject_float_input(fpr<float>(fs(op)))) return;
+    fpr<double>(fd(op)) = fpr<float>(fs(op));
     g_state.address += 4;
 }
 
 void CVT_S_D(uint32_t op)
 {
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    if (g_params->cfg->wii_vc_emulation)
-    {
-        R4300::set_rounding(R4300::MUP_ROUND_TRUNC);
-    }
-    else
-    {
-        R4300::set_rounding();
-    }
-    *cpu.reg_cop1_simple[fd(op)] = *cpu.reg_cop1_double[fs(op)];
+    if (R4300::reject_float_input(fpr<double>(fs(op)))) return;
+    R4300::set_rounding(g_params->cfg->wii_vc_emulation ? R4300::MUP_ROUND_TRUNC : cpu.rounding_mode);
+    fpr<float>(fd(op)) = fpr<double>(fs(op));
     R4300::set_rounding();
-    if (R4300::reject_float_output(*cpu.reg_cop1_simple[fd(op)])) return;
+    if (R4300::reject_float_output(fpr<float>(fd(op)))) return;
     g_state.address += 4;
 }
 
-void CVT_W_D(uint32_t op)
+/// Implements all comparisons. The lower bits of the instruction select the relations that they accept.
+template <typename Float> void compare_op(uint32_t op)
 {
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int32_t>(cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void CVT_L_D(uint32_t op)
-{
-    if (R4300::reject_float_input(*cpu.reg_cop1_double[fs(op)])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int64_t>(cpu.reg_cop1_double[fs(op)], cpu.reg_cop1_double[fd(op)]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-void C_F_D(uint32_t op)
-{
-    cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_UN_D(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)]))
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_EQ_D(uint32_t op)
-{
-    if (!std::isnan(*cpu.reg_cop1_double[fs(op)]) && !std::isnan(*cpu.reg_cop1_double[ft(op)]) &&
-        *cpu.reg_cop1_double[fs(op)] == *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_UEQ_D(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)]) ||
-        *cpu.reg_cop1_double[fs(op)] == *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_OLT_D(uint32_t op)
-{
-    if (!std::isnan(*cpu.reg_cop1_double[fs(op)]) && !std::isnan(*cpu.reg_cop1_double[ft(op)]) &&
-        *cpu.reg_cop1_double[fs(op)] < *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_ULT_D(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)]) ||
-        *cpu.reg_cop1_double[fs(op)] < *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_OLE_D(uint32_t op)
-{
-    if (!std::isnan(*cpu.reg_cop1_double[fs(op)]) && !std::isnan(*cpu.reg_cop1_double[ft(op)]) &&
-        *cpu.reg_cop1_double[fs(op)] <= *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_ULE_D(uint32_t op)
-{
-    if (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)]) ||
-        *cpu.reg_cop1_double[fs(op)] <= *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_SF_D(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
+    constexpr uint32_t accept_unordered = 1, accept_equal = 2, accept_less = 4, signaling = 8;
+    const Float a = fpr<Float>(fs(op)), b = fpr<Float>(ft(op));
+    bool condition;
+    if (std::isnan(a) || std::isnan(b)) [[unlikely]]
     {
-        R4300::fail_float_input();
-        return;
+        if ((op & signaling) && g_params->cfg->float_exception_emulation)
+        {
+            R4300::fail_float_input();
+            return;
+        }
+        // COMPAT: On hardware, signaling comparisons of unordered operands raise an exception. They fail here instead.
+        condition = (op & accept_unordered) && !(op & signaling);
     }
-    cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGLE_D(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_SEQ_D(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_double[fs(op)] == *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
     else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGL_D(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
     {
-        R4300::fail_float_input();
-        return;
+        condition = ((op & accept_less) && a < b) || ((op & accept_equal) && a == b);
     }
-    if (*cpu.reg_cop1_double[fs(op)] == *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
+    cpu.FCR31 = condition ? cpu.FCR31 | cop1_condition : cpu.FCR31 & ~cop1_condition;
+    g_state.address += 4;
+}
+
+using HandlerTable = std::array<Handler, 64>;
+
+template <typename Float> constexpr HandlerTable make_float_table()
+{
+    HandlerTable table;
+    table.fill(UNIMPLEMENTED);
+    table[0x00] = float_op<Float, [](Float a, Float b) { return a + b; }>;
+    table[0x01] = float_op<Float, [](Float a, Float b) { return a - b; }>;
+    table[0x02] = float_op<Float, [](Float a, Float b) { return a * b; }>;
+    table[0x03] = DIV_FMT<Float>;
+    table[0x04] = SQRT_FMT<Float>;
+    table[0x05] = ABS_FMT<Float>;
+    table[0x06] = MOV_FMT<Float>;
+    table[0x07] = NEG_FMT<Float>;
+    table[0x08] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_NEAREST>;
+    table[0x09] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_TRUNC>;
+    table[0x0A] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_CEIL>;
+    table[0x0B] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_FLOOR>;
+    table[0x0C] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_NEAREST>;
+    table[0x0D] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_TRUNC>;
+    table[0x0E] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_CEIL>;
+    table[0x0F] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_FLOOR>;
+    if constexpr (sizeof(Float) == sizeof(float))
+        table[0x21] = CVT_D_S;
     else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
+        table[0x20] = CVT_S_D;
+    table[0x24] = to_integer_op<Float, int32_t>;
+    table[0x25] = to_integer_op<Float, int64_t>;
+    for (uint32_t function = 0x30; function < 0x40; ++function) table[function] = compare_op<Float>;
+    return table;
 }
 
-void C_LT_D(uint32_t op)
+template <typename Integer> constexpr HandlerTable make_integer_table()
 {
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_double[fs(op)] < *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
+    HandlerTable table;
+    table.fill(UNIMPLEMENTED);
+    table[0x20] = from_integer_op<Integer, float>;
+    table[0x21] = from_integer_op<Integer, double>;
+    return table;
 }
 
-void C_NGE_D(uint32_t op)
+constexpr HandlerTable interp_cop1_s = make_float_table<float>();
+constexpr HandlerTable interp_cop1_d = make_float_table<double>();
+constexpr HandlerTable interp_cop1_w = make_integer_table<int32_t>();
+constexpr HandlerTable interp_cop1_l = make_integer_table<int64_t>();
+
+template <const HandlerTable &Table> void cop1_format(uint32_t op)
 {
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_double[fs(op)] < *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
+    Table[op & 0x3F](op);
 }
-
-void C_LE_D(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_double[fs(op)] <= *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-void C_NGT_D(uint32_t op)
-{
-    if (g_params->cfg->float_exception_emulation &&
-        (std::isnan(*cpu.reg_cop1_double[fs(op)]) || std::isnan(*cpu.reg_cop1_double[ft(op)])))
-    {
-        R4300::fail_float_input();
-        return;
-    }
-    if (*cpu.reg_cop1_double[fs(op)] <= *cpu.reg_cop1_double[ft(op)])
-        cpu.FCR31 |= 0x800000;
-    else
-        cpu.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-constexpr Handler interp_cop1_d[64] = {ADD_D, SUB_D, MUL_D, DIV_D, SQRT_D, ABS_D, MOV_D, NEG_D, ROUND_L_D, TRUNC_L_D,
-    CEIL_L_D, FLOOR_L_D, ROUND_W_D, TRUNC_W_D, CEIL_W_D, FLOOR_W_D, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, CVT_S_D, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, CVT_W_D, CVT_L_D, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, C_F_D, C_UN_D, C_EQ_D,
-    C_UEQ_D, C_OLT_D, C_ULT_D, C_OLE_D, C_ULE_D, C_SF_D, C_NGLE_D, C_SEQ_D, C_NGL_D, C_LT_D, C_NGE_D, C_LE_D, C_NGT_D};
-
-void CVT_S_W(uint32_t op)
-{
-    R4300::set_rounding();
-    *cpu.reg_cop1_simple[fd(op)] = *((int32_t *)cpu.reg_cop1_simple[fs(op)]);
-    g_state.address += 4;
-}
-
-void CVT_D_W(uint32_t op)
-{
-    R4300::set_rounding();
-    *cpu.reg_cop1_double[fd(op)] = *((int32_t *)cpu.reg_cop1_simple[fs(op)]);
-    g_state.address += 4;
-}
-
-constexpr Handler interp_cop1_w[64] = {UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, CVT_S_W, CVT_D_W,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED};
-
-void CVT_S_L(uint32_t op)
-{
-    R4300::set_rounding();
-    *cpu.reg_cop1_simple[fd(op)] = *((int64_t *)(cpu.reg_cop1_double[fs(op)]));
-    g_state.address += 4;
-}
-
-void CVT_D_L(uint32_t op)
-{
-    R4300::set_rounding();
-    *cpu.reg_cop1_double[fd(op)] = *((int64_t *)(cpu.reg_cop1_double[fs(op)]));
-    g_state.address += 4;
-}
-
-constexpr Handler interp_cop1_l[64] = {UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, CVT_S_L, CVT_D_L,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
-    UNIMPLEMENTED, UNIMPLEMENTED};
 
 void MFC1(uint32_t op)
 {
-    if (R4300::check_cop1_unusable()) return;
-    if (rt(op) != 0)
-    {
-        cpu.reg[rt(op)] = word(*((int32_t *)cpu.reg_cop1_simple[fs(op)]));
-    }
+    write_reg(rt(op), fpr<int32_t>(fs(op)));
     g_state.address += 4;
 }
 
 void DMFC1(uint32_t op)
 {
-    if (R4300::check_cop1_unusable()) return;
-    if (rt(op) != 0) cpu.reg[rt(op)] = *((int64_t *)(cpu.reg_cop1_double[fs(op)]));
+    write_reg(rt(op), fpr<int64_t>(fs(op)));
     g_state.address += 4;
 }
 
 void CFC1(uint32_t op)
 {
-    if (R4300::check_cop1_unusable()) return;
-    if (rt(op) != 0)
-    {
-        if (fs(op) == 31)
-        {
-            cpu.reg[rt(op)] = word(cpu.FCR31);
-        }
-        if (fs(op) == 0)
-        {
-            cpu.reg[rt(op)] = word(cpu.FCR0);
-        }
-    }
+    if (fs(op) == 31) write_reg(rt(op), cpu.FCR31);
+    if (fs(op) == 0) write_reg(rt(op), cpu.FCR0);
     g_state.address += 4;
 }
 
 void MTC1(uint32_t op)
 {
-    *((int32_t *)cpu.reg_cop1_simple[fs(op)]) = static_cast<int32_t>(cpu.reg[rt(op)]);
+    fpr<int32_t>(fs(op)) = cpu.reg[rt(op)];
     g_state.address += 4;
 }
 
 void DMTC1(uint32_t op)
 {
-    *((int64_t *)cpu.reg_cop1_double[fs(op)]) = cpu.reg[rt(op)];
+    fpr<int64_t>(fs(op)) = cpu.reg[rt(op)];
     g_state.address += 4;
 }
 
 void CTC1(uint32_t op)
 {
-    if (R4300::check_cop1_unusable()) return;
-    if (fs(op) == 31) cpu.FCR31 = static_cast<int32_t>(cpu.reg[rt(op)]) & R4300::fcr31_write_mask;
-    switch ((cpu.FCR31 & 3))
-    {
-    case 0:
-        cpu.rounding_mode = R4300::MUP_ROUND_NEAREST;
-        break;
-    case 1:
-        cpu.rounding_mode = R4300::MUP_ROUND_TRUNC;
-        break;
-    case 2:
-        cpu.rounding_mode = R4300::MUP_ROUND_CEIL;
-        break;
-    case 3:
-        cpu.rounding_mode = R4300::MUP_ROUND_FLOOR;
-        break;
-    }
-    // if ((FCR31 >> 7) & 0x1F) g_core->log_info("FPU Exception enabled : {:#06x}\n",
-    //				   (int32_t)((FCR31 >> 7) & 0x1F));
+    constexpr int32_t modes[] = {
+        R4300::MUP_ROUND_NEAREST, R4300::MUP_ROUND_TRUNC, R4300::MUP_ROUND_CEIL, R4300::MUP_ROUND_FLOOR};
+    if (fs(op) == 31) cpu.FCR31 = cpu.reg[rt(op)] & R4300::fcr31_write_mask;
+    cpu.rounding_mode = modes[cpu.FCR31 & 3];
     R4300::set_rounding();
     if (fs(op) == 31 && R4300::check_fcr31_exception()) return;
     g_state.address += 4;
@@ -1661,29 +993,10 @@ void BC(uint32_t op)
     interp_cop1_bc[(op >> 16) & 3](op);
 }
 
-void S(uint32_t op)
-{
-    interp_cop1_s[op & 0x3F](op);
-}
-
-void D(uint32_t op)
-{
-    interp_cop1_d[op & 0x3F](op);
-}
-
-void W(uint32_t op)
-{
-    interp_cop1_w[op & 0x3F](op);
-}
-
-void L(uint32_t op)
-{
-    interp_cop1_l[op & 0x3F](op);
-}
-
 constexpr Handler interp_cop1[32] = {MFC1, DMFC1, CFC1, UNIMPLEMENTED, MTC1, DMTC1, CTC1, UNIMPLEMENTED, BC,
-    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, S, D,
-    UNIMPLEMENTED, UNIMPLEMENTED, W, L, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
+    UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
+    cop1_format<interp_cop1_s>, cop1_format<interp_cop1_d>, UNIMPLEMENTED, UNIMPLEMENTED, cop1_format<interp_cop1_w>,
+    cop1_format<interp_cop1_l>, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED,
     UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED, UNIMPLEMENTED};
 
 void SPECIAL(uint32_t op)
