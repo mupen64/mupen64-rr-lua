@@ -26,6 +26,10 @@
 29020 RCDATA "icons/symbols/arrow_drop_down_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29021 RCDATA "icons/symbols/arrow_drop_up_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29022 RCDATA "icons/symbols/security_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29023 RCDATA "icons/symbols/pause_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29024 RCDATA "icons/symbols/stop_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29025 RCDATA "icons/symbols/download_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29026 RCDATA "icons/symbols/upload_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 
 // Microsoft Visual C++ generated resource script.
 //
