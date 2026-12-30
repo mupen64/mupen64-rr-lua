@@ -29,6 +29,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -53,6 +54,17 @@ struct SpeedModeCase
     const char *name;
     Core::CoreSpeedMode speed_mode;
 };
+
+struct AccuracySettings
+{
+    const char *name;
+    bool c_eq_s_nan_accurate;
+    bool accurate_rdp_completion;
+    bool float_exception_emulation;
+};
+
+constexpr AccuracySettings kLegacySettings{"legacy settings", false, false, false};
+constexpr AccuracySettings kAccurateSettings{"accurate settings", true, true, true};
 
 constexpr CoreMode kCoreModes[] = {
     {"Cached Interpreter", 0},
@@ -296,7 +308,6 @@ struct RunResult
 
 struct HeadlessCoreFixture
 {
-    static inline std::atomic<uint64_t> s_next_id{0};
     static inline HeadlessCoreFixture *s_active_fixture{};
 
     std::filesystem::path temp_dir;
@@ -368,7 +379,9 @@ struct HeadlessCoreFixture
 
     HeadlessCoreFixture()
     {
-        const uint64_t id = s_next_id.fetch_add(1);
+        // Several test processes can run at the same time, so the directory has to be unique across all of them.
+        std::random_device random;
+        const uint64_t id = (static_cast<uint64_t>(random()) << 32) | random();
         temp_dir = std::filesystem::temp_directory_path() / ("mupen64rr_systest_" + std::to_string(id));
         std::filesystem::create_directories(temp_dir);
         config_dir_utf8 = temp_dir.string();
@@ -378,7 +391,6 @@ struct HeadlessCoreFixture
         cfg.cpu_cf = 1;
         cfg.rom_cache_size = 0;
         cfg.allow_ultra_fast_forward = 1;
-        cfg.c_eq_s_nan_accurate = 1;
 
         params = {};
         params.cfg = &cfg;
@@ -399,6 +411,10 @@ struct HeadlessCoreFixture
                 output_cv.notify_all();
             }
         };
+        // Continuing passes the floating point exception on to the game.
+        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<std::string> &choices, const char *,
+                                                 const char *,
+                                                 Core::CoreMessageTone) -> size_t { return choices.size() - 1; };
         params.get_saves_directory = [this] { return temp_dir; };
         params.get_backups_directory = [this] { return temp_dir; };
         params.get_summercart_directory = [this] { return temp_dir; };
@@ -606,7 +622,7 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores"
     }
 }
 
-TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", "[system][nemu64-test]")
+static void run_nemu64_suite(HeadlessCoreFixture &fixture, const CoreMode &mode, const AccuracySettings &settings)
 {
     std::string rom_path_str;
     if (auto env_path = get_env_var("MUPEN64RR_NEMU64_TEST_ROM"); env_path && !env_path->empty())
@@ -639,31 +655,49 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
         }
     }
 
-    for (const auto &mode : kCoreModes)
-    {
-        for (const auto &speed : kSpeedModes)
-        {
-            SECTION(std::string(mode.name) + " (" + speed.name + ")")
-            {
-                std::fprintf(stderr, "[nemu64-test] Running %s (%s)\n", mode.name, speed.name);
-                std::fflush(stderr);
-                const auto result =
-                    run_rom_until(rom_path, mode.core_type, speed.speed_mode, nemu64_end_marker, true, timeout, true);
-                INFO("Core: " << mode.name);
-                INFO("Speed mode: " << speed.name);
-                INFO("Output:\n" << result.output);
-                INFO("Logs:\n" << logs);
-                REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
-                REQUIRE(result.matched);
+    fixture.cfg.c_eq_s_nan_accurate = settings.c_eq_s_nan_accurate;
+    fixture.cfg.accurate_rdp_completion = settings.accurate_rdp_completion;
+    fixture.cfg.float_exception_emulation = settings.float_exception_emulation;
 
-                const auto summary = parse_nemu64_summary(result.output);
-                REQUIRE(summary.has_value());
-                std::fprintf(stderr, "[nemu64-test] %s (%s) finished with %lld tests and %lld failures\n", mode.name,
-                    speed.name, static_cast<long long>(summary->first), static_cast<long long>(summary->second));
-                std::fflush(stderr);
-                CHECK(summary->first > 0);
-                CHECK(summary->second == 0);
-            }
+    for (const auto &speed : kSpeedModes)
+    {
+        SECTION(speed.name)
+        {
+            const auto name = std::string(mode.name) + ", " + settings.name + " (" + speed.name + ")";
+            std::fprintf(stderr, "[nemu64-test] Running %s\n", name.c_str());
+            std::fflush(stderr);
+            const auto result = fixture.run_rom_until(
+                rom_path, mode.core_type, speed.speed_mode, nemu64_end_marker, true, timeout, true);
+            INFO("Configuration: " << name);
+            INFO("Output:\n" << result.output);
+            INFO("Logs:\n" << fixture.logs);
+            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+            REQUIRE(result.matched);
+
+            const auto summary = parse_nemu64_summary(result.output);
+            REQUIRE(summary.has_value());
+            std::fprintf(stderr, "[nemu64-test] %s finished with %lld tests and %lld failures\n", name.c_str(),
+                static_cast<long long>(summary->first), static_cast<long long>(summary->second));
+            std::fflush(stderr);
+            CHECK(summary->first > 0);
+            CHECK(summary->second == 0);
         }
     }
 }
+
+// Every combination is its own test case, so that they can run in parallel processes.
+#define NEMU64_TEST_CASES(name, mode)                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (legacy settings)", "[system][nemu64-test]")    \
+    {                                                                                                                  \
+        run_nemu64_suite(*this, mode, kLegacySettings);                                                                \
+    }                                                                                                                  \
+    TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite: " name " (accurate settings)", "[system][nemu64-test]")  \
+    {                                                                                                                  \
+        run_nemu64_suite(*this, mode, kAccurateSettings);                                                              \
+    }
+
+NEMU64_TEST_CASES("Cached Interpreter", kCoreModes[0])
+NEMU64_TEST_CASES("Pure Interpreter", kCoreModes[1])
+#if defined(MUPEN64RR_ENABLE_DYNAREC)
+NEMU64_TEST_CASES("Dynarec", kCoreModes[2])
+#endif
