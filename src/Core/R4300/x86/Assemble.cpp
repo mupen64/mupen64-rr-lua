@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <span>
+#include <vector>
 
 #include <R4300/Macros.hpp>
 #include <R4300/Dynarec/Assembler.hpp>
@@ -46,30 +48,6 @@ void init_assembler(void *block_jumps_table, int32_t block_jumps_number)
     init_jumps(block_jumps_table, block_jumps_number);
 }
 
-void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
-{
-    build_wrappers(dest, start, end, block);
-    if (auto *code = AsmJitCode::active())
-    {
-        code->finish();
-        code->deactivate();
-    }
-    for (const auto &jump : jumps())
-    {
-        const auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
-        const auto target_offset = target.reg_cache_infos.need_map
-                                       ? reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper) -
-                                             reinterpret_cast<uintptr_t>(block->code)
-                                       : target.local_addr;
-        const auto disp = static_cast<uint32_t>(target_offset - jump.pc_addr - sizeof(uint32_t));
-        std::memcpy(block->code + jump.pc_addr, &disp, sizeof(disp));
-    }
-}
-
-void debug()
-{
-}
-
 AsmJitEncoder &instruction_encoder()
 {
     static AsmJitEncoder encoder{asmjit::Arch::kX86};
@@ -105,6 +83,49 @@ void emit_guest_jump(asmjit::InstId id, uint32_t guest_addr)
 }
 
 } // namespace
+
+void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300::precomp_block *block)
+{
+    struct JumpPatch
+    {
+        uint32_t disp_pos;
+        uint32_t target;
+    };
+    std::vector<JumpPatch> patches;
+
+    // Code can only be entered at any instruction once the registers that it expects have been loaded.
+    for (int32_t i = start; i < end; ++i)
+    {
+        auto &instr = dest[i];
+        const auto &needed = instr.reg_cache_infos.needed_registers;
+        instr.entry_addr = instr.local_addr;
+        if (std::ranges::all_of(needed, [](const void *source) { return source == nullptr; })) continue;
+
+        instr.entry_addr = static_cast<uint32_t>(current_code_length());
+        for (int32_t reg = 0; reg < 8; ++reg)
+        {
+            if (needed[reg]) emit(Inst::kIdMov, gpd(reg), state_mem(needed[reg], 4));
+        }
+        patches.push_back({static_cast<uint32_t>(emit_relative(Inst::kIdJmp, int32_t{0})), instr.local_addr});
+    }
+    if (auto *code = AsmJitCode::active())
+    {
+        code->finish();
+        code->deactivate();
+    }
+
+    for (const auto &jump : jumps())
+        patches.push_back({jump.pc_addr, dest[(jump.mi_addr - dest[0].addr) / 4].entry_addr});
+    for (const auto &patch : patches)
+    {
+        const uint32_t disp = patch.target - patch.disp_pos - static_cast<uint32_t>(sizeof(uint32_t));
+        std::memcpy(block->code + patch.disp_pos, &disp, sizeof(disp));
+    }
+}
+
+void debug()
+{
+}
 
 x86::Mem state_mem(const void *addr, uint32_t size)
 {

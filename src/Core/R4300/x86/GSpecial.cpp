@@ -145,9 +145,7 @@ void emit_jr()
     emit_interpreter_call((uint32_t)R4300::JR, 1);
 #else
     static constexpr uint32_t precomp_instr_size = sizeof(R4300::precomp_instr);
-    uint32_t diff = (uint32_t)(&g_recomp.dst->local_addr) - (uint32_t)(g_recomp.dst);
-    uint32_t diff_need = (uint32_t)(&g_recomp.dst->reg_cache_infos.need_map) - (uint32_t)(g_recomp.dst);
-    uint32_t diff_wrap = (uint32_t)(&g_recomp.dst->reg_cache_infos.jump_wrapper) - (uint32_t)(g_recomp.dst);
+    uint32_t diff = (uint32_t)(&g_recomp.dst->entry_addr) - (uint32_t)(g_recomp.dst);
 
     if (!can_compile_jump())
     {
@@ -186,15 +184,6 @@ void emit_jr()
     emit(Inst::kIdShr, x86::eax, 2);
     emit(Inst::kIdMul, state_mem(&precomp_instr_size, 4));
 
-    emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
-        1);
-    const auto direct_jump = code_label();
-    emit_short(Inst::kIdJne, direct_jump);
-
-    emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
-    emit(Inst::kIdJmp, x86::eax);
-    bind(direct_jump);
-
     emit(Inst::kIdMov, x86::eax,
         x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));
     emit(Inst::kIdAdd, x86::eax, state_mem(&g_recomp.dst_block->code, 4));
@@ -209,9 +198,7 @@ void emit_jalr()
     emit_interpreter_call((uint32_t)R4300::JALR, 0);
 #else
     static constexpr uint32_t precomp_instr_size = sizeof(R4300::precomp_instr);
-    uint32_t diff = (uint32_t)(&g_recomp.dst->local_addr) - (uint32_t)(g_recomp.dst);
-    uint32_t diff_need = (uint32_t)(&g_recomp.dst->reg_cache_infos.need_map) - (uint32_t)(g_recomp.dst);
-    uint32_t diff_wrap = (uint32_t)(&g_recomp.dst->reg_cache_infos.jump_wrapper) - (uint32_t)(g_recomp.dst);
+    uint32_t diff = (uint32_t)(&g_recomp.dst->entry_addr) - (uint32_t)(g_recomp.dst);
 
     if (!can_compile_jump())
     {
@@ -255,15 +242,6 @@ void emit_jalr()
     emit(Inst::kIdSub, x86::eax, static_cast<int32_t>(g_recomp.dst_block->start));
     emit(Inst::kIdShr, x86::eax, 2);
     emit(Inst::kIdMul, state_mem(&precomp_instr_size, 4));
-
-    emit(Inst::kIdCmp, x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_need), 1),
-        1);
-    const auto direct_jump = code_label();
-    emit_short(Inst::kIdJne, direct_jump);
-
-    emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff_wrap));
-    emit(Inst::kIdJmp, x86::eax);
-    bind(direct_jump);
 
     emit(Inst::kIdMov, x86::eax,
         x86::ptr(x86::eax, static_cast<int32_t>((uint32_t)(g_recomp.dst_block->block) + diff), 4));

@@ -379,8 +379,7 @@ static void resolve_and_link_out()
     const R4300::precomp_instr &instr = block->block[(target & 0xFFF) >> 2];
     if (instr.ops == R4300::NOTCOMPILED || instr.ops == R4300::NOTCOMPILED2) return;
 
-    const unsigned char *resolved =
-        instr.reg_cache_infos.need_map ? instr.reg_cache_infos.jump_wrapper : block->code + instr.local_addr;
+    const unsigned char *resolved = block->code + instr.entry_addr;
 
     unsigned char *patch_end = g_codegeni.link_request.patch_end;
     unsigned char *patch_addr = patch_end - 5;
@@ -928,7 +927,8 @@ void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block
         for (int32_t idx = start_idx + 1; idx < end_idx; ++idx)
         {
             auto &instr = dest[idx];
-            instr.reg_cache_infos.need_map = false;
+            // The slow path loads what it needs on its own.
+            instr.reg_cache_infos = {};
             instr.local_addr = current_code_length();
             mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&instr));
             a.mov(state_mem(&g_codegeni.coalesced_run_start, 4), start_addr);
@@ -1004,16 +1004,8 @@ static void emit_check_interrupt_out(uint32_t addr)
 static void emit_jump_to_slot()
 {
     auto &a = assembler();
-    constexpr auto cache_offset = offsetof(R4300::precomp_instr, reg_cache_infos);
-    a.cmp(x86::ptr(x86::rcx, static_cast<int32_t>(cache_offset + offsetof(R4300::reg_cache_struct, need_map)), 1), 0);
-    const auto unmapped_entry = code_label();
-    a.short_().je(unmapped_entry);
-    a.lea(x86::rax, x86::ptr(x86::rcx, cache_offset + offsetof(R4300::reg_cache_struct, jump_wrapper), 0));
-    a.jmp(x86::rax);
-
-    bind(unmapped_entry);
     a.mov(x86::rax, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
-    a.mov(x86::edx, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(R4300::precomp_instr, local_addr)), 4));
+    a.mov(x86::edx, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(R4300::precomp_instr, entry_addr)), 4));
     a.add(x86::rax, x86::rdx);
     a.jmp(x86::rax);
 }
@@ -1058,8 +1050,6 @@ static JumpDispatcher build_jump_dispatcher()
     auto &a = assembler();
     const auto fallback_entry = code_label();
     const auto cache_miss = code_label();
-    const auto unmapped_entry = code_label();
-    const auto target_ready = code_label();
     const auto fill_site = code_label();
 
     emit_dispatch_interrupt_check();
@@ -1129,18 +1119,10 @@ static JumpDispatcher build_jump_dispatcher()
     a.cmp(x86::rax, x86::r11);
     a.je(fallback_entry);
 
-    constexpr auto cache_offset = offsetof(R4300::precomp_instr, reg_cache_infos);
-    a.cmp(x86::ptr(x86::rcx, static_cast<int32_t>(cache_offset + offsetof(R4300::reg_cache_struct, need_map)), 1), 0);
-    a.short_().je(unmapped_entry);
-    a.lea(x86::r10, x86::ptr(x86::rcx, cache_offset + offsetof(R4300::reg_cache_struct, jump_wrapper), 0));
-    a.short_().jmp(target_ready);
-
-    bind(unmapped_entry);
     a.mov(x86::r10, x86::ptr(x86::rdx, offsetof(R4300::precomp_block, code), 8));
-    a.mov(x86::eax, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(R4300::precomp_instr, local_addr)), 4));
+    a.mov(x86::eax, x86::ptr(x86::rcx, static_cast<int32_t>(offsetof(R4300::precomp_instr, entry_addr)), 4));
     a.add(x86::r10, x86::rax);
 
-    bind(target_ready);
     emit_jump_cache_offset(x86::rax, x86::rcx);
     a.mov(indexed_mem(entries_base + offsetof(JumpCacheEntry, guest_addr), x86::rax, 4), x86::ebx);
     a.mov(x86::edx, state_mem(&g_jump_cache.epoch, 4));

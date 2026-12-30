@@ -64,6 +64,13 @@ static void emit_cop1_usable_test()
         static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
 }
 
+static bool needs_wrapper(R4300::reg_cache_struct &info)
+{
+    return info.need_cop1_check ||
+           std::ranges::any_of(cache_registers, [&](int32_t host) { return info.needed_register(host) != nullptr; }) ||
+           std::ranges::any_of(info.needed_xmm, [](uint8_t encoded) { return encoded != 0; });
+}
+
 // Loads the registers that the code behind a wrapper expects to be cached.
 static void emit_wrapper_loads(R4300::reg_cache_struct &info)
 {
@@ -100,8 +107,6 @@ static void emit_wrapper_loads(R4300::reg_cache_struct &info)
     }
 }
 
-constexpr auto jump_stub_reg = x86::rdx;
-
 static void leave_block()
 {
     R4300::jump_to(static_cast<uint32_t>(R4300::g_state.PC->addr));
@@ -126,8 +131,6 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
 {
     const auto hot_start = static_cast<int32_t>(block->code_length);
     const auto hot_end = current_code_length();
-    build_wrappers(dest, start, end, block);
-    const auto text_end = current_code_length();
     end_asmjit_block();
     const auto after_asmjit = current_code_length();
 
@@ -144,7 +147,7 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
         uint32_t addr;
     };
     const bool record_map = perf_map_enabled();
-    std::vector<PendingMapEntry> inline_wrapper_entries;
+    std::vector<PendingMapEntry> wrapper_entries;
 
     struct JumpPatch
     {
@@ -152,7 +155,7 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
         int32_t target;
     };
     std::vector<JumpPatch> patches;
-    patches.reserve(jumps().size());
+    patches.reserve(jumps().size() + static_cast<size_t>(end - start));
 
     // Targets in other pages need code for looking them up again. The others can use the stubs of the block.
     std::unordered_map<uint32_t, uint32_t> exits;
@@ -170,38 +173,37 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
         jump.exit = it->second;
     }
 
+    // Code can only be entered at any instruction once the registers that it expects have been loaded.
+    for (int32_t i = start; i < end; ++i)
+    {
+        auto &instr = dest[i];
+        auto &info = instr.reg_cache_infos;
+        instr.entry_addr = instr.local_addr;
+        if (!needs_wrapper(info)) continue;
+
+        const auto wrapper_start = current_code_length();
+        instr.entry_addr = static_cast<uint32_t>(wrapper_start);
+        if (info.need_cop1_check)
+        {
+            const auto usable = code_label();
+            emit_cop1_usable_test();
+            a.short_().jne(usable);
+            mov_m64_imm64(&R4300::g_state.PC, reinterpret_cast<uintptr_t>(&instr));
+            emit_jump_cop1_unusable();
+            bind(usable);
+        }
+        emit_wrapper_loads(info);
+        patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(instr.local_addr)});
+        if (record_map)
+            wrapper_entries.push_back(
+                {wrapper_start, current_code_length() - wrapper_start, static_cast<uint32_t>(instr.addr)});
+    }
+
     // Revisit every jump in the block, since this fragment may have compiled the target of an older one.
-    std::unordered_map<uint32_t, int32_t> inline_wrappers;
     for (const auto &jump : jumps())
     {
-        auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
-        if (!target.reg_cache_infos.need_map || is_coalesced_interior_instruction(jump.mi_addr))
-        {
-            patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target.local_addr)});
-            continue;
-        }
-        const auto wrapper_start = current_code_length();
-        auto [it, inserted] = inline_wrappers.emplace(jump.mi_addr, wrapper_start);
-        if (inserted)
-        {
-            // Emit the register reload stub inline in block->code and finish with a direct jmp rel32
-            // to target.local_addr, avoiding the cold jump_wrapper hop and both indirect jumps.
-            if (target.reg_cache_infos.need_cop1_check)
-            {
-                const auto usable = code_label();
-                emit_cop1_usable_test();
-                a.short_().jne(usable);
-                // The jump_wrapper raises the exception.
-                mov_reg64_imm64(jump_stub_reg, reinterpret_cast<uintptr_t>(target.reg_cache_infos.jump_wrapper));
-                a.jmp(jump_stub_reg);
-                bind(usable);
-            }
-            emit_wrapper_loads(target.reg_cache_infos);
-            patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(target.local_addr)});
-            if (record_map)
-                inline_wrapper_entries.push_back({wrapper_start, current_code_length() - wrapper_start, jump.mi_addr});
-        }
-        patches.push_back({static_cast<int32_t>(jump.pc_addr), it->second});
+        const auto &target = dest[(jump.mi_addr - dest[0].addr) / 4];
+        patches.push_back({static_cast<int32_t>(jump.pc_addr), static_cast<int32_t>(target.entry_addr)});
     }
     end_asmjit_block();
     for (const auto &patch : patches) patch_rel32(patch.disp_pos, patch.target);
@@ -234,17 +236,17 @@ void finalize_code(R4300::precomp_instr *dest, int32_t start, int32_t end, R4300
                 std::format("dynarec_{:08x}_{}", instrs[i].addr, op));
         }
 
-        if (after_asmjit > text_end)
-            perf_map_record_in_buffer(block->code, static_cast<size_t>(text_end),
-                static_cast<size_t>(after_asmjit - text_end),
+        if (after_asmjit > hot_end)
+            perf_map_record_in_buffer(block->code, static_cast<size_t>(hot_end),
+                static_cast<size_t>(after_asmjit - hot_end),
                 std::format("dynarec_slow_{:08x}", static_cast<uint32_t>(block->start)));
         if (coalesced_end > coalesced_start)
             perf_map_record_in_buffer(block->code, static_cast<size_t>(coalesced_start),
                 static_cast<size_t>(coalesced_end - coalesced_start),
                 std::format("dynarec_coalesced_stubs_{:08x}", static_cast<uint32_t>(block->start)));
-        for (const auto &entry : inline_wrapper_entries)
+        for (const auto &entry : wrapper_entries)
             perf_map_record_in_buffer(block->code, static_cast<size_t>(entry.offset), static_cast<size_t>(entry.size),
-                std::format("dynarec_inline_wrapper_{:08x}", entry.addr));
+                std::format("dynarec_wrapper_{:08x}", entry.addr));
         perf_map_flush();
     }
     invalidate_jump_cache();
@@ -320,46 +322,6 @@ x86::Mem indexed_mem(uintptr_t addr, const x86::Gp &index, uint32_t size, uint32
 
     a.add(scratch, index);
     return x86::ptr(scratch, 0, size);
-}
-
-void build_wrapper(R4300::precomp_instr *instr, R4300::precomp_block *block)
-{
-    auto *code = instr->reg_cache_infos.jump_wrapper;
-    const DynarecAssemblerScope scope{true};
-    g_state.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
-    AsmJitCode wrapper;
-    auto &a = assembler();
-    const auto entry = code_label();
-    bind(entry);
-
-    constexpr int32_t wrapper_offset =
-        offsetof(R4300::precomp_instr, reg_cache_infos) + offsetof(R4300::reg_cache_struct, jump_wrapper);
-
-    if (instr->reg_cache_infos.need_cop1_check)
-    {
-        emit_cop1_usable_test();
-        const auto cop1_ok = code_label();
-        a.short_().jne(cop1_ok);
-        a.lea(x86::r10, x86::ptr(entry, -wrapper_offset));
-        a.mov(state_mem(&R4300::g_state.PC, 8), x86::r10);
-        emit_jump_cop1_unusable();
-        bind(cop1_ok);
-    }
-
-    emit_wrapper_loads(instr->reg_cache_infos);
-
-    a.mov(x86::r10, state_mem(&block->code, 8));
-
-    constexpr int32_t local_addr_offset = offsetof(R4300::precomp_instr, local_addr);
-    a.mov(x86::r11d, x86::dword_ptr(entry, local_addr_offset - wrapper_offset));
-    a.add(x86::r10, x86::r11);
-    a.jmp(x86::r10);
-
-    assert(g_state.assembler.code_length <= g_state.assembler.max_code_length);
-    wrapper.finish();
-    if (perf_map_enabled())
-        perf_map_record(instr->reg_cache_infos.jump_wrapper, static_cast<size_t>(g_state.assembler.code_length),
-            std::format("dynarec_wrapper_{:08x}", static_cast<uint32_t>(instr->addr)));
 }
 
 void cmp_reg64_imm32(const x86::Gp &reg, int32_t imm32)

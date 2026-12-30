@@ -152,12 +152,10 @@ DynarecCodeArenaStats release_dynarec_code_arena()
     return std::exchange(code_stats, {});
 }
 
-void *malloc_exec(size_t size)
+#ifdef __linux__
+static void *map_memory(size_t size, int protection)
 {
-#ifdef _WIN32
-    return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-#elifdef __linux__
-    void *block = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *block = mmap(NULL, size, protection, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (block == MAP_FAILED) return NULL;
 
     // allocation succeeded
@@ -166,28 +164,44 @@ void *malloc_exec(size_t size)
         page_alloc_sizes.emplace(block, size);
     }
     return block;
+}
+#endif
+
+void *malloc_exec(size_t size)
+{
+#ifdef _WIN32
+    return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+#elifdef __linux__
+    return map_memory(size, PROT_READ | PROT_WRITE | PROT_EXEC);
 #else
 #error "malloc_exec not implemented for this platform"
 #endif
 }
 
-void *reserve_exec(size_t size)
+void *reserve(size_t size)
 {
 #ifdef _WIN32
-    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-#else
+    return VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+#elifdef __linux__
     // Memory only gets allocated once it's used.
-    return malloc_exec(size);
+    return map_memory(size, PROT_READ | PROT_WRITE);
+#else
+#error "reserve not implemented for this platform"
 #endif
 }
 
-bool commit_exec(void *ptr, [[maybe_unused]] size_t size)
+bool commit(void *ptr, [[maybe_unused]] size_t size)
 {
 #ifdef _WIN32
-    return ptr && VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    return ptr && VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE);
 #else
     return ptr != nullptr;
 #endif
+}
+
+void release(void *ptr)
+{
+    free_exec(ptr);
 }
 
 void *realloc_exec(void *ptr, size_t oldsize, size_t newsize)

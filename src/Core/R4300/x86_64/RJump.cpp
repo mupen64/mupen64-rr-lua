@@ -36,7 +36,7 @@ namespace
 {
 struct ResumeTarget
 {
-    uintptr_t base;
+    unsigned char *const *code;
     const uint32_t *offset;
 };
 static_assert(offsetof(ResumeTarget, offset) == 8);
@@ -78,10 +78,10 @@ static R4300::precomp_block *find_block_running_into_page(const R4300::precomp_i
 void jump()
 {
     // PC may be STALE: an older compilation of this page, kept alive by the deferred_free_list,
-    // whose ->local_addr/->need_map/->jump_wrapper describe the OLD layout. Pairing a stale
-    // local_addr with the CURRENT block->code overruns into non-executable memory (DEP fault).
-    // Re-derive the instr from the current block so code/local_addr/need_map/jump_wrapper are all
-    // from the live compilation (mirrors jump_to_func). A freshly-invalidated block yields a
+    // whose ->entry_addr describes the OLD layout. Pairing a stale entry_addr with the CURRENT
+    // block->code overruns into non-executable memory (DEP fault).
+    // Re-derive the instr from the current block so code/entry_addr are both from the live
+    // compilation (mirrors jump_to_func). A freshly-invalidated block yields a
     // NOTCOMPILED stub, which triggers compilation for the selected instruction.
     R4300::precomp_block *block = R4300::g_state.blocks[R4300::g_state.PC->addr >> 12];
     R4300::precomp_instr *cur;
@@ -103,16 +103,8 @@ void jump()
         cur = block->block + ((R4300::g_state.PC->addr - block->start) >> 2);
     }
 
-    if (cur->reg_cache_infos.need_map)
-    {
-        g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(cur->reg_cache_infos.jump_wrapper);
-        g_rjumpi.resume_target.offset = nullptr;
-    }
-    else
-    {
-        g_rjumpi.resume_target.base = reinterpret_cast<uintptr_t>(&block->code);
-        g_rjumpi.resume_target.offset = &cur->local_addr;
-    }
+    g_rjumpi.resume_target.code = &block->code;
+    g_rjumpi.resume_target.offset = &cur->entry_addr;
     *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
@@ -169,21 +161,17 @@ static void emit_enter(x86::Assembler &a)
 }
 
 /// Emits the thunk that helpers return through after jump() has filled RJumpInternal::resume_target.
-/// Drops the caller's saved R11 and jumps to `base`, or to `*base + *offset` when `offset` is set.
+/// Drops the caller's saved R11 and jumps to `*code + *offset`.
 static void emit_jump_thunk(x86::Assembler &a)
 {
-    const auto jump = new_label(a);
     a.add(x86::rsp, 8);
     a.mov(x86::r11, reinterpret_cast<uintptr_t>(&g_rjumpi.resume_target));
     a.mov(x86::r10, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, offset)));
-    a.mov(x86::r11, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, base)));
-    a.test(x86::r10, x86::r10);
-    a.short_().je(jump);
-    // Here `base` is the address of the block's code pointer, so follow it to the live buffer.
+    a.mov(x86::r11, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, code)));
+    // Follow the code pointer of the block to the live buffer.
     a.mov(x86::r11, x86::qword_ptr(x86::r11));
     a.mov(x86::r10d, x86::dword_ptr(x86::r10));
     a.add(x86::r11, x86::r10);
-    a.bind(jump);
     a.jmp(x86::r11);
 }
 
@@ -217,7 +205,7 @@ static void build_enter()
 
 void start()
 {
-    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->local_addr);
+    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->entry_addr);
     R4300::g_state.core_executing = true;
     g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
 

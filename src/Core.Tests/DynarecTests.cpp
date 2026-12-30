@@ -623,9 +623,9 @@ struct CoreTestEnv
             {
                 auto *block = Core::R4300::g_state.blocks[tcfg.inspect_wrapper_at >> 12];
                 REQUIRE(block);
-                const auto &info = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].reg_cache_infos;
-                REQUIRE(info.need_map);
-                for (auto *input : info.needed_registers)
+                const auto &instr = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4];
+                REQUIRE(instr.entry_addr != instr.local_addr);
+                for (auto *input : instr.reg_cache_infos.needed_registers)
                     if (input) snap.wrapper_inputs.push_back(input);
             }
             if (tcfg.capture_code_at)
@@ -2127,7 +2127,7 @@ TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dy
     CHECK(Core::R4300::g_state.reg[9] == 0x5678);
 }
 
-TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, SMC, and subblocks", "[dynarec]")
+TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, wrapped entries, SMC, and subblocks", "[dynarec]")
 {
     CoreTestEnv env;
     DynarecTestConfig tcfg;
@@ -2137,7 +2137,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     constexpr uint32_t kPage1 = kEntryAddr;         // 0x80001000 (caller)
     constexpr uint32_t kPage1Sub = 0x80001800u;     // second subblock in caller page
     constexpr uint32_t kPage1EndLoop = 0x80001FF0u; // ends with branch at 0x80001FFC
-    constexpr uint32_t kPage2 = 0x80002000u;        // target page with mid-block need_map entry
+    constexpr uint32_t kPage2 = 0x80002000u;        // target page with wrapped mid-block entry
     constexpr uint32_t kPage2Entry = 0x80002010u;   // mid-block entry (after live reg defs)
     constexpr uint32_t kPage2Sub = 0x80002800u;     // second subblock in target page
     constexpr uint32_t kPage3Smc = 0x80003000u;     // SMC target page (KSEG0 + KSEG1 alias)
@@ -2152,7 +2152,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     // 0x80002004: ADDIU $t4, $s0, 3     (caches $s0 and $t4)
     // 0x80002008: ADDIU $t5, $t4, 5
     // 0x8000200C: ADDIU $s1, $s1, 10
-    // 0x80002010: ADDIU $s1, $s1, 7     <-- kPage2Entry: jumping here tests need_map / jump_wrapper
+    // 0x80002010: ADDIU $s1, $s1, 7     <-- kPage2Entry: jumping here tests the wrapper
     // 0x80002014: ADDU  $s1, $s1, $t4   (uses $t4 from regcache if entered from 0x80002000!)
     // 0x80002018: JR    $ra
     // 0x8000201C: ADDIU $s2, $s2, 1
@@ -2221,7 +2221,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     // 1. JAL_OUT to Page 2 start (compiles Page 2 on iter 1, links on iter 2, direct E9 on iters 3..12)
     main_code.push_back(JAL_OP(kPage2));
     main_code.push_back(ADDIU(17, 17, 1));
-    // 2. JAL_OUT to mid-block entry kPage2Entry (need_map == true -> jump_wrapper)
+    // 2. JAL_OUT to mid-block entry kPage2Entry (needs a wrapper)
     main_code.push_back(JAL_OP(kPage2Entry));
     main_code.push_back(NOP());
     // 3. JAL_OUT to Page 3 SMC target
@@ -2352,7 +2352,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     }
 }
 
-TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via jump_wrapper", "[dynarec]")
+TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via entry wrappers", "[dynarec]")
 {
     CoreTestEnv env;
     DynarecTestConfig tcfg;
@@ -2424,11 +2424,11 @@ TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via jump_wrappe
     constexpr uint32_t MTC0_STATUS_T1 = mips_r(16, 4, 9, 12, 0, 0); // mtc0 $t1, Status
     std::vector<uint32_t> main_code = {
         LUI(16, 0x8001), // $s0 = 0x80010000
-        // 1. Call full FP block with CU1=1 so all deduplicated sites & jump_wrappers are compiled.
+        // 1. Call full FP block with CU1=1 so all deduplicated sites & wrappers are compiled.
         JAL_OP(kFpBlock),
         NOP(),
         // 2. Disable CU1 and jump directly into deduplicated ADD.S at kFpBlock + 0x08 via JAL_OUT.
-        //    jump_wrapper must catch CU1=0 with EPC == kFpBlock + 0x08, handler re-enables CU1 + ERET.
+        //    The wrapper must catch CU1=0 with EPC == kFpBlock + 0x08, handler re-enables CU1 + ERET.
         ADDIU(9, 0, 0),
         MTC0_STATUS_T1,
         JAL_OP(kFpBlock + 0x08u),
@@ -2520,7 +2520,7 @@ TEST_CASE("x64 dynarec intra-block liveness and clean-first eviction preserve al
     code.push_back(ADDU(7, 11, 0));   // $a3 = $t3 from delay slot
     code.push_back(ADDIU(11, 0, 99)); // overwrites $t3 on fallthrough
 
-    // Jump once into mid_overwrite (using $t4/$t5/$t6/$t7/$v1/$t1 already in memory) to verify jump_wrapper!
+    // Jump once into mid_overwrite (using $t4/$t5/$t6/$t7/$v1/$t1 already in memory) to verify the wrapper!
     // Put $a0 = 1 in the delay slot so the loop decrements $a0 to 0 and exits immediately.
     code.push_back(BNE(24, 0, 3)); // $t8 != 0 -> done
     code.push_back(NOP());
@@ -2539,12 +2539,12 @@ TEST_CASE("x64 dynarec intra-block liveness and clean-first eviction preserve al
     env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
 
-TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and jump_wrapper reloads", "[dynarec]")
+TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and wrapper reloads", "[dynarec]")
 {
     CoreTestEnv env;
 
     // 1. High XMM register pressure (>16 live/evicted FPRs across xmm4..xmm15),
-    //    mixing .S/.D, LWC1/SWC1/LDC1/SDC1, MFC1/MTC1/DMFC1/DMTC1, CVT, and mid-block jump_wrapper reload.
+    //    mixing .S/.D, LWC1/SWC1/LDC1/SDC1, MFC1/MTC1/DMFC1/DMTC1, CVT, and mid-block wrapper reload.
     {
         DynarecTestConfig tcfg;
         tcfg.rdram_check_base = 0x00010000u;
@@ -2609,7 +2609,7 @@ TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and ju
         code.push_back(SWC1(9, 88, 16));
         code.push_back(SWC1(13, 92, 16));
 
-        // Loop once into mid_fp via J to verify jump_wrapper reloads cached XMM registers!
+        // Loop once into mid_fp via J to verify that the wrapper reloads cached XMM registers!
         code.push_back(BNE(19, 0, 3));
         code.push_back(NOP());
         code.push_back(ADDIU(19, 0, 1));
@@ -2792,7 +2792,7 @@ TEST_CASE(
         ADDIU(18, 0, 7),
     };
 
-    // Block B: loops with dirty GPRs (exercises nested jump_wrapper AsmJitCode) with no .slow path of its own.
+    // Block B: loops with dirty GPRs (exercises entry wrappers) with no .slow path of its own.
     std::vector<uint32_t> block_b = {
         ADDIU(19, 0, 0),
         ADDIU(20, 0, 4),
@@ -2817,18 +2817,18 @@ TEST_CASE("x64 dynarec resolves intra-block and cross-fragment interrupts and gu
     tcfg.rdram_check_words = 16;
 
     // Exercise:
-    // 1. Forward + backward intra-fragment branches (both non-need_map direct Label jumps and need_map loop back-edge).
+    // 1. Forward + backward intra-fragment branches (both unwrapped direct Label jumps and wrapped loop back-edge).
     // 2. Interrupt delivery emitted in the first fragment (Label) and reused by a later fragment (patch_rel32).
     std::vector<uint32_t> code = {
         LUI(16, 0x8001),
         ADDIU(8, 0, 0),  // accumulator
         ADDIU(9, 0, 3),  // outer count
         ADDIU(10, 0, 0), // skip flag
-        // Branch forward inside the same fragment (non-need_map target).
+        // Branch forward inside the same fragment (unwrapped target).
         BEQ(10, 0, 2),
         NOP(),
         ADDIU(8, 8, 99), // skipped
-        // Target of forward branch & loop header (need_map target with live dirty GPRs).
+        // Target of forward branch & loop header (wrapped target with live dirty GPRs).
         DADDIU(8, 8, 5),
         ADDIU(9, 9, -1),
         BNE(9, 0, -3),
@@ -2982,7 +2982,7 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
     };
 
     // Alternate between two call sites twice to exercise both IC ways on hits.
-    // Then loop with dirty GPRs + dirty XMM FPR across a need_map loop header (inline direct-jmp stub).
+    // Then loop with dirty GPRs + dirty XMM FPR across a wrapped loop header.
     std::vector<uint32_t> main_code = {
         LUI(16, 0x8001),
         ADDIU(8, 0, 0),
@@ -3003,7 +3003,7 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
         LWC1(2, 0, 16), // $f2 = 1.0f
         LWC1(4, 4, 16), // $f4 = 2.0f
         ADDIU(19, 0, 4),
-        // Loop header (need_map with both GPR and XMM):
+        // Loop header (wrapped, with both GPR and XMM):
         FP_ADD(FMT_S, 2, 2, 4), // $f2 += 2.0f
         DADDIU(8, 8, 3),
         ADDIU(19, 19, -1),

@@ -43,8 +43,6 @@ asmjit::x86::Gp allocate_register(int64_t *addr);
 asmjit::x86::Gp allocate_register_w(int64_t *addr);
 asmjit::x86::Gp reserve_register_w(int64_t *addr);
 void commit_register_w(const asmjit::x86::Gp &reg, int64_t *addr);
-void build_wrapper(R4300::precomp_instr *, R4300::precomp_block *);
-void build_wrappers(R4300::precomp_instr *, int32_t, int32_t, R4300::precomp_block *);
 void allocate_register_manually(const asmjit::x86::Gp &reg, int64_t *addr);
 void allocate_register_manually_w(const asmjit::x86::Gp &reg, int64_t *addr, bool load);
 void simplify_access();

@@ -876,38 +876,6 @@ void allocate_register_manually_w(const x86::Gp &reg, int64_t *addr, bool load)
     acquire_register(addr, load ? Access::ReadWrite : Access::Write, static_cast<int32_t>(reg.id()));
 }
 
-void build_wrappers(R4300::precomp_instr *instr, int32_t start, int32_t end, R4300::precomp_block *block)
-{
-    for (int32_t i = start; i < end; i++)
-    {
-        bool need_wrapper = instr[i].reg_cache_infos.need_cop1_check;
-        if (!need_wrapper)
-        {
-            for (const int32_t reg : cache_registers)
-            {
-                if (instr[i].reg_cache_infos.needed_register(reg) != nullptr)
-                {
-                    need_wrapper = true;
-                    break;
-                }
-            }
-        }
-        if (!need_wrapper)
-        {
-            for (int32_t slot = 0; slot < xmm_cache_count; ++slot)
-            {
-                if (instr[i].reg_cache_infos.needed_xmm[slot] != 0)
-                {
-                    need_wrapper = true;
-                    break;
-                }
-            }
-        }
-        instr[i].reg_cache_infos.need_map = need_wrapper;
-        if (need_wrapper) build_wrapper(&instr[i], block);
-    }
-}
-
 void simplify_access()
 {
     g_recomp.dst->local_addr = current_code_length();

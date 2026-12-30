@@ -193,6 +193,8 @@ void init_block_code(R4300::precomp_block &block, int32_t length, [[maybe_unused
     }
 #endif
 
+    for (int32_t i = 0; i < length; ++i) block.block[i].entry_addr = block.block[i].local_addr;
+
     if (length) g_recomp.dst = &block.block[length - 1];
     free_all_registers();
     block.code_length = g_state.assembler.code_length;

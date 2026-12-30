@@ -724,45 +724,6 @@ void allocate_register_manually_w(int32_t reg, uint32_t *addr, int32_t load)
     }
 }
 
-static void build_wrapper(R4300::precomp_instr *instr, unsigned char *code, R4300::precomp_block *block)
-{
-    DynarecAssemblerScope scope{true};
-    g_state.assembler = {.max_code_length = sizeof(instr->reg_cache_infos.jump_wrapper), .inst_pointer = &code};
-    AsmJitCode wrapper;
-
-    emit(Inst::kIdMov, x86::eax, state_mem(&block->code, 4));
-    emit(Inst::kIdAdd, x86::eax, static_cast<int32_t>(instr->local_addr));
-    emit(Inst::kIdPush, x86::eax);
-
-    for (const auto reg : all_registers)
-    {
-        if (auto *source = instr->reg_cache_infos.needed_registers[reg])
-            emit(Inst::kIdMov, gpd(reg), state_mem(source, 4));
-    }
-
-    emit(Inst::kIdRet);
-    wrapper.finish();
-}
-
-void build_wrappers(R4300::precomp_instr *instr, int32_t start, int32_t end, R4300::precomp_block *block)
-{
-    int32_t i, reg;
-    ;
-    for (i = start; i < end; i++)
-    {
-        instr[i].reg_cache_infos.need_map = 0;
-        for (reg = 0; reg < 8; reg++)
-        {
-            if (instr[i].reg_cache_infos.needed_registers[reg] != NULL)
-            {
-                instr[i].reg_cache_infos.need_map = 1;
-                build_wrapper(&instr[i], instr[i].reg_cache_infos.jump_wrapper, block);
-                break;
-            }
-        }
-    }
-}
-
 void simplify_access()
 {
     int32_t i;

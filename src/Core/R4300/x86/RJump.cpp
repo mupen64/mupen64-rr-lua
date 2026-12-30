@@ -19,10 +19,8 @@ namespace Core::Dynarec
 
 void jump()
 {
-    if (R4300::g_state.PC->reg_cache_infos.need_map)
-        *g_state.runtime.return_address = (uintptr_t)(R4300::g_state.PC->reg_cache_infos.jump_wrapper);
-    else
-        *g_state.runtime.return_address = (uintptr_t)(R4300::g_state.actual->code + R4300::g_state.PC->local_addr);
+    *g_state.runtime.return_address =
+        reinterpret_cast<uintptr_t>(R4300::g_state.actual->code + R4300::g_state.PC->entry_addr);
 }
 
 namespace
@@ -37,7 +35,7 @@ RJumpInternal g_rjumpi;
 
 void start()
 {
-    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->local_addr);
+    const auto code = reinterpret_cast<void (*)()>(R4300::g_state.actual->code + R4300::g_state.PC->entry_addr);
     R4300::g_state.core_executing = true;
     g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
     g_params->log_info(std::format("core_executing: {}", (bool)R4300::g_state.core_executing));

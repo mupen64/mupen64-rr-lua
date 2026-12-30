@@ -19,14 +19,11 @@ struct reg_cache_struct
     static constexpr int32_t xmm_register_count = 12;
     int64_t *needed_registers[register_count]; // One full guest value per cached host register.
     uint8_t needed_xmm[xmm_register_count];    // 0=none, 1..32=single(0..31), 33..64=double(0..31)
-    unsigned char jump_wrapper[register_count * 13 + xmm_register_count * 16 + 64];
     inline int64_t *&needed_register(int32_t host);
 #elif defined(_M_IX86) || defined(__i386__)
     void *needed_registers[8];
     void *&needed_register(int32_t host) { return needed_registers[host]; }
-    unsigned char jump_wrapper[62];
 #endif
-    bool need_map;
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
     bool need_cop1_check;
 #endif
@@ -74,7 +71,11 @@ struct precomp_instr
     } f;
 
     uintptr_t addr;
+    // Offset of the compiled instruction in the code of its block. Expects the registers in reg_cache_infos to be
+    // loaded.
     uint32_t local_addr;
+    // Offset of the code for entering the block at this instruction, which loads these registers first.
+    uint32_t entry_addr;
     uint32_t src;
     reg_cache_struct reg_cache_infos;
     void (*s_ops)();

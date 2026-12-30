@@ -226,7 +226,7 @@ precomp_block &get_or_create_block(uint32_t addr)
 // Reserves slots in a block for instructions in other pages.
 static void commit_slots(precomp_block &block, int32_t count)
 {
-    if (Alloc::commit_exec(block.block, count * sizeof(precomp_instr))) return;
+    if (Alloc::commit(block.block, count * sizeof(precomp_instr))) return;
     g_params->log_error(std::format("[Core] Failed to allocate instructions for block {:#010x}", block.start));
     std::abort();
 }
@@ -253,8 +253,8 @@ void init_block(precomp_block &block)
     const bool new_block = !block.block;
     if (new_block)
     {
-        block.block = static_cast<precomp_instr *>(
-            Alloc::reserve_exec((max_block_slots + block_end_slots) * sizeof(precomp_instr)));
+        block.block =
+            static_cast<precomp_instr *>(Alloc::reserve((max_block_slots + block_end_slots) * sizeof(precomp_instr)));
         commit_slots(block, length + block_end_slots);
     }
     block.code_end = block.end;
@@ -264,12 +264,12 @@ void init_block(precomp_block &block)
     {
         auto &instruction = block.block[i];
         if (new_block) instruction.addr = block.start + i * 4;
-        instruction.reg_cache_infos.need_map = false;
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
         instruction.reg_cache_infos.need_cop1_check = false;
 #endif
         instruction.ops = NOTCOMPILED;
         instruction.local_addr = 0;
+        instruction.entry_addr = 0;
     }
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
@@ -368,7 +368,6 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
 
         const bool delay_slot_nop = source[i + 1] == 0;
         instruction.addr = block->start + i * 4;
-        instruction.reg_cache_infos.need_map = false;
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
         instruction.reg_cache_infos.need_cop1_check = false;
 #endif
@@ -428,7 +427,6 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
         const auto add_block_end = [&](int32_t index) {
             auto &instruction = block->block[index];
             instruction.addr = block->start + index * 4;
-            instruction.reg_cache_infos.need_map = false;
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
             instruction.reg_cache_infos.need_cop1_check = false;
 #endif
@@ -461,7 +459,7 @@ void free_blocks()
         {
             if (g_state.blocks[i]->block)
             {
-                Alloc::free_exec(g_state.blocks[i]->block);
+                Alloc::release(g_state.blocks[i]->block);
                 g_state.blocks[i]->block = NULL;
             }
             Alloc::free_dynarec_code(g_state.blocks[i]->code);
@@ -562,7 +560,6 @@ void compile_delay_slot()
     g_recomp.src = *++R4300::g_delay_slot.source;
     auto &instruction = *++g_recomp.dst;
     instruction.addr = (g_recomp.dst - 1)->addr + 4;
-    instruction.reg_cache_infos.need_map = false;
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
     instruction.reg_cache_infos.need_cop1_check = false;
 #endif
