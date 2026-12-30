@@ -18,6 +18,7 @@
 #include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <Alloc.hpp>
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -167,6 +168,8 @@ struct CodegenInternal
         uint32_t end_addr{};
         int32_t min_disp{};
         int32_t span{};
+        // Size of the widest access, which the base has to be aligned to.
+        int32_t alignment{};
     };
     std::vector<FusedMemRun> fused_mem_runs;
     uint32_t coalesced_run_start{};
@@ -604,8 +607,11 @@ static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const 
     a.cmp(x86::r9d, static_cast<int32_t>(sizeof(R4300::g_state.rdram)) - run.span);
     const auto slow = code_label();
     a.jae(slow);
-    a.test(x86::r9b, static_cast<uint8_t>(3));
-    a.jne(slow);
+    if (run.alignment > 1)
+    {
+        a.test(x86::r9b, static_cast<uint8_t>(run.alignment - 1));
+        a.jne(slow);
+    }
     {
         const SlowPath path{slow};
         write_back_registers_for_call();
@@ -616,6 +622,22 @@ static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const 
         call_reg64(x86::rax);
         a.ud2();
     }
+}
+
+// Gets the RDRAM operand of an access in a fused run, whose checked base is in R9. Clobbers R10.
+static x86::Mem fused_mem_operand(const CodegenInternal::FusedMemRun &run, int32_t disp, int32_t size)
+{
+    const auto rdram = reinterpret_cast<uintptr_t>(R4300::g_state.rdram);
+    const auto delta = static_cast<uint32_t>(disp - run.min_disp);
+    // RDRAM is stored as host-endian words, so the offset of smaller accesses within their word is flipped.
+    const auto flip = static_cast<uint32_t>(4 - size);
+    if (!flip || run.alignment == 4) return indexed_mem(rdram + (delta ^ flip), x86::r9, size);
+
+    // The offset within the word is only known at runtime.
+    auto &a = assembler();
+    lea_reg32_reg32_imm32(x86::r10, x86::r9, static_cast<int32_t>(delta));
+    a.xor_(x86::r10d, flip);
+    return indexed_mem(rdram, x86::r10, size);
 }
 
 void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_block &block, int32_t start)
@@ -783,7 +805,7 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
         }
 
         const bool first_is_fp = is_fused_mem_fp_opcode(op0);
-        bool has_aligned_4 = (disp0 & 3) == 0;
+        int32_t alignment = sz0;
         int32_t min_disp = disp0 & ~3;
         int32_t max_end = (disp0 + sz0 + 3) & ~3;
         int32_t j = run_i + 1;
@@ -806,18 +828,19 @@ void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_
             if (new_max_end - new_min > 0x1000) break;
             min_disp = new_min;
             max_end = new_max_end;
-            has_aligned_4 = has_aligned_4 || (disp & 3) == 0;
+            alignment = std::max(alignment, sz);
             ++j;
             if (is_fused_mem_load_opcode(op) && static_cast<int32_t>((word >> 16) & 31u) == base_reg) stop_after = true;
         }
 
-        if (j - run_i >= 2 && has_aligned_4)
+        if (j - run_i >= 2)
         {
             g_codegeni.fused_mem_runs.push_back({
                 .start_addr = addr0,
                 .end_addr = static_cast<uint32_t>(block.start) + static_cast<uint32_t>(j * 4),
                 .min_disp = min_disp,
                 .span = max_end - min_disp,
+                .alignment = alignment,
             });
             run_i = j;
         }
@@ -2579,38 +2602,18 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
             if (write_target)
             {
                 const x86::Gp dst = reserve_register_w(target);
-                auto delta = static_cast<uint32_t>(static_cast<int32_t>(g_recomp.dst->f.i.immediate) - run->min_disp);
-                switch (size)
+                const auto source = fused_mem_operand(*run, g_recomp.dst->f.i.immediate, 1 << std::to_underlying(size));
+                if (size == MemorySize::Word)
                 {
-                case MemorySize::Byte:
-                    delta ^= 3u;
                     if (sign_extend)
-                        a.movsx(
-                            dst, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 1));
+                        a.movsxd(dst, source);
                     else
-                        a.movzx(dst.r32(),
-                            indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 1));
-                    break;
-                case MemorySize::Half:
-                    delta ^= 2u;
-                    if (sign_extend)
-                        a.movsx(
-                            dst, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 2));
-                    else
-                        a.movzx(dst.r32(),
-                            indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 2));
-                    break;
-                case MemorySize::Word:
-                    if (sign_extend)
-                        a.movsxd(
-                            dst, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4));
-                    else
-                        a.mov(dst.r32(),
-                            indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4));
-                    break;
-                case MemorySize::Doubleword:
-                    break;
+                        a.mov(dst.r32(), source);
                 }
+                else if (sign_extend)
+                    a.movsx(dst, source);
+                else
+                    a.movzx(dst.r32(), source);
                 commit_register_w(dst, target);
             }
             return;
@@ -2717,23 +2720,14 @@ static void emit_integer_store(MemorySize size)
             if (g_recomp.dst->addr == run->start_addr)
                 emit_fused_mem_check(*run, allocate_register(g_recomp.dst->f.i.rs));
             const auto value = allocate_register(g_recomp.dst->f.i.rt);
-            auto delta = static_cast<uint32_t>(static_cast<int32_t>(g_recomp.dst->f.i.immediate) - run->min_disp);
-            switch (size)
-            {
-            case MemorySize::Byte:
-                delta ^= 3u;
-                a.mov(indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 1), value.r8());
-                break;
-            case MemorySize::Half:
-                delta ^= 2u;
-                a.mov(indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 2), value.r16());
-                break;
-            case MemorySize::Word:
-                a.mov(indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.rdram) + delta, x86::r9, 4), value.r32());
-                break;
-            case MemorySize::Doubleword:
-                break;
-            }
+            const auto destination =
+                fused_mem_operand(*run, g_recomp.dst->f.i.immediate, 1 << std::to_underlying(size));
+            if (size == MemorySize::Byte)
+                a.mov(destination, value.r8());
+            else if (size == MemorySize::Half)
+                a.mov(destination, value.r16());
+            else
+                a.mov(destination, value.r32());
             return;
         }
     }

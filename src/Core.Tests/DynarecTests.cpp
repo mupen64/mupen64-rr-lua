@@ -3480,6 +3480,31 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
     Core::R4300::free_blocks();
 }
 
+TEST_CASE("x64 dynarec fuses narrow accesses for every alignment of the base", "[dynarec][memory]")
+{
+    CoreTestEnv env;
+    const bool halves = GENERATE(false, true);
+    const int32_t offset = GENERATE(0, 1, 2, 3);
+    if (halves && (offset & 1)) return; // Raises an address error.
+    CAPTURE(halves, offset);
+
+    std::vector<uint32_t> code;
+    if (halves)
+        code = {LH(8, 0, 4), LHU(10, 2, 4), LH(11, 4, 4), LB(12, 7, 4), LHU(13, -2, 4), NOP(), SH(8, 34, 4),
+            SH(10, 32, 4), SB(11, 37, 4), SH(12, 38, 4)};
+    else
+        code = {LB(8, 0, 4), LBU(10, 1, 4), LB(11, 2, 4), LBU(12, 3, 4), LB(13, -1, 4), NOP(), SB(8, 35, 4),
+            SB(10, 34, 4), SB(11, 33, 4), SB(12, 32, 4)};
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 32;
+    tcfg.initial_reg[4] = static_cast<int32_t>(0x80010010u + offset);
+    tcfg.initial_data = {{0x80010008u, {0x81A2C3E4u, 0x05F6978Au, 0x9BACBDCEu, 0xDF102132u, 0x43D4E5F6u}}};
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
 {
     CoreTestEnv env;
