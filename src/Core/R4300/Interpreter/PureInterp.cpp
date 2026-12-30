@@ -1048,19 +1048,26 @@ constexpr uint64_t swap_words(uint64_t value)
     return value << 32 | value >> 32;
 }
 
+/// Selects one of the variants that exist of everything related to memory accesses, depending on the size of the type.
+template <typename T, typename Variant>
+constexpr Variant &by_size(Variant &byte, Variant &halfword, Variant &word, Variant &doubleword)
+{
+    if constexpr (sizeof(T) == 1)
+        return byte;
+    else if constexpr (sizeof(T) == 2)
+        return halfword;
+    else if constexpr (sizeof(T) == 4)
+        return word;
+    else
+        return doubleword;
+}
+
 /// Reads an unsigned integer from memory. Returns false if that raised an exception.
 template <typename T> bool read_memory(uint32_t address, uint64_t &value)
 {
-    void (*handler)();
-    void (*rdram_handler)();
-    if constexpr (sizeof(T) == 1)
-        handler = cpu.readmemb[address >> 16], rdram_handler = Memory::read_rdramb;
-    else if constexpr (sizeof(T) == 2)
-        handler = cpu.readmemh[address >> 16], rdram_handler = Memory::read_rdramh;
-    else if constexpr (sizeof(T) == 4)
-        handler = cpu.readmem[address >> 16], rdram_handler = Memory::read_rdram;
-    else
-        handler = cpu.readmemd[address >> 16], rdram_handler = Memory::read_rdramd;
+    const auto handler = by_size<T>(cpu.readmemb, cpu.readmemh, cpu.readmem, cpu.readmemd)[address >> 16];
+    const auto rdram_handler =
+        by_size<T>(Memory::read_rdramb, Memory::read_rdramh, Memory::read_rdram, Memory::read_rdramd);
 
     if (handler == rdram_handler) [[likely]]
     {
@@ -1080,16 +1087,9 @@ template <typename T> bool read_memory(uint32_t address, uint64_t &value)
 /// Writes the lower bytes of a register to memory. Returns false if that raised an exception.
 template <typename T> bool write_memory(uint32_t address, uint64_t value)
 {
-    void (*handler)();
-    void (*rdram_handler)();
-    if constexpr (sizeof(T) == 1)
-        handler = cpu.writememb[address >> 16], rdram_handler = Memory::write_rdramb;
-    else if constexpr (sizeof(T) == 2)
-        handler = cpu.writememh[address >> 16], rdram_handler = Memory::write_rdramh;
-    else if constexpr (sizeof(T) == 4)
-        handler = cpu.writemem[address >> 16], rdram_handler = Memory::write_rdram;
-    else
-        handler = cpu.writememd[address >> 16], rdram_handler = Memory::write_rdramd;
+    const auto handler = by_size<T>(cpu.writememb, cpu.writememh, cpu.writemem, cpu.writememd)[address >> 16];
+    const auto rdram_handler =
+        by_size<T>(Memory::write_rdramb, Memory::write_rdramh, Memory::write_rdram, Memory::write_rdramd);
 
     // Uncached stores can be affected by the repeat mode of the MI, which the handler takes care of.
     if (handler == rdram_handler && !(address & uncached_bit)) [[likely]]
