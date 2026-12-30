@@ -270,6 +270,13 @@ void ERET()
     g_state.llbit = 0;
     Interrupt::check_interrupt();
     g_state.last_addr = g_state.PC->addr;
+    if (g_state.delay_slot && !g_state.dynacore)
+    {
+        // Abandon the branch, like exceptions do.
+        g_state.skip_jump = g_state.PC->addr;
+        g_state.next_interrupt = 0;
+        return;
+    }
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 } // namespace Core::R4300

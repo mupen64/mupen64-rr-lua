@@ -957,6 +957,13 @@ static void ERET()
     R4300::g_state.llbit = 0;
     Interrupt::check_interrupt();
     R4300::g_state.last_addr = g_state.address;
+    if (R4300::g_state.delay_slot)
+    {
+        // Abandon the branch, like exceptions do.
+        R4300::g_state.skip_jump = g_state.address;
+        R4300::g_state.next_interrupt = 0;
+        return;
+    }
     if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }
 

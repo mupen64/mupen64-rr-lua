@@ -1699,6 +1699,34 @@ TEST_CASE("Uncached stores overwrite code that already ran from cached addresses
     CHECK(result.reg[9] == 0x101);
 }
 
+TEST_CASE("ERET in a delay slot takes precedence over the branch", "[dynarec]")
+{
+    constexpr auto MTC0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+    constexpr uint32_t ERET = 0x42000018;
+    constexpr uint32_t return_addr = 0x80002000u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const bool likely = GENERATE(false, true);
+    std::vector<uint32_t> code = {
+        LUI(8, return_addr >> 16),
+        ORI(8, 8, return_addr & 0xFFFF),
+        MTC0(8, 14), // EPC
+        likely ? BEQL(0, 0, 2) : BEQ(0, 0, 2),
+        ERET,
+        NOP(),
+        ADDIU(9, 0, 1),
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> returned = {ADDIU(10, 10, 2)};
+    append_halt(returned, return_addr);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine), likely);
+    const auto result = env.run_once({{kEntryAddr, code}, {return_addr, returned}}, tcfg, engine);
+    CHECK(result.reg[9] == 0);
+    CHECK(result.reg[10] == 2);
+}
+
 TEST_CASE("signaling float comparisons with a NaN jump to the exception handler", "[dynarec][fpu]")
 {
     CoreTestEnv env;
