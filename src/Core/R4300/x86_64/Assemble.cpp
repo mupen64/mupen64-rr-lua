@@ -5,6 +5,7 @@
  */
 
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/Emitters.hpp>
 
 #include <asmjit/x86.h>
 
@@ -35,6 +36,8 @@ namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+
+CodegenInternal g_codegeni;
 
 static void patch_rel32(int32_t disp_pos, int32_t target);
 
