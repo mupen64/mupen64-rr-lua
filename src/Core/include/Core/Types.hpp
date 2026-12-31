@@ -847,7 +847,7 @@ struct CoreVCRSyncParams
     bool wii_vc_emulation{};
 
     /**
-     * \brief Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler core.
+     * \brief Whether the C_EQ_S instruction produces `(NaN == any) == false`.
      * The legacy behaviour is `(NaN == any) == true`.
      */
     bool c_eq_s_nan_accurate{};

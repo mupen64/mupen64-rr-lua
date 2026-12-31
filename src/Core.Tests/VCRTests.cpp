@@ -1786,16 +1786,17 @@ TEST_CASE_METHOD(VcrFixture, "returns_difference_when_bool_flags_mismatch", "vcr
     REQUIRE(Core::VCR::has_sync_difference(rdp, chosen));
 }
 
-TEST_CASE_METHOD(VcrFixture, "reports_ceqs_differences_that_interpreters_cannot_adjust", "vcr_has_sync_difference")
+TEST_CASE_METHOD(VcrFixture, "reports_ceqs_differences_on_all_cores", "vcr_has_sync_difference")
 {
     Core::CoreCfg chosen{};
-    chosen.core_type = GENERATE(0, 2);
+    chosen.core_type = GENERATE(0, 1, 2);
     chosen.accuracy_mode = GENERATE(0, 1);
     auto movie = Core::VCR::extract_sync_params(chosen);
     movie.c_eq_s_nan_accurate = GENERATE(false, true);
     CAPTURE(chosen.core_type, chosen.accuracy_mode, movie.c_eq_s_nan_accurate);
 
-    REQUIRE(Core::VCR::has_sync_difference(movie, chosen) == !movie.c_eq_s_nan_accurate);
+    REQUIRE(
+        Core::VCR::has_sync_difference(movie, chosen) == (movie.c_eq_s_nan_accurate != (chosen.accuracy_mode != 0)));
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_difference_when_double_values_mismatch", "vcr_has_sync_difference")
@@ -1820,8 +1821,6 @@ TEST_CASE_METHOD(VcrFixture, "ignores_rcp_lag_factor_when_lag_emulation_is_disab
 {
     Core::CoreCfg chosen{};
     chosen.core_type = 1;
-    // Builds without the dynarec always have accurate comparisons.
-    chosen.accuracy_mode = 1;
     chosen.rcp_lag_factor = 2.0;
     chosen.rcp_lag_emulation = false;
     Core::CoreCfg movie = chosen;

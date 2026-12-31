@@ -881,7 +881,7 @@ struct MovieFixture : HeadlessCoreFixture
         CHECK(Core::R4300::get_sync_config().accurate_rdp_completion == modern);
         CHECK(Core::R4300::get_sync_config().c_eq_s_nan_accurate == modern);
         REQUIRE(wait_for_frames(2));
-        CHECK(read(kNanEqualsItself) == (Core::R4300::uses_dynarec() && !modern ? 1 : 0));
+        CHECK(read(kNanEqualsItself) == (modern ? 0 : 1));
     }
 
     // Records a movie with some input, and pads it so that it doesn't end during the test.

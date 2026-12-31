@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <thread>
 
 namespace Core::Interrupt
 {
@@ -451,6 +453,10 @@ void gen_interrupt()
 
         // Detecting when a new frame is being presented requires checking if the VI origin changed.
         const bool vi_origin_changed = R4300::g_state.interrupts.last_vi_origin != R4300::g_state.vi_register.vi_origin;
+
+        // Work which the core has to wait for (e.g. starting a capture) must be done before the frontend sees this VI.
+        while (R4300::g_state.wait_counter && !R4300::g_state.stop)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
         g_params->callbacks.vi(vi_origin_changed);
         VCR::on_vi();

@@ -48,5 +48,5 @@ If the user already has a CMake configuration loaded and hasn't specified otherw
 - In C/C++ code, include the headers you use where possible. CI is built without precompiled headers to check this.
 - Formatting is enforced by CI (`.github/workflows/check-format.yml`) against the root `.clang-format`; naming follows `.clang-tidy`. Note that Qt modules have their own `.clang-tidy`.
 - Copyright header on every non-library file (`SPDX-License-Identifier: GPL-2.0-or-later`); enforced by CI, see `tools/check_headers.py`. See `CONTRIBUTING.md` for the exact text. Credits belong in `NOTICE`, not in file headers.
-- Commits to `main` follow Conventional Commits (`feat(ConfigDialog): ...`); only squash merges land on `main`.
+- Commits to `main` follow Conventional Commits. Use the affected project layer as the scope (`feat(Views.Win32): ...`). See the Commit Style section of `CONTRIBUTING.md`. Only squash merges land on `main`.
 - PRs target `main`.

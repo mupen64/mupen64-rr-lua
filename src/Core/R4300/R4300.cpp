@@ -103,18 +103,9 @@ CoreVCRSyncParams get_sync_config()
     return active ? *active : VCR::extract_sync_params(*g_params->cfg);
 }
 
-bool uses_dynarec()
+bool is_ceqs_accurate()
 {
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    return g_params->cfg->core_type == 1;
-#else
-    return false;
-#endif
-}
-
-bool is_ceqs_effectively_accurate()
-{
-    return !uses_dynarec() || get_sync_config().c_eq_s_nan_accurate;
+    return get_sync_config().c_eq_s_nan_accurate;
 }
 
 static std::filesystem::path get_save_path(const std::string_view extension)

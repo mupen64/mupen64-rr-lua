@@ -201,7 +201,7 @@ add_library(vendor::argh ALIAS argh)
 
 ### Pull Request Guidelines
 
-- **Title:** Adhere to Conventional Commits (e.g. `feat(VCR): ...` or `fix(Views.Win32): ...`), matching what will become the squash merge commit.
+- **Title** follows the [Commit Style](#commit-style) guidelines and becomes the squash merge commit title.
 - **Description:** Provide a clear overview:
   - **Summary & Context:** What problem does this PR address and why?
   - **Changes:** Bullet points of modified components or key logic.
@@ -231,16 +231,18 @@ original authors belong in the `NOTICE` file, not in per-file headers.
 
 Commits to the `main` branch must adhere to [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/#specification).
 
+When you include a scope, use the affected project layer, such as `Core`, `Lua`, or `Views.Win32`. Put individual file or module names in the description when they help identify the change.
+
 Only squash merge commits to `main` are allowed.
 
 Example commits:
 
 ```
-fix(VCR): fix crash when playing a movie while holding B
+fix(Core): fix crash when playing a movie while holding B
 ```
 
 ```
-feat(ConfigDialog): add plugin config API
+feat(Views.Win32): add plugin config API
 ```
 
 # Code Style

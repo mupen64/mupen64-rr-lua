@@ -129,11 +129,8 @@ void clear_active_sync_config()
 bool needs_sync_restart()
 {
     const bool adjust = g_state.sync_config && g_params->cfg->vcr_adjust_settings_for_sync;
-    auto wanted = adjust ? *g_state.sync_config : extract_sync_params(*g_params->cfg);
-    const auto active = R4300::get_sync_config();
-    // The interpreters don't have the legacy comparisons.
-    if (!R4300::uses_dynarec()) wanted.c_eq_s_nan_accurate = active.c_eq_s_nan_accurate;
-    return wanted != active;
+    const auto wanted = adjust ? *g_state.sync_config : extract_sync_params(*g_params->cfg);
+    return wanted != R4300::get_sync_config();
 }
 
 // Ends a restart unless a newer one has replaced it. Returns whether it was the current one.
@@ -1701,13 +1698,7 @@ CoreVCRSyncParams extract_sync_params(const CoreCfg &cfg)
 
 bool has_sync_difference(const CoreVCRSyncParams &movie, const CoreCfg &chosen)
 {
-    auto effective_chosen = extract_sync_params(chosen);
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (chosen.core_type != 1) effective_chosen.c_eq_s_nan_accurate = true;
-#else
-    effective_chosen.c_eq_s_nan_accurate = true;
-#endif
-    return movie != effective_chosen;
+    return movie != extract_sync_params(chosen);
 }
 
 CoreResult start_playback(std::filesystem::path path)

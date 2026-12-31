@@ -40,6 +40,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 - Removed Lua presenter and lazy renderer initialization settings from the config dialog.
 - Removed the ability to change WiiVC mode while a ROM is running.
+- Changed the Interpreter and Pure Interpreter cores to compare NaNs with C.EQ.S inaccurately in Legacy mode, like the dynamic recompiler. They used to always be accurate.
 - Removed the x86 dynamic recompiler.
 
 ## 🐞 Bugfixes
@@ -53,6 +54,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed various crashes related to the Lua painter API under wine.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 - Fixed issues with framebuffer staleness related to savestates.
+- Fixed savestate actions sometimes taking effect a frame late while emulation is running.
 - Fixed a framebuffer emulation inaccuracy.
 - Fixed the crash handler not triggering in certain cases.
 - Fixed Mupen sometimes staying around as a zombie process after closing.
@@ -60,6 +62,8 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed screenshots not respecting configured screenshot directory.
 - Fixed certain settings not being saved when changed from outside the config dialog.
 - Fixed captures started too early or right after savestate loads having buggy audio.
+- Fixed emulation running on for a moment instead of waiting for operations like starting a capture to finish.
+- Fixed captures missing their first frame when started while the game is running.
 - Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.
 - Fixed Unicode text input and clipboard text in Lua scripts.

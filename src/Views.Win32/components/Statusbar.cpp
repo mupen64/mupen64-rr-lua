@@ -71,14 +71,7 @@ std::string format_sync_differences(const Core::CoreVCRSyncParams &movie, const 
     };
 
     append_bool("statusbar.sync_diff.wii_vc", movie.wii_vc_emulation, chosen.wii_vc_emulation != 0);
-    if (chosen.core_type == 1)
-    {
-        append_bool("statusbar.sync_diff.ceqs", movie.c_eq_s_nan_accurate, chosen.accuracy_mode != 0);
-    }
-    else if (!movie.c_eq_s_nan_accurate)
-    {
-        append(i18n.get("statusbar.sync_diff.ceqs_interpreter"));
-    }
+    append_bool("statusbar.sync_diff.ceqs", movie.c_eq_s_nan_accurate, chosen.accuracy_mode != 0);
     append_bool("statusbar.sync_diff.rdp_completion", movie.accurate_rdp_completion, chosen.accuracy_mode != 0);
     append_double("statusbar.sync_diff.cpu_cf", movie.cpu_cf, chosen.cpu_cf);
     append_double("statusbar.sync_diff.rcp_lag_factor", movie.rcp_lag_factor,
@@ -316,17 +309,14 @@ void refresh()
             {
                 std::move_backward(parts.begin() + 1, parts.begin() + part_count, parts.begin() + part_count + 1);
                 const bool disabled = !g_config.core.vcr_adjust_settings_for_sync;
-                const bool unadjustable = g_config.core.core_type != 1 && !movie->c_eq_s_nan_accurate;
                 // The movie's settings stay in use until the ROM restarts.
                 const bool stopped = core->vcr_get_task() == Core::CoreVCRTask::Idle;
-                const auto tooltip_key = stopped        ? "statusbar.sync_leftover.tooltip"
-                                         : disabled     ? "statusbar.sync_mismatch.tooltip"
-                                         : unadjustable ? "statusbar.sync_unadjustable.tooltip"
-                                                        : "statusbar.sync_override.tooltip";
+                const auto tooltip_key = stopped    ? "statusbar.sync_leftover.tooltip"
+                                         : disabled ? "statusbar.sync_mismatch.tooltip"
+                                                    : "statusbar.sync_override.tooltip";
                 parts[1] = BetterStatusbar::Part{
                     .tooltip = IOUtils::to_wide_string(I18n::get().format(tooltip_key, differences)),
-                    .icon =
-                        (!stopped && (disabled || unadjustable)) ? sync_mismatch_icon.get() : sync_warning_icon.get(),
+                    .icon = (!stopped && disabled) ? sync_mismatch_icon.get() : sync_warning_icon.get(),
                     .reserve_icon = true,
                     .padding = 5};
                 ++part_count;
@@ -411,21 +401,11 @@ void Statusbar::create()
         "chosen settings.\n\n"
         "To allow automatic adjustments, enable Settings > VCR > Adjust Settings for Sync.",
         "en-us");
-    translations.add("statusbar.sync_unadjustable.tooltip",
-        "The current CPU core cannot match all of this movie's synchronization settings, "
-        "so playback may desynchronize.\n\n{}\n\n"
-        "Continuing recording from playback will assume the movie synchronizes and reset its sync flags to your "
-        "chosen settings.\n\n"
-        "To allow full synchronization, switch to the Dynamic Recompiler core in Settings > Core > Type.",
-        "en-us");
     translations.add("statusbar.sync_diff.entry", "{}: {} in movie, {} in your settings.", "en-us");
     translations.add("statusbar.sync_diff.enabled", "enabled", "en-us");
     translations.add("statusbar.sync_diff.disabled", "disabled", "en-us");
     translations.add("statusbar.sync_diff.wii_vc", "WiiVC mode", "en-us");
     translations.add("statusbar.sync_diff.ceqs", "C.EQ.S correctness", "en-us");
-    translations.add("statusbar.sync_diff.ceqs_interpreter",
-        "C.EQ.S correctness: disabled in movie, but always enabled in the Interpreter and Pure Interpreter cores.",
-        "en-us");
     translations.add("statusbar.sync_diff.rdp_completion", "RDP completion accuracy", "en-us");
     translations.add("statusbar.sync_diff.cpu_cf", "CPU counter factor", "en-us");
     translations.add("statusbar.sync_diff.rcp_lag_factor", "RCP lag factor", "en-us");
