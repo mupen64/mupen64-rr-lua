@@ -1803,7 +1803,7 @@ TEST_CASE("signaling float comparisons with a NaN jump to the exception handler"
     CHECK(result.reg[10] == 3);
 }
 
-TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
+TEST_CASE("all cores follow the C.EQ.S NaN accuracy option", "[dynarec][fpu]")
 {
     CoreTestEnv env;
     DynarecTestConfig tcfg;
@@ -1833,8 +1833,10 @@ TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
     compare(2, 0, 13); // 1.0 == NaN
     append_halt(code, kEntryAddr);
 
-    const auto dyna = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
-    const auto condition = [&dyna](size_t reg) { return (dyna.reg[reg] & 0x800000) != 0; };
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(engine);
+    const auto result = env.run_once({{kEntryAddr, code}}, tcfg, engine);
+    const auto condition = [&result](size_t reg) { return (result.reg[reg] & 0x800000) != 0; };
     CHECK(condition(8));
     CHECK(condition(24));
     CHECK_FALSE(condition(11));
@@ -1844,9 +1846,36 @@ TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
         INFO("GPR $" << reg);
         CHECK(condition(reg) == !tcfg.c_eq_s_nan_accurate);
     }
+}
 
-    // The interpreters are always accurate.
-    if (tcfg.c_eq_s_nan_accurate) env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+TEST_CASE("x64 dynarec compares NaNs accurately where it interprets C.EQ.S", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.c_eq_s_nan_accurate = false;
+    tcfg.initial_data = {{0x80010000u, {0x7FBFFFFFu}}}; // NaN
+
+    // The first instruction of a block that hasn't been compiled yet gets interpreted.
+    constexpr uint32_t target_addr = 0x80002000u;
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        LWC1(0, 0, 16),
+        LUI(17, static_cast<uint16_t>(target_addr >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(target_addr & 0xFFFFu)),
+        JR(17),
+        NOP(),
+    };
+    std::vector<uint32_t> target = {
+        FP_CMP(FMT_S, 0, 0, 0x02), // C.EQ.S, interpreted
+        CFC1(8, 31),
+        FP_CMP(FMT_S, 0, 0, 0x02), // C.EQ.S, compiled
+        CFC1(9, 31),
+    };
+    append_halt(target, target_addr);
+
+    const auto result = env.run_once({{kEntryAddr, code}, {target_addr, target}}, tcfg, ExecEngine::Dynarec);
+    CHECK((result.reg[8] & 0x800000) == 0);
+    CHECK((result.reg[9] & 0x800000) != 0);
 }
 
 TEST_CASE("CVT.S.D truncates with Wii VC emulation and keeps the rounding mode", "[dynarec][fpu]")
