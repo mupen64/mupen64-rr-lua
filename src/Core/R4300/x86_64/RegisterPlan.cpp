@@ -12,20 +12,17 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace Core::Dynarec
 {
 namespace
 {
-constexpr uint32_t slot_bit(int32_t slot)
-{
-    return uint32_t{1} << slot;
-}
-
 // Conservative across both Status.FR=0 and Status.FR=1 (including the legacy FR=0 odd-double mapping).
 bool may_alias(GuestValue first, GuestValue second)
 {
@@ -49,10 +46,24 @@ bool contains(const std::array<GuestValue, 2> &values, GuestValue value)
     return std::ranges::find(values, value) != values.end();
 }
 
+/** A backwards branch in the fragment, given by the indexes of its target and its delay slot. */
+struct Loop
+{
+    int32_t first{};
+    int32_t last{};
+};
+
 class Allocator
 {
   public:
     explicit Allocator(Fragment &fragment) : m_fragment(fragment) {}
+
+    /** Selects the loops that jump back to their start without leaving outdated code, by the index of their end. */
+    void set_loops(const std::vector<bool> &linkable, std::span<const Loop> loops)
+    {
+        m_linkable = &linkable;
+        m_loops = loops;
+    }
 
     void run()
     {
@@ -61,6 +72,7 @@ class Allocator
         for (int32_t i = 0; i < count;)
         {
             auto &plan = m_fragment.plans[static_cast<size_t>(i)];
+            if (std::ranges::contains(m_loops, i, &Loop::first)) enter_loop(state, i);
             allocate(plan, state, i);
             if (plan.branch != BranchType::None)
             {
@@ -127,6 +139,27 @@ class Allocator
     }
 
   private:
+    /**
+     * Makes registers count as modified in front of a loop if it modifies them, so that it doesn't have to write them
+     * back every time. The other ones get written back first, since it would have to keep them loaded otherwise.
+     */
+    void enter_loop(RegisterMap &map, int32_t index) const
+    {
+        for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        {
+            if (map.values[slot] == value_none) continue;
+            const auto writes_value = [&](const InstructionPlan &plan) {
+                return contains(plan.operands.writes, map.values[slot]);
+            };
+            const auto modifies_value = [&](const Loop &loop) {
+                const auto body = std::span{m_fragment.plans}.subspan(
+                    static_cast<size_t>(loop.first), static_cast<size_t>(loop.last - loop.first + 1));
+                return loop.first == index && std::ranges::any_of(body, writes_value);
+            };
+            map.set(slot, map.values[slot], std::ranges::any_of(m_loops, modifies_value));
+        }
+    }
+
     static void drop_dead_registers(RegisterMap &map, uint64_t live)
     {
         for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
@@ -191,19 +224,38 @@ class Allocator
         const int32_t target = index + 1 + instruction.f.i.immediate;
         const int32_t following = index + 2;
         const bool annul = branch.branch == BranchType::LocalLikely && slot.opcode != R4300::InstructionOpcode::NOP;
-        slot.loop = find_loop(index, target);
+        const auto loop = find_loop(index, target);
+        if (!m_linkable)
+        {
+            slot.loop = loop;
+            if (annul && (loop >= 0 || target == following)) return {};
+            if (following < m_fragment.end - m_fragment.start) (annul ? branch.annulled_next : slot.next) = following;
+            return (annul ? branch : slot).exit.cleaned();
+        }
 
-        // Without the slot, the registers are the ones in front of it. That doesn't work if both paths lead behind it.
+        if ((*m_linkable)[static_cast<size_t>(index) + 1]) slot.loop = loop;
+        if (target >= 0 && target < m_fragment.end - m_fragment.start) slot.taken = target;
+
+        // Without the slot, the registers are the ones in front of it.
         // NOTE: Loops share the interrupt check of both paths, which can only reload the registers of one of them.
-        if (annul && (slot.loop >= 0 || target == following)) return {};
+        if (annul && slot.loop >= 0) return {};
         if (following < m_fragment.end - m_fragment.start) (annul ? branch.annulled_next : slot.next) = following;
-        return (annul ? branch : slot).exit.cleaned();
+        auto result = (annul ? branch : slot).exit;
+        // Loops write everything back once they end.
+        if (slot.loop >= 0) return result.cleaned();
+        result.cop1_checked = false;
+        return result;
     }
 
     /** Gets the target of a branch if it can jump back there without writing everything back, or -1. */
     [[nodiscard]] int32_t find_loop(int32_t branch, int32_t target) const
     {
         if (target < 0 || target >= branch) return -1;
+        // COMPAT: Each part of a function used to be compiled on its own, so loops always were inside of one.
+        const auto is_between = [&](int32_t end) {
+            return end > m_fragment.start + target && end <= m_fragment.start + branch;
+        };
+        if (std::ranges::any_of(m_fragment.part_ends, is_between)) return -1;
         const auto &plan = m_fragment.plans[static_cast<size_t>(target)];
         const auto address = [&](int32_t index) {
             return static_cast<uint32_t>(m_fragment.block->start) + (m_fragment.start + index) * 4;
@@ -215,12 +267,10 @@ class Allocator
     }
 
     Fragment &m_fragment;
+    // Null while finding the loops.
+    const std::vector<bool> *m_linkable{};
+    std::span<const Loop> m_loops;
 };
-
-void allocate_registers(Fragment &fragment)
-{
-    Allocator{fragment}.run();
-}
 
 uint32_t slots_of(const RegisterMap &map, const std::array<GuestValue, 2> &values)
 {
@@ -238,15 +288,27 @@ uint32_t write_slots_of(const InstructionPlan &plan)
     return result;
 }
 
+/** Gets the slots of a branch's registers that hold something its target needs, even if that's in other slots. */
+uint32_t slots_needed_by(const RegisterMap &map, const InstructionPlan &target)
+{
+    uint32_t result = 0;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        if (target.entry_needed & slot_bit(slot))
+            if (const auto source = map.find(target.entry.values[slot]); source >= 0) result |= slot_bit(source);
+    return result;
+}
+
 bool can_link(const InstructionPlan &slot, const InstructionPlan &target)
 {
     return target.entry_needed && !(target.entry_needed & ~slot.exit.matching(target.entry));
 }
 
-/** Drops the registers that don't get used again, so that entering the fragment doesn't have to load them. */
-void drop_unneeded_registers(Fragment &fragment)
+/** Finds the registers that get used again, so that entering the fragment doesn't have to load the other ones. */
+void find_needed_registers(Fragment &fragment)
 {
     auto &plans = fragment.plans;
+    for (auto &plan : plans)
+        if (plan.taken >= 0 && !can_keep_registers(fragment, fragment.start + plan.taken)) plan.taken = -1;
     const auto plan_at = [&](int32_t index) -> auto & { return plans[static_cast<size_t>(index)]; };
 
     // Loops need the registers of an earlier instruction, so repeat this until nothing changes.
@@ -262,6 +324,8 @@ void drop_unneeded_registers(Fragment &fragment)
                 if (next >= 0) plan.exit_needed |= plan.exit.matching(plan_at(next).entry) & plan_at(next).entry_needed;
             if (plan.loop >= 0 && can_link(plan, plan_at(plan.loop)))
                 plan.exit_needed |= plan_at(plan.loop).entry_needed;
+            else if (plan.taken >= 0)
+                plan.exit_needed |= slots_needed_by(plan.exit, plan_at(plan.taken));
 
             plan.active_needed = slots_of(plan.active, plan.operands.reads) | plan.active.dirty |
                                  (plan.active.matching(plan.exit) & plan.exit_needed & ~write_slots_of(plan));
@@ -271,9 +335,71 @@ void drop_unneeded_registers(Fragment &fragment)
         }
     }
 
-    for (auto &plan : plans)
+    for (auto &plan : plans) plan.loop_linked = plan.loop >= 0 && can_link(plan, plan_at(plan.loop));
+}
+
+/** Whether an instruction used to be interpreted, so that all registers got written back in front of it. */
+bool was_interpreted(R4300::InstructionOpcode opcode)
+{
+    using enum R4300::InstructionOpcode;
+    switch (opcode)
     {
-        plan.loop_linked = plan.loop >= 0 && can_link(plan, plan_at(plan.loop));
+    case LWL:
+    case LWR:
+    case SWL:
+    case SWR:
+    case DMULT:
+    case DDIV:
+    case DDIVU:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/**
+ * COMPAT: Loops only stay in outdated code if they could always keep their registers, even when branches still wrote
+ * all registers back. That decides which instructions get interpreted after a page has been written to, and annulled
+ * branches count differently there, so this has to keep selecting the same loops.
+ */
+std::vector<bool> find_loops(Fragment &fragment)
+{
+    std::vector<bool> loops(fragment.plans.size());
+    const auto jumps_back = [&](const InstructionPlan &plan) {
+        const auto index = fragment.start + static_cast<int32_t>(&plan - fragment.plans.data());
+        return (plan.branch == BranchType::Local || plan.branch == BranchType::LocalLikely) &&
+               fragment.instruction(index).f.i.immediate < -1;
+    };
+    if (std::ranges::none_of(fragment.plans, jumps_back)) return loops;
+
+    const auto unallocated = fragment.plans;
+    for (auto &plan : fragment.plans)
+        if (was_interpreted(plan.opcode)) plan.operands = {.flush = true};
+    Allocator{fragment}.run();
+    find_needed_registers(fragment);
+    for (size_t i = 0; i < loops.size(); ++i) loops[i] = fragment.plans[i].loop_linked;
+    fragment.plans = unallocated;
+    return loops;
+}
+
+void allocate_registers(Fragment &fragment)
+{
+    const auto linkable = find_loops(fragment);
+    std::vector<Loop> loops;
+    for (int32_t i = 0; i < static_cast<int32_t>(fragment.plans.size()); ++i)
+    {
+        const auto branch = fragment.plans[static_cast<size_t>(i)].branch;
+        if (branch != BranchType::Local && branch != BranchType::LocalLikely) continue;
+        const int32_t target = i + 1 + fragment.instruction(fragment.start + i).f.i.immediate;
+        if (target >= 0 && target <= i) loops.push_back({target, i + 1});
+    }
+
+    Allocator allocator{fragment};
+    allocator.set_loops(linkable, loops);
+    allocator.run();
+    find_needed_registers(fragment);
+    for (auto &plan : fragment.plans)
+    {
         plan.entry.keep(plan.entry_needed);
         plan.active.keep(plan.active_needed);
         plan.exit.keep(plan.exit_needed);
@@ -377,6 +503,15 @@ bool is_jump(R4300::InstructionOpcode opcode)
     }
 }
 
+bool can_keep_registers(const Fragment &fragment, int32_t index)
+{
+    if (index < fragment.start || index >= fragment.end) return false;
+    const auto &plan = fragment.plan(index);
+    // The code that jumps lead to is a copy of such an instruction, or doesn't expect any registers.
+    return !plan.inline_slot && !plan.expects_constants &&
+           !is_coalesced_interior_instruction(static_cast<uint32_t>(fragment.instruction(index).addr));
+}
+
 bool is_inline_delay_slot(R4300::InstructionOpcode opcode)
 {
     return !is_jump(opcode) && opcode != R4300::InstructionOpcode::ERET;
@@ -413,7 +548,7 @@ static void describe_instructions(Fragment &fragment, std::span<const R4300::Ins
 void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
 {
     describe_instructions(fragment, opcodes);
-    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers, drop_unneeded_registers};
+    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers};
     for (const auto pass : passes) pass(fragment);
 }
 

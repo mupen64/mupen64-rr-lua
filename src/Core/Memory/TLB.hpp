@@ -46,6 +46,12 @@ void read_entry(uint32_t index);
 /** Implements TLBP. */
 void probe_entry();
 
+/** Start of the addresses that GoldenEye always has mapped to its ROM, whatever the TLB contains. */
+constexpr uint32_t fixed_mapping_start = 0x7F000000;
+
+/** Whether the ROM is GoldenEye. */
+bool has_fixed_mapping();
+
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w);
 int32_t probe_nop(uint32_t address);
 

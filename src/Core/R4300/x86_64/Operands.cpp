@@ -54,7 +54,7 @@ constexpr Operands interpreted{.flush = true};
 } // namespace
 
 // Every register that an emitter asks for has to be listed here, and it has to write exactly the listed results.
-Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
+static Operands describe_registers(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
 {
     // Only valid for the respective operand formats.
     const auto rs = [&] { return gpr_value(instruction.f.r.rs); };
@@ -137,6 +137,10 @@ Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp
     case DIVU:
     case DMULTU:
         return {.reads = {rs(), rt()}, .writes = {value_lo, value_hi}, .transparent = true};
+    case DMULT:
+    case DDIV:
+    case DDIVU:
+        return {.reads = {rs(), rt()}, .writes = {value_lo, value_hi}};
 
     case ADD:
     case SUB:
@@ -153,10 +157,16 @@ Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp
     case LWU:
     case LD:
         return operands(rs(), value_none, rt());
+    case LWL:
+    case LWR:
+        // These only replace a part of the register.
+        return operands(rs(), non_zero(rt()), rt());
     case SB:
     case SH:
     case SW:
     case SD:
+    case SWL:
+    case SWR:
         return operands(rs(), rt(), value_none);
 
     case LWC1:
@@ -341,5 +351,12 @@ Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp
     default:
         return interpreted;
     }
+}
+
+// Has to match what the emitters do with the upper halves of the registers. Anything that isn't listed uses all bits.
+Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
+{
+    auto result = describe_registers(opcode, instruction);
+    return result;
 }
 } // namespace Core::Dynarec

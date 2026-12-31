@@ -2,6 +2,9 @@
 
 This release adds many quality-of-life features, and massively improves performance throughout the app.
 
+This release's changes to the x64 dynamic recompiler are based primarily on the "new dynarec" of [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core).
+Many thanks to its creator, Ari64, maintainers Gillou68310 and bsmiles32, and all contributors who have worked on it since.
+
 Mupen64 now requires an SSE 4.1-capable CPU to run.
 
 ## ✨ Features

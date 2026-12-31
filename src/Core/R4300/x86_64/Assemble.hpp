@@ -51,7 +51,7 @@ constexpr asmjit::x86::CondCode negate(asmjit::x86::CondCode condition)
     return static_cast<asmjit::x86::CondCode>(static_cast<uint8_t>(condition) ^ 1);
 }
 
-void invalidate_jump_cache();
+void invalidate_jump_table();
 void emit_jump_cop1_unusable();
 void cmp_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
 void mov_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
@@ -72,6 +72,12 @@ void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void emit_set_pc(uint32_t addr);
 void emit_set_pc(const asmjit::x86::Gp &addr);
 void jmp(uint32_t mi_addr);
+/**
+ * Emits a jump inside of the page that keeps the current registers, which don't have to be written back. If `is_loop`
+ * is set, it stays in the fragment even if that's outdated, and can_keep_registers() has to be true for its target.
+ */
+void jmp_with_registers(uint32_t mi_addr, bool is_loop = false);
+void je_with_registers(uint32_t mi_addr, bool is_loop = false);
 void je_loop_body(uint32_t offset);
 void jmp_loop_body(uint32_t offset);
 void emit_register_jump(bool returns_via_ra);
@@ -80,17 +86,14 @@ void call_reg64(const asmjit::x86::Gp &reg);
 void mov_reg32_reg32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
 void call_shared_helper(const unsigned char *const *entry);
 
-inline constexpr int32_t not_compiled_stub_size = 5;
-// The code of a block begins with a stub for every instruction of its page. Entry points behind those are compiled.
-inline constexpr uint32_t not_compiled_stubs_size = R4300::page_slots * not_compiled_stub_size;
 void analyze_block_coalesced_counts(
     const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end);
 void clear_block_coalesced_counts();
 void begin_coalesced_instruction(uint32_t addr);
 /** `entries` has the registers that each instruction of the fragment expects. */
 void emit_coalesced_entry_stubs(const R4300::precomp_block &block, std::span<RegisterMap> entries);
-/** Finishes the code that has been emitted for the current fragment, and links it. */
-void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries);
+/** Finishes the code that has been emitted for the current fragment, and puts it into the code cache. */
+void finalize_code(R4300::precomp_block &block, size_t range, std::span<RegisterMap> entries, bool restored);
 bool is_in_coalesced_run(uint32_t addr);
 bool is_coalesced_interior_instruction(uint32_t addr);
 /** Prepares for falling into the instruction at an address, in case a coalesced run starts there. */
