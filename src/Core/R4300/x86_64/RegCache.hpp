@@ -41,6 +41,8 @@ asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
 
 /** Loads all registers of a map from the CPU state. */
 void emit_register_loads(const RegisterMap &registers);
+/** Turns the registers at a branch into the ones that its target expects. */
+void emit_register_transfer(const RegisterMap &from, const RegisterMap &to);
 /** Writes modified registers back in a slow path. They still count as modified in the code behind it. */
 void write_back_registers_for_call();
 void reload_registers_after_call();

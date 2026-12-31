@@ -134,6 +134,8 @@ if (MUPEN64RR_ENABLE_DYNAREC)
         "R4300/Dynarec/Assembler.cpp"
         "R4300/Dynarec/BlockCode.cpp"
         "R4300/Dynarec/Branch.cpp"
+        "R4300/Dynarec/CodeCache.hpp"
+        "R4300/Dynarec/CodeCache.cpp"
         "R4300/Dynarec/EmitInstruction.cpp"
         "R4300/Dynarec/Interpret.cpp"
         "R4300/x86_64/Assemble.hpp"

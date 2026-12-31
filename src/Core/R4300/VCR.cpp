@@ -1115,7 +1115,7 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
 
     g_state.hdr.extended_version = default_hdr.extended_version;
     g_state.hdr.extended_flags.wii_vc = g_params->cfg->wii_vc_emulation;
-    g_state.hdr.extended_flags.c_eq_s_accurate = R4300::is_ceqs_effectively_accurate();
+    g_state.hdr.extended_flags.c_eq_s_accurate = R4300::is_ceqs_accurate();
     g_state.hdr.extended_flags.accurate_rdp_completion = g_params->cfg->accurate_rdp_completion;
 
     g_state.hdr.extended_data = default_hdr.extended_data;
@@ -1677,12 +1677,7 @@ std::vector<std::string> get_sync_warnings(const SyncData &sync_data)
     };
 
     append_warning_bool("WiiVC mode", sync_data.wii_vc, g_params->cfg->wii_vc_emulation);
-    const auto warnings_before_ceqs = warnings.size();
-    append_warning_bool("C.EQ.S correctness", sync_data.c_eq_s_accurate, R4300::is_ceqs_effectively_accurate());
-    if (warnings.size() > warnings_before_ceqs && !R4300::uses_dynarec())
-    {
-        warnings.back() += " The Interpreter and Pure Interpreter cores always treat C.EQ.S correctness as enabled.";
-    }
+    append_warning_bool("C.EQ.S correctness", sync_data.c_eq_s_accurate, R4300::is_ceqs_accurate());
     append_warning_bool(
         "RDP completion accuracy", sync_data.accurate_rdp_completion, g_params->cfg->accurate_rdp_completion);
     append_warning_double("CPU counter factor", sync_data.cpu_cf, g_params->cfg->cpu_cf);
