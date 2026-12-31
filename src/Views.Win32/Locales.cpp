@@ -221,13 +221,7 @@ void register_core()
         "The movie has different synchronization characteristics than "
         "expected:\n{}\n{}\n{}\n{}\n{}\nPlayback might desynchronize.");
     add_core(Core::TextKey::vcr_sync_bool_not_specified, "{} was not specified in the movie.");
-    add_core(Core::TextKey::vcr_sync_ceqs_not_specified_interpreter,
-        "C.EQ.S correctness was not specified in the movie. Interpreter and Pure Interpreter cores always treat it as "
-        "enabled.");
     add_core(Core::TextKey::vcr_sync_bool_mismatch, "{} was {} in the movie, but {} in the emulator.");
-    add_core(Core::TextKey::vcr_sync_ceqs_mismatch_interpreter,
-        "C.EQ.S correctness was {} in the movie, but {} in the emulator. Interpreter and Pure Interpreter cores "
-        "always treat it as enabled.");
     add_core(Core::TextKey::vcr_sync_value_not_specified, "{} was not specified in the movie.");
     add_core(Core::TextKey::vcr_sync_value_mismatch, "{} was {} in the movie, but {} in the emulator.");
     add_core(Core::TextKey::vcr_sync_enabled, "enabled");

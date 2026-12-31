@@ -1087,7 +1087,7 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
 
     g_state.hdr.extended_version = default_hdr.extended_version;
     g_state.hdr.extended_flags.wii_vc = g_params->cfg->wii_vc_emulation;
-    g_state.hdr.extended_flags.c_eq_s_accurate = R4300::is_ceqs_effectively_accurate();
+    g_state.hdr.extended_flags.c_eq_s_accurate = R4300::is_ceqs_accurate();
     g_state.hdr.extended_flags.accurate_rdp_completion = g_params->cfg->accurate_rdp_completion;
 
     g_state.hdr.extended_data = default_hdr.extended_data;
@@ -1486,28 +1486,18 @@ std::vector<LocalizedText> get_sync_warnings(const SyncData &sync_data)
 {
     std::vector<LocalizedText> warnings;
 
-    const auto append_warning_bool = [&](std::string_view name_key, std::optional<bool> value, bool expected,
-                                         bool interpreter_ceqs = false) {
+    const auto append_warning_bool = [&](std::string_view name_key, std::optional<bool> value, bool expected) {
         if (!value.has_value())
         {
-            if (interpreter_ceqs)
-                warnings.emplace_back(TextKey::vcr_sync_ceqs_not_specified_interpreter);
-            else
-                warnings.push_back(LocalizedText{TextKey::vcr_sync_bool_not_specified, {LocalizedText{name_key}}});
+            warnings.push_back(LocalizedText{TextKey::vcr_sync_bool_not_specified, {LocalizedText{name_key}}});
             return;
         }
 
         if (*value == expected) return;
 
-        if (interpreter_ceqs)
-            warnings.push_back(LocalizedText{TextKey::vcr_sync_ceqs_mismatch_interpreter,
-                {LocalizedText{*value ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled},
-                    LocalizedText{expected ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled}}});
-        else
-            warnings.push_back(LocalizedText{TextKey::vcr_sync_bool_mismatch,
-                {LocalizedText{name_key},
-                    LocalizedText{*value ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled},
-                    LocalizedText{expected ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled}}});
+        warnings.push_back(LocalizedText{TextKey::vcr_sync_bool_mismatch,
+            {LocalizedText{name_key}, LocalizedText{*value ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled},
+                LocalizedText{expected ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled}}});
     };
 
     const auto append_warning_double = [&](std::string_view name_key, std::optional<double> value, double expected) {
@@ -1524,8 +1514,7 @@ std::vector<LocalizedText> get_sync_warnings(const SyncData &sync_data)
     };
 
     append_warning_bool(TextKey::vcr_sync_wii_vc_mode, sync_data.wii_vc, g_params->cfg->wii_vc_emulation);
-    append_warning_bool(TextKey::vcr_sync_ceqs_correctness, sync_data.c_eq_s_accurate,
-        R4300::is_ceqs_effectively_accurate(), !R4300::uses_dynarec());
+    append_warning_bool(TextKey::vcr_sync_ceqs_correctness, sync_data.c_eq_s_accurate, R4300::is_ceqs_accurate());
     append_warning_bool(TextKey::vcr_sync_rdp_completion_accuracy, sync_data.accurate_rdp_completion,
         g_params->cfg->accurate_rdp_completion);
     append_warning_double(TextKey::vcr_sync_cpu_counter_factor, sync_data.cpu_cf, g_params->cfg->cpu_cf);

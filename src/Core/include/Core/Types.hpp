@@ -293,7 +293,7 @@ struct CoreCfg
     int32_t float_exception_emulation;
 
     /// <summary>
-    /// Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler core.
+    /// Whether the C_EQ_S instruction produces `(NaN == any) == false`.
     /// The legacy behaviour is `(NaN == any) == true`, but this option is kept for backwards-compatibility.
     /// </summary>
     int32_t c_eq_s_nan_accurate = 0;

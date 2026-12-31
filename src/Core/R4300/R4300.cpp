@@ -97,18 +97,9 @@ static inline void check_memory()
     }
 }
 
-bool uses_dynarec()
+bool is_ceqs_accurate()
 {
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    return g_params->cfg->core_type == 1;
-#else
-    return false;
-#endif
-}
-
-bool is_ceqs_effectively_accurate()
-{
-    return !uses_dynarec() || g_params->cfg->c_eq_s_nan_accurate;
+    return g_params->cfg->c_eq_s_nan_accurate != 0;
 }
 
 static std::filesystem::path get_save_path(const std::string_view extension)

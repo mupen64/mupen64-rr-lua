@@ -1576,11 +1576,6 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_sync_data_matches_config"
 
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields", "vcr_get_sync_warnings")
 {
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    g_cfg.core_type = GENERATE(0, 1, 2);
-#else
-    g_cfg.core_type = GENERATE(0, 2);
-#endif
     g_cfg.wii_vc_emulation = false;
     g_cfg.accurate_rdp_completion = false;
 
@@ -1595,15 +1590,8 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
     const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 3);
-    if (g_cfg.core_type == 1)
-    {
-        REQUIRE(warnings[0].key == Core::TextKey::vcr_sync_bool_not_specified);
-        REQUIRE(warnings[0].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
-    }
-    else
-    {
-        REQUIRE(warnings[0].key == Core::TextKey::vcr_sync_ceqs_not_specified_interpreter);
-    }
+    REQUIRE(warnings[0].key == Core::TextKey::vcr_sync_bool_not_specified);
+    REQUIRE(warnings[0].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
     REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_value_not_specified);
     REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_cpu_counter_factor);
     REQUIRE(warnings[2].key == Core::TextKey::vcr_sync_value_not_specified);
@@ -1618,7 +1606,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
 #else
     g_cfg.core_type = GENERATE(0, 2);
 #endif
-    g_cfg.c_eq_s_nan_accurate = g_cfg.core_type == 1;
+    g_cfg.c_eq_s_nan_accurate = true;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 1.0;
@@ -1639,15 +1627,8 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
     REQUIRE(warnings[0].args[0].nested->key == Core::TextKey::vcr_sync_wii_vc_mode);
     REQUIRE(warnings[0].args[1].nested->key == Core::TextKey::vcr_sync_enabled);
     REQUIRE(warnings[0].args[2].nested->key == Core::TextKey::vcr_sync_disabled);
-    if (g_cfg.core_type == 1)
-    {
-        REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_bool_mismatch);
-        REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
-    }
-    else
-    {
-        REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_ceqs_mismatch_interpreter);
-    }
+    REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_bool_mismatch);
+    REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
     REQUIRE(warnings[2].key == Core::TextKey::vcr_sync_bool_mismatch);
     REQUIRE(warnings[2].args[0].nested->key == Core::TextKey::vcr_sync_rdp_completion_accuracy);
 }
@@ -1656,6 +1637,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_confi
 {
     g_cfg.wii_vc_emulation = false;
     g_cfg.core_type = 0;
+    g_cfg.c_eq_s_nan_accurate = true;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 2.5;
     g_cfg.rcp_lag_factor = 1.5;
@@ -1687,6 +1669,7 @@ TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_rcp_lag_factor_mismatch_w
 {
     g_cfg.wii_vc_emulation = false;
     g_cfg.core_type = 0;
+    g_cfg.c_eq_s_nan_accurate = true;
     g_cfg.accurate_rdp_completion = false;
     g_cfg.cpu_cf = 1.0;
     g_cfg.rcp_lag_factor = 2.0;

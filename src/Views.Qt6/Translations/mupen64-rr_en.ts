@@ -1024,123 +1024,113 @@ Playback might desynchronize.</translation>
         <source>{} was not specified in the movie.</source>
         <translation>{} was not specified in the movie.</translation>
     </message>
-    <message id="core.vcr.sync.ceqs-not-specified-interpreter">
-        <location filename="../Core/CoreTexts.cpp" line="156"/>
-        <source>C.EQ.S correctness was not specified in the movie. Interpreter and Pure Interpreter cores always treat it as enabled.</source>
-        <translation>C.EQ.S correctness was not specified in the movie. Interpreter and Pure Interpreter cores always treat it as enabled.</translation>
-    </message>
     <message id="core.vcr.sync.bool-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="158"/>
+        <location filename="../Core/CoreTexts.cpp" line="155"/>
         <source>{} was {} in the movie, but {} in the emulator.</source>
         <translation>{} was {} in the movie, but {} in the emulator.</translation>
     </message>
-    <message id="core.vcr.sync.ceqs-mismatch-interpreter">
-        <location filename="../Core/CoreTexts.cpp" line="161"/>
-        <source>C.EQ.S correctness was {} in the movie, but {} in the emulator. Interpreter and Pure Interpreter cores always treat it as enabled.</source>
-        <translation>C.EQ.S correctness was {} in the movie, but {} in the emulator. Interpreter and Pure Interpreter cores always treat it as enabled.</translation>
-    </message>
     <message id="core.vcr.sync.value-not-specified">
-        <location filename="../Core/CoreTexts.cpp" line="163"/>
+        <location filename="../Core/CoreTexts.cpp" line="157"/>
         <source>{} was not specified in the movie.</source>
         <translation>{} was not specified in the movie.</translation>
     </message>
     <message id="core.vcr.sync.value-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="165"/>
+        <location filename="../Core/CoreTexts.cpp" line="159"/>
         <source>{} was {} in the movie, but {} in the emulator.</source>
         <translation>{} was {} in the movie, but {} in the emulator.</translation>
     </message>
     <message id="core.vcr.sync.enabled">
-        <location filename="../Core/CoreTexts.cpp" line="167"/>
+        <location filename="../Core/CoreTexts.cpp" line="161"/>
         <source>enabled</source>
         <translation>enabled</translation>
     </message>
     <message id="core.vcr.sync.disabled">
-        <location filename="../Core/CoreTexts.cpp" line="169"/>
+        <location filename="../Core/CoreTexts.cpp" line="163"/>
         <source>disabled</source>
         <translation>disabled</translation>
     </message>
     <message id="core.vcr.sync.wii-vc-mode">
-        <location filename="../Core/CoreTexts.cpp" line="171"/>
+        <location filename="../Core/CoreTexts.cpp" line="165"/>
         <source>WiiVC mode</source>
         <translation>WiiVC mode</translation>
     </message>
     <message id="core.vcr.sync.ceqs-correctness">
-        <location filename="../Core/CoreTexts.cpp" line="173"/>
+        <location filename="../Core/CoreTexts.cpp" line="167"/>
         <source>C.EQ.S correctness</source>
         <translation>C.EQ.S correctness</translation>
     </message>
     <message id="core.vcr.sync.rdp-completion-accuracy">
-        <location filename="../Core/CoreTexts.cpp" line="175"/>
+        <location filename="../Core/CoreTexts.cpp" line="169"/>
         <source>RDP completion accuracy</source>
         <translation>RDP completion accuracy</translation>
     </message>
     <message id="core.vcr.sync.cpu-counter-factor">
-        <location filename="../Core/CoreTexts.cpp" line="177"/>
+        <location filename="../Core/CoreTexts.cpp" line="171"/>
         <source>CPU counter factor</source>
         <translation>CPU counter factor</translation>
     </message>
     <message id="core.vcr.sync.rcp-lag-factor">
-        <location filename="../Core/CoreTexts.cpp" line="179"/>
+        <location filename="../Core/CoreTexts.cpp" line="173"/>
         <source>RCP lag factor</source>
         <translation>RCP lag factor</translation>
     </message>
     <message id="core.summercart.seek-error-1">
-        <location filename="../Core/CoreTexts.cpp" line="181"/>
+        <location filename="../Core/CoreTexts.cpp" line="175"/>
         <source>Seek operation 1 failed.</source>
         <translation>Seek operation 1 failed.</translation>
     </message>
     <message id="core.summercart.seek-error-2">
-        <location filename="../Core/CoreTexts.cpp" line="183"/>
+        <location filename="../Core/CoreTexts.cpp" line="177"/>
         <source>Seek operation 2 failed.</source>
         <translation>Seek operation 2 failed.</translation>
     </message>
     <message id="core.summercart.read-error">
-        <location filename="../Core/CoreTexts.cpp" line="185"/>
+        <location filename="../Core/CoreTexts.cpp" line="179"/>
         <source>Read error.</source>
         <translation>Read error.</translation>
     </message>
     <message id="core.summercart.invalid-vhd">
-        <location filename="../Core/CoreTexts.cpp" line="187"/>
+        <location filename="../Core/CoreTexts.cpp" line="181"/>
         <source>Invalid VHD file.</source>
         <translation>Invalid VHD file.</translation>
     </message>
     <message id="core.summercart.invalid-vhd-type">
-        <location filename="../Core/CoreTexts.cpp" line="189"/>
+        <location filename="../Core/CoreTexts.cpp" line="183"/>
         <source>Invalid VHD type: a fixed disk is required.</source>
         <translation>Invalid VHD type: a fixed disk is required.</translation>
     </message>
     <message id="core.summercart.open-image-failed">
-        <location filename="../Core/CoreTexts.cpp" line="191"/>
+        <location filename="../Core/CoreTexts.cpp" line="185"/>
         <source>Could not open the SD image file.</source>
         <translation>Could not open the SD image file.</translation>
     </message>
     <message id="core.summercart.open-state-failed">
-        <location filename="../Core/CoreTexts.cpp" line="193"/>
+        <location filename="../Core/CoreTexts.cpp" line="187"/>
         <source>Could not open the SD state file.</source>
         <translation>Could not open the SD state file.</translation>
     </message>
     <message id="core.summercart.allocate-buffer-failed">
-        <location filename="../Core/CoreTexts.cpp" line="195"/>
+        <location filename="../Core/CoreTexts.cpp" line="189"/>
         <source>Could not allocate a buffer.</source>
         <translation>Could not allocate a buffer.</translation>
     </message>
     <message id="core.summercart.read-title">
-        <location filename="../Core/CoreTexts.cpp" line="197"/>
+        <location filename="../Core/CoreTexts.cpp" line="191"/>
         <source>SD read error</source>
         <translation>SD read error</translation>
     </message>
     <message id="core.summercart.write-title">
-        <location filename="../Core/CoreTexts.cpp" line="199"/>
+        <location filename="../Core/CoreTexts.cpp" line="193"/>
         <source>SD write error</source>
         <translation>SD write error</translation>
     </message>
     <message id="core.summercart.save-title">
-        <location filename="../Core/CoreTexts.cpp" line="201"/>
+        <location filename="../Core/CoreTexts.cpp" line="195"/>
         <source>Save error</source>
         <translation>Save error</translation>
     </message>
     <message id="core.summercart.load-title">
-        <location filename="../Core/CoreTexts.cpp" line="203"/>
+        <location filename="../Core/CoreTexts.cpp" line="197"/>
         <source>Load error</source>
         <translation>Load error</translation>
     </message>

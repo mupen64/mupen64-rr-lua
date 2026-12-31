@@ -318,8 +318,11 @@ void C_UN_S()
 void C_EQ_S()
 {
     if (check_cop1_unusable()) return;
-    if (!std::isnan(*g_state.reg_cop1_simple[cffs()]) && !std::isnan(*g_state.reg_cop1_simple[cfft()]) &&
-        *g_state.reg_cop1_simple[cffs()] == *g_state.reg_cop1_simple[cfft()])
+    const float a = *g_state.reg_cop1_simple[cffs()], b = *g_state.reg_cop1_simple[cfft()];
+    // COMPAT: The dynarec interprets some instructions, such as the first one of a block that hasn't been compiled yet.
+    // Those have always compared NaNs accurately, even though its compiled code didn't. Following the setting there
+    // could desync movies that were recorded with the legacy behaviour.
+    if (std::isnan(a) || std::isnan(b) ? !g_state.dynacore && !is_ceqs_accurate() : a == b)
         g_state.FCR31 |= 0x800000;
     else
         g_state.FCR31 &= ~0x800000;

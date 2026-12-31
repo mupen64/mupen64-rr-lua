@@ -151,14 +151,8 @@ namespace
     QT_TRID_NOOP("core.vcr.sync-settings-mismatch.5"),
     //% "{} was not specified in the movie."
     QT_TRID_NOOP("core.vcr.sync.bool-not-specified"),
-    //% "C.EQ.S correctness was not specified in the movie. Interpreter and Pure Interpreter cores always treat it as "
-    //% "enabled."
-    QT_TRID_NOOP("core.vcr.sync.ceqs-not-specified-interpreter"),
     //% "{} was {} in the movie, but {} in the emulator."
     QT_TRID_NOOP("core.vcr.sync.bool-mismatch"),
-    //% "C.EQ.S correctness was {} in the movie, but {} in the emulator. Interpreter and Pure Interpreter cores "
-    //% "always treat it as enabled."
-    QT_TRID_NOOP("core.vcr.sync.ceqs-mismatch-interpreter"),
     //% "{} was not specified in the movie."
     QT_TRID_NOOP("core.vcr.sync.value-not-specified"),
     //% "{} was {} in the movie, but {} in the emulator."
