@@ -140,8 +140,7 @@ ApplicationWindow {
         options.romCacheSize: settingsCore.romCacheSize
         options.audioDelayEnabled: settingsCore.audioDelayEnabled
         options.compiledJumpEnabled: settingsCore.compiledJumpEnabled
-        options.ceqsNaNAccurate: settingsCore.ceqsNaNAccurate
-        options.accurateRDPCompletion: settingsCore.accurateRDPCompletion
+        options.accuracyMode: settingsCore.accuracyMode
         options.vcrBackups: settingsCore.vcrBackups
         options.vcrAdjustSettingsForSync: settingsCore.vcrAdjustSettingsForSync
         options.vcrWriteExtendedFormat: settingsCore.vcrWriteExtendedFormat

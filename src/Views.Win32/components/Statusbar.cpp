@@ -73,14 +73,13 @@ std::string format_sync_differences(const Core::CoreVCRSyncParams &movie, const 
     append_bool("statusbar.sync_diff.wii_vc", movie.wii_vc_emulation, chosen.wii_vc_emulation != 0);
     if (chosen.core_type == 1)
     {
-        append_bool("statusbar.sync_diff.ceqs", movie.c_eq_s_nan_accurate, chosen.c_eq_s_nan_accurate != 0);
+        append_bool("statusbar.sync_diff.ceqs", movie.c_eq_s_nan_accurate, chosen.accuracy_mode != 0);
     }
     else if (!movie.c_eq_s_nan_accurate)
     {
         append(i18n.get("statusbar.sync_diff.ceqs_interpreter"));
     }
-    append_bool(
-        "statusbar.sync_diff.rdp_completion", movie.accurate_rdp_completion, chosen.accurate_rdp_completion != 0);
+    append_bool("statusbar.sync_diff.rdp_completion", movie.accurate_rdp_completion, chosen.accuracy_mode != 0);
     append_double("statusbar.sync_diff.cpu_cf", movie.cpu_cf, chosen.cpu_cf);
     append_double("statusbar.sync_diff.rcp_lag_factor", movie.rcp_lag_factor,
         chosen.rcp_lag_emulation ? chosen.rcp_lag_factor : 0.0);

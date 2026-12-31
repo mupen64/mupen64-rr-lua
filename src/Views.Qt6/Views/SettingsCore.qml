@@ -27,13 +27,16 @@ Settings {
     // Win32 "debug" -> CoreCfg
     property bool audioDelayEnabled: true
     property bool compiledJumpEnabled: true
-    property bool ceqsNaNAccurate: true
-    property bool accurateRDPCompletion: true
+    // 0 - Legacy, 1 - Modern
+    property int accuracyMode: 1
 
+    // Older configs had separate options instead of the accuracy mode.
     Component.onCompleted: {
-        const modern = ceqsNaNAccurate || accurateRDPCompletion;
-        ceqsNaNAccurate = modern;
-        accurateRDPCompletion = modern;
+        if (value("accuracyMode") !== undefined)
+            return;
+        const isOff = key => String(value(key, true)) === "false";
+        if (isOff("ceqsNaNAccurate") && isOff("accurateRDPCompletion"))
+            accuracyMode = 0;
     }
 
     // Win32 "vcr" -> CoreCfg

@@ -468,7 +468,7 @@ void gen_interrupt()
             const uint32_t cpu_delay = std::isfinite(cpu_delay_value)
                                            ? static_cast<uint32_t>(std::clamp(cpu_delay_value, 0.0, max_vi_delay))
                                            : 0;
-            if (!R4300::get_sync_config().rcp_lag_emulation) [[likely]]
+            if (R4300::get_sync_config().rcp_lag_factor == 0.0) [[likely]]
                 R4300::g_state.vi_register.vi_delay = cpu_delay;
             else
             {

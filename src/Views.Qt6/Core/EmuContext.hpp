@@ -523,9 +523,7 @@ class EmuOptions : public QObject
     Q_PROPERTY(bool audioDelayEnabled READ audioDelayEnabled WRITE setAudioDelayEnabled NOTIFY audioDelayEnabledChanged)
     Q_PROPERTY(bool compiledJumpEnabled READ compiledJumpEnabled WRITE setCompiledJumpEnabled NOTIFY
             compiledJumpEnabledChanged)
-    Q_PROPERTY(bool ceqsNaNAccurate READ ceqsNaNAccurate WRITE setCeqsNaNAccurate NOTIFY ceqsNaNAccurateChanged)
-    Q_PROPERTY(bool accurateRDPCompletion READ accurateRDPCompletion WRITE setAccurateRdpCompletion NOTIFY
-            accurateRDPCompletionChanged)
+    Q_PROPERTY(int accuracyMode READ accuracyMode WRITE setAccuracyMode NOTIFY accuracyModeChanged)
     Q_PROPERTY(bool vcrBackups READ vcrBackups WRITE setVcrBackups NOTIFY vcrBackupsChanged)
     Q_PROPERTY(bool vcrAdjustSettingsForSync READ vcrAdjustSettingsForSync WRITE setVcrAdjustSettingsForSync NOTIFY
             vcrAdjustSettingsForSyncChanged)
@@ -632,19 +630,12 @@ class EmuOptions : public QObject
         m_context->m_core_cfg->is_compiled_jump_enabled = value;
         compiledJumpEnabledChanged();
     }
-    bool ceqsNaNAccurate() { return m_context->m_core_cfg->c_eq_s_nan_accurate; }
-    void setCeqsNaNAccurate(bool value)
+    int accuracyMode() { return m_context->m_core_cfg->accuracy_mode; }
+    void setAccuracyMode(int value)
     {
-        if (value == m_context->m_core_cfg->c_eq_s_nan_accurate) return;
-        m_context->m_core_cfg->c_eq_s_nan_accurate = value;
-        ceqsNaNAccurateChanged();
-    }
-    bool accurateRDPCompletion() { return m_context->m_core_cfg->accurate_rdp_completion; }
-    void setAccurateRdpCompletion(bool value)
-    {
-        if (value == m_context->m_core_cfg->accurate_rdp_completion) return;
-        m_context->m_core_cfg->accurate_rdp_completion = value;
-        accurateRDPCompletionChanged();
+        if (value == m_context->m_core_cfg->accuracy_mode) return;
+        m_context->m_core_cfg->accuracy_mode = value;
+        accuracyModeChanged();
     }
     bool vcrBackups() { return m_context->m_core_cfg->vcr_backups; }
     void setVcrBackups(bool value)
@@ -682,8 +673,7 @@ class EmuOptions : public QObject
     int romCacheSizeChanged();
     bool audioDelayEnabledChanged();
     bool compiledJumpEnabledChanged();
-    bool ceqsNaNAccurateChanged();
-    bool accurateRDPCompletionChanged();
+    int accuracyModeChanged();
     bool vcrBackupsChanged();
     bool vcrAdjustSettingsForSyncChanged();
     bool vcrWriteExtendedFormatChanged();

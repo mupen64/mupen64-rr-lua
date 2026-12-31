@@ -261,7 +261,7 @@ bool uses_dynarec();
 bool is_ceqs_effectively_accurate();
 /** Gets the settings that affect sync. Unlike the user's settings, those of a movie only apply once the ROM restarts.
  */
-const CoreCfg &get_sync_config();
+CoreVCRSyncParams get_sync_config();
 
 inline void jump_to(uint32_t address)
 {

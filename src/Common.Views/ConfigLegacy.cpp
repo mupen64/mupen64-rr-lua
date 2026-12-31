@@ -278,8 +278,6 @@ void AppConfig::Legacy::handle_config_ini(mINI::INIStructure &ini)
     HANDLE_P_VALUE(core.cpu_cf)
     HANDLE_P_VALUE(core.rcp_lag_factor)
     HANDLE_P_VALUE(core.float_exception_emulation)
-    HANDLE_P_VALUE(core.c_eq_s_nan_accurate)
-    HANDLE_P_VALUE(core.accurate_rdp_completion)
     HANDLE_P_VALUE(core.is_audio_delay_enabled)
     HANDLE_P_VALUE(core.is_compiled_jump_enabled)
     HANDLE_VALUE(selected_video_plugin)
@@ -313,6 +311,12 @@ void AppConfig::Legacy::handle_config_ini(mINI::INIStructure &ini)
     HANDLE_VALUE(lua_paths)
     HANDLE_VALUE(hotkeys)
     HANDLE_VALUE(inital_hotkeys)
+
+    // Older configs had separate options instead of the accuracy mode.
+    int32_t c_eq_s_nan_accurate{}, accurate_rdp_completion{};
+    ini_handle_config_value(ini, "core.c_eq_s_nan_accurate", &c_eq_s_nan_accurate);
+    ini_handle_config_value(ini, "core.accurate_rdp_completion", &accurate_rdp_completion);
+    if (c_eq_s_nan_accurate || accurate_rdp_completion) g_config.core.accuracy_mode = 1;
 }
 
 /**

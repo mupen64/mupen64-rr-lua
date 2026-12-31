@@ -99,14 +99,13 @@ static void refresh_sync_override_status()
         return;
     }
 
-    const auto movie_params = extract_sync_params(*movie);
-    publish_sync_params(movie_params);
-    sync_override_needed.store(has_sync_difference(movie_params, *g_params->cfg), std::memory_order_relaxed);
+    publish_sync_params(movie);
+    sync_override_needed.store(has_sync_difference(*movie, *g_params->cfg), std::memory_order_relaxed);
 }
 
-static void set_sync_config(const CoreCfg &cfg)
+static void set_sync_config(const CoreVCRSyncParams &params)
 {
-    g_state.sync_config = cfg;
+    g_state.sync_config = params;
     refresh_sync_override_status();
 }
 
@@ -130,8 +129,8 @@ void clear_active_sync_config()
 bool needs_sync_restart()
 {
     const bool adjust = g_state.sync_config && g_params->cfg->vcr_adjust_settings_for_sync;
-    auto wanted = extract_sync_params(adjust ? *g_state.sync_config : *g_params->cfg);
-    auto active = extract_sync_params(R4300::get_sync_config());
+    auto wanted = adjust ? *g_state.sync_config : extract_sync_params(*g_params->cfg);
+    const auto active = R4300::get_sync_config();
     // The interpreters don't have the legacy comparisons.
     if (!R4300::uses_dynarec()) wanted.c_eq_s_nan_accurate = active.c_eq_s_nan_accurate;
     return wanted != active;
@@ -235,14 +234,10 @@ static void upgrade_accuracy_format()
     const auto current_version = CoreVCRMovieHeader{}.extended_version;
     if (g_state.hdr.extended_version > current_version) return;
 
-    const bool modern = g_params->cfg->c_eq_s_nan_accurate || g_params->cfg->accurate_rdp_completion;
-    auto cfg = *g_params->cfg;
-    cfg.c_eq_s_nan_accurate = modern;
-    cfg.accurate_rdp_completion = modern;
-    set_sync_config(cfg);
+    set_sync_config(extract_sync_params(*g_params->cfg));
     g_state.hdr.extended_version = current_version;
     g_state.hdr.extended_flags.data = 0;
-    g_state.hdr.extended_flags.modern = modern;
+    g_state.hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
     std::fill(std::begin(g_state.hdr.extended_data.reserved), std::end(g_state.hdr.extended_data.reserved), 0);
     request_sync_restart();
 }
@@ -1294,7 +1289,7 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
 
     g_state.hdr.extended_version = default_hdr.extended_version;
     // The ROM can still be using the settings of a previous movie, but will be restarted with the user's.
-    g_state.hdr.extended_flags.modern = g_params->cfg->c_eq_s_nan_accurate || g_params->cfg->accurate_rdp_completion;
+    g_state.hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
     g_state.hdr.extended_data = default_hdr.extended_data;
 
     g_state.hdr.uid = (uint32_t)time(nullptr);
@@ -1697,8 +1692,8 @@ CoreVCRSyncParams extract_sync_params(const CoreCfg &cfg)
 {
     return {
         .wii_vc_emulation = cfg.wii_vc_emulation != 0,
-        .c_eq_s_nan_accurate = cfg.c_eq_s_nan_accurate != 0,
-        .accurate_rdp_completion = cfg.accurate_rdp_completion != 0,
+        .c_eq_s_nan_accurate = cfg.accuracy_mode != 0,
+        .accurate_rdp_completion = cfg.accuracy_mode != 0,
         .cpu_cf = cfg.cpu_cf,
         .rcp_lag_factor = cfg.rcp_lag_emulation ? cfg.rcp_lag_factor : 0.0,
     };
@@ -1800,17 +1795,13 @@ CoreResult start_playback(std::filesystem::path path)
 
     if (const auto sync = get_sync_data_from_header(header))
     {
-        auto cfg = *g_params->cfg;
-        cfg.wii_vc_emulation = sync->wii_vc.value_or(cfg.wii_vc_emulation);
-        cfg.c_eq_s_nan_accurate = sync->c_eq_s_accurate.value_or(cfg.c_eq_s_nan_accurate);
-        cfg.accurate_rdp_completion = sync->accurate_rdp_completion.value_or(cfg.accurate_rdp_completion);
-        cfg.cpu_cf = sync->cpu_cf.value_or(cfg.cpu_cf);
-        if (sync->rcp_lag_factor)
-        {
-            cfg.rcp_lag_factor = *sync->rcp_lag_factor;
-            cfg.rcp_lag_emulation = cfg.rcp_lag_factor != 0.0;
-        }
-        set_sync_config(cfg);
+        auto params = extract_sync_params(*g_params->cfg);
+        params.wii_vc_emulation = sync->wii_vc.value_or(params.wii_vc_emulation);
+        params.c_eq_s_nan_accurate = sync->c_eq_s_accurate.value_or(params.c_eq_s_nan_accurate);
+        params.accurate_rdp_completion = sync->accurate_rdp_completion.value_or(params.accurate_rdp_completion);
+        params.cpu_cf = sync->cpu_cf.value_or(params.cpu_cf);
+        params.rcp_lag_factor = sync->rcp_lag_factor.value_or(params.rcp_lag_factor);
+        set_sync_config(params);
     }
     show_extended_format_warnings(header);
 

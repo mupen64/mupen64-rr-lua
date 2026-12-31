@@ -97,10 +97,10 @@ static inline void check_memory()
     }
 }
 
-const CoreCfg &get_sync_config()
+CoreVCRSyncParams get_sync_config()
 {
     const auto &active = VCR::g_state.active_sync_config;
-    return active ? *active : *g_params->cfg;
+    return active ? *active : VCR::extract_sync_params(*g_params->cfg);
 }
 
 bool uses_dynarec()

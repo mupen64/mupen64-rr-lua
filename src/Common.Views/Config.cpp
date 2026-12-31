@@ -172,8 +172,7 @@ static void json_read_file(json &j)
     CORE_VALUE(cpu_cf)
     CORE_VALUE(rcp_lag_factor)
     CORE_VALUE(float_exception_emulation)
-    CORE_VALUE(c_eq_s_nan_accurate)
-    CORE_VALUE(accurate_rdp_completion)
+    CORE_VALUE(accuracy_mode)
     CORE_VALUE(is_audio_delay_enabled)
     CORE_VALUE(is_compiled_jump_enabled)
     CORE_VALUE(vcr_readonly)
@@ -250,6 +249,15 @@ static void json_read_file(json &j)
 
 #undef CORE_VALUE
 #undef FRONTEND_VALUE
+
+    // Older configs had separate options instead of the accuracy mode.
+    if (j["core"]["accuracy_mode"].is_null())
+    {
+        int32_t c_eq_s_nan_accurate{}, accurate_rdp_completion{};
+        convert_from_json(j["core"]["c_eq_s_nan_accurate"], c_eq_s_nan_accurate);
+        convert_from_json(j["core"]["accurate_rdp_completion"], accurate_rdp_completion);
+        if (c_eq_s_nan_accurate || accurate_rdp_completion) g_config.core.accuracy_mode = 1;
+    }
 }
 
 static void json_write_file(json &j)
@@ -275,8 +283,7 @@ static void json_write_file(json &j)
     CORE_VALUE(cpu_cf)
     CORE_VALUE(rcp_lag_factor)
     CORE_VALUE(float_exception_emulation)
-    CORE_VALUE(c_eq_s_nan_accurate)
-    CORE_VALUE(accurate_rdp_completion)
+    CORE_VALUE(accuracy_mode)
     CORE_VALUE(is_audio_delay_enabled)
     CORE_VALUE(is_compiled_jump_enabled)
     CORE_VALUE(vcr_readonly)
@@ -569,11 +576,6 @@ void AppConfig::load()
         g_config = AppConfig::default_config();
         save();
     }
-
-    // Migrate old combinations of accuracy flags to Modern mode.
-    const bool modern = g_config.core.c_eq_s_nan_accurate || g_config.core.accurate_rdp_completion;
-    g_config.core.c_eq_s_nan_accurate = modern;
-    g_config.core.accurate_rdp_completion = modern;
 
     config_patch(g_config);
 

@@ -31,11 +31,8 @@ Config.ListPage {
 
         ComboBox {
             model: [qsTr("Legacy"), qsTr("Modern")]
-            currentIndex: (root.settingsCore.ceqsNaNAccurate || root.settingsCore.accurateRDPCompletion) ? 1 : 0
-            onActivated: {
-                root.settingsCore.ceqsNaNAccurate = currentIndex === 1;
-                root.settingsCore.accurateRDPCompletion = currentIndex === 1;
-            }
+            currentIndex: root.settingsCore.accuracyMode
+            onActivated: root.settingsCore.accuracyMode = currentIndex
         }
     }
     model: [

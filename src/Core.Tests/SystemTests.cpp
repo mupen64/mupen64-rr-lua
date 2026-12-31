@@ -68,8 +68,7 @@ constexpr SyncSetting kSyncSettings[] = {
     // The suites run in fast forward when this is off.
     {"ultra fast forward", &Core::CoreCfg::allow_ultra_fast_forward},
     {"WiiVC", &Core::CoreCfg::wii_vc_emulation},
-    {"accurate C.EQ.S", &Core::CoreCfg::c_eq_s_nan_accurate},
-    {"accurate RDP completion", &Core::CoreCfg::accurate_rdp_completion},
+    {"modern accuracy", &Core::CoreCfg::accuracy_mode},
     {"float crashes", &Core::CoreCfg::float_exception_emulation},
 };
 constexpr uint32_t kSyncSettingCombinations = 1u << std::size(kSyncSettings);
@@ -874,17 +873,13 @@ struct MovieFixture : HeadlessCoreFixture
         return wait_for([&] { return read(kFrameCounter) >= start + count; });
     }
 
-    void set_mode(bool modern)
-    {
-        cfg.c_eq_s_nan_accurate = modern;
-        cfg.accurate_rdp_completion = modern;
-    }
+    void set_mode(bool modern) { cfg.accuracy_mode = modern; }
 
     // Checks which mode the ROM is using, including its compiled code.
     void check_mode(bool modern)
     {
-        CHECK((Core::R4300::get_sync_config().accurate_rdp_completion != 0) == modern);
-        CHECK((Core::R4300::get_sync_config().c_eq_s_nan_accurate != 0) == modern);
+        CHECK(Core::R4300::get_sync_config().accurate_rdp_completion == modern);
+        CHECK(Core::R4300::get_sync_config().c_eq_s_nan_accurate == modern);
         REQUIRE(wait_for_frames(2));
         CHECK(read(kNanEqualsItself) == (Core::R4300::uses_dynarec() && !modern ? 1 : 0));
     }

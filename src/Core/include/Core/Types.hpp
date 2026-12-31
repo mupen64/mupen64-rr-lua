@@ -293,18 +293,12 @@ struct CoreCfg
     int32_t float_exception_emulation;
 
     /// <summary>
-    /// Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler core.
-    /// The legacy behaviour is `(NaN == any) == true`, but this option is kept for backwards-compatibility.
+    /// The accuracy mode, which decides whether inaccuracies that older movies depend on are emulated.
+    /// <para/>
+    /// 0 - Legacy
+    /// 1 - Modern
     /// </summary>
-    int32_t c_eq_s_nan_accurate = 0;
-
-    /// <summary>
-    /// Whether RDP task completion is signalled after RSP task completion instead of at the same instant.
-    /// The RDP consumes the RSP's output, so on hardware it always finishes later. The legacy behaviour signals
-    /// both at once, which breaks games chaining several RSP tasks per frame, but it is kept as the default for
-    /// backwards-compatibility.
-    /// </summary>
-    int32_t accurate_rdp_completion = 0;
+    int32_t accuracy_mode = 0;
 
     /// <summary>
     /// Whether audio interrupts will be delayed
@@ -851,9 +845,25 @@ struct CoreVCRGeneratedFileInfo
 struct CoreVCRSyncParams
 {
     bool wii_vc_emulation{};
+
+    /**
+     * \brief Whether the C_EQ_S instruction produces `(NaN == any) == false` when using the Dynamic Recompiler core.
+     * The legacy behaviour is `(NaN == any) == true`.
+     */
     bool c_eq_s_nan_accurate{};
+
+    /**
+     * \brief Whether RDP task completion is signalled after RSP task completion instead of at the same instant.
+     * The RDP consumes the RSP's output, so on hardware it always finishes later. The legacy behaviour signals both at
+     * once, which breaks games chaining several RSP tasks per frame.
+     */
     bool accurate_rdp_completion{};
+
     double cpu_cf = 1.0;
+
+    /**
+     * \brief The factor by which RCP lag is multiplied, or 0 if it isn't emulated.
+     */
     double rcp_lag_factor = 0.0;
 
     bool operator==(const CoreVCRSyncParams &) const = default;

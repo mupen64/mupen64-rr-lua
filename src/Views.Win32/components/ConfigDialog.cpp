@@ -785,17 +785,7 @@ std::vector<OptionGroup> get_static_option_groups()
                    "change between releases, so movies recorded in Modern mode are not guaranteed to sync when played "
                    "back on older versions of Mupen64.\n"
                    "Playback automatically uses the movie's recorded sync settings without changing your preferences.",
-        .current_value = OptionItem::WritableProp(
-            [] { return int32_t(g_config.core.c_eq_s_nan_accurate || g_config.core.accurate_rdp_completion); },
-            [](const OptionItem::DataVariant &value) {
-                const auto modern = std::get<int32_t>(value) != 0;
-                g_config.core.c_eq_s_nan_accurate = modern;
-                g_config.core.accurate_rdp_completion = modern;
-            }),
-        .default_value = OptionItem::ReadableProp([] {
-            const auto &cfg = AppConfig::default_config().core;
-            return int32_t(cfg.c_eq_s_nan_accurate || cfg.accurate_rdp_completion);
-        }),
+        GENPROPS(int32_t, core.accuracy_mode),
         .possible_values = {{"Legacy", 0}, {"Modern", 1}},
         .get_readonly_reason = readonly_when_emu_running,
     });

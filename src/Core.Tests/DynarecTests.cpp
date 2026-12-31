@@ -563,7 +563,7 @@ struct CoreTestEnv
         const std::vector<ProgramPlacement> &sections, const DynarecTestConfig &tcfg, ExecEngine engine)
     {
         cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
-        cfg.c_eq_s_nan_accurate = tcfg.c_eq_s_nan_accurate ? 1 : 0;
+        cfg.accuracy_mode = tcfg.c_eq_s_nan_accurate ? 1 : 0;
         cfg.wii_vc_emulation = tcfg.wii_vc_emulation ? 1 : 0;
         cfg.is_compiled_jump_enabled = 1;
 
