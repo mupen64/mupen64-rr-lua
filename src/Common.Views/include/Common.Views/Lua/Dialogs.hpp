@@ -9,6 +9,7 @@
 #include <sol/sol.hpp>
 
 #include <Common.Views/Lua/Module.hpp>
+#include <Common.Views/Lua/Notify.hpp>
 #include <Common.Views/Lua/Scheduler.hpp>
 
 namespace LuaCore
@@ -19,7 +20,7 @@ namespace LuaCore
 class Dialogs : public Module
 {
   public:
-    explicit Dialogs(Scheduler &scheduler) : m_scheduler(scheduler) {}
+    Dialogs(Scheduler &scheduler, NotifyFn notify) : m_scheduler(scheduler), m_notify(std::move(notify)) {}
 
     void register_functions(sol::state_view lua) override;
 
@@ -27,5 +28,6 @@ class Dialogs : public Module
 
   private:
     Scheduler &m_scheduler;
+    NotifyFn m_notify;
 };
 } // namespace LuaCore

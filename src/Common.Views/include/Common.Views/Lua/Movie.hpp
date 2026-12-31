@@ -8,6 +8,9 @@
 
 #include <string>
 
+#include <functional>
+#include <utility>
+
 #include <sol/sol.hpp>
 
 #include <Core/API.hpp>
@@ -22,7 +25,13 @@ namespace LuaCore
 class Movie : public Module
 {
   public:
-    Movie(Core::CoreCtx &core, Scheduler &scheduler) : m_core(core), m_scheduler(scheduler) {}
+    /**
+     * \param readonly_changed Called on the Lua thread after a script sets the read-only flag.
+     */
+    Movie(Core::CoreCtx &core, Core::CoreCfg &config, Scheduler &scheduler, std::function<void(bool)> readonly_changed)
+        : m_core(core), m_config(config), m_scheduler(scheduler), m_readonly_changed(std::move(readonly_changed))
+    {
+    }
 
     void register_functions(sol::state_view lua) override;
 
@@ -44,7 +53,11 @@ class Movie : public Module
     virtual lua_Integer begin_warp_modify(const sol::object &samples);
 
   private:
+    void update_readonly(bool value);
+
     Core::CoreCtx &m_core;
+    Core::CoreCfg &m_config;
     Scheduler &m_scheduler;
+    std::function<void(bool)> m_readonly_changed;
 };
 } // namespace LuaCore

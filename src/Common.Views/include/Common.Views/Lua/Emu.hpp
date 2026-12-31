@@ -15,6 +15,7 @@
 #include <Common.Views/Lua/CallbackKey.hpp>
 #include <Common.Views/Lua/ControllerState.hpp>
 #include <Common.Views/Lua/Module.hpp>
+#include <Common.Views/Lua/Notify.hpp>
 #include <Common.Views/Lua/Scheduler.hpp>
 #include <Common.Views/Lua/ScriptHost.hpp>
 
@@ -26,8 +27,10 @@ namespace LuaCore
 class Emu : public Module
 {
   public:
-    Emu(Core::CoreCtx &core, ScriptHost &host, Scheduler &scheduler, ControllerState &controllers)
-        : m_core(core), m_host(host), m_scheduler(scheduler), m_controllers(controllers)
+    Emu(Core::CoreCtx &core, Core::CoreCfg &config, ScriptHost &host, Scheduler &scheduler,
+        ControllerState &controllers, NotifyFn notify)
+        : m_core(core), m_config(config), m_host(host), m_scheduler(scheduler), m_controllers(controllers),
+          m_notify(std::move(notify))
     {
     }
 
@@ -73,8 +76,10 @@ class Emu : public Module
     void subscribe(CallbackKey key, sol::main_protected_function callback, const sol::object &remove);
 
     Core::CoreCtx &m_core;
+    Core::CoreCfg &m_config;
     ScriptHost &m_host;
     Scheduler &m_scheduler;
     ControllerState &m_controllers;
+    NotifyFn m_notify;
 };
 } // namespace LuaCore

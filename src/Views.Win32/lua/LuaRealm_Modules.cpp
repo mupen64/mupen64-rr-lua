@@ -9,6 +9,10 @@
 #include <memory>
 #include <utility>
 
+#include <Common.Views/Config.hpp>
+#include <Common.Views/IDialogService.hpp>
+#include <Common.Views/Messages.hpp>
+#include <Common.Views/Messenger.hpp>
 #include <Common.Views/Lua/Action.hpp>
 #include <Common.Views/Lua/Debugger.hpp>
 #include <Common.Views/Lua/Dialogs.hpp>
@@ -46,7 +50,7 @@ void LuaRealm::create_modules()
     auto &controllers = LuaRealmManager::instance().controllers;
 
     add_module<Win32Global>(*this);
-    add_module<Win32Emu>(core, *this, scheduler, controllers);
+    add_module<Win32Emu>(core, g_config.core, *this, scheduler, controllers, DialogService::show_notification);
     // Adds its functions to the emu table, so it has to come after Emu.
     add_module<Win32Window>(*this);
     painter = &add_module<Win32Painter>(*this);
@@ -55,12 +59,13 @@ void LuaRealm::create_modules()
     add_module<LuaCore::Debugger>(core, *this, scheduler);
     add_module<Win32Input>();
     add_module<LuaCore::Joypad>(controllers);
-    add_module<LuaCore::Movie>(core, scheduler);
+    add_module<LuaCore::Movie>(core, g_config.core, scheduler,
+        [](bool value) { Messenger::broadcast<Messenger::Message::ReadonlyChanged>(value); });
     add_module<LuaCore::Savestate>(core, *this, scheduler, get_st_with_slot_path);
     add_module<Win32IOHelper>();
     add_module<Win32Avi>();
     auto &hotkey = add_module<Win32Hotkey>();
     add_module<LuaCore::Action>(*this, scheduler, hotkey);
     add_module<Win32Clipboard>();
-    add_module<LuaCore::Dialogs>(scheduler);
+    add_module<LuaCore::Dialogs>(scheduler, DialogService::show_notification);
 }

@@ -18,7 +18,6 @@
 
 #include <Common/MiscHelpers.hpp>
 
-#include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
 #include <Common.Views/LuaHints.hpp>
 #include <Common.Views/Lua/Values.hpp>
@@ -72,8 +71,8 @@ void Emu::statusbar(sol::stack_object value)
 {
     const std::string text = check_string(value);
     m_scheduler.on_ui([&] {
-        DialogService::show_notification(
-            ViewNotificationId::lua_statusbar_message, text, std::nullopt, Core::CoreMessageTone::Info);
+        m_notify(
+            ViewNotificationId::lua_statusbar_message, text, std::nullopt, Core::CoreMessageTone::Info, std::nullopt);
     });
 }
 
@@ -202,7 +201,7 @@ bool Emu::get_pause()
 
 lua_Integer Emu::get_speed()
 {
-    return m_scheduler.on_ui([] { return g_config.core.fps_modifier; });
+    return m_scheduler.on_ui([this] { return m_config.fps_modifier; });
 }
 
 lua_Integer Emu::get_speed_mode()
@@ -218,14 +217,14 @@ void Emu::set_speed_mode(lua_Integer mode)
 void Emu::set_speed(lua_Integer speed)
 {
     m_scheduler.on_ui([&] {
-        g_config.core.fps_modifier = speed;
+        m_config.fps_modifier = speed;
         m_core.vr_on_speed_modifier_changed();
     });
 }
 
 void Emu::speed_mode(std::string_view mode)
 {
-    m_scheduler.on_ui([&] { g_config.core.fps_modifier = mode == "normal" ? 100 : 10000; });
+    m_scheduler.on_ui([&] { m_config.fps_modifier = mode == "normal" ? 100 : 10000; });
 }
 
 lua_Integer Emu::get_address(sol::stack_object name)

@@ -14,9 +14,6 @@
 #include <Core/API.hpp>
 #include <Core/Types.hpp>
 
-#include <Common.Views/Config.hpp>
-#include <Common.Views/Messages.hpp>
-#include <Common.Views/Messenger.hpp>
 #include <Common.Views/Lua/Values.hpp>
 
 namespace LuaCore
@@ -42,8 +39,7 @@ lua_Integer Movie::play(sol::stack_object filename)
     const char *path = lua_tolstring(filename.lua_state(), filename.stack_index(), nullptr);
     if (!path) return static_cast<lua_Integer>(Core::CoreResult::VCR_BadFile);
 
-    g_config.core.vcr_readonly = true;
-    Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
+    update_readonly(true);
     m_scheduler.submit_task([&core = m_core, path = std::string(path)] { core.vcr_start_playback(path); });
 
     return static_cast<lua_Integer>(Core::CoreResult::Res_Ok);
@@ -65,13 +61,12 @@ std::string Movie::get_filename()
 
 bool Movie::get_readonly()
 {
-    return g_config.core.vcr_readonly;
+    return m_config.vcr_readonly;
 }
 
 void Movie::set_readonly(sol::object value)
 {
-    g_config.core.vcr_readonly = truthy(value);
-    Messenger::broadcast<Messenger::Message::ReadonlyChanged>((bool)g_config.core.vcr_readonly);
+    update_readonly(truthy(value));
 }
 
 lua_Integer Movie::begin_seek(sol::stack_object value, sol::object pause)
@@ -132,5 +127,11 @@ lua_Integer Movie::begin_warp_modify(const sol::object &samples)
     }
 
     return static_cast<lua_Integer>(m_core.vcr_begin_warp_modify(inputs));
+}
+
+void Movie::update_readonly(bool value)
+{
+    m_config.vcr_readonly = value;
+    m_readonly_changed(value);
 }
 } // namespace LuaCore

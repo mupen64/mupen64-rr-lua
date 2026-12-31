@@ -24,6 +24,7 @@ add_library(Mupen64RR_Common_Views_Lua STATIC
     "../include/Common.Views/Lua/Memory.hpp"
     "../include/Common.Views/Lua/Module.hpp"
     "../include/Common.Views/Lua/Movie.hpp"
+    "../include/Common.Views/Lua/Notify.hpp"
     "../include/Common.Views/Lua/Painter.hpp"
     "../include/Common.Views/Lua/Savestate.hpp"
     "../include/Common.Views/Lua/Scheduler.hpp"
