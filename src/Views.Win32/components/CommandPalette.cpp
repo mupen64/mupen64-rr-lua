@@ -43,6 +43,8 @@ struct CommandPaletteContext
 
     bool closing{};
     bool dont_close_on_focus_loss{};
+    // Whether options have been edited but not applied yet. They're applied once the palette closes.
+    bool config_dirty{};
 
     // All items, built once when the command palette is shown.
     std::vector<CommandPaletteItem> all_items{};
@@ -56,10 +58,17 @@ struct CommandPaletteContext
 
 static CommandPaletteContext g_ctx{};
 
+// Posted to the palette to make it pick up item state changes.
+constexpr UINT WM_REBUILD_ITEMS = WM_APP;
+
 /**
- * \brief Tries to invoke the item at the specified index. Closes the command palette if successful.
+ * \brief Tries to invoke the item at the specified index.
+ * \param i The item's index.
+ * \param keep_open Whether the command palette should stay open afterwards. It might still close, for example if the
+ * invoked item opens a dialog and steals focus.
+ * \return Whether the item was invoked.
  */
-static bool try_invoke(int32_t i)
+static bool try_invoke(int32_t i, const bool keep_open)
 {
     if (i == LB_ERR || i >= ListBox_GetCount(g_ctx.listbox_hwnd))
     {
@@ -68,21 +77,33 @@ static bool try_invoke(int32_t i)
 
     const auto item = reinterpret_cast<CommandPaletteItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, i));
 
+    if (!item->selectable())
+    {
+        return false;
+    }
+
+    // Closes the palette beforehand, or refreshes it afterwards if it's still around.
+    const auto run = [keep_open](const auto &invoke) {
+        if (!keep_open) SendMessage(g_ctx.hwnd, WM_CLOSE, 0, 0);
+        invoke();
+        // Posted, as action states are updated through the dispatcher.
+        if (keep_open) PostMessage(g_ctx.hwnd, WM_REBUILD_ITEMS, 0, 0);
+    };
+
     if (std::holds_alternative<CommandPaletteItem::ActionData>(item->data))
     {
-        const auto &action = std::get<CommandPaletteItem::ActionData>(item->data);
-        const auto params = ActionManager::get_params(action.path);
+        // Copied, as the item doesn't survive the palette closing or being rebuilt.
+        const auto path = std::get<CommandPaletteItem::ActionData>(item->data).path;
 
         // If the action has parameters, we enter the parameter supplying flow.
-        if (!params.empty())
+        if (!ActionManager::get_params(path).empty())
         {
             SendMessage(g_ctx.hwnd, WM_CLOSE, 0, 0);
-            ParameterPalette::show(action.path);
+            ParameterPalette::show(path);
             return true;
         }
 
-        SendMessage(g_ctx.hwnd, WM_CLOSE, 0, 0);
-        ActionManager::invoke(action.path);
+        run([&] { ActionManager::invoke(path); });
         return true;
     }
 
@@ -98,25 +119,34 @@ static bool try_invoke(int32_t i)
         g_ctx.dont_close_on_focus_loss = false;
         EnableWindow(g_ctx.hwnd, true);
 
-        if (confirmed)
+        if (!confirmed)
         {
-            AppConfig::apply_and_save();
-            Messenger::broadcast<Messenger::Message::ConfigLoaded>();
+            return false;
+        }
+
+        g_ctx.config_dirty = true;
+
+        if (!keep_open)
+        {
             SendMessage(g_ctx.hwnd, WM_CLOSE, 0, 0);
             return true;
         }
-        return false;
+
+        // The edit dialog might have left another window active.
+        SetActiveWindow(g_ctx.hwnd);
+        SetFocus(g_ctx.edit_hwnd);
+        PostMessage(g_ctx.hwnd, WM_REBUILD_ITEMS, 0, 0);
+        return true;
     }
 
     if (std::holds_alternative<CommandPaletteItem::ROMData>(item->data))
     {
-        const auto &rom = std::get<CommandPaletteItem::ROMData>(item->data);
-        SendMessage(g_ctx.hwnd, WM_CLOSE, 0, 0);
-        AppActions::load_rom_from_path(rom.path);
+        const auto path = std::get<CommandPaletteItem::ROMData>(item->data).path;
+        run([&] { AppActions::load_rom_from_path(path); });
         return true;
     }
 
-    return true;
+    return false;
 }
 
 /**
@@ -369,6 +399,30 @@ static void adjust_listbox_selection(const int32_t by)
     ListBox_SetCurSel(g_ctx.listbox_hwnd, new_index);
     listbox_ensure_visible(g_ctx.listbox_hwnd, new_index);
 }
+
+/**
+ * \brief Recollects all items to pick up state changes, keeping the current selection and scroll position.
+ */
+static void rebuild_listbox_keeping_position()
+{
+    const auto selected_index = ListBox_GetCurSel(g_ctx.listbox_hwnd);
+    const auto top_index = ListBox_GetTopIndex(g_ctx.listbox_hwnd);
+
+    collect_items();
+    refresh_listbox();
+
+    ListBox_SetTopIndex(g_ctx.listbox_hwnd, top_index);
+
+    const auto index = std::min(selected_index, ListBox_GetCount(g_ctx.listbox_hwnd) - 1);
+    if (index == LB_ERR) return;
+
+    ListBox_SetCurSel(g_ctx.listbox_hwnd, index);
+
+    // The selected item might have become disabled.
+    const auto item = reinterpret_cast<CommandPaletteItem *>(ListBox_GetItemData(g_ctx.listbox_hwnd, index));
+    if (!item->selectable()) adjust_listbox_selection(1);
+}
+
 static LRESULT CALLBACK keyboard_interaction_subclass_proc(
     HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
 {
@@ -398,7 +452,8 @@ static LRESULT CALLBACK keyboard_interaction_subclass_proc(
         }
         if (wparam == VK_RETURN)
         {
-            try_invoke(ListBox_GetCurSel(g_ctx.listbox_hwnd));
+            const bool keep_open = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            try_invoke(ListBox_GetCurSel(g_ctx.listbox_hwnd), keep_open);
             return FALSE;
         }
         if (wparam == VK_F2)
@@ -481,6 +536,14 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
     case WM_CLOSE:
         g_ctx.closing = true;
         DestroyWindow(g_ctx.hwnd);
+        if (std::exchange(g_ctx.config_dirty, false))
+        {
+            AppConfig::apply_and_save();
+            Messenger::broadcast<Messenger::Message::ConfigLoaded>();
+        }
+        break;
+    case WM_REBUILD_ITEMS:
+        rebuild_listbox_keeping_position();
         break;
     case WM_COMMAND:
         switch (LOWORD(wparam))
@@ -680,6 +743,9 @@ static INT_PTR CALLBACK command_palette_proc(const HWND hwnd, const UINT msg, co
 
 void CommandPalette::show()
 {
+    // Invoking the command palette action from the palette while keeping it open would otherwise open a second one.
+    if (IsWindow(g_ctx.hwnd)) return;
+
     g_ctx = {};
     const HWND hwnd =
         CreateDialog(g_main_ctx.hinst, MAKEINTRESOURCE(IDD_COMMAND_PALETTE), g_main_ctx.hwnd, command_palette_proc);
