@@ -10,6 +10,7 @@
 #include "Core/Plugin.hpp"
 #include "Core/Types.hpp"
 #include "CoreEnums.hpp"
+#include "CoreTexts.hpp"
 #include "Logging.hpp"
 #include "RomManager.hpp"
 #include "Plugins/BuiltinTAS.hpp"
@@ -166,18 +167,25 @@ EmuContext::EmuContext(QQuickItem *parent)
 #pragma endregion
 
 #pragma region Dialog service
-    m_core_params->show_multiple_choice_dialog = [this](std::string_view id, const std::vector<std::string> &choices,
-                                                     const char *str, const char *title,
-                                                     Core::CoreMessageTone type) -> size_t {
-        auto qtChoices = choices | std::views::transform(QString::fromStdString) | std::ranges::to<QList>();
-        return this->startMultiDialog(title, str, qtChoices, QmlCoreMessageTone::fromCore(type)).get();
+    m_core_params->show_multiple_choice_dialog =
+        [this](std::string_view id, const std::vector<Core::LocalizedText> &choices, const Core::LocalizedText &str,
+            const Core::LocalizedText &title, Core::CoreMessageTone type) -> size_t {
+        auto qtChoices = choices | std::views::transform(resolveCoreText) | std::ranges::to<QList>();
+        return this
+            ->startMultiDialog(
+                resolveCoreText(title), resolveCoreText(str), qtChoices, QmlCoreMessageTone::fromCore(type))
+            .get();
     };
-    m_core_params->show_ask_dialog = [this](std::string_view id, const char *str, const char *title,
-                                         bool warning) -> bool {
-        return this->startAskDialog(title, str, warning ? QmlCoreMessageTone::Warn : QmlCoreMessageTone::Info).get();
+    m_core_params->show_ask_dialog = [this](std::string_view id, const Core::LocalizedText &str,
+                                         const Core::LocalizedText &title, bool warning) -> bool {
+        return this
+            ->startAskDialog(resolveCoreText(title), resolveCoreText(str),
+                warning ? QmlCoreMessageTone::Warn : QmlCoreMessageTone::Info)
+            .get();
     };
-    m_core_params->show_dialog = [this](const char *str, const char *title, Core::CoreMessageTone type) {
-        this->startInfoDialog(title, str, QmlCoreMessageTone::fromCore(type)).get();
+    m_core_params->show_dialog = [this](const Core::LocalizedText &str, const Core::LocalizedText &title,
+                                     Core::CoreMessageTone type) {
+        this->startInfoDialog(resolveCoreText(title), resolveCoreText(str), QmlCoreMessageTone::fromCore(type)).get();
     };
 #pragma endregion
 

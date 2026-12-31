@@ -10,6 +10,7 @@
 #include "Core/API.hpp"
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 #include <optional>
 #include <string>
@@ -25,6 +26,49 @@ inline constexpr int row_count = 10;
 inline constexpr int slot_count = slots_per_row * row_count;
 
 /**
+ * \brief Gets the country name used in savestate filenames.
+ * \param country_code The country code from the ROM header.
+ *
+ * Existing savestates depend on these names, so they must not be changed or translated.
+ */
+inline std::string country_for_filename(uint16_t country_code)
+{
+    switch (country_code & 0xFF)
+    {
+    case 0:
+        return "Demo";
+    case '7':
+        return "Beta";
+    case 0x41:
+        return "USA/Japan";
+    case 0x44:
+        return "Germany";
+    case 0x45:
+        return "USA";
+    case 0x46:
+        return "France";
+    case 'I':
+        return "Italy";
+    case 0x4A:
+        return "Japan";
+    case 'S':
+        return "Spain";
+    case 0x55:
+    case 0x59:
+        return "Australia";
+    case 0x50:
+    case 0x58:
+    case 0x20:
+    case 0x21:
+    case 0x38:
+    case 0x70:
+        return "Europe";
+    default:
+        return std::format("Unknown ({})", country_code & 0xFF);
+    }
+}
+
+/**
  * \brief Returns the filename used to store a savestate slot for the current ROM.
  * \param core Core context for the current ROM.
  * \param slot Savestate slot number.
@@ -34,7 +78,7 @@ inline std::string filename_for_slot(const Core::CoreCtx &core, size_t slot)
 {
     const auto *header = core.vr_get_rom_header();
     return std::format("{} {}.st{}", IOUtils::rom_name_to_string(reinterpret_cast<const char *>(header->nom)),
-        core.vr_country_code_to_country_name(header->Country_code), slot);
+        country_for_filename(header->Country_code), slot);
 }
 
 /**

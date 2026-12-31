@@ -109,7 +109,7 @@ void write_reg(uint32_t index, int64_t value)
     if (address >= 0xA4000000 && address < 0xA4001000) return cpu.SP_DMEM[(address & 0xFFF) / 4];
     if (address > 0xB0000000) return reinterpret_cast<const uint32_t *>(cpu.rom.data)[(address & 0xFFFFFFF) / 4];
 
-    R4300::critical_stop(std::format("Attempted to prefetch unmapped memory at {:#08x}", address));
+    R4300::critical_stop({TextKey::error_prefetch_unmapped_memory, {std::format("{:#08x}", address)}});
     return 0;
 }
 

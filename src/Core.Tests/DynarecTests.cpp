@@ -778,8 +778,9 @@ struct CoreTestEnv
         params.log_error = [](std::string_view) {};
         params.input_get_keys = [](int32_t, Core::CoreButtons *) {};
         params.input_set_keys = [](int32_t, Core::CoreButtons) {};
-        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<std::string> &, const char *,
-                                                 const char *, Core::CoreMessageTone) -> size_t { return 1; };
+        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<Core::LocalizedText> &,
+                                                 const Core::LocalizedText &, const Core::LocalizedText &,
+                                                 Core::CoreMessageTone) -> size_t { return 1; };
         params.callbacks.core_executing_changed = [](bool) {};
         Core::create(&params, &ctx);
     }

@@ -550,11 +550,11 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     g_last_notification_id.clear();
     g_last_notification_message.clear();
     g_last_notification_title.clear();
-    g_core_params.show_notification = [](std::string_view id, const char *message, const char *title,
-                                          Core::CoreMessageTone tone) {
+    g_core_params.show_notification = [](std::string_view id, const Core::LocalizedText &message,
+                                          const Core::LocalizedText &title, Core::CoreMessageTone tone) {
         g_last_notification_id = id;
-        g_last_notification_message = message;
-        g_last_notification_title = title;
+        g_last_notification_message = message.key;
+        g_last_notification_title = title.key;
         g_last_notification_tone = tone;
     };
 
@@ -566,8 +566,8 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
 
     REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(g_last_notification_id == "vcr_newer_movie_format");
-    REQUIRE(g_last_notification_message == Core::VCR::extended_format_from_future);
-    REQUIRE(g_last_notification_title == "VCR");
+    REQUIRE(g_last_notification_message == Core::TextKey::vcr_newer_movie_format_warning);
+    REQUIRE(g_last_notification_title == Core::TextKey::title_vcr);
     REQUIRE(g_last_notification_tone == Core::CoreMessageTone::Warn);
 }
 
@@ -1292,7 +1292,7 @@ TEST_CASE_METHOD(
 TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr_on_controller_poll")
 {
     bool dialog_called{};
-    g_core_params.show_dialog = [&](const char *, const char *, Core::CoreMessageTone) {
+    g_core_params.show_dialog = [&](const Core::LocalizedText &, const Core::LocalizedText &, Core::CoreMessageTone) {
         dialog_called = true;
         REQUIRE(!is_vcr_lock_held());
         CHECK(g_core_ctx->vcr_get_seek_info().seek_target_sample == SIZE_MAX);
@@ -1876,9 +1876,12 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_for_unspecified_optional_fields",
     const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 3);
-    REQUIRE(warnings[0].starts_with("C.EQ.S correctness not specified in movie."));
-    REQUIRE(warnings[1] == "CPU counter factor not specified in movie.");
-    REQUIRE(warnings[2] == "RCP lag factor not specified in movie.");
+    REQUIRE(warnings[0].key == Core::TextKey::vcr_sync_bool_not_specified);
+    REQUIRE(warnings[0].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
+    REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_value_not_specified);
+    REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_cpu_counter_factor);
+    REQUIRE(warnings[2].key == Core::TextKey::vcr_sync_value_not_specified);
+    REQUIRE(warnings[2].args[0].nested->key == Core::TextKey::vcr_sync_rcp_lag_factor);
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config", "vcr_get_sync_warnings")
@@ -1906,9 +1909,18 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
     const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 3);
-    REQUIRE(warnings[0] == "WiiVC mode enabled in movie, but disabled in emulator.");
-    REQUIRE(warnings[1] == "C.EQ.S correctness disabled in movie, but enabled in emulator.");
-    REQUIRE(warnings[2] == "RDP completion accuracy enabled in movie, but disabled in emulator.");
+    REQUIRE(warnings[0].key == Core::TextKey::vcr_sync_bool_mismatch);
+    REQUIRE(warnings[0].args[0].nested->key == Core::TextKey::vcr_sync_wii_vc_mode);
+    REQUIRE(warnings[0].args[1].nested->key == Core::TextKey::vcr_sync_enabled);
+    REQUIRE(warnings[0].args[2].nested->key == Core::TextKey::vcr_sync_disabled);
+    REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_bool_mismatch);
+    REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
+    REQUIRE(warnings[1].args[1].nested->key == Core::TextKey::vcr_sync_disabled);
+    REQUIRE(warnings[1].args[2].nested->key == Core::TextKey::vcr_sync_enabled);
+    REQUIRE(warnings[2].key == Core::TextKey::vcr_sync_bool_mismatch);
+    REQUIRE(warnings[2].args[0].nested->key == Core::TextKey::vcr_sync_rdp_completion_accuracy);
+    REQUIRE(warnings[2].args[1].nested->key == Core::TextKey::vcr_sync_enabled);
+    REQUIRE(warnings[2].args[2].nested->key == Core::TextKey::vcr_sync_disabled);
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_config", "vcr_get_sync_warnings")
@@ -1932,8 +1944,14 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_confi
     const auto warnings = Core::VCR::get_sync_warnings(sync_data);
 
     REQUIRE(warnings.size() == 2);
-    REQUIRE(warnings[0] == "CPU counter factor 1.5 in movie, but 2.5 in emulator.");
-    REQUIRE(warnings[1] == "RCP lag factor 0.5 in movie, but 1.5 in emulator.");
+    REQUIRE(warnings[0].key == Core::TextKey::vcr_sync_value_mismatch);
+    REQUIRE(warnings[0].args[0].nested->key == Core::TextKey::vcr_sync_cpu_counter_factor);
+    REQUIRE(warnings[0].args[1].value == "1.5");
+    REQUIRE(warnings[0].args[2].value == "2.5");
+    REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_value_mismatch);
+    REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_rcp_lag_factor);
+    REQUIRE(warnings[1].args[1].value == "0.5");
+    REQUIRE(warnings[1].args[2].value == "1.5");
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_no_warnings_when_rcp_lag_factor_mismatch_without_lag_emulation_enabled",

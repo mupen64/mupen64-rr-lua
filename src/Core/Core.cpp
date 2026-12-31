@@ -102,7 +102,6 @@ CoreResult create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vr_system_type_for_country_code = Rom::system_type_for_country_code;
     g_ctx.vr_get_audio_sample_rate = Rom::get_audio_sample_rate;
     g_ctx.vr_get_rom_header = Rom::get_rom_header;
-    g_ctx.vr_country_code_to_country_name = Rom::country_code_to_country_name;
     g_ctx.vr_on_speed_modifier_changed = Timers::on_speed_modifier_changed;
     g_ctx.vr_on_allow_ultra_fast_forward_changed = R4300::update_effective_speed_mode;
     g_ctx.vr_recompile = R4300::recompile;

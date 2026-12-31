@@ -138,7 +138,7 @@ static bool validate_dma(uint32_t pif_addr)
     // https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/si/si_controller.c#L38)
     if ((pif_addr & 0x1FFFFFFF) != 0x1FC007C0)
     {
-        R4300::critical_stop(std::format("Unknown SI DMA PIF address {:#08x}", pif_addr));
+        R4300::critical_stop({TextKey::error_unknown_si_dma_pif_address, {std::format("{:#08x}", pif_addr)}});
         return false;
     }
 

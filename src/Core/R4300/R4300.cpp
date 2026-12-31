@@ -105,7 +105,7 @@ bool is_ceqs_accurate()
 static std::filesystem::path get_save_path(const std::string_view extension)
 {
     auto filename = IOUtils::rom_name_to_path_component((const char *)g_state.rom.header.nom);
-    filename += std::format(" {}{}", g_ctx.vr_country_code_to_country_name(g_state.rom.header.Country_code), extension);
+    filename += std::format(" {}{}", Rom::country_code_to_country_name(g_state.rom.header.Country_code), extension);
 
     return g_params->get_saves_directory() / filename;
 }
@@ -197,11 +197,10 @@ size_t get_frame_advance()
     return g_state.frame_advance_outstanding;
 }
 
-void critical_stop(std::string_view message)
+void critical_stop(const LocalizedText &message)
 {
-    const auto formatted =
-        std::format("A critical emulation error has occured: {}.\n\nEmulation will now stop.", message);
-    g_params->show_dialog(formatted.c_str(), "Critical Error", CoreMessageTone::Error);
+    g_params->show_dialog(
+        {TextKey::error_critical_emulation, {message}}, {TextKey::title_critical_error}, CoreMessageTone::Error);
     g_params->submit_task([] { (void)g_ctx.vr_close_rom(true); });
 }
 
@@ -263,7 +262,7 @@ void NI()
     else
         g_params->log_info(std::format(
             "{:#06x}:{:#06x}", (int32_t)g_state.PC->addr, (int32_t)g_state.rdram[(g_state.PC->addr - 0x80000000) / 4]));
-    critical_stop("Executed NI. See logs for more info");
+    critical_stop({TextKey::error_executed_ni});
 }
 
 void RESERVED()

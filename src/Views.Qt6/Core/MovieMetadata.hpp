@@ -57,8 +57,7 @@ class MovieMetadata : public QAbstractTableModel
   private:
     using ExtraDataList = QList<std::pair<QString, QString>>;
 
-    static ExtraDataList extractExtraData(
-        Core::CoreCtx *coreCtx, const Core::CoreVCRMovieHeader &header, std::span<Core::CoreButtons> inputs);
+    static ExtraDataList extractExtraData(const Core::CoreVCRMovieHeader &header, std::span<Core::CoreButtons> inputs);
 
     // QML should never change this, only we do
     Q_INVOKABLE void setLoading(bool value)
