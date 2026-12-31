@@ -59,6 +59,8 @@ static constexpr bool is_author_character(char value)
 
 constexpr auto movie_magic = 0x1a34364d;
 constexpr auto latest_movie_version = 3;
+constexpr auto st_extensions = {".st"sv, ".savestate"sv};
+constexpr auto cht_extensions = {".cht"sv};
 
 VCRState g_state{};
 std::mutex g_mutex{};
@@ -200,7 +202,7 @@ static std::filesystem::path find_accompanying_file_for_movie(
 }
 
 static std::filesystem::path find_accompanying_file_for_movie(
-    const std::filesystem::path &path, std::initializer_list<std::string_view> extensions = {".st"sv, ".savestate"sv})
+    const std::filesystem::path &path, std::initializer_list<std::string_view> extensions = st_extensions)
 {
     return find_accompanying_file_for_movie(
         path, std::span<const std::string_view>{extensions.begin(), extensions.size()});
@@ -1281,9 +1283,6 @@ static bool resolve_branch_file(const std::filesystem::path &branch_path, const 
 static std::filesystem::path create_branch_files(
     const CoreVCRMovieHeader &header, const std::vector<CoreButtons> &inputs)
 {
-    static constexpr auto st_extensions = {".st"sv, ".savestate"sv};
-    static constexpr auto cht_extensions = {".cht"sv};
-
     const bool needs_st = header.start_flags & MOVIE_START_FROM_SNAPSHOT;
     const auto st_path =
         needs_st ? find_accompanying_file_for_movie(g_state.movie_path, st_extensions) : std::filesystem::path{};
@@ -1750,7 +1749,7 @@ CoreResult start_playback(std::filesystem::path path)
         g_ctx.vcr_stop_all();
     }
 
-    const auto cht_path = find_accompanying_file_for_movie(path, {".cht"});
+    const auto cht_path = find_accompanying_file_for_movie(path, cht_extensions);
 
     if (!cht_path.empty())
     {

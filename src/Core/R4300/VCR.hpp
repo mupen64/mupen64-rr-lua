@@ -121,11 +121,6 @@ CoreResult read_movie_inputs(std::filesystem::path path, std::vector<CoreButtons
 CoreResult start_playback(std::filesystem::path path);
 CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string author, std::string description);
 CoreResult continue_recording();
-/**
- * \brief Gets the path that follows the given movie's in the branch naming scheme. If the stem ends with a number after
- * a period, that number is incremented (movie.1.m64 -> movie.2.m64). Otherwise, one is added (movie.m64 ->
- * movie.1.m64).
- */
 std::filesystem::path get_branch_path(const std::filesystem::path &movie_path);
 CoreResult branch_movie();
 CoreResult replace_author_info(
