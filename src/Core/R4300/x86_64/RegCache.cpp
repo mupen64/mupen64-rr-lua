@@ -142,6 +142,11 @@ void enter_instruction(const InstructionPlan &plan)
     g_registers = plan.entry;
 }
 
+std::optional<uint32_t> known_base()
+{
+    return g_plan->known_base;
+}
+
 void begin_operands(const InstructionPlan &plan)
 {
     g_plan = &plan;
