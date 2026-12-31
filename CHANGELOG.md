@@ -93,6 +93,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
   - Results of 32-bit instructions only get sign-extended to 64 bits when something needs the upper half.
   - Unaligned loads and stores (`LWL`, `LWR`, `SWL`, `SWR`), and 64-bit multiplications and divisions, get compiled instead of interpreted.
   - Memory that games map with the TLB gets accessed directly, like the rest of RDRAM.
+  - Functions get compiled as a whole, even if they return in multiple places.
   - These ideas come from the "new dynarec" of [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core). Many thanks to Ari64, who created it, and to Gillou68310, Bobby Smiles, Richard Goedeken, Sven Eckelmann, and everyone else who has worked on it since.
 - Improved performance of the dynamic recompiler core in WiiVC mode.
 - Moved Lua to a dedicated thread.

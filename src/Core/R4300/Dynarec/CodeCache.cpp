@@ -8,6 +8,7 @@
 
 #include <Alloc.hpp>
 #include <Core.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/Dynarec/Assembler.hpp>
 #include <R4300/Precomp.hpp>
 #include <R4300/R4300.hpp>
@@ -75,7 +76,8 @@ void link_jump(const R4300::precomp_block &page, const CodeFragment &fragment, D
     jump.into = target;
 }
 
-void link_fragment(CodeFragment &fragment, bool restored)
+// Links the code of the page with one of its ranges.
+void link_range(CodeFragment &fragment, const R4300::CompiledRange &linked, bool restored)
 {
     auto &page = *fragment.page;
     // Code that gets restored for an outdated page has to leave it just like the code that it replaces did.
@@ -86,30 +88,38 @@ void link_fragment(CodeFragment &fragment, bool restored)
     }
 
     const bool relink_all = std::exchange(page.redirected, false);
-    const auto end = fragment.start + static_cast<int32_t>(fragment.entry_points.size());
-    for (const auto &range : page.ranges)
+    for (size_t i = 0; i < page.ranges.size(); ++i)
     {
-        auto *const other = range.fragment;
-        if (!other) continue;
+        auto *const other = page.ranges[i].fragment;
+        // Fragments can have multiple ranges.
+        if (!other || other->ranges.front() != i) continue;
         for (auto &jump : other->jumps)
         {
             const auto index = static_cast<int32_t>((jump.mi_addr - page.start) / 4);
-            if (other == &fragment || relink_all || (index >= fragment.start && index < end))
+            if (other == &fragment || relink_all || (index >= linked.start && index < linked.slot_end()))
                 link_jump(page, *other, jump);
         }
     }
 }
 
-// Makes a fragment the newest code of its range.
-void activate(CodeFragment &fragment, bool restored)
+// Makes a fragment the newest code of a range.
+void activate(CodeFragment &fragment, size_t range_index, bool restored)
 {
     auto &page = *fragment.page;
-    auto &range = page.ranges[fragment.range];
+    auto &range = page.ranges[range_index];
+    fragment.ranges.push_back(range_index);
     range.fragment = &fragment;
     for (int32_t i = range.start; i < range.slot_end(); ++i) page.compiled.set(static_cast<size_t>(i));
-    link_fragment(fragment, restored);
+    link_range(fragment, range, restored);
     // Cached targets can be older code for the same instructions.
     invalidate_jump_cache();
+}
+
+// Leaves the ranges of a fragment without any code.
+void forget_ranges(CodeFragment &fragment)
+{
+    for (const auto range : fragment.ranges) fragment.page->ranges[range].fragment = nullptr;
+    fragment.ranges.clear();
 }
 
 // Removes the oldest fragments.
@@ -121,7 +131,7 @@ void expire(size_t count)
     {
         fragment.expiring = true;
         if (fragment.page)
-            fragment.page->ranges[fragment.range].fragment = nullptr;
+            forget_ranges(fragment);
         else
             outdated_pages.push_back(fragment.owner);
     }
@@ -192,7 +202,8 @@ size_t CompileInputs::hash() const
     return std::hash<std::string_view>{}(bytes) ^ static_cast<size_t>(start);
 }
 
-const CodeFragment &insert_fragment(CodeFragment &&fragment, std::span<const unsigned char> code, bool restored)
+const CodeFragment &insert_fragment(
+    CodeFragment &&fragment, size_t range, std::span<const unsigned char> code, bool restored)
 {
     if (!g_cache)
     {
@@ -213,7 +224,7 @@ const CodeFragment &insert_fragment(CodeFragment &&fragment, std::span<const uns
     inserted.size = static_cast<uint32_t>(code.size());
     inserted.owner = inserted.page;
     inserted.hash = inserted.inputs.hash();
-    activate(inserted, restored);
+    activate(inserted, range, restored);
     return inserted;
 }
 
@@ -229,9 +240,37 @@ bool reuse_fragment(R4300::precomp_block &page, const CompileInputs &inputs)
     auto &fragment = *found->fragment;
     page.outdated.erase(std::next(found).base());
     fragment.page = &page;
-    fragment.range = page.ranges.size() - 1;
-    activate(fragment, false);
+    activate(fragment, page.ranges.size() - 1, false);
     return true;
+}
+
+bool use_function_part(R4300::precomp_block &page, const int32_t *source, size_t range, bool restored)
+{
+    const auto &part = page.ranges[range];
+    // The end of the block belongs to the code in front of it.
+    if (part.ends_block) return false;
+    const auto matches = [&](const CodeFragment &fragment) {
+        const auto end = std::ranges::find(fragment.part_ends, part.end);
+        if (end == fragment.part_ends.end()) return false;
+        // COMPAT: Code that enters a part in the middle can contain other loops.
+        const auto start = end == fragment.part_ends.begin() ? fragment.start : *std::prev(end);
+        if (start != part.start) return false;
+        // Only the parts that have been entered get watched for changes, so everything has to be compared.
+        const auto &inputs = fragment.inputs;
+        if (inputs.code_end != part.code_end || inputs.can_leave_page != R4300::can_leave_page(page) ||
+            inputs.settings != CompileSettings::current())
+            return false;
+        const std::span current{source + part.start, source + part.end + 1};
+        return std::ranges::equal(
+            current, std::span{inputs.words}.subspan(static_cast<size_t>(start - fragment.start), current.size()));
+    };
+    for (const auto &other : page.ranges | std::views::reverse)
+    {
+        if (!other.fragment || !matches(*other.fragment)) continue;
+        activate(*other.fragment, range, restored);
+        return true;
+    }
+    return false;
 }
 
 const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr)
@@ -245,8 +284,10 @@ void retire_fragments(R4300::precomp_block &page)
 {
     for (const auto &range : page.ranges)
     {
-        if (!range.fragment) continue;
+        // Fragments can have multiple ranges.
+        if (!range.fragment || !range.fragment->page) continue;
         range.fragment->page = nullptr;
+        range.fragment->ranges.clear();
         page.outdated.push_back({range.fragment->hash, range.fragment});
     }
     page.ranges.clear();
@@ -285,9 +326,9 @@ size_t code_cache_capacity()
 void reset_code_cache(size_t size)
 {
     invalidate_jump_cache();
-    for (const auto &fragment : g_fragments)
+    for (auto &fragment : g_fragments)
     {
-        if (fragment.page) fragment.page->ranges[fragment.range].fragment = nullptr;
+        if (fragment.page) forget_ranges(fragment);
         fragment.owner->outdated.clear();
     }
     g_fragments.clear();

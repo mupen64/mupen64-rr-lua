@@ -229,29 +229,31 @@ static std::vector<R4300::InstructionOpcode> decode_fragment()
 }
 
 CompileInputs compile_inputs(
-    const R4300::precomp_block &block, const int32_t *source, const R4300::CompiledRange &range)
+    const R4300::precomp_block &block, const int32_t *source, const R4300::CompiledRange &range, int32_t end)
 {
     return {
         .start = range.start,
-        .end = range.end,
+        .end = end,
         .ends_block = range.ends_block,
         .can_leave_page = R4300::can_leave_page(block),
         .code_end = block.code_end,
         .settings = CompileSettings::current(),
-        .words{source + range.start, source + range.end + 1},
+        .words{source + range.start, source + end + 1},
     };
 }
 
-// Compiles one of the block's ranges.
-static void compile_range(R4300::precomp_block &block, const int32_t *source, size_t range_index, bool restored)
+// Compiles one of the block's ranges, along with the rest of its function.
+static void compile_range(R4300::precomp_block &block, const int32_t *source, size_t range_index,
+    std::vector<int32_t> part_ends, bool restored)
 {
     const auto range = block.ranges[range_index];
-    const auto [start, end, ends_block] = std::tuple{range.start, range.end, range.ends_block};
+    const auto [start, end, ends_block] = std::tuple{range.start, part_ends.back(), range.ends_block};
     begin_block(block);
     g_fragment.block = &block;
     g_fragment.source = source;
     g_fragment.start = start;
     g_fragment.end = end;
+    g_fragment.part_ends = std::move(part_ends);
     const auto opcodes = decode_fragment();
     analyze_block_coalesced_counts(source, block, start, end);
     plan_fragment(g_fragment, opcodes);
@@ -306,13 +308,21 @@ static void compile_range(R4300::precomp_block &block, const int32_t *source, si
 void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
 {
     block.ranges.push_back({start, end, ends_block, block.code_end, nullptr});
-    if (reuse_fragment(block, compile_inputs(block, source, block.ranges.back())))
+    const auto range = block.ranges.size() - 1;
+    if (use_function_part(block, source, range, false))
+    {
+        g_params->log_trace(std::format("[Dynarec] entered part block={:#010x} entry={:#010x} guest_slots={}",
+            block.start, static_cast<uint32_t>(block.start) + start * 4, end - start));
+        return;
+    }
+    auto part_ends = R4300::find_function_parts(source, block, start, end);
+    if (reuse_fragment(block, compile_inputs(block, source, block.ranges.back(), part_ends.back())))
     {
         g_params->log_trace(std::format("[Dynarec] reused block={:#010x} entry={:#010x} guest_slots={}", block.start,
             static_cast<uint32_t>(block.start) + start * 4, end - start));
         return;
     }
-    compile_range(block, source, block.ranges.size() - 1, false);
+    compile_range(block, source, range, std::move(part_ends), false);
 }
 
 bool restore_fragment(R4300::precomp_block &block, int32_t index)
@@ -323,7 +333,11 @@ bool restore_fragment(R4300::precomp_block &block, int32_t index)
     const auto *source = R4300::find_source(block, static_cast<uint32_t>(block.start));
     if (!source) return false;
     const auto code_end = std::exchange(block.code_end, block.ranges[range].code_end);
-    compile_range(block, source, range, true);
+    if (!use_function_part(block, source, range, true))
+    {
+        const auto &[start, end, ends_block, _, fragment] = block.ranges[range];
+        compile_range(block, source, range, R4300::find_function_parts(source, block, start, end), true);
+    }
     block.code_end = code_end;
     return true;
 }

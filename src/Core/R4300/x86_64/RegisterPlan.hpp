@@ -197,6 +197,8 @@ struct Fragment
     // Index of the first instruction in the block.
     int32_t start{};
     int32_t end{};
+    // The end of each part of the function, see R4300::find_function_parts().
+    std::vector<int32_t> part_ends;
     // The decoded instructions, including the ones that follow the end. Only kept while compiling.
     std::vector<R4300::precomp_instr> instructions;
     // Offsets of the code for each of those instructions, which expects its guest registers to be loaded.

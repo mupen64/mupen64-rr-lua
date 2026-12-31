@@ -213,8 +213,9 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
         jump.exit = it->second;
     }
 
-    CodeFragment fragment{.page = &block, .range = range, .start = start};
-    fragment.inputs = compile_inputs(block, g_fragment.source, block.ranges[range]);
+    CodeFragment fragment{.page = &block, .start = start};
+    fragment.inputs = compile_inputs(block, g_fragment.source, block.ranges[range], g_fragment.end);
+    fragment.part_ends = g_fragment.part_ends;
     fragment.entry_points.resize(entries.size());
 
     // Code can only be entered at any instruction once the registers that it expects have been loaded.
@@ -259,7 +260,7 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
 
     fragment.jumps.assign(jumps().begin(), jumps().end());
     fragment.inline_caches = std::move(g_fragment.inline_caches);
-    const auto *const code = insert_fragment(std::move(fragment),
+    const auto *const code = insert_fragment(std::move(fragment), range,
         {*g_state.assembler.inst_pointer, static_cast<size_t>(g_state.assembler.code_length)}, restored)
                                  .code;
 

@@ -350,6 +350,11 @@ class Allocator
     [[nodiscard]] int32_t find_loop(int32_t branch, int32_t target) const
     {
         if (target < 0 || target >= branch) return -1;
+        // COMPAT: Each part of a function used to be compiled on its own, so loops always were inside of one.
+        const auto is_between = [&](int32_t end) {
+            return end > m_fragment.start + target && end <= m_fragment.start + branch;
+        };
+        if (std::ranges::any_of(m_fragment.part_ends, is_between)) return -1;
         const auto &plan = m_fragment.plans[static_cast<size_t>(target)];
         const auto address = [&](int32_t index) {
             return static_cast<uint32_t>(m_fragment.block->start) + (m_fragment.start + index) * 4;

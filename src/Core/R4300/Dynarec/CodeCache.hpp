@@ -85,8 +85,8 @@ struct CodeFragment
     R4300::precomp_block *page{};
     // The page that the code has been compiled for, even after it has been reinitialized.
     R4300::precomp_block *owner{};
-    // Index into the page's compiled ranges.
-    size_t range{};
+    // Indices into the page's compiled ranges, which are the parts of the function that have been entered so far.
+    std::vector<size_t> ranges;
     unsigned char *code{};
     uint32_t size{};
     // Index of the first instruction in the page.
@@ -94,6 +94,8 @@ struct CodeFragment
     // Offsets of the code for entering the fragment at each instruction, which first loads the guest registers that the
     // compiled instruction expects.
     std::vector<uint32_t> entry_points;
+    // The end of each part of the function, see R4300::find_function_parts().
+    std::vector<int32_t> part_ends;
     std::vector<DynarecJump> jumps;
     // The code holds pointers to these.
     std::deque<InlineJumpCache> inline_caches;
@@ -103,15 +105,21 @@ struct CodeFragment
 };
 
 /**
- * Copies the code of a fragment into the cache, and links it with the other code of its page. `restored` is set if the
+ * Copies the code of a fragment into the cache, and uses it for one of the page's ranges. `restored` is set if the
  * fragment replaces one that has expired, instead of having compiled something new.
  */
-const CodeFragment &insert_fragment(CodeFragment &&fragment, std::span<const unsigned char> code, bool restored);
+const CodeFragment &insert_fragment(
+    CodeFragment &&fragment, size_t range, std::span<const unsigned char> code, bool restored);
 /**
  * Puts outdated code back into use for the page's newest range, if it has been compiled from the same inputs. Returns
  * whether there was any.
  */
 bool reuse_fragment(R4300::precomp_block &page, const CompileInputs &inputs);
+/**
+ * Uses code that has already been compiled for one of the page's ranges, as another part of a function. Returns false
+ * if there is none, or if anything it depends on is different by now.
+ */
+bool use_function_part(R4300::precomp_block &page, const int32_t *source, size_t range, bool restored);
 /**
  * Gets the newest code for an instruction of a page, or null if there is none. It can be outdated, since this doesn't
  * check whether the page is invalid.
@@ -124,8 +132,9 @@ const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr);
 void retire_fragments(R4300::precomp_block &page);
 /** Makes the jumps inside of an outdated page look up their targets again, instead of staying in the page. */
 void redirect_local_jumps(R4300::precomp_block &page);
+/** Gets the inputs of a fragment that starts with a range, and continues with the rest of its function until `end`. */
 CompileInputs compile_inputs(
-    const R4300::precomp_block &block, const int32_t *source, const R4300::CompiledRange &range);
+    const R4300::precomp_block &block, const int32_t *source, const R4300::CompiledRange &range, int32_t end);
 void clear_inline_caches();
 /** The fragments in the cache, oldest first. */
 const std::deque<CodeFragment> &code_fragments();

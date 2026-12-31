@@ -4519,7 +4519,12 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
     const auto block = [](uint32_t addr) -> auto & { return *Core::R4300::g_state.blocks[addr >> 12]; };
     const auto code = [&](uint32_t addr) { return Core::Dynarec::find_code(block(addr), addr); };
     int32_t next_filler = 0;
-    const auto compile_filler = [&] { Core::R4300::recompile(filler + 4 * (next_filler++ % 8)); };
+    const auto compile_filler = [&] {
+        // Code that is still the same would get used again.
+        auto &delay_slot = Core::R4300::g_state.rdram[(filler & 0x7FFFFF) / 4 + filler_code.size() - 1];
+        delay_slot = ADDIU(12, 12, static_cast<int16_t>(++next_filler));
+        Core::R4300::recompile(filler);
+    };
 
     SECTION("direct links into other pages")
     {
@@ -6786,6 +6791,474 @@ TEST_CASE("x64 dynarec notices when mapped code changes itself through its mappi
         env.run_once(programs, tcfg, ExecEngine::Dynarec), env.run_once(programs, tcfg, ExecEngine::PureInterp), false);
 }
 
+namespace
+{
+// Checks that the pages and the code cache agree about which code is in use.
+void check_code_cache()
+{
+    const auto &fragments = Core::Dynarec::code_fragments();
+    std::vector<const Core::R4300::precomp_block *> pages;
+    std::vector<const Core::Dynarec::CodeFragment *> outdated;
+    for (const auto &fragment : fragments)
+    {
+        pages.push_back(fragment.owner);
+        if (!fragment.page)
+        {
+            REQUIRE(fragment.ranges.empty());
+            outdated.push_back(&fragment);
+            continue;
+        }
+        REQUIRE(fragment.page == fragment.owner);
+        REQUIRE_FALSE(fragment.ranges.empty());
+        for (const auto range : fragment.ranges)
+        {
+            REQUIRE(range < fragment.page->ranges.size());
+            REQUIRE(fragment.page->ranges[range].fragment == &fragment);
+        }
+    }
+    std::ranges::sort(pages);
+    pages.erase(std::ranges::unique(pages).begin(), pages.end());
+    std::vector<const Core::Dynarec::CodeFragment *> listed;
+    for (const auto *page : pages)
+    {
+        for (const auto &entry : page->outdated) listed.push_back(entry.fragment);
+        for (size_t i = 0; i < page->ranges.size(); ++i)
+        {
+            const auto *fragment = page->ranges[i].fragment;
+            if (fragment) REQUIRE(std::ranges::count(fragment->ranges, i) == 1);
+        }
+    }
+    // Every outdated fragment can be found exactly once.
+    std::ranges::sort(outdated);
+    std::ranges::sort(listed);
+    REQUIRE(outdated == listed);
+}
+
+uint32_t g_entered_parts{};
+
+void count_part_fragments(std::string_view message)
+{
+    if (message.starts_with("[Dynarec] entered part")) ++g_entered_parts;
+    count_compiled_fragments(message);
+    count_reused_fragments(message);
+}
+} // namespace
+
+TEST_CASE("x64 dynarec compiles functions with multiple returns at once", "[dynarec][function]")
+{
+    CoreTestEnv env;
+    env.params.log_trace = count_part_fragments;
+    DynarecTestConfig tcfg;
+    tcfg.keep_blocks = true;
+    std::vector<uint32_t> entry;
+    append_halt(entry, kEntryAddr);
+
+    constexpr uint32_t function = 0x80002000u;
+    const std::vector<uint32_t> code = {
+        BEQ(4, 0, 6), // to the second part
+        NOP(),
+        BEQ(5, 0, 8), // to the third one
+        NOP(),
+        ADDIU(8, 8, 1),
+        JR(31),
+        NOP(),
+        // 7
+        ADDIU(8, 8, 2),
+        ADDIU(8, 8, 3),
+        JR(31),
+        NOP(),
+        // 11
+        ADDIU(8, 8, 4),
+        ADDIU(8, 8, 5),
+        JR(31),
+        NOP(),
+    };
+    env.run_once({{kEntryAddr, entry}, {function, code}}, tcfg, ExecEngine::Dynarec);
+    const auto &fragment = recompile_outdated(function);
+    auto &block = Core::R4300::get_or_create_block(function);
+    const auto &all = Core::Dynarec::code_fragments();
+    CHECK(fragment.part_ends == std::vector<int32_t>{7, 11, 15});
+    CHECK(fragment.ranges.size() == 1);
+
+    const auto check_entered = [&](uint32_t start, uint32_t end, bool entered) {
+        for (uint32_t i = start; i < end; ++i)
+        {
+            CAPTURE(i);
+            CHECK(block.compiled[i] == entered);
+            CHECK((Core::Dynarec::find_code(block, function + i * 4) != nullptr) == entered);
+        }
+    };
+    check_entered(0, 7, true);
+    check_entered(7, 16, false);
+    CHECK(block.compiled.count() == 7);
+
+    const auto count = all.size();
+    g_compiled_fragments = 0;
+    g_entered_parts = 0;
+    const bool third_first = GENERATE(false, true);
+    CAPTURE(third_first);
+    const std::array<uint32_t, 2> starts =
+        third_first ? std::array<uint32_t, 2>{11, 7} : std::array<uint32_t, 2>{7, 11};
+    Core::R4300::recompile(function + starts[0] * 4);
+    CHECK(&fragment_at(block, starts[0]) == &fragment);
+    CHECK(fragment.ranges.size() == 2);
+    check_entered(starts[0], starts[0] + 4, true);
+    check_entered(starts[1], starts[1] + 4, false);
+    CHECK(block.compiled.count() == 11);
+
+    Core::R4300::recompile(function + starts[1] * 4);
+    CHECK(&fragment_at(block, starts[1]) == &fragment);
+    CHECK(fragment.ranges.size() == 3);
+    check_entered(0, 15, true);
+    CHECK(block.compiled.count() == 15);
+    CHECK(all.size() == count);
+    CHECK(g_compiled_fragments == 0);
+    CHECK(g_entered_parts == 2);
+
+    SECTION("entering in the middle of a part")
+    {
+        const uint32_t part = GENERATE(0u, 7u, 11u);
+        CAPTURE(part);
+        recompile_outdated(function);
+        const auto before = all.size();
+        Core::R4300::recompile(function + (part + 1) * 4);
+        const auto &middle = fragment_at(block, part + 1);
+        CHECK(&middle != &fragment);
+        CHECK(middle.start == static_cast<int32_t>(part + 1));
+        CHECK(all.size() == before + 1);
+        // The start of the part still uses the code of the function.
+        if (part)
+        {
+            Core::R4300::recompile(function + part * 4);
+            CHECK(&fragment_at(block, part) == &fragment);
+            CHECK(all.size() == before + 1);
+        }
+    }
+    Core::R4300::free_blocks();
+}
+
+TEST_CASE("x64 dynarec compares every instruction before entering a part", "[dynarec][function]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.keep_blocks = true;
+    std::vector<uint32_t> entry;
+    append_halt(entry, kEntryAddr);
+
+    constexpr uint32_t function = 0x80002010u;
+    // Runs into the next page.
+    constexpr uint32_t spanning = 0x80002FF0u;
+    const std::vector<uint32_t> code = {
+        BEQ(8, 0, 4), // to the second part
+        LUI(9, 0x1234),
+        ADDIU(10, 10, 1),
+        JR(31),
+        ADDIU(12, 12, 1),
+        // 5
+        LW(11, 4, 29),
+        BNE(11, 0, 3), // to the third one
+        SW(11, 8, 29),
+        JR(31),
+        ORI(9, 9, 0x5678),
+        // 10
+        ADDIU(8, 8, 1),
+        JR(31),
+        ADDIU(12, 12, 2),
+        // Ends the function, even if one of its returns is gone.
+        JR(31),
+        NOP(),
+    };
+    env.run_once({{kEntryAddr, entry}, {function, code},
+                     {spanning, {ADDIU(8, 8, 1), ADDIU(8, 8, 2), ADDIU(8, 8, 3), ADDIU(8, 8, 4), ADDIU(8, 8, 5),
+                                    ADDIU(8, 8, 6), JR(31), NOP()}}},
+        tcfg, ExecEngine::Dynarec);
+    const auto &original = recompile_outdated(function);
+    REQUIRE(original.part_ends ==
+            std::vector<int32_t>{(function & 0xFFF) / 4 + 5, (function & 0xFFF) / 4 + 10, (function & 0xFFF) / 4 + 13});
+
+    const auto [start, end] = GENERATE(std::pair{5u, 10u}, std::pair{10u, 13u});
+    CAPTURE(start);
+    const uint32_t part = function + start * 4;
+    // Only the first part is in use afterwards.
+    const auto reset = [&] { REQUIRE(&recompile_outdated(function) == &original); };
+    const auto enter = [&]() -> const Core::Dynarec::CodeFragment * {
+        Core::R4300::recompile(part);
+        return &fragment_at(Core::R4300::get_or_create_block(part), (part & 0xFFF) / 4);
+    };
+    reset();
+    REQUIRE(enter() == &original);
+
+    SECTION("every bit")
+    {
+        // Includes the word behind the delay slot of the part.
+        for (uint32_t i = start; i <= end; ++i)
+        {
+            for (uint32_t bit = 0; bit < 32; ++bit)
+            {
+                CAPTURE(i, bit);
+                const uint32_t addr = function + i * 4;
+                reset();
+                // Writes to the page without the dynarec noticing.
+                Core::Dynarec::unprotect_all_rdram();
+                rdram_word(addr) = code[i] ^ (1u << bit);
+                REQUIRE(enter() != &original);
+                Core::R4300::recompile(UINT32_MAX);
+                rdram_word(addr) = code[i];
+                reset();
+                const auto count = Core::Dynarec::code_fragments().size();
+                REQUIRE(enter() == &original);
+                REQUIRE(Core::Dynarec::code_fragments().size() == count);
+            }
+        }
+    }
+
+    SECTION("settings")
+    {
+        const auto check = [&](auto &setting, auto value) {
+            reset();
+            const auto previous = std::exchange(setting, value);
+            REQUIRE(previous != setting);
+            CHECK(enter() != &original);
+            setting = previous;
+            reset();
+            CHECK(enter() == &original);
+        };
+        check(env.cfg.is_compiled_jump_enabled, 0);
+        check(env.cfg.float_exception_emulation, 1);
+        check(env.cfg.c_eq_s_nan_accurate, 0);
+        check(env.cfg.wii_vc_emulation, 1);
+        check(Core::R4300::g_state.fast_memory, false);
+        reset();
+        const auto tl_active = std::exchange(Core::g_ctx.tl_active, [] { return true; });
+        CHECK(enter() != &original);
+        Core::g_ctx.tl_active = tl_active;
+        reset();
+        CHECK(enter() == &original);
+    }
+
+    SECTION("whether the page can be left")
+    {
+        reset();
+        Core::R4300::get_or_create_block(function).stays_in_page = true;
+        CHECK(enter() != &original);
+        Core::R4300::get_or_create_block(function).stays_in_page = false;
+        reset();
+        CHECK(enter() == &original);
+    }
+
+    SECTION("where the page's code ends")
+    {
+        reset();
+        const auto &block = Core::R4300::get_or_create_block(function);
+        REQUIRE(block.code_end == block.end);
+        Core::R4300::recompile(spanning);
+        REQUIRE(block.code_end > block.end);
+        CHECK(enter() != &original);
+    }
+    Core::R4300::free_blocks();
+}
+
+TEST_CASE("x64 dynarec runs the current code of a part that changed before it was entered", "[dynarec][function]")
+{
+    enum class Region
+    {
+        Rdram,
+        Mapped,
+        Dmem,
+    };
+    // The "Own" ones are stores by the function itself, right in front of its branch into the changed part.
+    enum class Store
+    {
+        None,
+        Word,
+        UncachedWord,
+        Halves,
+        Bytes,
+        MappedWord,
+        PiDma,
+        SpDma,
+        OwnWord,
+        OwnUncachedWord,
+        OwnMappedWord,
+    };
+    CoreTestEnv env;
+    env.params.log_trace = count_part_fragments;
+
+    const auto region = GENERATE(Region::Rdram, Region::Mapped, Region::Dmem);
+    using enum Store;
+    // NOTE: Narrow stores to DMEM behave differently in the pure interpreter.
+    const std::vector<Store> stores =
+        region == Region::Rdram ? std::vector{None, Word, UncachedWord, Halves, Bytes, PiDma, OwnWord, OwnUncachedWord}
+        : region == Region::Mapped
+            ? std::vector{None, Word, UncachedWord, Halves, Bytes, MappedWord, PiDma, OwnWord, OwnMappedWord}
+            : std::vector{None, Word, SpDma, OwnWord};
+    const auto store = GENERATE_COPY(from_range(stores));
+    const uint32_t changed = GENERATE(6u, 7u, 9u);
+    CAPTURE(static_cast<int>(region), static_cast<int>(store), changed);
+
+    std::vector<uint32_t> function = {
+        SW(9, 0, 17),
+        BNE(4, 0, 4), // to the second part
+        NOP(),
+        ADDIU(8, 8, 1),
+        JR(31),
+        NOP(),
+        ADDIU(8, 8, 0x10),
+        ADDIU(8, 8, 0x100),
+        JR(31),
+        ADDIU(8, 8, 0x400),
+    };
+    const uint32_t replacement = ADDIU(8, 8, 0x2000);
+    std::vector<uint32_t> modified = function;
+    modified[changed] = replacement;
+
+    const uint32_t address = region == Region::Rdram    ? 0x80002000u
+                             : region == Region::Mapped ? 0x80020000u
+                                                        : 0xA4000200u;
+    const uint32_t called = region == Region::Mapped ? 0x00400000u : address;
+    constexpr uint32_t scratch = 0x80010100u;
+    constexpr uint32_t dma_source = 0x80010200u;
+    const uint32_t target = address + changed * 4;
+    constexpr uint8_t pointer = 21;
+    constexpr uint8_t value = 22;
+
+    std::vector<uint32_t> code;
+    load_constant(code, 16, called);
+    load_constant(code, 9, replacement);
+    load_constant(code, 17, scratch);
+    load_constant(code, 18, 0x80010000u);
+    const auto call = [&](int16_t selector) {
+        code.insert(code.end(), {ADDIU(4, 0, selector), JALR(31, 16), NOP(), SW(8, 0, 18), ADDIU(18, 18, 4)});
+    };
+    call(0);
+    load_constant(code, value, replacement);
+    switch (store)
+    {
+    case None:
+        break;
+    case Word:
+        load_constant(code, pointer, target);
+        code.push_back(SW(value, 0, pointer));
+        break;
+    case UncachedWord:
+        load_constant(code, pointer, target + 0x20000000u);
+        code.push_back(SW(value, 0, pointer));
+        break;
+    case Halves:
+        load_constant(code, pointer, target);
+        code.insert(code.end(), {SH(value, 2, pointer), SRL(value, value, 16), SH(value, 0, pointer)});
+        break;
+    case Bytes:
+        load_constant(code, pointer, target);
+        for (int16_t byte = 3; byte >= 0; --byte)
+            code.insert(code.end(), {SB(value, byte, pointer), SRL(value, value, 8)});
+        break;
+    case MappedWord:
+        load_constant(code, pointer, called + changed * 4);
+        code.push_back(SW(value, 0, pointer));
+        break;
+    case PiDma:
+        load_constant(code, pointer, 0xA4600000u);
+        load_constant(code, value, address & 0x7FFFFF);
+        code.push_back(SW(value, 0, pointer));
+        load_constant(code, value, 0x10000000u);
+        code.push_back(SW(value, 4, pointer));
+        code.insert(
+            code.end(), {ORI(value, 0, static_cast<uint16_t>(modified.size() * 4 - 1)), SW(value, 12, pointer)});
+        break;
+    case SpDma:
+        load_constant(code, pointer, 0xA4040000u);
+        code.insert(code.end(), {ORI(value, 0, static_cast<uint16_t>(address & 0xFFF)), SW(value, 0, pointer)});
+        load_constant(code, value, dma_source & 0x7FFFFF);
+        code.push_back(SW(value, 4, pointer));
+        code.insert(code.end(), {ORI(value, 0, static_cast<uint16_t>(modified.size() * 4 - 1)), SW(value, 8, pointer)});
+        break;
+    case OwnWord:
+        load_constant(code, 17, target);
+        break;
+    case OwnUncachedWord:
+        load_constant(code, 17, target + 0x20000000u);
+        break;
+    case OwnMappedWord:
+        load_constant(code, 17, called + changed * 4);
+        break;
+    }
+    call(1);
+    load_constant(code, 17, scratch);
+    call(1);
+    call(0);
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_data = {{dma_source, modified}};
+    tcfg.prepare = [&] {
+        if (region == Region::Mapped) Core::TLB::map_tlb_pages(0x00400000, 0x00400FFF, 0x00020000, true);
+        if (region == Region::Dmem) std::ranges::copy(function, Core::R4300::g_state.SP_DMEM + (address & 0xFFF) / 4);
+    };
+    std::vector<ProgramPlacement> programs = {{kEntryAddr, code}};
+    if (region != Region::Dmem) programs.push_back({address, function});
+
+    auto &state = Core::R4300::g_state;
+    const auto previous_rom = state.rom;
+    state.rom.data = reinterpret_cast<decltype(state.rom.data)>(modified.data());
+    state.rom.size = modified.size() * 4;
+    const auto pure = env.run_once(programs, tcfg, ExecEngine::PureInterp);
+    g_entered_parts = 0;
+    const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+    state.rom = previous_rom;
+
+    CoreTestEnv::check_snapshots(dyna, pure, false);
+    uint32_t second_part = 0x10 + 0x100 + 0x400;
+    if (store != None) second_part += 0x2000 - (function[changed] & 0xFFFF);
+    CHECK(dyna.reg[8] == 2 + 2 * second_part);
+    // Otherwise the unchanged case doesn't test entering a part.
+    if (store == None) CHECK(g_entered_parts > 0);
+}
+
+TEST_CASE("x64 dynarec keeps loops inside of their parts", "[dynarec][function]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80002000u;
+    // Jumps straight back.
+    constexpr uint32_t other_page = 0x80003000u;
+    // Which instruction the second part replaces between iterations, or none.
+    const uint32_t changed = GENERATE(0u, 4u, 7u, 11u, 16u);
+    // Changes only are certain to be noticed once the code has left the page.
+    const bool leaves_page = changed || GENERATE(false, true);
+    CAPTURE(changed, leaves_page);
+
+    const std::vector<uint32_t> code = {
+        OR(25, 31, 0),
+        ADDIU(16, 0, 6),
+        // loop:
+        ADDIU(16, 16, -1),
+        BGTZ(16, 3), // to the second part
+        ADDIU(8, 8, 1),
+        JR(25),
+        NOP(),
+        // 7
+        ADDIU(8, 8, 0x10),
+        ADDIU(11, 0, 3),
+        ADDIU(11, 11, -1),
+        BGTZ(11, -2), // loop inside of the second part
+        ADDIU(10, 10, 1),
+        SW(9, 0, 17),
+        leaves_page ? BEQ(0, 0, static_cast<int16_t>((other_page - (function + 14 * 4)) / 4)) : NOP(),
+        ADDIU(9, 9, 1), // Changes the immediate of the next replacement.
+        BEQ(0, 0, -14), // to the loop in the first part
+        ADDIU(13, 13, 1),
+        JR(25),
+        NOP(),
+    };
+    std::vector<uint32_t> entry;
+    load_constant(entry, 17, changed ? function + changed * 4 : 0x80010100u);
+    load_constant(entry, 9, changed ? code[changed] + 0x100 : 0);
+    entry.insert(entry.end(), {ADDIU(20, 0, 3), JAL_OP(function), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()});
+    append_halt(entry, kEntryAddr);
+    env.verify_equivalent(
+        {{kEntryAddr, entry}, {function, code}, {other_page, {J_OP(function + 15 * 4), ADDIU(12, 12, 1)}}});
+}
+
 TEST_CASE("x64 dynarec returns from calls to the current code", "[dynarec][smc]")
 {
     CoreTestEnv env;
@@ -6886,4 +7359,350 @@ TEST_CASE("x64 dynarec returns to the page that is mapped by then", "[dynarec][s
     CoreTestEnv::check_snapshots(dynarec, pure, true);
 }
 
+TEST_CASE("x64 dynarec keeps functions with several parts working while code expires", "[dynarec][function]")
+{
+    CoreTestEnv env;
+    env.params.log_trace = count_part_fragments;
+
+    constexpr uint32_t function_count = 8;
+    constexpr auto function_addr = [](uint32_t index) { return 0x80002000u + index * 0x600u; };
+
+    std::vector<ProgramPlacement> sections;
+    std::vector<std::vector<uint32_t>> part_starts(function_count);
+    for (uint32_t i = 0; i < function_count; ++i)
+    {
+        const uint32_t parts = 2 + i % 3;
+        std::vector<uint32_t> code;
+        for (uint32_t j = 0; j < parts; ++j)
+        {
+            part_starts[i].push_back(static_cast<uint32_t>(code.size()));
+            std::vector<uint32_t> body = {LW(10, static_cast<int16_t>(j * 4), 16)};
+            for (uint8_t k = 0; k < 6; ++k) body.push_back(ADDU(10 + k % 5, 10 + (k + 1) % 5, 8));
+            body.insert(body.end(),
+                {ADDIU(8, 8, static_cast<int16_t>(i * 16 + j + 1)), SW(10, static_cast<int16_t>((i * 4 + j) * 4), 16)});
+            if (j % 2) body.insert(body.end(), {ADDIU(5, 0, 3), ADDIU(5, 5, -1), BGTZ(5, -2), ADDU(9, 9, 5)});
+            body.insert(body.end(), {JR(31), XOR(15, 15, 8)});
+            // Every part but the last one either runs or skips to the next one.
+            if (j + 1 < parts)
+                code.insert(code.end(), {BNE(4, 0, static_cast<int16_t>(body.size() + 1)), ADDIU(4, 4, -1)});
+            code.insert(code.end(), body.begin(), body.end());
+        }
+        sections.push_back({function_addr(i), code});
+    }
+
+    std::vector<uint32_t> entry = {LUI(16, 0x8001), ADDIU(20, 0, 24)};
+    const auto loop = entry.size();
+    for (uint32_t i = 0; i < function_count; ++i)
+    {
+        entry.insert(entry.end(),
+            {ANDI(4, 20, 3), JAL_OP(function_addr(i)), NOP(), ANDI(4, 20, 1), JAL_OP(function_addr(i)), NOP()});
+    }
+    for (uint32_t i = 0; i < function_count; i += 3)
+    {
+        // Calls the last part directly, and into the middle of the second one.
+        for (const uint32_t index : {part_starts[i].back(), part_starts[i][1] + 2})
+        {
+            load_constant(entry, 21, function_addr(i) + index * 4);
+            entry.insert(entry.end(), {ADDIU(4, 0, 0), JALR(31, 21), NOP()});
+        }
+    }
+    entry.push_back(ADDIU(20, 20, -1));
+    entry.push_back(
+        BNE(20, 0, static_cast<int16_t>(static_cast<int32_t>(loop) - static_cast<int32_t>(entry.size()) - 1)));
+    entry.push_back(NOP());
+    append_halt(entry, kEntryAddr);
+    // Ends the fragment, which would cover the rest of the page otherwise.
+    entry.insert(entry.end(), {JR(31), NOP()});
+    REQUIRE(kEntryAddr + entry.size() * 4 < function_addr(0));
+    sections.push_back({kEntryAddr, entry});
+
+    DynarecTestConfig tcfg;
+    for (uint32_t i = 0; i < 4; ++i) tcfg.initial_data.push_back({0x80010000u + i * 4, {0x01020304u * (i + 1)}});
+    env.verify_equivalent(sections, tcfg);
+    g_entered_parts = 0;
+    const auto full = env.run_once(sections, tcfg, ExecEngine::Dynarec);
+    CHECK(g_entered_parts > 0);
+
+    tcfg.keep_blocks = true;
+    for (const size_t size : {size_t{12} * 1024, size_t{16} * 1024, size_t{24} * 1024, size_t{40} * 1024})
+    {
+        CAPTURE(size);
+        const ScopedCodeCache cache{size};
+        g_restored_fragments = 0;
+        const auto tiny = env.run_once(sections, tcfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(tiny, full, true);
+        CHECK(g_restored_fragments > 0);
+        check_code_cache();
+        Core::R4300::free_blocks();
+    }
+}
+
+TEST_CASE("x64 dynarec keeps the jumps of outdated functions redirected when it restores them", "[dynarec][function]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.keep_blocks = true;
+    std::vector<uint32_t> entry;
+    append_halt(entry, kEntryAddr);
+    constexpr uint32_t function = 0x80002000u;
+    const std::vector<uint32_t> code = {
+        ADDIU(8, 8, 1),
+        BEQ(8, 0, 4), // to the second part
+        NOP(),
+        ADDIU(8, 8, 1),
+        JR(31),
+        NOP(),
+        // 6
+        ADDIU(8, 8, 2),
+        BNE(8, 0, -5), // to the first one
+        NOP(),
+        JR(31),
+        NOP(),
+    };
+    env.run_once({{kEntryAddr, entry}, {function, code}}, tcfg, ExecEngine::Dynarec);
+    recompile_outdated(function);
+    Core::R4300::recompile(function + 6 * 4);
+    auto &block = Core::R4300::get_or_create_block(function);
+    const bool outdated = GENERATE(false, true);
+    CAPTURE(outdated);
+
+    // Expires the code of both parts.
+    Core::Dynarec::reset_code_cache();
+    if (outdated) Core::Dynarec::redirect_local_jumps(block);
+    REQUIRE(block.redirected == outdated);
+    REQUIRE(Core::Dynarec::restore_fragment(block, 0));
+    REQUIRE(Core::Dynarec::restore_fragment(block, 6));
+    const auto &fragment = fragment_at(block, 0);
+    CHECK(&fragment_at(block, 6) == &fragment);
+    CHECK(fragment.ranges.size() == 2);
+    CHECK(block.redirected == outdated);
+    int32_t local_jumps = 0;
+    for (const auto &jump : fragment.jumps)
+    {
+        // The code behind the function hasn't been compiled.
+        if (jump.mi_addr >= function + code.size() * 4) continue;
+        ++local_jumps;
+        const bool is_exit = jump_target(fragment.code + jump.pc_addr) == fragment.code + jump.exit;
+        CHECK(is_exit == outdated);
+        CHECK((jump.into == nullptr) == outdated);
+    }
+    CHECK(local_jumps > 0);
+    // COMPAT: Jumping back to another part isn't a loop, which would keep running once it's outdated.
+    CHECK(std::ranges::any_of(
+        fragment.jumps, [&](const auto &jump) { return jump.mi_addr == function + 3 * 4 && jump.direct; }));
+    check_code_cache();
+    Core::R4300::free_blocks();
+}
+
+TEST_CASE("x64 dynarec never runs outdated code in random functions", "[dynarec][function][random]")
+{
+    CoreTestEnv env;
+    env.params.log_trace = count_part_fragments;
+    const auto seed = GENERATE(range(0u, 100u));
+    const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
+    CAPTURE(seed);
+    std::mt19937 rng(seed);
+    const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
+    // $at to $a3
+    const auto reg = [&] { return static_cast<uint8_t>(1 + pick(7)); };
+    const auto imm = [&] { return static_cast<int16_t>(rng()); };
+
+    constexpr uint8_t iterations = 20;
+    constexpr uint8_t output = 23;
+    constexpr uint8_t uncached = 24;
+    constexpr uint8_t data = 25;
+    constexpr uint8_t value = 26;
+    constexpr uint8_t pointer = 27;
+    constexpr uint8_t pi = 28;
+    constexpr uint32_t length = 40;
+    constexpr uint32_t steps = 40;
+    constexpr uint32_t versions = 3;
+    // The first two share a page, and the last one continues in the next page.
+    constexpr std::array<uint32_t, 3> functions{0x80008100u, 0x80008800u, 0x80008FD0u};
+
+    const auto alu = [&]() -> uint32_t {
+        switch (pick(8))
+        {
+        case 0:
+            return LUI(reg(), static_cast<uint16_t>(imm()));
+        case 1:
+            return XORI(reg(), reg(), static_cast<uint16_t>(imm()));
+        case 2:
+            return ADDU(reg(), reg(), reg());
+        case 3:
+            return SUBU(reg(), reg(), reg());
+        case 4:
+            return LW(reg(), static_cast<int16_t>(pick(16) * 4), data);
+        case 5:
+            return SW(reg(), static_cast<int16_t>(pick(16) * 4), data);
+        case 6:
+            return DADDU(reg(), reg(), reg());
+        default:
+            return ADDIU(reg(), reg(), imm());
+        }
+    };
+    const auto is_branch = [](uint32_t word) { return word >> 26 == 4 || word >> 26 == 5 || word >> 26 == 7; };
+
+    // What each word of the functions can be. Most of them only change by a few bits.
+    using Words = std::array<std::array<uint32_t, versions>, length>;
+    std::array<Words, functions.size()> words{};
+    std::array<std::vector<uint32_t>, functions.size()> part_starts{};
+    for (size_t f = 0; f < functions.size(); ++f)
+    {
+        // Where the returns are, the last one being at the end.
+        const uint32_t returns = 2 + pick(3);
+        std::array<bool, length> is_return{};
+        for (uint32_t i = 0; i + 1 < returns; ++i)
+            is_return[(i + 1) * length / returns - 2 - pick(length / returns - 4)] = true;
+        is_return[length - 2] = true;
+
+        part_starts[f].push_back(0);
+        // What has to be in the delay slot of the current instruction.
+        enum
+        {
+            None,
+            Plain,
+            Countdown,
+        } slot = None;
+        for (uint32_t i = 0; i < length; ++i)
+        {
+            auto &versions_of = words[f][i];
+            const auto previous = std::exchange(slot, None);
+            const bool can_branch = !previous && i + 2 < length && !is_return[i + 1];
+            if (is_return[i])
+            {
+                versions_of.fill(JR(31));
+                slot = Plain;
+                if (i + 2 < length) part_starts[f].push_back(i + 2);
+            }
+            else if (previous == Countdown)
+            {
+                // Every way back uses up an iteration in its delay slot.
+                versions_of = {ADDIU(iterations, iterations, -1), ADDIU(iterations, iterations, -2),
+                    ADDIU(iterations, iterations, -1)};
+            }
+            // Every function has a branch to its second part close to its start.
+            else if (can_branch && i + 3 < length && (i == 0 || pick(4) == 0))
+            {
+                // Often to the start of a later part, which gets compiled together with this one.
+                const auto forward = [&] {
+                    std::vector<uint32_t> starts;
+                    for (uint32_t j = i + 2; j + 2 < length; ++j)
+                        if (is_return[j - 2]) starts.push_back(j);
+                    const auto target = !starts.empty() && (i == 0 || pick(2))
+                                            ? starts[i == 0 ? 0 : pick(static_cast<uint32_t>(starts.size()))]
+                                            : i + 2 + pick(length - 3 - i);
+                    return static_cast<int16_t>(target - i - 1);
+                };
+                const auto lhs = reg(), rhs = reg();
+                const auto offset = forward();
+                versions_of = {BNE(lhs, rhs, offset), BEQ(lhs, rhs, offset), BNE(lhs, rhs, forward())};
+                slot = Plain;
+            }
+            else if (can_branch && i && pick(5) == 0)
+            {
+                for (auto &word : versions_of)
+                    word = BGTZ(iterations, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + pick(i))));
+                slot = Countdown;
+            }
+            else
+            {
+                const auto first = alu();
+                for (auto &word : versions_of) word = pick(2) ? first : alu();
+                versions_of[0] = first;
+            }
+        }
+    }
+
+    // Contains the first version of each function, for copying it back with DMA.
+    std::vector<uint32_t> rom(functions.size() * length);
+    std::vector<ProgramPlacement> sections;
+    for (size_t f = 0; f < functions.size(); ++f)
+    {
+        ProgramPlacement section{functions[f], {}};
+        for (uint32_t i = 0; i < length; ++i)
+        {
+            rom[f * length + i] = words[f][i][0];
+            section.words.push_back(words[f][i][0]);
+        }
+        sections.push_back(section);
+    }
+
+    std::vector<uint32_t> code;
+    load_constant(code, output, 0x80010000u);
+    load_constant(code, data, 0x80030000u);
+    load_constant(code, uncached, 0x20000000u);
+    load_constant(code, pi, 0xA4600000u);
+    for (uint32_t step = 0; step < steps; ++step)
+    {
+        const auto f = pick(functions.size());
+        for (uint32_t changes = pick(4) ? 0 : 1 + pick(2); changes; --changes)
+        {
+            const auto i = pick(length);
+            const uint32_t word = words[f][i][pick(versions)];
+            load_constant(code, pointer, functions[f] + i * 4);
+            if (pick(2)) code.push_back(ADDU(pointer, pointer, uncached));
+            load_constant(code, value, word);
+            switch (pick(4))
+            {
+            case 0:
+                code.insert(code.end(), {SH(value, 2, pointer), SRL(value, value, 16), SH(value, 0, pointer)});
+                break;
+            case 1:
+                for (int16_t byte = 3; byte >= 0; --byte)
+                    code.insert(code.end(), {SB(value, byte, pointer), SRL(value, value, 8)});
+                break;
+            default:
+                code.push_back(SW(value, 0, pointer));
+            }
+        }
+        if (pick(8) == 0)
+        {
+            // Restores the function with DMA.
+            load_constant(code, value, functions[f] & 0x7FFFFF);
+            code.push_back(SW(value, 0, pi));
+            load_constant(code, value, static_cast<uint32_t>(0x10000000u + f * length * 4));
+            code.push_back(SW(value, 4, pi));
+            code.insert(code.end(), {ORI(value, 0, length * 4 - 1), SW(value, 12, pi)});
+        }
+        // Mostly calls the same function, so that its later parts get entered before it changes again.
+        const auto called = pick(3) ? f : pick(functions.size());
+        uint32_t index = 0;
+        const auto where = pick(4);
+        if (where == 1) index = part_starts[called][pick(static_cast<uint32_t>(part_starts[called].size()))];
+        if (where == 2) index = pick(length - 1);
+        // Never between a branch and its delay slot.
+        if (index && is_branch(words[called][index - 1][0])) --index;
+        load_constant(code, value, functions[called] + index * 4);
+        if (pick(4) == 0) code.push_back(ADDU(value, value, uncached));
+        code.insert(code.end(), {ADDIU(iterations, 0, static_cast<int16_t>(pick(8))), JALR(31, value), NOP()});
+        for (uint8_t r = 1; r < 8; ++r) code.push_back(SD(r, static_cast<int16_t>(r * 8), output));
+        code.push_back(SD(iterations, 0, output));
+        code.push_back(ADDIU(output, output, 64));
+    }
+    append_halt(code, kEntryAddr);
+    REQUIRE(kEntryAddr + code.size() * 4 < functions[0] - 0x1000);
+    sections.push_back({kEntryAddr, code});
+
+    DynarecTestConfig tcfg;
+    for (uint8_t r = 1; r < 8; ++r)
+        tcfg.initial_reg[r] = static_cast<int64_t>((static_cast<uint64_t>(rng()) << 32) | rng());
+    tcfg.rdram_check_words = (steps + 1) * 16;
+
+    auto &state = Core::R4300::g_state;
+    const auto previous_rom = state.rom;
+    state.rom.data = reinterpret_cast<decltype(state.rom.data)>(rom.data());
+    state.rom.size = rom.size() * 4;
+    g_reused_fragments = 0;
+    g_entered_parts = 0;
+    env.verify_equivalent(sections, tcfg);
+    tcfg.keep_blocks = true;
+    env.run_once(sections, tcfg, ExecEngine::Dynarec);
+    check_code_cache();
+    Core::R4300::free_blocks();
+    state.rom = previous_rom;
+    // Otherwise this doesn't test anything.
+    CHECK(g_reused_fragments > 0);
+    CHECK(g_entered_parts > 0);
+}
 #endif

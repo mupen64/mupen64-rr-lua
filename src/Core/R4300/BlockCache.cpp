@@ -27,6 +27,8 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace Core::R4300
 {
@@ -199,6 +201,30 @@ Fragment find_fragment(const int32_t *source, const precomp_block &block, int32_
         }
     }
     return {limit, false};
+}
+
+std::vector<int32_t> find_function_parts(const int32_t *source, const precomp_block &block, int32_t start, int32_t end)
+{
+    std::vector<int32_t> parts{end};
+    int32_t last_target = 0;
+    while (end < page_slots)
+    {
+        for (int32_t i = start; i < end; ++i)
+        {
+            const auto word = static_cast<uint32_t>(source[i]);
+            const auto *branch = get_direct_branch(identify_opcode(word));
+            if (!branch || branch->absolute_target) continue;
+            const auto target = i + 1 + static_cast<int16_t>(word & 0xFFFF);
+            if (target < page_slots) last_target = std::max(last_target, target);
+        }
+        if (last_target < end) break;
+        const auto next = find_fragment(source, block, end);
+        // Code that runs into the next page changes where the block ends, so it only gets compiled once it's needed.
+        if (!next.complete || next.end >= page_slots) break;
+        start = std::exchange(end, next.end);
+        parts.push_back(end);
+    }
+    return parts;
 }
 
 bool is_local_address(const precomp_block &block, uint32_t addr)

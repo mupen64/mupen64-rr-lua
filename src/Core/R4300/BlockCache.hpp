@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace Core::R4300
 {
@@ -26,6 +27,12 @@ struct Fragment
 bool can_leave_page(const precomp_block &block);
 /** Finds the end of the code that gets compiled when entering a block at an instruction. */
 Fragment find_fragment(const int32_t *source, const precomp_block &block, int32_t start);
+/**
+ * Finds the rest of the function that a fragment belongs to. Returns the end of each of its parts, starting with the
+ * fragment itself. Every part ends with a jump, so the ones behind it only get entered by branches. They always are the
+ * same fragments that entering the block there would find.
+ */
+std::vector<int32_t> find_function_parts(const int32_t *source, const precomp_block &block, int32_t start, int32_t end);
 /** Returns whether code in the block can branch to an address without looking up another block. */
 bool is_local_address(const precomp_block &block, uint32_t addr);
 /** Marks the code of a page as outdated, along with the blocks that run into the page. */
