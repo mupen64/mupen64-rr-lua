@@ -4948,7 +4948,8 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
 
     std::vector<uint32_t> entry = {JAL_OP(callee), NOP(), JAL_OP(big), NOP(), JAL_OP(local_target), NOP(),
         JAL_OP(filler), NOP(), J_OP(caller), NOP()};
-    std::vector<uint32_t> big_code(600, ADDU(10, 10, 11));
+    // An eighth of the cache expires at once, so this keeps the callee and its caller further apart than that.
+    std::vector<uint32_t> big_code(1000, ADDU(10, 10, 11));
     emit(big_code, {JR(31), NOP()});
     std::vector<uint32_t> caller_code = {
         ADDIU(20, 0, 3), JAL_OP(callee), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()};
