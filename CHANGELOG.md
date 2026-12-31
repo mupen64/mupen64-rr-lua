@@ -50,6 +50,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed various crashes related to the Lua painter API under wine.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 - Fixed issues with framebuffer staleness related to savestates.
+- Fixed savestate actions sometimes taking effect a frame late while emulation is running.
 - Fixed a framebuffer emulation inaccuracy.
 - Fixed the crash handler not triggering in certain cases.
 - Fixed Mupen sometimes staying around as a zombie process after closing.

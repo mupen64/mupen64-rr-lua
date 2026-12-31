@@ -633,8 +633,8 @@ void load_dropped_file(const std::filesystem::path &path)
         if (!g_main_ctx.core_ctx->vr_get_launched()) break;
         g_main_ctx.core_ctx->vr_wait_increment();
         ThreadPool::submit_task([path] {
-            g_main_ctx.core_ctx->vr_wait_decrement();
             g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
+            g_main_ctx.core_ctx->vr_wait_decrement();
         });
         break;
     case DroppedFileType::Lua:
