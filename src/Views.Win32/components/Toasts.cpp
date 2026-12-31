@@ -11,6 +11,7 @@
 #include "Core/Types.hpp"
 #include "Main.hpp"
 #include "WinDarkMode.h"
+#include <Common.Win32/WinUtils.hpp>
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -84,24 +85,6 @@ HICON icon_for_tone(const Core::CoreMessageTone tone)
     }
 }
 
-/**
- * \brief Gets the window to insert toasts after so they end up directly above the main window, but below its dialogs.
- */
-HWND get_insert_after()
-{
-    HWND above = GetWindow(g_main_ctx.hwnd, GW_HWNDPREV);
-    while (above && std::ranges::contains(toast_windows, above)) above = GetWindow(above, GW_HWNDPREV);
-
-    if (!above) return HWND_TOP;
-
-    // NOTE: If the main window is the highest non-topmost window, HWND_TOP is already the right spot. Don't insert
-    // relative to a topmost window, as that could affect the toast's own topmost state.
-    const auto is_topmost = [](HWND hwnd) { return (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; };
-    if (is_topmost(above) && !is_topmost(g_main_ctx.hwnd)) return HWND_TOP;
-
-    return above;
-}
-
 void relayout_impl()
 {
     RECT client{};
@@ -114,8 +97,6 @@ void relayout_impl()
     ClientToScreen(g_main_ctx.hwnd, &origin);
     int y = origin.y + margin;
 
-    const HWND insert_after = get_insert_after();
-
     for (const HWND hwnd : toast_windows)
     {
         if (!IsWindow(hwnd)) continue;
@@ -127,7 +108,8 @@ void relayout_impl()
         const int height = static_cast<int>(window_rect.bottom - window_rect.top);
         const int x = origin.x + margin;
 
-        SetWindowPos(hwnd, insert_after, x, y, width, height, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, get_insert_after_for_owned_popup(hwnd), x, y, width, height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         y += height + margin;
     }
 }

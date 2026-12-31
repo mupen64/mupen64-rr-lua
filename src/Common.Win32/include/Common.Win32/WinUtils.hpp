@@ -200,6 +200,27 @@ class WindowDisabler
     bool m_prev_enabled{};
 };
 
+/**
+ * \brief Gets the window to insert an owned popup after so it ends up directly above its owner, but below any other
+ * windows that are above the owner.
+ * \param popup The popup window handle. Must have an owner.
+ * \return A value for the hWndInsertAfter parameter of SetWindowPos.
+ */
+inline HWND get_insert_after_for_owned_popup(const HWND popup)
+{
+    const HWND owner = GetWindow(popup, GW_OWNER);
+    HWND above = GetWindow(owner, GW_HWNDPREV);
+    if (above == popup) above = GetWindow(popup, GW_HWNDPREV);
+    if (!above) return HWND_TOP;
+
+    // NOTE: If the owner is the highest non-topmost window, HWND_TOP is already the right spot. Don't insert relative
+    // to a topmost window, as that could affect the popup's own topmost state.
+    const auto is_topmost = [](HWND hwnd) { return (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; };
+    if (is_topmost(above) && !is_topmost(owner)) return HWND_TOP;
+
+    return above;
+}
+
 inline RECT get_window_rect_client_space(HWND parent, HWND child)
 {
     RECT offset_client = {0};
