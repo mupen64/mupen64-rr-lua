@@ -78,29 +78,6 @@ std::string country_code_to_country_name(uint16_t country_code)
     }
 }
 
-void print_rom_info()
-{
-    g_params->log_info("--- Rom Info ---");
-    g_params->log_info(std::format("{:#06x} {:#06x} {:#06x} {:#06x}",
-        R4300::g_state.rom.header.init_PI_BSB_DOM1_LAT_REG, R4300::g_state.rom.header.init_PI_BSB_DOM1_PGS_REG,
-        R4300::g_state.rom.header.init_PI_BSB_DOM1_PWD_REG, R4300::g_state.rom.header.init_PI_BSB_DOM1_PGS_REG2));
-    g_params->log_info(std::format("Clock rate: {:#06x}", std::byteswap(R4300::g_state.rom.header.ClockRate)));
-    g_params->log_info(std::format("Version: {:#06x}", std::byteswap(R4300::g_state.rom.header.Release)));
-    g_params->log_info(std::format("CRC: {:#06x} {:#06x}", std::byteswap(R4300::g_state.rom.header.CRC1),
-        std::byteswap(R4300::g_state.rom.header.CRC2)));
-    g_params->log_info(std::format("Name: {}", (char *)R4300::g_state.rom.header.nom));
-    if (std::byteswap(R4300::g_state.rom.header.Manufacturer_ID) == 'N')
-        g_params->log_info("Manufacturer: Nintendo");
-    else
-        g_params->log_info(std::format("Manufacturer: {:#06x}", R4300::g_state.rom.header.Manufacturer_ID));
-    g_params->log_info(std::format("Cartridge ID: {:#06x}", R4300::g_state.rom.header.Cartridge_ID));
-    g_params->log_info(std::format("Size: {}", R4300::g_state.rom.size));
-    g_params->log_info(std::format("PC: {:#06x}\n", std::byteswap(R4300::g_state.rom.header.PC)));
-    g_params->log_info(
-        std::format("Country: {}", country_code_to_country_name(R4300::g_state.rom.header.Country_code)));
-    g_params->log_info("----------------");
-}
-
 CoreROMHeader *get_rom_header()
 {
     return &R4300::g_state.rom.header;

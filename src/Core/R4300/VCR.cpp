@@ -141,12 +141,6 @@ bool write_backup_impl()
     return false;
 }
 
-bool is_task_playback(const CoreVCRTask task)
-{
-    return task == CoreVCRTask::StartPlaybackFromReset || task == CoreVCRTask::StartPlaybackFromSnapshot ||
-           task == CoreVCRTask::Playback;
-}
-
 uint64_t get_rerecord_count()
 {
     return static_cast<uint64_t>(g_state.hdr.extended_data.rerecord_count) << 32 | g_state.hdr.rerecord_count;
