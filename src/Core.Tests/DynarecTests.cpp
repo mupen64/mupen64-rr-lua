@@ -32,6 +32,7 @@
 #include <cstring>
 #include <functional>
 #include <random>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -271,6 +272,44 @@ constexpr uint32_t DADDIU(uint8_t rt, uint8_t rs, int16_t imm)
 {
     return mips_i(0x19, rs, rt, imm);
 }
+constexpr uint32_t BLEZL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x16, rs, 0, off);
+}
+constexpr uint32_t BGTZL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x17, rs, 0, off);
+}
+constexpr uint32_t BLTZALL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x12, off);
+}
+constexpr uint32_t BGEZALL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x13, off);
+}
+constexpr uint32_t DMULT(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x1C);
+}
+constexpr uint32_t DDIV(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x1E);
+}
+constexpr uint32_t DDIVU(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x1F);
+}
+constexpr uint32_t MFC0(uint8_t rt, uint8_t rd)
+{
+    return mips_r(16, 0, rt, rd, 0, 0);
+}
+constexpr uint32_t MTC0(uint8_t rt, uint8_t rd)
+{
+    return mips_r(16, 4, rt, rd, 0, 0);
+}
+constexpr uint32_t TLBWI = 0x42000002;
+constexpr uint32_t ERET = 0x42000018;
 
 constexpr uint32_t LB(uint8_t rt, int16_t off, uint8_t base)
 {
@@ -331,6 +370,22 @@ constexpr uint32_t SDC1(uint8_t ft, int16_t off, uint8_t base)
 constexpr uint32_t SD(uint8_t rt, int16_t off, uint8_t base)
 {
     return mips_i(0x3F, base, rt, off);
+}
+constexpr uint32_t LWL(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x22, base, rt, off);
+}
+constexpr uint32_t LWR(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x26, base, rt, off);
+}
+constexpr uint32_t SWL(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x2A, base, rt, off);
+}
+constexpr uint32_t SWR(uint8_t rt, int16_t off, uint8_t base)
+{
+    return mips_i(0x2E, base, rt, off);
 }
 
 // COP1 instructions
@@ -467,6 +522,7 @@ constexpr uint32_t FP_CMP(uint8_t fmt, uint8_t fs, uint8_t ft, uint8_t cond)
 
 constexpr uint32_t kEntryAddr = 0x80001000u;
 constexpr uint32_t kHaltPage = 0xBF00u;
+constexpr uint32_t kExceptionVector = 0x80000180u;
 
 struct CpuSnapshot
 {
@@ -572,12 +628,144 @@ void append_halt(std::vector<uint32_t> &code, uint32_t /*base_addr*/)
     code.push_back(NOP());
 }
 
+void load_constant(std::vector<uint32_t> &code, uint8_t rt, uint32_t value)
+{
+    code.push_back(LUI(rt, static_cast<uint16_t>(value >> 16)));
+    code.push_back(ORI(rt, rt, static_cast<uint16_t>(value & 0xFFFF)));
+}
+
+void emit(std::vector<uint32_t> &code, std::initializer_list<uint32_t> words)
+{
+    code.insert(code.end(), words);
+}
+
+// Stores a register as a whole, as two halfwords, or as four bytes. The narrow stores shift it.
+void store_in_parts(std::vector<uint32_t> &code, int16_t size, uint8_t value, uint8_t pointer)
+{
+    const auto store = size == 4 ? SW : size == 2 ? SH : SB;
+    for (int16_t offset = static_cast<int16_t>(4 - size); offset >= 0; offset = static_cast<int16_t>(offset - size))
+    {
+        code.push_back(store(value, offset, pointer));
+        if (offset) code.push_back(SRL(value, value, static_cast<uint8_t>(8 * size)));
+    }
+}
+
+// Copies from the cartridge to RDRAM.
+void start_pi_dma(std::vector<uint32_t> &code, uint8_t pi, uint8_t value, uint32_t to, uint32_t from, size_t size)
+{
+    load_constant(code, value, to & 0x7FFFFF);
+    code.push_back(SW(value, 0, pi));
+    load_constant(code, value, 0x10000000u + from);
+    code.push_back(SW(value, 4, pi));
+    emit(code, {ORI(value, 0, static_cast<uint16_t>(size - 1)), SW(value, 12, pi)});
+}
+
+// Gets the offset of a branch at the end of the code to the instruction at an index.
+int16_t offset_to(const std::vector<uint32_t> &code, size_t target)
+{
+    return static_cast<int16_t>(static_cast<ptrdiff_t>(target) - static_cast<ptrdiff_t>(code.size()) - 1);
+}
+
+// Appends a loop that runs its body iterations + 1 times. Every way back uses up an iteration in its delay slot.
+template <typename Body> void append_loop(std::vector<uint32_t> &code, uint8_t counter, int16_t iterations, Body body)
+{
+    code.push_back(ADDIU(counter, 0, iterations));
+    const auto start = code.size();
+    body();
+    code.push_back(BGTZ(counter, offset_to(code, start)));
+    code.push_back(ADDIU(counter, counter, -1));
+}
+
+// Stores $first to $last at offset + 8 * register.
+void save_registers(std::vector<uint32_t> &code, uint8_t first, uint8_t last, uint8_t base, int16_t offset = 0)
+{
+    for (uint8_t reg = first; reg <= last; ++reg) code.push_back(SD(reg, static_cast<int16_t>(offset + 8 * reg), base));
+}
+
+void push_doubleword(std::vector<uint32_t> &words, int64_t value)
+{
+    words.push_back(static_cast<uint32_t>(static_cast<uint64_t>(value) >> 32));
+    words.push_back(static_cast<uint32_t>(value));
+}
+
+std::vector<uint32_t> random_words(std::mt19937 &rng, size_t count)
+{
+    std::vector<uint32_t> words(count);
+    for (auto &word : words) word = static_cast<uint32_t>(rng());
+    return words;
+}
+
+// Values that behave differently if only one of their halves gets used.
+int64_t random_wide(std::mt19937 &rng)
+{
+    const auto low = static_cast<uint32_t>(rng());
+    const auto value = [&]() -> uint64_t {
+        switch (rng() % 10)
+        {
+        case 0:
+            return (static_cast<uint64_t>(rng()) << 32) | low;
+        case 1:
+            return static_cast<uint64_t>(static_cast<int32_t>(low));
+        case 2:
+            return 0x80000000u | low;
+        case 3:
+            return 0xFFFFFFFFu;
+        case 4:
+            return 0x80000000u;
+        case 5:
+            return 0xFFFFFFFF80000000u;
+        case 6:
+            return 0;
+        case 7:
+            return UINT64_MAX;
+        case 8:
+            return static_cast<uint64_t>(rng() % 3) << 32;
+        default:
+            return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(rng() % 5) - 2));
+        }
+    }();
+    return static_cast<int64_t>(value);
+}
+
+std::vector<uint32_t> random_doublewords(std::mt19937 &rng, size_t count)
+{
+    std::vector<uint32_t> words;
+    for (size_t i = 0; i < count; ++i) push_doubleword(words, random_wide(rng));
+    return words;
+}
+
+std::function<void()> map_page(uint32_t address, uint32_t physical, bool writable = true)
+{
+    return [=] { Core::TLB::map_tlb_pages(address, address + 0xFFF, physical, writable); };
+}
+
+// Counts what the dynarec reports to have done.
+struct DynarecLog
+{
+    uint32_t compiled{};
+    uint32_t restored{};
+    uint32_t reused{};
+    uint32_t entered_parts{};
+
+    void add(std::string_view message)
+    {
+        if (message.starts_with("[Dynarec] compiled"))
+        {
+            ++compiled;
+            if (message.ends_with("restored=true")) ++restored;
+        }
+        if (message.starts_with("[Dynarec] reused")) ++reused;
+        if (message.starts_with("[Dynarec] entered part")) ++entered_parts;
+    }
+};
+
 struct CoreTestEnv
 {
     Core::CoreParams *previous_core = Core::g_params;
     Core::CoreCfg cfg{};
     Core::CoreParams params{};
     Core::CoreCtx *ctx = nullptr;
+    DynarecLog log{};
 
     CoreTestEnv()
     {
@@ -586,7 +774,7 @@ struct CoreTestEnv
         cfg.float_exception_emulation = 0;
         params = {};
         params.cfg = &cfg;
-        params.log_trace = [](std::string_view) {};
+        params.log_trace = [this](std::string_view message) { log.add(message); };
         params.log_info = [](std::string_view) {};
         params.log_warn = [](std::string_view) {};
         params.log_error = [](std::string_view) {};
@@ -783,6 +971,308 @@ struct CoreTestEnv
             INFO("vs PureInterp");
             check_snapshots(dyna, pure, false);
         }
+    }
+
+    // Compares the dynarec with only one of the interpreters, and returns its result.
+    CpuSnapshot check_against(ExecEngine engine, const std::vector<ProgramPlacement> &sections,
+        const DynarecTestConfig &tcfg, bool check_count)
+    {
+        const auto ref = run_once(sections, tcfg, engine);
+        const auto dyna = run_once(sections, tcfg, ExecEngine::Dynarec);
+        check_snapshots(dyna, ref, check_count);
+        return dyna;
+    }
+
+    // Loads the code without running it, and keeps the blocks, so that the test can compile it itself.
+    void load_program(std::vector<ProgramPlacement> sections)
+    {
+        std::vector<uint32_t> entry;
+        append_halt(entry, kEntryAddr);
+        sections.push_back({kEntryAddr, entry});
+        DynarecTestConfig tcfg;
+        tcfg.keep_blocks = true;
+        run_once(sections, tcfg, ExecEngine::Dynarec);
+    }
+};
+
+uint32_t &rdram_word(uint32_t addr)
+{
+    return Core::R4300::g_state.rdram[(addr & 0x7FFFFF) / 4];
+}
+
+// Gets the target of the rel32 of a jump.
+const unsigned char *jump_target(const unsigned char *displacement)
+{
+    int32_t rel;
+    std::memcpy(&rel, displacement, sizeof(rel));
+    return displacement + sizeof(rel) + rel;
+}
+
+// Compiles the code at an address again after everything has been invalidated, like when loading a savestate.
+const Core::Dynarec::CodeFragment &recompile_outdated(uint32_t addr)
+{
+    Core::R4300::recompile(UINT32_MAX);
+    auto &block = Core::R4300::get_or_create_block(addr);
+    Core::R4300::init_block(block);
+    // Outdated code must not be reachable until it has been compared.
+    REQUIRE(block.ranges.empty());
+    REQUIRE(block.compiled.none());
+    REQUIRE_FALSE(Core::Dynarec::find_code(block, addr));
+    Core::R4300::recompile(addr);
+    return fragment_at(block, (addr & 0xFFF) / 4);
+}
+
+// Code that was compiled with other settings must not be used until they are back. enter() gets the code that would
+// run after reset() has made all of it outdated.
+template <typename Reset, typename Enter>
+void check_code_settings(CoreTestEnv &env, const Core::Dynarec::CodeFragment &original, Reset reset, Enter enter)
+{
+    const auto check = [&](auto &setting, auto value) {
+        reset();
+        const auto previous = std::exchange(setting, value);
+        REQUIRE(previous != setting);
+        CHECK(enter() != &original);
+        setting = previous;
+        reset();
+        CHECK(enter() == &original);
+    };
+    check(env.cfg.is_compiled_jump_enabled, 0);
+    check(env.cfg.float_exception_emulation, 1);
+    check(env.cfg.c_eq_s_nan_accurate, 0);
+    check(env.cfg.wii_vc_emulation, 1);
+    check(Core::R4300::g_state.fast_memory, false);
+
+    reset();
+    const auto tl_active = std::exchange(Core::g_ctx.tl_active, [] { return true; });
+    CHECK(enter() != &original);
+    Core::g_ctx.tl_active = tl_active;
+    reset();
+    CHECK(enter() == &original);
+}
+
+// Checks that the pages and the code cache agree about which code is in use.
+void check_code_cache()
+{
+    const auto &fragments = Core::Dynarec::code_fragments();
+    std::vector<const Core::R4300::precomp_block *> pages;
+    std::vector<const Core::Dynarec::CodeFragment *> outdated;
+    for (const auto &fragment : fragments)
+    {
+        pages.push_back(fragment.owner);
+        if (!fragment.page)
+        {
+            REQUIRE(fragment.ranges.empty());
+            outdated.push_back(&fragment);
+            continue;
+        }
+        REQUIRE(fragment.page == fragment.owner);
+        REQUIRE_FALSE(fragment.ranges.empty());
+        for (const auto range : fragment.ranges)
+        {
+            REQUIRE(range < fragment.page->ranges.size());
+            REQUIRE(fragment.page->ranges[range].fragment == &fragment);
+        }
+    }
+    std::ranges::sort(pages);
+    pages.erase(std::ranges::unique(pages).begin(), pages.end());
+    std::vector<const Core::Dynarec::CodeFragment *> listed;
+    for (const auto *page : pages)
+    {
+        for (const auto &entry : page->outdated) listed.push_back(entry.fragment);
+        for (size_t i = 0; i < page->ranges.size(); ++i)
+        {
+            const auto *fragment = page->ranges[i].fragment;
+            if (fragment) REQUIRE(std::ranges::count(fragment->ranges, i) == 1);
+        }
+    }
+    // Every outdated fragment can be found exactly once.
+    std::ranges::sort(outdated);
+    std::ranges::sort(listed);
+    REQUIRE(outdated == listed);
+}
+
+// Makes the cartridge contain other words for as long as this exists.
+struct ScopedRom
+{
+    decltype(Core::R4300::g_state.rom) previous = Core::R4300::g_state.rom;
+
+    explicit ScopedRom(std::vector<uint32_t> &words)
+    {
+        auto &rom = Core::R4300::g_state.rom;
+        rom.data = reinterpret_cast<decltype(rom.data)>(words.data());
+        rom.size = words.size() * 4;
+    }
+    ~ScopedRom() { Core::R4300::g_state.rom = previous; }
+
+    ScopedRom(const ScopedRom &) = delete;
+    ScopedRom &operator=(const ScopedRom &) = delete;
+};
+
+struct MemoryOp
+{
+    uint32_t (*encode)(uint8_t rt, int16_t offset, uint8_t base);
+    uint8_t size;
+    bool fpr = false;
+};
+
+// The aligned loads, the aligned stores, the FPR accesses, and the unaligned accesses.
+constexpr std::array<MemoryOp, 19> kMemoryOps{
+    {{LB, 1}, {LBU, 1}, {LH, 2}, {LHU, 2}, {LW, 4}, {LWU, 4}, {LD, 8}, {SB, 1}, {SH, 2}, {SW, 4}, {SD, 8},
+        {LWC1, 4, true}, {SWC1, 4, true}, {LDC1, 8, true}, {SDC1, 8, true}, {LWL, 1}, {LWR, 1}, {SWL, 1}, {SWR, 1}}};
+constexpr auto kLoads = std::span(kMemoryOps).first<7>();
+constexpr auto kStores = std::span(kMemoryOps).subspan<7, 4>();
+constexpr auto kAlignedOps = std::span(kMemoryOps).first<15>();
+constexpr auto kUnalignedOps = std::span(kMemoryOps).last<4>();
+
+// Builds random test programs. The tests choose the instructions and the operands that matter to them.
+struct RandomProgram
+{
+    std::mt19937 rng;
+    std::vector<uint32_t> code;
+
+    explicit RandomProgram(uint32_t seed) : rng(seed) {}
+
+    uint32_t below(uint32_t limit) { return static_cast<uint32_t>(rng() % limit); }
+    bool chance(uint32_t n) { return below(n) == 0; }
+    // One of $1 to $count.
+    uint8_t gpr(uint32_t count) { return static_cast<uint8_t>(1 + below(count)); }
+    int16_t imm() { return static_cast<int16_t>(rng()); }
+    uint32_t one_of(std::initializer_list<uint32_t> words)
+    {
+        return words.begin()[below(static_cast<uint32_t>(words.size()))];
+    }
+    const MemoryOp &one_of(std::span<const MemoryOp> ops) { return ops[below(static_cast<uint32_t>(ops.size()))]; }
+
+    // An ordinary or a likely conditional branch.
+    uint32_t branch(uint8_t rs, uint8_t rt, int16_t offset, bool likely)
+    {
+        const std::array ops{BEQ(rs, rt, offset), BNE(rs, rt, offset), BLEZ(rs, offset), BGTZ(rs, offset),
+            BLTZ(rs, offset), BGEZ(rs, offset), BEQL(rs, rt, offset), BNEL(rs, rt, offset), BLEZL(rs, offset),
+            BGTZL(rs, offset), BLTZL(rs, offset), BGEZL(rs, offset)};
+        return ops[below(static_cast<uint32_t>(likely ? ops.size() : ops.size() / 2))];
+    }
+};
+
+// Calls functions whose code keeps changing between the calls, by stores of various widths and by DMA.
+struct ChangingProgram : RandomProgram
+{
+    static constexpr uint8_t output = 23;
+    static constexpr uint8_t uncached = 24;
+    static constexpr uint8_t data = 25;
+    static constexpr uint8_t value = 26;
+    static constexpr uint8_t pointer = 27;
+    static constexpr uint8_t pi = 28;
+    static constexpr uint32_t steps = 40;
+    // The first two share a page, and the last one continues in the next page.
+    static constexpr std::array<uint32_t, 3> addresses{0x80008100u, 0x80008800u, 0x80008FD0u};
+
+    // What a word of a function can be.
+    using Versions = std::array<uint32_t, 3>;
+    std::array<std::vector<Versions>, addresses.size()> functions;
+
+    ChangingProgram(uint32_t seed, size_t length) : RandomProgram(seed)
+    {
+        functions.fill(std::vector<Versions>(length));
+        load_constant(code, output, 0x80010000u);
+        load_constant(code, data, 0x80030000u);
+        load_constant(code, uncached, 0x20000000u);
+        load_constant(code, pi, 0xA4600000u);
+    }
+
+    // $at to $a3
+    uint8_t reg() { return gpr(7); }
+
+    uint32_t alu()
+    {
+        switch (below(8))
+        {
+        case 0:
+            return LUI(reg(), static_cast<uint16_t>(imm()));
+        case 1:
+            return XORI(reg(), reg(), static_cast<uint16_t>(imm()));
+        case 2:
+            return ADDU(reg(), reg(), reg());
+        case 3:
+            return SUBU(reg(), reg(), reg());
+        case 4:
+            return LW(reg(), static_cast<int16_t>(below(16) * 4), data);
+        case 5:
+            return SW(reg(), static_cast<int16_t>(below(16) * 4), data);
+        case 6:
+            return DADDU(reg(), reg(), reg());
+        default:
+            return ADDIU(reg(), reg(), imm());
+        }
+    }
+
+    // Most words only change by a few bits.
+    Versions alu_versions()
+    {
+        const auto first = alu();
+        Versions versions;
+        for (auto &word : versions) word = chance(2) ? first : alu();
+        versions[0] = first;
+        return versions;
+    }
+
+    // Replaces a random word of a function with one of its versions.
+    void change(uint32_t f)
+    {
+        const auto i = below(static_cast<uint32_t>(functions[f].size()));
+        const uint32_t word = functions[f][i][below(3)];
+        load_constant(code, pointer, addresses[f] + i * 4);
+        if (chance(2)) code.push_back(ADDU(pointer, pointer, uncached));
+        load_constant(code, value, word);
+        const std::array<int16_t, 4> sizes{2, 1, 4, 4};
+        store_in_parts(code, sizes[below(4)], value, pointer);
+    }
+
+    void restore_with_dma(uint32_t f)
+    {
+        const auto size = static_cast<uint32_t>(functions[f].size() * 4);
+        start_pi_dma(code, pi, value, addresses[f], f * size, size);
+    }
+
+    // Loads the address for entering a function, which is never between a branch and its delay slot.
+    void load_target(uint32_t f, uint32_t index)
+    {
+        const uint32_t opcode = index ? functions[f][index - 1][0] >> 26 : 0;
+        if (opcode == 4 || opcode == 5 || opcode == 7) --index;
+        load_constant(code, value, addresses[f] + index * 4);
+        if (chance(4)) code.push_back(ADDU(value, value, uncached));
+    }
+
+    void save_results()
+    {
+        save_registers(code, 1, 7, output);
+        code.push_back(ADDIU(output, output, 64));
+    }
+
+    struct Program
+    {
+        std::vector<ProgramPlacement> sections;
+        // Contains the first version of each function, for copying it back with DMA.
+        std::vector<uint32_t> rom;
+        DynarecTestConfig tcfg;
+    };
+
+    Program finish()
+    {
+        Program program;
+        for (size_t f = 0; f < functions.size(); ++f)
+        {
+            ProgramPlacement section{addresses[f], {}};
+            for (const auto &versions : functions[f]) section.words.push_back(versions[0]);
+            program.rom.insert(program.rom.end(), section.words.begin(), section.words.end());
+            program.sections.push_back(section);
+        }
+        append_halt(code, kEntryAddr);
+        REQUIRE(kEntryAddr + code.size() * 4 < addresses[0] - 0x1000);
+        program.sections.push_back({kEntryAddr, code});
+        for (uint8_t r = 1; r < 8; ++r)
+            program.tcfg.initial_reg[r] = static_cast<int64_t>((static_cast<uint64_t>(rng()) << 32) | rng());
+        program.tcfg.rdram_check_words = (steps + 1) * 16;
+        return program;
     }
 };
 } // namespace
@@ -4373,31 +4863,9 @@ TEST_CASE("x64 dynarec runs branches whose delay slot is in the next page", "[dy
     }
 }
 
-namespace
-{
-uint32_t g_compiled_fragments{};
-uint32_t g_restored_fragments{};
-
-void count_compiled_fragments(std::string_view message)
-{
-    if (!message.starts_with("[Dynarec] compiled")) return;
-    ++g_compiled_fragments;
-    if (message.ends_with("restored=true")) ++g_restored_fragments;
-}
-
-// Gets the target of the rel32 of a jump.
-const unsigned char *jump_target(const unsigned char *displacement)
-{
-    int32_t rel;
-    std::memcpy(&rel, displacement, sizeof(rel));
-    return displacement + sizeof(rel) + rel;
-}
-} // namespace
-
 TEST_CASE("x64 dynarec behaves the same while its code keeps expiring", "[dynarec][code-cache]")
 {
     CoreTestEnv env;
-    env.params.log_trace = count_compiled_fragments;
 
     constexpr uint32_t function_count = 6;
     constexpr auto function_addr = [](uint32_t index) { return 0x80002000u + index * 0x1000u; };
@@ -4417,58 +4885,37 @@ TEST_CASE("x64 dynarec behaves the same while its code keeps expiring", "[dynare
             OR(25, 31, 0),
         };
         for (uint8_t j = 0; j < 40; ++j) code.push_back(ADDU(10 + j % 6, 10 + (j + 1) % 6, 8));
-        code.insert(code.end(), {
-                                    ADDIU(16, 0, 3),
-                                    // loop:
-                                    ADDIU(16, 16, -1),
-                                    BEQL(16, 8, 1),
-                                    ADDIU(9, 9, 100),
-                                    BNE(16, 0, -4),
-                                    ADDU(9, 9, 16),
-                                    JAL_OP(leaf),
-                                    NOP(),
-                                    JAL_OP(i % 2 ? spanning : leaf + 8),
-                                    NOP(),
-                                    JR(25),
-                                    XOR(10, 10, 9),
-                                });
+        append_loop(code, 16, 2, [&] { emit(code, {BEQL(16, 8, 1), ADDIU(9, 9, 100), ADDU(9, 9, 16)}); });
+        emit(code, {JAL_OP(leaf), NOP(), JAL_OP(i % 2 ? spanning : leaf + 8), NOP(), JR(25), XOR(10, 10, 9)});
         sections.push_back({function_addr(i), code});
     }
     sections.push_back({leaf, {BNEL(0, 0, 2), ADDIU(11, 11, 1000), ADDIU(11, 11, 1), BEQL(0, 8, 1), ADDIU(11, 11, 2000),
                                   JR(31), ADDIU(12, 12, 1)}});
-    std::vector<uint32_t> spanning_code = {
-        ADDIU(17, 0, 3),
-        // loop:
-        ADDIU(17, 17, -1),
-    };
-    for (int j = 0; j < 12; ++j) spanning_code.push_back(ADDIU(13, 13, 1));
-    spanning_code.insert(spanning_code.end(), {BNE(17, 0, -14), NOP(), JR(31), ADDIU(14, 14, 1)});
+    std::vector<uint32_t> spanning_code;
+    append_loop(spanning_code, 17, 2, [&] { spanning_code.insert(spanning_code.end(), 12, ADDIU(13, 13, 1)); });
+    emit(spanning_code, {JR(31), ADDIU(14, 14, 1)});
     sections.push_back({spanning, spanning_code});
 
-    std::vector<uint32_t> entry = {ADDIU(20, 0, 40)};
-    const auto loop = entry.size();
-    for (uint32_t i = 0; i < function_count; ++i) entry.insert(entry.end(), {JAL_OP(function_addr(i)), NOP()});
-    for (uint32_t i = 0; i < function_count; i += 2)
-    {
-        // Calls through registers, and into the middle of functions.
-        const uint32_t target = function_addr(i);
-        entry.insert(entry.end(), {LUI(21, static_cast<uint16_t>(target >> 16)),
-                                      ORI(21, 21, static_cast<uint16_t>(target & 0xFFFF)), JALR(31, 21), NOP()});
-    }
-    entry.push_back(ADDIU(20, 20, -1));
-    entry.push_back(
-        BNE(20, 0, static_cast<int16_t>(static_cast<int32_t>(loop) - static_cast<int32_t>(entry.size()) - 1)));
-    entry.push_back(NOP());
+    std::vector<uint32_t> entry;
+    append_loop(entry, 20, 39, [&] {
+        for (uint32_t i = 0; i < function_count; ++i) emit(entry, {JAL_OP(function_addr(i)), NOP()});
+        for (uint32_t i = 0; i < function_count; i += 2)
+        {
+            // Calls through registers, and into the middle of functions.
+            load_constant(entry, 21, function_addr(i));
+            emit(entry, {JALR(31, 21), NOP()});
+        }
+    });
     append_halt(entry, kEntryAddr);
     // Ends the fragment, which would cover the rest of the page otherwise.
-    entry.insert(entry.end(), {JR(31), NOP()});
+    emit(entry, {JR(31), NOP()});
     sections.push_back({kEntryAddr, entry});
 
     const DynarecTestConfig tcfg;
     const auto cached = env.run_once(sections, tcfg, ExecEngine::CachedInterp);
-    g_compiled_fragments = 0;
+    env.log = {};
     const auto full = env.run_once(sections, tcfg, ExecEngine::Dynarec);
-    const auto full_compiled = g_compiled_fragments;
+    const auto full_compiled = env.log.compiled;
     // Compiled code counts annulled branches differently than the interpreter, so only the registers match it.
     CoreTestEnv::check_snapshots(full, cached, false);
 
@@ -4476,12 +4923,11 @@ TEST_CASE("x64 dynarec behaves the same while its code keeps expiring", "[dynare
     {
         CAPTURE(size);
         const ScopedCodeCache cache{size};
-        g_compiled_fragments = 0;
-        g_restored_fragments = 0;
+        env.log = {};
         const auto tiny = env.run_once(sections, tcfg, ExecEngine::Dynarec);
         CoreTestEnv::check_snapshots(tiny, full, true);
-        CHECK(g_restored_fragments > 0);
-        CHECK(g_compiled_fragments == full_compiled + g_restored_fragments);
+        CHECK(env.log.restored > 0);
+        CHECK(env.log.compiled == full_compiled + env.log.restored);
     }
 }
 
@@ -4500,14 +4946,13 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
 
     std::vector<uint32_t> entry = {JAL_OP(callee), NOP(), JAL_OP(big), NOP(), JAL_OP(local_target), NOP(),
         JAL_OP(filler), NOP(), J_OP(caller), NOP()};
-    std::vector<uint32_t> big_code;
-    for (int i = 0; i < 600; ++i) big_code.push_back(ADDU(10, 10, 11));
-    big_code.insert(big_code.end(), {JR(31), NOP()});
+    std::vector<uint32_t> big_code(600, ADDU(10, 10, 11));
+    emit(big_code, {JR(31), NOP()});
     std::vector<uint32_t> caller_code = {
         ADDIU(20, 0, 3), JAL_OP(callee), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()};
     append_halt(caller_code, caller);
     std::vector<uint32_t> filler_code(200, ADDU(12, 12, 11));
-    filler_code.insert(filler_code.end(), {JR(31), NOP()});
+    emit(filler_code, {JR(31), NOP()});
 
     DynarecTestConfig tcfg;
     tcfg.keep_blocks = true;
@@ -4521,8 +4966,8 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
     int32_t next_filler = 0;
     const auto compile_filler = [&] {
         // Code that is still the same would get used again.
-        auto &delay_slot = Core::R4300::g_state.rdram[(filler & 0x7FFFFF) / 4 + filler_code.size() - 1];
-        delay_slot = ADDIU(12, 12, static_cast<int16_t>(++next_filler));
+        rdram_word(filler + static_cast<uint32_t>(filler_code.size() - 1) * 4) =
+            ADDIU(12, 12, static_cast<int16_t>(++next_filler));
         Core::R4300::recompile(filler);
     };
 
@@ -4582,43 +5027,9 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
     Core::R4300::free_blocks();
 }
 
-namespace
-{
-uint32_t g_reused_fragments{};
-
-void count_reused_fragments(std::string_view message)
-{
-    if (message.starts_with("[Dynarec] reused")) ++g_reused_fragments;
-}
-
-uint32_t &rdram_word(uint32_t addr)
-{
-    return Core::R4300::g_state.rdram[(addr & 0x7FFFFF) / 4];
-}
-
-// Compiles the code at an address again after everything has been invalidated, like when loading a savestate.
-const Core::Dynarec::CodeFragment &recompile_outdated(uint32_t addr)
-{
-    Core::R4300::recompile(UINT32_MAX);
-    auto &block = Core::R4300::get_or_create_block(addr);
-    Core::R4300::init_block(block);
-    // Outdated code must not be reachable until it has been compared.
-    REQUIRE(block.ranges.empty());
-    REQUIRE(block.compiled.none());
-    REQUIRE_FALSE(Core::Dynarec::find_code(block, addr));
-    Core::R4300::recompile(addr);
-    return fragment_at(block, (addr & 0xFFF) / 4);
-}
-} // namespace
-
 TEST_CASE("x64 dynarec compares every instruction before reusing code", "[dynarec][reuse]")
 {
     CoreTestEnv env;
-    DynarecTestConfig tcfg;
-    tcfg.keep_blocks = true;
-    std::vector<uint32_t> entry;
-    append_halt(entry, kEntryAddr);
-
     // The second one continues in the next page.
     const uint32_t function = GENERATE(0x80002010u, 0x80002FF0u);
     CAPTURE(function);
@@ -4633,7 +5044,7 @@ TEST_CASE("x64 dynarec compares every instruction before reusing code", "[dynare
         JR(31),
         ADDIU(12, 12, 1),
     };
-    env.run_once({{kEntryAddr, entry}, {function, code}}, tcfg, ExecEngine::Dynarec);
+    env.load_program({{function, code}});
     const auto &original = recompile_outdated(function);
     REQUIRE(&recompile_outdated(function) == &original);
 
@@ -4670,22 +5081,7 @@ TEST_CASE("x64 dynarec compares every instruction before reusing code", "[dynare
 
     SECTION("settings")
     {
-        const auto check = [&](auto &setting, auto value) {
-            const auto previous = std::exchange(setting, value);
-            REQUIRE(previous != setting);
-            CHECK(&recompile_outdated(function) != &original);
-            setting = previous;
-            CHECK(&recompile_outdated(function) == &original);
-        };
-        check(env.cfg.is_compiled_jump_enabled, 0);
-        check(env.cfg.float_exception_emulation, 1);
-        check(env.cfg.c_eq_s_nan_accurate, 0);
-        check(env.cfg.wii_vc_emulation, 1);
-        check(Core::R4300::g_state.fast_memory, false);
-        const auto tl_active = std::exchange(Core::g_ctx.tl_active, [] { return true; });
-        CHECK(&recompile_outdated(function) != &original);
-        Core::g_ctx.tl_active = tl_active;
-        CHECK(&recompile_outdated(function) == &original);
+        check_code_settings(env, original, [] {}, [&] { return &recompile_outdated(function); });
     }
 
     SECTION("where the page's code ends")
@@ -4739,14 +5135,10 @@ TEST_CASE("x64 dynarec doesn't keep pointers to expired outdated code", "[dynare
 {
     CoreTestEnv env;
     const ScopedCodeCache cache{16 * 1024};
-    DynarecTestConfig tcfg;
-    tcfg.keep_blocks = true;
-    std::vector<uint32_t> entry;
-    append_halt(entry, kEntryAddr);
     constexpr std::array<uint32_t, 3> functions{0x80002000u, 0x80002100u, 0x80004000u};
-    std::vector<ProgramPlacement> sections{{kEntryAddr, entry}};
+    std::vector<ProgramPlacement> sections;
     for (const auto function : functions) sections.push_back({function, {ADDIU(8, 8, 1), JR(31), NOP()}});
-    env.run_once(sections, tcfg, ExecEngine::Dynarec);
+    env.load_program(sections);
 
     size_t most_outdated = 0;
     for (uint32_t i = 0; i < 600; ++i)
@@ -4777,11 +5169,7 @@ TEST_CASE("x64 dynarec doesn't keep pointers to expired outdated code", "[dynare
 
 TEST_CASE("x64 dynarec notices when a mapped page moves to other code", "[dynarec][reuse][tlb]")
 {
-    constexpr auto MTC0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
-    constexpr uint32_t TLBWI = 0x42000002;
     CoreTestEnv env;
-    env.params.log_trace = count_reused_fragments;
-    DynarecTestConfig tcfg;
     std::vector<uint32_t> code = {
         MTC0(0, 0), // Index
         MTC0(0, 5), // PageMask
@@ -4796,180 +5184,69 @@ TEST_CASE("x64 dynarec notices when a mapped page moves to other code", "[dynare
     {
         if (i == 5)
         {
-            const uint32_t replacement = ADDIU(9, 9, 0x1000);
-            code.insert(code.end(), {LUI(17, 0x8002), LUI(10, static_cast<uint16_t>(replacement >> 16)),
-                                        ORI(10, 10, static_cast<uint16_t>(replacement & 0xFFFF)), SW(10, 4, 17)});
+            code.push_back(LUI(17, 0x8002));
+            load_constant(code, 10, ADDIU(9, 9, 0x1000));
+            code.push_back(SW(10, 4, 17));
         }
-        code.insert(code.end(), {ADDIU(8, 0, static_cast<int16_t>((pages[i] << 6) | 7)), MTC0(8, 2), TLBWI,
-                                    JALR(31, 16), NOP(), JALR(31, 16), NOP(), SLL(9, 9, 1)});
+        emit(code, {ADDIU(8, 0, static_cast<int16_t>((pages[i] << 6) | 7)), MTC0(8, 2), TLBWI, JALR(31, 16), NOP(),
+                       JALR(31, 16), NOP(), SLL(9, 9, 1)});
     }
     append_halt(code, kEntryAddr);
-    const std::vector<ProgramPlacement> sections = {
-        {kEntryAddr, code},
-        {0x80020000u, {ADDIU(8, 8, 1), ADDIU(9, 9, 1), JR(31), NOP()}},
-        {0x80022000u, {ADDIU(8, 8, 1), ADDIU(9, 9, 0x100), JR(31), NOP()}},
-    };
-    g_reused_fragments = 0;
-    env.verify_equivalent(sections, tcfg);
-    CHECK(g_reused_fragments > 0);
+    env.verify_equivalent({{kEntryAddr, code}, {0x80020000u, {ADDIU(8, 8, 1), ADDIU(9, 9, 1), JR(31), NOP()}},
+        {0x80022000u, {ADDIU(8, 8, 1), ADDIU(9, 9, 0x100), JR(31), NOP()}}});
+    CHECK(env.log.reused > 0);
 }
 
 TEST_CASE("x64 dynarec never runs outdated code after random changes", "[dynarec][reuse][smc]")
 {
     CoreTestEnv env;
-    env.params.log_trace = count_reused_fragments;
     const auto seed = GENERATE(range(0u, 100u));
     const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
     CAPTURE(seed);
-    std::mt19937 rng(seed);
-    const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
-    // $at to $a3
-    const auto reg = [&] { return static_cast<uint8_t>(1 + pick(7)); };
-    const auto imm = [&] { return static_cast<int16_t>(rng()); };
-
-    constexpr uint8_t output = 23;
-    constexpr uint8_t uncached = 24;
-    constexpr uint8_t data = 25;
-    constexpr uint8_t value = 26;
-    constexpr uint8_t pointer = 27;
-    constexpr uint8_t pi = 28;
     constexpr uint32_t length = 24;
-    constexpr uint32_t steps = 40;
-    constexpr uint32_t versions = 3;
-    // The first two share a page, and the last one continues in the next page.
-    constexpr std::array<uint32_t, 3> functions{0x80008100u, 0x80008800u, 0x80008FD0u};
+    ChangingProgram random{seed, length};
 
-    const auto alu = [&]() -> uint32_t {
-        switch (pick(8))
-        {
-        case 0:
-            return LUI(reg(), static_cast<uint16_t>(imm()));
-        case 1:
-            return XORI(reg(), reg(), static_cast<uint16_t>(imm()));
-        case 2:
-            return ADDU(reg(), reg(), reg());
-        case 3:
-            return SUBU(reg(), reg(), reg());
-        case 4:
-            return LW(reg(), static_cast<int16_t>(pick(16) * 4), data);
-        case 5:
-            return SW(reg(), static_cast<int16_t>(pick(16) * 4), data);
-        case 6:
-            return DADDU(reg(), reg(), reg());
-        default:
-            return ADDIU(reg(), reg(), imm());
-        }
-    };
-    // Annulled likely branches count differently in compiled code, so there aren't any.
-    const auto instruction = [&](uint32_t index, bool delay_slot) -> uint32_t {
-        if (index == length - 2) return JR(31);
-        // Function calls would overwrite $ra, so only branches forward.
-        if (delay_slot || index + 4 >= length || pick(5)) return alu();
-        const auto offset = static_cast<int16_t>(1 + pick(length - 3 - index));
-        return pick(2) ? BNE(reg(), reg(), offset) : BEQ(reg(), reg(), offset);
-    };
-    const auto is_branch = [](uint32_t word) { return word >> 26 == 4 || word >> 26 == 5; };
-
-    // What each word of the functions can be. Most of them only change by a few bits.
-    using Words = std::array<std::array<uint32_t, versions>, length>;
-    std::array<Words, functions.size()> words{};
-    for (auto &function : words)
+    for (auto &function : random.functions)
     {
         bool delay_slot = false;
         for (uint32_t i = 0; i < length; ++i)
         {
-            const auto first = instruction(i, delay_slot);
-            const bool jump = is_branch(first) || i == length - 2;
-            for (auto &word : function[i]) word = jump || pick(2) ? first : alu();
-            // Branches just change their condition, so that instructions never turn into delay slots of each other.
-            if (is_branch(first)) function[i][1] = first ^ 0x04000000u;
-            delay_slot = jump;
-        }
-    }
-
-    // Contains the first version of each function, for copying it back with DMA.
-    std::vector<uint32_t> rom(functions.size() * length);
-    std::vector<ProgramPlacement> sections;
-    for (size_t f = 0; f < functions.size(); ++f)
-    {
-        ProgramPlacement section{functions[f], {}};
-        for (uint32_t i = 0; i < length; ++i)
-        {
-            rom[f * length + i] = words[f][i][0];
-            section.words.push_back(words[f][i][0]);
-        }
-        sections.push_back(section);
-    }
-
-    const auto load = [](std::vector<uint32_t> &code, uint8_t rt, uint32_t constant) {
-        code.push_back(LUI(rt, static_cast<uint16_t>(constant >> 16)));
-        code.push_back(ORI(rt, rt, static_cast<uint16_t>(constant & 0xFFFF)));
-    };
-    std::vector<uint32_t> code;
-    load(code, output, 0x80010000u);
-    load(code, data, 0x80030000u);
-    load(code, uncached, 0x20000000u);
-    load(code, pi, 0xA4600000u);
-    for (uint32_t step = 0; step < steps; ++step)
-    {
-        const auto f = pick(functions.size());
-        for (uint32_t changes = pick(3); changes; --changes)
-        {
-            const auto i = pick(length);
-            const uint32_t word = words[f][i][pick(versions)];
-            load(code, pointer, functions[f] + i * 4);
-            if (pick(2)) code.push_back(ADDU(pointer, pointer, uncached));
-            load(code, value, word);
-            switch (pick(4))
+            // Function calls would overwrite $ra, so only branches forward. Annulled likely branches count
+            // differently in compiled code, so there aren't any.
+            const bool is_return = i == length - 2;
+            const bool is_branch = !is_return && !delay_slot && i + 4 < length && random.chance(5);
+            if (is_return)
+                function[i].fill(JR(31));
+            else if (is_branch)
             {
-            case 0:
-                code.insert(code.end(), {SH(value, 2, pointer), SRL(value, value, 16), SH(value, 0, pointer)});
-                break;
-            case 1:
-                for (int16_t byte = 3; byte >= 0; --byte)
-                    code.insert(code.end(), {SB(value, byte, pointer), SRL(value, value, 8)});
-                break;
-            default:
-                code.push_back(SW(value, 0, pointer));
+                const auto offset = static_cast<int16_t>(1 + random.below(length - 3 - i));
+                // Changes just change the condition, so that instructions never turn into delay slots of each other.
+                const auto first = random.chance(2) ? BEQ(random.reg(), random.reg(), offset)
+                                                    : BNE(random.reg(), random.reg(), offset);
+                function[i] = {first, first ^ 0x04000000u, first};
             }
+            else
+                function[i] = random.alu_versions();
+            delay_slot = is_branch || is_return;
         }
-        if (pick(6) == 0)
-        {
-            // Restores the function with DMA.
-            load(code, value, functions[f] & 0x7FFFFF);
-            code.push_back(SW(value, 0, pi));
-            load(code, value, 0x10000000u + f * length * 4);
-            code.push_back(SW(value, 4, pi));
-            code.insert(code.end(), {ORI(value, 0, length * 4 - 1), SW(value, 12, pi)});
-        }
-        // Enters the code anywhere, except for between a branch and its delay slot.
-        const auto called = pick(functions.size());
-        auto index = pick(2) ? 0 : pick(length - 1);
-        if (index && is_branch(words[called][index - 1][0])) --index;
-        load(code, value, functions[called] + index * 4);
-        if (pick(4) == 0) code.push_back(ADDU(value, value, uncached));
-        code.insert(code.end(), {JALR(31, value), NOP()});
-        for (uint8_t r = 1; r < 8; ++r) code.push_back(SD(r, static_cast<int16_t>(r * 8), output));
-        code.push_back(ADDIU(output, output, 64));
     }
-    append_halt(code, kEntryAddr);
-    REQUIRE(kEntryAddr + code.size() * 4 < functions[0] - 0x1000);
-    sections.push_back({kEntryAddr, code});
 
-    DynarecTestConfig tcfg;
-    for (uint8_t r = 1; r < 8; ++r)
-        tcfg.initial_reg[r] = static_cast<int64_t>((static_cast<uint64_t>(rng()) << 32) | rng());
-    tcfg.rdram_check_words = (steps + 1) * 16;
+    for (uint32_t step = 0; step < ChangingProgram::steps; ++step)
+    {
+        const auto f = random.below(3);
+        for (uint32_t changes = random.below(3); changes; --changes) random.change(f);
+        if (random.chance(6)) random.restore_with_dma(f);
+        const auto called = random.below(3);
+        random.load_target(called, random.chance(2) ? 0 : random.below(length - 1));
+        emit(random.code, {JALR(31, ChangingProgram::value), NOP()});
+        random.save_results();
+    }
 
-    auto &state = Core::R4300::g_state;
-    const auto previous_rom = state.rom;
-    state.rom.data = reinterpret_cast<decltype(state.rom.data)>(rom.data());
-    state.rom.size = rom.size() * 4;
-    g_reused_fragments = 0;
+    auto [sections, rom, tcfg] = random.finish();
+    const ScopedRom scoped_rom{rom};
     env.verify_equivalent(sections, tcfg);
-    state.rom = previous_rom;
     // Otherwise this doesn't test anything.
-    CHECK(g_reused_fragments > 0);
+    CHECK(env.log.reused > 0);
 }
 
 TEST_CASE("x64 dynarec leaves annulled branches out of Count", "[dynarec][branch][count][keep]")
@@ -5050,19 +5327,21 @@ TEST_CASE(
     CoreTestEnv env;
     const int32_t iterations = GENERATE(1, 2, 7);
     constexpr int32_t loop = 4;
-    std::vector<uint32_t> code = {
-        LUI(16, static_cast<uint16_t>(kEntryAddr >> 16)),
-        ORI(16, 16, static_cast<uint16_t>((kEntryAddr + 4 * loop) & 0xFFFF)),
-        LUI(13, static_cast<uint16_t>(ADDIU(14, 14, 0) >> 16)),
-        ADDIU(17, 17, 1), // The loop doesn't have a register for this, even though it has been modified.
-        // loop:
-        ADDIU(14, 14, 0), // Outdated code keeps running until the next branch, so this has to be in front of the store.
-    };
+    std::vector<uint32_t> code;
+    load_constant(code, 16, kEntryAddr + 4 * loop);
+    emit(code, {
+                   LUI(13, static_cast<uint16_t>(ADDIU(14, 14, 0) >> 16)),
+                   // The loop doesn't have a register for this, even though it has been modified.
+                   ADDIU(17, 17, 1),
+                   // The loop starts here. Outdated code keeps running until the next branch, so this has
+                   // to be in front of the store.
+                   ADDIU(14, 14, 0),
+               });
     for (uint8_t reg = 1; reg <= 11; ++reg) code.push_back(DADDIU(reg, reg, 1));
     code.push_back(ADDIU(13, 13, 1));
     code.push_back(SW(13, 0, 16)); // Increases the immediate at the start.
     code.push_back(ADDIU(20, 20, -1));
-    code.push_back(BGTZ(20, static_cast<int16_t>(loop - static_cast<int32_t>(code.size()) - 1)));
+    code.push_back(BGTZ(20, offset_to(code, loop)));
     code.push_back(XOR(15, 15, 14));
     append_halt(code, kEntryAddr);
 
@@ -5070,9 +5349,7 @@ TEST_CASE(
     for (uint8_t reg = 1; reg <= 11; ++reg) tcfg.initial_reg[reg] = 0x100000001LL * reg;
     tcfg.initial_reg[20] = iterations;
     // The cached interpreter never notices such changes.
-    const auto ref = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::PureInterp);
-    const auto dyna = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
-    CoreTestEnv::check_snapshots(dyna, ref, false);
+    const auto dyna = env.check_against(ExecEngine::PureInterp, {{kEntryAddr, code}}, tcfg, false);
     CHECK(dyna.reg[14] == iterations * (iterations - 1) / 2);
 }
 
@@ -5097,11 +5374,7 @@ TEST_CASE(
         JR(31),
         NOP(),
     };
-    DynarecTestConfig tcfg;
-    tcfg.keep_blocks = true;
-    std::vector<uint32_t> entry;
-    append_halt(entry, kEntryAddr);
-    env.run_once({{kEntryAddr, entry}, {function, code}}, tcfg, ExecEngine::Dynarec);
+    env.load_program({{function, code}});
 
     auto &page = Core::R4300::get_or_create_block(function);
     Core::R4300::init_block(page);
@@ -5147,160 +5420,56 @@ TEST_CASE("x64 dynarec moves registers between branches and targets that hold th
     CoreTestEnv env;
     for (uint32_t seed = 1; seed <= 400; ++seed)
     {
-        std::minstd_rand random{seed};
-        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(random() >> 4) % limit; };
-        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(15)); };
-        const auto fpr = [&] { return static_cast<uint8_t>(below(seed % 2 ? 32 : 16)); };
+        CAPTURE(seed);
+        RandomProgram random{seed};
+        auto &code = random.code;
+        const auto gpr = [&] { return random.gpr(15); };
+        const auto fpr = [&] { return static_cast<uint8_t>(random.below(seed % 2 ? 32 : 16)); };
+        const auto offset = [&](uint32_t size) { return static_cast<int16_t>(size * random.below(64 / size)); };
         // Moves can neither round nor canonicalize anything, so that every bit of the registers gets compared.
-        const auto plain = [&]() -> uint32_t {
-            switch (below(12))
-            {
-            case 0:
-            case 1:
-                return DADDU(gpr(), gpr(), gpr());
-            case 2:
-                return DADDIU(gpr(), gpr(), static_cast<int16_t>(below(65536)));
-            case 3:
-                return XOR(gpr(), gpr(), gpr());
-            case 4:
-                return ADDU(gpr(), gpr(), gpr());
-            case 5:
-                return SD(gpr(), static_cast<int16_t>(8 * below(8)), 16);
-            case 6:
-                return LD(gpr(), static_cast<int16_t>(8 * below(8)), 16);
-            case 7:
-                return LWC1(fpr(), static_cast<int16_t>(4 * below(16)), 16);
-            case 8:
-                return SWC1(fpr(), static_cast<int16_t>(4 * below(16)), 16);
-            case 9:
-                return LDC1(fpr(), static_cast<int16_t>(8 * below(8)), 16);
-            case 10:
-                return SDC1(fpr(), static_cast<int16_t>(8 * below(8)), 16);
-            default:
-                return MFC1(gpr(), fpr());
-            }
+        const auto plain = [&] {
+            return random.one_of(
+                {DADDU(gpr(), gpr(), gpr()), DADDU(gpr(), gpr(), gpr()), DADDIU(gpr(), gpr(), random.imm()),
+                    XOR(gpr(), gpr(), gpr()), ADDU(gpr(), gpr(), gpr()), SD(gpr(), offset(8), 16),
+                    LD(gpr(), offset(8), 16), LWC1(fpr(), offset(4), 16), SWC1(fpr(), offset(4), 16),
+                    LDC1(fpr(), offset(8), 16), SDC1(fpr(), offset(8), 16), MFC1(gpr(), fpr())});
         };
-        std::vector<uint32_t> code = {LUI(16, 0x8001)};
-        constexpr int32_t first = 1;
-        const int32_t last = 60;
-        while (static_cast<int32_t>(code.size()) < last)
+        code.push_back(LUI(16, 0x8001));
+        constexpr uint32_t first = 1;
+        while (code.size() < 60)
         {
-            const auto index = static_cast<int32_t>(code.size());
-            switch (below(5))
+            switch (random.below(5))
             {
             case 0: {
-                const auto distance = static_cast<int16_t>(1 + below(12));
-                code.push_back(below(2) ? BNE(gpr(), gpr(), distance) : BGEZ(gpr(), distance));
+                const auto distance = static_cast<int16_t>(1 + random.below(12));
+                code.push_back(random.chance(2) ? BNE(gpr(), gpr(), distance) : BGEZ(gpr(), distance));
                 code.push_back(plain());
                 break;
             }
-            case 1:
+            case 1: {
                 // Every way back uses up an iteration in its delay slot.
-                code.push_back(BGTZ(20, static_cast<int16_t>(-1 - static_cast<int32_t>(below(index - first + 1)))));
+                const auto index = static_cast<uint32_t>(code.size());
+                code.push_back(BGTZ(20, offset_to(code, index - random.below(index - first + 1))));
                 code.push_back(ADDIU(20, 20, -1));
                 break;
+            }
             default:
                 code.push_back(plain());
                 break;
             }
         }
-        for (int32_t i = 0; i < 12; ++i) code.push_back(plain());
+        for (int i = 0; i < 12; ++i) code.push_back(plain());
         append_halt(code, kEntryAddr);
 
         DynarecTestConfig tcfg;
         tcfg.rdram_check_words = 16;
         for (uint8_t reg = 1; reg <= 15; ++reg)
-            tcfg.initial_reg[reg] = static_cast<int64_t>(static_cast<uint64_t>(random()) * 0x9E3779B97F4A7C15ULL);
+            tcfg.initial_reg[reg] = static_cast<int64_t>((static_cast<uint64_t>(random.rng()) << 32) | random.rng());
         tcfg.initial_reg[20] = 10;
-        tcfg.initial_data = {{0x80010000u, std::vector<uint32_t>(16)}};
-        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(random()) * 5;
-        CAPTURE(seed);
+        tcfg.initial_data = {{0x80010000u, random_words(random.rng, 16)}};
         env.verify_equivalent({{kEntryAddr, code}}, tcfg);
     }
 }
-
-namespace
-{
-constexpr uint32_t BLEZL(uint8_t rs, int16_t off)
-{
-    return mips_i(0x16, rs, 0, off);
-}
-constexpr uint32_t BGTZL(uint8_t rs, int16_t off)
-{
-    return mips_i(0x17, rs, 0, off);
-}
-constexpr uint32_t BLTZALL(uint8_t rs, int16_t off)
-{
-    return mips_i(0x01, rs, 0x12, off);
-}
-constexpr uint32_t BGEZALL(uint8_t rs, int16_t off)
-{
-    return mips_i(0x01, rs, 0x13, off);
-}
-constexpr uint32_t MFC0(uint8_t rt, uint8_t rd)
-{
-    return mips_r(16, 0, rt, rd, 0, 0);
-}
-constexpr uint32_t MTC0(uint8_t rt, uint8_t rd)
-{
-    return mips_r(16, 4, rt, rd, 0, 0);
-}
-constexpr uint32_t kERET = 0x42000018;
-constexpr uint32_t kExceptionVector = 0x80000180u;
-
-// Values that behave differently if only one of their halves gets used.
-int64_t random_wide(std::mt19937 &rng)
-{
-    const auto low = static_cast<uint32_t>(rng());
-    uint64_t value = 0;
-    switch (rng() % 10)
-    {
-    case 0:
-        value = (static_cast<uint64_t>(rng()) << 32) | low;
-        break;
-    case 1:
-        value = static_cast<uint64_t>(static_cast<int32_t>(low));
-        break;
-    case 2:
-        value = 0x80000000u | low;
-        break;
-    case 3:
-        value = 0xFFFFFFFFu;
-        break;
-    case 4:
-        value = 0x80000000u;
-        break;
-    case 5:
-        value = 0xFFFFFFFF80000000u;
-        break;
-    case 6:
-        value = 0;
-        break;
-    case 7:
-        value = UINT64_MAX;
-        break;
-    case 8:
-        value = static_cast<uint64_t>(rng() % 3) << 32;
-        break;
-    default:
-        value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(rng() % 5) - 2));
-        break;
-    }
-    return static_cast<int64_t>(value);
-}
-
-void load_constant(std::vector<uint32_t> &code, uint8_t rt, uint32_t value)
-{
-    code.push_back(LUI(rt, static_cast<uint16_t>(value >> 16)));
-    code.push_back(ORI(rt, rt, static_cast<uint16_t>(value & 0xFFFF)));
-}
-
-void push_doubleword(std::vector<uint32_t> &words, int64_t value)
-{
-    words.push_back(static_cast<uint32_t>(static_cast<uint64_t>(value) >> 32));
-    words.push_back(static_cast<uint32_t>(value));
-}
-} // namespace
 
 TEST_CASE("x64 dynarec keeps all 64 bits of random mixed-width code", "[dynarec][words][random]")
 {
@@ -5310,135 +5479,102 @@ TEST_CASE("x64 dynarec keeps all 64 bits of random mixed-width code", "[dynarec]
     constexpr uint32_t seeds = 600;
     for (uint32_t seed = 1; seed <= seeds; ++seed)
     {
-        std::mt19937 rng(seed);
-        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        CAPTURE(seed);
+        RandomProgram random{seed};
+        auto &code = random.code;
         // Some programs need more registers than the host has.
         const uint8_t registers = seed % 4 == 0 ? 20 : seed % 4 == 1 ? 5 : 9;
         const bool likely = seed % 2 != 0;
         constexpr uint8_t pointer = 22, address = 27, data = 28, counter = 29;
 
-        const auto dest = [&] { return static_cast<uint8_t>(1 + below(registers)); };
+        const auto dest = [&] { return random.gpr(registers); };
         const auto source = [&]() -> uint8_t {
-            if (below(12) == 0) return 0;
-            if (below(30) == 0) return data;
+            if (random.chance(12)) return 0;
+            if (random.chance(30)) return data;
             return dest();
         };
-        const auto shift = [&] { return static_cast<uint8_t>(below(4) == 0 ? 0 : below(32)); };
-        const auto imm = [&] { return static_cast<int16_t>(below(3) == 0 ? below(5) - 2 : rng()); };
-        const auto offset = [&](uint32_t size) { return static_cast<int16_t>(below(256 / size) * size); };
+        const auto shift = [&] { return static_cast<uint8_t>(random.chance(4) ? 0 : random.below(32)); };
+        const auto imm = [&] { return static_cast<int16_t>(random.chance(3) ? random.below(5) - 2 : random.rng()); };
         const auto plain = [&]() -> uint32_t {
             const uint8_t rd = dest();
-            const uint8_t rs = below(4) == 0 ? rd : source();
-            const uint8_t rt = below(4) == 0 ? rd : source();
+            const uint8_t rs = random.chance(4) ? rd : source();
+            const uint8_t rt = random.chance(4) ? rd : source();
             const auto special = [&](uint8_t fn) { return mips_r(0, rs, rt, rd, 0, fn); };
             const auto shifted = [&](uint8_t fn) { return mips_r(0, 0, rt, rd, shift(), fn); };
-            switch (below(20))
+            const auto memory = [&](std::span<const MemoryOp> ops, uint8_t reg) {
+                const auto &op = random.one_of(ops);
+                return op.encode(reg, static_cast<int16_t>(random.below(256 / op.size) * op.size), data);
+            };
+            switch (random.below(20))
             {
             case 0:
             case 1:
-            case 2: {
-                const std::array ops{ADDU(rd, rs, rt), SUBU(rd, rs, rt), ADDIU(rd, rs, imm())};
-                return ops[below(ops.size())];
-            }
+            case 2:
+                return random.one_of({ADDU(rd, rs, rt), SUBU(rd, rs, rt), ADDIU(rd, rs, imm())});
             case 3:
-            case 4: {
-                const std::array ops{
-                    shifted(0x00), shifted(0x02), shifted(0x03), special(0x04), special(0x06), special(0x07)};
-                return ops[below(ops.size())];
-            }
+            case 4:
+                return random.one_of(
+                    {shifted(0x00), shifted(0x02), shifted(0x03), special(0x04), special(0x06), special(0x07)});
             case 5:
-            case 6: {
+            case 6:
                 // Moves.
-                const std::array ops{ADDU(rd, rs, 0), ADDU(rd, 0, rt), SUBU(rd, rs, 0), SUBU(rd, 0, rt), OR(rd, rs, 0),
-                    OR(rd, 0, rt), SLL(rd, rt, 0)};
-                return ops[below(ops.size())];
-            }
+                return random.one_of({ADDU(rd, rs, 0), ADDU(rd, 0, rt), SUBU(rd, rs, 0), SUBU(rd, 0, rt), OR(rd, rs, 0),
+                    OR(rd, 0, rt), SLL(rd, rt, 0)});
             case 7:
-            case 8: {
-                const std::array ops{DADDU(rd, rs, rt), DADDIU(rd, rs, imm()), DSUBU(rd, rs, rt), shifted(0x38),
+            case 8:
+                return random.one_of({DADDU(rd, rs, rt), DADDIU(rd, rs, imm()), DSUBU(rd, rs, rt), shifted(0x38),
                     shifted(0x3A), shifted(0x3B), shifted(0x3C), shifted(0x3E), shifted(0x3F), special(0x14),
-                    special(0x16), special(0x17)};
-                return ops[below(ops.size())];
-            }
+                    special(0x16), special(0x17)});
             case 9:
             case 10: {
                 const auto uimm = static_cast<uint16_t>(imm());
-                const std::array ops{AND(rd, rs, rt), OR(rd, rs, rt), XOR(rd, rs, rt), NOR(rd, rs, rt),
-                    ANDI(rd, rs, uimm), ORI(rd, rs, uimm), XORI(rd, rs, uimm)};
-                return ops[below(ops.size())];
+                return random.one_of({AND(rd, rs, rt), OR(rd, rs, rt), XOR(rd, rs, rt), NOR(rd, rs, rt),
+                    ANDI(rd, rs, uimm), ORI(rd, rs, uimm), XORI(rd, rs, uimm)});
             }
             case 11:
-            case 12: {
-                const std::array ops{SLT(rd, rs, rt), SLTU(rd, rs, rt), SLTI(rd, rs, imm()), SLTIU(rd, rs, imm())};
-                return ops[below(ops.size())];
-            }
+            case 12:
+                return random.one_of({SLT(rd, rs, rt), SLTU(rd, rs, rt), SLTI(rd, rs, imm()), SLTIU(rd, rs, imm())});
             case 13:
-                return LUI(rd, static_cast<uint16_t>(rng()));
+                return LUI(rd, static_cast<uint16_t>(random.rng()));
             case 14:
                 // MULT, MULTU, DIV, DIVU, DMULTU
-                {
-                    constexpr std::array<uint8_t, 5> ops{0x18, 0x19, 0x1A, 0x1B, 0x1D};
-                    return mips_r(0, rs, rt, 0, 0, ops[below(ops.size())]);
-                }
-            case 15: {
-                // MFHI, MFLO, MTHI, MTLO
-                const std::array ops{MFHI(rd), MFLO(rd), mips_r(0, rs, 0, 0, 0, 0x11), mips_r(0, rs, 0, 0, 0, 0x13)};
-                return ops[below(ops.size())];
-            }
+                return mips_r(0, rs, rt, 0, 0, static_cast<uint8_t>(random.one_of({0x18, 0x19, 0x1A, 0x1B, 0x1D})));
+            case 15:
+                return random.one_of({MFHI(rd), MFLO(rd), MTHI(rs), MTLO(rs)});
             case 16:
-            case 17: {
-                const std::array ops{LB(rd, offset(1), data), LBU(rd, offset(1), data), LH(rd, offset(2), data),
-                    LHU(rd, offset(2), data), LW(rd, offset(4), data), LWU(rd, offset(4), data),
-                    LD(rd, offset(8), data)};
-                return ops[below(ops.size())];
-            }
-            case 18: {
-                const std::array ops{
-                    SB(rt, offset(1), data), SH(rt, offset(2), data), SW(rt, offset(4), data), SD(rt, offset(8), data)};
-                return ops[below(ops.size())];
-            }
+            case 17:
+                return memory(kLoads, rd);
+            case 18:
+                return memory(kStores, rt);
             default: {
-                const auto fpr = static_cast<uint8_t>(below(6));
-                const std::array ops{MTC1(rt, fpr), MFC1(rd, fpr), DMTC1(rt, fpr), DMFC1(rd, fpr)};
-                return ops[below(ops.size())];
+                const auto fpr = static_cast<uint8_t>(random.below(6));
+                return random.one_of({MTC1(rt, fpr), MFC1(rd, fpr), DMTC1(rt, fpr), DMFC1(rd, fpr)});
             }
             }
-        };
-        const auto branch = [&](int16_t distance) -> uint32_t {
-            const uint8_t rs = source();
-            const uint8_t rt = below(4) == 0 ? 0 : source();
-            const std::array ops{BEQ(rs, rt, distance), BNE(rs, rt, distance), BLEZ(rs, distance), BGTZ(rs, distance),
-                BLTZ(rs, distance), BGEZ(rs, distance), BEQL(rs, rt, distance), BNEL(rs, rt, distance),
-                BLEZL(rs, distance), BGTZL(rs, distance), BLTZL(rs, distance), BGEZL(rs, distance)};
-            return ops[below(likely ? ops.size() : ops.size() / 2)];
         };
 
         // Every other program runs across the end of a page.
         const uint32_t base = seed % 8 < 4 ? kEntryAddr : 0x80003000u - 4 * (16 + seed % 48);
-        std::vector<uint32_t> code = {LUI(data, 0x8001), ADDIU(pointer, data, 0x400)};
+        code = {LUI(data, 0x8001), ADDIU(pointer, data, 0x400)};
         const auto first = static_cast<uint32_t>(code.size());
         const auto item = [&] {
-            if (below(5) == 0)
+            if (random.chance(5))
             {
-                code.push_back(branch(static_cast<int16_t>(1 + below(7))));
-                code.push_back(plain());
+                const auto distance = static_cast<int16_t>(1 + random.below(7));
+                const uint8_t rs = source();
+                const uint8_t rt = random.chance(4) ? 0 : source();
+                code.push_back(random.branch(rs, rt, distance, likely));
             }
-            else
-                code.push_back(plain());
+            code.push_back(plain());
         };
         while (code.size() < first + 60)
         {
-            if (below(6) != 0)
-            {
+            if (!random.chance(6))
                 item();
-                continue;
-            }
-            // Every way back uses up an iteration in its delay slot.
-            code.push_back(ADDIU(counter, 0, static_cast<int16_t>(1 + below(4))));
-            const auto start = static_cast<int32_t>(code.size());
-            for (auto left = 3 + below(10); left; --left) item();
-            code.push_back(BGTZ(counter, static_cast<int16_t>(start - static_cast<int32_t>(code.size()) - 1)));
-            code.push_back(ADDIU(counter, counter, -1));
+            else
+                append_loop(code, counter, static_cast<int16_t>(1 + random.below(4)), [&] {
+                    for (auto left = 3 + random.below(10); left; --left) item();
+                });
         }
         // Forward branches can skip up to here.
         for (int i = 0; i < 8; ++i) code.push_back(plain());
@@ -5446,24 +5582,21 @@ TEST_CASE("x64 dynarec keeps all 64 bits of random mixed-width code", "[dynarec]
 
         // Enters the code again in several places, with registers that aren't words.
         std::vector<uint32_t> entries;
-        for (int i = 0; i < 6; ++i) entries.push_back(base + 4 * (first + below(end - first)));
+        for (int i = 0; i < 6; ++i) entries.push_back(base + 4 * (first + random.below(end - first)));
         entries.push_back(0);
         code.push_back(LW(address, 0, pointer));
         const auto leave = code.size();
         code.push_back(NOP());
         code.push_back(ADDIU(pointer, pointer, 4));
-        for (int i = 0; i < 3; ++i) code.push_back(LD(dest(), static_cast<int16_t>(0x500 + 8 * below(16)), data));
-        code.push_back(ADDIU(counter, 0, 2));
-        code.push_back(JR(address));
-        code.push_back(NOP());
+        for (int i = 0; i < 3; ++i)
+            code.push_back(LD(dest(), static_cast<int16_t>(0x500 + 8 * random.below(16)), data));
+        emit(code, {ADDIU(counter, 0, 2), JR(address), NOP()});
         code[leave] = BEQ(address, 0, static_cast<int16_t>(code.size() - leave - 1));
         // Half of the programs leave writing the registers back to the end of the code.
         if (seed % 4 < 2)
         {
-            for (uint8_t reg = 1; reg <= registers; ++reg)
-                code.push_back(SD(reg, static_cast<int16_t>(0x100 + 8 * reg), data));
-            code.push_back(MFHI(1));
-            code.push_back(SD(1, 0x100, data));
+            save_registers(code, 1, registers, data, 0x100);
+            emit(code, {MFHI(1), SD(1, 0x100, data)});
         }
         append_halt(code, base);
 
@@ -5471,17 +5604,15 @@ TEST_CASE("x64 dynarec keeps all 64 bits of random mixed-width code", "[dynarec]
         tcfg.rdram_check_words = 128;
         // The dynarec doesn't count the annulled delay slot of a likely branch.
         tcfg.check_count_vs_interp = !likely;
-        for (uint8_t reg = 1; reg <= registers; ++reg) tcfg.initial_reg[reg] = random_wide(rng);
-        tcfg.initial_data = {{0x80010000u, {}}, {0x80010400u, entries}, {0x80010500u, {}}};
-        for (int i = 0; i < 32; ++i) push_doubleword(tcfg.initial_data[0].words, random_wide(rng));
-        for (int i = 0; i < 16; ++i) push_doubleword(tcfg.initial_data[2].words, random_wide(rng));
+        for (uint8_t reg = 1; reg <= registers; ++reg) tcfg.initial_reg[reg] = random_wide(random.rng);
+        tcfg.initial_data = {{0x80010000u, random_doublewords(random.rng, 32)}, {0x80010400u, entries},
+            {0x80010500u, random_doublewords(random.rng, 16)}};
 
-        CAPTURE(seed);
         std::vector<ProgramPlacement> programs = {{base, code}};
         if (base != kEntryAddr) programs.push_back({kEntryAddr, {J_OP(base), NOP()}});
         env.verify_equivalent(programs, tcfg);
-
         const auto result = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+
         bool differs = false;
         for (uint8_t reg = 1; reg <= registers; ++reg)
         {
@@ -5508,49 +5639,34 @@ TEST_CASE("x64 dynarec checks the registers when entering code that relies on wo
     const int variant = GENERATE(0, 1, 2);
     CAPTURE(variant);
 
-    // $1-$3 get compared, $4-$6 are the arguments, and $10-$17 and $31 are the results.
-    using Branch = uint32_t (*)(int16_t);
-    std::vector<Branch> branches;
-    if (variant == 0)
-        branches = {[](int16_t o) { return BEQ(1, 2, o); }, [](int16_t o) { return BNE(1, 2, o); },
-            [](int16_t o) { return BEQ(2, 3, o); }, [](int16_t o) { return BNE(1, 0, o); },
-            [](int16_t o) { return BEQ(0, 3, o); }, [](int16_t o) { return BLEZ(1, o); },
-            [](int16_t o) { return BGTZ(1, o); }, [](int16_t o) { return BLTZ(1, o); },
-            [](int16_t o) { return BGEZ(1, o); }, [](int16_t o) { return BLTZ(2, o); },
-            [](int16_t o) { return BGTZ(3, o); }, [](int16_t o) { return BLEZ(2, o); },
-            [](int16_t o) { return BGEZ(3, o); }};
-    else if (variant == 1)
-        branches = {[](int16_t o) { return BEQL(1, 2, o); }, [](int16_t o) { return BNEL(1, 2, o); },
-            [](int16_t o) { return BEQL(2, 3, o); }, [](int16_t o) { return BNEL(3, 0, o); },
-            [](int16_t o) { return BLEZL(1, o); }, [](int16_t o) { return BGTZL(1, o); },
-            [](int16_t o) { return BLTZL(1, o); }, [](int16_t o) { return BGEZL(1, o); },
-            [](int16_t o) { return BLTZL(2, o); }, [](int16_t o) { return BGTZL(2, o); },
-            [](int16_t o) { return BLEZL(3, o); }, [](int16_t o) { return BGEZL(3, o); }};
-    else
-        branches = {[](int16_t o) { return BLTZAL(1, o); }, [](int16_t o) { return BGEZAL(1, o); },
-            [](int16_t o) { return BLTZALL(2, o); }, [](int16_t o) { return BGEZALL(2, o); },
-            [](int16_t o) { return BLTZAL(3, o); }, [](int16_t o) { return BGEZAL(3, o); }};
+    // $1-$3 get compared, $4-$6 are the arguments, and $10-$17 and $31 are the results. Every branch skips one
+    // instruction if taken.
+    const std::array<std::vector<uint32_t>, 3> kinds{{
+        {BEQ(1, 2, 2), BNE(1, 2, 2), BEQ(2, 3, 2), BNE(1, 0, 2), BEQ(0, 3, 2), BLEZ(1, 2), BGTZ(1, 2), BLTZ(1, 2),
+            BGEZ(1, 2), BLTZ(2, 2), BGTZ(3, 2), BLEZ(2, 2), BGEZ(3, 2)},
+        {BEQL(1, 2, 2), BNEL(1, 2, 2), BEQL(2, 3, 2), BNEL(3, 0, 2), BLEZL(1, 2), BGTZL(1, 2), BLTZL(1, 2), BGEZL(1, 2),
+            BLTZL(2, 2), BGTZL(2, 2), BLEZL(3, 2), BGEZL(3, 2)},
+        {BLTZAL(1, 2), BGEZAL(1, 2), BLTZALL(2, 2), BGEZALL(2, 2), BLTZAL(3, 2), BGEZAL(3, 2)},
+    }};
+    const auto &branches = kinds[static_cast<size_t>(variant)];
 
     const auto make_words = std::array{ADDU(1, 4, 0), ADDU(2, 0, 5), ADDIU(3, 6, 0)};
     std::vector<uint32_t> callee(make_words.begin(), make_words.end());
     const std::array compares{SLT(13, 1, 2), SLTU(13, 2, 1), SLTI(13, 1, 0), SLTIU(13, 3, 1), SLT(13, 3, 0),
         AND(13, 1, 2), OR(13, 1, 3), XOR(13, 2, 3), NOR(13, 1, 2), ANDI(13, 1, 0xFFFF), ORI(13, 2, 0), XORI(13, 3, 1),
         SLTU(13, 0, 1), XOR(13, 1, 2)};
-    for (size_t i = 0; i < compares.size(); ++i)
-    {
-        // Results of earlier comparisons stay visible.
-        callee.insert(callee.end(), {compares[i], DADDU(12, 12, 12), DADDU(12, 12, 13)});
-    }
+    // Results of earlier comparisons stay visible.
+    for (const auto compare : compares) emit(callee, {compare, DADDU(12, 12, 12), DADDU(12, 12, 13)});
     for (size_t i = 0; i < branches.size(); ++i)
     {
         const auto bit = static_cast<uint16_t>(1u << i);
         if (i == branches.size() / 2) callee.insert(callee.end(), make_words.begin(), make_words.end());
-        // Skips one instruction if taken. Likely branches skip their delay slot otherwise.
-        callee.insert(callee.end(), {branches[i](2), ORI(10, 10, bit), ORI(11, 11, bit)});
+        // Likely branches skip their delay slot if not taken.
+        emit(callee, {branches[i], ORI(10, 10, bit), ORI(11, 11, bit)});
         if (variant == 2) callee.push_back(DADDU(17, 17, 31));
     }
     // Entering at the delay slot of the first one falls through to the second one.
-    callee.insert(callee.end(), {JR(30), NOP(), JR(30), NOP()});
+    emit(callee, {JR(30), NOP(), JR(30), NOP()});
     const auto indices = static_cast<uint16_t>(callee.size() - 1);
 
     // What gets compared has the same low halves in some sets, but compares differently.
@@ -5569,11 +5685,9 @@ TEST_CASE("x64 dynarec checks the registers when entering code that relies on wo
     const auto equivalent = [](const Set &set) {
         std::vector<int64_t> values = {0};
         for (const auto value : set) values.push_back(static_cast<int64_t>(value));
-        std::sort(values.begin(), values.end());
-        values.erase(std::unique(values.begin(), values.end()), values.end());
-        const auto rank = [&](int64_t value) {
-            return std::find(values.begin(), values.end(), value) - values.begin();
-        };
+        std::ranges::sort(values);
+        values.erase(std::ranges::unique(values).begin(), values.end());
+        const auto rank = [&](int64_t value) { return std::ranges::find(values, value) - values.begin(); };
         Set result{};
         for (size_t i = 0; i < set.size(); ++i)
             result[i] = static_cast<uint64_t>(rank(static_cast<int64_t>(set[i])) - rank(0));
@@ -5609,29 +5723,27 @@ TEST_CASE("x64 dynarec checks the registers when entering code that relies on wo
             code.push_back(ADDU(31, 0, 0));
         };
         const auto hash = [&] {
-            for (uint8_t reg : {1, 2, 3, 10, 11, 12, 13, 17, 31})
-                code.insert(code.end(), {DADDU(24, 24, 24), DADDU(24, 24, reg)});
+            for (uint8_t reg : {1, 2, 3, 10, 11, 12, 13, 17, 31}) emit(code, {DADDU(24, 24, 24), DADDU(24, 24, reg)});
         };
         // From the start.
         prepare();
         load_constant(code, 27, function);
-        code.insert(code.end(), {JALR(30, 27), NOP()});
+        emit(code, {JALR(30, 27), NOP()});
         hash();
         // From the entry, with JR in the second round.
         prepare();
         if (round == 1)
         {
             load_constant(code, 30, kEntryAddr + 4 * static_cast<uint32_t>(code.size() + 4));
-            code.insert(code.end(), {JR(9), NOP()});
+            emit(code, {JR(9), NOP()});
         }
         else
-            code.insert(code.end(), {JALR(30, 9), NOP()});
+            emit(code, {JALR(30, 9), NOP()});
         hash();
-        code.insert(code.end(), {SD(24, 0, 25), ADDIU(25, 25, 8), ADDIU(9, 9, 4), ADDIU(22, 22, -1)});
-        code.push_back(BGTZ(22, static_cast<int16_t>(entry_loop - code.size() - 1)));
-        code.push_back(NOP());
-        code.insert(code.end(), {ADDIU(7, 7, 48), ADDIU(8, 8, -1)});
-        code.push_back(BGTZ(8, static_cast<int16_t>(set_loop - code.size() - 1)));
+        emit(code, {SD(24, 0, 25), ADDIU(25, 25, 8), ADDIU(9, 9, 4), ADDIU(22, 22, -1)});
+        code.push_back(BGTZ(22, offset_to(code, entry_loop)));
+        emit(code, {NOP(), ADDIU(7, 7, 48), ADDIU(8, 8, -1)});
+        code.push_back(BGTZ(8, offset_to(code, set_loop)));
         code.push_back(NOP());
     }
     append_halt(code, kEntryAddr);
@@ -5666,22 +5778,22 @@ TEST_CASE("x64 dynarec uses all bits of memory addresses and jump targets", "[dy
     constexpr uint32_t area = 0x80010000u;
     for (uint32_t seed = 1; seed <= 200; ++seed)
     {
-        std::mt19937 rng(seed);
-        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        CAPTURE(seed);
+        RandomProgram random{seed};
+        auto &code = random.code;
         const bool unaligned = seed % 3 == 0;
         // $1-$6: data, $8: base or target, $9-$11: parts of them, $20: iterations, $25: log of exceptions
-        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(6)); };
+        const auto gpr = [&] { return random.gpr(6); };
 
-        std::vector<uint32_t> code;
         const auto constant = [&](uint8_t rt, uint32_t value) {
             const auto low = static_cast<int16_t>(value);
             code.push_back(LUI(rt, static_cast<uint16_t>((value - static_cast<uint32_t>(low)) >> 16)));
-            code.push_back(below(2) ? ADDIU(rt, rt, low) : DADDIU(rt, rt, low));
+            code.push_back(random.chance(2) ? ADDIU(rt, rt, low) : DADDIU(rt, rt, low));
         };
         // Gets an address into a register, with all kinds of upper halves.
         const auto compute = [&](uint8_t rt, uint32_t value) {
-            const uint32_t part = below(2) ? below(0x20000) : static_cast<uint32_t>(rng());
-            switch (below(7))
+            const uint32_t part = random.chance(2) ? random.below(0x20000) : static_cast<uint32_t>(random.rng());
+            switch (random.below(7))
             {
             case 0:
                 constant(rt, value);
@@ -5699,107 +5811,81 @@ TEST_CASE("x64 dynarec uses all bits of memory addresses and jump targets", "[dy
             case 3:
                 // A 64-bit addition leaves something else in the upper half.
                 constant(rt, value);
-                code.insert(
-                    code.end(), {ORI(11, 0, static_cast<uint16_t>(rng())), DSLL32(11, 11, 0), DADDU(rt, rt, 11)});
+                emit(code, {ORI(11, 0, static_cast<uint16_t>(random.rng())), DSLL32(11, 11, 0), DADDU(rt, rt, 11)});
                 break;
             case 4:
                 // Zero-extended.
                 constant(rt, value);
-                code.insert(code.end(), {DSLL32(rt, rt, 0), DSRL32(rt, rt, 0)});
+                emit(code, {DSLL32(rt, rt, 0), DSRL32(rt, rt, 0)});
                 break;
             case 5:
                 constant(rt, value);
-                code.insert(code.end(), {DSLL32(rt, rt, 0), DSRL32(rt, rt, 0), ADDU(rt, rt, 0)});
+                emit(code, {DSLL32(rt, rt, 0), DSRL32(rt, rt, 0), ADDU(rt, rt, 0)});
                 break;
             default:
-                code.insert(code.end(),
+                emit(code,
                     {LUI(9, static_cast<uint16_t>(value >> 16)), ORI(rt, 9, static_cast<uint16_t>(value & 0xFFFF))});
                 break;
             }
         };
-        // Loads and stores of every size, with their alignments.
-        const auto access = [&](uint8_t base, int16_t offset, uint32_t &size) -> uint32_t {
-            const uint8_t reg = gpr();
-            const auto fpr = static_cast<uint8_t>(below(8));
-            const std::array<std::pair<uint32_t, uint32_t>, 15> ops{
-                {{LB(reg, offset, base), 1}, {LBU(reg, offset, base), 1}, {LH(reg, offset, base), 2},
-                    {LHU(reg, offset, base), 2}, {LW(reg, offset, base), 4}, {LWU(reg, offset, base), 4},
-                    {LD(reg, offset, base), 8}, {SB(reg, offset, base), 1}, {SH(reg, offset, base), 2},
-                    {SW(reg, offset, base), 4}, {SD(reg, offset, base), 8}, {LWC1(fpr, offset, base), 4},
-                    {SWC1(fpr, offset, base), 4}, {LDC1(fpr, offset, base), 8}, {SDC1(fpr, offset, base), 8}}};
-            const auto [op, op_size] = ops[below(ops.size())];
-            size = op_size;
-            return op;
-        };
 
-        code.push_back(ADDIU(20, 0, 3));
-        const auto loop = code.size();
-        for (int i = 0; i < 12; ++i)
-        {
-            const auto offset = static_cast<int16_t>(below(2) ? static_cast<int32_t>(below(256)) - 128 : 8 * below(8));
-            // The offset has to be known for aligning the address.
-            uint32_t size;
-            auto state = rng;
-            (void)access(8, offset, size);
-            const uint32_t misalignment = unaligned && size > 1 && below(4) == 0 ? 1 + below(size - 1) : 0;
-            const uint32_t address = area + 128 + size * below(32) + misalignment;
-            compute(8, address - static_cast<uint32_t>(static_cast<int32_t>(offset)));
-            auto after = rng;
-            rng = state;
-            code.push_back(access(8, offset, size));
-            rng = after;
-            // Another access through the same base, before something changes it.
-            uint32_t second;
-            const uint32_t again = access(8, offset, second);
-            if (below(2) && !misalignment && second <= size) code.push_back(again);
-            const uint8_t reg = gpr();
-            code.push_back(below(2) ? DADDU(reg, reg, 8) : ADDU(reg, gpr(), 8));
-            if (below(3) == 0)
+        append_loop(code, 20, 2, [&] {
+            for (int i = 0; i < 12; ++i)
             {
+                const auto offset = static_cast<int16_t>(
+                    random.chance(2) ? static_cast<int32_t>(random.below(256)) - 128 : 8 * random.below(8));
+                const auto &op = random.one_of(kAlignedOps);
+                const uint8_t rt = op.fpr ? static_cast<uint8_t>(random.below(8)) : gpr();
+                const uint32_t misalignment =
+                    unaligned && op.size > 1 && random.chance(4) ? 1 + random.below(op.size - 1) : 0;
+                const uint32_t address = area + 128 + op.size * random.below(32) + misalignment;
+                compute(8, address - static_cast<uint32_t>(static_cast<int32_t>(offset)));
+                code.push_back(op.encode(rt, offset, 8));
+                // Another access through the same base, before something changes it.
+                const auto &second = random.one_of(kAlignedOps);
+                const uint8_t second_rt = second.fpr ? static_cast<uint8_t>(random.below(8)) : gpr();
+                if (random.chance(2) && !misalignment && second.size <= op.size)
+                    code.push_back(second.encode(second_rt, offset, 8));
+                const uint8_t reg = gpr();
+                code.push_back(random.chance(2) ? DADDU(reg, reg, 8) : ADDU(reg, gpr(), 8));
+                if (!random.chance(3)) continue;
+
                 // A jump to a function, or over the next instruction.
-                const bool call = below(2);
-                const bool link = call || below(2);
+                const bool call = random.chance(2);
+                const bool link = call || random.chance(2);
                 if (call)
-                    compute(8, callee_addr + 8 * below(3));
+                    compute(8, callee_addr + 8 * random.below(3));
                 else
                 {
                     // Computing the target takes a variable number of instructions, so compute it twice.
                     const size_t at = code.size();
-                    const auto state_before = rng;
+                    const auto state = random.rng;
                     compute(8, kEntryAddr);
                     const size_t length = code.size() - at;
                     code.resize(at);
-                    rng = state_before;
+                    random.rng = state;
                     compute(8, kEntryAddr + 4 * static_cast<uint32_t>(at + length + 3));
                 }
-                if (link)
-                    code.push_back(JALR(31, 8));
-                else
-                    code.push_back(JR(8));
+                code.push_back(link ? JALR(31, 8) : JR(8));
                 code.push_back(ADDIU(2, 2, 1));
                 if (!call) code.push_back(ADDIU(3, 3, 100));
                 if (link) code.push_back(DADDU(4, 4, 31));
             }
-        }
-        code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
-        code.push_back(ADDIU(20, 20, -1));
+        });
         append_halt(code, kEntryAddr);
 
         const std::vector<uint32_t> callee = {
             ADDIU(5, 5, 1), NOP(), ADDIU(5, 5, 16), NOP(), ADDIU(5, 5, 256), SW(5, 0x200, 12), JR(31), DADDU(6, 6, 31)};
         // Logs what happened and continues behind the instruction.
         const std::vector<uint32_t> handler = {MFC0(27, 8), DADDU(25, 25, 25), DADDU(25, 25, 27), MFC0(27, 13),
-            DADDU(25, 25, 27), MFC0(27, 14), ADDIU(27, 27, 4), MTC0(27, 14), kERET, NOP()};
+            DADDU(25, 25, 27), MFC0(27, 14), ADDIU(27, 27, 4), MTC0(27, 14), ERET, NOP()};
 
         DynarecTestConfig tcfg;
         tcfg.fast_memory = seed % 4 != 1;
         tcfg.rdram_check_words = 192;
-        for (uint8_t reg = 1; reg <= 6; ++reg) tcfg.initial_reg[reg] = random_wide(rng);
+        for (uint8_t reg = 1; reg <= 6; ++reg) tcfg.initial_reg[reg] = random_wide(random.rng);
         tcfg.initial_reg[12] = static_cast<int32_t>(area);
-        tcfg.initial_data = {{area, std::vector<uint32_t>(128)}};
-        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(rng());
-
-        CAPTURE(seed);
+        tcfg.initial_data = {{area, random_words(random.rng, 128)}};
         env.verify_equivalent({{kEntryAddr, code}, {callee_addr, callee}, {kExceptionVector, handler}}, tcfg);
     }
 }
@@ -5809,53 +5895,47 @@ TEST_CASE("x64 dynarec keeps loop registers correct when they stop being words",
     CoreTestEnv env;
     for (uint32_t seed = 1; seed <= 400; ++seed)
     {
-        std::mt19937 rng(seed);
-        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        RandomProgram random{seed};
+        auto &code = random.code;
         const bool likely = seed % 2 != 0;
         // $1-$5 change between words and other values, $6 collects them, and $20-$21 count the iterations.
         const uint8_t registers = seed % 3 == 0 ? 2 : 5;
-        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(registers)); };
+        const auto gpr = [&] { return random.gpr(registers); };
         // Mostly works on one register, so that it often changes its kind within an iteration.
         const uint8_t main = gpr();
-        const auto dest = [&] { return below(2) ? main : gpr(); };
-        const auto change = [&]() -> uint32_t {
+        const auto dest = [&] { return random.chance(2) ? main : gpr(); };
+        const auto change = [&] {
             const uint8_t rd = dest();
-            const uint8_t rs = below(2) ? rd : gpr();
-            const auto sa = static_cast<uint8_t>(below(32));
-            const std::array ops{// Stop being words.
+            const uint8_t rs = random.chance(2) ? rd : gpr();
+            const auto sa = static_cast<uint8_t>(random.below(32));
+            return random.one_of({// Stop being words.
                 DADDU(rd, rs, gpr()), DADDIU(rd, rs, 0x7FFF), DSLL(rd, rs, sa), DSLL32(rd, rs, sa), DSRL32(rd, rs, 0),
-                LD(rd, static_cast<int16_t>(8 * below(8)), 28),
+                LD(rd, static_cast<int16_t>(8 * random.below(8)), 28),
                 // Become words.
                 ADDU(rd, rs, gpr()), ADDU(rd, rs, 0), SLL(rd, rs, 0), SRA(rd, rs, sa), DSRA32(rd, rs, sa),
-                LW(rd, static_cast<int16_t>(4 * below(16)), 28), ADDIU(rd, rs, static_cast<int16_t>(below(5) - 2)),
+                LW(rd, static_cast<int16_t>(4 * random.below(16)), 28),
+                ADDIU(rd, rs, static_cast<int16_t>(random.below(5) - 2)),
                 // Either.
-                OR(rd, rs, gpr()), XOR(rd, rs, gpr()), AND(rd, rs, gpr())};
-            return ops[below(ops.size())];
+                OR(rd, rs, gpr()), XOR(rd, rs, gpr()), AND(rd, rs, gpr())});
         };
-        std::vector<uint32_t> code = {LUI(28, 0x8001)};
+        code = {LUI(28, 0x8001)};
         const auto compare = [&] {
             const uint8_t rs = dest();
-            const uint8_t rt = below(4) == 0 ? 0 : gpr();
-            switch (below(3))
+            const uint8_t rt = random.chance(4) ? 0 : gpr();
+            if (random.chance(3))
             {
-            case 0:
-                code.push_back(below(2) ? SLT(7, rs, rt) : SLTU(7, rs, rt));
-                code.insert(code.end(), {DADDU(6, 6, 6), DADDU(6, 6, 7)});
-                break;
-            default: {
-                // Skips the change behind the delay slot if taken.
-                const std::array ops{
-                    BEQ(rs, rt, 2), BNE(rs, rt, 2), BLTZ(rs, 2), BGTZ(rs, 2), BEQL(rs, rt, 2), BNEL(rs, rt, 2)};
-                code.push_back(ops[below(likely ? ops.size() : 4)]);
-                code.push_back(below(2) ? DADDIU(6, 6, 1) : change());
-                code.push_back(DADDU(6, 6, rs));
-                break;
+                code.push_back(random.chance(2) ? SLT(7, rs, rt) : SLTU(7, rs, rt));
+                emit(code, {DADDU(6, 6, 6), DADDU(6, 6, 7)});
+                return;
             }
-            }
+            // Skips the change behind the delay slot if taken.
+            code.push_back(random.branch(rs, rt, 2, likely));
+            code.push_back(random.chance(2) ? DADDIU(6, 6, 1) : change());
+            code.push_back(DADDU(6, 6, rs));
         };
         const auto body = [&](uint32_t length) {
             for (uint32_t i = 0; i < length; ++i)
-                if (below(3) == 0)
+                if (random.chance(3))
                     compare();
                 else
                     code.push_back(change());
@@ -5863,42 +5943,41 @@ TEST_CASE("x64 dynarec keeps loop registers correct when they stop being words",
 
         // The registers are words when the loop is entered, apart from the ones that it compares against.
         for (uint8_t reg = 1; reg <= registers; ++reg)
-            if (below(3) != 0) code.push_back(below(2) ? ADDU(reg, reg, 0) : SLL(reg, reg, 0));
-        code.push_back(ADDIU(20, 0, static_cast<int16_t>(2 + below(4))));
-        code.push_back(ADDIU(21, 0, static_cast<int16_t>(below(4))));
+            if (!random.chance(3)) code.push_back(random.chance(2) ? ADDU(reg, reg, 0) : SLL(reg, reg, 0));
+        code.push_back(ADDIU(20, 0, static_cast<int16_t>(2 + random.below(4))));
+        code.push_back(ADDIU(21, 0, static_cast<int16_t>(random.below(4))));
         const auto into = code.size();
-        code.insert(code.end(), {NOP(), NOP()});
+        emit(code, {NOP(), NOP()});
         const auto outer = code.size();
-        body(1 + below(4));
+        body(1 + random.below(4));
         const auto middle = code.size();
-        body(1 + below(4));
-        code.push_back(ADDIU(21, 0, static_cast<int16_t>(1 + below(3))));
+        body(1 + random.below(4));
+        code.push_back(ADDIU(21, 0, static_cast<int16_t>(1 + random.below(3))));
         const auto inner = code.size();
-        body(1 + below(3));
+        body(1 + random.below(3));
         const auto inner_middle = code.size();
-        body(1 + below(3));
-        code.push_back(BGTZ(21, static_cast<int16_t>(inner - code.size() - 1)));
+        body(1 + random.below(3));
+        code.push_back(BGTZ(21, offset_to(code, inner)));
         code.push_back(ADDIU(21, 21, -1));
-        body(below(3));
+        body(random.below(3));
         compare();
-        code.push_back(BGTZ(20, static_cast<int16_t>(outer - code.size() - 1)));
+        code.push_back(BGTZ(20, offset_to(code, outer)));
         code.push_back(ADDIU(20, 20, -1));
         // Branches into the middle of one of the loops, depending on $9.
-        const size_t targets[] = {middle, inner_middle};
-        code[into] = BNE(9, 0, static_cast<int16_t>(targets[seed / 2 % 2] - into - 1));
-        for (uint8_t reg = 1; reg <= registers; ++reg)
-            code.push_back(SD(reg, static_cast<int16_t>(0x100 + 8 * reg), 28));
+        const size_t target = seed / 2 % 2 ? inner_middle : middle;
+        code[into] = BNE(9, 0, static_cast<int16_t>(target - into - 1));
+        save_registers(code, 1, registers, 28, 0x100);
         append_halt(code, kEntryAddr);
 
         DynarecTestConfig tcfg;
         tcfg.check_count_vs_interp = !likely;
         tcfg.rdram_check_words = 96;
-        tcfg.initial_data = {{0x80010000u, {}}};
         // Low halves are often equal to the ones of other values.
         const auto value = [&]() -> int64_t {
-            if (below(2)) return random_wide(rng);
-            return static_cast<int64_t>((static_cast<uint64_t>(below(3)) << 32) | below(3));
+            if (random.chance(2)) return random_wide(random.rng);
+            return static_cast<int64_t>((static_cast<uint64_t>(random.below(3)) << 32) | random.below(3));
         };
+        tcfg.initial_data = {{0x80010000u, {}}};
         for (int i = 0; i < 8; ++i) push_doubleword(tcfg.initial_data[0].words, value());
         for (uint8_t reg = 1; reg <= registers; ++reg) tcfg.initial_reg[reg] = value();
         for (int entry = 0; entry < 2; ++entry)
@@ -5915,6 +5994,7 @@ TEST_CASE("x64 dynarec checks the registers that words get derived from", "[dyna
     CoreTestEnv env;
     constexpr uint32_t function = 0x80020000u;
     constexpr uint32_t data = 0x80010000u;
+    constexpr uint32_t output = 0x80030000u;
     // $1 and $2 always are words, unless the code gets entered behind the loads.
     const std::vector<std::vector<uint32_t>> derivations = {
         {OR(3, 1, 2)},
@@ -5937,23 +6017,21 @@ TEST_CASE("x64 dynarec checks the registers that words get derived from", "[dyna
         std::vector<uint32_t> callee = {LW(1, 0, 25), LW(2, 4, 25)};
         callee.insert(callee.end(), derivations[i].begin(), derivations[i].end());
         // Comparing with the result of a 32-bit instruction makes this rely on words.
-        callee.insert(callee.end(), {ADDU(6, 7, 8), SLT(10, 3, 6), SLTU(11, 6, 3), XOR(12, 3, 6), JR(31), NOP()});
+        emit(callee, {ADDU(6, 7, 8), SLT(10, 3, 6), SLTU(11, 6, 3), XOR(12, 3, 6), JR(31), NOP()});
         const auto entries = static_cast<uint32_t>(callee.size() - 2);
 
         std::vector<uint32_t> code;
         load_constant(code, 25, data);
-        load_constant(code, 24, 0x80030000u);
+        load_constant(code, 24, output);
         for (int round = 0; round < 2; ++round)
         {
             for (uint32_t entry = 0; entry < entries; ++entry)
             {
-                for (const uint8_t reg : {1, 2, 3, 4, 5, 6, 7, 8})
-                    code.push_back(LD(reg, static_cast<int16_t>(8 * reg), 25));
-                code.insert(code.end(), {MTLO(3), MTHI(4)});
+                for (uint8_t reg = 1; reg <= 8; ++reg) code.push_back(LD(reg, static_cast<int16_t>(8 * reg), 25));
+                emit(code, {MTLO(3), MTHI(4)});
                 load_constant(code, 27, function + entry * 4);
-                code.insert(code.end(), {JALR(31, 27), NOP()});
-                for (const uint8_t reg : {3, 6, 10, 11, 12})
-                    code.insert(code.end(), {SD(reg, 0, 24), ADDIU(24, 24, 8)});
+                emit(code, {JALR(31, 27), NOP()});
+                for (const uint8_t reg : {3, 6, 10, 11, 12}) emit(code, {SD(reg, 0, 24), ADDIU(24, 24, 8)});
             }
         }
         append_halt(code, kEntryAddr);
@@ -5963,7 +6041,7 @@ TEST_CASE("x64 dynarec checks the registers that words get derived from", "[dyna
                  uint64_t{0x7FFFFFFF00000001}, uint64_t{0x200000000}, uint64_t{0x3FFFFFFFF}, uint64_t{1}, uint64_t{2}})
             push_doubleword(values.words, static_cast<int64_t>(value));
         DynarecTestConfig tcfg;
-        tcfg.rdram_check_base = 0x80030000u;
+        tcfg.rdram_check_base = output;
         tcfg.rdram_check_words = 2 * entries * 5 * 2;
         env.verify_equivalent({{kEntryAddr, code}, {function, callee}, values}, tcfg);
     }
@@ -5973,7 +6051,6 @@ TEST_CASE("x64 dynarec reports exceptions in delay slots of branches that rely o
 {
     CoreTestEnv env;
     constexpr uint32_t function = 0x80002000u;
-    constexpr uint32_t vector = 0x80000180u;
     const uint32_t slot = GENERATE(as<uint32_t>{}, ADD(10, 18, 19), LW(10, 0, 18));
     const uint32_t branch = GENERATE(as<uint32_t>{}, BNE(1, 2, 4), BNEL(1, 2, 4));
     CAPTURE(slot, branch);
@@ -5983,20 +6060,21 @@ TEST_CASE("x64 dynarec reports exceptions in delay slots of branches that rely o
     std::vector<uint32_t> code = {LUI(16, 0x8001), LUI(18, 0x8001)};
     load_constant(code, 27, function);
     // Compiles everything first, without raising an exception.
-    code.insert(code.end(), {JALR(31, 27), ADDU(19, 0, 0), JALR(31, 27), NOP()});
+    emit(code, {JALR(31, 27), ADDU(19, 0, 0), JALR(31, 27), NOP()});
     // Only differ in their upper halves.
-    code.insert(code.end(), {LUI(18, 0x8001), ORI(18, 18, 1), ADDU(19, 18, 0), DADDU(1, 21, 0), DADDU(2, 22, 0)});
-    code.insert(code.end(), {ADDIU(27, 27, 8), JR(27), NOP()});
+    emit(code, {LUI(18, 0x8001), ORI(18, 18, 1), ADDU(19, 18, 0), DADDU(1, 21, 0), DADDU(2, 22, 0)});
+    emit(code, {ADDIU(27, 27, 8), JR(27), NOP()});
     append_halt(code, kEntryAddr);
     std::vector<uint32_t> handler = {MFC0(20, 13), MFC0(21, 14), SW(20, 0, 16), SW(21, 4, 16)};
-    append_halt(handler, vector);
+    append_halt(handler, kExceptionVector);
 
     DynarecTestConfig tcfg;
     tcfg.initial_reg[5] = 1;
     tcfg.initial_reg[21] = 0x100000001;
     tcfg.initial_reg[22] = 1;
     tcfg.rdram_check_words = 8;
-    const std::vector<ProgramPlacement> programs = {{kEntryAddr, code}, {function, callee}, {vector, handler}};
+    const std::vector<ProgramPlacement> programs = {
+        {kEntryAddr, code}, {function, callee}, {kExceptionVector, handler}};
     env.verify_equivalent(programs, tcfg);
     const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
     CHECK((dyna.rdram_slice[0] & 0x80000000u) != 0);
@@ -6038,11 +6116,11 @@ TEST_CASE("x64 dynarec checks registers when a loop loses its words one by one",
     const auto loop = code.size();
     for (int i = 0; i < count; ++i) code.push_back(OR(reg(i), reg(i + 1), 0));
     // The first subtraction already leaves the range of words.
-    code.insert(code.end(), {DADDIU(reg(count), reg(count), -1), ADDIU(20, 20, 1)});
+    emit(code, {DADDIU(reg(count), reg(count), -1), ADDIU(20, 20, 1)});
     // At some point, only the upper halves are different.
-    code.insert(code.end(), {BEQ(reg(0), 20, 3), NOP()});
-    code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
-    code.insert(code.end(), {NOP(), LUI(25, 0x8001), SD(20, 0, 25)});
+    emit(code, {BEQ(reg(0), 20, 3), NOP()});
+    code.push_back(BGTZ(20, offset_to(code, loop)));
+    emit(code, {NOP(), LUI(25, 0x8001), SD(20, 0, 25)});
     append_halt(code, kEntryAddr);
 
     DynarecTestConfig tcfg;
@@ -6058,100 +6136,94 @@ TEST_CASE("x64 dynarec keeps words across function calls, exceptions and invalid
     constexpr std::array<uint32_t, 2> functions{0x80004000u, 0x80005000u};
     for (uint32_t seed = 1; seed <= 300; ++seed)
     {
-        std::mt19937 rng(seed);
-        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        CAPTURE(seed);
+        RandomProgram random{seed};
+        auto &code = random.code;
         // The cached interpreter doesn't notice changes to the code that it's running.
         const bool patches = seed % 2 != 0;
         const bool interrupts = seed % 4 < 2;
         // $1-$8: data, $20: iterations, $25: log of exceptions, $28: data address, $29: new code
-        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(8)); };
-        const auto word_op = [&]() -> uint32_t {
-            const uint8_t rd = gpr(), rs = below(2) ? rd : gpr(), rt = gpr();
-            const std::array ops{ADDU(rd, rs, rt), SUBU(rd, rs, rt), ADDIU(rd, rs, static_cast<int16_t>(rng())),
-                SLL(rd, rs, static_cast<uint8_t>(below(32))), SRA(rd, rs, static_cast<uint8_t>(below(32))),
-                ADDU(rd, rs, 0), LUI(rd, static_cast<uint16_t>(rng())),
-                LW(rd, static_cast<int16_t>(4 * below(16)), 28)};
-            return ops[below(ops.size())];
+        const auto gpr = [&] { return random.gpr(8); };
+        const auto word_op = [&] {
+            const uint8_t rd = gpr(), rs = random.chance(2) ? rd : gpr(), rt = gpr();
+            return random.one_of({ADDU(rd, rs, rt), SUBU(rd, rs, rt), ADDIU(rd, rs, random.imm()),
+                SLL(rd, rs, static_cast<uint8_t>(random.below(32))),
+                SRA(rd, rs, static_cast<uint8_t>(random.below(32))), ADDU(rd, rs, 0),
+                LUI(rd, static_cast<uint16_t>(random.rng())), LW(rd, static_cast<int16_t>(4 * random.below(16)), 28)});
         };
-        const auto other_op = [&]() -> uint32_t {
-            const uint8_t rd = gpr(), rs = below(2) ? rd : gpr(), rt = gpr();
-            const std::array ops{SLT(rd, rs, rt), SLTU(rd, rs, rt), XOR(rd, rs, rt), OR(rd, rs, rt), AND(rd, rs, rt),
-                NOR(rd, rs, rt), DADDU(rd, rs, rt), DSLL32(rd, rs, 0), SD(rs, static_cast<int16_t>(8 * below(8)), 28),
-                LD(rd, static_cast<int16_t>(8 * below(8)), 28)};
-            return ops[below(ops.size())];
+        const auto other_op = [&] {
+            const uint8_t rd = gpr(), rs = random.chance(2) ? rd : gpr(), rt = gpr();
+            return random.one_of(
+                {SLT(rd, rs, rt), SLTU(rd, rs, rt), XOR(rd, rs, rt), OR(rd, rs, rt), AND(rd, rs, rt), NOR(rd, rs, rt),
+                    DADDU(rd, rs, rt), DSLL32(rd, rs, 0), SD(rs, static_cast<int16_t>(8 * random.below(8)), 28),
+                    LD(rd, static_cast<int16_t>(8 * random.below(8)), 28)});
         };
-        // Instructions that compiled code leaves to the interpreter.
-        const auto interpreted = [&]() -> uint32_t {
+        // Instructions that compiled code leaves to the interpreter, among them the traps, the unaligned doubleword
+        // accesses, and SYSCALL.
+        const auto interpreted = [&] {
             const uint8_t rs = gpr(), rt = gpr();
-            const auto offset = static_cast<int16_t>(below(56));
-            const std::array ops{mips_r(0, rs, rt, 0, 0, 0x1C), mips_r(0, rs, rt, 0, 0, 0x1E), MFLO(rt), MFHI(rt),
-                mips_r(0, rs, rt, 0, 0, 0x30), mips_r(0, rs, rt, 0, 0, 0x32), mips_r(0, rs, rt, 0, 0, 0x34),
-                mips_r(0, rs, rt, 0, 0, 0x36), mips_i(1, rs, 0x0A, 0), mips_i(0x22, 28, rt, offset),
-                mips_i(0x26, 28, rt, offset), mips_i(0x1A, 28, rt, offset), mips_i(0x1B, 28, rt, offset),
-                mips_i(0x2A, 28, rt, offset), mips_i(0x2E, 28, rt, offset), mips_i(0x2C, 28, rt, offset),
-                mips_r(0, 0, 0, 0, 0, 0x0C)};
-            return ops[below(ops.size())];
+            const auto offset = static_cast<int16_t>(random.below(56));
+            return random.one_of({DMULT(rs, rt), DDIV(rs, rt), MFLO(rt), MFHI(rt), mips_r(0, rs, rt, 0, 0, 0x30),
+                mips_r(0, rs, rt, 0, 0, 0x32), mips_r(0, rs, rt, 0, 0, 0x34), mips_r(0, rs, rt, 0, 0, 0x36),
+                mips_i(1, rs, 0x0A, 0), LWL(rt, offset, 28), LWR(rt, offset, 28), mips_i(0x1A, 28, rt, offset),
+                mips_i(0x1B, 28, rt, offset), SWL(rt, offset, 28), SWR(rt, offset, 28), mips_i(0x2C, 28, rt, offset),
+                mips_r(0, 0, 0, 0, 0, 0x0C)});
         };
 
-        std::vector<uint32_t> code = {LUI(28, 0x8001)};
-        if (interrupts) code.insert(code.end(), {LUI(27, 0x3400), ORI(27, 27, 0x8001), MTC0(27, 12), ADDU(27, 0, 0)});
-        code.push_back(ADDIU(20, 0, 4));
-        const auto loop = code.size();
+        code = {LUI(28, 0x8001)};
+        if (interrupts) emit(code, {LUI(27, 0x3400), ORI(27, 27, 0x8001), MTC0(27, 12), ADDU(27, 0, 0)});
         const auto patch = [&](uint32_t address) {
-            const uint32_t instruction = below(2) ? word_op() : DADDU(gpr(), gpr(), gpr());
+            const uint32_t instruction = random.chance(2) ? word_op() : DADDU(gpr(), gpr(), gpr());
             load_constant(code, 29, instruction);
             load_constant(code, 27, address);
-            code.insert(code.end(), {SW(29, 0, 27), ADDU(27, 0, 0)});
+            emit(code, {SW(29, 0, 27), ADDU(27, 0, 0)});
         };
-        for (int i = 0; i < 30; ++i)
-        {
-            switch (below(12))
+        append_loop(code, 20, 4, [&] {
+            for (int i = 0; i < 30; ++i)
             {
-            case 0:
-                code.push_back(JAL_OP(functions[below(2)]));
-                code.push_back(word_op());
-                break;
-            case 1:
-                code.push_back(interpreted());
-                break;
-            case 2: {
-                const uint8_t rs = gpr(), rt = below(4) == 0 ? 0 : gpr();
-                const std::array ops{BEQ(rs, rt, 2), BNE(rs, rt, 2), BLTZ(rs, 2), BGTZ(rs, 2)};
-                code.insert(code.end(), {ops[below(ops.size())], word_op(), other_op()});
-                break;
-            }
-            case 3:
-                if (patches)
+                switch (random.below(12))
                 {
-                    // Changes the instruction behind the next jump, or one of a function. Like the cached interpreter,
-                    // compiled code doesn't see changes behind a conditional branch of the same page.
-                    if (below(3) == 0)
-                        patch(functions[below(2)] + 4 * below(3));
+                case 0:
+                    code.push_back(JAL_OP(functions[random.below(2)]));
+                    code.push_back(word_op());
+                    break;
+                case 1:
+                    code.push_back(interpreted());
+                    break;
+                case 2: {
+                    const uint8_t rs = gpr(), rt = random.chance(4) ? 0 : gpr();
+                    emit(code, {random.branch(rs, rt, 2, false), word_op(), other_op()});
+                    break;
+                }
+                case 3:
+                    if (!patches) break;
+                    // Changes the instruction behind the next jump, or one of a function. Like the cached
+                    // interpreter, compiled code doesn't see changes behind a conditional branch of the same page.
+                    if (random.chance(3))
+                        patch(functions[random.below(2)] + 4 * random.below(3));
                     else
                     {
-                        const auto at = static_cast<uint32_t>(code.size());
-                        patch(kEntryAddr + 4 * (at + 8));
-                        code.insert(code.end(), {J_OP(kEntryAddr + 4 * (at + 8)), NOP(), word_op()});
+                        const auto next = kEntryAddr + 4 * static_cast<uint32_t>(code.size() + 8);
+                        patch(next);
+                        emit(code, {J_OP(next), NOP(), word_op()});
                     }
+                    break;
+                case 4:
+                    if (interrupts)
+                        emit(code, {MFC0(27, 9), ADDIU(27, 27, static_cast<int16_t>(1 + random.below(30))),
+                                       MTC0(27, 11), ADDU(27, 0, 0)});
+                    break;
+                case 5:
+                case 6:
+                    code.push_back(other_op());
+                    break;
+                default:
+                    code.push_back(word_op());
+                    break;
                 }
-                break;
-            case 4:
-                if (interrupts)
-                    code.insert(code.end(), {MFC0(27, 9), ADDIU(27, 27, static_cast<int16_t>(1 + below(30))),
-                                                MTC0(27, 11), ADDU(27, 0, 0)});
-                break;
-            case 5:
-            case 6:
-                code.push_back(other_op());
-                break;
-            default:
-                code.push_back(word_op());
-                break;
             }
-        }
-        code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
-        code.push_back(ADDIU(20, 20, -1));
-        for (uint8_t reg = 1; reg <= 8; ++reg) code.push_back(SD(reg, static_cast<int16_t>(0x100 + 8 * reg), 28));
+        });
+        save_registers(code, 1, 8, 28, 0x100);
         code.push_back(SD(25, 0x100, 28));
         append_halt(code, kEntryAddr);
         REQUIRE(code.size() < 0x400);
@@ -6165,57 +6237,18 @@ TEST_CASE("x64 dynarec keeps words across function calls, exceptions and invalid
         programs.push_back(
             {kExceptionVector, {MFC0(27, 13), ANDI(27, 27, 0x7C), DADDU(25, 25, 27), BNE(27, 0, 6), NOP(), MFC0(27, 9),
                                    ADDIU(27, 27, 0x4000), MTC0(27, 11), BEQ(0, 0, 4), NOP(), MFC0(27, 14),
-                                   ADDIU(27, 27, 4), MTC0(27, 14), ADDU(27, 0, 0), kERET, NOP()}});
+                                   ADDIU(27, 27, 4), MTC0(27, 14), ADDU(27, 0, 0), ERET, NOP()}});
 
         DynarecTestConfig tcfg;
         tcfg.rdram_check_words = 96;
-        for (uint8_t reg = 1; reg <= 8; ++reg) tcfg.initial_reg[reg] = random_wide(rng);
-        tcfg.initial_data = {{0x80010000u, {}}};
-        for (int i = 0; i < 8; ++i) push_doubleword(tcfg.initial_data[0].words, random_wide(rng));
-
-        CAPTURE(seed);
+        for (uint8_t reg = 1; reg <= 8; ++reg) tcfg.initial_reg[reg] = random_wide(random.rng);
+        tcfg.initial_data = {{0x80010000u, random_doublewords(random.rng, 8)}};
         if (patches)
-        {
-            const auto ref = env.run_once(programs, tcfg, ExecEngine::PureInterp);
-            const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
-            CoreTestEnv::check_snapshots(dyna, ref, false);
-        }
+            env.check_against(ExecEngine::PureInterp, programs, tcfg, false);
         else
             env.verify_equivalent(programs, tcfg);
     }
 }
-
-namespace
-{
-constexpr uint32_t LWL(uint8_t rt, int16_t offset, uint8_t base)
-{
-    return mips_i(0x22, base, rt, static_cast<uint16_t>(offset));
-}
-constexpr uint32_t LWR(uint8_t rt, int16_t offset, uint8_t base)
-{
-    return mips_i(0x26, base, rt, static_cast<uint16_t>(offset));
-}
-constexpr uint32_t SWL(uint8_t rt, int16_t offset, uint8_t base)
-{
-    return mips_i(0x2A, base, rt, static_cast<uint16_t>(offset));
-}
-constexpr uint32_t SWR(uint8_t rt, int16_t offset, uint8_t base)
-{
-    return mips_i(0x2E, base, rt, static_cast<uint16_t>(offset));
-}
-constexpr uint32_t DMULT(uint8_t rs, uint8_t rt)
-{
-    return mips_r(0, rs, rt, 0, 0, 0x1C);
-}
-constexpr uint32_t DDIV(uint8_t rs, uint8_t rt)
-{
-    return mips_r(0, rs, rt, 0, 0, 0x1E);
-}
-constexpr uint32_t DDIVU(uint8_t rs, uint8_t rt)
-{
-    return mips_r(0, rs, rt, 0, 0, 0x1F);
-}
-} // namespace
 
 TEST_CASE("x64 dynarec loads and stores unaligned words", "[dynarec][unaligned]")
 {
@@ -6230,7 +6263,7 @@ TEST_CASE("x64 dynarec loads and stores unaligned words", "[dynarec][unaligned]"
     load_constant(code, 25, 0x80020000u);
     uint32_t results = 0;
     const auto store_result = [&](uint8_t reg) {
-        code.insert(code.end(), {SD(reg, 0, 25), ADDIU(25, 25, 8)});
+        emit(code, {SD(reg, 0, 25), ADDIU(25, 25, 8)});
         ++results;
     };
     for (int16_t i = 0; i < 4; ++i) code.push_back(SW(static_cast<uint8_t>(20 + i), static_cast<int16_t>(4 * i), 16));
@@ -6241,31 +6274,31 @@ TEST_CASE("x64 dynarec loads and stores unaligned words", "[dynarec][unaligned]"
         {
             for (const auto op : {LWL, LWR})
             {
-                code.insert(code.end(), {DADDU(8, reg, 0), op(8, static_cast<int16_t>(4 + offset), 16)});
+                emit(code, {DADDU(8, reg, 0), op(8, static_cast<int16_t>(4 + offset), 16)});
                 store_result(8);
                 // Relies on whether the result is a word.
-                code.insert(code.end(),
+                emit(code,
                     {ADDU(9, reg, 0), op(9, static_cast<int16_t>(4 + offset), 16), SLT(10, 9, 7), DADDU(11, 9, 9)});
                 store_result(10);
                 store_result(11);
             }
             for (const auto op : {SWL, SWR})
             {
-                code.insert(code.end(), {op(reg, static_cast<int16_t>(8 + offset), 16), LW(8, 8, 16)});
+                emit(code, {op(reg, static_cast<int16_t>(8 + offset), 16), LW(8, 8, 16)});
                 store_result(8);
             }
         }
         // The base is the target, and nothing gets loaded.
-        code.insert(code.end(), {ADDIU(8, 16, offset), LWL(8, 4, 8)});
+        emit(code, {ADDIU(8, 16, offset), LWL(8, 4, 8)});
         store_result(8);
-        code.insert(code.end(), {ADDIU(8, 16, offset), LWR(8, 4, 8), LWL(0, offset, 16), LWR(0, offset, 16)});
+        emit(code, {ADDIU(8, 16, offset), LWR(8, 4, 8), LWL(0, offset, 16), LWR(0, offset, 16)});
         store_result(8);
-        code.insert(code.end(), {SWL(0, static_cast<int16_t>(8 + offset), 16), LW(8, 8, 16)});
+        emit(code, {SWL(0, static_cast<int16_t>(8 + offset), 16), LW(8, 8, 16)});
         store_result(8);
         // The usual pair for a whole word.
-        code.insert(code.end(), {LWL(8, offset, 16), LWR(8, static_cast<int16_t>(offset + 3), 16),
-                                    SWL(8, static_cast<int16_t>(4 + offset), 16),
-                                    SWR(8, static_cast<int16_t>(7 + offset), 16), LD(9, 0, 16), LD(10, 8, 16)});
+        emit(code, {LWL(8, offset, 16), LWR(8, static_cast<int16_t>(offset + 3), 16),
+                       SWL(8, static_cast<int16_t>(4 + offset), 16), SWR(8, static_cast<int16_t>(7 + offset), 16),
+                       LD(9, 0, 16), LD(10, 8, 16)});
         for (const uint8_t reg : {8, 9, 10}) store_result(reg);
     }
     append_halt(code, kEntryAddr);
@@ -6294,72 +6327,38 @@ TEST_CASE("x64 dynarec runs random unaligned accesses and 64-bit divisions", "[d
     for (uint32_t seed = 1; seed <= 300; ++seed)
     {
         CAPTURE(seed);
-        std::mt19937 rng(seed);
-        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        RandomProgram random{seed};
+        auto &code = random.code;
         // The more registers there are, the more of them don't fit into host registers.
         const uint32_t count = seed % 2 ? 6 : 18;
-        const auto reg = [&] { return static_cast<uint8_t>(below(count + 1)); };
-        const auto target = [&] { return static_cast<uint8_t>(1 + below(count)); };
-        const auto offset = [&] { return static_cast<int16_t>(static_cast<int32_t>(below(128)) - 64); };
+        const auto reg = [&] { return static_cast<uint8_t>(random.below(count + 1)); };
+        const auto target = [&] { return random.gpr(count); };
+        const auto offset = [&] { return static_cast<int16_t>(static_cast<int32_t>(random.below(128)) - 64); };
         constexpr uint8_t base = 21;
 
-        const auto instruction = [&]() -> uint32_t {
-            switch (below(18))
-            {
-            case 0:
-            case 1:
-                return LWL(reg(), offset(), base);
-            case 2:
-            case 3:
-                return LWR(reg(), offset(), base);
-            case 4:
-            case 5:
-                return SWL(reg(), offset(), base);
-            case 6:
-            case 7:
-                return SWR(reg(), offset(), base);
-            case 8:
-                return DMULT(reg(), reg());
-            case 9:
-                return DDIV(reg(), reg());
-            case 10:
-                return DDIVU(reg(), reg());
-            case 11:
-                return MFLO(target());
-            case 12:
-                return MFHI(target());
-            case 13:
-                return ADDU(target(), reg(), reg());
-            case 14:
-                return DADDU(target(), reg(), reg());
-            case 15:
-                return SLT(target(), reg(), reg());
-            case 16:
-                return LD(target(), static_cast<int16_t>(offset() & ~7), base);
-            default:
-                return DSLL32(target(), reg(), 0);
-            }
+        const auto instruction = [&] {
+            if (random.below(18) < 8) return random.one_of(kUnalignedOps).encode(reg(), offset(), base);
+            return random.one_of(
+                {DMULT(reg(), reg()), DDIV(reg(), reg()), DDIVU(reg(), reg()), MFLO(target()), MFHI(target()),
+                    ADDU(target(), reg(), reg()), DADDU(target(), reg(), reg()), SLT(target(), reg(), reg()),
+                    LD(target(), static_cast<int16_t>(offset() & ~7), base), DSLL32(target(), reg(), 0)});
         };
-        std::vector<uint32_t> code;
-        load_constant(code, base, area + 64 + below(4));
-        // Doublewords need an aligned base.
-        code.push_back(ADDIU(20, 0, 3));
-        const auto loop = code.size();
-        for (int i = 0; i < 60; ++i)
-        {
-            const auto word = instruction();
-            if (word >> 26 == 0x37)
-                code.insert(code.end(), {ORI(22, base, 7), XORI(22, 22, 7), (word & ~(31u << 21)) | (22u << 21)});
-            else if (below(8) == 0)
-                // Something else depends on the instruction in the delay slot, or it gets skipped.
-                code.insert(
-                    code.end(), {below(2) ? BNE(reg(), reg(), 2) : BEQL(reg(), reg(), 2), word, ADDIU(23, 23, 1)});
-            else
-                code.push_back(word);
-        }
-        code.push_back(ADDIU(20, 20, -1));
-        code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
-        code.push_back(NOP());
+        load_constant(code, base, area + 64 + random.below(4));
+        append_loop(code, 20, 2, [&] {
+            for (int i = 0; i < 60; ++i)
+            {
+                const auto word = instruction();
+                // Doublewords need an aligned base.
+                if (word >> 26 == 0x37)
+                    emit(code, {ORI(22, base, 7), XORI(22, 22, 7), (word & ~(31u << 21)) | (22u << 21)});
+                else if (random.chance(8))
+                    // Something else depends on the instruction in the delay slot, or it gets skipped.
+                    emit(code,
+                        {random.chance(2) ? BNE(reg(), reg(), 2) : BEQL(reg(), reg(), 2), word, ADDIU(23, 23, 1)});
+                else
+                    code.push_back(word);
+            }
+        });
         append_halt(code, kEntryAddr);
 
         DynarecTestConfig tcfg;
@@ -6369,10 +6368,9 @@ TEST_CASE("x64 dynarec runs random unaligned accesses and 64-bit divisions", "[d
         for (uint8_t r = 1; r <= count; ++r)
         {
             constexpr std::array<int64_t, 6> special{0, -1, INT64_MIN, 1, INT32_MIN, 0xFFFFFFFF};
-            tcfg.initial_reg[r] = below(2) ? special[below(special.size())] : random_wide(rng);
+            tcfg.initial_reg[r] = random.chance(2) ? special[random.below(special.size())] : random_wide(random.rng);
         }
-        tcfg.initial_data = {{area, std::vector<uint32_t>(64)}};
-        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(rng());
+        tcfg.initial_data = {{area, random_words(random.rng, 64)}};
         tcfg.rdram_check_words = 64;
         env.verify_equivalent({{kEntryAddr, code}}, tcfg);
     }
@@ -6389,8 +6387,7 @@ TEST_CASE("x64 dynarec divides and multiplies doublewords like the interpreter",
         for (uint8_t rt = 0; rt < values.size(); ++rt)
         {
             for (const auto op : {DMULT, DDIV, DDIVU})
-                code.insert(
-                    code.end(), {op(rs, rt), MFLO(10), MFHI(11), SD(10, 0, 25), SD(11, 8, 25), ADDIU(25, 25, 16)});
+                emit(code, {op(rs, rt), MFLO(10), MFHI(11), SD(10, 0, 25), SD(11, 8, 25), ADDIU(25, 25, 16)});
         }
     }
     append_halt(code, kEntryAddr);
@@ -6410,7 +6407,7 @@ TEST_CASE("x64 dynarec raises TLB exceptions for unaligned accesses", "[dynarec]
     // Isn't mapped.
     std::vector<uint32_t> code = {LUI(17, 0x0123), LUI(16, 0x8001), ADDU(10, 9, 9)};
     if (in_delay_slot) code.push_back(BEQ(0, 0, 2));
-    code.insert(code.end(), {access, ADDIU(12, 12, 1), DADDU(10, 10, 8), SD(8, 0, 16), SD(10, 8, 16)});
+    emit(code, {access, ADDIU(12, 12, 1), DADDU(10, 10, 8), SD(8, 0, 16), SD(10, 8, 16)});
     append_halt(code, kEntryAddr);
     // Logs the exception and its state, and leaves.
     std::vector<uint32_t> handler = {LUI(16, 0x8001), SD(8, 16, 16), SD(9, 24, 16), SD(10, 32, 16), MFC0(20, 13),
@@ -6444,8 +6441,8 @@ TEST_CASE("x64 dynarec notices unaligned stores into code", "[dynarec][unaligned
     std::vector<uint32_t> code;
     load_constant(code, 17, (function | alias) + 4);
     load_constant(code, 9, 0x24242424u);
-    code.insert(code.end(), {JAL_OP(function), NOP(), JAL_OP(function), NOP()});
-    code.insert(code.end(), {store(9, offset, 17), JAL_OP(function), NOP(), JAL_OP(function), NOP()});
+    emit(code, {JAL_OP(function), NOP(), JAL_OP(function), NOP()});
+    emit(code, {store(9, offset, 17), JAL_OP(function), NOP(), JAL_OP(function), NOP()});
     append_halt(code, kEntryAddr);
     const std::vector<uint32_t> callee = {ADDIU(8, 8, 1), ADDIU(12, 12, 0x0202), JR(31), NOP()};
     DynarecTestConfig tcfg;
@@ -6492,7 +6489,7 @@ std::vector<uint32_t> make_mapped_loop(const std::vector<uint32_t> &accesses)
     const size_t padding = accesses.size() > 1 ? 20 : 0;
     code.insert(code.end(), padding, NOP());
     const auto length = static_cast<int16_t>(accesses.size() + padding);
-    code.insert(code.end(), {ADDIU(20, 20, -1), BGTZ(20, static_cast<int16_t>(-length - 2)), ADDIU(9, 9, 0x101)});
+    emit(code, {ADDIU(20, 20, -1), BGTZ(20, static_cast<int16_t>(-length - 2)), ADDIU(9, 9, 0x101)});
     append_halt(code, kEntryAddr);
     return code;
 }
@@ -6526,8 +6523,8 @@ TEST_CASE("x64 dynarec accesses mapped memory directly", "[dynarec][mapped]")
     tcfg.rdram_check_words = 0x400;
     tcfg.initial_reg[8] = 0x123456789ABCDEF0;
     tcfg.initial_reg[9] = 0x7FFFFFF012345678;
-    tcfg.prepare = [writable] {
-        Core::TLB::map_tlb_pages(0x00400000, 0x00400FFF, 0x00010000, writable);
+    tcfg.prepare = [map = map_page(0x00400000, 0x00010000, writable)] {
+        map();
         count_all_mapped_calls<0x40>();
         g_mapped_calls = 0;
     };
@@ -6556,9 +6553,9 @@ TEST_CASE("x64 dynarec lets handlers access everything that isn't mapped to RDRA
     tcfg.check_pure_interp = physical != 0x04000000u;
     tcfg.rdram_check_base = 0x807FF000u;
     tcfg.rdram_check_words = 0x400;
-    tcfg.prepare = [=] {
+    tcfg.prepare = [map = map_page(0x00400000, physical)] {
         std::fill_n(Core::R4300::g_state.rdram + 0x7FF000 / 4, 0x400, 0x11111111u);
-        Core::TLB::map_tlb_pages(0x00400000, 0x00400FFF, physical, true);
+        map();
     };
     env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
@@ -6566,25 +6563,11 @@ TEST_CASE("x64 dynarec lets handlers access everything that isn't mapped to RDRA
 TEST_CASE("x64 dynarec keeps GoldenEye's fixed mapping", "[dynarec][mapped]")
 {
     CoreTestEnv env;
-    auto &rom_state = Core::R4300::g_state.rom;
-    struct RestoreROM
-    {
-        decltype(Core::R4300::g_state.rom.data) data = Core::R4300::g_state.rom.data;
-        size_t size = Core::R4300::g_state.rom.size;
-        uint32_t crc = Core::R4300::g_state.rom.header.CRC1;
-        ~RestoreROM()
-        {
-            Core::R4300::g_state.rom.data = data;
-            Core::R4300::g_state.rom.size = size;
-            Core::R4300::g_state.rom.header.CRC1 = crc;
-        }
-    } restore;
     std::vector<uint32_t> rom(0x40000 / 4);
     for (uint32_t i = 0; i < rom.size(); ++i) rom[i] = 0xAB000000u | i;
-    rom_state.data = reinterpret_cast<decltype(rom_state.data)>(rom.data());
-    rom_state.size = rom.size() * 4;
+    const ScopedRom scoped_rom{rom};
     const bool goldeneye = GENERATE(true, false);
-    rom_state.header.CRC1 = goldeneye ? std::byteswap(0xDCBC50D1u) : 0;
+    Core::R4300::g_state.rom.header.CRC1 = goldeneye ? std::byteswap(0xDCBC50D1u) : 0;
 
     // One access on its own, one that's checked together with others, and one right in front of the mapping.
     std::vector<uint32_t> code = {LUI(16, 0x7F00), ADDIU(20, 0, 6), LW(8, 0, 16), ADDU(10, 10, 8), LW(11, 16, 16),
@@ -6604,19 +6587,15 @@ TEST_CASE("x64 dynarec keeps GoldenEye's fixed mapping", "[dynarec][mapped]")
 
 TEST_CASE("x64 dynarec runs random accesses to mapped memory", "[dynarec][mapped][random]")
 {
-    constexpr auto MTC0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
-    constexpr uint32_t TLBWI = 0x42000002;
-    constexpr uint32_t ERET = 0x42000018;
     CoreTestEnv env;
     const auto first_seed = GENERATE(range(0u, 300u, 50u));
     for (uint32_t seed = first_seed; seed < first_seed + 50; ++seed)
     {
         CAPTURE(seed);
-        std::mt19937 rng(seed);
-        const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
+        RandomProgram random{seed};
+        auto &code = random.code;
         // $at to $t0
-        const auto reg = [&] { return static_cast<uint8_t>(1 + pick(8)); };
-        const auto fpr = [&] { return static_cast<uint8_t>(pick(4) * 2); };
+        const auto reg = [&] { return random.gpr(8); };
         constexpr uint8_t first_base = 16;
         constexpr uint32_t base_count = 4;
         constexpr uint8_t scratch = 24;
@@ -6625,89 +6604,45 @@ TEST_CASE("x64 dynarec runs random accesses to mapped memory", "[dynarec][mapped
 
         constexpr std::array<uint32_t, 4> regions{0x00400000, 0x10000000, 0xC0000000, 0x7FFFC000};
         // Each of them has two pages next to each other, which can be mapped to anything or not at all.
-        const auto write_entry = [&](std::vector<uint32_t> &code, uint32_t index) {
+        const auto write_entry = [&](uint32_t index) {
             const auto entry_lo = [&]() -> uint32_t {
                 constexpr std::array<uint32_t, 8> pages{0x20, 0x21, 0x22, 0x23, 0x24, 0x20, 0x4000, 0x800};
-                const uint32_t flags = pick(8) == 0 ? 0 : pick(4) == 0 ? 2 : 6;
-                return (pages[pick(pages.size())] << 6) | flags | 1;
+                const uint32_t flags = random.chance(8) ? 0 : random.chance(4) ? 2 : 6;
+                return (pages[random.below(pages.size())] << 6) | flags | 1;
             };
             load_constant(code, scratch, index);
-            code.insert(code.end(), {MTC0(scratch, 0), MTC0(0, 5)});
+            emit(code, {MTC0(scratch, 0), MTC0(0, 5)});
             load_constant(code, scratch, regions[index]);
             code.push_back(MTC0(scratch, 10));
             load_constant(code, scratch, entry_lo());
             code.push_back(MTC0(scratch, 2));
             load_constant(code, scratch, entry_lo());
-            code.insert(code.end(), {MTC0(scratch, 3), TLBWI});
+            emit(code, {MTC0(scratch, 3), TLBWI});
         };
 
         uint8_t base = first_base;
-        const auto access = [&]() -> uint32_t {
+        const auto access = [&] {
             // Accesses with the same base in a row get checked together.
-            if (pick(3) == 0) base = static_cast<uint8_t>(first_base + pick(base_count));
-            const auto offset = [&](uint32_t size) {
-                const auto result = static_cast<int32_t>(pick(64)) - 32;
-                return static_cast<int16_t>(pick(40) == 0 ? result : result & -static_cast<int32_t>(size));
-            };
-            switch (pick(20))
-            {
-            case 0:
-                return LB(reg(), offset(1), base);
-            case 1:
-                return LBU(reg(), offset(1), base);
-            case 2:
-                return LH(reg(), offset(2), base);
-            case 3:
-                return LHU(reg(), offset(2), base);
-            case 4:
-            case 5:
-                return LW(reg(), offset(4), base);
-            case 6:
-                return LWU(reg(), offset(4), base);
-            case 7:
-                return LD(reg(), offset(8), base);
-            case 8:
-                return SB(reg(), offset(1), base);
-            case 9:
-                return SH(reg(), offset(2), base);
-            case 10:
-            case 11:
-                return SW(reg(), offset(4), base);
-            case 12:
-                return SD(reg(), offset(8), base);
-            case 13:
-                return LWC1(fpr(), offset(4), base);
-            case 14:
-                return SWC1(fpr(), offset(4), base);
-            case 15:
-                return pick(2) ? LDC1(fpr(), offset(8), base) : SDC1(fpr(), offset(8), base);
-            case 16:
-                return LWL(reg(), offset(1), base);
-            case 17:
-                return LWR(reg(), offset(1), base);
-            case 18:
-                return SWL(reg(), offset(1), base);
-            default:
-                return SWR(reg(), offset(1), base);
-            }
+            if (random.chance(3)) base = static_cast<uint8_t>(first_base + random.below(base_count));
+            const auto &op = random.one_of(kMemoryOps);
+            const uint8_t rt = op.fpr ? static_cast<uint8_t>(random.below(4) * 2) : reg();
+            const auto offset = static_cast<int32_t>(random.below(64)) - 32;
+            return op.encode(rt, static_cast<int16_t>(random.chance(40) ? offset : offset & -int32_t{op.size}), base);
         };
 
-        std::vector<uint32_t> code;
         load_constant(code, log, 0x80030000u);
-        for (uint32_t i = 0; i < regions.size(); ++i) write_entry(code, i);
-        code.push_back(ADDIU(20, 0, 4));
-        const auto loop = code.size();
-        for (int32_t i = 0; i < 70; ++i)
-        {
-            if (pick(24) == 0) write_entry(code, pick(regions.size()));
-            const auto word = access();
-            if (pick(10) == 0)
-                code.insert(code.end(), {BNE(reg(), reg(), 2), word, ADDU(reg(), reg(), reg())});
-            else
-                code.push_back(word);
-        }
-        code.insert(code.end(),
-            {ADDIU(20, 20, -1), BGTZ(20, static_cast<int16_t>(loop - code.size() - 2)), ADDU(reg(), reg(), reg())});
+        for (uint32_t i = 0; i < regions.size(); ++i) write_entry(i);
+        append_loop(code, 20, 3, [&] {
+            for (int i = 0; i < 70; ++i)
+            {
+                if (random.chance(24)) write_entry(random.below(regions.size()));
+                const auto word = access();
+                if (random.chance(10))
+                    emit(code, {BNE(reg(), reg(), 2), word, ADDU(reg(), reg(), reg())});
+                else
+                    code.push_back(word);
+            }
+        });
         append_halt(code, kEntryAddr);
 
         // Logs the exception and continues behind the instruction.
@@ -6716,19 +6651,19 @@ TEST_CASE("x64 dynarec runs random accesses to mapped memory", "[dynarec][mapped
             ADDIU(kernel, kernel, 4), ADDIU(kernel, kernel, 4), MTC0(kernel, 14), ADDIU(log, log, 12), ERET, NOP()};
 
         DynarecTestConfig tcfg;
-        for (uint8_t r = 1; r <= 8; ++r) tcfg.initial_reg[r] = random_wide(rng);
+        for (uint8_t r = 1; r <= 8; ++r) tcfg.initial_reg[r] = random_wide(random.rng);
         for (uint32_t i = 0; i < base_count; ++i)
         {
             // Mostly close to the end of a page.
-            uint32_t address = regions[pick(regions.size())] + pick(2) * 0x1000;
-            address += pick(3) == 0 ? 0x40 : pick(2) ? 0xFF0 : 0x1000;
-            if (pick(8) == 0) address += pick(8);
+            uint32_t address = regions[random.below(regions.size())] + random.below(2) * 0x1000;
+            address += random.chance(3) ? 0x40 : random.chance(2) ? 0xFF0 : 0x1000;
+            if (random.chance(8)) address += random.below(8);
             tcfg.initial_reg[first_base + i] = static_cast<int32_t>(address);
             // 64-bit addresses aren't mapped, even if their lower half is.
-            if (address < regions[1] && pick(4) == 0)
+            if (address < regions[1] && random.chance(4))
                 tcfg.initial_reg[first_base + i] |= INT64_MIN | (INT64_C(1) << 60);
         }
-        const bool kx = pick(2);
+        const bool kx = random.chance(2);
         tcfg.prepare = [kx] {
             if (kx) Core::R4300::Status() |= 0x80;
             // Would be in a different state for each engine otherwise.
@@ -6762,18 +6697,19 @@ TEST_CASE("x64 dynarec notices stores into code through mapped pages", "[dynarec
     load_constant(code, 16, mapped);
     load_constant(code, 17, function);
     load_constant(code, 9, replacement);
-    code.insert(code.end(), {SRL(10, 9, 8), MTC1(9, 2), LD(11, 0, 16)});
+    emit(code, {SRL(10, 9, 8), MTC1(9, 2), LD(11, 0, 16)});
     load_constant(code, 8, 0xFFFFFFFF);
-    code.insert(code.end(),
-        {DSRL32(11, 11, 0), DSLL32(11, 11, 0), DSLL32(8, 9, 0), DSRL32(8, 8, 0), OR(11, 11, 8), ADDIU(20, 0, 4)});
+    emit(
+        code, {DSRL32(11, 11, 0), DSLL32(11, 11, 0), DSLL32(8, 9, 0), DSRL32(8, 8, 0), OR(11, 11, 8), ADDIU(20, 0, 4)});
     const auto loop = code.size();
-    code.insert(code.end(), {JALR(31, 17), NOP(), JALR(31, 17), NOP()});
+    emit(code, {JALR(31, 17), NOP(), JALR(31, 17), NOP()});
     code.insert(code.end(), store.begin(), store.end());
-    code.insert(code.end(), {JALR(31, 17), NOP(), JALR(31, 17), NOP(), SW(0, 0x80, 16), ADDIU(20, 20, -1)});
-    code.insert(code.end(), {BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)), NOP()});
+    emit(code, {JALR(31, 17), NOP(), JALR(31, 17), NOP(), SW(0, 0x80, 16), ADDIU(20, 20, -1)});
+    code.push_back(BGTZ(20, offset_to(code, loop)));
+    code.push_back(NOP());
     append_halt(code, kEntryAddr);
     DynarecTestConfig tcfg;
-    tcfg.prepare = [] { Core::TLB::map_tlb_pages(0x00400000, 0x00400FFF, 0x00020000, true); };
+    tcfg.prepare = map_page(mapped, 0x00020000);
     env.verify_equivalent({{kEntryAddr, code}, {physical, {ADDIU(8, 8, 1), ADDIU(12, 12, 1), JR(31), NOP()}}}, tcfg);
 }
 
@@ -6802,79 +6738,17 @@ TEST_CASE("x64 dynarec notices when mapped code changes itself through its mappi
     std::vector<uint32_t> code;
     load_constant(code, 16, mapped);
     load_constant(code, 9, ADDIU(12, 12, 0x1000));
-    code.insert(code.end(),
-        {ADDIU(20, 0, 1), JALR(31, 16), NOP(), JALR(31, 16), ADDIU(20, 0, 0), JALR(31, 16), ADDIU(20, 0, 1)});
+    emit(code, {ADDIU(20, 0, 1), JALR(31, 16), NOP(), JALR(31, 16), ADDIU(20, 0, 0), JALR(31, 16), ADDIU(20, 0, 1)});
     append_halt(code, kEntryAddr);
     DynarecTestConfig tcfg;
-    tcfg.prepare = [] { Core::TLB::map_tlb_pages(0x00400000, 0x00400FFF, 0x00020000, true); };
-    const std::vector<ProgramPlacement> programs = {{kEntryAddr, code}, {0x80020000u, function}};
+    tcfg.prepare = map_page(mapped, 0x00020000);
     // The cached interpreter still has a direct pointer to the outdated instruction.
-    CoreTestEnv::check_snapshots(
-        env.run_once(programs, tcfg, ExecEngine::Dynarec), env.run_once(programs, tcfg, ExecEngine::PureInterp), false);
+    env.check_against(ExecEngine::PureInterp, {{kEntryAddr, code}, {0x80020000u, function}}, tcfg, false);
 }
-
-namespace
-{
-// Checks that the pages and the code cache agree about which code is in use.
-void check_code_cache()
-{
-    const auto &fragments = Core::Dynarec::code_fragments();
-    std::vector<const Core::R4300::precomp_block *> pages;
-    std::vector<const Core::Dynarec::CodeFragment *> outdated;
-    for (const auto &fragment : fragments)
-    {
-        pages.push_back(fragment.owner);
-        if (!fragment.page)
-        {
-            REQUIRE(fragment.ranges.empty());
-            outdated.push_back(&fragment);
-            continue;
-        }
-        REQUIRE(fragment.page == fragment.owner);
-        REQUIRE_FALSE(fragment.ranges.empty());
-        for (const auto range : fragment.ranges)
-        {
-            REQUIRE(range < fragment.page->ranges.size());
-            REQUIRE(fragment.page->ranges[range].fragment == &fragment);
-        }
-    }
-    std::ranges::sort(pages);
-    pages.erase(std::ranges::unique(pages).begin(), pages.end());
-    std::vector<const Core::Dynarec::CodeFragment *> listed;
-    for (const auto *page : pages)
-    {
-        for (const auto &entry : page->outdated) listed.push_back(entry.fragment);
-        for (size_t i = 0; i < page->ranges.size(); ++i)
-        {
-            const auto *fragment = page->ranges[i].fragment;
-            if (fragment) REQUIRE(std::ranges::count(fragment->ranges, i) == 1);
-        }
-    }
-    // Every outdated fragment can be found exactly once.
-    std::ranges::sort(outdated);
-    std::ranges::sort(listed);
-    REQUIRE(outdated == listed);
-}
-
-uint32_t g_entered_parts{};
-
-void count_part_fragments(std::string_view message)
-{
-    if (message.starts_with("[Dynarec] entered part")) ++g_entered_parts;
-    count_compiled_fragments(message);
-    count_reused_fragments(message);
-}
-} // namespace
 
 TEST_CASE("x64 dynarec compiles functions with multiple returns at once", "[dynarec][function]")
 {
     CoreTestEnv env;
-    env.params.log_trace = count_part_fragments;
-    DynarecTestConfig tcfg;
-    tcfg.keep_blocks = true;
-    std::vector<uint32_t> entry;
-    append_halt(entry, kEntryAddr);
-
     constexpr uint32_t function = 0x80002000u;
     const std::vector<uint32_t> code = {
         BEQ(4, 0, 6), // to the second part
@@ -6895,7 +6769,7 @@ TEST_CASE("x64 dynarec compiles functions with multiple returns at once", "[dyna
         JR(31),
         NOP(),
     };
-    env.run_once({{kEntryAddr, entry}, {function, code}}, tcfg, ExecEngine::Dynarec);
+    env.load_program({{function, code}});
     const auto &fragment = recompile_outdated(function);
     auto &block = Core::R4300::get_or_create_block(function);
     const auto &all = Core::Dynarec::code_fragments();
@@ -6915,8 +6789,7 @@ TEST_CASE("x64 dynarec compiles functions with multiple returns at once", "[dyna
     CHECK(block.compiled.count() == 7);
 
     const auto count = all.size();
-    g_compiled_fragments = 0;
-    g_entered_parts = 0;
+    env.log = {};
     const bool third_first = GENERATE(false, true);
     CAPTURE(third_first);
     const std::array<uint32_t, 2> starts =
@@ -6934,8 +6807,8 @@ TEST_CASE("x64 dynarec compiles functions with multiple returns at once", "[dyna
     check_entered(0, 15, true);
     CHECK(block.compiled.count() == 15);
     CHECK(all.size() == count);
-    CHECK(g_compiled_fragments == 0);
-    CHECK(g_entered_parts == 2);
+    CHECK(env.log.compiled == 0);
+    CHECK(env.log.entered_parts == 2);
 
     SECTION("entering in the middle of a part")
     {
@@ -6962,11 +6835,6 @@ TEST_CASE("x64 dynarec compiles functions with multiple returns at once", "[dyna
 TEST_CASE("x64 dynarec compares every instruction before entering a part", "[dynarec][function]")
 {
     CoreTestEnv env;
-    DynarecTestConfig tcfg;
-    tcfg.keep_blocks = true;
-    std::vector<uint32_t> entry;
-    append_halt(entry, kEntryAddr);
-
     constexpr uint32_t function = 0x80002010u;
     // Runs into the next page.
     constexpr uint32_t spanning = 0x80002FF0u;
@@ -6990,10 +6858,10 @@ TEST_CASE("x64 dynarec compares every instruction before entering a part", "[dyn
         JR(31),
         NOP(),
     };
-    env.run_once({{kEntryAddr, entry}, {function, code},
-                     {spanning, {ADDIU(8, 8, 1), ADDIU(8, 8, 2), ADDIU(8, 8, 3), ADDIU(8, 8, 4), ADDIU(8, 8, 5),
-                                    ADDIU(8, 8, 6), JR(31), NOP()}}},
-        tcfg, ExecEngine::Dynarec);
+    std::vector<uint32_t> spanning_code;
+    for (int16_t i = 1; i <= 6; ++i) spanning_code.push_back(ADDIU(8, 8, i));
+    emit(spanning_code, {JR(31), NOP()});
+    env.load_program({{function, code}, {spanning, spanning_code}});
     const auto &original = recompile_outdated(function);
     REQUIRE(original.part_ends ==
             std::vector<int32_t>{(function & 0xFFF) / 4 + 5, (function & 0xFFF) / 4 + 10, (function & 0xFFF) / 4 + 13});
@@ -7036,26 +6904,7 @@ TEST_CASE("x64 dynarec compares every instruction before entering a part", "[dyn
 
     SECTION("settings")
     {
-        const auto check = [&](auto &setting, auto value) {
-            reset();
-            const auto previous = std::exchange(setting, value);
-            REQUIRE(previous != setting);
-            CHECK(enter() != &original);
-            setting = previous;
-            reset();
-            CHECK(enter() == &original);
-        };
-        check(env.cfg.is_compiled_jump_enabled, 0);
-        check(env.cfg.float_exception_emulation, 1);
-        check(env.cfg.c_eq_s_nan_accurate, 0);
-        check(env.cfg.wii_vc_emulation, 1);
-        check(Core::R4300::g_state.fast_memory, false);
-        reset();
-        const auto tl_active = std::exchange(Core::g_ctx.tl_active, [] { return true; });
-        CHECK(enter() != &original);
-        Core::g_ctx.tl_active = tl_active;
-        reset();
-        CHECK(enter() == &original);
+        check_code_settings(env, original, reset, enter);
     }
 
     SECTION("whether the page can be left")
@@ -7104,7 +6953,6 @@ TEST_CASE("x64 dynarec runs the current code of a part that changed before it wa
         OwnMappedWord,
     };
     CoreTestEnv env;
-    env.params.log_trace = count_part_fragments;
 
     const auto region = GENERATE(Region::Rdram, Region::Mapped, Region::Dmem);
     using enum Store;
@@ -7141,6 +6989,7 @@ TEST_CASE("x64 dynarec runs the current code of a part that changed before it wa
     constexpr uint32_t scratch = 0x80010100u;
     constexpr uint32_t dma_source = 0x80010200u;
     const uint32_t target = address + changed * 4;
+    const auto size = static_cast<uint16_t>(modified.size() * 4);
     constexpr uint8_t pointer = 21;
     constexpr uint8_t value = 22;
 
@@ -7150,7 +6999,11 @@ TEST_CASE("x64 dynarec runs the current code of a part that changed before it wa
     load_constant(code, 17, scratch);
     load_constant(code, 18, 0x80010000u);
     const auto call = [&](int16_t selector) {
-        code.insert(code.end(), {ADDIU(4, 0, selector), JALR(31, 16), NOP(), SW(8, 0, 18), ADDIU(18, 18, 4)});
+        emit(code, {ADDIU(4, 0, selector), JALR(31, 16), NOP(), SW(8, 0, 18), ADDIU(18, 18, 4)});
+    };
+    const auto store_word = [&](uint32_t to) {
+        load_constant(code, pointer, to);
+        code.push_back(SW(value, 0, pointer));
     };
     call(0);
     load_constant(code, value, replacement);
@@ -7159,41 +7012,29 @@ TEST_CASE("x64 dynarec runs the current code of a part that changed before it wa
     case None:
         break;
     case Word:
-        load_constant(code, pointer, target);
-        code.push_back(SW(value, 0, pointer));
+        store_word(target);
         break;
     case UncachedWord:
-        load_constant(code, pointer, target + 0x20000000u);
-        code.push_back(SW(value, 0, pointer));
+        store_word(target + 0x20000000u);
         break;
     case Halves:
-        load_constant(code, pointer, target);
-        code.insert(code.end(), {SH(value, 2, pointer), SRL(value, value, 16), SH(value, 0, pointer)});
-        break;
     case Bytes:
         load_constant(code, pointer, target);
-        for (int16_t byte = 3; byte >= 0; --byte)
-            code.insert(code.end(), {SB(value, byte, pointer), SRL(value, value, 8)});
+        store_in_parts(code, store == Halves ? 2 : 1, value, pointer);
         break;
     case MappedWord:
-        load_constant(code, pointer, called + changed * 4);
-        code.push_back(SW(value, 0, pointer));
+        store_word(called + changed * 4);
         break;
     case PiDma:
         load_constant(code, pointer, 0xA4600000u);
-        load_constant(code, value, address & 0x7FFFFF);
-        code.push_back(SW(value, 0, pointer));
-        load_constant(code, value, 0x10000000u);
-        code.push_back(SW(value, 4, pointer));
-        code.insert(
-            code.end(), {ORI(value, 0, static_cast<uint16_t>(modified.size() * 4 - 1)), SW(value, 12, pointer)});
+        start_pi_dma(code, pointer, value, address, 0, size);
         break;
     case SpDma:
         load_constant(code, pointer, 0xA4040000u);
-        code.insert(code.end(), {ORI(value, 0, static_cast<uint16_t>(address & 0xFFF)), SW(value, 0, pointer)});
+        emit(code, {ORI(value, 0, static_cast<uint16_t>(address & 0xFFF)), SW(value, 0, pointer)});
         load_constant(code, value, dma_source & 0x7FFFFF);
         code.push_back(SW(value, 4, pointer));
-        code.insert(code.end(), {ORI(value, 0, static_cast<uint16_t>(modified.size() * 4 - 1)), SW(value, 8, pointer)});
+        emit(code, {ORI(value, 0, size - 1), SW(value, 8, pointer)});
         break;
     case OwnWord:
         load_constant(code, 17, target);
@@ -7214,27 +7055,21 @@ TEST_CASE("x64 dynarec runs the current code of a part that changed before it wa
     DynarecTestConfig tcfg;
     tcfg.initial_data = {{dma_source, modified}};
     tcfg.prepare = [&] {
-        if (region == Region::Mapped) Core::TLB::map_tlb_pages(0x00400000, 0x00400FFF, 0x00020000, true);
+        if (region == Region::Mapped) map_page(called, 0x00020000)();
         if (region == Region::Dmem) std::ranges::copy(function, Core::R4300::g_state.SP_DMEM + (address & 0xFFF) / 4);
     };
     std::vector<ProgramPlacement> programs = {{kEntryAddr, code}};
     if (region != Region::Dmem) programs.push_back({address, function});
 
-    auto &state = Core::R4300::g_state;
-    const auto previous_rom = state.rom;
-    state.rom.data = reinterpret_cast<decltype(state.rom.data)>(modified.data());
-    state.rom.size = modified.size() * 4;
-    const auto pure = env.run_once(programs, tcfg, ExecEngine::PureInterp);
-    g_entered_parts = 0;
-    const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
-    state.rom = previous_rom;
+    const ScopedRom rom{modified};
+    env.log = {};
+    const auto dyna = env.check_against(ExecEngine::PureInterp, programs, tcfg, false);
 
-    CoreTestEnv::check_snapshots(dyna, pure, false);
     uint32_t second_part = 0x10 + 0x100 + 0x400;
     if (store != None) second_part += 0x2000 - (function[changed] & 0xFFFF);
     CHECK(dyna.reg[8] == 2 + 2 * second_part);
     // Otherwise the unchanged case doesn't test entering a part.
-    if (store == None) CHECK(g_entered_parts > 0);
+    if (store == None) CHECK(env.log.entered_parts > 0);
 }
 
 TEST_CASE("x64 dynarec keeps loops inside of their parts", "[dynarec][function]")
@@ -7275,38 +7110,10 @@ TEST_CASE("x64 dynarec keeps loops inside of their parts", "[dynarec][function]"
     std::vector<uint32_t> entry;
     load_constant(entry, 17, changed ? function + changed * 4 : 0x80010100u);
     load_constant(entry, 9, changed ? code[changed] + 0x100 : 0);
-    entry.insert(entry.end(), {ADDIU(20, 0, 3), JAL_OP(function), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()});
+    emit(entry, {ADDIU(20, 0, 3), JAL_OP(function), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()});
     append_halt(entry, kEntryAddr);
     env.verify_equivalent(
         {{kEntryAddr, entry}, {function, code}, {other_page, {J_OP(function + 15 * 4), ADDIU(12, 12, 1)}}});
-}
-
-TEST_CASE("x64 dynarec returns from calls to the current code", "[dynarec][smc]")
-{
-    CoreTestEnv env;
-    constexpr uint32_t function = 0x80002000u;
-    constexpr uint32_t leaf = 0x80003000u;
-    // The loop changes an instruction of its own page, and then calls into another one.
-    const std::vector<uint32_t> code = {
-        OR(25, 31, 0),
-        ADDIU(16, 0, 6),
-        // loop:
-        ADDIU(8, 8, 1), // gets replaced
-        SW(9, 0, 17),
-        JAL_OP(leaf),
-        ADDIU(9, 9, 1), // Changes the immediate of the next replacement.
-        ADDIU(16, 16, -1),
-        BGTZ(16, -6),
-        NOP(),
-        JR(25),
-        NOP(),
-    };
-    std::vector<uint32_t> entry;
-    load_constant(entry, 17, function + 2 * 4);
-    load_constant(entry, 9, code[2] + 0x100);
-    entry.insert(entry.end(), {JAL_OP(function), NOP()});
-    append_halt(entry, kEntryAddr);
-    env.verify_equivalent({{kEntryAddr, entry}, {function, code}, {leaf, {JR(31), ADDIU(12, 12, 1)}}});
 }
 
 TEST_CASE("x64 dynarec returns to the current code through all aliases of its page", "[dynarec][smc][tlb]")
@@ -7329,7 +7136,7 @@ TEST_CASE("x64 dynarec returns to the current code through all aliases of its pa
         ADDIU(8, 8, 1), // gets replaced
         leaf_stores ? NOP() : store,
         JAL_OP(function + leaf),
-        ADDIU(9, 9, 1),
+        ADDIU(9, 9, 1),   // Changes the immediate of the next replacement.
         ADDIU(10, 10, 1), // gets replaced if the leaf stores
         ADDIU(16, 16, -1),
         BGTZ(16, -7),
@@ -7341,22 +7148,21 @@ TEST_CASE("x64 dynarec returns to the current code through all aliases of its pa
     load_constant(entry, 17, stored_to + changed * 4);
     load_constant(entry, 9, code[changed] + 0x100);
     load_constant(entry, 19, function);
-    entry.insert(entry.end(), {JALR(31, 19), NOP()});
+    emit(entry, {JALR(31, 19), NOP()});
     append_halt(entry, kEntryAddr);
     const std::vector<ProgramPlacement> sections = {{kEntryAddr, entry}, {0x80000000u + page, code},
         {0x80000000u + page + leaf, {leaf_stores ? store : NOP(), JR(31), ADDIU(12, 12, 1)}}};
 
     DynarecTestConfig tcfg;
     tcfg.prepare = [] { Core::TLB::map_tlb_pages(mapped + page, mapped + page + 0x1FFF, page, true); };
-    const auto pure = env.run_once(sections, tcfg, ExecEngine::PureInterp);
-    const auto dynarec = env.run_once(sections, tcfg, ExecEngine::Dynarec);
-    CoreTestEnv::check_snapshots(dynarec, pure, true);
+    env.check_against(ExecEngine::PureInterp, sections, tcfg, true);
+    // Without aliases, the cached interpreter has to notice the change as well.
+    if (!leaf_stores && function == 0x80000000u + page && stored_to == function) env.verify_equivalent(sections, tcfg);
 }
 
 TEST_CASE("x64 dynarec returns to the page that is mapped by then", "[dynarec][smc][tlb]")
 {
     CoreTestEnv env;
-    constexpr uint32_t TLBWI = 0x42000002;
     constexpr uint32_t mapped = 0x00400000u;
     constexpr uint32_t leaf = 0x00402000u;
     const auto function = [](int16_t added) -> std::vector<uint32_t> {
@@ -7368,24 +7174,20 @@ TEST_CASE("x64 dynarec returns to the page that is mapped by then", "[dynarec][s
     load_constant(entry, 9, (0x20 << 6) | 7);
     load_constant(entry, 10, (0x20 ^ 0x21) << 6);
     load_constant(entry, 18, mapped);
-    entry.insert(entry.end(), {MTC0(9, 2), TLBWI, NOP()});
-    for (int i = 0; i < 6; ++i) entry.insert(entry.end(), {JALR(31, 18), NOP()});
+    emit(entry, {MTC0(9, 2), TLBWI, NOP()});
+    for (int i = 0; i < 6; ++i) emit(entry, {JALR(31, 18), NOP()});
     append_halt(entry, kEntryAddr);
     DynarecTestConfig tcfg;
-    tcfg.prepare = [] { Core::TLB::map_tlb_pages(leaf, leaf + 0xFFF, 0x00022000, true); };
-    const std::vector<ProgramPlacement> sections = {
-        {kEntryAddr, entry}, {0x80020000u, function(1)}, {0x80021000u, function(0x100)}, {0x80022000u, remap}};
-    const auto pure = env.run_once(sections, tcfg, ExecEngine::PureInterp);
-    const auto dynarec = env.run_once(sections, tcfg, ExecEngine::Dynarec);
-    CHECK(pure.reg[8] == 0x303);
-    CoreTestEnv::check_snapshots(dynarec, pure, true);
+    tcfg.prepare = map_page(leaf, 0x00022000);
+    const auto dyna = env.check_against(ExecEngine::PureInterp,
+        {{kEntryAddr, entry}, {0x80020000u, function(1)}, {0x80021000u, function(0x100)}, {0x80022000u, remap}}, tcfg,
+        true);
+    CHECK(dyna.reg[8] == 0x303);
 }
 
 TEST_CASE("x64 dynarec keeps functions with several parts working while code expires", "[dynarec][function]")
 {
     CoreTestEnv env;
-    env.params.log_trace = count_part_fragments;
-
     constexpr uint32_t function_count = 8;
     constexpr auto function_addr = [](uint32_t index) { return 0x80002000u + index * 0x600u; };
 
@@ -7400,60 +7202,56 @@ TEST_CASE("x64 dynarec keeps functions with several parts working while code exp
             part_starts[i].push_back(static_cast<uint32_t>(code.size()));
             std::vector<uint32_t> body = {LW(10, static_cast<int16_t>(j * 4), 16)};
             for (uint8_t k = 0; k < 6; ++k) body.push_back(ADDU(10 + k % 5, 10 + (k + 1) % 5, 8));
-            body.insert(body.end(),
+            emit(body,
                 {ADDIU(8, 8, static_cast<int16_t>(i * 16 + j + 1)), SW(10, static_cast<int16_t>((i * 4 + j) * 4), 16)});
-            if (j % 2) body.insert(body.end(), {ADDIU(5, 0, 3), ADDIU(5, 5, -1), BGTZ(5, -2), ADDU(9, 9, 5)});
-            body.insert(body.end(), {JR(31), XOR(15, 15, 8)});
+            if (j % 2) emit(body, {ADDIU(5, 0, 3), ADDIU(5, 5, -1), BGTZ(5, -2), ADDU(9, 9, 5)});
+            emit(body, {JR(31), XOR(15, 15, 8)});
             // Every part but the last one either runs or skips to the next one.
-            if (j + 1 < parts)
-                code.insert(code.end(), {BNE(4, 0, static_cast<int16_t>(body.size() + 1)), ADDIU(4, 4, -1)});
+            if (j + 1 < parts) emit(code, {BNE(4, 0, static_cast<int16_t>(body.size() + 1)), ADDIU(4, 4, -1)});
             code.insert(code.end(), body.begin(), body.end());
         }
         sections.push_back({function_addr(i), code});
     }
 
-    std::vector<uint32_t> entry = {LUI(16, 0x8001), ADDIU(20, 0, 24)};
-    const auto loop = entry.size();
-    for (uint32_t i = 0; i < function_count; ++i)
-    {
-        entry.insert(entry.end(),
-            {ANDI(4, 20, 3), JAL_OP(function_addr(i)), NOP(), ANDI(4, 20, 1), JAL_OP(function_addr(i)), NOP()});
-    }
-    for (uint32_t i = 0; i < function_count; i += 3)
-    {
-        // Calls the last part directly, and into the middle of the second one.
-        for (const uint32_t index : {part_starts[i].back(), part_starts[i][1] + 2})
+    std::vector<uint32_t> entry = {LUI(16, 0x8001)};
+    append_loop(entry, 20, 23, [&] {
+        for (uint32_t i = 0; i < function_count; ++i)
         {
-            load_constant(entry, 21, function_addr(i) + index * 4);
-            entry.insert(entry.end(), {ADDIU(4, 0, 0), JALR(31, 21), NOP()});
+            emit(entry,
+                {ANDI(4, 20, 3), JAL_OP(function_addr(i)), NOP(), ANDI(4, 20, 1), JAL_OP(function_addr(i)), NOP()});
         }
-    }
-    entry.push_back(ADDIU(20, 20, -1));
-    entry.push_back(
-        BNE(20, 0, static_cast<int16_t>(static_cast<int32_t>(loop) - static_cast<int32_t>(entry.size()) - 1)));
-    entry.push_back(NOP());
+        for (uint32_t i = 0; i < function_count; i += 3)
+        {
+            // Calls the last part directly, and into the middle of the second one.
+            for (const uint32_t index : {part_starts[i].back(), part_starts[i][1] + 2})
+            {
+                load_constant(entry, 21, function_addr(i) + index * 4);
+                emit(entry, {ADDIU(4, 0, 0), JALR(31, 21), NOP()});
+            }
+        }
+    });
     append_halt(entry, kEntryAddr);
     // Ends the fragment, which would cover the rest of the page otherwise.
-    entry.insert(entry.end(), {JR(31), NOP()});
+    emit(entry, {JR(31), NOP()});
     REQUIRE(kEntryAddr + entry.size() * 4 < function_addr(0));
     sections.push_back({kEntryAddr, entry});
 
     DynarecTestConfig tcfg;
     for (uint32_t i = 0; i < 4; ++i) tcfg.initial_data.push_back({0x80010000u + i * 4, {0x01020304u * (i + 1)}});
     env.verify_equivalent(sections, tcfg);
-    g_entered_parts = 0;
+    env.log = {};
     const auto full = env.run_once(sections, tcfg, ExecEngine::Dynarec);
-    CHECK(g_entered_parts > 0);
+    CHECK(env.log.entered_parts > 0);
 
     tcfg.keep_blocks = true;
     for (const size_t size : {size_t{12} * 1024, size_t{16} * 1024, size_t{24} * 1024, size_t{40} * 1024})
     {
         CAPTURE(size);
         const ScopedCodeCache cache{size};
-        g_restored_fragments = 0;
+        env.log = {};
         const auto tiny = env.run_once(sections, tcfg, ExecEngine::Dynarec);
         CoreTestEnv::check_snapshots(tiny, full, true);
-        CHECK(g_restored_fragments > 0);
+        CHECK(env.log.restored > 0);
         check_code_cache();
         Core::R4300::free_blocks();
     }
@@ -7462,10 +7260,6 @@ TEST_CASE("x64 dynarec keeps functions with several parts working while code exp
 TEST_CASE("x64 dynarec keeps the jumps of outdated functions redirected when it restores them", "[dynarec][function]")
 {
     CoreTestEnv env;
-    DynarecTestConfig tcfg;
-    tcfg.keep_blocks = true;
-    std::vector<uint32_t> entry;
-    append_halt(entry, kEntryAddr);
     constexpr uint32_t function = 0x80002000u;
     const std::vector<uint32_t> code = {
         ADDIU(8, 8, 1),
@@ -7481,7 +7275,7 @@ TEST_CASE("x64 dynarec keeps the jumps of outdated functions redirected when it 
         JR(31),
         NOP(),
     };
-    env.run_once({{kEntryAddr, entry}, {function, code}}, tcfg, ExecEngine::Dynarec);
+    env.load_program({{function, code}});
     recompile_outdated(function);
     Core::R4300::recompile(function + 6 * 4);
     auto &block = Core::R4300::get_or_create_block(function);
@@ -7519,63 +7313,21 @@ TEST_CASE("x64 dynarec keeps the jumps of outdated functions redirected when it 
 TEST_CASE("x64 dynarec never runs outdated code in random functions", "[dynarec][function][random]")
 {
     CoreTestEnv env;
-    env.params.log_trace = count_part_fragments;
     const auto seed = GENERATE(range(0u, 100u));
     const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
     CAPTURE(seed);
-    std::mt19937 rng(seed);
-    const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
-    // $at to $a3
-    const auto reg = [&] { return static_cast<uint8_t>(1 + pick(7)); };
-    const auto imm = [&] { return static_cast<int16_t>(rng()); };
-
     constexpr uint8_t iterations = 20;
-    constexpr uint8_t output = 23;
-    constexpr uint8_t uncached = 24;
-    constexpr uint8_t data = 25;
-    constexpr uint8_t value = 26;
-    constexpr uint8_t pointer = 27;
-    constexpr uint8_t pi = 28;
     constexpr uint32_t length = 40;
-    constexpr uint32_t steps = 40;
-    constexpr uint32_t versions = 3;
-    // The first two share a page, and the last one continues in the next page.
-    constexpr std::array<uint32_t, 3> functions{0x80008100u, 0x80008800u, 0x80008FD0u};
+    ChangingProgram random{seed, length};
 
-    const auto alu = [&]() -> uint32_t {
-        switch (pick(8))
-        {
-        case 0:
-            return LUI(reg(), static_cast<uint16_t>(imm()));
-        case 1:
-            return XORI(reg(), reg(), static_cast<uint16_t>(imm()));
-        case 2:
-            return ADDU(reg(), reg(), reg());
-        case 3:
-            return SUBU(reg(), reg(), reg());
-        case 4:
-            return LW(reg(), static_cast<int16_t>(pick(16) * 4), data);
-        case 5:
-            return SW(reg(), static_cast<int16_t>(pick(16) * 4), data);
-        case 6:
-            return DADDU(reg(), reg(), reg());
-        default:
-            return ADDIU(reg(), reg(), imm());
-        }
-    };
-    const auto is_branch = [](uint32_t word) { return word >> 26 == 4 || word >> 26 == 5 || word >> 26 == 7; };
-
-    // What each word of the functions can be. Most of them only change by a few bits.
-    using Words = std::array<std::array<uint32_t, versions>, length>;
-    std::array<Words, functions.size()> words{};
-    std::array<std::vector<uint32_t>, functions.size()> part_starts{};
-    for (size_t f = 0; f < functions.size(); ++f)
+    std::array<std::vector<uint32_t>, 3> part_starts{};
+    for (size_t f = 0; f < random.functions.size(); ++f)
     {
         // Where the returns are, the last one being at the end.
-        const uint32_t returns = 2 + pick(3);
+        const uint32_t returns = 2 + random.below(3);
         std::array<bool, length> is_return{};
         for (uint32_t i = 0; i + 1 < returns; ++i)
-            is_return[(i + 1) * length / returns - 2 - pick(length / returns - 4)] = true;
+            is_return[(i + 1) * length / returns - 2 - random.below(length / returns - 4)] = true;
         is_return[length - 2] = true;
 
         part_starts[f].push_back(0);
@@ -7588,143 +7340,76 @@ TEST_CASE("x64 dynarec never runs outdated code in random functions", "[dynarec]
         } slot = None;
         for (uint32_t i = 0; i < length; ++i)
         {
-            auto &versions_of = words[f][i];
+            auto &versions = random.functions[f][i];
             const auto previous = std::exchange(slot, None);
             const bool can_branch = !previous && i + 2 < length && !is_return[i + 1];
             if (is_return[i])
             {
-                versions_of.fill(JR(31));
+                versions.fill(JR(31));
                 slot = Plain;
                 if (i + 2 < length) part_starts[f].push_back(i + 2);
             }
             else if (previous == Countdown)
             {
                 // Every way back uses up an iteration in its delay slot.
-                versions_of = {ADDIU(iterations, iterations, -1), ADDIU(iterations, iterations, -2),
+                versions = {ADDIU(iterations, iterations, -1), ADDIU(iterations, iterations, -2),
                     ADDIU(iterations, iterations, -1)};
             }
             // Every function has a branch to its second part close to its start.
-            else if (can_branch && i + 3 < length && (i == 0 || pick(4) == 0))
+            else if (can_branch && i + 3 < length && (i == 0 || random.chance(4)))
             {
                 // Often to the start of a later part, which gets compiled together with this one.
                 const auto forward = [&] {
                     std::vector<uint32_t> starts;
                     for (uint32_t j = i + 2; j + 2 < length; ++j)
                         if (is_return[j - 2]) starts.push_back(j);
-                    const auto target = !starts.empty() && (i == 0 || pick(2))
-                                            ? starts[i == 0 ? 0 : pick(static_cast<uint32_t>(starts.size()))]
-                                            : i + 2 + pick(length - 3 - i);
+                    const auto target = !starts.empty() && (i == 0 || random.chance(2))
+                                            ? starts[i == 0 ? 0 : random.below(static_cast<uint32_t>(starts.size()))]
+                                            : i + 2 + random.below(length - 3 - i);
                     return static_cast<int16_t>(target - i - 1);
                 };
-                const auto lhs = reg(), rhs = reg();
+                const auto lhs = random.reg(), rhs = random.reg();
                 const auto offset = forward();
-                versions_of = {BNE(lhs, rhs, offset), BEQ(lhs, rhs, offset), BNE(lhs, rhs, forward())};
+                versions = {BNE(lhs, rhs, offset), BEQ(lhs, rhs, offset), BNE(lhs, rhs, forward())};
                 slot = Plain;
             }
-            else if (can_branch && i && pick(5) == 0)
+            else if (can_branch && i && random.chance(5))
             {
-                for (auto &word : versions_of)
-                    word = BGTZ(iterations, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + pick(i))));
+                for (auto &word : versions)
+                    word = BGTZ(iterations, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + random.below(i))));
                 slot = Countdown;
             }
             else
-            {
-                const auto first = alu();
-                for (auto &word : versions_of) word = pick(2) ? first : alu();
-                versions_of[0] = first;
-            }
+                versions = random.alu_versions();
         }
     }
 
-    // Contains the first version of each function, for copying it back with DMA.
-    std::vector<uint32_t> rom(functions.size() * length);
-    std::vector<ProgramPlacement> sections;
-    for (size_t f = 0; f < functions.size(); ++f)
+    for (uint32_t step = 0; step < ChangingProgram::steps; ++step)
     {
-        ProgramPlacement section{functions[f], {}};
-        for (uint32_t i = 0; i < length; ++i)
-        {
-            rom[f * length + i] = words[f][i][0];
-            section.words.push_back(words[f][i][0]);
-        }
-        sections.push_back(section);
-    }
-
-    std::vector<uint32_t> code;
-    load_constant(code, output, 0x80010000u);
-    load_constant(code, data, 0x80030000u);
-    load_constant(code, uncached, 0x20000000u);
-    load_constant(code, pi, 0xA4600000u);
-    for (uint32_t step = 0; step < steps; ++step)
-    {
-        const auto f = pick(functions.size());
-        for (uint32_t changes = pick(4) ? 0 : 1 + pick(2); changes; --changes)
-        {
-            const auto i = pick(length);
-            const uint32_t word = words[f][i][pick(versions)];
-            load_constant(code, pointer, functions[f] + i * 4);
-            if (pick(2)) code.push_back(ADDU(pointer, pointer, uncached));
-            load_constant(code, value, word);
-            switch (pick(4))
-            {
-            case 0:
-                code.insert(code.end(), {SH(value, 2, pointer), SRL(value, value, 16), SH(value, 0, pointer)});
-                break;
-            case 1:
-                for (int16_t byte = 3; byte >= 0; --byte)
-                    code.insert(code.end(), {SB(value, byte, pointer), SRL(value, value, 8)});
-                break;
-            default:
-                code.push_back(SW(value, 0, pointer));
-            }
-        }
-        if (pick(8) == 0)
-        {
-            // Restores the function with DMA.
-            load_constant(code, value, functions[f] & 0x7FFFFF);
-            code.push_back(SW(value, 0, pi));
-            load_constant(code, value, static_cast<uint32_t>(0x10000000u + f * length * 4));
-            code.push_back(SW(value, 4, pi));
-            code.insert(code.end(), {ORI(value, 0, length * 4 - 1), SW(value, 12, pi)});
-        }
+        const auto f = random.below(3);
+        for (uint32_t changes = random.below(4) ? 0 : 1 + random.below(2); changes; --changes) random.change(f);
+        if (random.chance(8)) random.restore_with_dma(f);
         // Mostly calls the same function, so that its later parts get entered before it changes again.
-        const auto called = pick(3) ? f : pick(functions.size());
+        const auto called = random.below(3) ? f : random.below(3);
         uint32_t index = 0;
-        const auto where = pick(4);
-        if (where == 1) index = part_starts[called][pick(static_cast<uint32_t>(part_starts[called].size()))];
-        if (where == 2) index = pick(length - 1);
-        // Never between a branch and its delay slot.
-        if (index && is_branch(words[called][index - 1][0])) --index;
-        load_constant(code, value, functions[called] + index * 4);
-        if (pick(4) == 0) code.push_back(ADDU(value, value, uncached));
-        code.insert(code.end(), {ADDIU(iterations, 0, static_cast<int16_t>(pick(8))), JALR(31, value), NOP()});
-        for (uint8_t r = 1; r < 8; ++r) code.push_back(SD(r, static_cast<int16_t>(r * 8), output));
-        code.push_back(SD(iterations, 0, output));
-        code.push_back(ADDIU(output, output, 64));
+        const auto where = random.below(4);
+        if (where == 1) index = part_starts[called][random.below(static_cast<uint32_t>(part_starts[called].size()))];
+        if (where == 2) index = random.below(length - 1);
+        random.load_target(called, index);
+        emit(random.code, {ADDIU(iterations, 0, static_cast<int16_t>(random.below(8))),
+                              JALR(31, ChangingProgram::value), NOP(), SD(iterations, 0, ChangingProgram::output)});
+        random.save_results();
     }
-    append_halt(code, kEntryAddr);
-    REQUIRE(kEntryAddr + code.size() * 4 < functions[0] - 0x1000);
-    sections.push_back({kEntryAddr, code});
 
-    DynarecTestConfig tcfg;
-    for (uint8_t r = 1; r < 8; ++r)
-        tcfg.initial_reg[r] = static_cast<int64_t>((static_cast<uint64_t>(rng()) << 32) | rng());
-    tcfg.rdram_check_words = (steps + 1) * 16;
-
-    auto &state = Core::R4300::g_state;
-    const auto previous_rom = state.rom;
-    state.rom.data = reinterpret_cast<decltype(state.rom.data)>(rom.data());
-    state.rom.size = rom.size() * 4;
-    g_reused_fragments = 0;
-    g_entered_parts = 0;
+    auto [sections, rom, tcfg] = random.finish();
+    const ScopedRom scoped_rom{rom};
     env.verify_equivalent(sections, tcfg);
     tcfg.keep_blocks = true;
     env.run_once(sections, tcfg, ExecEngine::Dynarec);
     check_code_cache();
     Core::R4300::free_blocks();
-    state.rom = previous_rom;
     // Otherwise this doesn't test anything.
-    CHECK(g_reused_fragments > 0);
-    CHECK(g_entered_parts > 0);
+    CHECK(env.log.reused > 0);
+    CHECK(env.log.entered_parts > 0);
 }
 #endif
