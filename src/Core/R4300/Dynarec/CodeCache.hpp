@@ -27,7 +27,7 @@
  */
 namespace Core::Dynarec
 {
-inline constexpr size_t code_cache_size = 32 * 1024 * 1024;
+inline constexpr size_t code_cache_size = 64 * 1024 * 1024;
 
 struct alignas(16) InlineJumpCacheEntry
 {
