@@ -5,6 +5,7 @@
  */
 
 #include <Core.hpp>
+#include <R4300/Alu.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
 #include <R4300/Interrupt.hpp>
@@ -15,6 +16,84 @@
 
 namespace Core::R4300
 {
+namespace
+{
+// Shifts by the shift amount of the instruction.
+template <auto Compute> void shift_op()
+{
+    rrd() = Compute(rrt(), rsa());
+    g_state.PC++;
+}
+
+template <auto Compute> void register_op()
+{
+    rrd() = Compute(rrs(), rrt());
+    g_state.PC++;
+}
+
+template <auto Compute> void immediate_op()
+{
+    irt() = Compute(irs(), iimmediate());
+    g_state.PC++;
+}
+
+// The additions and subtractions that raise an exception if they overflow. The exception happens even if the
+// destination is $zero.
+template <typename Integer, auto Overflows> void overflow_op()
+{
+    int64_t result;
+    if (Overflows(static_cast<Integer>(rrs()), static_cast<Integer>(rrt()), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
+    g_state.PC++;
+}
+
+template <typename Integer> void overflow_immediate_op()
+{
+    int64_t result;
+    if (add_overflows(static_cast<Integer>(irs()), static_cast<Integer>(iimmediate()), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.i.rt != g_state.reg) irt() = result;
+    g_state.PC++;
+}
+
+// Multiplications and divisions.
+template <auto Compute> void hi_lo_op()
+{
+    const Alu::HiLo result = Compute(rrs(), rrt());
+    g_state.hi = result.hi;
+    g_state.lo = result.lo;
+    g_state.PC++;
+}
+
+void trap_if(bool condition)
+{
+    if (!condition)
+    {
+        g_state.PC++;
+        return;
+    }
+    Cause() = (Cause() & 0x8000FF00u) | (13u << 2);
+    Exception::exception_general();
+}
+
+template <auto Condition> void trap_op()
+{
+    trap_if(Condition(rrs(), rrt()));
+}
+
+template <auto Condition> void trap_immediate_op()
+{
+    trap_if(Condition(irs(), iimmediate()));
+}
+} // namespace
+
 void NOP()
 {
     g_state.PC++;
@@ -22,44 +101,32 @@ void NOP()
 
 void SLL()
 {
-    rrd32() = (uint32_t)(rrt32()) << rsa();
-    sign_extended(rrd());
-    g_state.PC++;
+    shift_op<Alu::sll>();
 }
 
 void SRL()
 {
-    rrd32() = (uint32_t)rrt32() >> rsa();
-    sign_extended(rrd());
-    g_state.PC++;
+    shift_op<Alu::srl>();
 }
 
 void SRA()
 {
-    rrd32() = static_cast<int32_t>(rrt() >> rsa());
-    sign_extended(rrd());
-    g_state.PC++;
+    shift_op<Alu::sra>();
 }
 
 void SLLV()
 {
-    rrd32() = (uint32_t)(rrt32()) << (rrs32() & 0x1F);
-    sign_extended(rrd());
-    g_state.PC++;
+    register_op<Alu::sllv>();
 }
 
 void SRLV()
 {
-    rrd32() = (uint32_t)rrt32() >> (rrs32() & 0x1F);
-    sign_extended(rrd());
-    g_state.PC++;
+    register_op<Alu::srlv>();
 }
 
 void SRAV()
 {
-    rrd32() = static_cast<int32_t>(rrt() >> (rrs32() & 0x1F));
-    sign_extended(rrd());
-    g_state.PC++;
+    register_op<Alu::srav>();
 }
 
 void JR()
@@ -147,443 +214,268 @@ void MTLO()
 
 void DSLLV()
 {
-    rrd() = rrt() << (rrs32() & 0x3F);
-    g_state.PC++;
+    register_op<Alu::dsllv>();
 }
 
 void DSRLV()
 {
-    rrd() = (uint64_t)rrt() >> (rrs32() & 0x3F);
-    g_state.PC++;
+    register_op<Alu::dsrlv>();
 }
 
 void DSRAV()
 {
-    rrd() = (int64_t)rrt() >> (rrs32() & 0x3F);
-    g_state.PC++;
+    register_op<Alu::dsrav>();
 }
 
 void MULT()
 {
-    const int64_t temp = mult_word(rrs(), rrt());
-    g_state.hi = temp >> 32;
-    g_state.lo = temp;
-    sign_extended(g_state.lo);
-    g_state.PC++;
+    hi_lo_op<Alu::mult>();
 }
 
 void MULTU()
 {
-    uint64_t temp;
-    temp = (uint32_t)rrs() * (uint64_t)((uint32_t)rrt());
-    g_state.hi = (int64_t)temp >> 32;
-    g_state.lo = temp;
-    sign_extended(g_state.lo);
-    g_state.PC++;
+    hi_lo_op<Alu::multu>();
 }
 
 void DIV()
 {
-    if (!rrt32())
-    {
-        g_state.lo = (rrs32() < 0) ? 1 : -1;
-        g_state.hi = rrs32();
-    }
-    else if (rrs32() == INT32_MIN && rrt32() == -1)
-    {
-        g_state.lo = INT32_MIN;
-        g_state.hi = 0;
-    }
-    else
-    {
-        g_state.lo = rrs32() / rrt32();
-        g_state.hi = rrs32() % rrt32();
-    }
-    sign_extended(g_state.lo);
-    sign_extended(g_state.hi);
-    g_state.PC++;
+    hi_lo_op<Alu::divide<int32_t>>();
 }
 
 void DIVU()
 {
-    if (!rrt32())
-    {
-        g_state.lo = -1;
-        g_state.hi = static_cast<int32_t>(rrs32());
-    }
-    else
-    {
-        g_state.lo = static_cast<int32_t>(static_cast<uint32_t>(rrs32()) / static_cast<uint32_t>(rrt32()));
-        g_state.hi = static_cast<int32_t>(static_cast<uint32_t>(rrs32()) % static_cast<uint32_t>(rrt32()));
-    }
-    sign_extended(g_state.lo);
-    sign_extended(g_state.hi);
-    g_state.PC++;
+    hi_lo_op<Alu::divide<uint32_t>>();
 }
 
 void DMULT()
 {
-    uint64_t op1, op2, op3, op4;
-    uint64_t result1, result2, result3, result4;
-    uint64_t temp1, temp2, temp3, temp4;
-    int32_t sign = 0;
-
-    if (rrs() < 0)
-    {
-        op2 = -rrs();
-        sign = 1 - sign;
-    }
-    else
-        op2 = rrs();
-    if (rrt() < 0)
-    {
-        op4 = -rrt();
-        sign = 1 - sign;
-    }
-    else
-        op4 = rrt();
-
-    op1 = op2 & 0xFFFFFFFF;
-    op2 = (op2 >> 32) & 0xFFFFFFFF;
-    op3 = op4 & 0xFFFFFFFF;
-    op4 = (op4 >> 32) & 0xFFFFFFFF;
-
-    temp1 = op1 * op3;
-    temp2 = (temp1 >> 32) + op1 * op4;
-    temp3 = op2 * op3;
-    temp4 = (temp3 >> 32) + op2 * op4;
-
-    result1 = temp1 & 0xFFFFFFFF;
-    result2 = temp2 + (temp3 & 0xFFFFFFFF);
-    result3 = (result2 >> 32) + temp4;
-    result4 = (result3 >> 32);
-
-    g_state.lo = result1 | (result2 << 32);
-    g_state.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
-    if (sign)
-    {
-        g_state.hi = ~g_state.hi;
-        if (!g_state.lo)
-            g_state.hi++;
-        else
-            g_state.lo = ~g_state.lo + 1;
-    }
-    g_state.PC++;
+    hi_lo_op<Alu::dmult>();
 }
 
 void DMULTU()
 {
-    uint64_t op1, op2, op3, op4;
-    uint64_t result1, result2, result3, result4;
-    uint64_t temp1, temp2, temp3, temp4;
-
-    op1 = rrs() & 0xFFFFFFFF;
-    op2 = (rrs() >> 32) & 0xFFFFFFFF;
-    op3 = rrt() & 0xFFFFFFFF;
-    op4 = (rrt() >> 32) & 0xFFFFFFFF;
-
-    temp1 = op1 * op3;
-    temp2 = (temp1 >> 32) + op1 * op4;
-    temp3 = op2 * op3;
-    temp4 = (temp3 >> 32) + op2 * op4;
-
-    result1 = temp1 & 0xFFFFFFFF;
-    result2 = temp2 + (temp3 & 0xFFFFFFFF);
-    result3 = (result2 >> 32) + temp4;
-    result4 = (result3 >> 32);
-
-    g_state.lo = result1 | (result2 << 32);
-    g_state.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
-
-    g_state.PC++;
+    hi_lo_op<Alu::dmultu>();
 }
 
 void DDIV()
 {
-    if (!rrt())
-    {
-        g_state.lo = (rrs() < 0) ? 1 : -1;
-        g_state.hi = rrs();
-    }
-    else if (rrs() == INT64_MIN && rrt() == -1)
-    {
-        g_state.lo = INT64_MIN;
-        g_state.hi = 0;
-    }
-    else
-    {
-        g_state.lo = (int64_t)rrs() / (int64_t)rrt();
-        g_state.hi = (int64_t)rrs() % (int64_t)rrt();
-    }
-    g_state.PC++;
+    hi_lo_op<Alu::divide<int64_t>>();
 }
 
 void DDIVU()
 {
-    if (!rrt())
-    {
-        g_state.lo = -1;
-        g_state.hi = rrs();
-    }
-    else
-    {
-        g_state.lo = (uint64_t)rrs() / (uint64_t)rrt();
-        g_state.hi = (uint64_t)rrs() % (uint64_t)rrt();
-    }
-    g_state.PC++;
+    hi_lo_op<Alu::divide<uint64_t>>();
 }
 
 void ADD()
 {
-    int64_t result;
-    if (add_overflows(rrs32(), rrt32(), result))
-    {
-        Exception::integer_overflow_exception();
-        return;
-    }
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
-    g_state.PC++;
+    overflow_op<int32_t, Alu::add>();
 }
 
 void ADDU()
 {
-    rrd32() = rrs32() + rrt32();
-    sign_extended(rrd());
-    g_state.PC++;
+    register_op<Alu::addu>();
 }
 
 void SUB()
 {
-    int64_t result;
-    if (sub_overflows(rrs32(), rrt32(), result))
-    {
-        Exception::integer_overflow_exception();
-        return;
-    }
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
-    g_state.PC++;
+    overflow_op<int32_t, Alu::sub>();
 }
 
 void SUBU()
 {
-    rrd32() = rrs32() - rrt32();
-    sign_extended(rrd());
-    g_state.PC++;
+    register_op<Alu::subu>();
 }
 
 void AND()
 {
-    rrd() = rrs() & rrt();
-    g_state.PC++;
+    register_op<Alu::and_>();
 }
 
 void OR()
 {
-    rrd() = rrs() | rrt();
-    g_state.PC++;
+    register_op<Alu::or_>();
 }
 
 void XOR()
 {
-    rrd() = rrs() ^ rrt();
-    g_state.PC++;
+    register_op<Alu::xor_>();
 }
 
 void NOR()
 {
-    rrd() = ~(rrs() | rrt());
-    g_state.PC++;
+    register_op<Alu::nor>();
 }
 
 void SLT()
 {
-    if (rrs() < rrt())
-        rrd() = 1;
-    else
-        rrd() = 0;
-    g_state.PC++;
+    register_op<Alu::less>();
 }
 
 void SLTU()
 {
-    if ((uint64_t)rrs() < (uint64_t)rrt())
-        rrd() = 1;
-    else
-        rrd() = 0;
-    g_state.PC++;
+    register_op<Alu::less_unsigned>();
 }
 
 void DADD()
 {
-    int64_t result;
-    if (add_overflows(rrs(), rrt(), result))
-    {
-        Exception::integer_overflow_exception();
-        return;
-    }
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
-    g_state.PC++;
+    overflow_op<int64_t, Alu::add>();
 }
 
 void DADDU()
 {
-    rrd() = rrs() + rrt();
-    g_state.PC++;
+    register_op<Alu::daddu>();
 }
 
 void DSUB()
 {
-    int64_t result;
-    if (sub_overflows(rrs(), rrt(), result))
-    {
-        Exception::integer_overflow_exception();
-        return;
-    }
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
-    g_state.PC++;
+    overflow_op<int64_t, Alu::sub>();
 }
 
 void DSUBU()
 {
-    rrd() = rrs() - rrt();
-    g_state.PC++;
-}
-
-static void raise_trap()
-{
-    Cause() = (Cause() & 0x8000FF00u) | (13u << 2);
-    Exception::exception_general();
+    register_op<Alu::dsubu>();
 }
 
 void TGE()
 {
-    if (rrs() >= rrt())
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_op<Alu::greater_equal>();
 }
 
 void TGEU()
 {
-    if (static_cast<uint64_t>(rrs()) >= static_cast<uint64_t>(rrt()))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_op<Alu::greater_equal_unsigned>();
 }
 
 void TLT()
 {
-    if (rrs() < rrt())
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_op<Alu::less>();
 }
 
 void TLTU()
 {
-    if (static_cast<uint64_t>(rrs()) < static_cast<uint64_t>(rrt()))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_op<Alu::less_unsigned>();
 }
 
 void TEQ()
 {
-    if (rrs() == rrt())
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_op<Alu::equal>();
 }
 
 void TNE()
 {
-    if (rrs() != rrt())
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_op<Alu::not_equal>();
 }
 
 void TGEI()
 {
-    if (irs() >= static_cast<int64_t>(iimmediate()))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_immediate_op<Alu::greater_equal>();
 }
 
 void TGEIU()
 {
-    if (static_cast<uint64_t>(irs()) >= static_cast<uint64_t>(static_cast<int64_t>(iimmediate())))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_immediate_op<Alu::greater_equal_unsigned>();
 }
 
 void TLTI()
 {
-    if (irs() < static_cast<int64_t>(iimmediate()))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_immediate_op<Alu::less>();
 }
 
 void TLTIU()
 {
-    if (static_cast<uint64_t>(irs()) < static_cast<uint64_t>(static_cast<int64_t>(iimmediate())))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_immediate_op<Alu::less_unsigned>();
 }
 
 void TEQI()
 {
-    if (irs() == static_cast<int64_t>(iimmediate()))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_immediate_op<Alu::equal>();
 }
 
 void TNEI()
 {
-    if (irs() != static_cast<int64_t>(iimmediate()))
-        raise_trap();
-    else
-        g_state.PC++;
+    trap_immediate_op<Alu::not_equal>();
 }
 
 void DSLL()
 {
-    rrd() = rrt() << rsa();
-    g_state.PC++;
+    shift_op<Alu::dsll>();
 }
 
 void DSRL()
 {
-    rrd() = (uint64_t)rrt() >> rsa();
-    g_state.PC++;
+    shift_op<Alu::dsrl>();
 }
 
 void DSRA()
 {
-    rrd() = rrt() >> rsa();
-    g_state.PC++;
+    shift_op<Alu::dsra>();
 }
 
 void DSLL32()
 {
-    rrd() = rrt() << (32 + rsa());
-    g_state.PC++;
+    shift_op<Alu::dsll32>();
 }
 
 void DSRL32()
 {
-    rrd() = (uint64_t)rrt() >> (32 + rsa());
-    g_state.PC++;
+    shift_op<Alu::dsrl32>();
 }
 
 void DSRA32()
 {
-    rrd() = (int64_t)rrt() >> (32 + rsa());
-    g_state.PC++;
+    shift_op<Alu::dsra32>();
+}
+
+// The immediate instructions.
+
+void ADDI()
+{
+    overflow_immediate_op<int32_t>();
+}
+
+void ADDIU()
+{
+    immediate_op<Alu::addiu>();
+}
+
+void DADDIU()
+{
+    immediate_op<Alu::daddiu>();
+}
+
+void SLTI()
+{
+    immediate_op<Alu::less>();
+}
+
+void SLTIU()
+{
+    immediate_op<Alu::less_unsigned>();
+}
+
+void ANDI()
+{
+    immediate_op<Alu::andi>();
+}
+
+void ORI()
+{
+    immediate_op<Alu::ori>();
+}
+
+void XORI()
+{
+    immediate_op<Alu::xori>();
+}
+
+void LUI()
+{
+    immediate_op<Alu::lui>();
+}
+
+void DADDI()
+{
+    overflow_immediate_op<int64_t>();
 }
 } // namespace Core::R4300
