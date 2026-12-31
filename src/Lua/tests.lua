@@ -187,6 +187,11 @@ retest.describe('mupen64', function()
                 retest.expect(function() emu.atinput(callback, true) end).to.fail()
             end)
 
+            retest.it('ignores_registering_nil', function()
+                retest.expect(function() emu.atvi(nil) end).to_not.fail()
+                retest.expect(function() emu.atvi(nil, true) end).to.fail()
+            end)
+
             retest.it('unregistering_nonregistered_callback_doesnt_crash', function()
                 local success = pcall(emu.atinput, function() end, true)
                 retest.expect(success).to.equal(false)
@@ -392,6 +397,10 @@ retest.describe('mupen64', function()
     end)
 
     retest.describe('savestate', function()
+        retest.it('errors_when_callback_is_nil', function()
+            retest.expect(function() savestate.do_memory('', 'save', nil) end).to.fail()
+        end)
+
         retest.describe('savefile', function()
             retest.it('calls_dofile', function()
                 local FILENAME = "test.st"
@@ -456,6 +465,14 @@ retest.describe('mupen64', function()
                 print = __prev_print
                 retest.expect(printed_str:find("deprecated") ~= nil).to.equal(true)
             end)
+        end)
+    end)
+
+    retest.describe('api_errors', function()
+        retest.it('include_the_script_location', function()
+            local ok, err = pcall(function() emu.get_hint('nonexistent') end)
+            retest.expect(ok).to.equal(false)
+            retest.expect(err:match("tests%.lua:%d+: (.*)$")).to.equal("Unknown hint 'nonexistent'")
         end)
     end)
 

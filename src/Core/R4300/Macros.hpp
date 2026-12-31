@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <R4300/Dynarec.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
 
@@ -518,6 +519,33 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
     }
 #endif
     if constexpr (Mode != use_current_rounding) set_rounding();
+}
+
+// Continues at an address in the current block.
+inline void jump_in_block(uint32_t addr)
+{
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    if (g_state.dynacore)
+    {
+        Dynarec::set_pc(addr);
+        return;
+    }
+#endif
+    g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);
+}
+
+// Continues at the target of a branch in the current block, after having run its delay slot.
+inline void branch_in_block()
+{
+    const int32_t offset = (g_state.PC - 2)->f.i.immediate - 1;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    if (g_state.dynacore)
+    {
+        Dynarec::set_pc(static_cast<uint32_t>(g_state.PC->addr) + offset * 4);
+        return;
+    }
+#endif
+    g_state.PC += offset;
 }
 
 // Runs the delay slot of a branch in the cached interpreter. If it jumped elsewhere, the branch gets abandoned, like

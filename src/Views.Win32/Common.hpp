@@ -41,7 +41,6 @@ using Microsoft::WRL::ComPtr;
 #include <Common.Views/App.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
-#include <Common.Views/LuaHelpers.hpp>
 
 #include <Common.Win32/ResizeAnchor.hpp>
 #include <Common.Win32/JoystickControl.hpp>

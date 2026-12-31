@@ -6,6 +6,10 @@
 
 #pragma once
 
+// NOTE: GCC repeats the template instantiations of every header here in each source file, even if it's unused there.
+// Only add headers that are used almost everywhere. Leave out our own headers, as changing them would rebuild
+// everything.
+
 #pragma warning(push, 0)
 #include <algorithm>
 #include <any>
@@ -64,20 +68,10 @@
 #include <safe_str_lib.h>
 #endif
 
-#include <xxh64.h>
-#include <nlohmann/json.hpp>
-
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_video.h>
 #include <SDL3/SDL_audio.h>
-
-#include <Common/MiscHelpers.hpp>
-#include <Common/StrUtils.hpp>
-#include <Common/IOUtils.hpp>
-#include <Common/Assert.hpp>
-#include <Common/FNV1A.hpp>
-#include <Common/VersionNameHelpers.hpp>
 
 #pragma warning(pop)

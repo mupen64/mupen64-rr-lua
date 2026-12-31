@@ -16,6 +16,7 @@
 #include "R4300/Rom.hpp"
 #include "Summercart.hpp"
 #include <Core.hpp>
+#include <R4300/BlockCache.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
 #include <R4300/Ops.hpp>
@@ -1317,8 +1318,7 @@ void read_nomemd()
 void write_nomem()
 {
     if (!R4300::g_state.interpcore && !R4300::g_state.invalid_code[R4300::g_state.address >> 12])
-        if (R4300::g_state.blocks[R4300::g_state.address >> 12]->block[(R4300::g_state.address & 0xFFF) / 4].ops !=
-            R4300::NOTCOMPILED)
+        if (R4300::is_compiled_from(R4300::g_state.address))
             R4300::g_state.invalid_code[R4300::g_state.address >> 12] = 1;
     R4300::g_state.address = TLB::virtual_to_physical_address(R4300::g_state.address, 1);
     if (R4300::g_state.address == 0x00000000) return;
@@ -1328,8 +1328,7 @@ void write_nomem()
 void write_nomemb()
 {
     if (!R4300::g_state.interpcore && !R4300::g_state.invalid_code[R4300::g_state.address >> 12])
-        if (R4300::g_state.blocks[R4300::g_state.address >> 12]->block[(R4300::g_state.address & 0xFFF) / 4].ops !=
-            R4300::NOTCOMPILED)
+        if (R4300::is_compiled_from(R4300::g_state.address))
             R4300::g_state.invalid_code[R4300::g_state.address >> 12] = 1;
     R4300::g_state.address = TLB::virtual_to_physical_address(R4300::g_state.address, 1);
     if (R4300::g_state.address == 0x00000000) return;
@@ -1339,8 +1338,7 @@ void write_nomemb()
 void write_nomemh()
 {
     if (!R4300::g_state.interpcore && !R4300::g_state.invalid_code[R4300::g_state.address >> 12])
-        if (R4300::g_state.blocks[R4300::g_state.address >> 12]->block[(R4300::g_state.address & 0xFFF) / 4].ops !=
-            R4300::NOTCOMPILED)
+        if (R4300::is_compiled_from(R4300::g_state.address))
             R4300::g_state.invalid_code[R4300::g_state.address >> 12] = 1;
     R4300::g_state.address = TLB::virtual_to_physical_address(R4300::g_state.address, 1);
     if (R4300::g_state.address == 0x00000000) return;
@@ -1350,8 +1348,7 @@ void write_nomemh()
 void write_nomemd()
 {
     if (!R4300::g_state.interpcore && !R4300::g_state.invalid_code[R4300::g_state.address >> 12])
-        if (R4300::g_state.blocks[R4300::g_state.address >> 12]->block[(R4300::g_state.address & 0xFFF) / 4].ops !=
-            R4300::NOTCOMPILED)
+        if (R4300::is_compiled_from(R4300::g_state.address))
             R4300::g_state.invalid_code[R4300::g_state.address >> 12] = 1;
     R4300::g_state.address = TLB::virtual_to_physical_address(R4300::g_state.address, 1);
     if (R4300::g_state.address == 0x00000000) return;
@@ -1710,7 +1707,7 @@ static void invalidate_dmem_code()
     constexpr uint32_t dmem_page = dmem_start >> 12;
     const uint32_t address = rsp_mem_address();
     if (!R4300::g_state.dynacore || address >= 0x1000 || R4300::g_state.invalid_code[dmem_page]) return;
-    if (R4300::g_state.blocks[dmem_page]->block[address / 4].ops == R4300::NOTCOMPILED) return;
+    if (!R4300::is_compiled_from(dmem_start + address)) return;
 
     R4300::g_state.invalid_code[dmem_page] = 1;
     Dynarec::invalidate_rdram_page(dmem_start);

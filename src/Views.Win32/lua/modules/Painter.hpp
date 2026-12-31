@@ -8,7 +8,8 @@
 
 #include <Common.hpp>
 
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -19,14 +20,15 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <dwrite_1.h>
 
 #include <Common.Win32/WinUtils.hpp>
 #include <Common/Assert.hpp>
+#include <Common/IOUtils.hpp>
 #include <Common/LRUCache.hpp>
-#include <Common.Views/LuaHelpers.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaRenderer.hpp>
 
@@ -337,13 +339,12 @@ inline std::string hresult_message(const char *operation, HRESULT hr)
     return std::format("{} failed (HRESULT 0x{:08X})", operation, static_cast<unsigned long>(hr));
 }
 
-inline int fail_hr(lua_State *L, const char *operation, HRESULT hr)
+inline void fail_hr(const char *operation, HRESULT hr)
 {
-    const auto message = hresult_message(operation, hr);
-    return luaL_error(L, "%s", message.c_str());
+    throw sol::error(hresult_message(operation, hr));
 }
 
-inline D2D1_COLOR_F parse_hex_color(lua_State *L, std::string_view hex)
+inline D2D1_COLOR_F parse_hex_color(std::string_view hex)
 {
     auto parse_hex_digit = [](char c) -> int {
         if (c >= '0' && c <= '9') return c - '0';
@@ -352,123 +353,127 @@ inline D2D1_COLOR_F parse_hex_color(lua_State *L, std::string_view hex)
         return -1;
     };
     if (!hex.empty() && hex.front() == '#') hex.remove_prefix(1);
-    if (hex.size() != 6 && hex.size() != 8) luaL_error(L, "color string must be \"#RRGGBB\" or \"#RRGGBBAA\"");
+    if (hex.size() != 6 && hex.size() != 8) throw sol::error("color string must be \"#RRGGBB\" or \"#RRGGBBAA\"");
     int values[4] = {0, 0, 0, 255};
     for (size_t i = 0; i < hex.size(); i += 2)
     {
         const int high = parse_hex_digit(hex[i]);
         const int low = i + 1 < hex.size() ? parse_hex_digit(hex[i + 1]) : high;
-        if (high < 0 || low < 0) luaL_error(L, "color string contains an invalid hex digit");
+        if (high < 0 || low < 0) throw sol::error("color string contains an invalid hex digit");
         values[i / 2] = high << 4 | low;
     }
     constexpr float scale = 1.0f / 255.0f;
     return D2D1::ColorF(values[0] * scale, values[1] * scale, values[2] * scale, values[3] * scale);
 }
 
-inline float check_painter_number(lua_State *L, int index, const char *name)
+inline float narrow_number(lua_Number value)
 {
-    (void)name;
-    const lua_Number value = luaL_checknumber(L, index);
     if (value > std::numeric_limits<float>::max()) return std::numeric_limits<float>::infinity();
     if (value < -std::numeric_limits<float>::max()) return -std::numeric_limits<float>::infinity();
     return static_cast<float>(value);
 }
 
-inline float table_painter_number(lua_State *L, int table, const char *field, float fallback, bool required = false)
+using LuaCore::check_table;
+
+inline size_t raw_length(const sol::table &table)
 {
-    table = lua_absindex(L, table);
-    lua_getfield(L, table, field);
-    float result = fallback;
-    if (lua_isnil(L, -1))
-    {
-        if (required) luaL_error(L, "field '%s' is required", field);
-    }
-    else
-    {
-        result = check_painter_number(L, -1, field);
-    }
-    lua_pop(L, 1);
-    return result;
+    const auto L = table.lua_state();
+    const auto guard = sol::stack::push_pop(table);
+    return lua_rawlen(L, guard.index_of(table));
 }
 
-inline D2D1_COLOR_F check_color(lua_State *L, int index)
+inline float check_painter_number(const sol::object &value)
 {
-    if (lua_type(L, index) == LUA_TSTRING)
-    {
-        size_t length{};
-        const char *hex = lua_tolstring(L, index, &length);
-        return parse_hex_color(L, {hex, length});
-    }
-    luaL_checktype(L, index, LUA_TTABLE);
-    const float r = table_painter_number(L, index, "r", 0, true);
-    const float g = table_painter_number(L, index, "g", 0, true);
-    const float b = table_painter_number(L, index, "b", 0, true);
-    const float a = table_painter_number(L, index, "a", 1);
+    const auto L = value.lua_state();
+    const auto guard = sol::stack::push_pop(value);
+    const int index = guard.index_of(value);
+    if (!lua_isnumber(L, index)) throw sol::error("expected a number");
+    return narrow_number(sol::stack::get<lua_Number>(L, index));
+}
+
+inline float table_painter_number(const sol::table &table, const char *field, float fallback, bool required = false)
+{
+    const auto value = table.get<sol::object>(field);
+    if (value != sol::nil) return check_painter_number(value);
+    if (required) throw sol::error(std::format("field '{}' is required", field));
+    return fallback;
+}
+
+inline std::string table_string(const sol::table &table, const char *field, const char *fallback)
+{
+    const auto value = table.get<sol::object>(field);
+    if (value == sol::nil) return fallback;
+
+    const auto L = value.lua_state();
+    const auto guard = sol::stack::push_pop(value);
+    const auto *text = lua_tostring(L, guard.index_of(value));
+    if (!text) throw sol::error(std::format("field '{}' must be a string", field));
+    return text;
+}
+
+inline bool table_bool(const sol::table &table, const char *field, bool fallback)
+{
+    const auto value = table.get<sol::object>(field);
+    if (value == sol::nil) return fallback;
+    const auto guard = sol::stack::push_pop(value);
+    return lua_toboolean(value.lua_state(), guard.index_of(value)) != 0;
+}
+
+inline D2D1_COLOR_F check_color(const sol::object &value)
+{
+    if (value.get_type() == sol::type::string) return parse_hex_color(value.as<std::string_view>());
+
+    const auto table = check_table(value);
+    const float r = table_painter_number(table, "r", 0, true);
+    const float g = table_painter_number(table, "g", 0, true);
+    const float b = table_painter_number(table, "b", 0, true);
+    const float a = table_painter_number(table, "a", 1);
     return D2D1::ColorF(r, g, b, a);
 }
 
-inline std::vector<GradientStop> check_gradient_stops(lua_State *L, int index)
+inline std::vector<GradientStop> check_gradient_stops(const sol::table &table)
 {
-    luaL_checktype(L, index, LUA_TTABLE);
-    const int absolute = lua_absindex(L, index);
-    const size_t count = lua_rawlen(L, absolute);
-    if (count < 2) luaL_error(L, "a gradient requires at least two color stops");
+    const size_t count = raw_length(table);
+    if (count < 2) throw sol::error("a gradient requires at least two color stops");
     if (count > UINT32_MAX || count > std::numeric_limits<size_t>::max() / sizeof(GradientStop))
-        luaL_error(L, "a gradient has too many color stops");
+        throw sol::error("a gradient has too many color stops");
 
-    auto *parsed = static_cast<GradientStop *>(lua_newuserdata(L, count * sizeof(GradientStop)));
+    std::vector<GradientStop> stops;
+    stops.reserve(count);
     for (size_t i = 0; i < count; ++i)
     {
-        lua_rawgeti(L, absolute, static_cast<lua_Integer>(i + 1));
-        luaL_checktype(L, -1, LUA_TTABLE);
-        const float value = table_painter_number(L, -1, "offset", 0, true);
+        const auto stop = check_table(table.raw_get<sol::object>(static_cast<lua_Integer>(i + 1)));
+        const float value = table_painter_number(stop, "offset", 0, true);
         const float offset = std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 1.0f;
-        lua_getfield(L, -1, "color");
-        const auto color = check_color(L, -1);
-        lua_pop(L, 2);
-        new (&parsed[i]) GradientStop{offset, color};
+        stops.push_back({offset, check_color(stop.get<sol::object>("color"))});
     }
 
-    std::vector<GradientStop> stops(parsed, parsed + count);
-    lua_pop(L, 1);
     std::stable_sort(stops.begin(), stops.end(), [](const auto &a, const auto &b) { return a.offset < b.offset; });
     return stops;
 }
 
-inline bool has_color_channels(lua_State *L, int index)
+inline bool has_color_channels(const sol::table &table)
 {
-    index = lua_absindex(L, index);
     for (const char *field : {"r", "g", "b"})
-    {
-        lua_getfield(L, index, field);
-        const bool present = !lua_isnil(L, -1);
-        lua_pop(L, 1);
-        if (!present) return false;
-    }
+        if (table.get<sol::object>(field) == sol::nil) return false;
     return true;
 }
 
-inline Paint check_paint(lua_State *L, int index)
+inline Paint check_paint(const sol::object &value)
 {
-    if (lua_type(L, index) != LUA_TTABLE) return {false, {}, check_color(L, index)};
+    if (value.get_type() != sol::type::table) return {false, {}, check_color(value)};
 
-    const int absolute = lua_absindex(L, index);
-    lua_getfield(L, absolute, "type");
-    if (lua_type(L, -1) != LUA_TSTRING || has_color_channels(L, absolute))
-    {
-        lua_pop(L, 1);
-        return {false, {}, check_color(L, absolute)};
-    }
+    const auto table = value.as<sol::table>();
+    const auto kind = table.get<sol::object>("type");
+    if (kind.get_type() != sol::type::string || has_color_channels(table)) return {false, {}, check_color(value)};
 
-    size_t type_length{};
-    const char *type_data = lua_tolstring(L, -1, &type_length);
-    const std::string_view type(type_data, type_length);
+    const auto type = kind.as<std::string_view>();
     Gradient gradient{};
     if (type == "linear_gradient")
     {
         gradient.type = GradientType::Linear;
         const auto coordinate = [&](const char *field) {
-            const float value = table_painter_number(L, absolute, field, 0, true);
+            const float value = table_painter_number(table, field, 0, true);
             return std::isfinite(value) ? value : 0.0f;
         };
         gradient.point0 = D2D1::Point2F(coordinate("x0"), coordinate("y0"));
@@ -492,39 +497,31 @@ inline Paint check_paint(lua_State *L, int index)
     {
         gradient.type = GradientType::Radial;
         const auto coordinate = [&](const char *field) {
-            const float value = table_painter_number(L, absolute, field, 0, true);
+            const float value = table_painter_number(table, field, 0, true);
             return std::isfinite(value) ? value : 0.0f;
         };
         gradient.point0 = D2D1::Point2F(coordinate("center_x"), coordinate("center_y"));
         const auto radius = [&](const char *field) {
-            const float value = table_painter_number(L, absolute, field, 0, true);
+            const float value = table_painter_number(table, field, 0, true);
             return std::isfinite(value) ? std::max(value, 0.001f) : 1.0f;
         };
         gradient.point1 = D2D1::Point2F(radius("radius_x"), radius("radius_y"));
     }
     else
     {
-        luaL_error(L, "unknown painter gradient type '%.*s'", static_cast<int>(type_length), type_data);
+        throw sol::error(std::format("unknown painter gradient type '{}'", type));
     }
 
-    lua_getfield(L, absolute, "stops");
-    gradient.stops = check_gradient_stops(L, -1);
-    lua_pop(L, 2);
+    gradient.stops = check_gradient_stops(check_table(table.get<sol::object>("stops")));
     return {true, std::move(gradient), {}};
 }
 
-inline float check_coordinate(lua_State *L, int index, const char *name)
+inline D2D1_RECT_F check_rect(const sol::table &table)
 {
-    return check_painter_number(L, index, name);
-}
-
-inline D2D1_RECT_F check_rect(lua_State *L, int index)
-{
-    luaL_checktype(L, index, LUA_TTABLE);
-    float x = table_painter_number(L, index, "x", 0, true);
-    float y = table_painter_number(L, index, "y", 0, true);
-    float width = table_painter_number(L, index, "w", 0, true);
-    float height = table_painter_number(L, index, "h", 0, true);
+    float x = table_painter_number(table, "x", 0, true);
+    float y = table_painter_number(table, "y", 0, true);
+    float width = table_painter_number(table, "w", 0, true);
+    float height = table_painter_number(table, "h", 0, true);
     if (width < 0)
     {
         x += width;
@@ -538,33 +535,50 @@ inline D2D1_RECT_F check_rect(lua_State *L, int index)
     return D2D1::RectF(x, y, x + width, y + height);
 }
 
+inline lua_Integer check_integer(const sol::object &value)
+{
+    const auto L = value.lua_state();
+    const auto guard = sol::stack::push_pop(value);
+    int valid{};
+    const auto integer = lua_tointegerx(L, guard.index_of(value), &valid);
+    if (!valid) throw sol::error("expected an integer");
+    return integer;
+}
+
 inline LuaRenderer *check_context(lua_State *L)
 {
     auto *environment = LuaRealmManager::instance().get_by_state(L);
-    if (!environment) luaL_error(L, "painter is unavailable outside a Lua realm");
+    if (!environment) throw sol::error("painter is unavailable outside a Lua realm");
     environment->current_renderer().ensure_d2d_renderer_created();
     auto *context = &environment->current_renderer();
     if (context->d2d_render_target_stack.empty() || !context->d2d_render_target_stack.top())
-        luaL_error(L, "Direct2D renderer is unavailable");
+        throw sol::error("Direct2D renderer is unavailable");
     return context;
 }
 
 inline Image *check_image(lua_State *L, int index)
 {
-    auto *image = static_cast<Image *>(luaL_checkudata(L, index, IMAGE_MT));
-    if (image->closed || !image->target || !image->bitmap) luaL_error(L, "attempt to use a closed PainterImage");
+    auto *image = static_cast<Image *>(luaL_testudata(L, index, IMAGE_MT));
+    if (!image) throw sol::error("expected a PainterImage");
+    if (image->closed || !image->target || !image->bitmap) throw sol::error("attempt to use a closed PainterImage");
     return image;
 }
 
 inline Painter *check_painter(lua_State *L, int index)
 {
-    auto *painter = static_cast<Painter *>(luaL_checkudata(L, index, PAINTER_MT));
+    auto *painter = static_cast<Painter *>(luaL_testudata(L, index, PAINTER_MT));
+    if (!painter) throw sol::error("expected a Painter");
     if (!painter->active || !painter->target || !painter->context)
-        luaL_error(L, "Painter is no longer valid (painters are callback-scoped)");
+        throw sol::error("Painter is no longer valid (painters are callback-scoped)");
     if (painter->context->d2d_render_target_stack.empty() ||
         painter->context->d2d_render_target_stack.top() != painter->target)
-        luaL_error(L, "Painter target is no longer active");
+        throw sol::error("Painter target is no longer active");
     return painter;
+}
+
+inline Painter *check_painter(sol::stack_object self)
+{
+    return check_painter(self.lua_state(), self.stack_index());
 }
 
 inline int set_current_painter(lua_State *L, int index)
@@ -653,53 +667,45 @@ inline void invalidate_painter(Painter *painter)
     painter->context = nullptr;
 }
 
-inline D2D1_CAP_STYLE parse_cap(lua_State *L, const std::string &value)
+inline D2D1_CAP_STYLE parse_cap(const std::string &value)
 {
     if (value == "butt") return D2D1_CAP_STYLE_FLAT;
     if (value == "round") return D2D1_CAP_STYLE_ROUND;
     if (value == "square") return D2D1_CAP_STYLE_SQUARE;
-    luaL_error(L, "invalid stroke cap '%s'", value.c_str());
-    return D2D1_CAP_STYLE_FLAT;
+    throw sol::error(std::format("invalid stroke cap '{}'", value));
 }
 
-inline D2D1_LINE_JOIN parse_join(lua_State *L, const std::string &value)
+inline D2D1_LINE_JOIN parse_join(const std::string &value)
 {
     if (value == "miter") return D2D1_LINE_JOIN_MITER;
     if (value == "round") return D2D1_LINE_JOIN_ROUND;
     if (value == "bevel") return D2D1_LINE_JOIN_BEVEL;
-    luaL_error(L, "invalid stroke join '%s'", value.c_str());
-    return D2D1_LINE_JOIN_MITER;
+    throw sol::error(std::format("invalid stroke join '{}'", value));
 }
 
-inline Stroke check_stroke(lua_State *L, int index)
+inline Stroke check_stroke(const sol::object &stroke)
 {
     Stroke result{};
-    if (lua_isnoneornil(L, index)) return result;
-    luaL_checktype(L, index, LUA_TTABLE);
+    if (stroke == sol::nil) return result;
+    const auto table = check_table(stroke);
     result.specified = true;
-    result.width = table_painter_number(L, index, "width", 1);
+    result.width = table_painter_number(table, "width", 1);
 
-    const auto cap = parse_cap(L, luaL_tablestring(L, index, "cap", "butt"));
-    const auto join = parse_join(L, luaL_tablestring(L, index, "join", "miter"));
-    const float miter = table_painter_number(L, index, "miter_limit", 4);
-    const float offset = table_painter_number(L, index, "dash_offset", 0);
+    const auto cap = parse_cap(table_string(table, "cap", "butt"));
+    const auto join = parse_join(table_string(table, "join", "miter"));
+    const float miter = table_painter_number(table, "miter_limit", 4);
+    const float offset = table_painter_number(table, "dash_offset", 0);
 
-    const int absolute = lua_absindex(L, index);
-    lua_getfield(L, absolute, "dashes");
-    if (!lua_isnil(L, -1))
+    const auto dashes = table.get<sol::object>("dashes");
+    if (dashes != sol::nil)
     {
-        luaL_checktype(L, -1, LUA_TTABLE);
-        const size_t count = lua_rawlen(L, -1);
+        const auto values = check_table(dashes);
+        const size_t count = raw_length(values);
         result.dashes.reserve(count);
         for (size_t i = 0; i < count; ++i)
-        {
-            lua_rawgeti(L, -1, static_cast<lua_Integer>(i + 1));
-            const float dash = check_painter_number(L, -1, "dash length");
-            result.dashes.push_back(dash / result.width);
-            lua_pop(L, 1);
-        }
+            result.dashes.push_back(
+                check_painter_number(values.raw_get<sol::object>(static_cast<lua_Integer>(i + 1))) / result.width);
     }
-    lua_pop(L, 1);
 
     result.properties = D2D1::StrokeStyleProperties(cap, cap, cap, join, miter,
         result.dashes.empty() ? D2D1_DASH_STYLE_SOLID : D2D1_DASH_STYLE_CUSTOM, offset / result.width);
@@ -714,42 +720,51 @@ inline UINT32 intern_stroke(Painter *painter, Stroke stroke)
     return static_cast<UINT32>(painter->strokes.size() - 1);
 }
 
-inline TextStyle check_text_style(lua_State *L, int index)
+inline std::string check_string(const sol::object &value)
 {
-    luaL_checktype(L, index, LUA_TTABLE);
-    const int absolute = lua_absindex(L, index);
+    const auto L = value.lua_state();
+    const auto guard = sol::stack::push_pop(value);
+    const auto *text = lua_tostring(L, guard.index_of(value));
+    if (!text) throw sol::error("expected a string");
+    return text;
+}
+
+inline std::wstring check_wide_string(const sol::object &value)
+{
+    const auto text = check_string(value);
+    if (text.empty()) return {};
+    const auto wide = IOUtils::to_wide_string(text);
+    if (wide.empty()) throw sol::error("string is not valid UTF-8");
+    return wide;
+}
+
+inline TextStyle check_text_style(const sol::table &table)
+{
     TextStyle style{};
 
-    lua_getfield(L, absolute, "family");
-    if (lua_isstring(L, -1))
+    const auto family = table.get<sol::object>("family");
+    if (family.get_type() == sol::type::table)
     {
-        style.family = luaL_checkstlwstring(L, -1);
-    }
-    else if (lua_istable(L, -1))
-    {
-        const size_t count = lua_rawlen(L, -1);
+        const auto list = family.as<sol::table>();
+        const size_t count = raw_length(list);
         for (size_t i = 0; i < count; ++i)
         {
-            lua_rawgeti(L, -1, static_cast<lua_Integer>(i + 1));
-            if (!lua_isstring(L, -1)) luaL_error(L, "font family list entries must be strings");
-            const auto candidate = luaL_checkstlwstring(L, -1);
+            const auto candidate = check_wide_string(list.raw_get<sol::object>(static_cast<lua_Integer>(i + 1)));
             if (!candidate.empty() && style.family == L"Segoe UI") style.family = candidate;
-            lua_pop(L, 1);
         }
     }
-    else if (!lua_isnil(L, -1))
+    else if (family != sol::nil)
     {
-        luaL_error(L, "font family must be a string or an array of strings");
+        style.family = check_wide_string(family);
     }
-    lua_pop(L, 1);
     if (style.family.empty()) style.family = L"Segoe UI";
 
-    style.size = table_painter_number(L, absolute, "size", 12);
-    const float weight = table_painter_number(L, absolute, "weight", 400);
+    style.size = table_painter_number(table, "size", 12);
+    const float weight = table_painter_number(table, "weight", 400);
     if (weight < 1 || weight > 1000 || std::floor(weight) != weight)
-        luaL_error(L, "font weight must be an integer from 1 through 1000");
+        throw sol::error("font weight must be an integer from 1 through 1000");
     style.weight = static_cast<DWRITE_FONT_WEIGHT>(static_cast<int>(weight));
-    const auto slant = luaL_tablestring(L, absolute, "slant", "normal");
+    const auto slant = table_string(table, "slant", "normal");
     if (slant == "normal")
         style.slant = DWRITE_FONT_STYLE_NORMAL;
     else if (slant == "italic")
@@ -757,18 +772,17 @@ inline TextStyle check_text_style(lua_State *L, int index)
     else if (slant == "oblique")
         style.slant = DWRITE_FONT_STYLE_OBLIQUE;
     else
-        luaL_error(L, "invalid font slant '%s'", slant.c_str());
-    style.underline = luaL_tablebool(L, absolute, "underline", false);
-    style.strikethrough = luaL_tablebool(L, absolute, "strikethrough", false);
-    style.letter_spacing = table_painter_number(L, absolute, "letter_spacing", 0);
-    lua_getfield(L, absolute, "line_height");
-    if (!lua_isnil(L, -1))
+        throw sol::error(std::format("invalid font slant '{}'", slant));
+    style.underline = table_bool(table, "underline", false);
+    style.strikethrough = table_bool(table, "strikethrough", false);
+    style.letter_spacing = table_painter_number(table, "letter_spacing", 0);
+    const auto line_height = table.get<sol::object>("line_height");
+    if (line_height != sol::nil)
     {
-        style.line_height = check_painter_number(L, -1, "line_height");
+        style.line_height = check_painter_number(line_height);
         style.has_line_height = true;
     }
-    lua_pop(L, 1);
-    style.antialiased = luaL_tablebool(L, absolute, "antialiased", true);
+    style.antialiased = table_bool(table, "antialiased", true);
     return style;
 }
 
@@ -799,35 +813,29 @@ inline UINT32 intern_image(Painter *painter, const Image &image)
     return static_cast<UINT32>(painter->images.size() - 1);
 }
 
-inline std::vector<D2D1_POINT_2F> check_points(lua_State *L, int index)
+inline std::vector<D2D1_POINT_2F> check_points(const sol::object &value)
 {
-    luaL_checktype(L, index, LUA_TTABLE);
-    const size_t count = lua_rawlen(L, index);
-    if (count < 4 || (count & 1) != 0) luaL_error(L, "points must contain at least two x/y pairs");
+    const auto table = check_table(value);
+    const size_t count = raw_length(table);
+    if (count < 4 || (count & 1) != 0) throw sol::error("points must contain at least two x/y pairs");
 
     std::vector<D2D1_POINT_2F> points;
     points.reserve(count / 2);
-    index = lua_absindex(L, index);
     for (size_t i = 0; i < count; i += 2)
     {
-        lua_rawgeti(L, index, static_cast<lua_Integer>(i + 1));
-        const float x = check_painter_number(L, -1, "point x");
-        lua_pop(L, 1);
-        lua_rawgeti(L, index, static_cast<lua_Integer>(i + 2));
-        const float y = check_painter_number(L, -1, "point y");
-        lua_pop(L, 1);
+        const float x = check_painter_number(table.raw_get<sol::object>(static_cast<lua_Integer>(i + 1)));
+        const float y = check_painter_number(table.raw_get<sol::object>(static_cast<lua_Integer>(i + 2)));
         points.push_back(D2D1::Point2F(x, y));
     }
     return points;
 }
 
-inline DWRITE_WORD_WRAPPING parse_wrap(lua_State *L, const std::string &wrap)
+inline DWRITE_WORD_WRAPPING parse_wrap(const std::string &wrap)
 {
     if (wrap == "none") return DWRITE_WORD_WRAPPING_NO_WRAP;
     if (wrap == "word") return DWRITE_WORD_WRAPPING_WRAP;
     if (wrap == "character") return DWRITE_WORD_WRAPPING_CHARACTER;
-    luaL_error(L, "invalid text wrap mode '%s'", wrap.c_str());
-    return DWRITE_WORD_WRAPPING_WRAP;
+    throw sol::error(std::format("invalid text wrap mode '{}'", wrap));
 }
 
 struct TextHitTestOptions
@@ -843,32 +851,29 @@ struct TextHitTestOptions
     DWRITE_PARAGRAPH_ALIGNMENT paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
 };
 
-inline TextHitTestOptions check_text_hit_test_options(lua_State *L, int index)
+inline TextHitTestOptions check_text_hit_test_options(const sol::object &fields)
 {
     TextHitTestOptions options;
-    if (lua_isnoneornil(L, index)) return options;
-    luaL_checktype(L, index, LUA_TTABLE);
-    const int absolute = lua_absindex(L, index);
-    lua_getfield(L, absolute, "w");
-    if (!lua_isnil(L, -1))
+    if (fields == sol::nil) return options;
+    const auto table = check_table(fields);
+    const auto w_field = table.get<sol::object>("w");
+    if (w_field != sol::nil)
     {
-        options.width = check_painter_number(L, -1, "w");
+        options.width = check_painter_number(w_field);
         options.has_width = true;
     }
-    lua_pop(L, 1);
-    lua_getfield(L, absolute, "h");
-    if (!lua_isnil(L, -1))
+    const auto h_field = table.get<sol::object>("h");
+    if (h_field != sol::nil)
     {
-        options.height = check_painter_number(L, -1, "h");
+        options.height = check_painter_number(h_field);
     }
-    lua_pop(L, 1);
-    options.wrap = luaL_tablestring(L, absolute, "wrap", options.has_width ? "word" : "none");
-    options.overflow = luaL_tablestring(L, absolute, "overflow", "clip");
+    options.wrap = table_string(table, "wrap", options.has_width ? "word" : "none");
+    options.overflow = table_string(table, "overflow", "clip");
     if (options.overflow != "visible" && options.overflow != "clip" && options.overflow != "ellipsis")
-        luaL_error(L, "invalid text overflow mode '%s'", options.overflow.c_str());
-    options.clip = luaL_tablebool(L, absolute, "clip", true);
-    options.fit = luaL_tablebool(L, absolute, "fit", false);
-    const auto align_x = luaL_tablestring(L, absolute, "align_x", "left");
+        throw sol::error(std::format("invalid text overflow mode '{}'", options.overflow));
+    options.clip = table_bool(table, "clip", true);
+    options.fit = table_bool(table, "fit", false);
+    const auto align_x = table_string(table, "align_x", "left");
     if (align_x == "left")
         options.alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
     else if (align_x == "center")
@@ -878,8 +883,8 @@ inline TextHitTestOptions check_text_hit_test_options(lua_State *L, int index)
     else if (align_x == "justify")
         options.alignment = DWRITE_TEXT_ALIGNMENT_JUSTIFIED;
     else
-        luaL_error(L, "invalid horizontal text alignment '%s'", align_x.c_str());
-    const auto align_y = luaL_tablestring(L, absolute, "align_y", "top");
+        throw sol::error(std::format("invalid horizontal text alignment '{}'", align_x));
+    const auto align_y = table_string(table, "align_y", "top");
     if (align_y == "top")
         options.paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
     else if (align_y == "center")
@@ -887,7 +892,7 @@ inline TextHitTestOptions check_text_hit_test_options(lua_State *L, int index)
     else if (align_y == "bottom")
         options.paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_FAR;
     else
-        luaL_error(L, "invalid vertical text alignment '%s'", align_y.c_str());
+        throw sol::error(std::format("invalid vertical text alignment '{}'", align_y));
     return options;
 }
 
@@ -1008,19 +1013,10 @@ class TextMeasurementCache : public LRU::Cache<TextMeasurementCacheKey, TextMeas
     using Base::Base;
 };
 
-inline void push_text_measurement(lua_State *L, const TextMeasurement &measurement)
+inline sol::table create_text_measurement(sol::state_view lua, const TextMeasurement &measurement)
 {
-    lua_createtable(L, 0, 5);
-    lua_pushnumber(L, measurement.width);
-    lua_setfield(L, -2, "w");
-    lua_pushnumber(L, measurement.height);
-    lua_setfield(L, -2, "h");
-    lua_pushinteger(L, measurement.line_count);
-    lua_setfield(L, -2, "line_count");
-    lua_pushnumber(L, measurement.baseline);
-    lua_setfield(L, -2, "baseline");
-    lua_pushboolean(L, measurement.truncated);
-    lua_setfield(L, -2, "truncated");
+    return lua.create_table_with("w", measurement.width, "h", measurement.height, "line_count", measurement.line_count,
+        "baseline", measurement.baseline, "truncated", measurement.truncated);
 }
 
 inline PathOp make_move(float x, float y)
@@ -1302,7 +1298,7 @@ inline void apply_text_style(IDWriteTextLayout *layout, const TextStyle &style, 
 inline ComPtr<IDWriteTextLayout> create_text_hit_test_layout(
     lua_State *L, const std::wstring &text, const TextStyle &style, const TextHitTestOptions &options)
 {
-    const DWRITE_WORD_WRAPPING wrapping = parse_wrap(L, options.wrap);
+    const DWRITE_WORD_WRAPPING wrapping = parse_wrap(options.wrap);
     const float layout_width = options.fit ? UNCONSTRAINED_LAYOUT_SIZE : options.width;
     const float layout_height = options.fit ? UNCONSTRAINED_LAYOUT_SIZE : options.height;
     const auto layout_alignment = options.fit ? DWRITE_TEXT_ALIGNMENT_LEADING : options.alignment;
@@ -1462,12 +1458,11 @@ inline int decode_decoder(lua_State *L, IWICBitmapDecoder *decoder)
     return decode_source(L, frame.Get());
 }
 
-inline int image_close(lua_State *L)
+inline void image_close(sol::this_state L)
 {
     auto *image = static_cast<Image *>(luaL_checkudata(L, 1, IMAGE_MT));
-    if (image->painting) return luaL_error(L, "cannot close a PainterImage while it is being painted");
+    if (image->painting) throw sol::error("cannot close a PainterImage while it is being painted");
     close_image(image);
-    return 0;
 }
 
 inline int image_gc(lua_State *L)
@@ -1486,20 +1481,18 @@ inline int painter_gc(lua_State *L)
     return 0;
 }
 
-inline int image_index(lua_State *L)
+inline sol::object image_index(sol::this_state L, sol::stack_object self, sol::stack_object name)
 {
-    auto *image = static_cast<Image *>(luaL_checkudata(L, 1, IMAGE_MT));
-    const char *key = luaL_checkstring(L, 2);
+    const char *key = luaL_checkstring(L, name.stack_index());
     if (strcmp(key, "w") == 0 || strcmp(key, "h") == 0)
     {
-        if (image->closed || !image->target || !image->bitmap)
-            return luaL_error(L, "attempt to use a closed PainterImage");
-        lua_pushinteger(L, strcmp(key, "w") == 0 ? image->width : image->height);
-        return 1;
+        const auto *image = check_image(L, self.stack_index());
+        return sol::make_object(L, strcmp(key, "w") == 0 ? image->width : image->height);
     }
-    luaL_getmetatable(L, IMAGE_MT);
-    lua_getfield(L, -1, key);
-    return 1;
+
+    luaL_checkudata(L, self.stack_index(), IMAGE_MT);
+    const auto metatable = sol::state_view(L).registry().raw_get<sol::table>(IMAGE_MT);
+    return metatable.get<sol::object>(key);
 }
 
 inline void emit_path_command(Painter *painter, CommandType type, Paint paint, UINT32 stroke)
@@ -1596,98 +1589,87 @@ inline std::array<float, 4> snap_nine_slice_axis(
     return result;
 }
 
-inline int painter_clear(lua_State *L)
+inline void painter_clear(sol::stack_object self, sol::object color)
 {
-    auto *painter = check_painter(L, 1);
+    auto *painter = check_painter(self);
     Command command{};
     command.type = CommandType::Clear;
-    command.clear.color = check_color(L, 2);
+    command.clear.color = check_color(color);
     painter->commands.push_back(std::move(command));
-    return 0;
 }
 
-inline int painter_begin_path(lua_State *L)
+inline void painter_begin_path(sol::this_state L)
 {
     auto *painter = check_painter(L, 1);
     painter->path_ops.clear();
     painter->path_texts.clear();
-    return 0;
 }
 
-inline int painter_move_to(lua_State *L)
+inline void painter_move_to(sol::stack_object self, lua_Number x_value, lua_Number y_value)
 {
-    auto *painter = check_painter(L, 1);
-    painter->path_ops.push_back(make_move(check_coordinate(L, 2, "x"), check_coordinate(L, 3, "y")));
-    return 0;
+    auto *painter = check_painter(self);
+    painter->path_ops.push_back(make_move(narrow_number(x_value), narrow_number(y_value)));
 }
 
-inline int painter_line_to(lua_State *L)
+inline void painter_line_to(sol::stack_object self, lua_Number x_value, lua_Number y_value)
 {
-    auto *painter = check_painter(L, 1);
-    painter->path_ops.push_back(make_line(check_coordinate(L, 2, "x"), check_coordinate(L, 3, "y")));
-    return 0;
+    auto *painter = check_painter(self);
+    painter->path_ops.push_back(make_line(narrow_number(x_value), narrow_number(y_value)));
 }
 
-inline int painter_cubic_to(lua_State *L)
+inline void painter_cubic_to(
+    sol::stack_object self, lua_Number c1x, lua_Number c1y, lua_Number c2x, lua_Number c2y, lua_Number x, lua_Number y)
 {
-    auto *painter = check_painter(L, 1);
+    auto *painter = check_painter(self);
+    painter->path_ops.push_back(make_cubic(narrow_number(c1x), narrow_number(c1y), narrow_number(c2x),
+        narrow_number(c2y), narrow_number(x), narrow_number(y)));
+}
+
+inline void painter_quadratic_to(sol::stack_object self, lua_Number cx, lua_Number cy, lua_Number x, lua_Number y)
+{
+    auto *painter = check_painter(self);
     painter->path_ops.push_back(
-        make_cubic(check_coordinate(L, 2, "c1x"), check_coordinate(L, 3, "c1y"), check_coordinate(L, 4, "c2x"),
-            check_coordinate(L, 5, "c2y"), check_coordinate(L, 6, "x"), check_coordinate(L, 7, "y")));
-    return 0;
+        make_quadratic(narrow_number(cx), narrow_number(cy), narrow_number(x), narrow_number(y)));
 }
 
-inline int painter_quadratic_to(lua_State *L)
+inline void painter_arc(sol::stack_object self, lua_Number x, lua_Number y, lua_Number radius_value,
+    lua_Number start_angle, lua_Number end_angle, sol::stack_object ccw_value)
 {
-    auto *painter = check_painter(L, 1);
-    painter->path_ops.push_back(make_quadratic(check_coordinate(L, 2, "cx"), check_coordinate(L, 3, "cy"),
-        check_coordinate(L, 4, "x"), check_coordinate(L, 5, "y")));
-    return 0;
+    auto *painter = check_painter(self);
+    const float radius = narrow_number(radius_value);
+    const bool ccw = lua_toboolean(ccw_value.lua_state(), ccw_value.stack_index()) != 0;
+    painter->path_ops.push_back(make_arc(
+        narrow_number(x), narrow_number(y), radius, narrow_number(start_angle), narrow_number(end_angle), ccw));
 }
 
-inline int painter_arc(lua_State *L)
-{
-    auto *painter = check_painter(L, 1);
-    const float radius = check_coordinate(L, 4, "radius");
-    const bool ccw = lua_isnoneornil(L, 7) ? false : lua_toboolean(L, 7) != 0;
-    painter->path_ops.push_back(make_arc(check_coordinate(L, 2, "x"), check_coordinate(L, 3, "y"), radius,
-        check_painter_number(L, 5, "start_angle"), check_painter_number(L, 6, "end_angle"), ccw));
-    return 0;
-}
-
-inline int painter_close_path(lua_State *L)
+inline void painter_close_path(sol::this_state L)
 {
     auto *painter = check_painter(L, 1);
     painter->path_ops.push_back(make_close());
-    return 0;
 }
 
-inline int matrix_dx(lua_State *L)
+inline float matrix_dx(sol::this_state L)
 {
     const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 1, MATRIX_MT));
-    lua_pushnumber(L, matrix->transform._31);
-    return 1;
+    return matrix->transform._31;
 }
 
-inline int matrix_dy(lua_State *L)
+inline float matrix_dy(sol::this_state L)
 {
     const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 1, MATRIX_MT));
-    lua_pushnumber(L, matrix->transform._32);
-    return 1;
+    return matrix->transform._32;
 }
 
-inline int matrix_sx(lua_State *L)
+inline float matrix_sx(sol::this_state L)
 {
     const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 1, MATRIX_MT));
-    lua_pushnumber(L, std::hypot(matrix->transform._11, matrix->transform._12));
-    return 1;
+    return std::hypot(matrix->transform._11, matrix->transform._12);
 }
 
-inline int matrix_sy(lua_State *L)
+inline float matrix_sy(sol::this_state L)
 {
     const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 1, MATRIX_MT));
-    lua_pushnumber(L, std::hypot(matrix->transform._21, matrix->transform._22));
-    return 1;
+    return std::hypot(matrix->transform._21, matrix->transform._22);
 }
 
 inline int matrix_gc(lua_State *L)
@@ -1696,41 +1678,30 @@ inline int matrix_gc(lua_State *L)
     return 0;
 }
 
-inline int matrix_index(lua_State *L)
+inline sol::object matrix_index(sol::this_state L, sol::stack_object self, sol::stack_object name)
 {
-    const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 1, MATRIX_MT));
+    const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, self.stack_index(), MATRIX_MT));
     size_t key_length{};
-    const char *key_data = luaL_checklstring(L, 2, &key_length);
+    const char *key_data = luaL_checklstring(L, name.stack_index(), &key_length);
     const std::string_view key(key_data, key_length);
-    if (key == "m11")
-        lua_pushnumber(L, matrix->transform._11);
-    else if (key == "m12")
-        lua_pushnumber(L, matrix->transform._12);
-    else if (key == "m21")
-        lua_pushnumber(L, matrix->transform._21);
-    else if (key == "m22")
-        lua_pushnumber(L, matrix->transform._22);
-    else if (key == "m31")
-        lua_pushnumber(L, matrix->transform._31);
-    else if (key == "m32")
-        lua_pushnumber(L, matrix->transform._32);
-    else
-    {
-        luaL_getmetatable(L, MATRIX_MT);
-        lua_pushvalue(L, 2);
-        lua_rawget(L, -2);
-        lua_remove(L, -2);
-    }
-    return 1;
+    if (key == "m11") return sol::make_object(L, matrix->transform._11);
+    if (key == "m12") return sol::make_object(L, matrix->transform._12);
+    if (key == "m21") return sol::make_object(L, matrix->transform._21);
+    if (key == "m22") return sol::make_object(L, matrix->transform._22);
+    if (key == "m31") return sol::make_object(L, matrix->transform._31);
+    if (key == "m32") return sol::make_object(L, matrix->transform._32);
+
+    const auto metatable = sol::state_view(L).registry().raw_get<sol::table>(MATRIX_MT);
+    return metatable.raw_get<sol::object>(key);
 }
 
-inline int matrix_newindex(lua_State *L)
+inline void matrix_newindex(sol::this_state L)
 {
     auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 1, MATRIX_MT));
     size_t key_length{};
     const char *key_data = luaL_checklstring(L, 2, &key_length);
     const std::string_view key(key_data, key_length);
-    const float value = check_painter_number(L, 3, "matrix component");
+    const float value = narrow_number(luaL_checknumber(L, 3));
     if (key == "m11")
         matrix->transform._11 = value;
     else if (key == "m12")
@@ -1744,53 +1715,48 @@ inline int matrix_newindex(lua_State *L)
     else if (key == "m32")
         matrix->transform._32 = value;
     else
-        return luaL_error(L, "unknown PainterMatrix3x2 component '%.*s'", static_cast<int>(key_length), key_data);
-    return 0;
+        throw sol::error(std::format("unknown PainterMatrix3x2 component '{}'", key));
 }
 
-inline int painter_get_transform(lua_State *L)
+inline sol::stack_count painter_get_transform(sol::this_state L)
 {
     const auto *painter = check_painter(L, 1);
     new (lua_newuserdata(L, sizeof(PainterMatrix3x2))) PainterMatrix3x2{painter->transform};
     luaL_getmetatable(L, MATRIX_MT);
     lua_setmetatable(L, -2);
-    return 1;
+    return {1};
 }
 
-inline int painter_set_transform(lua_State *L)
+inline void painter_set_transform(sol::this_state L)
 {
     auto *painter = check_painter(L, 1);
     const auto *matrix = static_cast<PainterMatrix3x2 *>(luaL_checkudata(L, 2, MATRIX_MT));
     painter->transform = matrix->transform;
-    return 0;
 }
 
-inline int painter_get_alpha(lua_State *L)
+inline float painter_get_alpha(sol::this_state L)
 {
     const auto *painter = check_painter(L, 1);
-    lua_pushnumber(L, painter->alpha);
-    return 1;
+    return painter->alpha;
 }
 
-inline int painter_set_alpha(lua_State *L)
+inline void painter_set_alpha(sol::stack_object self, lua_Number alpha_value)
 {
-    auto *painter = check_painter(L, 1);
-    const float alpha = check_painter_number(L, 2, "alpha");
+    auto *painter = check_painter(self);
+    const float alpha = narrow_number(alpha_value);
     painter->alpha = std::isfinite(alpha) ? std::clamp(alpha, 0.0f, 1.0f) : 1.0f;
-    return 0;
 }
 
-inline int painter_save(lua_State *L)
+inline void painter_save(sol::this_state L)
 {
     auto *painter = check_painter(L, 1);
     painter->states.push_back({painter->transform, painter->alpha, painter->clips.size()});
-    return 0;
 }
 
-inline int painter_restore(lua_State *L)
+inline void painter_restore(sol::this_state L)
 {
     auto *painter = check_painter(L, 1);
-    if (painter->states.empty()) return luaL_error(L, "restore() called without a matching save()");
+    if (painter->states.empty()) throw sol::error("restore() called without a matching save()");
     const StateSnapshot state = painter->states.back();
     painter->states.pop_back();
     while (painter->clips.size() > state.clip_depth)
@@ -1802,176 +1768,155 @@ inline int painter_restore(lua_State *L)
     }
     painter->transform = state.transform;
     painter->alpha = state.alpha;
-    return 0;
 }
 
-inline int painter_clip(lua_State *L)
+inline void painter_clip(sol::stack_object self, sol::table bounds)
 {
-    auto *painter = check_painter(L, 1);
-    const auto rect = check_rect(L, 2);
+    auto *painter = check_painter(self);
+    const auto rect = check_rect(bounds);
     const D2D1_RECT_F device = transform_rect(painter->transform, rect);
     Command command{};
     command.type = CommandType::PushClip;
     command.clip.bounds = device;
     painter->commands.push_back(std::move(command));
     painter->clips.push_back(device);
-    return 0;
 }
 
-inline int painter_translate(lua_State *L)
+inline void painter_translate(sol::stack_object self, lua_Number x_value, lua_Number y_value)
 {
-    auto *painter = check_painter(L, 1);
-    const float x = check_coordinate(L, 2, "x");
-    const float y = check_coordinate(L, 3, "y");
+    auto *painter = check_painter(self);
+    const float x = narrow_number(x_value);
+    const float y = narrow_number(y_value);
     painter->transform = D2D1::Matrix3x2F::Translation(x, y) * painter->transform;
-    return 0;
 }
 
-inline int painter_rotate(lua_State *L)
+inline void painter_rotate(sol::stack_object self, lua_Number angle)
 {
-    auto *painter = check_painter(L, 1);
-    const float radians = check_coordinate(L, 2, "angle");
+    auto *painter = check_painter(self);
+    const float radians = narrow_number(angle);
     painter->transform = D2D1::Matrix3x2F::Rotation(radians * (180.0f / std::numbers::pi)) * painter->transform;
-    return 0;
 }
 
-inline int painter_scale(lua_State *L)
+inline void painter_scale(sol::stack_object self, lua_Number x_value, lua_Number y_value)
 {
-    auto *painter = check_painter(L, 1);
-    const float x = check_coordinate(L, 2, "x");
-    const float y = check_coordinate(L, 3, "y");
+    auto *painter = check_painter(self);
+    const float x = narrow_number(x_value);
+    const float y = narrow_number(y_value);
     painter->transform = D2D1::Matrix3x2F::Scale(x, y) * painter->transform;
-    return 0;
 }
 
-inline int painter_stroke(lua_State *L)
+inline void painter_stroke(sol::stack_object self, sol::object paint_value, sol::object stroke_value)
 {
-    auto *painter = check_painter(L, 1);
-    auto paint = check_paint(L, 2);
-    const auto stroke = check_stroke(L, 3);
+    auto *painter = check_painter(self);
+    auto paint = check_paint(paint_value);
+    const auto stroke = check_stroke(stroke_value);
     emit_path_command(painter, CommandType::StrokePath, std::move(paint), intern_stroke(painter, stroke));
-    return 0;
 }
 
-inline int painter_fill(lua_State *L)
+inline void painter_fill(sol::stack_object self, sol::object paint_value)
 {
-    auto *painter = check_painter(L, 1);
-    auto paint = check_paint(L, 2);
+    auto *painter = check_painter(self);
+    auto paint = check_paint(paint_value);
     emit_path_command(painter, CommandType::FillPath, std::move(paint), 0);
-    return 0;
 }
 
-inline int painter_text(lua_State *L)
+inline void painter_text(sol::stack_object self, sol::object text_value, sol::table bounds, sol::table table)
 {
-    auto *painter = check_painter(L, 1);
-    auto text = luaL_checkstlwstring(L, 2);
-    const auto rect = check_rect(L, 3);
-    const auto style = check_text_style(L, 4);
+    auto *painter = check_painter(self);
+    auto text = check_wide_string(text_value);
+    const auto rect = check_rect(bounds);
+    const auto style = check_text_style(table);
 
     DWRITE_TEXT_ALIGNMENT alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
     DWRITE_PARAGRAPH_ALIGNMENT paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
-    DWRITE_WORD_WRAPPING wrapping = DWRITE_WORD_WRAPPING_WRAP;
-    bool clip = true;
-    std::string overflow = "clip";
-    if (!lua_isnoneornil(L, 4))
-    {
-        const int absolute = lua_absindex(L, 4);
-        const auto align_x = luaL_tablestring(L, absolute, "align_x", "left");
-        if (align_x == "left")
-            alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
-        else if (align_x == "center")
-            alignment = DWRITE_TEXT_ALIGNMENT_CENTER;
-        else if (align_x == "right")
-            alignment = DWRITE_TEXT_ALIGNMENT_TRAILING;
-        else if (align_x == "justify")
-            alignment = DWRITE_TEXT_ALIGNMENT_JUSTIFIED;
-        else
-            luaL_error(L, "invalid horizontal text alignment '%s'", align_x.c_str());
-        const auto align_y = luaL_tablestring(L, absolute, "align_y", "top");
-        if (align_y == "top")
-            paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
-        else if (align_y == "center")
-            paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
-        else if (align_y == "bottom")
-            paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_FAR;
-        else
-            luaL_error(L, "invalid vertical text alignment '%s'", align_y.c_str());
-        wrapping = parse_wrap(L, luaL_tablestring(L, absolute, "wrap", "word"));
-        overflow = luaL_tablestring(L, absolute, "overflow", "clip");
-        if (overflow != "visible" && overflow != "clip" && overflow != "ellipsis")
-            luaL_error(L, "invalid text overflow mode '%s'", overflow.c_str());
-        clip = luaL_tablebool(L, absolute, "clip", true);
-    }
+    const auto align_x = table_string(table, "align_x", "left");
+    if (align_x == "left")
+        alignment = DWRITE_TEXT_ALIGNMENT_LEADING;
+    else if (align_x == "center")
+        alignment = DWRITE_TEXT_ALIGNMENT_CENTER;
+    else if (align_x == "right")
+        alignment = DWRITE_TEXT_ALIGNMENT_TRAILING;
+    else if (align_x == "justify")
+        alignment = DWRITE_TEXT_ALIGNMENT_JUSTIFIED;
+    else
+        throw sol::error(std::format("invalid horizontal text alignment '{}'", align_x));
+    const auto align_y = table_string(table, "align_y", "top");
+    if (align_y == "top")
+        paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
+    else if (align_y == "center")
+        paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_CENTER;
+    else if (align_y == "bottom")
+        paragraph_alignment = DWRITE_PARAGRAPH_ALIGNMENT_FAR;
+    else
+        throw sol::error(std::format("invalid vertical text alignment '{}'", align_y));
+    const auto wrapping = parse_wrap(table_string(table, "wrap", "word"));
+    const auto overflow = table_string(table, "overflow", "clip");
+    if (overflow != "visible" && overflow != "clip" && overflow != "ellipsis")
+        throw sol::error(std::format("invalid text overflow mode '{}'", overflow));
+    const bool clip = table_bool(table, "clip", true);
 
     TextRun run{};
     run.text = std::move(text);
     run.rect = rect;
     run.format = intern_text_format(painter, style, alignment, paragraph_alignment, wrapping);
     run.ellipsis = overflow == "ellipsis";
-    run.fit = luaL_tablebool(L, 4, "fit", false);
+    run.fit = table_bool(table, "fit", false);
     run.antialiased = style.antialiased;
     if (clip && overflow != "visible") run.options = D2D1_DRAW_TEXT_OPTIONS_CLIP;
     painter->path_texts.push_back(std::move(run));
-    return 0;
 }
 
-inline int painter_rect(lua_State *L)
+inline void painter_rect(sol::stack_object self, sol::table bounds)
 {
-    auto *painter = check_painter(L, 1);
-    const auto rect = check_rect(L, 2);
+    auto *painter = check_painter(self);
+    const auto rect = check_rect(bounds);
     append_rect(painter->path_ops, rect);
-    return 0;
 }
 
-inline int painter_round_rect(lua_State *L)
+inline void painter_round_rect(sol::stack_object self, sol::table bounds, lua_Number radius)
 {
-    auto *painter = check_painter(L, 1);
-    const auto rect = check_rect(L, 2);
-    append_round_rect(painter->path_ops, rect, check_painter_number(L, 3, "radius"));
-    return 0;
+    auto *painter = check_painter(self);
+    const auto rect = check_rect(bounds);
+    append_round_rect(painter->path_ops, rect, narrow_number(radius));
 }
 
-inline int painter_circle(lua_State *L)
+inline void painter_circle(sol::stack_object self, sol::table bounds)
 {
-    auto *painter = check_painter(L, 1);
-    const auto rect = check_rect(L, 2);
+    auto *painter = check_painter(self);
+    const auto rect = check_rect(bounds);
     append_circle(painter->path_ops, rect);
-    return 0;
 }
 
-inline int painter_line(lua_State *L)
+inline void painter_line(sol::stack_object self, lua_Number x1, lua_Number y1, lua_Number x2, lua_Number y2)
 {
-    auto *painter = check_painter(L, 1);
-    painter->path_ops.push_back(make_move(check_coordinate(L, 2, "x1"), check_coordinate(L, 3, "y1")));
-    painter->path_ops.push_back(make_line(check_coordinate(L, 4, "x2"), check_coordinate(L, 5, "y2")));
-    return 0;
+    auto *painter = check_painter(self);
+    painter->path_ops.push_back(make_move(narrow_number(x1), narrow_number(y1)));
+    painter->path_ops.push_back(make_line(narrow_number(x2), narrow_number(y2)));
 }
 
-inline int painter_polyline(lua_State *L)
+inline void painter_polyline(sol::stack_object self, sol::table values)
 {
-    auto *painter = check_painter(L, 1);
-    const auto points = check_points(L, 2);
+    auto *painter = check_painter(self);
+    const auto points = check_points(values);
     painter->path_ops.push_back(make_move(points.front().x, points.front().y));
     for (size_t i = 1; i < points.size(); ++i) painter->path_ops.push_back(make_line(points[i].x, points[i].y));
-    return 0;
 }
 
-inline int painter_polygon(lua_State *L)
+inline void painter_polygon(sol::stack_object self, sol::table values)
 {
-    auto *painter = check_painter(L, 1);
-    const auto points = check_points(L, 2);
-    if (points.size() < 3) luaL_error(L, "a polygon requires at least three points");
+    auto *painter = check_painter(self);
+    const auto points = check_points(values);
+    if (points.size() < 3) throw sol::error("a polygon requires at least three points");
     painter->path_ops.push_back(make_move(points.front().x, points.front().y));
     for (size_t i = 1; i < points.size(); ++i) painter->path_ops.push_back(make_line(points[i].x, points[i].y));
     painter->path_ops.push_back(make_close());
-    return 0;
 }
 
-inline int painter_image(lua_State *L)
+inline void painter_image(sol::stack_object self, sol::stack_object image_value, sol::table bounds, sol::object options)
 {
-    auto *painter = check_painter(L, 1);
-    auto *image = check_image(L, 2);
-    const auto destination = check_rect(L, 3);
+    auto *painter = check_painter(self);
+    auto *image = check_image(image_value.lua_state(), image_value.stack_index());
+    const auto destination = check_rect(bounds);
     D2D1_RECT_F source = D2D1::RectF(0, 0, static_cast<float>(image->width), static_cast<float>(image->height));
     D2D1_RECT_F center{};
     bool has_source = false;
@@ -1980,44 +1925,43 @@ inline int painter_image(lua_State *L)
     D2D1_BITMAP_INTERPOLATION_MODE interpolation = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
     bool tinted = false;
     D2D1_COLOR_F tint = D2D1::ColorF(1, 1, 1, 1);
-    if (!lua_isnoneornil(L, 4))
+    if (options != sol::nil)
     {
-        luaL_checktype(L, 4, LUA_TTABLE);
-        const int absolute = lua_absindex(L, 4);
-        opacity = table_painter_number(L, absolute, "opacity", 1);
-        const auto sampling = luaL_tablestring(L, absolute, "sampling", "linear");
+        const auto table = check_table(options);
+        opacity = table_painter_number(table, "opacity", 1);
+        const auto sampling = table_string(table, "sampling", "linear");
         if (sampling == "nearest")
             interpolation = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
         else if (sampling != "linear")
-            luaL_error(L, "invalid image sampling mode '%s'", sampling.c_str());
-        lua_getfield(L, absolute, "source");
-        if (!lua_isnil(L, -1))
+            throw sol::error(std::format("invalid image sampling mode '{}'", sampling));
+        const auto source_field = table.get<sol::object>("source");
+        if (source_field != sol::nil)
         {
-            source = check_rect(L, -1);
+            source = check_rect(check_table(source_field));
             has_source = true;
         }
-        lua_pop(L, 1);
-        lua_getfield(L, absolute, "center");
-        if (!lua_isnil(L, -1))
+        const auto center_field = table.get<sol::object>("center");
+        if (center_field != sol::nil)
         {
-            center = check_rect(L, -1);
+            center = check_rect(check_table(center_field));
             nine_sliced = true;
         }
-        lua_pop(L, 1);
-        lua_getfield(L, absolute, "tint");
-        if (!lua_isnil(L, -1))
+        const auto tint_field = table.get<sol::object>("tint");
+        if (tint_field != sol::nil)
         {
-            tint = check_color(L, -1);
+            tint = check_color(tint_field);
             tinted = tint.r != 1 || tint.g != 1 || tint.b != 1 || tint.a != 1;
         }
-        lua_pop(L, 1);
     }
-    if (nine_sliced && !has_source) luaL_error(L, "nine-sliced images require a source rectangle");
+    if (nine_sliced && !has_source) throw sol::error("nine-sliced images require a source rectangle");
+    if (nine_sliced && (center.left < source.left || center.top < source.top || center.right > source.right ||
+                           center.bottom > source.bottom))
+        throw sol::error("nine-slice center must lie within the source rectangle");
     if (tinted)
     {
         ComPtr<ID2D1DeviceContext> device_context;
         if (FAILED(painter->target->QueryInterface(IID_PPV_ARGS(&device_context))) || !device_context)
-            luaL_error(L, "image tinting is unavailable on this drawing target");
+            throw sol::error("image tinting is unavailable on this drawing target");
     }
 
     ImagePayload image_payload{};
@@ -2103,7 +2047,6 @@ inline int painter_image(lua_State *L)
     command.image.payload = static_cast<UINT32>(painter->image_payloads.size());
     painter->image_payloads.push_back(std::move(image_payload));
     painter->commands.push_back(std::move(command));
-    return 0;
 }
 
 // Command execution.
@@ -2452,7 +2395,18 @@ inline HRESULT draw_commands(Painter *painter)
     return painter->target->EndDraw();
 }
 
-inline int screen_paint(lua_State *L)
+// Keep the original error object on the stack until the painting scope has
+// restored its target and invalidated the painter. The caller can then rethrow it.
+template <typename... Args> inline bool call_paint_handler(lua_State *L, int index, Args &&...args)
+{
+    const sol::protected_function handler(L, index, {});
+    auto result = handler(std::forward<Args>(args)...);
+    if (result.valid()) return true;
+    result.abandon();
+    return false;
+}
+
+inline sol::stack_count screen_paint(sol::this_state L)
 {
     luaL_checktype(L, 1, LUA_TFUNCTION);
     auto *context = check_context(L);
@@ -2462,101 +2416,93 @@ inline int screen_paint(lua_State *L)
     auto *painter = push_painter(L, context, target);
     const int painter_index = lua_gettop(L);
     const int previous_painter = set_current_painter(L, painter_index);
-    lua_pushvalue(L, 1);
-    const int status = lua_pcall(L, 0, 0, 0);
-    const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
+    const bool success = call_paint_handler(L, 1);
+    const HRESULT hr = success ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
     context->end_screen_paint();
     lua_remove(L, previous_painter);
     lua_remove(L, painter_index);
 
-    if (status != LUA_OK) return lua_error(L);
-    if (FAILED(hr)) return fail_hr(L, "ID2D1RenderTarget::EndDraw", hr);
-    return 0;
+    if (!success) return {lua_error(L)};
+    if (FAILED(hr)) fail_hr("ID2D1RenderTarget::EndDraw", hr);
+    return {0};
 }
 
-inline int image_paint(lua_State *L)
+inline sol::stack_count image_paint(sol::this_state L)
 {
     auto *image = check_image(L, 1);
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (image->painting) return luaL_error(L, "a PainterImage cannot recursively paint itself");
+    if (image->painting) throw sol::error("a PainterImage cannot recursively paint itself");
     auto *context = check_context(L);
     image->painting = true;
     context->d2d_render_target_stack.push(image->target.Get());
     auto *painter = push_painter(L, context, image->target.Get());
     const int painter_index = lua_gettop(L);
     const int previous_painter = set_current_painter(L, painter_index);
-    lua_pushvalue(L, 2);
-    lua_pushvalue(L, painter_index);
-    const int status = lua_pcall(L, 1, 0, 0);
-    const HRESULT hr = status == LUA_OK ? draw_commands(painter) : S_OK;
+    const bool success = call_paint_handler(L, 2, sol::stack_object(L, painter_index));
+    const HRESULT hr = success ? draw_commands(painter) : S_OK;
     invalidate_painter(painter);
     restore_current_painter(L, previous_painter);
     context->d2d_render_target_stack.pop();
     image->painting = false;
     lua_remove(L, previous_painter);
     lua_remove(L, painter_index);
-    if (status != LUA_OK) return lua_error(L);
-    if (FAILED(hr)) return fail_hr(L, "ID2D1BitmapRenderTarget::EndDraw", hr);
+    if (!success) return {lua_error(L)};
+    if (FAILED(hr)) fail_hr("ID2D1BitmapRenderTarget::EndDraw", hr);
     return 0;
 }
 
 } // namespace Detail
 
-inline int current(lua_State *L)
+inline sol::stack_count current(sol::this_state L)
 {
     lua_rawgetp(L, LUA_REGISTRYINDEX, &Detail::current_painter_registry);
-    if (lua_isnil(L, -1)) return luaL_error(L, "painter.current() must be called from a painter scope");
+    if (lua_isnil(L, -1)) throw sol::error("painter.current() must be called from a painter scope");
     Detail::check_painter(L, -1);
-    return 1;
+    return {1};
 }
 
-inline int get_target_fps(lua_State *L)
+inline std::optional<float> get_target_fps(sol::this_state L)
 {
     auto *environment = LuaRealmManager::instance().get_by_state(L);
-    if (!environment) return luaL_error(L, "painter is unavailable outside a Lua realm");
-    if (environment->current_renderer().target_fps().has_value())
-        lua_pushnumber(L, environment->current_renderer().target_fps().value());
-    else
-        lua_pushnil(L);
-    return 1;
+    if (!environment) throw sol::error("painter is unavailable outside a Lua realm");
+    return environment->current_renderer().target_fps();
 }
 
-inline int set_target_fps(lua_State *L)
+inline void set_target_fps(sol::this_state L, sol::stack_object fps_value)
 {
     auto *environment = LuaRealmManager::instance().get_by_state(L);
-    if (!environment) return luaL_error(L, "painter is unavailable outside a Lua realm");
+    if (!environment) throw sol::error("painter is unavailable outside a Lua realm");
     std::optional<float> fps;
-    if (!lua_isnoneornil(L, 1)) fps = static_cast<float>(luaL_checknumber(L, 1));
+    if (fps_value.valid()) fps = static_cast<float>(luaL_checknumber(L, fps_value.stack_index()));
     environment->current_renderer().set_target_fps(fps);
-    return 0;
 }
 
-inline int new_image(lua_State *L)
+inline sol::stack_count new_image(sol::this_state L, lua_Number width_arg, lua_Number height_arg)
 {
-    const double width_value = std::ceil(luaL_checknumber(L, 1));
-    const double height_value = std::ceil(luaL_checknumber(L, 2));
+    const double width_value = std::ceil(width_arg);
+    const double height_value = std::ceil(height_arg);
     if (!std::isfinite(width_value) || !std::isfinite(height_value) || width_value <= 0 || height_value <= 0 ||
         width_value > UINT_MAX || height_value > UINT_MAX)
-        return luaL_error(L, "image dimensions must be positive 32-bit integers");
+        throw sol::error("image dimensions must be positive 32-bit integers");
     const UINT width = static_cast<UINT>(width_value);
     const UINT height = static_cast<UINT>(height_value);
     auto &renderer = *Detail::check_context(L);
     auto *parent = renderer.d2d_render_target_stack.top();
     const UINT max_bitmap_size = parent->GetMaximumBitmapSize();
     if (!max_bitmap_size || width > max_bitmap_size || height > max_bitmap_size)
-        return luaL_error(L, "image dimensions exceed the Direct2D bitmap limit");
+        throw sol::error("image dimensions exceed the Direct2D bitmap limit");
     ComPtr<ID2D1BitmapRenderTarget> target;
     ComPtr<ID2D1Bitmap> bitmap;
     Detail::create_image_target(renderer, width, height, true, target, bitmap);
     Detail::push_image(L, std::move(target), std::move(bitmap), width, height);
-    return 1;
+    return {1};
 }
 
-inline int load_image(lua_State *L)
+inline sol::stack_count load_image(sol::this_state L, sol::object path_value)
 {
-    const auto path = luaL_checkstlwstring(L, 1);
+    const auto path = Detail::check_wide_string(path_value);
     ComPtr<IWICImagingFactory> wic;
     need(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.GetAddressOf())),
         "CoCreateInstance(WICImagingFactory)");
@@ -2565,23 +2511,23 @@ inline int load_image(lua_State *L)
     const HRESULT hr =
         wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder);
     if (FAILED(hr) || !decoder)
-        return Detail::push_decode_error(L, "WIC image file decoding", FAILED(hr) ? hr : E_FAIL);
-    return Detail::decode_decoder(L, decoder.Get());
+        return {Detail::push_decode_error(L, "WIC image file decoding", FAILED(hr) ? hr : E_FAIL)};
+    return {Detail::decode_decoder(L, decoder.Get())};
 }
 
-inline int decode_image(lua_State *L)
+inline sol::stack_count decode_image(sol::this_state L, sol::stack_object bytes)
 {
     size_t size{};
-    const char *data = luaL_checklstring(L, 1, &size);
+    const char *data = luaL_checklstring(bytes.lua_state(), bytes.stack_index(), &size);
     if (!size || size > UINT_MAX)
     {
         lua_pushnil(L);
         lua_pushstring(L, "image data must be a non-empty string no larger than 4 GiB");
-        return 2;
+        return {2};
     }
     ComPtr<IStream> stream;
     stream.Attach(SHCreateMemStream(reinterpret_cast<const BYTE *>(data), static_cast<UINT>(size)));
-    if (!stream) return Detail::push_decode_error(L, "SHCreateMemStream", E_OUTOFMEMORY);
+    if (!stream) return {Detail::push_decode_error(L, "SHCreateMemStream", E_OUTOFMEMORY)};
     ComPtr<IWICImagingFactory> wic;
     need(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic.GetAddressOf())),
         "CoCreateInstance(WICImagingFactory)");
@@ -2589,60 +2535,52 @@ inline int decode_image(lua_State *L)
     ComPtr<IWICBitmapDecoder> decoder;
     const HRESULT hr = wic->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &decoder);
     if (FAILED(hr) || !decoder)
-        return Detail::push_decode_error(L, "WIC memory image decoding", FAILED(hr) ? hr : E_FAIL);
-    return Detail::decode_decoder(L, decoder.Get());
+        return {Detail::push_decode_error(L, "WIC memory image decoding", FAILED(hr) ? hr : E_FAIL)};
+    return {Detail::decode_decoder(L, decoder.Get())};
 }
 
-inline int image_formats(lua_State *L)
+inline sol::table image_formats(sol::this_state L)
 {
     static constexpr const char *formats[] = {"bmp", "png", "ico", "jpeg", "gif", "tiff", "wdp"};
-    lua_createtable(L, static_cast<int>(std::size(formats)), 0);
-    for (size_t i = 0; i < std::size(formats); ++i)
-    {
-        lua_pushstring(L, formats[i]);
-        lua_rawseti(L, -2, static_cast<lua_Integer>(i + 1));
-    }
-    return 1;
+    auto result = sol::state_view(L).create_table(static_cast<int>(std::size(formats)), 0);
+    for (size_t i = 0; i < std::size(formats); ++i) result.raw_set(i + 1, formats[i]);
+    return result;
 }
 
-inline int measure_text(lua_State *L)
+inline sol::table measure_text(sol::this_state L, sol::object text_value, sol::table style_value, sol::object limits)
 {
-    const auto text = luaL_checkstlwstring(L, 1);
-    const auto style = Detail::check_text_style(L, 2);
+    const auto text = Detail::check_wide_string(text_value);
+    const auto style = Detail::check_text_style(style_value);
     float width = Detail::UNCONSTRAINED_LAYOUT_SIZE;
     float height = Detail::UNCONSTRAINED_LAYOUT_SIZE;
     bool has_width = false;
     bool has_height = false;
     lua_Integer max_lines = 0;
     std::string wrap = "none";
-    if (!lua_isnoneornil(L, 3))
+    if (limits != sol::nil)
     {
-        luaL_checktype(L, 3, LUA_TTABLE);
-        const int absolute = lua_absindex(L, 3);
-        lua_getfield(L, absolute, "w");
-        if (!lua_isnil(L, -1))
+        const auto table = Detail::check_table(limits);
+        const auto w_field = table.get<sol::object>("w");
+        if (w_field != sol::nil)
         {
-            width = Detail::check_painter_number(L, -1, "w");
+            width = Detail::check_painter_number(w_field);
             has_width = true;
         }
-        lua_pop(L, 1);
-        lua_getfield(L, absolute, "h");
-        if (!lua_isnil(L, -1))
+        const auto h_field = table.get<sol::object>("h");
+        if (h_field != sol::nil)
         {
-            height = Detail::check_painter_number(L, -1, "h");
+            height = Detail::check_painter_number(h_field);
             has_height = true;
         }
-        lua_pop(L, 1);
-        wrap = luaL_tablestring(L, absolute, "wrap", has_width ? "word" : "none");
-        lua_getfield(L, absolute, "max_lines");
-        if (!lua_isnil(L, -1))
+        wrap = Detail::table_string(table, "wrap", has_width ? "word" : "none");
+        const auto max_lines_field = table.get<sol::object>("max_lines");
+        if (max_lines_field != sol::nil)
         {
-            max_lines = luaL_checkinteger(L, -1);
+            max_lines = Detail::check_integer(max_lines_field);
         }
-        lua_pop(L, 1);
     }
 
-    const DWRITE_WORD_WRAPPING wrapping = Detail::parse_wrap(L, wrap);
+    const DWRITE_WORD_WRAPPING wrapping = Detail::parse_wrap(wrap);
     Detail::TextMeasurementCache *measurement_cache = nullptr;
     if (auto *environment = LuaRealmManager::instance().get_by_state(L))
     {
@@ -2659,8 +2597,7 @@ inline int measure_text(lua_State *L)
         if (const auto cached = measurement_cache->get(measurement_key); cached.has_value())
         {
             measurement = *cached;
-            Detail::push_text_measurement(L, measurement);
-            return 1;
+            return Detail::create_text_measurement(sol::state_view(L), measurement);
         }
     }
 
@@ -2719,18 +2656,18 @@ inline int measure_text(lua_State *L)
     measurement.baseline = lines.empty() ? 0 : lines.front().baseline;
     measurement.truncated = truncated;
     if (measurement_cache) measurement_cache->add(measurement_key, measurement);
-    Detail::push_text_measurement(L, measurement);
-    return 1;
+    return Detail::create_text_measurement(sol::state_view(L), measurement);
 }
 
-inline int hittest_text_position(lua_State *L)
+inline sol::table hittest_text_position(sol::this_state L, sol::object text_value, lua_Number point_x_value,
+    lua_Number point_y_value, sol::table style_value, sol::object options_value)
 {
-    const auto lua_text = luaL_checkstlstring(L, 1);
-    const auto text = luaL_checkstlwstring(L, 1);
-    const float point_x = Detail::check_coordinate(L, 2, "x");
-    const float point_y = Detail::check_coordinate(L, 3, "y");
-    const auto style = Detail::check_text_style(L, 4);
-    const auto options = Detail::check_text_hit_test_options(L, 5);
+    const auto lua_text = Detail::check_string(text_value);
+    const auto text = Detail::check_wide_string(text_value);
+    const float point_x = Detail::narrow_number(point_x_value);
+    const float point_y = Detail::narrow_number(point_y_value);
+    const auto style = Detail::check_text_style(style_value);
+    const auto options = Detail::check_text_hit_test_options(options_value);
     const auto layout = Detail::create_text_hit_test_layout(L, text, style, options);
     const UINT32 length = static_cast<UINT32>(std::min<size_t>(text.size(), UINT32_MAX));
 
@@ -2803,23 +2740,18 @@ inline int hittest_text_position(lua_State *L)
         }
         return static_cast<lua_Integer>(byte_offset + 1);
     };
-    lua_createtable(L, 0, 2);
-    lua_pushinteger(L, lua_index(caret_position));
-    lua_setfield(L, -2, "index");
-    lua_pushinteger(L, static_cast<lua_Integer>(line));
-    lua_setfield(L, -2, "line");
-    lua_pushboolean(L, hit_result.is_inside != FALSE);
-    lua_setfield(L, -2, "inside");
-    return 1;
+    return sol::state_view(L).create_table_with(
+        "index", lua_index(caret_position), "line", line, "inside", hit_result.is_inside != FALSE);
 }
 
-inline int hittest_text_index(lua_State *L)
+inline sol::table hittest_text_index(sol::this_state L, sol::object text_value, sol::object index_value,
+    sol::table style_value, sol::object options_value)
 {
-    const auto lua_text = luaL_checkstlstring(L, 1);
-    const auto text = luaL_checkstlwstring(L, 1);
-    const lua_Integer index = luaL_checkinteger(L, 2);
+    const auto lua_text = Detail::check_string(text_value);
+    const auto text = Detail::check_wide_string(text_value);
+    const lua_Integer index = Detail::check_integer(index_value);
     if (index < 1 || static_cast<lua_Unsigned>(index - 1) > lua_text.size())
-        luaL_error(L, "text index is out of range");
+        throw sol::error("text index is out of range");
     const size_t byte_position = static_cast<size_t>(index - 1);
     size_t byte_offset = 0;
     UINT32 utf16_position = 0;
@@ -2834,13 +2766,13 @@ inline int hittest_text_index(lua_State *L)
         else if (first >= 0xC0)
             byte_length = 2;
         if (byte_offset + byte_length > byte_position)
-            luaL_error(L, "text index must be at a UTF-8 codepoint boundary");
+            throw sol::error("text index must be at a UTF-8 codepoint boundary");
         byte_offset += byte_length;
         utf16_position += byte_length == 4 ? 2 : 1;
     }
 
-    const auto style = Detail::check_text_style(L, 3);
-    const auto options = Detail::check_text_hit_test_options(L, 4);
+    const auto style = Detail::check_text_style(style_value);
+    const auto options = Detail::check_text_hit_test_options(options_value);
     const auto layout = Detail::create_text_hit_test_layout(L, text, style, options);
     const auto fit_transform =
         options.fit ? Detail::get_text_fit_transform(layout.Get(), options) : Detail::TextFitTransform{};
@@ -2885,49 +2817,74 @@ inline int hittest_text_index(lua_State *L)
         }
     }
 
-    lua_createtable(L, 0, 3);
-    lua_pushnumber(L, x);
-    lua_setfield(L, -2, "x");
-    lua_pushnumber(L, y);
-    lua_setfield(L, -2, "y");
-    lua_pushinteger(L, static_cast<lua_Integer>(line));
-    lua_setfield(L, -2, "line");
-    return 1;
+    return sol::state_view(L).create_table_with("x", x, "y", y, "line", line);
 }
 
 inline void register_types(lua_State *L)
 {
-    static const luaL_Reg image_methods[] = {
-        {"paint", Detail::image_paint}, {"close", Detail::image_close}, {nullptr, nullptr}};
-    static const luaL_Reg painter_methods[] = {{"clear", Detail::painter_clear},
-        {"begin_path", Detail::painter_begin_path}, {"move_to", Detail::painter_move_to},
-        {"line_to", Detail::painter_line_to}, {"cubic_to", Detail::painter_cubic_to},
-        {"quadratic_to", Detail::painter_quadratic_to}, {"arc", Detail::painter_arc},
-        {"close_path", Detail::painter_close_path}, {"get_transform", Detail::painter_get_transform},
-        {"set_transform", Detail::painter_set_transform}, {"get_alpha", Detail::painter_get_alpha},
-        {"set_alpha", Detail::painter_set_alpha}, {"save", Detail::painter_save}, {"restore", Detail::painter_restore},
-        {"clip", Detail::painter_clip}, {"translate", Detail::painter_translate}, {"rotate", Detail::painter_rotate},
-        {"scale", Detail::painter_scale}, {"stroke", Detail::painter_stroke}, {"fill", Detail::painter_fill},
-        {"text", Detail::painter_text}, {"rect", Detail::painter_rect}, {"round_rect", Detail::painter_round_rect},
-        {"circle", Detail::painter_circle}, {"line", Detail::painter_line}, {"polyline", Detail::painter_polyline},
-        {"polygon", Detail::painter_polygon}, {"image", Detail::painter_image}, {nullptr, nullptr}};
-    static const luaL_Reg matrix_methods[] = {{"dx", Detail::matrix_dx}, {"dy", Detail::matrix_dy},
-        {"sx", Detail::matrix_sx}, {"sy", Detail::matrix_sy}, {nullptr, nullptr}};
+    sol::state_view lua(L);
+    auto registry = lua.registry();
+    const auto create_metatable = [&](const char *name) {
+        auto table = lua.create_table();
+        table["__name"] = name;
+        registry[name] = table;
+        return table;
+    };
 
-    luaL_create_metatable(L, Detail::IMAGE_MT, image_methods, Detail::image_index, Detail::image_gc);
-    luaL_create_metatable(L, Detail::PAINTER_MT, painter_methods, nullptr, Detail::painter_gc);
-    luaL_create_metatable(L, Detail::MATRIX_MT, matrix_methods, Detail::matrix_index, Detail::matrix_gc);
+    auto image = create_metatable(Detail::IMAGE_MT);
+    image.set_function("paint", Detail::image_paint);
+    image.set_function("close", Detail::image_close);
+    image.set_function("__gc", Detail::image_gc);
+    image.set_function("__index", Detail::image_index);
 
-    luaL_getmetatable(L, Detail::MATRIX_MT);
-    lua_pushcfunction(L, Detail::matrix_newindex);
-    lua_setfield(L, -2, "__newindex");
-    lua_pop(L, 1);
+    auto painter = create_metatable(Detail::PAINTER_MT);
+    painter.set_function("clear", Detail::painter_clear);
+    painter.set_function("begin_path", Detail::painter_begin_path);
+    painter.set_function("move_to", Detail::painter_move_to);
+    painter.set_function("line_to", Detail::painter_line_to);
+    painter.set_function("cubic_to", Detail::painter_cubic_to);
+    painter.set_function("quadratic_to", Detail::painter_quadratic_to);
+    painter.set_function("arc", Detail::painter_arc);
+    painter.set_function("close_path", Detail::painter_close_path);
+    painter.set_function("get_transform", Detail::painter_get_transform);
+    painter.set_function("set_transform", Detail::painter_set_transform);
+    painter.set_function("get_alpha", Detail::painter_get_alpha);
+    painter.set_function("set_alpha", Detail::painter_set_alpha);
+    painter.set_function("save", Detail::painter_save);
+    painter.set_function("restore", Detail::painter_restore);
+    painter.set_function("clip", Detail::painter_clip);
+    painter.set_function("translate", Detail::painter_translate);
+    painter.set_function("rotate", Detail::painter_rotate);
+    painter.set_function("scale", Detail::painter_scale);
+    painter.set_function("stroke", Detail::painter_stroke);
+    painter.set_function("fill", Detail::painter_fill);
+    painter.set_function("text", Detail::painter_text);
+    painter.set_function("rect", Detail::painter_rect);
+    painter.set_function("round_rect", Detail::painter_round_rect);
+    painter.set_function("circle", Detail::painter_circle);
+    painter.set_function("line", Detail::painter_line);
+    painter.set_function("polyline", Detail::painter_polyline);
+    painter.set_function("polygon", Detail::painter_polygon);
+    painter.set_function("image", Detail::painter_image);
+    painter.set_function("__gc", Detail::painter_gc);
+    painter["__index"] = painter;
+
+    auto matrix = create_metatable(Detail::MATRIX_MT);
+    matrix.set_function("dx", Detail::matrix_dx);
+    matrix.set_function("dy", Detail::matrix_dy);
+    matrix.set_function("sx", Detail::matrix_sx);
+    matrix.set_function("sy", Detail::matrix_sy);
+    matrix.set_function("__gc", Detail::matrix_gc);
+    matrix.set_function("__index", Detail::matrix_index);
+    matrix.set_function("__newindex", Detail::matrix_newindex);
 }
 
-inline int invoke_paint_callback(lua_State *L)
+inline sol::protected_function_result invoke_paint_callback(const sol::main_protected_function &func)
 {
-    lua_pushcfunction(L, Detail::screen_paint);
-    lua_insert(L, -2);
-    return lua_pcall(L, 1, 0, 0);
+    const auto paint =
+        sol::make_object(func.lua_state(), &sol::c_call<decltype(&Detail::screen_paint), &Detail::screen_paint>);
+    // Keep the callback's error object so the caller can apply its usual reporting.
+    const sol::main_protected_function dispatch(func.lua_state(), paint, {});
+    return dispatch(func);
 }
 } // namespace LuaCore::Painter

@@ -1442,16 +1442,25 @@ static void reset_all_settings(const HWND sheet)
     PropSheet_PressButton(sheet, PSBTN_CANCEL);
 }
 
+static void reset_dont_show_again()
+{
+    g_config.silenced_notifications.clear();
+    g_config.dont_ask_again_dialog_choices.clear();
+    AppConfig::save();
+}
+
 static void show_more_menu(const HWND sheet)
 {
     constexpr int OPEN_CONFIG_FOLDER = 1;
     constexpr int RESET_ALL = 2;
+    constexpr int RESET_DONT_SHOW_AGAIN = 3;
 
     RECT rect{};
     GetWindowRect(GetDlgItem(sheet, IDC_SETTINGS_MORE), &rect);
 
     const HMENU h_menu = CreatePopupMenu();
     AppendMenu(h_menu, MF_STRING, OPEN_CONFIG_FOLDER, "Open config folder");
+    AppendMenu(h_menu, MF_STRING, RESET_DONT_SHOW_AGAIN, "Reset \"Don't show again\" choices");
     AppendMenu(h_menu, MF_STRING, RESET_ALL, "Reset all settings");
 
     const int choice = TrackPopupMenuEx(h_menu, TPM_RETURNCMD | TPM_NONOTIFY, rect.left, rect.bottom, sheet, nullptr);
@@ -1462,6 +1471,9 @@ static void show_more_menu(const HWND sheet)
     {
     case OPEN_CONFIG_FOLDER:
         ShellExecuteW(sheet, L"open", IOUtils::config_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    case RESET_DONT_SHOW_AGAIN:
+        reset_dont_show_again();
         break;
     case RESET_ALL:
         reset_all_settings(sheet);

@@ -6,7 +6,7 @@
 
 #include "Core/Types.hpp"
 #include "Main.hpp"
-#include <lua.hpp>
+#include <sol/sol.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
 
@@ -41,7 +41,7 @@ const std::vector<std::shared_ptr<LuaRealm>> &LuaRealmManager::realms() const
 LuaRealm *LuaRealmManager::get_by_state(lua_State *lua_state) const
 {
     need(LuaThread::is_current(), "not on Lua thread");
-    const auto it = m_realm_by_state.find(lua_state);
+    const auto it = m_realm_by_state.find(sol::main_thread(lua_state, lua_state));
     return it == m_realm_by_state.end() ? nullptr : it->second;
 }
 
@@ -70,6 +70,5 @@ void LuaRealmManager::add(const std::shared_ptr<LuaRealm> &env)
         LuaThread::on_ui([&] { DialogService::show_dialog(message, "Lua", Core::CoreMessageTone::Error); });
         return 0;
     });
-    LuaRealmManager::instance().register_functions(env->l());
     env->renderer.initialize();
 }

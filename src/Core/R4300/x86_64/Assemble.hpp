@@ -68,6 +68,9 @@ void mov_reg64_imm64(const asmjit::x86::Gp &reg, uintptr_t imm64);
 void set_reg32_cc(const asmjit::x86::Gp &reg, asmjit::x86::CondCode condition);
 void lea_reg32_reg32_imm32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &base, int32_t disp);
 void mov_m64_imm64(void *_m64, uintptr_t imm64);
+/** Sets the program counter to an address, which is all that helpers know about the current instruction. */
+void emit_set_pc(uint32_t addr);
+void emit_set_pc(const asmjit::x86::Gp &addr);
 void jmp(uint32_t mi_addr);
 void je_loop_body(uint32_t offset);
 void jmp_loop_body(uint32_t offset);
@@ -78,14 +81,16 @@ void mov_reg32_reg32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
 void call_shared_helper(const unsigned char *const *entry);
 
 inline constexpr int32_t not_compiled_stub_size = 5;
+// The code of a block begins with a stub for every instruction of its page. Entry points behind those are compiled.
+inline constexpr uint32_t not_compiled_stubs_size = R4300::page_slots * not_compiled_stub_size;
 void analyze_block_coalesced_counts(
     const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end);
 void clear_block_coalesced_counts();
-void begin_coalesced_instruction(R4300::precomp_instr &instruction);
-/** `entries` has the registers that each instruction expects, beginning with the one at index `start`. */
-void emit_coalesced_entry_stubs(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries);
-/** Finishes the code that has been emitted for the instructions which begin at index `start`, and links it. */
-void finalize_code(R4300::precomp_block &block, int32_t start, std::span<RegisterMap> entries);
+void begin_coalesced_instruction(uint32_t addr);
+/** `entries` has the registers that each instruction of the fragment expects. */
+void emit_coalesced_entry_stubs(const R4300::precomp_block &block, std::span<RegisterMap> entries);
+/** Finishes the code that has been emitted for the current fragment, and links it. */
+void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries);
 bool is_in_coalesced_run(uint32_t addr);
 bool is_coalesced_interior_instruction(uint32_t addr);
 /** Prepares for falling into the instruction at an address, in case a coalesced run starts there. */

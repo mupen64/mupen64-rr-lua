@@ -8,14 +8,14 @@
 
 #include <CaptureManager.hpp>
 #include <lua/LuaThread.hpp>
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
 
 namespace LuaCore::Avi
 {
-static int StartCapture(lua_State *L)
+static void StartCapture(sol::stack_object value)
 {
-    const char *fname = lua_tostring(L, 1);
-
+    const auto *fname = check_string(value);
     if (!CaptureManager::is_capturing())
     {
         // FIXME: Lua side has no callback to check the operation status
@@ -23,11 +23,10 @@ static int StartCapture(lua_State *L)
         CaptureManager::start_capture(fname, encoder, false);
     }
     else
-        luaL_error(L, "Tried to start AVI capture when one was already in progress");
-    return 0;
+        throw sol::error("Tried to start AVI capture when one was already in progress");
 }
 
-static int StopCapture(lua_State *L)
+static void StopCapture()
 {
     if (CaptureManager::is_capturing())
     {
@@ -35,7 +34,6 @@ static int StopCapture(lua_State *L)
         CaptureManager::stop_capture();
     }
     else
-        luaL_error(L, "Tried to end AVI capture when none was in progress");
-    return 0;
+        throw sol::error("Tried to end AVI capture when none was in progress");
 }
 } // namespace LuaCore::Avi

@@ -17,11 +17,6 @@ template <void (*Handler)(), int32_t Jump = 0> static void emit_fallback()
     emit_interpreter_call(reinterpret_cast<uintptr_t>(Handler), Jump);
 }
 
-void emit_fin_block()
-{
-    emit_fallback<R4300::FIN_BLOCK>();
-}
-
 void emit_instruction(R4300::InstructionOpcode opcode)
 {
     static constexpr void (*emitters[])() = {

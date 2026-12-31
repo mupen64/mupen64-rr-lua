@@ -7,7 +7,7 @@
 #pragma once
 
 #include <lua/LuaRenderer.hpp>
-#include <lua.hpp>
+#include <sol/sol.hpp>
 
 class LuaRealm;
 
@@ -27,7 +27,8 @@ class LuaWindow
     void reposition();
     void move_group();
     bool close();
-    bool call(uint8_t key, const std::function<int(lua_State *)> &invoke);
+    bool call(
+        uint8_t key, const std::function<sol::protected_function_result(const sol::main_protected_function &)> &invoke);
     static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 };
 
@@ -36,6 +37,6 @@ void handle_lua_window_events(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 namespace LuaCore::Window
 {
 void register_types(lua_State *L);
-int create(lua_State *L);
-int main(lua_State *L);
+sol::object create(const sol::table &options);
+sol::object main(sol::this_state state);
 } // namespace LuaCore::Window

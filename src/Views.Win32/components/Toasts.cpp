@@ -225,6 +225,7 @@ INT_PTR CALLBACK toast_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         if (LOWORD(wparam) == IDC_TOAST_SILENCE && HIWORD(wparam) == BN_CLICKED && toast)
         {
             g_config.silenced_notifications[toast->id] = true;
+            AppConfig::save();
             DestroyWindow(hwnd);
         }
         return 0;
