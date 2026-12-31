@@ -3290,6 +3290,47 @@ TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and wr
     }
 }
 
+TEST_CASE("x64 dynarec runs the same FPU code in both FR modes", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 64;
+    tcfg.initial_data = {{0x80010000u,
+        {0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u, 0x40900000u, 0x40A00000u, 0x40C00000u, 0x40E00000u}}};
+
+    constexpr uint32_t function = 0x80002000u;
+    constexpr uint32_t MTC0_STATUS_T0 = mips_r(16, 4, 8, 12, 0, 0); // mtc0 $t0, Status
+
+    std::vector<uint32_t> code;
+    for (uint8_t f = 0; f < 8; ++f) code.push_back(LWC1(f, static_cast<int16_t>(f * 4), 16));
+    emit(code, {JAL_OP(function), NOP()});
+    // The results end up behind the ones of the first call.
+    for (const uint32_t status : {0x3000u, 0x3400u, 0x3000u})
+        emit(code, {ADDIU(17, 17, 32), LUI(8, static_cast<uint16_t>(status)), MTC0_STATUS_T0, JAL_OP(function), NOP()});
+    append_halt(code, kEntryAddr);
+
+    // Uses even and odd registers, as singles and as doubles.
+    const std::vector<uint32_t> callee = {
+        FP_ADD(FMT_S, 8, 0, 2),
+        FP_ADD(FMT_S, 9, 1, 3),
+        FP_MUL(FMT_D, 10, 4, 6),
+        FP_SUB(FMT_S, 0, 0, 8),
+        SWC1(8, 0, 17),
+        SWC1(9, 4, 17),
+        SWC1(0, 8, 17),
+        SWC1(1, 12, 17),
+        SDC1(10, 16, 17),
+        SDC1(4, 24, 17),
+        JR(31),
+        NOP(),
+    };
+
+    std::vector<uint32_t> entry = {LUI(16, 0x8001), ADDIU(17, 16, 64)};
+    entry.insert(entry.end(), code.begin(), code.end());
+    env.verify_equivalent({{kEntryAddr, entry}, {function, callee}}, tcfg);
+}
+
 TEST_CASE("x64 dynarec matches interpreter across all setcc branch and SLT conditions", "[dynarec][asmjit]")
 {
     CoreTestEnv env;
