@@ -1084,6 +1084,16 @@ void check_code_cache()
             const auto *fragment = page->ranges[i].fragment;
             if (fragment) REQUIRE(std::ranges::count(fragment->ranges, i) == 1);
         }
+        // Looking up code gives the newest one for each instruction.
+        for (int32_t i = 0; i < Core::R4300::max_block_slots; ++i)
+        {
+            const auto range = std::ranges::find_if(page->ranges.rbegin(), page->ranges.rend(),
+                [i](const auto &other) { return i >= other.start && i < other.slot_end(); });
+            const auto *fragment = range == page->ranges.rend() ? nullptr : range->fragment;
+            const auto *code =
+                fragment ? fragment->code + fragment->entry_points[static_cast<size_t>(i - fragment->start)] : nullptr;
+            REQUIRE(Core::Dynarec::find_code(*page, static_cast<uint32_t>(page->start + i * 4)) == code);
+        }
     }
     // Every outdated fragment can be found exactly once.
     std::ranges::sort(outdated);

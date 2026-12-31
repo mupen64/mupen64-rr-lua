@@ -66,6 +66,11 @@ int32_t index_in(const R4300::precomp_block &page, uint32_t addr)
     return static_cast<int32_t>((addr - page.start) / 4);
 }
 
+const unsigned char *entry_point(const CodeFragment &fragment, int32_t index)
+{
+    return fragment.code + fragment.entry_points[static_cast<size_t>(index - fragment.start)];
+}
+
 void link_jump(const R4300::precomp_block &page, const CodeFragment &fragment, DynarecJump &jump)
 {
     const auto index = index_in(page, jump.mi_addr);
@@ -76,8 +81,7 @@ void link_jump(const R4300::precomp_block &page, const CodeFragment &fragment, D
         point_to_exit(fragment, jump);
         return;
     }
-    const auto offset = is_direct ? jump.direct : target->entry_points[static_cast<size_t>(index - target->start)];
-    patch_jump(fragment, jump, target->code + offset);
+    patch_jump(fragment, jump, is_direct ? target->code + jump.direct : entry_point(*target, index));
     jump.into = target;
 }
 
@@ -114,7 +118,16 @@ void activate(CodeFragment &fragment, size_t range_index, bool restored)
     auto &range = page.ranges[range_index];
     fragment.ranges.push_back(range_index);
     range.fragment = &fragment;
-    for (int32_t i = range.start; i < range.slot_end(); ++i) page.compiled.set(static_cast<size_t>(i));
+    const auto end = static_cast<size_t>(range.slot_end());
+    if (page.entry_points.size() < end) page.entry_points.resize(end);
+    for (int32_t i = range.start; i < range.slot_end(); ++i)
+    {
+        const auto slot = static_cast<size_t>(i);
+        page.compiled.set(slot);
+        // Newer code for the same instructions can still exist when older code gets restored.
+        if (restored && find_newest(page, i) != &fragment) continue;
+        page.entry_points[slot] = static_cast<uint32_t>(entry_point(fragment, i) - g_cache) + 1;
+    }
     link_range(fragment, range, restored);
     // Cached targets can be older code for the same instructions.
     invalidate_jump_table();
@@ -123,7 +136,16 @@ void activate(CodeFragment &fragment, size_t range_index, bool restored)
 // Leaves the ranges of a fragment without any code.
 void forget_ranges(CodeFragment &fragment)
 {
-    for (const auto range : fragment.ranges) fragment.page->ranges[range].fragment = nullptr;
+    auto &page = *fragment.page;
+    const auto offset = static_cast<uint32_t>(fragment.code - g_cache);
+    for (const auto index : fragment.ranges)
+    {
+        auto &range = page.ranges[index];
+        range.fragment = nullptr;
+        for (auto &entry : std::span{page.entry_points}.subspan(
+                 static_cast<size_t>(range.start), static_cast<size_t>(range.slot_end() - range.start)))
+            if (entry > offset && entry <= offset + fragment.size) entry = 0;
+    }
     fragment.ranges.clear();
 }
 
@@ -278,9 +300,9 @@ bool use_function_part(R4300::precomp_block &page, const int32_t *source, size_t
 
 const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr)
 {
-    const auto index = index_in(page, addr);
-    const auto *fragment = find_newest(page, index);
-    return fragment ? fragment->code + fragment->entry_points[static_cast<size_t>(index - fragment->start)] : nullptr;
+    const auto slot = static_cast<size_t>(index_in(page, addr));
+    const uint32_t entry = slot < page.entry_points.size() ? page.entry_points[slot] : 0;
+    return entry ? g_cache + entry - 1 : nullptr;
 }
 
 void retire_fragments(R4300::precomp_block &page)
@@ -294,6 +316,7 @@ void retire_fragments(R4300::precomp_block &page)
         page.outdated.push_back({range.fragment->hash, range.fragment});
     }
     page.ranges.clear();
+    page.entry_points.clear();
     page.compiled.reset();
     page.redirected = false;
     invalidate_jump_table();

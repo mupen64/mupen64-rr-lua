@@ -113,6 +113,10 @@ struct precomp_block
     precomp_instr *block;
     // The compiled ranges, with the newest last. Only used by the dynarec.
     std::vector<CompiledRange> ranges;
+    // One-based offsets of the newest code for each instruction in the code cache, or zero if there is none. Interrupts
+    // and exceptions look up code millions of times, which is slow if they have to go through the ranges and fragments.
+    // Only used by the dynarec.
+    std::vector<uint32_t> entry_points;
     // Code from before the block has been reinitialized, with the newest last. It gets reused if it turns out that
     // nothing it depends on has changed. Only used by the dynarec.
     std::vector<OutdatedFragment> outdated;
