@@ -368,16 +368,7 @@ void DMULTU(uint32_t op)
     write_hi_lo(multiply_high(a, b), a * b);
 }
 
-constexpr uint32_t cop1_condition = 1u << 23;
-
-/// Gets a floating point register. Its type determines which of the two register views gets used.
-template <typename T> T &fpr(uint32_t index)
-{
-    if constexpr (sizeof(T) == sizeof(float))
-        return *reinterpret_cast<T *>(cpu.reg_cop1_simple[index]);
-    else
-        return *reinterpret_cast<T *>(cpu.reg_cop1_double[index]);
-}
+using R4300::fpr;
 
 void handle_due_interrupt()
 {
@@ -458,8 +449,8 @@ constexpr auto rs_negative = [](uint32_t op) { return cpu.reg[rs(op)] < 0; };
 constexpr auto rs_not_negative = [](uint32_t op) { return cpu.reg[rs(op)] >= 0; };
 constexpr auto rs_positive = [](uint32_t op) { return cpu.reg[rs(op)] > 0; };
 constexpr auto rs_not_positive = [](uint32_t op) { return cpu.reg[rs(op)] <= 0; };
-constexpr auto cop1_true = [](uint32_t) { return (cpu.FCR31 & cop1_condition) != 0; };
-constexpr auto cop1_false = [](uint32_t) { return (cpu.FCR31 & cop1_condition) == 0; };
+constexpr auto cop1_true = [](uint32_t) { return (cpu.FCR31 & R4300::cop1_condition) != 0; };
+constexpr auto cop1_false = [](uint32_t) { return (cpu.FCR31 & R4300::cop1_condition) == 0; };
 
 constexpr Handler BEQ = branch<rs_equals_rt>;
 constexpr Handler BNE = branch<rs_differs_from_rt>;
@@ -724,33 +715,18 @@ void CVT_S_D(uint32_t op)
     g_state.address += 4;
 }
 
-/// Implements all comparisons. The lower bits of the instruction select the relations that they accept.
+/// Implements all comparisons.
 template <typename Float> void compare_op(uint32_t op)
 {
-    constexpr uint32_t accept_unordered = 1, accept_equal = 2, accept_less = 4, signaling = 8;
     const Float a = fpr<Float>(fs(op)), b = fpr<Float>(ft(op));
-    bool condition;
-    if (std::isnan(a) || std::isnan(b)) [[unlikely]]
-    {
-        if ((op & signaling) && g_params->cfg->float_exception_emulation)
-        {
-            R4300::fail_float_input();
-            return;
-        }
-        // COMPAT: On hardware, signaling comparisons of unordered operands raise an exception. They fail here instead.
-        condition = (op & accept_unordered) && !(op & signaling);
-        // COMPAT: The legacy dynarec treated C.EQ.S with a NaN as true, so movies recorded with it need the same here.
-        if constexpr (std::is_same_v<Float, float>)
-        {
-            constexpr uint32_t relation_mask = accept_unordered | accept_equal | accept_less | signaling;
-            if ((op & relation_mask) == accept_equal) condition = !R4300::is_ceqs_accurate();
-        }
-    }
-    else
-    {
-        condition = ((op & accept_less) && a < b) || ((op & accept_equal) && a == b);
-    }
-    cpu.FCR31 = condition ? cpu.FCR31 | cop1_condition : cpu.FCR31 & ~cop1_condition;
+    const uint32_t relations = op & 0xF;
+    auto condition = R4300::compare_floats(relations, a, b);
+    if (!condition) return;
+    // COMPAT: The legacy dynarec treated C.EQ.S with a NaN as true, so movies recorded with it need the same here.
+    if constexpr (std::is_same_v<Float, float>)
+        if (relations == R4300::compare_equal && (std::isnan(a) || std::isnan(b))) [[unlikely]]
+            condition = !R4300::is_ceqs_accurate();
+    R4300::set_cop1_condition(*condition);
     g_state.address += 4;
 }
 
@@ -838,10 +814,8 @@ void DMTC1(uint32_t op)
 
 void CTC1(uint32_t op)
 {
-    constexpr int32_t modes[] = {
-        R4300::MUP_ROUND_NEAREST, R4300::MUP_ROUND_TRUNC, R4300::MUP_ROUND_CEIL, R4300::MUP_ROUND_FLOOR};
     if (fs(op) == 31) cpu.FCR31 = cpu.reg[rt(op)] & R4300::fcr31_write_mask;
-    cpu.rounding_mode = modes[cpu.FCR31 & 3];
+    cpu.rounding_mode = R4300::fcr31_rounding_mode(cpu.FCR31);
     R4300::set_rounding();
     if (fs(op) == 31 && R4300::check_fcr31_exception()) return;
     g_state.address += 4;

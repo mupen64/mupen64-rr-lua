@@ -7,6 +7,7 @@
 // The jumps and branches of the cached interpreter. Each one has a handler for targets in the same block, one for
 // targets in other blocks (*_OUT), and one for jumping to itself with a NOP in the delay slot (*_IDLE).
 
+#include "Cop1Helpers.hpp"
 #include "Interrupt.hpp"
 #include "Macros.hpp"
 #include "Ops.hpp"
@@ -64,7 +65,7 @@ template <typename Compare, bool IdleUsesRt = false> struct RsZeroCondition
 template <bool Expected> struct Cop1Condition
 {
     static void capture() {}
-    static bool captured() { return ((g_state.FCR31 & 0x800000) != 0) == Expected; }
+    static bool captured() { return ((g_state.FCR31 & cop1_condition) != 0) == Expected; }
     static bool current() { return captured(); }
     static bool idle() { return captured(); }
 };
