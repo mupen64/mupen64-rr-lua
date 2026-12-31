@@ -79,8 +79,7 @@ void trap_if(bool condition)
         g_state.PC++;
         return;
     }
-    Cause() = (Cause() & 0x8000FF00u) | (13u << 2);
-    Exception::exception_general();
+    Exception::raise_code(13);
 }
 
 template <auto Condition> void trap_op()
@@ -173,14 +172,12 @@ void JALR()
 
 void SYSCALL()
 {
-    Cause() = (Cause() & 0x8000FF00u) | (8u << 2);
-    Exception::exception_general();
+    Exception::raise_code(8);
 }
 
 void BREAK()
 {
-    Cause() = (Cause() & 0x8000FF00u) | (9u << 2);
-    Exception::exception_general();
+    Exception::raise_code(9);
 }
 
 void SYNC()

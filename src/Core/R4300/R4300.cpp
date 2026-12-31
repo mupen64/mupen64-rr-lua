@@ -384,8 +384,7 @@ void jump_to_func()
 
 void raise_cop_unusable(uint32_t cop)
 {
-    Cause() = (Cause() & 0x8000FF00u) | (11u << 2) | (cop << 28);
-    Exception::exception_general();
+    Exception::raise_code(11, cop);
 }
 
 void raise_cop1_unusable()
@@ -396,8 +395,7 @@ void raise_cop1_unusable()
 void raise_cop1_unimplemented()
 {
     g_state.FCR31 = (g_state.FCR31 & ~(0x3Fu << 12)) | (1u << 17); // Cause.E = 1
-    Cause() = (Cause() & 0x8000FF00u) | (15u << 2);                // ExcCode = FPE
-    Exception::exception_general();
+    Exception::raise_code(15);
 }
 
 // NOTE: SM64 and its decomp hacks never write cause bits themselves, except when restoring a thread that has already
@@ -408,8 +406,7 @@ bool check_fcr31_exception()
     const uint32_t cause = (g_state.FCR31 & fcr31_cause_mask) >> 12;
     const uint32_t enabled = ((g_state.FCR31 >> 7) & 0x1Fu) | unimplemented;
     if (!(cause & enabled)) return false;
-    Cause() = (Cause() & 0x8000FF00u) | (15u << 2); // ExcCode = FPE
-    Exception::exception_general();
+    Exception::raise_code(15);
     return true;
 }
 
@@ -421,8 +418,7 @@ void COP1_UNIMP()
 
 void raise_reserved_instruction()
 {
-    Cause() = (Cause() & 0x8000FF00u) | (10u << 2);
-    Exception::exception_general();
+    Exception::raise_code(10);
 }
 
 void COP2_LS()
@@ -432,8 +428,7 @@ void COP2_LS()
         raise_cop_unusable(2);
         return;
     }
-    Cause() = (Cause() & 0x8000FF00u) | (2u << 28) | (10u << 2);
-    Exception::exception_general();
+    Exception::raise_code(10, 2);
 }
 
 void COP2()
@@ -464,8 +459,7 @@ void COP2()
         g_state.PC++;
         return;
     default:
-        Cause() = (Cause() & 0x8000FF00u) | (2u << 28) | (10u << 2);
-        Exception::exception_general();
+        Exception::raise_code(10, 2);
         return;
     }
 }

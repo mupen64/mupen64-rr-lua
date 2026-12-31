@@ -63,6 +63,26 @@ static void pool_free(const R4300::R4300State::InterruptEvent *ptr)
     R4300::g_state.interrupts.free_head = static_cast<uint8_t>(index_in_pool);
 }
 
+// Inserts an event into the queue in front of the one that the link points to.
+static void insert_event(R4300::R4300State::InterruptEvent *&link, int32_t type, uint32_t count)
+{
+    auto *const event = pool_alloc();
+    event->next = link;
+    event->count = count;
+    event->type = type;
+    link = event;
+}
+
+// Sets next_interrupt to the event at the front of the queue, or to 0 if it's already due.
+static void schedule_front_event()
+{
+    const uint32_t count = R4300::g_state.interrupts.queue->count;
+    if (count > R4300::Count() || (R4300::Count() - count) < 0x80000000)
+        R4300::g_state.next_interrupt = count;
+    else
+        R4300::g_state.next_interrupt = 0;
+}
+
 static void pool_clear()
 {
     const size_t pool_capacity = std::size(R4300::g_state.interrupts.pool);
@@ -199,53 +219,21 @@ void add_interrupt_event(int32_t type, uint32_t delay)
         g_params->log_info(std::format("two events of type {:#06x} in queue", type));
         print_queue();
     }
-    R4300::R4300State::InterruptEvent *aux = R4300::g_state.interrupts.queue;
-
-    if (R4300::g_state.interrupts.queue == NULL)
-    {
-        R4300::g_state.interrupts.queue = pool_alloc();
-        R4300::g_state.interrupts.queue->next = NULL;
-        R4300::g_state.interrupts.queue->count = count;
-        R4300::g_state.interrupts.queue->type = type;
-        R4300::g_state.next_interrupt = R4300::g_state.interrupts.queue->count;
-        // print_queue();
-        return;
-    }
+    auto *&queue = R4300::g_state.interrupts.queue;
 
     // finds place in queue to insert the interrupt ( its sorted )
-    if (before_event(count, R4300::g_state.interrupts.queue->count, R4300::g_state.interrupts.queue->type) && !special)
+    if (!queue || (before_event(count, queue->count, queue->type) && !special))
     {
-        R4300::g_state.interrupts.queue = pool_alloc();
-        R4300::g_state.interrupts.queue->next = aux;
-        R4300::g_state.interrupts.queue->count = count;
-        R4300::g_state.interrupts.queue->type = type;
-        R4300::g_state.next_interrupt = R4300::g_state.interrupts.queue->count;
-        // print_queue();
+        insert_event(queue, type, count);
+        R4300::g_state.next_interrupt = count;
         return;
     }
 
+    R4300::R4300State::InterruptEvent *aux = queue;
     while (aux->next != NULL && (!before_event(count, aux->next->count, aux->next->type) || special)) aux = aux->next;
-
-    if (aux->next == NULL)
-    {
-        aux->next = pool_alloc();
-        aux = aux->next;
-        aux->next = NULL;
-        aux->count = count;
-        aux->type = type;
-    }
-    else
-    {
-        R4300::R4300State::InterruptEvent *aux2;
-        if (type != SPECIAL_INT)
-            while (aux->next != NULL && aux->next->count == count) aux = aux->next;
-        aux2 = aux->next;
-        aux->next = pool_alloc();
-        aux = aux->next;
-        aux->next = aux2;
-        aux->count = count;
-        aux->type = type;
-    }
+    if (aux->next != NULL && type != SPECIAL_INT)
+        while (aux->next != NULL && aux->next->count == count) aux = aux->next;
+    insert_event(aux->next, type, count);
     /*if (q->count > Count || (Count - q->count) < 0x80000000)
       next_interrupt = q->count;
     else
@@ -270,10 +258,8 @@ void remove_interrupt_event()
     if (R4300::g_state.interrupts.queue->type == SPECIAL_INT) R4300::g_state.interrupts.special_done = 1;
     pool_free(R4300::g_state.interrupts.queue);
     R4300::g_state.interrupts.queue = aux;
-    if (R4300::g_state.interrupts.queue != NULL &&
-        (R4300::g_state.interrupts.queue->count > R4300::Count() ||
-            (R4300::Count() - R4300::g_state.interrupts.queue->count) < 0x80000000))
-        R4300::g_state.next_interrupt = R4300::g_state.interrupts.queue->count;
+    if (R4300::g_state.interrupts.queue != NULL)
+        schedule_front_event();
     else
         R4300::g_state.next_interrupt = 0;
 }
@@ -285,11 +271,8 @@ void remove_interrupt_event()
 /// <returns></returns>
 uint32_t get_event(int32_t type)
 {
-    R4300::R4300State::InterruptEvent *aux = R4300::g_state.interrupts.queue;
-    if (R4300::g_state.interrupts.queue == NULL) return 0;
-    if (R4300::g_state.interrupts.queue->type == type) return R4300::g_state.interrupts.queue->count;
-    while (aux->next != NULL && aux->next->type != type) aux = aux->next;
-    if (aux->next != NULL) return aux->next->count;
+    for (auto *event = R4300::g_state.interrupts.queue; event; event = event->next)
+        if (event->type == type) return event->count;
     return 0;
 }
 
@@ -299,21 +282,13 @@ uint32_t get_event(int32_t type)
 /// <param name="type">interrupt type to find</param>
 void remove_event(int32_t type)
 {
-    R4300::R4300State::InterruptEvent *aux = R4300::g_state.interrupts.queue;
-    if (R4300::g_state.interrupts.queue == NULL) return;
-    if (R4300::g_state.interrupts.queue->type == type)
+    for (auto **link = &R4300::g_state.interrupts.queue; *link; link = &(*link)->next)
     {
-        aux = aux->next;
-        pool_free(R4300::g_state.interrupts.queue);
-        R4300::g_state.interrupts.queue = aux;
+        if ((*link)->type != type) continue;
+        auto *const event = *link;
+        *link = event->next;
+        pool_free(event);
         return;
-    }
-    while (aux->next != NULL && aux->next->type != type) aux = aux->next;
-    if (aux->next != NULL) // it's a type int32_t
-    {
-        R4300::R4300State::InterruptEvent *aux2 = aux->next->next;
-        pool_free(aux->next);
-        aux->next = aux2;
     }
 }
 
@@ -386,21 +361,7 @@ void check_interrupt()
             R4300::critical_stop({TextKey::error_interrupt_pool_exhausted});
             return;
         }
-        if (R4300::g_state.interrupts.queue == NULL)
-        {
-            R4300::g_state.interrupts.queue = pool_alloc();
-            R4300::g_state.interrupts.queue->next = NULL;
-            R4300::g_state.interrupts.queue->count = R4300::Count();
-            R4300::g_state.interrupts.queue->type = CHECK_INT;
-        }
-        else
-        {
-            R4300::R4300State::InterruptEvent *aux = pool_alloc();
-            aux->next = R4300::g_state.interrupts.queue;
-            aux->count = R4300::Count();
-            aux->type = CHECK_INT;
-            R4300::g_state.interrupts.queue = aux;
-        }
+        insert_event(R4300::g_state.interrupts.queue, CHECK_INT, R4300::Count());
         R4300::g_state.next_interrupt = R4300::Count();
     }
 }
@@ -416,11 +377,7 @@ void gen_interrupt()
 
     if (R4300::g_state.skip_jump)
     {
-        if (R4300::g_state.interrupts.queue->count > R4300::Count() ||
-            (R4300::Count() - R4300::g_state.interrupts.queue->count) < 0x80000000)
-            R4300::g_state.next_interrupt = R4300::g_state.interrupts.queue->count;
-        else
-            R4300::g_state.next_interrupt = 0;
+        schedule_front_event();
         if (R4300::g_state.interpcore)
         {
             PureInterp::g_state.address = R4300::g_state.skip_jump;

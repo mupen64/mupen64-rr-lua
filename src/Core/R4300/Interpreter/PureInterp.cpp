@@ -168,16 +168,10 @@ template <typename Integer, auto Overflows, bool Immediate = false> void overflo
     g_state.address += 4;
 }
 
-void raise_exception(uint32_t code)
-{
-    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (code << 2);
-    Exception::exception_general();
-}
-
 void trap_if(bool condition)
 {
     if (condition)
-        raise_exception(13);
+        Exception::raise_code(13);
     else
         g_state.address += 4;
 }
@@ -251,12 +245,12 @@ constexpr Handler TNEI = trap_immediate_op<Alu::not_equal>;
 
 void SYSCALL(uint32_t)
 {
-    raise_exception(8);
+    Exception::raise_code(8);
 }
 
 void BREAK(uint32_t)
 {
-    raise_exception(9);
+    Exception::raise_code(9);
 }
 
 void MFHI(uint32_t op)
