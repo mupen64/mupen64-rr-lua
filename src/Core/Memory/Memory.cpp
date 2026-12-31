@@ -26,9 +26,12 @@
 #include <R4300/Dynarec/Codegen.hpp>
 #endif
 #include <R4300/Timers.hpp>
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <iterator>
 
 namespace Core::Memory
 {
@@ -48,921 +51,222 @@ static uint16_t address_low()
     return static_cast<uint16_t>(R4300::g_state.address);
 }
 
-static const int32_t MemoryMaxCount = 0x10000;
+/**
+ * The handlers for all access sizes of a 64 KiB page.
+ */
+struct PageHandlers
+{
+    void (*read)();
+    void (*readb)();
+    void (*readh)();
+    void (*readd)();
+    void (*write)();
+    void (*writeb)();
+    void (*writeh)();
+    void (*writed)();
+};
+
+// Names the handlers of all access sizes after the word handlers.
+#define PAGE_HANDLERS(r, w)                                                                                            \
+    PageHandlers                                                                                                       \
+    {                                                                                                                  \
+        r, r##b, r##h, r##d, w, w##b, w##h, w##d                                                                       \
+    }
+
+constexpr auto nomem_handlers = PAGE_HANDLERS(read_nomem, write_nomem);
+constexpr auto nothing_handlers = PAGE_HANDLERS(read_nothing, write_nothing);
+constexpr auto rdram_handlers = PAGE_HANDLERS(read_rdram, write_rdram);
+constexpr auto rdram_fb_handlers = PAGE_HANDLERS(read_rdramFB, write_rdramFB);
+
+static void set_write_handlers(uint32_t index, const PageHandlers &handlers)
+{
+    R4300::g_state.writemem[index] = handlers.write;
+    R4300::g_state.writememb[index] = handlers.writeb;
+    R4300::g_state.writememh[index] = handlers.writeh;
+    R4300::g_state.writememd[index] = handlers.writed;
+}
+
+static void set_handlers(uint32_t index, const PageHandlers &handlers)
+{
+    R4300::g_state.readmem[index] = handlers.read;
+    R4300::g_state.readmemb[index] = handlers.readb;
+    R4300::g_state.readmemh[index] = handlers.readh;
+    R4300::g_state.readmemd[index] = handlers.readd;
+    set_write_handlers(index, handlers);
+}
+
+/**
+ * Installs handlers for the pages [first, end) of both KSEG0 and KSEG1. Pages are counted from the segment's start.
+ */
+static void map_pages(uint32_t first, uint32_t end, const PageHandlers &handlers)
+{
+    for (uint32_t page = first; page < end; ++page)
+    {
+        set_handlers(0x8000 + page, handlers);
+        set_handlers(0xa000 + page, handlers);
+    }
+}
+
+static void map_page(uint32_t page, const PageHandlers &handlers)
+{
+    map_pages(page, page + 1, handlers);
+}
+
+/**
+ * Points a device's register offsets at its registers, in steps of 4 bytes. A null entry leaves its offset alone. All
+ * offsets past the last register read as unmapped.
+ */
+static void map_registers(uint32_t *(&table)[0x10000], std::initializer_list<uint32_t *> registers)
+{
+    size_t offset = 0;
+    for (uint32_t *reg : registers)
+    {
+        if (reg) table[offset] = reg;
+        offset += 4;
+    }
+    std::fill(table + offset, table + std::size(table), &R4300::g_state.memory.unmapped_value);
+}
 
 int32_t init()
 {
-    R4300::g_state.total_frames = 0;
-    R4300::g_state.lag_count = 0;
+    auto &state = R4300::g_state;
+    auto &memory = state.memory;
+    uint32_t *const unmapped = &memory.unmapped_value;
 
-    int32_t i;
+    state.total_frames = 0;
+    state.lag_count = 0;
 
-    // init hash tables
-    for (i = 0; i < MemoryMaxCount; i++)
-    {
-        R4300::g_state.readmem[i] = read_nomem;
-        R4300::g_state.readmemb[i] = read_nomemb;
-        R4300::g_state.readmemd[i] = read_nomemd;
-        R4300::g_state.readmemh[i] = read_nomemh;
-        R4300::g_state.writemem[i] = write_nomem;
-        R4300::g_state.writememb[i] = write_nomemb;
-        R4300::g_state.writememd[i] = write_nomemd;
-        R4300::g_state.writememh[i] = write_nomemh;
-    }
+    for (uint32_t i = 0; i < std::size(state.readmem); ++i) set_handlers(i, nomem_handlers);
 
-    // init RDRAM
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     Dynarec::unprotect_all_rdram();
 #endif
-    for (i = 0; i < (0x800000 / 4); i++) R4300::g_state.rdram[i] = 0;
-    for (i = 0; i < /*0x40*/ 0x80; i++)
-    {
-        R4300::g_state.readmem[(0x8000 + i)] = read_rdram;
-        R4300::g_state.readmem[(0xa000 + i)] = read_rdram;
-        R4300::g_state.readmemb[(0x8000 + i)] = read_rdramb;
-        R4300::g_state.readmemb[(0xa000 + i)] = read_rdramb;
-        R4300::g_state.readmemh[(0x8000 + i)] = read_rdramh;
-        R4300::g_state.readmemh[(0xa000 + i)] = read_rdramh;
-        R4300::g_state.readmemd[(0x8000 + i)] = read_rdramd;
-        R4300::g_state.readmemd[(0xa000 + i)] = read_rdramd;
-        R4300::g_state.writemem[(0x8000 + i)] = write_rdram;
-        R4300::g_state.writemem[(0xa000 + i)] = write_rdram;
-        R4300::g_state.writememb[(0x8000 + i)] = write_rdramb;
-        R4300::g_state.writememb[(0xa000 + i)] = write_rdramb;
-        R4300::g_state.writememh[(0x8000 + i)] = write_rdramh;
-        R4300::g_state.writememh[(0xa000 + i)] = write_rdramh;
-        R4300::g_state.writememd[(0x8000 + i)] = write_rdramd;
-        R4300::g_state.writememd[(0xa000 + i)] = write_rdramd;
-    }
+    std::ranges::fill(state.rdram, 0);
+    std::ranges::fill(state.SP_DMEM, 0);
+    std::ranges::fill(state.PIF_RAM, 0);
 
-    for (i = /*0x40*/ 0x80; i < 0x3F0; i++)
-    {
-        R4300::g_state.readmem[0x8000 + i] = read_nothing;
-        R4300::g_state.readmem[0xa000 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8000 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa000 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8000 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa000 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8000 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa000 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8000 + i] = write_nothing;
-        R4300::g_state.writemem[0xa000 + i] = write_nothing;
-        R4300::g_state.writememb[0x8000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa000 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa000 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa000 + i] = write_nothingd;
-    }
+    // RDRAM and the RCP. MI is mapped separately below.
+    map_pages(0x000, 0x080, rdram_handlers);
+    map_pages(0x080, 0x430, nothing_handlers);
+    map_pages(0x431, 0x800, nothing_handlers);
+    map_page(0x3f0, PAGE_HANDLERS(read_rdramreg, write_rdramreg));
+    map_pages(0x400, 0x404, PAGE_HANDLERS(read_rsp_mem, write_rsp_mem));
+    map_page(0x404, PAGE_HANDLERS(read_rsp_reg, write_rsp_reg));
+    map_page(0x408, PAGE_HANDLERS(read_rsp, write_rsp));
+    map_page(0x410, PAGE_HANDLERS(read_dp, write_dp));
+    map_page(0x420, PAGE_HANDLERS(read_dps, write_dps));
+    map_page(0x440, PAGE_HANDLERS(read_vi, write_vi));
+    map_page(0x450, PAGE_HANDLERS(read_ai, write_ai));
+    map_page(0x460, PAGE_HANDLERS(read_pi, write_pi));
+    map_page(0x470, PAGE_HANDLERS(read_ri, write_ri));
+    map_page(0x480, PAGE_HANDLERS(read_si, write_si));
 
-    // init RDRAM registers
-    R4300::g_state.readmem[0x83f0] = read_rdramreg;
-    R4300::g_state.readmem[0xa3f0] = read_rdramreg;
-    R4300::g_state.readmemb[0x83f0] = read_rdramregb;
-    R4300::g_state.readmemb[0xa3f0] = read_rdramregb;
-    R4300::g_state.readmemh[0x83f0] = read_rdramregh;
-    R4300::g_state.readmemh[0xa3f0] = read_rdramregh;
-    R4300::g_state.readmemd[0x83f0] = read_rdramregd;
-    R4300::g_state.readmemd[0xa3f0] = read_rdramregd;
-    R4300::g_state.writemem[0x83f0] = write_rdramreg;
-    R4300::g_state.writemem[0xa3f0] = write_rdramreg;
-    R4300::g_state.writememb[0x83f0] = write_rdramregb;
-    R4300::g_state.writememb[0xa3f0] = write_rdramregb;
-    R4300::g_state.writememh[0x83f0] = write_rdramregh;
-    R4300::g_state.writememh[0xa3f0] = write_rdramregh;
-    R4300::g_state.writememd[0x83f0] = write_rdramregd;
-    R4300::g_state.writememd[0xa3f0] = write_rdramregd;
-    R4300::g_state.rdram_register.rdram_config = 0xB4190010; // read-only on RDRAM chips
-    R4300::g_state.rdram_register.rdram_device_id = 0;
-    R4300::g_state.rdram_register.rdram_delay = 0;
-    R4300::g_state.rdram_register.rdram_mode = 0;
-    R4300::g_state.rdram_register.rdram_ref_interval = 0;
-    R4300::g_state.rdram_register.rdram_ref_row = 0;
-    R4300::g_state.rdram_register.rdram_ras_interval = 0;
-    R4300::g_state.rdram_register.rdram_min_interval = 0;
-    R4300::g_state.rdram_register.rdram_addr_select = 0;
-    R4300::g_state.rdram_register.rdram_device_manuf = 0;
-    R4300::g_state.memory.readrdramreg[0x0] = &R4300::g_state.rdram_register.rdram_config;
-    R4300::g_state.memory.readrdramreg[0x4] = &R4300::g_state.rdram_register.rdram_device_id;
-    R4300::g_state.memory.readrdramreg[0x8] = &R4300::g_state.rdram_register.rdram_delay;
-    R4300::g_state.memory.readrdramreg[0xc] = &R4300::g_state.rdram_register.rdram_mode;
-    R4300::g_state.memory.readrdramreg[0x10] = &R4300::g_state.rdram_register.rdram_ref_interval;
-    R4300::g_state.memory.readrdramreg[0x14] = &R4300::g_state.rdram_register.rdram_ref_row;
-    R4300::g_state.memory.readrdramreg[0x18] = &R4300::g_state.rdram_register.rdram_ras_interval;
-    R4300::g_state.memory.readrdramreg[0x1c] = &R4300::g_state.rdram_register.rdram_min_interval;
-    R4300::g_state.memory.readrdramreg[0x20] = &R4300::g_state.rdram_register.rdram_addr_select;
-    R4300::g_state.memory.readrdramreg[0x24] = &R4300::g_state.rdram_register.rdram_device_manuf;
+    // COMPAT: MI only handles reads through KSEG1. KSEG0 reads stay unmapped.
+    constexpr auto mi_handlers = PAGE_HANDLERS(read_mi, write_mi);
+    set_handlers(0xa430, mi_handlers);
+    set_write_handlers(0x8430, mi_handlers);
 
-    for (i = 0x28; i < MemoryMaxCount; i++)
-        R4300::g_state.memory.readrdramreg[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x83f0 + i] = read_nothing;
-        R4300::g_state.readmem[0xa3f0 + i] = read_nothing;
-        R4300::g_state.readmemb[0x83f0 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa3f0 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x83f0 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa3f0 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x83f0 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa3f0 + i] = read_nothingd;
-        R4300::g_state.writemem[0x83f0 + i] = write_nothing;
-        R4300::g_state.writemem[0xa3f0 + i] = write_nothing;
-        R4300::g_state.writememb[0x83f0 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa3f0 + i] = write_nothingb;
-        R4300::g_state.writememh[0x83f0 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa3f0 + i] = write_nothingh;
-        R4300::g_state.writememd[0x83f0 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa3f0 + i] = write_nothingd;
-    }
+    // Flashram / SRAM.
+    map_page(0x800, PAGE_HANDLERS(read_flashram_status, write_flashram_dummy));
+    map_page(0x801, PAGE_HANDLERS(read_nothing, write_flashram_command));
+    map_pages(0x802, 0x1000, nothing_handlers);
 
-    // init RSP memory
-    for (i = 0; i < 4; i++)
-    {
-        R4300::g_state.readmem[0x8400 + i] = read_rsp_mem;
-        R4300::g_state.readmem[0xa400 + i] = read_rsp_mem;
-        R4300::g_state.readmemb[0x8400 + i] = read_rsp_memb;
-        R4300::g_state.readmemb[0xa400 + i] = read_rsp_memb;
-        R4300::g_state.readmemh[0x8400 + i] = read_rsp_memh;
-        R4300::g_state.readmemh[0xa400 + i] = read_rsp_memh;
-        R4300::g_state.readmemd[0x8400 + i] = read_rsp_memd;
-        R4300::g_state.readmemd[0xa400 + i] = read_rsp_memd;
-        R4300::g_state.writemem[0x8400 + i] = write_rsp_mem;
-        R4300::g_state.writemem[0xa400 + i] = write_rsp_mem;
-        R4300::g_state.writememb[0x8400 + i] = write_rsp_memb;
-        R4300::g_state.writememb[0xa400 + i] = write_rsp_memb;
-        R4300::g_state.writememh[0x8400 + i] = write_rsp_memh;
-        R4300::g_state.writememh[0xa400 + i] = write_rsp_memh;
-        R4300::g_state.writememd[0x8400 + i] = write_rsp_memd;
-        R4300::g_state.writememd[0xa400 + i] = write_rsp_memd;
-    }
-    for (i = 0; i < (0x1000 / 4); i++) R4300::g_state.SP_DMEM[i] = 0;
-    for (i = 0; i < (0x1000 / 4); i++) R4300::g_state.SP_IMEM[i] = 0;
+    // Cartridge ROM. Only writes through KSEG1 reach it.
+    const uint32_t rom_pages = static_cast<uint32_t>(state.rom.size >> 16);
+    map_pages(0x1000, 0x1000 + rom_pages, PAGE_HANDLERS(read_rom, write_nothing));
+    for (uint32_t page = 0; page < rom_pages; ++page)
+        set_write_handlers(0xb000 + page, PAGE_HANDLERS(read_rom, write_rom));
+    map_pages(0x1000 + rom_pages, 0x1fc0, nothing_handlers);
 
-    // init RSP registers
-    R4300::g_state.readmem[0x8404] = read_rsp_reg;
-    R4300::g_state.readmem[0xa404] = read_rsp_reg;
-    R4300::g_state.readmemb[0x8404] = read_rsp_regb;
-    R4300::g_state.readmemb[0xa404] = read_rsp_regb;
-    R4300::g_state.readmemh[0x8404] = read_rsp_regh;
-    R4300::g_state.readmemh[0xa404] = read_rsp_regh;
-    R4300::g_state.readmemd[0x8404] = read_rsp_regd;
-    R4300::g_state.readmemd[0xa404] = read_rsp_regd;
-    R4300::g_state.writemem[0x8404] = write_rsp_reg;
-    R4300::g_state.writemem[0xa404] = write_rsp_reg;
-    R4300::g_state.writememb[0x8404] = write_rsp_regb;
-    R4300::g_state.writememb[0xa404] = write_rsp_regb;
-    R4300::g_state.writememh[0x8404] = write_rsp_regh;
-    R4300::g_state.writememh[0xa404] = write_rsp_regh;
-    R4300::g_state.writememd[0x8404] = write_rsp_regd;
-    R4300::g_state.writememd[0xa404] = write_rsp_regd;
-    R4300::g_state.sp_register.sp_mem_addr_reg = 0;
-    R4300::g_state.sp_register.sp_dram_addr_reg = 0;
-    R4300::g_state.sp_register.sp_rd_len_reg = 0;
-    R4300::g_state.sp_register.sp_wr_len_reg = 0;
-    R4300::g_state.sp_register.sp_status_reg = 1;
-    R4300::g_state.sp_register.w_sp_status_reg = 0;
-    R4300::g_state.sp_register.halt = 1;
-    R4300::g_state.sp_register.broke = 0;
-    R4300::g_state.sp_register.dma_busy = 0;
-    R4300::g_state.sp_register.dma_full = 0;
-    R4300::g_state.sp_register.io_full = 0;
-    R4300::g_state.sp_register.single_step = 0;
-    R4300::g_state.sp_register.intr_break = 0;
-    R4300::g_state.sp_register.signal0 = 0;
-    R4300::g_state.sp_register.signal1 = 0;
-    R4300::g_state.sp_register.signal2 = 0;
-    R4300::g_state.sp_register.signal3 = 0;
-    R4300::g_state.sp_register.signal4 = 0;
-    R4300::g_state.sp_register.signal5 = 0;
-    R4300::g_state.sp_register.signal6 = 0;
-    R4300::g_state.sp_register.signal7 = 0;
-    R4300::g_state.sp_register.sp_dma_full_reg = 0;
-    R4300::g_state.sp_register.sp_dma_busy_reg = 0;
-    R4300::g_state.sp_register.sp_semaphore_reg = 0;
-    R4300::g_state.memory.readrspreg[0x0] = &R4300::g_state.sp_register.sp_mem_addr_reg;
-    R4300::g_state.memory.readrspreg[0x4] = &R4300::g_state.sp_register.sp_dram_addr_reg;
-    R4300::g_state.memory.readrspreg[0x8] = &R4300::g_state.sp_register.sp_rd_len_reg;
-    R4300::g_state.memory.readrspreg[0xc] = &R4300::g_state.sp_register.sp_wr_len_reg;
-    R4300::g_state.memory.readrspreg[0x10] = &R4300::g_state.sp_register.sp_status_reg;
-    R4300::g_state.memory.readrspreg[0x14] = &R4300::g_state.sp_register.sp_dma_full_reg;
-    R4300::g_state.memory.readrspreg[0x18] = &R4300::g_state.sp_register.sp_dma_busy_reg;
-    R4300::g_state.memory.readrspreg[0x1c] = &R4300::g_state.sp_register.sp_semaphore_reg;
+    map_page(0x1fc0, PAGE_HANDLERS(read_pif, write_pif));
+    map_pages(0x1fc1, 0x2000, nothing_handlers);
 
-    for (i = 0x20; i < MemoryMaxCount; i++) R4300::g_state.memory.readrspreg[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 5; i < 8; i++)
-    {
-        R4300::g_state.readmem[0x8400 + i] = read_nothing;
-        R4300::g_state.readmem[0xa400 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8400 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa400 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8400 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa400 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8400 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa400 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8400 + i] = write_nothing;
-        R4300::g_state.writemem[0xa400 + i] = write_nothing;
-        R4300::g_state.writememb[0x8400 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa400 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8400 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa400 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8400 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa400 + i] = write_nothingd;
-    }
-
-    R4300::g_state.readmem[0x8408] = read_rsp;
-    R4300::g_state.readmem[0xa408] = read_rsp;
-    R4300::g_state.readmemb[0x8408] = read_rspb;
-    R4300::g_state.readmemb[0xa408] = read_rspb;
-    R4300::g_state.readmemh[0x8408] = read_rsph;
-    R4300::g_state.readmemh[0xa408] = read_rsph;
-    R4300::g_state.readmemd[0x8408] = read_rspd;
-    R4300::g_state.readmemd[0xa408] = read_rspd;
-    R4300::g_state.writemem[0x8408] = write_rsp;
-    R4300::g_state.writemem[0xa408] = write_rsp;
-    R4300::g_state.writememb[0x8408] = write_rspb;
-    R4300::g_state.writememb[0xa408] = write_rspb;
-    R4300::g_state.writememh[0x8408] = write_rsph;
-    R4300::g_state.writememh[0xa408] = write_rsph;
-    R4300::g_state.writememd[0x8408] = write_rspd;
-    R4300::g_state.writememd[0xa408] = write_rspd;
-    R4300::g_state.rsp_register.rsp_pc = 0;
-    R4300::g_state.rsp_register.rsp_ibist = 0;
-    R4300::g_state.memory.readrsp[0x0] = &R4300::g_state.rsp_register.rsp_pc;
-    R4300::g_state.memory.readrsp[0x4] = &R4300::g_state.rsp_register.rsp_ibist;
-
-    for (i = 0x8; i < MemoryMaxCount; i++) R4300::g_state.memory.readrsp[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 9; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8400 + i] = read_nothing;
-        R4300::g_state.readmem[0xa400 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8400 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa400 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8400 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa400 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8400 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa400 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8400 + i] = write_nothing;
-        R4300::g_state.writemem[0xa400 + i] = write_nothing;
-        R4300::g_state.writememb[0x8400 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa400 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8400 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa400 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8400 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa400 + i] = write_nothingd;
-    }
-
-    // init rdp command registers
-    R4300::g_state.readmem[0x8410] = read_dp;
-    R4300::g_state.readmem[0xa410] = read_dp;
-    R4300::g_state.readmemb[0x8410] = read_dpb;
-    R4300::g_state.readmemb[0xa410] = read_dpb;
-    R4300::g_state.readmemh[0x8410] = read_dph;
-    R4300::g_state.readmemh[0xa410] = read_dph;
-    R4300::g_state.readmemd[0x8410] = read_dpd;
-    R4300::g_state.readmemd[0xa410] = read_dpd;
-    R4300::g_state.writemem[0x8410] = write_dp;
-    R4300::g_state.writemem[0xa410] = write_dp;
-    R4300::g_state.writememb[0x8410] = write_dpb;
-    R4300::g_state.writememb[0xa410] = write_dpb;
-    R4300::g_state.writememh[0x8410] = write_dph;
-    R4300::g_state.writememh[0xa410] = write_dph;
-    R4300::g_state.writememd[0x8410] = write_dpd;
-    R4300::g_state.writememd[0xa410] = write_dpd;
-    R4300::g_state.dpc_register.dpc_start = 0;
-    R4300::g_state.dpc_register.dpc_end = 0;
-    R4300::g_state.dpc_register.dpc_current = 0;
-    R4300::g_state.dpc_register.w_dpc_status = 0;
-    R4300::g_state.dpc_register.dpc_status = 0;
-    R4300::g_state.dpc_register.xbus_dmem_dma = 0;
-    R4300::g_state.dpc_register.freeze = 0;
-    R4300::g_state.dpc_register.flush = 0;
-    R4300::g_state.dpc_register.start_glck = 0;
-    R4300::g_state.dpc_register.tmem_busy = 0;
-    R4300::g_state.dpc_register.pipe_busy = 0;
-    R4300::g_state.dpc_register.cmd_busy = 0;
-    R4300::g_state.dpc_register.cbuf_busy = 0;
-    R4300::g_state.dpc_register.dma_busy = 0;
-    R4300::g_state.dpc_register.end_valid = 0;
-    R4300::g_state.dpc_register.start_valid = 0;
-    R4300::g_state.dpc_register.dpc_clock = 0;
-    R4300::g_state.dpc_register.dpc_bufbusy = 0;
-    R4300::g_state.dpc_register.dpc_pipebusy = 0;
-    R4300::g_state.dpc_register.dpc_tmem = 0;
-    R4300::g_state.memory.readdp[0x0] = &R4300::g_state.dpc_register.dpc_start;
-    R4300::g_state.memory.readdp[0x4] = &R4300::g_state.dpc_register.dpc_end;
-    R4300::g_state.memory.readdp[0x8] = &R4300::g_state.dpc_register.dpc_current;
-    R4300::g_state.memory.readdp[0xc] = &R4300::g_state.dpc_register.dpc_status;
-    R4300::g_state.memory.readdp[0x10] = &R4300::g_state.dpc_register.dpc_clock;
-    R4300::g_state.memory.readdp[0x14] = &R4300::g_state.dpc_register.dpc_bufbusy;
-    R4300::g_state.memory.readdp[0x18] = &R4300::g_state.dpc_register.dpc_pipebusy;
-    R4300::g_state.memory.readdp[0x1c] = &R4300::g_state.dpc_register.dpc_tmem;
-
-    for (i = 0x20; i < MemoryMaxCount; i++) R4300::g_state.memory.readdp[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8410 + i] = read_nothing;
-        R4300::g_state.readmem[0xa410 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8410 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa410 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8410 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa410 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8410 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa410 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8410 + i] = write_nothing;
-        R4300::g_state.writemem[0xa410 + i] = write_nothing;
-        R4300::g_state.writememb[0x8410 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa410 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8410 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa410 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8410 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa410 + i] = write_nothingd;
-    }
-
-    // init rsp span registers
-    R4300::g_state.readmem[0x8420] = read_dps;
-    R4300::g_state.readmem[0xa420] = read_dps;
-    R4300::g_state.readmemb[0x8420] = read_dpsb;
-    R4300::g_state.readmemb[0xa420] = read_dpsb;
-    R4300::g_state.readmemh[0x8420] = read_dpsh;
-    R4300::g_state.readmemh[0xa420] = read_dpsh;
-    R4300::g_state.readmemd[0x8420] = read_dpsd;
-    R4300::g_state.readmemd[0xa420] = read_dpsd;
-    R4300::g_state.writemem[0x8420] = write_dps;
-    R4300::g_state.writemem[0xa420] = write_dps;
-    R4300::g_state.writememb[0x8420] = write_dpsb;
-    R4300::g_state.writememb[0xa420] = write_dpsb;
-    R4300::g_state.writememh[0x8420] = write_dpsh;
-    R4300::g_state.writememh[0xa420] = write_dpsh;
-    R4300::g_state.writememd[0x8420] = write_dpsd;
-    R4300::g_state.writememd[0xa420] = write_dpsd;
-    R4300::g_state.dps_register.dps_tbist = 0;
-    R4300::g_state.dps_register.dps_test_mode = 0;
-    R4300::g_state.dps_register.dps_buftest_addr = 0;
-    R4300::g_state.dps_register.dps_buftest_data = 0;
-    R4300::g_state.memory.readdps[0x0] = &R4300::g_state.dps_register.dps_tbist;
-    R4300::g_state.memory.readdps[0x4] = &R4300::g_state.dps_register.dps_test_mode;
-    R4300::g_state.memory.readdps[0x8] = &R4300::g_state.dps_register.dps_buftest_addr;
-    R4300::g_state.memory.readdps[0xc] = &R4300::g_state.dps_register.dps_buftest_data;
-
-    for (i = 0x10; i < MemoryMaxCount; i++) R4300::g_state.memory.readdps[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8420 + i] = read_nothing;
-        R4300::g_state.readmem[0xa420 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8420 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa420 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8420 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa420 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8420 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa420 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8420 + i] = write_nothing;
-        R4300::g_state.writemem[0xa420 + i] = write_nothing;
-        R4300::g_state.writememb[0x8420 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa420 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8420 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa420 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8420 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa420 + i] = write_nothingd;
-    }
-
-    // init mips registers
-    R4300::g_state.readmem[0xa830] = read_mi;
-    R4300::g_state.readmem[0xa430] = read_mi;
-    R4300::g_state.readmemb[0xa830] = read_mib;
-    R4300::g_state.readmemb[0xa430] = read_mib;
-    R4300::g_state.readmemh[0xa830] = read_mih;
-    R4300::g_state.readmemh[0xa430] = read_mih;
-    R4300::g_state.readmemd[0xa830] = read_mid;
-    R4300::g_state.readmemd[0xa430] = read_mid;
-    R4300::g_state.writemem[0x8430] = write_mi;
-    R4300::g_state.writemem[0xa430] = write_mi;
-    R4300::g_state.writememb[0x8430] = write_mib;
-    R4300::g_state.writememb[0xa430] = write_mib;
-    R4300::g_state.writememh[0x8430] = write_mih;
-    R4300::g_state.writememh[0xa430] = write_mih;
-    R4300::g_state.writememd[0x8430] = write_mid;
-    R4300::g_state.writememd[0xa430] = write_mid;
-    R4300::g_state.MI_register.w_mi_init_mode_reg = 0;
-    R4300::g_state.MI_register.mi_init_mode_reg = 0;
-    R4300::g_state.MI_register.init_length = 0;
-    R4300::g_state.MI_register.init_mode = 0;
-    R4300::g_state.MI_register.ebus_test_mode = 0;
-    R4300::g_state.MI_register.RDRAM_reg_mode = 0;
-    R4300::g_state.MI_register.mi_version_reg = 0x02020102;
-    R4300::g_state.MI_register.mi_intr_reg = 0;
-    R4300::g_state.MI_register.w_mi_intr_mask_reg = 0;
-    R4300::g_state.MI_register.mi_intr_mask_reg = 0;
-    R4300::g_state.MI_register.SP_intr_mask = 0;
-    R4300::g_state.MI_register.SI_intr_mask = 0;
-    R4300::g_state.MI_register.AI_intr_mask = 0;
-    R4300::g_state.MI_register.VI_intr_mask = 0;
-    R4300::g_state.MI_register.PI_intr_mask = 0;
-    R4300::g_state.MI_register.DP_intr_mask = 0;
-    R4300::g_state.memory.readmi[0x0] = &R4300::g_state.MI_register.mi_init_mode_reg;
-    R4300::g_state.memory.readmi[0x4] = &R4300::g_state.MI_register.mi_version_reg;
-    R4300::g_state.memory.readmi[0x8] = &R4300::g_state.MI_register.mi_intr_reg;
-    R4300::g_state.memory.readmi[0xc] = &R4300::g_state.MI_register.mi_intr_mask_reg;
-
-    for (i = 0x10; i < MemoryMaxCount; i++) R4300::g_state.memory.readmi[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8430 + i] = read_nothing;
-        R4300::g_state.readmem[0xa430 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8430 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa430 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8430 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa430 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8430 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa430 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8430 + i] = write_nothing;
-        R4300::g_state.writemem[0xa430 + i] = write_nothing;
-        R4300::g_state.writememb[0x8430 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa430 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8430 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa430 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8430 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa430 + i] = write_nothingd;
-    }
-
-    // init VI registers
-    R4300::g_state.readmem[0x8440] = read_vi;
-    R4300::g_state.readmem[0xa440] = read_vi;
-    R4300::g_state.readmemb[0x8440] = read_vib;
-    R4300::g_state.readmemb[0xa440] = read_vib;
-    R4300::g_state.readmemh[0x8440] = read_vih;
-    R4300::g_state.readmemh[0xa440] = read_vih;
-    R4300::g_state.readmemd[0x8440] = read_vid;
-    R4300::g_state.readmemd[0xa440] = read_vid;
-    R4300::g_state.writemem[0x8440] = write_vi;
-    R4300::g_state.writemem[0xa440] = write_vi;
-    R4300::g_state.writememb[0x8440] = write_vib;
-    R4300::g_state.writememb[0xa440] = write_vib;
-    R4300::g_state.writememh[0x8440] = write_vih;
-    R4300::g_state.writememh[0xa440] = write_vih;
-    R4300::g_state.writememd[0x8440] = write_vid;
-    R4300::g_state.writememd[0xa440] = write_vid;
-    R4300::g_state.vi_register.vi_status = 0;
-    R4300::g_state.vi_register.vi_origin = 0;
-    R4300::g_state.vi_register.vi_width = 0;
-    R4300::g_state.vi_register.vi_v_intr = 0;
-    R4300::g_state.vi_register.vi_current = 0;
-    R4300::g_state.vi_register.vi_burst = 0;
-    R4300::g_state.vi_register.vi_v_sync = 0;
-    R4300::g_state.vi_register.vi_h_sync = 0;
-    R4300::g_state.vi_register.vi_leap = 0;
-    R4300::g_state.vi_register.vi_h_start = 0;
-    R4300::g_state.vi_register.vi_v_start = 0;
-    R4300::g_state.vi_register.vi_v_burst = 0;
-    R4300::g_state.vi_register.vi_x_scale = 0;
-    R4300::g_state.vi_register.vi_y_scale = 0;
-    R4300::g_state.memory.readvi[0x0] = &R4300::g_state.vi_register.vi_status;
-    R4300::g_state.memory.readvi[0x4] = &R4300::g_state.vi_register.vi_origin;
-    R4300::g_state.memory.readvi[0x8] = &R4300::g_state.vi_register.vi_width;
-    R4300::g_state.memory.readvi[0xc] = &R4300::g_state.vi_register.vi_v_intr;
-    R4300::g_state.memory.readvi[0x10] = &R4300::g_state.vi_register.vi_current;
-    R4300::g_state.memory.readvi[0x14] = &R4300::g_state.vi_register.vi_burst;
-    R4300::g_state.memory.readvi[0x18] = &R4300::g_state.vi_register.vi_v_sync;
-    R4300::g_state.memory.readvi[0x1c] = &R4300::g_state.vi_register.vi_h_sync;
-    R4300::g_state.memory.readvi[0x20] = &R4300::g_state.vi_register.vi_leap;
-    R4300::g_state.memory.readvi[0x24] = &R4300::g_state.vi_register.vi_h_start;
-    R4300::g_state.memory.readvi[0x28] = &R4300::g_state.vi_register.vi_v_start;
-    R4300::g_state.memory.readvi[0x2c] = &R4300::g_state.vi_register.vi_v_burst;
-    R4300::g_state.memory.readvi[0x30] = &R4300::g_state.vi_register.vi_x_scale;
-    R4300::g_state.memory.readvi[0x34] = &R4300::g_state.vi_register.vi_y_scale;
-
-    for (i = 0x38; i < MemoryMaxCount; i++) R4300::g_state.memory.readvi[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8440 + i] = read_nothing;
-        R4300::g_state.readmem[0xa440 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8440 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa440 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8440 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa440 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8440 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa440 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8440 + i] = write_nothing;
-        R4300::g_state.writemem[0xa440 + i] = write_nothing;
-        R4300::g_state.writememb[0x8440 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa440 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8440 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa440 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8440 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa440 + i] = write_nothingd;
-    }
-
-    // init AI registers
-    R4300::g_state.readmem[0x8450] = read_ai;
-    R4300::g_state.readmem[0xa450] = read_ai;
-    R4300::g_state.readmemb[0x8450] = read_aib;
-    R4300::g_state.readmemb[0xa450] = read_aib;
-    R4300::g_state.readmemh[0x8450] = read_aih;
-    R4300::g_state.readmemh[0xa450] = read_aih;
-    R4300::g_state.readmemd[0x8450] = read_aid;
-    R4300::g_state.readmemd[0xa450] = read_aid;
-    R4300::g_state.writemem[0x8450] = write_ai;
-    R4300::g_state.writemem[0xa450] = write_ai;
-    R4300::g_state.writememb[0x8450] = write_aib;
-    R4300::g_state.writememb[0xa450] = write_aib;
-    R4300::g_state.writememh[0x8450] = write_aih;
-    R4300::g_state.writememh[0xa450] = write_aih;
-    R4300::g_state.writememd[0x8450] = write_aid;
-    R4300::g_state.writememd[0xa450] = write_aid;
-    R4300::g_state.ai_register.ai_dram_addr = 0;
-    R4300::g_state.ai_register.ai_len = 0;
-    R4300::g_state.ai_register.ai_control = 0;
-    R4300::g_state.ai_register.ai_status = 0;
-    R4300::g_state.ai_register.ai_dacrate = 0;
-    R4300::g_state.ai_register.ai_bitrate = 0;
-    R4300::g_state.ai_register.next_delay = 0;
-    R4300::g_state.ai_register.next_len = 0;
-    R4300::g_state.ai_register.current_delay = 0;
-    R4300::g_state.ai_register.current_len = 0;
-    R4300::g_state.memory.readai[0x0] = &R4300::g_state.ai_register.ai_dram_addr;
-    R4300::g_state.memory.readai[0x4] = &R4300::g_state.ai_register.ai_len;
-    R4300::g_state.memory.readai[0x8] = &R4300::g_state.ai_register.ai_control;
-    R4300::g_state.memory.readai[0xc] = &R4300::g_state.ai_register.ai_status;
-    R4300::g_state.memory.readai[0x10] = &R4300::g_state.ai_register.ai_dacrate;
-    R4300::g_state.memory.readai[0x14] = &R4300::g_state.ai_register.ai_bitrate;
-
-    for (i = 0x18; i < MemoryMaxCount; i++) R4300::g_state.memory.readai[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8450 + i] = read_nothing;
-        R4300::g_state.readmem[0xa450 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8450 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa450 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8450 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa450 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8450 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa450 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8450 + i] = write_nothing;
-        R4300::g_state.writemem[0xa450 + i] = write_nothing;
-        R4300::g_state.writememb[0x8450 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa450 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8450 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa450 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8450 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa450 + i] = write_nothingd;
-    }
-
-    // init PI registers
-    R4300::g_state.readmem[0x8460] = read_pi;
-    R4300::g_state.readmem[0xa460] = read_pi;
-    R4300::g_state.readmemb[0x8460] = read_pib;
-    R4300::g_state.readmemb[0xa460] = read_pib;
-    R4300::g_state.readmemh[0x8460] = read_pih;
-    R4300::g_state.readmemh[0xa460] = read_pih;
-    R4300::g_state.readmemd[0x8460] = read_pid;
-    R4300::g_state.readmemd[0xa460] = read_pid;
-    R4300::g_state.writemem[0x8460] = write_pi;
-    R4300::g_state.writemem[0xa460] = write_pi;
-    R4300::g_state.writememb[0x8460] = write_pib;
-    R4300::g_state.writememb[0xa460] = write_pib;
-    R4300::g_state.writememh[0x8460] = write_pih;
-    R4300::g_state.writememh[0xa460] = write_pih;
-    R4300::g_state.writememd[0x8460] = write_pid;
-    R4300::g_state.writememd[0xa460] = write_pid;
-    R4300::g_state.pi_register.pi_dram_addr_reg = 0;
-    R4300::g_state.pi_register.pi_cart_addr_reg = 0;
-    R4300::g_state.pi_register.pi_rd_len_reg = 0;
-    R4300::g_state.pi_register.pi_wr_len_reg = 0;
-    R4300::g_state.pi_register.read_pi_status_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom1_lat_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom1_pwd_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom1_pgs_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom1_rls_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom2_lat_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom2_pwd_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom2_pgs_reg = 0;
-    R4300::g_state.pi_register.pi_bsd_dom2_rls_reg = 0;
-    R4300::g_state.memory.readpi[0x0] = &R4300::g_state.pi_register.pi_dram_addr_reg;
-    R4300::g_state.memory.readpi[0x4] = &R4300::g_state.pi_register.pi_cart_addr_reg;
-    R4300::g_state.memory.readpi[0x8] = &R4300::g_state.pi_register.pi_rd_len_reg;
-    R4300::g_state.memory.readpi[0xc] = &R4300::g_state.pi_register.pi_wr_len_reg;
-    R4300::g_state.memory.readpi[0x10] = &R4300::g_state.pi_register.read_pi_status_reg;
-    R4300::g_state.memory.readpi[0x14] = &R4300::g_state.pi_register.pi_bsd_dom1_lat_reg;
-    R4300::g_state.memory.readpi[0x18] = &R4300::g_state.pi_register.pi_bsd_dom1_pwd_reg;
-    R4300::g_state.memory.readpi[0x1c] = &R4300::g_state.pi_register.pi_bsd_dom1_pgs_reg;
-    R4300::g_state.memory.readpi[0x20] = &R4300::g_state.pi_register.pi_bsd_dom1_rls_reg;
-    R4300::g_state.memory.readpi[0x24] = &R4300::g_state.pi_register.pi_bsd_dom2_lat_reg;
-    R4300::g_state.memory.readpi[0x28] = &R4300::g_state.pi_register.pi_bsd_dom2_pwd_reg;
-    R4300::g_state.memory.readpi[0x2c] = &R4300::g_state.pi_register.pi_bsd_dom2_pgs_reg;
-    R4300::g_state.memory.readpi[0x30] = &R4300::g_state.pi_register.pi_bsd_dom2_rls_reg;
-
-    for (i = 0x34; i < MemoryMaxCount; i++) R4300::g_state.memory.readpi[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8460 + i] = read_nothing;
-        R4300::g_state.readmem[0xa460 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8460 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa460 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8460 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa460 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8460 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa460 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8460 + i] = write_nothing;
-        R4300::g_state.writemem[0xa460 + i] = write_nothing;
-        R4300::g_state.writememb[0x8460 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa460 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8460 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa460 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8460 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa460 + i] = write_nothingd;
-    }
-
-    // init RI registers
-    R4300::g_state.readmem[0x8470] = read_ri;
-    R4300::g_state.readmem[0xa470] = read_ri;
-    R4300::g_state.readmemb[0x8470] = read_rib;
-    R4300::g_state.readmemb[0xa470] = read_rib;
-    R4300::g_state.readmemh[0x8470] = read_rih;
-    R4300::g_state.readmemh[0xa470] = read_rih;
-    R4300::g_state.readmemd[0x8470] = read_rid;
-    R4300::g_state.readmemd[0xa470] = read_rid;
-    R4300::g_state.writemem[0x8470] = write_ri;
-    R4300::g_state.writemem[0xa470] = write_ri;
-    R4300::g_state.writememb[0x8470] = write_rib;
-    R4300::g_state.writememb[0xa470] = write_rib;
-    R4300::g_state.writememh[0x8470] = write_rih;
-    R4300::g_state.writememh[0xa470] = write_rih;
-    R4300::g_state.writememd[0x8470] = write_rid;
-    R4300::g_state.writememd[0xa470] = write_rid;
-    R4300::g_state.ri_register.ri_mode = 0;
-    R4300::g_state.ri_register.ri_config = 0;
-    R4300::g_state.ri_register.ri_select = 0x14;
-    R4300::g_state.ri_register.ri_current_load = 0;
-    R4300::g_state.ri_register.ri_refresh = 0;
-    R4300::g_state.ri_register.ri_latency = 0;
-    R4300::g_state.ri_register.ri_error = 0;
-    R4300::g_state.ri_register.ri_werror = 0;
-    R4300::g_state.memory.readri[0x0] = &R4300::g_state.ri_register.ri_mode;
-    R4300::g_state.memory.readri[0x4] = &R4300::g_state.ri_register.ri_config;
-    R4300::g_state.memory.readri[0x8] = &R4300::g_state.ri_register.ri_current_load;
-    R4300::g_state.memory.readri[0xc] = &R4300::g_state.ri_register.ri_select;
-    R4300::g_state.memory.readri[0x10] = &R4300::g_state.ri_register.ri_refresh;
-    R4300::g_state.memory.readri[0x14] = &R4300::g_state.ri_register.ri_latency;
-    R4300::g_state.memory.readri[0x18] = &R4300::g_state.ri_register.ri_error;
-    R4300::g_state.memory.readri[0x1c] = &R4300::g_state.ri_register.ri_werror;
-
-    for (i = 0x20; i < MemoryMaxCount; i++) R4300::g_state.memory.readri[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 1; i < 0x10; i++)
-    {
-        R4300::g_state.readmem[0x8470 + i] = read_nothing;
-        R4300::g_state.readmem[0xa470 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8470 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa470 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8470 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa470 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8470 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa470 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8470 + i] = write_nothing;
-        R4300::g_state.writemem[0xa470 + i] = write_nothing;
-        R4300::g_state.writememb[0x8470 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa470 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8470 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa470 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8470 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa470 + i] = write_nothingd;
-    }
-
-    // init SI registers
-    R4300::g_state.readmem[0x8480] = read_si;
-    R4300::g_state.readmem[0xa480] = read_si;
-    R4300::g_state.readmemb[0x8480] = read_sib;
-    R4300::g_state.readmemb[0xa480] = read_sib;
-    R4300::g_state.readmemh[0x8480] = read_sih;
-    R4300::g_state.readmemh[0xa480] = read_sih;
-    R4300::g_state.readmemd[0x8480] = read_sid;
-    R4300::g_state.readmemd[0xa480] = read_sid;
-    R4300::g_state.writemem[0x8480] = write_si;
-    R4300::g_state.writemem[0xa480] = write_si;
-    R4300::g_state.writememb[0x8480] = write_sib;
-    R4300::g_state.writememb[0xa480] = write_sib;
-    R4300::g_state.writememh[0x8480] = write_sih;
-    R4300::g_state.writememh[0xa480] = write_sih;
-    R4300::g_state.writememd[0x8480] = write_sid;
-    R4300::g_state.writememd[0xa480] = write_sid;
-    R4300::g_state.si_register.si_dram_addr = 0;
-    R4300::g_state.si_register.si_pif_addr_rd64b = 0;
-    R4300::g_state.si_register.si_pif_addr_wr64b = 0;
-    R4300::g_state.si_register.si_status = 0;
-    R4300::g_state.memory.readsi[0x0] = &R4300::g_state.si_register.si_dram_addr;
-    R4300::g_state.memory.readsi[0x4] = &R4300::g_state.si_register.si_pif_addr_rd64b;
-    R4300::g_state.memory.readsi[0x8] = &R4300::g_state.memory.unmapped_value;
-    R4300::g_state.memory.readsi[0x10] = &R4300::g_state.si_register.si_pif_addr_wr64b;
-    R4300::g_state.memory.readsi[0x14] = &R4300::g_state.memory.unmapped_value;
-    R4300::g_state.memory.readsi[0x18] = &R4300::g_state.si_register.si_status;
-
-    for (i = 0x1c; i < MemoryMaxCount; i++) R4300::g_state.memory.readsi[i] = &R4300::g_state.memory.unmapped_value;
-    for (i = 0x481; i < 0x800; i++)
-    {
-        R4300::g_state.readmem[0x8000 + i] = read_nothing;
-        R4300::g_state.readmem[0xa000 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8000 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa000 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8000 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa000 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8000 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa000 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8000 + i] = write_nothing;
-        R4300::g_state.writemem[0xa000 + i] = write_nothing;
-        R4300::g_state.writememb[0x8000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa000 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa000 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa000 + i] = write_nothingd;
-    }
-
-    // init flashram / sram
-    R4300::g_state.readmem[0x8800] = read_flashram_status;
-    R4300::g_state.readmem[0xa800] = read_flashram_status;
-    R4300::g_state.readmemb[0x8800] = read_flashram_statusb;
-    R4300::g_state.readmemb[0xa800] = read_flashram_statusb;
-    R4300::g_state.readmemh[0x8800] = read_flashram_statush;
-    R4300::g_state.readmemh[0xa800] = read_flashram_statush;
-    R4300::g_state.readmemd[0x8800] = read_flashram_statusd;
-    R4300::g_state.readmemd[0xa800] = read_flashram_statusd;
-    R4300::g_state.writemem[0x8800] = write_flashram_dummy;
-    R4300::g_state.writemem[0xa800] = write_flashram_dummy;
-    R4300::g_state.writememb[0x8800] = write_flashram_dummyb;
-    R4300::g_state.writememb[0xa800] = write_flashram_dummyb;
-    R4300::g_state.writememh[0x8800] = write_flashram_dummyh;
-    R4300::g_state.writememh[0xa800] = write_flashram_dummyh;
-    R4300::g_state.writememd[0x8800] = write_flashram_dummyd;
-    R4300::g_state.writememd[0xa800] = write_flashram_dummyd;
-    R4300::g_state.readmem[0x8801] = read_nothing;
-    R4300::g_state.readmem[0xa801] = read_nothing;
-    R4300::g_state.readmemb[0x8801] = read_nothingb;
-    R4300::g_state.readmemb[0xa801] = read_nothingb;
-    R4300::g_state.readmemh[0x8801] = read_nothingh;
-    R4300::g_state.readmemh[0xa801] = read_nothingh;
-    R4300::g_state.readmemd[0x8801] = read_nothingd;
-    R4300::g_state.readmemd[0xa801] = read_nothingd;
-    R4300::g_state.writemem[0x8801] = write_flashram_command;
-    R4300::g_state.writemem[0xa801] = write_flashram_command;
-    R4300::g_state.writememb[0x8801] = write_flashram_commandb;
-    R4300::g_state.writememb[0xa801] = write_flashram_commandb;
-    R4300::g_state.writememh[0x8801] = write_flashram_commandh;
-    R4300::g_state.writememh[0xa801] = write_flashram_commandh;
-    R4300::g_state.writememd[0x8801] = write_flashram_commandd;
-    R4300::g_state.writememd[0xa801] = write_flashram_commandd;
-
-    for (i = 0x802; i < 0x1000; i++)
-    {
-        R4300::g_state.readmem[0x8000 + i] = read_nothing;
-        R4300::g_state.readmem[0xa000 + i] = read_nothing;
-        R4300::g_state.readmemb[0x8000 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xa000 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x8000 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xa000 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x8000 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xa000 + i] = read_nothingd;
-        R4300::g_state.writemem[0x8000 + i] = write_nothing;
-        R4300::g_state.writemem[0xa000 + i] = write_nothing;
-        R4300::g_state.writememb[0x8000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xa000 + i] = write_nothingb;
-        R4300::g_state.writememh[0x8000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xa000 + i] = write_nothingh;
-        R4300::g_state.writememd[0x8000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xa000 + i] = write_nothingd;
-    }
-
-    // init rom area
-    R4300::g_state.memory.rom_write_pending = false;
-    for (i = 0; i < (R4300::g_state.rom.size >> 16); i++)
-    {
-        R4300::g_state.readmem[0x9000 + i] = read_rom;
-        R4300::g_state.readmem[0xb000 + i] = read_rom;
-        R4300::g_state.readmemb[0x9000 + i] = read_romb;
-        R4300::g_state.readmemb[0xb000 + i] = read_romb;
-        R4300::g_state.readmemh[0x9000 + i] = read_romh;
-        R4300::g_state.readmemh[0xb000 + i] = read_romh;
-        R4300::g_state.readmemd[0x9000 + i] = read_romd;
-        R4300::g_state.readmemd[0xb000 + i] = read_romd;
-        R4300::g_state.writemem[0x9000 + i] = write_nothing;
-        R4300::g_state.writemem[0xb000 + i] = write_rom;
-        R4300::g_state.writememb[0x9000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xb000 + i] = write_romb;
-        R4300::g_state.writememh[0x9000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xb000 + i] = write_romh;
-        R4300::g_state.writememd[0x9000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xb000 + i] = write_romd;
-    }
-    for (i = (R4300::g_state.rom.size >> 16); i < 0xfc0; i++)
-    {
-        R4300::g_state.readmem[0x9000 + i] = read_nothing;
-        R4300::g_state.readmem[0xb000 + i] = read_nothing;
-        R4300::g_state.readmemb[0x9000 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xb000 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x9000 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xb000 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x9000 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xb000 + i] = read_nothingd;
-        R4300::g_state.writemem[0x9000 + i] = write_nothing;
-        R4300::g_state.writemem[0xb000 + i] = write_nothing;
-        R4300::g_state.writememb[0x9000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xb000 + i] = write_nothingb;
-        R4300::g_state.writememh[0x9000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xb000 + i] = write_nothingh;
-        R4300::g_state.writememd[0x9000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xb000 + i] = write_nothingd;
-    }
-
-    // init PIF_RAM
-    R4300::g_state.readmem[0x9fc0] = read_pif;
-    R4300::g_state.readmem[0xbfc0] = read_pif;
-    R4300::g_state.readmemb[0x9fc0] = read_pifb;
-    R4300::g_state.readmemb[0xbfc0] = read_pifb;
-    R4300::g_state.readmemh[0x9fc0] = read_pifh;
-    R4300::g_state.readmemh[0xbfc0] = read_pifh;
-    R4300::g_state.readmemd[0x9fc0] = read_pifd;
-    R4300::g_state.readmemd[0xbfc0] = read_pifd;
-    R4300::g_state.writemem[0x9fc0] = write_pif;
-    R4300::g_state.writemem[0xbfc0] = write_pif;
-    R4300::g_state.writememb[0x9fc0] = write_pifb;
-    R4300::g_state.writememb[0xbfc0] = write_pifb;
-    R4300::g_state.writememh[0x9fc0] = write_pifh;
-    R4300::g_state.writememh[0xbfc0] = write_pifh;
-    R4300::g_state.writememd[0x9fc0] = write_pifd;
-    R4300::g_state.writememd[0xbfc0] = write_pifd;
-    for (i = 0; i < (0x40 / 4); i++) R4300::g_state.PIF_RAM[i] = 0;
-
-    for (i = 0xfc1; i < 0x1000; i++)
-    {
-        R4300::g_state.readmem[0x9000 + i] = read_nothing;
-        R4300::g_state.readmem[0xb000 + i] = read_nothing;
-        R4300::g_state.readmemb[0x9000 + i] = read_nothingb;
-        R4300::g_state.readmemb[0xb000 + i] = read_nothingb;
-        R4300::g_state.readmemh[0x9000 + i] = read_nothingh;
-        R4300::g_state.readmemh[0xb000 + i] = read_nothingh;
-        R4300::g_state.readmemd[0x9000 + i] = read_nothingd;
-        R4300::g_state.readmemd[0xb000 + i] = read_nothingd;
-        R4300::g_state.writemem[0x9000 + i] = write_nothing;
-        R4300::g_state.writemem[0xb000 + i] = write_nothing;
-        R4300::g_state.writememb[0x9000 + i] = write_nothingb;
-        R4300::g_state.writememb[0xb000 + i] = write_nothingb;
-        R4300::g_state.writememh[0x9000 + i] = write_nothingh;
-        R4300::g_state.writememh[0xb000 + i] = write_nothingh;
-        R4300::g_state.writememd[0x9000 + i] = write_nothingd;
-        R4300::g_state.writememd[0xb000 + i] = write_nothingd;
-    }
-
-    // init ISViewer (used by homebrew/emulator test ROMs such as nemu64-test)
+    // ISViewer, used by homebrew and emulator test ROMs such as nemu64-test.
     if (g_params->callbacks.isviewer_output)
     {
-        R4300::g_state.readmem[0x93ff] = ISViewer::read_word;
-        R4300::g_state.readmem[0xb3ff] = ISViewer::read_word;
-        R4300::g_state.readmemb[0x93ff] = ISViewer::read_byte;
-        R4300::g_state.readmemb[0xb3ff] = ISViewer::read_byte;
-        R4300::g_state.readmemh[0x93ff] = ISViewer::read_halfword;
-        R4300::g_state.readmemh[0xb3ff] = ISViewer::read_halfword;
-        R4300::g_state.readmemd[0x93ff] = ISViewer::read_doubleword;
-        R4300::g_state.readmemd[0xb3ff] = ISViewer::read_doubleword;
-        R4300::g_state.writemem[0x93ff] = ISViewer::write_word;
-        R4300::g_state.writemem[0xb3ff] = ISViewer::write_word;
-        R4300::g_state.writememb[0x93ff] = ISViewer::write_byte;
-        R4300::g_state.writememb[0xb3ff] = ISViewer::write_byte;
-        R4300::g_state.writememh[0x93ff] = ISViewer::write_halfword;
-        R4300::g_state.writememh[0xb3ff] = ISViewer::write_halfword;
-        R4300::g_state.writememd[0x93ff] = ISViewer::write_doubleword;
-        R4300::g_state.writememd[0xb3ff] = ISViewer::write_doubleword;
+        map_page(0x13ff,
+            {ISViewer::read_word, ISViewer::read_byte, ISViewer::read_halfword, ISViewer::read_doubleword,
+                ISViewer::write_word, ISViewer::write_byte, ISViewer::write_halfword, ISViewer::write_doubleword});
         ISViewer::init();
     }
 
-    // init SUMMERCART
     if (g_params->cfg->use_summercart)
     {
-        R4300::g_state.readmem[0x9fff] = read_sc_reg;
-        R4300::g_state.readmem[0xbfff] = read_sc_reg;
-        R4300::g_state.readmemb[0x9fff] = read_sc_regb;
-        R4300::g_state.readmemb[0xbfff] = read_sc_regb;
-        R4300::g_state.readmemh[0x9fff] = read_sc_regh;
-        R4300::g_state.readmemh[0xbfff] = read_sc_regh;
-        R4300::g_state.readmemd[0x9fff] = read_sc_regd;
-        R4300::g_state.readmemd[0xbfff] = read_sc_regd;
-        R4300::g_state.writemem[0x9fff] = write_sc_reg;
-        R4300::g_state.writemem[0xbfff] = write_sc_reg;
-        R4300::g_state.writememb[0x9fff] = write_sc_regb;
-        R4300::g_state.writememb[0xbfff] = write_sc_regb;
-        R4300::g_state.writememh[0x9fff] = write_sc_regh;
-        R4300::g_state.writememh[0xbfff] = write_sc_regh;
-        R4300::g_state.writememd[0x9fff] = write_sc_regd;
-        R4300::g_state.writememd[0xbfff] = write_sc_regd;
+        map_page(0x1fff, PAGE_HANDLERS(read_sc_reg, write_sc_reg));
         Summercart::init();
     }
 
-    R4300::g_state.flashram_state.use_flashram = 0;
+    state.rdram_register = {.rdram_config = 0xB4190010}; // read-only on RDRAM chips
+    auto &rdr = state.rdram_register;
+    map_registers(memory.readrdramreg, {&rdr.rdram_config, &rdr.rdram_device_id, &rdr.rdram_delay, &rdr.rdram_mode,
+                                           &rdr.rdram_ref_interval, &rdr.rdram_ref_row, &rdr.rdram_ras_interval,
+                                           &rdr.rdram_min_interval, &rdr.rdram_addr_select, &rdr.rdram_device_manuf});
+
+    state.sp_register = {.sp_status_reg = 1, .halt = 1};
+    auto &sp = state.sp_register;
+    map_registers(
+        memory.readrspreg, {&sp.sp_mem_addr_reg, &sp.sp_dram_addr_reg, &sp.sp_rd_len_reg, &sp.sp_wr_len_reg,
+                               &sp.sp_status_reg, &sp.sp_dma_full_reg, &sp.sp_dma_busy_reg, &sp.sp_semaphore_reg});
+
+    state.rsp_register = {};
+    map_registers(memory.readrsp, {&state.rsp_register.rsp_pc, &state.rsp_register.rsp_ibist});
+
+    state.dpc_register = {};
+    auto &dpc = state.dpc_register;
+    map_registers(memory.readdp, {&dpc.dpc_start, &dpc.dpc_end, &dpc.dpc_current, &dpc.dpc_status, &dpc.dpc_clock,
+                                     &dpc.dpc_bufbusy, &dpc.dpc_pipebusy, &dpc.dpc_tmem});
+
+    state.dps_register = {};
+    auto &dps = state.dps_register;
+    map_registers(memory.readdps, {&dps.dps_tbist, &dps.dps_test_mode, &dps.dps_buftest_addr, &dps.dps_buftest_data});
+
+    state.MI_register = {.mi_version_reg = 0x02020102};
+    auto &mi = state.MI_register;
+    map_registers(memory.readmi, {&mi.mi_init_mode_reg, &mi.mi_version_reg, &mi.mi_intr_reg, &mi.mi_intr_mask_reg});
+
+    // vi_delay is not a hardware register, and survives resets.
+    state.vi_register = {.vi_delay = state.vi_register.vi_delay};
+    auto &vi = state.vi_register;
+    map_registers(memory.readvi, {&vi.vi_status, &vi.vi_origin, &vi.vi_width, &vi.vi_v_intr, &vi.vi_current,
+                                     &vi.vi_burst, &vi.vi_v_sync, &vi.vi_h_sync, &vi.vi_leap, &vi.vi_h_start,
+                                     &vi.vi_v_start, &vi.vi_v_burst, &vi.vi_x_scale, &vi.vi_y_scale});
+
+    state.ai_register = {};
+    auto &ai = state.ai_register;
+    map_registers(
+        memory.readai, {&ai.ai_dram_addr, &ai.ai_len, &ai.ai_control, &ai.ai_status, &ai.ai_dacrate, &ai.ai_bitrate});
+
+    state.pi_register = {};
+    auto &pi = state.pi_register;
+    map_registers(memory.readpi,
+        {&pi.pi_dram_addr_reg, &pi.pi_cart_addr_reg, &pi.pi_rd_len_reg, &pi.pi_wr_len_reg, &pi.read_pi_status_reg,
+            &pi.pi_bsd_dom1_lat_reg, &pi.pi_bsd_dom1_pwd_reg, &pi.pi_bsd_dom1_pgs_reg, &pi.pi_bsd_dom1_rls_reg,
+            &pi.pi_bsd_dom2_lat_reg, &pi.pi_bsd_dom2_pwd_reg, &pi.pi_bsd_dom2_pgs_reg, &pi.pi_bsd_dom2_rls_reg});
+
+    state.ri_register = {.ri_select = 0x14};
+    auto &ri = state.ri_register;
+    map_registers(memory.readri, {&ri.ri_mode, &ri.ri_config, &ri.ri_current_load, &ri.ri_select, &ri.ri_refresh,
+                                     &ri.ri_latency, &ri.ri_error, &ri.ri_werror});
+
+    state.si_register = {};
+    auto &si = state.si_register;
+    // Offset 0xc was never mapped.
+    map_registers(memory.readsi,
+        {&si.si_dram_addr, &si.si_pif_addr_rd64b, unmapped, nullptr, &si.si_pif_addr_wr64b, unmapped, &si.si_status});
+
+    memory.rom_write_pending = false;
+    state.flashram_state.use_flashram = 0;
     FlashRAM::init();
 
-    R4300::g_state.memory.framebuffer_infos[0].addr = 0;
-    R4300::g_state.fast_memory = 1;
-    R4300::g_state.memory.first_framebuffer_setting = 1;
+    memory.framebuffer_infos[0].addr = 0;
+    state.fast_memory = 1;
+    memory.first_framebuffer_setting = 1;
 
     g_params->log_info("memory initialized");
     return 0;
 }
+
+#undef PAGE_HANDLERS
 
 static void update_MI_init_mode_reg()
 {
@@ -1074,7 +378,6 @@ void update_SP()
                 {
                     if (R4300::g_state.memory.framebuffer_infos[i].addr)
                     {
-                        int32_t j;
                         int32_t start = R4300::g_state.memory.framebuffer_infos[i].addr & 0x7FFFFF;
                         int32_t end = start +
                                       R4300::g_state.memory.framebuffer_infos[i].width *
@@ -1083,25 +386,7 @@ void update_SP()
                                       1;
                         start = start >> 16;
                         end = end >> 16;
-                        for (j = start; j <= end; j++)
-                        {
-                            R4300::g_state.readmem[0x8000 + j] = read_rdram;
-                            R4300::g_state.readmem[0xa000 + j] = read_rdram;
-                            R4300::g_state.readmemb[0x8000 + j] = read_rdramb;
-                            R4300::g_state.readmemb[0xa000 + j] = read_rdramb;
-                            R4300::g_state.readmemh[0x8000 + j] = read_rdramh;
-                            R4300::g_state.readmemh[0xa000 + j] = read_rdramh;
-                            R4300::g_state.readmemd[0x8000 + j] = read_rdramd;
-                            R4300::g_state.readmemd[0xa000 + j] = read_rdramd;
-                            R4300::g_state.writemem[0x8000 + j] = write_rdram;
-                            R4300::g_state.writemem[0xa000 + j] = write_rdram;
-                            R4300::g_state.writememb[0x8000 + j] = write_rdramb;
-                            R4300::g_state.writememb[0xa000 + j] = write_rdramb;
-                            R4300::g_state.writememh[0x8000 + j] = write_rdramh;
-                            R4300::g_state.writememh[0xa000 + j] = write_rdramh;
-                            R4300::g_state.writememd[0x8000 + j] = write_rdramd;
-                            R4300::g_state.writememd[0xa000 + j] = write_rdramd;
-                        }
+                        map_pages(start, end + 1, rdram_handlers);
                     }
                 }
             }
@@ -1159,25 +444,7 @@ void update_SP()
                         const int32_t last_page = end >> 12;
                         start >>= 16;
                         end >>= 16;
-                        for (j = start; j <= end; j++)
-                        {
-                            R4300::g_state.readmem[0x8000 + j] = read_rdramFB;
-                            R4300::g_state.readmem[0xa000 + j] = read_rdramFB;
-                            R4300::g_state.readmemb[0x8000 + j] = read_rdramFBb;
-                            R4300::g_state.readmemb[0xa000 + j] = read_rdramFBb;
-                            R4300::g_state.readmemh[0x8000 + j] = read_rdramFBh;
-                            R4300::g_state.readmemh[0xa000 + j] = read_rdramFBh;
-                            R4300::g_state.readmemd[0x8000 + j] = read_rdramFBd;
-                            R4300::g_state.readmemd[0xa000 + j] = read_rdramFBd;
-                            R4300::g_state.writemem[0x8000 + j] = write_rdramFB;
-                            R4300::g_state.writemem[0xa000 + j] = write_rdramFB;
-                            R4300::g_state.writememb[0x8000 + j] = write_rdramFBb;
-                            R4300::g_state.writememb[0xa000 + j] = write_rdramFBb;
-                            R4300::g_state.writememh[0x8000 + j] = write_rdramFBh;
-                            R4300::g_state.writememh[0xa000 + j] = write_rdramFBh;
-                            R4300::g_state.writememd[0x8000 + j] = write_rdramFBd;
-                            R4300::g_state.writememd[0xa000 + j] = write_rdramFBd;
-                        }
+                        map_pages(start, end + 1, rdram_fb_handlers);
                         for (j = first_page; j <= last_page; j++) R4300::g_state.memory.framebuffer_read[j] = 1;
                         if (R4300::g_state.memory.first_framebuffer_setting)
                         {
