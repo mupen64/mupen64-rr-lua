@@ -87,6 +87,6 @@ sol::table Hotkey::make_hotkey(sol::state_view lua, const ::Hotkey &hotkey)
 
 std::optional<::Hotkey::Trigger> Hotkey::vk_to_trigger(uint32_t)
 {
-    return std::nullopt;
+    unsupported("The deprecated 'key' hotkey field");
 }
 } // namespace LuaCore

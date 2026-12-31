@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include <sol/sol.hpp>
 
 #include <Common.Views/Lua/Module.hpp>
