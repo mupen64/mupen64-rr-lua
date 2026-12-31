@@ -111,18 +111,6 @@ void register_core()
     };
 
     add_core(Core::TextKey::title_core, "Core");
-    add_core(Core::TextKey::rom_country_demo, "Demo");
-    add_core(Core::TextKey::rom_country_beta, "Beta");
-    add_core(Core::TextKey::rom_country_usa_japan, "USA/Japan");
-    add_core(Core::TextKey::rom_country_germany, "Germany");
-    add_core(Core::TextKey::rom_country_usa, "USA");
-    add_core(Core::TextKey::rom_country_france, "France");
-    add_core(Core::TextKey::rom_country_italy, "Italy");
-    add_core(Core::TextKey::rom_country_japan, "Japan");
-    add_core(Core::TextKey::rom_country_spain, "Spain");
-    add_core(Core::TextKey::rom_country_australia, "Australia");
-    add_core(Core::TextKey::rom_country_europe, "Europe");
-    add_core(Core::TextKey::rom_country_unknown, "Unknown ({})");
     add_core(Core::TextKey::title_critical_error, "Critical Error");
     add_core(Core::TextKey::title_savestate, "Savestate");
     add_core(Core::TextKey::title_vcr, "VCR");
@@ -142,10 +130,7 @@ void register_core()
     add_core(Core::TextKey::error_critical_emulation,
         "A critical emulation error has occurred: {}.\n\nEmulation will now stop.");
     add_core(Core::TextKey::error_executed_ni, "Executed NI. See logs for more information");
-    add_core(Core::TextKey::error_unknown_mtc0_write, "Unknown MTC0 write to register {}");
     add_core(Core::TextKey::error_unknown_si_dma_pif_address, "Unknown SI DMA PIF address {}");
-    add_core(Core::TextKey::error_invalid_si_register_dma_write, "Invalid SI register contents during DMA write");
-    add_core(Core::TextKey::error_invalid_si_register_dma_read, "Invalid SI register contents during DMA read");
     add_core(Core::TextKey::error_read_sc_regd_not_supported, "Reading SC_REGD is not supported by the RCP");
     add_core(Core::TextKey::error_unknown_flashram_mode, "Unknown FlashRAM command with mode {}");
     add_core(Core::TextKey::error_unknown_flashram_dma_read, "Unknown FlashRAM DMA read mode {}");
@@ -154,15 +139,14 @@ void register_core()
     add_core(Core::TextKey::error_tlb_invalid, "TLB invalid exception");
     add_core(Core::TextKey::error_xtlb_refill, "XTLB refill exception");
     add_core(Core::TextKey::error_tlb_mod, "TLB modification exception");
-    add_core(Core::TextKey::error_integer_overflow, "Integer overflow exception");
     add_core(Core::TextKey::error_coprocessor_unusable, "Coprocessor unusable exception");
     add_core(Core::TextKey::error_prefetch_unmapped_memory, "Attempted to prefetch unmapped memory at {}");
 
     add_core(Core::TextKey::savestate_hash_mismatch,
-        "The savestate was created on a ROM with hash {}, but is being loaded on another ROM.\r\nThe emulator may "
+        "The savestate was created on a ROM with hash {}, but is being loaded on another ROM.\nThe emulator may "
         "crash. Are you sure you want to continue?");
     add_core(Core::TextKey::savestate_movie_restore_warning,
-        "Failed to restore movie: {} Loading the savestate might desynchronize the movie.\r\nAre you sure you want to "
+        "Failed to restore movie: {} Loading the savestate might desynchronize the movie.\nAre you sure you want to "
         "continue?");
     add_core(Core::TextKey::savestate_movie_restore_not_from_movie, "The savestate is not from this movie.");
     add_core(
@@ -170,7 +154,7 @@ void register_core()
     add_core(Core::TextKey::savestate_movie_restore_invalid_format, "The savestate freeze buffer format is invalid.");
     add_core(Core::TextKey::savestate_movie_restore_unknown_error, "An unknown error occurred.");
     add_core(Core::TextKey::savestate_not_from_movie_warning,
-        "The savestate is not from a movie. Loading it might desynchronize the movie.\r\nAre you sure you want to "
+        "The savestate is not from a movie. Loading it might desynchronize the movie.\nAre you sure you want to "
         "continue?");
 
     add_core(Core::TextKey::vcr_raw_input_warning,

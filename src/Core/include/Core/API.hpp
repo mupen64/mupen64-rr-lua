@@ -35,10 +35,7 @@ inline constexpr auto error_coprocessor_unusable = "core.error.coprocessor-unusa
 inline constexpr auto error_critical_emulation = "core.error.critical-emulation";
 inline constexpr auto error_delay_slot_tlb_refill = "core.error.delay-slot-tlb-refill";
 inline constexpr auto error_executed_ni = "core.error.executed-ni";
-inline constexpr auto error_integer_overflow = "core.error.integer-overflow";
 inline constexpr auto error_interrupt_pool_exhausted = "core.error.interrupt-pool-exhausted";
-inline constexpr auto error_invalid_si_register_dma_read = "core.error.invalid-si-register-dma-read";
-inline constexpr auto error_invalid_si_register_dma_write = "core.error.invalid-si-register-dma-write";
 inline constexpr auto error_prefetch_unmapped_memory = "core.error.prefetch-unmapped-memory";
 inline constexpr auto error_read_sc_regd_not_supported = "core.error.read-sc-regd-not-supported";
 inline constexpr auto error_tlb_invalid = "core.error.tlb-invalid";
@@ -46,7 +43,6 @@ inline constexpr auto error_tlb_mod = "core.error.tlb-mod";
 inline constexpr auto error_unknown = "core.error.unknown";
 inline constexpr auto error_unknown_flashram_dma_read = "core.error.unknown-flashram-dma-read";
 inline constexpr auto error_unknown_flashram_mode = "core.error.unknown-flashram-mode";
-inline constexpr auto error_unknown_mtc0_write = "core.error.unknown-mtc0-write";
 inline constexpr auto error_unknown_si_dma_pif_address = "core.error.unknown-si-dma-pif-address";
 inline constexpr auto error_xtlb_refill = "core.error.xtlb-refill";
 
@@ -124,19 +120,6 @@ inline constexpr auto vcr_sync_value_not_specified = "core.vcr.sync.value-not-sp
 inline constexpr auto vcr_sync_wii_vc_mode = "core.vcr.sync.wii-vc-mode";
 inline constexpr auto vcr_user_reset_failed = "core.vcr.user-reset-failed";
 inline constexpr auto vcr_zero_seek_interval = "core.vcr.zero-seek-interval";
-
-inline constexpr auto rom_country_australia = "rom.country.australia";
-inline constexpr auto rom_country_beta = "rom.country.beta";
-inline constexpr auto rom_country_demo = "rom.country.demo";
-inline constexpr auto rom_country_europe = "rom.country.europe";
-inline constexpr auto rom_country_france = "rom.country.france";
-inline constexpr auto rom_country_germany = "rom.country.germany";
-inline constexpr auto rom_country_italy = "rom.country.italy";
-inline constexpr auto rom_country_japan = "rom.country.japan";
-inline constexpr auto rom_country_spain = "rom.country.spain";
-inline constexpr auto rom_country_unknown = "rom.country.unknown";
-inline constexpr auto rom_country_usa = "rom.country.usa";
-inline constexpr auto rom_country_usa_japan = "rom.country.usa-japan";
 } // namespace TextKey
 
 struct LocalizedText;
@@ -592,12 +575,6 @@ extern "C"
          * \return The rom's country name.
          */
         std::function<std::string(uint16_t country_code)> vr_country_code_to_country_name;
-
-        /**
-         * \param country_code A ROM country code.
-         * \return A localized country label for display.
-         */
-        std::function<LocalizedText(uint16_t country_code)> vr_country_code_to_country_text;
 
         /**
          * \brief Updates internal timings after the speed modifier changes.

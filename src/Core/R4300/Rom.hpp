@@ -24,5 +24,4 @@ uint32_t get_vis_per_second(uint16_t country_code);
 CoreSystemType system_type_for_country_code(uint16_t country_code);
 uint32_t get_audio_sample_rate();
 std::string country_code_to_country_name(uint16_t country_code);
-LocalizedText country_code_to_country_text(uint16_t country_code);
 } // namespace Core::Rom

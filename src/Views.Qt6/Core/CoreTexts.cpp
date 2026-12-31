@@ -13,30 +13,6 @@ namespace
 [[maybe_unused]] const char *const CORE_TEXT_IDS[] = {
     //% "Core"
     QT_TRID_NOOP("core.title.core"),
-    //% "Demo"
-    QT_TRID_NOOP("rom.country.demo"),
-    //% "Beta"
-    QT_TRID_NOOP("rom.country.beta"),
-    //% "USA/Japan"
-    QT_TRID_NOOP("rom.country.usa-japan"),
-    //% "Germany"
-    QT_TRID_NOOP("rom.country.germany"),
-    //% "USA"
-    QT_TRID_NOOP("rom.country.usa"),
-    //% "France"
-    QT_TRID_NOOP("rom.country.france"),
-    //% "Italy"
-    QT_TRID_NOOP("rom.country.italy"),
-    //% "Japan"
-    QT_TRID_NOOP("rom.country.japan"),
-    //% "Spain"
-    QT_TRID_NOOP("rom.country.spain"),
-    //% "Australia"
-    QT_TRID_NOOP("rom.country.australia"),
-    //% "Europe"
-    QT_TRID_NOOP("rom.country.europe"),
-    //% "Unknown ({})"
-    QT_TRID_NOOP("rom.country.unknown"),
     //% "Critical Error"
     QT_TRID_NOOP("core.title.critical-error"),
     //% "Savestate"
@@ -66,14 +42,8 @@ namespace
     QT_TRID_NOOP("core.error.critical-emulation"),
     //% "Executed NI. See logs for more information"
     QT_TRID_NOOP("core.error.executed-ni"),
-    //% "Unknown MTC0 write to register {}"
-    QT_TRID_NOOP("core.error.unknown-mtc0-write"),
     //% "Unknown SI DMA PIF address {}"
     QT_TRID_NOOP("core.error.unknown-si-dma-pif-address"),
-    //% "Invalid SI register contents during DMA write"
-    QT_TRID_NOOP("core.error.invalid-si-register-dma-write"),
-    //% "Invalid SI register contents during DMA read"
-    QT_TRID_NOOP("core.error.invalid-si-register-dma-read"),
     //% "Reading SC_REGD is not supported by the RCP"
     QT_TRID_NOOP("core.error.read-sc-regd-not-supported"),
     //% "Unknown FlashRAM command with mode {}"
@@ -90,16 +60,14 @@ namespace
     QT_TRID_NOOP("core.error.xtlb-refill"),
     //% "TLB modification exception"
     QT_TRID_NOOP("core.error.tlb-mod"),
-    //% "Integer overflow exception"
-    QT_TRID_NOOP("core.error.integer-overflow"),
     //% "Coprocessor unusable exception"
     QT_TRID_NOOP("core.error.coprocessor-unusable"),
     //% "Attempted to prefetch unmapped memory at {}"
     QT_TRID_NOOP("core.error.prefetch-unmapped-memory"),
-    //% "The savestate was created on a ROM with hash {}, but is being loaded on another ROM.\r\nThe emulator may "
+    //% "The savestate was created on a ROM with hash {}, but is being loaded on another ROM.\nThe emulator may "
     //% "crash. Are you sure you want to continue?"
     QT_TRID_NOOP("core.savestate.hash-mismatch"),
-    //% "Failed to restore movie: {} Loading the savestate might desynchronize the movie.\r\nAre you sure you want to "
+    //% "Failed to restore movie: {} Loading the savestate might desynchronize the movie.\nAre you sure you want to "
     //% "continue?"
     QT_TRID_NOOP("core.savestate.movie-restore-warning"),
     //% "The savestate is not from this movie."
@@ -110,7 +78,7 @@ namespace
     QT_TRID_NOOP("core.savestate.movie-restore-invalid-format"),
     //% "An unknown error occurred."
     QT_TRID_NOOP("core.savestate.movie-restore-unknown-error"),
-    //% "The savestate is not from a movie. Loading it might desynchronize the movie.\r\nAre you sure you want to "
+    //% "The savestate is not from a movie. Loading it might desynchronize the movie.\nAre you sure you want to "
     //% "continue?"
     QT_TRID_NOOP("core.savestate.not-from-movie-warning"),
     //% "Warning: An active controller in the input plugin is set to accept \"Raw Data\". This can cause issues when "

@@ -1415,8 +1415,8 @@ static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &hea
     }
     if (header.rom_country != R4300::g_state.rom.header.Country_code)
     {
-        const auto source_country_name = g_ctx.vr_country_code_to_country_text(header.rom_country);
-        const auto current_country_name = g_ctx.vr_country_code_to_country_text(R4300::g_state.rom.header.Country_code);
+        const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
+        const auto current_country_name = g_ctx.vr_country_code_to_country_name(R4300::g_state.rom.header.Country_code);
         const LocalizedText ask_message{TextKey::vcr_rom_country_mismatch, {source_country_name, current_country_name}};
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
     }

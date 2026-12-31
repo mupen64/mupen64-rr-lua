@@ -84,7 +84,8 @@
 
 MainContext g_main_ctx{};
 
-std::string resolve_core_text(const Core::LocalizedText &text)
+/// Looks up a text from the core in the current locale and fills in its arguments.
+static std::string resolve_core_text(const Core::LocalizedText &text)
 {
     auto &i18n = I18n::get();
     auto result = i18n.get(text.key);

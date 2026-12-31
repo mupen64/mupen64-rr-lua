@@ -57,8 +57,6 @@ struct MainContext
     std::atomic<Core::CoreButtons> last_controller_data[4]{};
 };
 
-std::string resolve_core_text(const Core::LocalizedText &text);
-
 /**
  * \brief Pauses the emulation during the object's lifetime, resuming it if previously paused upon being destroyed
  */
