@@ -8,6 +8,12 @@
 #include <Core/API.hpp>
 #include <action/AppActions.hpp>
 #include <Locales.hpp>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
 
 namespace Locales
 {
@@ -111,6 +117,23 @@ void register_core()
     };
 
     add_core(Core::TextKey::title_core, "Core");
+
+    add_core(Core::TextKey::rom_country, "Unknown ({})");
+    const auto add_country = [&](uint8_t country_code, std::string_view name) {
+        add_core(std::format("{}.{}", Core::TextKey::rom_country, country_code), name);
+    };
+    add_country(0x00, "Demo");
+    add_country('7', "Beta");
+    add_country('A', "USA/Japan");
+    add_country('D', "Germany");
+    add_country('E', "USA");
+    add_country('F', "France");
+    add_country('I', "Italy");
+    add_country('J', "Japan");
+    add_country('S', "Spain");
+    for (const uint8_t country_code : {'U', 'Y'}) add_country(country_code, "Australia");
+    for (const uint8_t country_code : {0x20, 0x21, 0x38, 0x50, 0x58, 0x70}) add_country(country_code, "Europe");
+
     add_core(Core::TextKey::title_critical_error, "Critical Error");
     add_core(Core::TextKey::title_savestate, "Savestate");
     add_core(Core::TextKey::title_vcr, "VCR");
@@ -244,5 +267,39 @@ void register_core()
     add_core(Core::TextKey::summercart_write_title, "SD write error");
     add_core(Core::TextKey::summercart_save_title, "Save error");
     add_core(Core::TextKey::summercart_load_title, "Load error");
+}
+
+static std::optional<std::string> find_text(std::string_view key)
+{
+    const auto &i18n = I18n::get();
+    if (i18n.has(key)) return i18n.get(key);
+    auto fallback = i18n.get(key, "en-us");
+    if (fallback == key) return std::nullopt;
+    return fallback;
+}
+
+std::string resolve_core_text(const Core::LocalizedText &text)
+{
+    if (text.key == Core::TextKey::rom_country && text.args.size() == 1)
+    {
+        if (auto name = find_text(std::format("{}.{}", text.key, text.args[0].value))) return *name;
+    }
+
+    auto result = find_text(text.key).value_or(text.key);
+    size_t offset = 0;
+    for (const auto &arg : text.args)
+    {
+        const auto value = arg.nested ? resolve_core_text(*arg.nested) : arg.value;
+        const auto placeholder = result.find("{}", offset);
+        if (placeholder == std::string::npos) break;
+        result.replace(placeholder, 2, value);
+        offset = placeholder + value.size();
+    }
+    return result;
+}
+
+std::string country_name(uint16_t country_code)
+{
+    return resolve_core_text({Core::TextKey::rom_country, {std::to_string(country_code & 0xFF)}});
 }
 } // namespace Locales

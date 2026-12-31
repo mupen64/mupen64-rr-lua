@@ -4,15 +4,57 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-// Declares the core's text IDs and their English text so that lupdate picks them up.
+#include "CoreTexts.hpp"
+#include "Core/API.hpp"
 
+#include <QString>
 #include <QtTranslation>
+#include <cstdint>
+#include <string>
 
 namespace
 {
+// Declares the core's text IDs and their English text so that lupdate picks them up.
 [[maybe_unused]] const char *const CORE_TEXT_IDS[] = {
     //% "Core"
     QT_TRID_NOOP("core.title.core"),
+    // The number is the country code from the ROM header. The first text is for codes without a name.
+    //% "Unknown ({})"
+    QT_TRID_NOOP("rom.country"),
+    //% "Demo"
+    QT_TRID_NOOP("rom.country.0"),
+    //% "Beta"
+    QT_TRID_NOOP("rom.country.55"),
+    //% "USA/Japan"
+    QT_TRID_NOOP("rom.country.65"),
+    //% "Germany"
+    QT_TRID_NOOP("rom.country.68"),
+    //% "USA"
+    QT_TRID_NOOP("rom.country.69"),
+    //% "France"
+    QT_TRID_NOOP("rom.country.70"),
+    //% "Italy"
+    QT_TRID_NOOP("rom.country.73"),
+    //% "Japan"
+    QT_TRID_NOOP("rom.country.74"),
+    //% "Spain"
+    QT_TRID_NOOP("rom.country.83"),
+    //% "Australia"
+    QT_TRID_NOOP("rom.country.85"),
+    //% "Australia"
+    QT_TRID_NOOP("rom.country.89"),
+    //% "Europe"
+    QT_TRID_NOOP("rom.country.32"),
+    //% "Europe"
+    QT_TRID_NOOP("rom.country.33"),
+    //% "Europe"
+    QT_TRID_NOOP("rom.country.56"),
+    //% "Europe"
+    QT_TRID_NOOP("rom.country.80"),
+    //% "Europe"
+    QT_TRID_NOOP("rom.country.88"),
+    //% "Europe"
+    QT_TRID_NOOP("rom.country.112"),
     //% "Critical Error"
     QT_TRID_NOOP("core.title.critical-error"),
     //% "Savestate"
@@ -197,3 +239,31 @@ namespace
     QT_TRID_NOOP("core.summercart.load-title"),
 };
 } // namespace
+
+QString resolveCoreText(const Core::LocalizedText &text)
+{
+    if (text.key == Core::TextKey::rom_country && text.args.size() == 1)
+    {
+        // Qt returns the ID if there's no text for it.
+        const auto id = text.key + "." + text.args[0].value;
+        const auto name = qtTrId(id.c_str());
+        if (name != QString::fromStdString(id)) return name;
+    }
+
+    auto result = qtTrId(text.key.c_str());
+    qsizetype offset = 0;
+    for (const auto &arg : text.args)
+    {
+        const auto value = arg.nested ? resolveCoreText(*arg.nested) : QString::fromStdString(arg.value);
+        const auto placeholder = result.indexOf("{}", offset);
+        if (placeholder < 0) break;
+        result.replace(placeholder, 2, value);
+        offset = placeholder + value.size();
+    }
+    return result;
+}
+
+QString countryName(uint16_t countryCode)
+{
+    return resolveCoreText({Core::TextKey::rom_country, {std::to_string(countryCode & 0xFF)}});
+}

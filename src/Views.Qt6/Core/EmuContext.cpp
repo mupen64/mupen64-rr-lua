@@ -10,6 +10,7 @@
 #include "Core/Plugin.hpp"
 #include "Core/Types.hpp"
 #include "CoreEnums.hpp"
+#include "CoreTexts.hpp"
 #include "Logging.hpp"
 #include "RomManager.hpp"
 #include "Plugins/BuiltinTAS.hpp"
@@ -50,21 +51,6 @@
 #include <vector>
 
 static std::atomic<EmuContext *> g_core_instance = nullptr;
-
-static QString resolveCoreText(const Core::LocalizedText &text)
-{
-    auto result = qtTrId(text.key.c_str());
-    qsizetype offset = 0;
-    for (const auto &arg : text.args)
-    {
-        const auto value = arg.nested ? resolveCoreText(*arg.nested) : QString::fromStdString(arg.value);
-        const auto placeholder = result.indexOf("{}", offset);
-        if (placeholder < 0) break;
-        result.replace(placeholder, 2, value);
-        offset = placeholder + value.size();
-    }
-    return result;
-}
 
 static Core::CoreCfg g_core_cfg{};
 static Core::CoreParams g_core_params{};

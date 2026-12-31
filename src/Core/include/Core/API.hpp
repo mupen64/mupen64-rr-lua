@@ -52,6 +52,12 @@ inline constexpr auto float_operation_denormal_arg = "core.float.operation-denor
 inline constexpr auto float_out_of_range_conversion = "core.float.out-of-range-conversion";
 inline constexpr auto float_result_nan = "core.float.result-nan";
 
+/**
+ * The name of the ROM country whose code is the only argument, as a decimal number. Views look the name up themselves,
+ * e.g. as "rom.country.69". The text of this key is for codes without a name.
+ */
+inline constexpr auto rom_country = "rom.country";
+
 inline constexpr auto savestate_hash_mismatch = "core.savestate.hash-mismatch";
 inline constexpr auto savestate_movie_restore_invalid_format = "core.savestate.movie-restore-invalid-format";
 inline constexpr auto savestate_movie_restore_invalid_frame = "core.savestate.movie-restore-invalid-frame";
@@ -567,12 +573,6 @@ extern "C"
          * \breif Gets the rom header.
          */
         std::function<CoreROMHeader *()> vr_get_rom_header;
-
-        /**
-         * \param country_code A rom's country code.
-         * \return The rom's country name.
-         */
-        std::function<std::string(uint16_t country_code)> vr_country_code_to_country_name;
 
         /**
          * \brief Updates internal timings after the speed modifier changes.

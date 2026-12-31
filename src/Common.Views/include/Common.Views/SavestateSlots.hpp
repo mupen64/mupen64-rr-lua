@@ -34,7 +34,7 @@ inline std::string filename_for_slot(const Core::CoreCtx &core, size_t slot)
 {
     const auto *header = core.vr_get_rom_header();
     return std::format("{} {}.st{}", IOUtils::rom_name_to_string(reinterpret_cast<const char *>(header->nom)),
-        core.vr_country_code_to_country_name(header->Country_code), slot);
+        IOUtils::rom_country_to_path_component(header->Country_code), slot);
 }
 
 /**

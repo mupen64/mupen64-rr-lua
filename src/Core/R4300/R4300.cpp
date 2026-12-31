@@ -105,7 +105,8 @@ bool is_ceqs_accurate()
 static std::filesystem::path get_save_path(const std::string_view extension)
 {
     auto filename = IOUtils::rom_name_to_path_component((const char *)g_state.rom.header.nom);
-    filename += std::format(" {}{}", g_ctx.vr_country_code_to_country_name(g_state.rom.header.Country_code), extension);
+    filename +=
+        std::format(" {}{}", IOUtils::rom_country_to_path_component(g_state.rom.header.Country_code), extension);
 
     return g_params->get_saves_directory() / filename;
 }
