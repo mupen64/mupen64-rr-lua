@@ -24,9 +24,11 @@
 #include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <format>
-#include <map>
 #include <span>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Core::Dynarec
@@ -92,57 +94,27 @@ static void emit_cop1_entry_check(uint32_t addr)
     bind(usable);
 }
 
-// Gets the registers after loading them from memory, which could hold anything.
-static RegisterMap loaded_registers(const RegisterMap &registers)
+namespace
 {
-    auto result = registers;
-    result.forget_words(UINT32_MAX);
-    return result;
-}
+struct JumpPatch
+{
+    int32_t disp_pos;
+    uint32_t target;
+};
 
-void finalize_code(R4300::precomp_block &block, size_t range, std::span<RegisterMap> entries, bool restored)
+struct CodeRange
+{
+    int32_t start;
+    int32_t end;
+};
+
+// Emits the code between branches inside of the page and targets that expect other registers.
+void emit_local_jumps(std::vector<JumpPatch> &patches)
 {
     const auto start = g_fragment.start;
-    const auto end = start + static_cast<int32_t>(entries.size());
-    const auto hot_end = current_code_length();
-    end_asmjit_block();
-    const auto after_asmjit = current_code_length();
-
-    begin_asmjit_block();
-    auto &a = assembler();
-    const auto coalesced_start = current_code_length();
-    emit_coalesced_entry_stubs(block, entries);
-    const auto coalesced_end = current_code_length();
-
-    struct PendingMapEntry
-    {
-        int32_t offset;
-        int32_t size;
-        uint32_t addr;
-    };
-    const bool record_map = perf_map_enabled();
-    std::vector<PendingMapEntry> wrapper_entries;
-
-    struct JumpPatch
-    {
-        int32_t disp_pos;
-        int32_t target;
-    };
-    std::vector<JumpPatch> patches;
-    patches.reserve(static_cast<size_t>(end - start));
-
-    // The interpreter runs instructions whose code relies on words if the registers turn out to hold something else.
-    const auto run_header = code_label();
-    std::map<int32_t, asmjit::Label> mismatches;
-    const auto mismatch_label = [&](int32_t index) {
-        const auto [it, inserted] = mismatches.try_emplace(index);
-        if (inserted) it->second = code_label();
-        return it->second;
-    };
-
-    // Jumps to code that doesn't expect the registers of the branch first have to write them back.
     for (const auto &jump : g_fragment.local_jumps)
     {
+        // Jumps to code that doesn't expect the registers of the branch first have to write them back.
         const auto exit = static_cast<uint32_t>(current_code_length());
         const bool writes_back = jump.registers.dirty != 0 && !jump.is_loop;
         if (writes_back)
@@ -155,38 +127,26 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
         const auto index = start + static_cast<int32_t>((jump.addr - g_fragment.instruction(start).addr) / 4);
         if (can_keep_registers(g_fragment, index))
         {
-            const auto &target_plan = g_fragment.plan(index);
-            const auto &target = target_plan.entry;
-            const auto mismatch = code_label();
-            const auto checks_start = current_code_length();
-            emit_word_checks(jump.registers, target, target_plan.words_needed, mismatch);
-            const bool has_checks = current_code_length() != checks_start;
-            direct = static_cast<uint32_t>(checks_start);
+            const auto &target = g_fragment.plan(index).entry;
             auto registers = jump.registers;
+            direct = static_cast<uint32_t>(current_code_length());
             if (target.cop1_checked && !registers.cop1_checked)
             {
                 set_current_registers(registers);
                 clean_registers();
                 emit_cop1_entry_check(jump.addr);
-                registers = registers.cleaned();
+                registers = current_registers();
             }
             emit_register_transfer(registers, target);
             const auto code_offset = g_fragment.code_offset(index);
             if (static_cast<uint32_t>(current_code_length()) == direct)
                 direct = code_offset;
             else
-                patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(code_offset)});
-            if (has_checks)
-            {
-                bind(mismatch);
-                set_current_registers(jump.registers);
-                flush_registers();
-                a.jmp(mismatch_label(index));
-            }
+                patches.push_back({emit_patchable_jump(Inst::kIdJmp), code_offset});
         }
         if (jump.is_loop)
         {
-            patches.push_back({jump.disp_pos, static_cast<int32_t>(direct)});
+            patches.push_back({jump.disp_pos, direct});
             continue;
         }
         auto &added = add_jump(static_cast<uint32_t>(jump.disp_pos), jump.addr);
@@ -195,8 +155,11 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
         if (writes_back) added.exit = exit;
     }
     set_current_registers({});
+}
 
-    // Jumps need somewhere to go while their target has no code.
+// Emits the code that jumps go to while their target has no code.
+void emit_jump_exits(R4300::precomp_block &block)
+{
     std::unordered_map<uint32_t, uint32_t> exits;
     for (auto &jump : jumps())
     {
@@ -208,102 +171,123 @@ void finalize_code(R4300::precomp_block &block, size_t range, std::span<Register
             mov_m64_imm64(&g_state.runtime.block, reinterpret_cast<uintptr_t>(&block));
             mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(leave_fragment));
             call_reg64(x86::rax);
-            a.ud2();
+            assembler().ud2();
         }
         jump.exit = it->second;
     }
+}
 
-    CodeFragment fragment{.page = &block, .start = start};
-    fragment.inputs = compile_inputs(block, g_fragment.source, block.ranges[range], g_fragment.end);
-    fragment.part_ends = g_fragment.part_ends;
-    fragment.entry_points.resize(entries.size());
-
-    // Code can only be entered at any instruction once the registers that it expects have been loaded.
-    for (int32_t i = start; i < end; ++i)
+// Emits the code for entering the fragment at each instruction, which loads the registers that the instruction expects.
+std::vector<uint32_t> emit_entry_points(std::span<const RegisterMap> entries, std::vector<JumpPatch> &patches)
+{
+    auto &a = assembler();
+    const auto run_header = code_label();
+    const auto interpret = code_label();
+    std::vector<uint32_t> result;
+    std::vector<std::pair<uint32_t, asmjit::Label>> mismatches;
+    for (size_t i = 0; i < entries.size(); ++i)
     {
-        const auto addr = static_cast<uint32_t>(g_fragment.instruction(i).addr);
-        const auto code_offset = g_fragment.code_offset(i);
-        auto &entry_point = fragment.entry_points[static_cast<size_t>(i - start)];
-        const auto &registers = entries[static_cast<size_t>(i - start)];
-        entry_point = code_offset;
-        if (registers.empty() && !registers.cop1_checked) continue;
-
-        const auto wrapper_start = current_code_length();
-        entry_point = static_cast<uint32_t>(wrapper_start);
-        if (registers.cop1_checked)
+        const auto index = g_fragment.start + static_cast<int32_t>(i);
+        const auto addr = static_cast<uint32_t>(g_fragment.instruction(index).addr);
+        const auto &registers = entries[i];
+        if (registers.empty() && !registers.cop1_checked)
         {
-            emit_cop1_entry_check(addr);
+            result.push_back(g_fragment.code_offset(index));
+            continue;
         }
+        result.push_back(static_cast<uint32_t>(current_code_length()));
+        if (registers.cop1_checked) emit_cop1_entry_check(addr);
         emit_register_loads(registers);
-        if (const auto words = g_fragment.plan(i).words_needed)
-            emit_word_checks(loaded_registers(registers), registers, words, mismatch_label(i));
-        patches.push_back({emit_patchable_jump(Inst::kIdJmp), static_cast<int32_t>(code_offset)});
-        if (record_map) wrapper_entries.push_back({wrapper_start, current_code_length() - wrapper_start, addr});
+        if (const auto words = g_fragment.plan(index).words_needed)
+            emit_word_checks(words, mismatches.emplace_back(addr, code_label()).second);
+        patches.push_back({emit_patchable_jump(Inst::kIdJmp), g_fragment.code_offset(index)});
     }
-    if (!mismatches.empty())
-    {
-        const auto interpret = code_label();
-        for (const auto &[index, label] : mismatches)
-        {
-            bind(label);
-            emit_set_pc(static_cast<uint32_t>(g_fragment.instruction(index).addr));
-            a.jmp(interpret);
-        }
-        bind(interpret);
-        emit_interpret_run(run_header, interpret_mismatch);
-        // Includes the delay slot of the last instruction.
-        const auto start_addr = static_cast<uint32_t>(g_fragment.instruction(start).addr);
-        emit_run_header(run_header, start_addr, start_addr + (g_fragment.end - start + 1) * 4);
-    }
-    end_asmjit_block();
-    for (const auto &patch : patches) patch_rel32(patch.disp_pos, patch.target);
+    if (mismatches.empty()) return result;
 
-    fragment.jumps.assign(jumps().begin(), jumps().end());
-    fragment.inline_caches = std::move(g_fragment.inline_caches);
+    // The interpreter runs instructions whose code relies on words if the registers turn out to hold something else.
+    for (const auto &[addr, label] : mismatches)
+    {
+        bind(label);
+        emit_set_pc(addr);
+        a.jmp(interpret);
+    }
+    bind(interpret);
+    emit_interpret_run(run_header, interpret_mismatch);
+    // Includes the delay slot of the last instruction.
+    const auto start_addr = static_cast<uint32_t>(g_fragment.instruction(g_fragment.start).addr);
+    emit_run_header(run_header, start_addr, start_addr + (g_fragment.end - g_fragment.start + 1) * 4);
+    return result;
+}
+
+// Tells profilers which instruction each part of the code belongs to.
+void record_perf_map(const unsigned char *code, uint32_t block_start, int32_t count, CodeRange slow, CodeRange stubs,
+    CodeRange entry_points)
+{
+    struct InstructionCode
+    {
+        int32_t offset;
+        int32_t index;
+    };
+    std::vector<InstructionCode> instructions;
+    for (int32_t i = g_fragment.start; i < g_fragment.start + count; ++i)
+        if (const auto offset = static_cast<int32_t>(g_fragment.code_offset(i)); offset < slow.start)
+            instructions.push_back({offset, i});
+    std::ranges::sort(instructions, {}, &InstructionCode::offset);
+
+    const auto record = [&](CodeRange range, const std::string &name) {
+        if (range.end > range.start)
+            perf_map_record(code + range.start, static_cast<size_t>(range.end - range.start), name);
+    };
+    for (size_t i = 0; i < instructions.size(); ++i)
+    {
+        const auto [offset, index] = instructions[i];
+        const auto word = static_cast<uint32_t>(g_fragment.source[index]);
+        const auto end = i + 1 < instructions.size() ? instructions[i + 1].offset : slow.start;
+        record(
+            {offset, end}, std::format("dynarec_{:08x}_{}", static_cast<uint32_t>(g_fragment.instruction(index).addr),
+                               word == 0 ? std::string_view{"NOP"} : opcode_name(R4300::identify_opcode(word))));
+    }
+    record(slow, std::format("dynarec_slow_{:08x}", block_start));
+    record(stubs, std::format("dynarec_coalesced_stubs_{:08x}", block_start));
+    record(entry_points, std::format("dynarec_entry_points_{:08x}", block_start));
+    perf_map_flush();
+}
+} // namespace
+
+void finalize_code(R4300::precomp_block &block, size_t range, std::span<RegisterMap> entries, bool restored)
+{
+    const auto hot_end = current_code_length();
+    end_asmjit_block();
+
+    begin_asmjit_block();
+    const auto stubs_start = current_code_length();
+    emit_coalesced_entry_stubs(block, entries);
+    const auto stubs_end = current_code_length();
+
+    std::vector<JumpPatch> patches;
+    emit_local_jumps(patches);
+    emit_jump_exits(block);
+    const auto entry_points_start = current_code_length();
+    auto entry_points = emit_entry_points(entries, patches);
+    end_asmjit_block();
+    const auto entry_points_end = current_code_length();
+    for (const auto &patch : patches) patch_rel32(patch.disp_pos, static_cast<int32_t>(patch.target));
+
+    CodeFragment fragment{
+        .page = &block,
+        .start = g_fragment.start,
+        .entry_points = std::move(entry_points),
+        .part_ends = g_fragment.part_ends,
+        .jumps{jumps().begin(), jumps().end()},
+        .inline_caches = std::move(g_fragment.inline_caches),
+        .inputs = compile_inputs(block, g_fragment.source, block.ranges[range], g_fragment.end),
+    };
     const auto *const code = insert_fragment(std::move(fragment), range,
         {*g_state.assembler.inst_pointer, static_cast<size_t>(g_state.assembler.code_length)}, restored)
                                  .code;
-
-    if (record_map)
-    {
-        struct InstrRange
-        {
-            uint32_t local_addr;
-            uint32_t addr;
-            uint32_t src;
-        };
-        std::vector<InstrRange> instrs;
-        instrs.reserve(static_cast<size_t>(std::max(0, end - start)));
-        for (int32_t i = start; i < end; ++i)
-        {
-            const auto loc = g_fragment.code_offset(i);
-            if (static_cast<int32_t>(loc) < hot_end)
-                instrs.push_back({loc, static_cast<uint32_t>(g_fragment.instruction(i).addr),
-                    static_cast<uint32_t>(g_fragment.source[i])});
-        }
-        std::sort(instrs.begin(), instrs.end(),
-            [](const InstrRange &lhs, const InstrRange &rhs) { return lhs.local_addr < rhs.local_addr; });
-        for (size_t i = 0; i < instrs.size(); ++i)
-        {
-            const uint32_t next = (i + 1 < instrs.size()) ? instrs[i + 1].local_addr : static_cast<uint32_t>(hot_end);
-            if (next <= instrs[i].local_addr) continue;
-            const auto op =
-                instrs[i].src == 0 ? std::string_view{"NOP"} : opcode_name(R4300::identify_opcode(instrs[i].src));
-            perf_map_record(code + instrs[i].local_addr, next - instrs[i].local_addr,
-                std::format("dynarec_{:08x}_{}", instrs[i].addr, op));
-        }
-
-        if (after_asmjit > hot_end)
-            perf_map_record(code + hot_end, static_cast<size_t>(after_asmjit - hot_end),
-                std::format("dynarec_slow_{:08x}", static_cast<uint32_t>(block.start)));
-        if (coalesced_end > coalesced_start)
-            perf_map_record(code + coalesced_start, static_cast<size_t>(coalesced_end - coalesced_start),
-                std::format("dynarec_coalesced_stubs_{:08x}", static_cast<uint32_t>(block.start)));
-        for (const auto &entry : wrapper_entries)
-            perf_map_record(code + entry.offset, static_cast<size_t>(entry.size),
-                std::format("dynarec_wrapper_{:08x}", entry.addr));
-        perf_map_flush();
-    }
+    if (perf_map_enabled())
+        record_perf_map(code, static_cast<uint32_t>(block.start), static_cast<int32_t>(entries.size()),
+            {hot_end, stubs_start}, {stubs_start, stubs_end}, {entry_points_start, entry_points_end});
 }
 
 void debug()

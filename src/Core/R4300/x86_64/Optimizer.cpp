@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Core::Dynarec
@@ -119,6 +121,78 @@ std::vector<bool> find_branch_targets(const Fragment &fragment)
     }
     return targets;
 }
+/** Gets the GPRs, HI and LO that some slots of a map hold. */
+uint64_t held_gprs(const RegisterMap &map, uint32_t slots = UINT32_MAX)
+{
+    uint64_t result = 0;
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+        if ((slots & slot_bit(slot)) && map.values[slot] != value_none) result |= uint64_t{1} << map.values[slot];
+    return result;
+}
+
+uint32_t slots_holding(const RegisterMap &map, uint64_t gprs)
+{
+    uint32_t result = 0;
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+        if (map.values[slot] != value_none && (gprs & (uint64_t{1} << map.values[slot]))) result |= slot_bit(slot);
+    return result;
+}
+
+/** Bit masks of the GPRs, HI and LO that hold words. */
+struct Words
+{
+    // Registers that are known to be words. $zero always is.
+    uint64_t known{1};
+    // Words that might not have been sign-extended yet.
+    uint64_t narrow{};
+
+    /** Forgets about the registers that aren't loaded. Only modified ones can still be narrow. */
+    void restrict_to(RegisterMap &map)
+    {
+        known = (known & held_gprs(map)) | 1;
+        narrow &= known & held_gprs(map, map.dirty);
+        map.words = slots_holding(map, known);
+        map.narrow = slots_holding(map, narrow);
+    }
+};
+
+/** Decides which inputs an instruction only needs the lower half of, and gets the words behind it. */
+Words track_instruction(InstructionPlan &plan, Words words)
+{
+    const auto &operands = plan.operands;
+    const auto reads = gpr_mask(operands.reads);
+    std::array<uint64_t, 3> uses{};
+    for (size_t i = 0; i < operands.reads.size(); ++i)
+        uses[static_cast<size_t>(operands.uses[i])] |= gpr_mask({operands.reads[i], value_none});
+    const auto word_uses = uses[static_cast<size_t>(WordUse::Word)];
+
+    // Without any narrow inputs, there's no reason to rely on them being words.
+    if (operands.moves_word)
+        plan.uses_words = reads & words.known & ~words.narrow;
+    else
+        plan.uses_words = (word_uses & words.narrow) && !(word_uses & ~words.known);
+    words.narrow &= ~(uses[static_cast<size_t>(WordUse::Full)] | (plan.uses_words ? 0 : word_uses));
+    words.restrict_to(plan.active);
+    if (operands.flush) return {};
+
+    const bool has_word_inputs = !(reads & ~words.known);
+    bool is_word = false;
+    bool is_narrow = false;
+    if (plan.constant)
+        is_word = *plan.constant == static_cast<int32_t>(*plan.constant);
+    else if (operands.result == WordResult::SameAsInputs)
+        std::tie(is_word, is_narrow) = std::pair{has_word_inputs, plan.uses_words};
+    else
+        is_word = operands.result != WordResult::Unknown;
+    // Copying a word that is already sign-extended keeps it that way.
+    if (operands.result == WordResult::Word) is_narrow = !plan.constant && !(operands.moves_word && plan.uses_words);
+
+    const auto writes = gpr_mask(operands.writes);
+    words.known = is_word ? words.known | writes : words.known & ~writes;
+    words.narrow = is_narrow ? words.narrow | writes : words.narrow & ~writes;
+    words.restrict_to(plan.exit);
+    return words;
+}
 } // namespace
 
 void fold_constants(Fragment &fragment)
@@ -190,5 +264,55 @@ void remove_dead_writes(Fragment &fragment)
         }
         live = (live & ~writes) | gpr_mask(plan.operands.reads);
     }
+}
+
+void track_words(Fragment &fragment)
+{
+    auto &plans = fragment.plans;
+    const auto index = [](int32_t value) { return static_cast<size_t>(value); };
+    const auto for_each_successor = [](const InstructionPlan &plan, auto &&function) {
+        for (const auto next : {plan.next, plan.annulled_next, plan.loop_linked ? plan.loop : plan.taken})
+            if (next >= 0) function(next);
+    };
+
+    // Registers count as words until something that leads to an instruction proves otherwise.
+    std::vector<Words> entries(plans.size(), {.known = all_gprs});
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (size_t i = 0; i < plans.size(); ++i)
+        {
+            auto words = entries[i];
+            words.restrict_to(plans[i].entry);
+            const auto exit = track_instruction(plans[i], words);
+            for_each_successor(plans[i], [&](int32_t next) {
+                auto &entry = entries[index(next)];
+                changed |= (entry.known & ~exit.known) || (exit.narrow & ~entry.narrow);
+                entry.known &= exit.known;
+                entry.narrow |= exit.narrow;
+            });
+        }
+    }
+
+    // Entering the code in the middle has to check the words that something relies on.
+    std::vector<uint64_t> needed(plans.size());
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (size_t i = plans.size(); i-- > 0;)
+        {
+            auto &plan = plans[i];
+            auto words = held_gprs(plan.exit, plan.exit.narrow);
+            for_each_successor(plan, [&](int32_t next) { words |= needed[index(next)]; });
+            const auto writes = gpr_mask(plan.operands.writes);
+            const bool passes_words_on = plan.operands.result == WordResult::SameAsInputs && (words & writes);
+            words = (words & ~writes) | held_gprs(plan.active, plan.active.narrow);
+            if (plan.uses_words || passes_words_on) words |= gpr_mask(plan.operands.reads);
+            words = (words | held_gprs(plan.entry, plan.entry.narrow)) & ~uint64_t{1};
+            changed |= words != needed[i];
+            needed[i] = words;
+        }
+    }
+    for (size_t i = 0; i < plans.size(); ++i) plans[i].words_needed = slots_holding(plans[i].entry, needed[i]);
 }
 } // namespace Core::Dynarec

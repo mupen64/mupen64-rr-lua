@@ -97,7 +97,7 @@ void emit_store(int32_t slot, GuestValue value)
 void emit_extensions(uint32_t slots)
 {
     for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
-        if (slots & (uint32_t{1} << slot)) assembler().movsxd(gpr_host(slot), gpr_host(slot).r32());
+        if (slots & slot_bit(slot)) assembler().movsxd(gpr_host(slot), gpr_host(slot).r32());
 }
 
 // Sign-extends the registers as well, since the CPU state holds all bits.
@@ -105,7 +105,7 @@ void emit_stores(uint32_t slots)
 {
     emit_extensions(slots & g_registers.narrow);
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
-        if (slots & (uint32_t{1} << slot)) emit_store(slot, g_registers.values[slot]);
+        if (slots & slot_bit(slot)) emit_store(slot, g_registers.values[slot]);
 }
 
 int32_t find_source(GuestValue value)
@@ -145,7 +145,8 @@ void enter_instruction(const InstructionPlan &plan)
     {
         const auto value = plan.entry.values[slot];
         if (value != value_none && value != g_registers.values[slot]) fail("register plan doesn't match the code");
-        if (plan.entry.words & ~g_registers.words & (uint32_t{1} << slot)) fail("register isn't known to be a word");
+        if (value != 0 && (plan.entry.words & ~g_registers.words & slot_bit(slot)))
+            fail("register isn't known to be a word");
     }
     g_registers = plan.entry;
 }
@@ -200,7 +201,7 @@ x86::Gp sized_operand(const x86::Gp &source)
 void emit_word_result(const x86::Gp &result, const x86::Gp &source)
 {
     auto &a = assembler();
-    const auto slot = uint32_t{1} << g_plan->write_slots[0];
+    const auto slot = slot_bit(g_plan->write_slots[0]);
     if (g_plan->exit.narrow & slot)
     {
         if (result != source) a.mov(result.r32(), source.r32());
@@ -219,7 +220,7 @@ void emit_word_result(const x86::Gp &result, const x86::Gp &source)
 void extend_source_for_slow_path(const x86::Gp &source)
 {
     for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
-        if (gpr_host(slot) == source.r64()) emit_extensions(g_registers.narrow & (uint32_t{1} << slot));
+        if (gpr_host(slot) == source.r64()) emit_extensions(g_registers.narrow & slot_bit(slot));
 }
 
 x86::Vec source_fpr(uint8_t fpr, FprWidth width)
@@ -232,26 +233,14 @@ x86::Vec result_fpr(uint8_t fpr, FprWidth width)
     return xmm_host(find_result(fpr_value(fpr, width)));
 }
 
-void emit_word_checks(
-    const RegisterMap &registers, const RegisterMap &target, uint32_t words_needed, const asmjit::Label &mismatch)
+void emit_word_checks(uint32_t slots, const asmjit::Label &mismatch)
 {
     auto &a = assembler();
     for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
     {
-        if (!(words_needed & (uint32_t{1} << slot))) continue;
-        const auto source = registers.find(target.values[slot]);
-        if (source >= 0 && (registers.words & (uint32_t{1} << source))) continue;
-        if (source >= 0)
-        {
-            a.movsxd(x86::r8, gpr_host(source).r32());
-            a.cmp(x86::r8, gpr_host(source));
-        }
-        else
-        {
-            const auto *const address = gpr_address(target.values[slot]);
-            a.movsxd(x86::r8, state_mem(address, 4));
-            a.cmp(x86::r8, state_mem(address, 8));
-        }
+        if (!(slots & slot_bit(slot))) continue;
+        a.movsxd(x86::r8, gpr_host(slot).r32());
+        a.cmp(x86::r8, gpr_host(slot));
         a.jne(mismatch);
     }
 }
@@ -286,22 +275,28 @@ static void emit_swap(int32_t first, int32_t second)
 void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
 {
     set_current_registers(from);
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+    {
+        if (!(to.words & slot_bit(slot)) || to.values[slot] == 0) continue;
+        const auto source = from.find(to.values[slot]);
+        if (source < 0 || !(from.words & slot_bit(source))) fail("register isn't known to be a word");
+    }
     // This has to come first, since loads can read an FPR that is a part of a modified one.
     uint32_t stores = 0;
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
     {
-        if (!(from.dirty & (uint32_t{1} << slot))) continue;
+        if (!(from.dirty & slot_bit(slot))) continue;
         const auto target = to.find(from.values[slot]);
-        if (target < 0 || !(to.dirty & (uint32_t{1} << target))) stores |= uint32_t{1} << slot;
+        if (target < 0 || !(to.dirty & slot_bit(target))) stores |= slot_bit(slot);
     }
     emit_stores(stores);
     // The remaining ones only have to be extended if the target expects that.
     uint32_t extensions = 0;
     for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
     {
-        if (!(from.narrow & ~stores & (uint32_t{1} << slot))) continue;
+        if (!(from.narrow & ~stores & slot_bit(slot))) continue;
         const auto target = to.find(from.values[slot]);
-        if (target >= 0 && !(to.narrow & (uint32_t{1} << target))) extensions |= uint32_t{1} << slot;
+        if (target >= 0 && !(to.narrow & slot_bit(target))) extensions |= slot_bit(slot);
     }
     emit_extensions(extensions);
 
@@ -312,7 +307,7 @@ void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
     {
         const auto value = to.values[slot];
         sources[slot] = value == value_none ? -1 : from.find(value);
-        if (value != value_none && sources[slot] < 0) loads |= uint32_t{1} << slot;
+        if (value != value_none && sources[slot] < 0) loads |= slot_bit(slot);
         if (sources[slot] == slot) sources[slot] = -1;
     }
     while (true)
@@ -341,7 +336,7 @@ void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
         if (sources[source] == source) sources[source] = -1;
     }
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
-        if (loads & (uint32_t{1} << slot)) emit_load(slot, to.values[slot]);
+        if (loads & slot_bit(slot)) emit_load(slot, to.values[slot]);
     set_current_registers(to);
 }
 

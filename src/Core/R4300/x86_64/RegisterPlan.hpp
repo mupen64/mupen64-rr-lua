@@ -54,6 +54,11 @@ inline constexpr int32_t gpr_slot_count = 9;
 inline constexpr int32_t xmm_slot_count = 12;
 inline constexpr int32_t register_slot_count = gpr_slot_count + xmm_slot_count;
 
+constexpr uint32_t slot_bit(int32_t slot)
+{
+    return uint32_t{1} << slot;
+}
+
 /** The guest registers that are held in host registers at some point in the code. The first slots are GPRs. */
 struct RegisterMap
 {
@@ -78,8 +83,6 @@ struct RegisterMap
     [[nodiscard]] bool empty() const;
     void set(int32_t slot, GuestValue value, bool is_dirty);
     void keep(uint32_t slots);
-    /** Treats the values as if they could be more than words. */
-    void forget_words(uint32_t slots);
 };
 
 /** Which bits of a register an instruction depends on. */
@@ -165,8 +168,6 @@ struct InstructionPlan
     int32_t annulled_next{-1};
     // The target of the branch in front of this delay slot if that can keep the registers, or -1.
     int32_t taken{-1};
-    // Whether the registers in front of that branch don't get loaded just because its target needs them.
-    bool is_isolated{};
     // The start of the loop that the branch in front of this delay slot jumps back to, or -1.
     int32_t loop{-1};
     // Whether that jump can keep the registers.

@@ -47,9 +47,8 @@ void extend_source_for_slow_path(const asmjit::x86::Gp &source);
 asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
 asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
 
-/** Jumps to a label if one of the registers of a map isn't a word, and nothing knows that it is. Clobbers R8. */
-void emit_word_checks(
-    const RegisterMap &registers, const RegisterMap &target, uint32_t words_needed, const asmjit::Label &mismatch);
+/** Jumps to a label if one of the current registers in some slots isn't a word. Clobbers R8. */
+void emit_word_checks(uint32_t slots, const asmjit::Label &mismatch);
 /** Loads all registers of a map from the CPU state. */
 void emit_register_loads(const RegisterMap &registers);
 /** Turns the registers at a branch into the ones that its target expects. */
