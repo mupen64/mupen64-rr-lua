@@ -567,6 +567,10 @@ struct HeadlessCoreFixture
         config_dir_utf8 = temp_dir.string();
         s_active_fixture = this;
 
+        // Tests that don't run a ROM can leave these behind, which would affect the ROM.
+        Core::VCR::g_state = {};
+        Core::R4300::g_state.frame_advance_outstanding = 0;
+
         cfg = {};
         cfg.cpu_cf = 1;
         cfg.rom_cache_size = 0;
