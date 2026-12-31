@@ -5030,6 +5030,43 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
     Core::R4300::free_blocks();
 }
 
+TEST_CASE("x64 dynarec keeps using newer code after restoring expired code", "[dynarec][code-cache]")
+{
+    constexpr uint32_t function = 0x80002000u;
+    constexpr uint32_t middle = function + 8;
+    constexpr uint32_t filler = 0x80006000u;
+
+    CoreTestEnv env;
+    const ScopedCodeCache cache{144 * 1024};
+    std::vector<uint32_t> filler_code(200, ADDU(12, 12, 11));
+    emit(filler_code, {JR(31), NOP()});
+    env.load_program({{function, {ADDIU(8, 8, 1), ADDIU(8, 8, 2), ADDIU(8, 8, 3), ADDIU(8, 8, 4), JR(31), NOP()}},
+        {filler, filler_code}});
+
+    auto &block = Core::R4300::get_or_create_block(function);
+    Core::R4300::init_block(block);
+    Core::R4300::init_block(Core::R4300::get_or_create_block(filler));
+    Core::R4300::recompile(function);
+    const auto code = [&](uint32_t addr) { return Core::Dynarec::find_code(block, addr); };
+    for (int16_t i = 1; i < 100 && code(function); ++i)
+    {
+        // Code that is still the same would get used again.
+        rdram_word(filler + static_cast<uint32_t>(filler_code.size() - 1) * 4) = ADDIU(12, 12, i);
+        Core::R4300::recompile(filler);
+    }
+    REQUIRE_FALSE(code(function));
+    REQUIRE(block.compiled[0]);
+
+    Core::R4300::recompile(middle);
+    const auto *const newer = code(middle);
+    REQUIRE(newer);
+    REQUIRE(Core::Dynarec::restore_fragment(block, 0));
+    CHECK(code(function));
+    CHECK(code(middle) == newer);
+    check_code_cache();
+    Core::R4300::free_blocks();
+}
+
 TEST_CASE("x64 dynarec compares every instruction before reusing code", "[dynarec][reuse]")
 {
     CoreTestEnv env;
