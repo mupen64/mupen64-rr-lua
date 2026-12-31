@@ -78,6 +78,7 @@ add_library(Mupen64RR_Core STATIC
     "Memory/Summercart.cpp"
     "Memory/TLB.cpp"
     "R4300/BlockCache.cpp"
+    "R4300/Branch.cpp"
     "R4300/InstructionDecode.cpp"
     "R4300/Debug.cpp"
     "R4300/Interpreter/CachedInterp.cpp"
@@ -89,12 +90,10 @@ add_library(Mupen64RR_Core STATIC
     "R4300/Exception.cpp"
     "R4300/Interrupt.cpp"
     "R4300/R4300.cpp"
-    "R4300/RegImm.cpp"
     "R4300/Rom.cpp"
     "R4300/Special.cpp"
     "R4300/Timers.cpp"
     "R4300/Tracelog.cpp"
-    "R4300/BC.cpp"
 
     "R4300/VCR.cpp"
 )
