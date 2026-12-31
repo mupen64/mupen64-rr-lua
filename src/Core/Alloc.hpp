@@ -17,20 +17,4 @@ void *reserve(size_t size);
 /** Makes the start of a reserved range usable. Keeps the contents of memory that already is. */
 bool commit(void *ptr, size_t size);
 void release(void *ptr);
-
-struct DynarecCodeArenaStats
-{
-    size_t slabs;
-    size_t mapped_bytes;
-    size_t block_buffers;
-    size_t live_bytes;
-    size_t retired_bytes;
-    size_t in_place_growths;
-    size_t relocations;
-};
-
-unsigned char *alloc_dynarec_code(size_t size);
-/** Returns null if there is no memory left. The old code stays valid if the buffer moves. */
-unsigned char *grow_dynarec_code(unsigned char *ptr, size_t oldsize, size_t newsize);
-DynarecCodeArenaStats release_dynarec_code_arena();
 } // namespace Core::Alloc

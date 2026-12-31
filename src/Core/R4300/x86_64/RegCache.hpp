@@ -11,6 +11,7 @@
 #include <asmjit/x86.h>
 
 #include <cstdint>
+#include <optional>
 
 /** Emits the loads and stores that carry out the register plans, and gives emitters access to the registers. */
 namespace Core::Dynarec
@@ -21,7 +22,7 @@ const RegisterMap &current_registers();
 void set_current_registers(const RegisterMap &registers);
 
 /** Has to be called in front of the point where an instruction can be entered. */
-void enter_instruction(const InstructionPlan &plan);
+void enter_instruction(const R4300::precomp_instr &instr, const InstructionPlan &plan);
 /** Loads the inputs of an instruction, and frees the registers for its results. */
 void begin_operands(const InstructionPlan &plan);
 /** Has to be called after emitting an instruction that isn't a branch. */
@@ -34,6 +35,8 @@ void commit_results();
 
 // Every loaded GPR, HI and LO holds its architectural 64-bit value, so word results have to be extended.
 asmjit::x86::Gp source_register(const int64_t *addr);
+// Gets the value of the base register of the current load or store, if it's known at compile time.
+std::optional<uint32_t> known_base();
 asmjit::x86::Gp result_register(const int64_t *addr);
 asmjit::x86::Gp result_register(GuestValue value);
 asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
@@ -41,6 +44,8 @@ asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
 
 /** Loads all registers of a map from the CPU state. */
 void emit_register_loads(const RegisterMap &registers);
+/** Turns the registers at a branch into the ones that its target expects. */
+void emit_register_transfer(const RegisterMap &from, const RegisterMap &to);
 /** Writes modified registers back in a slow path. They still count as modified in the code behind it. */
 void write_back_registers_for_call();
 void reload_registers_after_call();

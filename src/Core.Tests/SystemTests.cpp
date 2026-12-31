@@ -141,6 +141,10 @@ constexpr uint32_t ori(uint8_t rt, uint8_t rs, uint16_t imm)
 {
     return mips_i(0x0D, rs, rt, imm);
 }
+constexpr uint32_t andi(uint8_t rt, uint8_t rs, uint16_t imm)
+{
+    return mips_i(0x0C, rs, rt, imm);
+}
 constexpr uint32_t or_r(uint8_t rd, uint8_t rs, uint8_t rt)
 {
     return mips_r(0x00, rs, rt, rd, 0, 0x25);
@@ -172,6 +176,10 @@ constexpr uint32_t sd(uint8_t rt, uint16_t off, uint8_t base)
 constexpr uint32_t jr(uint8_t rs)
 {
     return mips_r(0x00, rs, 0, 0, 0, 0x08);
+}
+constexpr uint32_t beq(uint8_t rs, uint8_t rt, int16_t off)
+{
+    return mips_i(0x04, rs, rt, static_cast<uint16_t>(off));
 }
 constexpr uint32_t bne(uint8_t rs, uint8_t rt, int16_t off)
 {
@@ -304,6 +312,64 @@ std::filesystem::path create_self_modifying_rom(const std::filesystem::path &dir
     for (size_t i = 0; i < code.size(); ++i) write_be32(rom, 0x40 + i * 4, code[i]);
 
     const auto rom_path = dir / "self_modifying.z64";
+    std::ofstream out(rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    return rom_path;
+}
+
+// Generates a ROM that loads data from an odd address and prints it between the cart address register's lowest bytes
+// before and after the DMA.
+std::filesystem::path create_odd_dma_rom(const std::filesystem::path &dir, bool doubleword_write)
+{
+    constexpr uint16_t data_offset = 0x1031;
+    constexpr std::string_view data = "MIO0DATA";
+
+    std::vector<uint32_t> code = {
+        lui(kT0, 0xB3FF),
+        lui(kT1, 0xA460),
+        lui(kT2, 0x0010),
+        lui(kT3, 0x1000),
+        ori(kT3, kT3, data_offset),
+    };
+    if (doubleword_write)
+    {
+        code.insert(code.end(), {dsll32(kT2, kT2, 0), or_r(kT3, kT2, kT3), sd(kT3, 0x0, kT1)});
+    }
+    else
+    {
+        code.insert(code.end(), {sw(kT2, 0x0, kT1), sw(kT3, 0x4, kT1)});
+    }
+    const std::vector<uint32_t> load_and_print = {
+        lw(kT4, 0x4, kT1),
+        sb(kT4, 0x20, kT0),
+        ori(kT4, kZero, 0xF),
+        sw(kT4, 0xC, kT1),
+        // Wait until the DMA has finished.
+        lw(kT4, 0x10, kT1),
+        andi(kT4, kT4, 3),
+        bne(kT4, kZero, -3),
+        nop(),
+        lui(kT2, 0xA010),
+        lw(kT4, 0x0, kT2),
+        sw(kT4, 0x24, kT0),
+        lw(kT4, 0x4, kT2),
+        sw(kT4, 0x28, kT0),
+        lw(kT4, 0x4, kT1),
+        sb(kT4, 0x2C, kT0),
+        ori(kT4, kZero, 13),
+        sw(kT4, 0x14, kT0),
+        beq(kZero, kZero, -1),
+        nop(),
+    };
+    code.insert(code.end(), load_and_print.begin(), load_and_print.end());
+
+    std::vector<uint8_t> rom(0x10000, 0);
+    write_be32(rom, 0, 0x80371240);
+    rom[0x3E] = 'E';
+    for (size_t i = 0; i < code.size(); ++i) write_be32(rom, 0x40 + i * 4, code[i]);
+    std::ranges::copy(data, rom.begin() + data_offset);
+
+    const auto rom_path = dir / "odd_dma.z64";
     std::ofstream out(rom_path, std::ios::binary);
     out.write(reinterpret_cast<const char *>(rom.data()), static_cast<std::streamsize>(rom.size()));
     return rom_path;
@@ -777,6 +843,24 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "Boot code can overwrite itself", "[system
                 rom_path, mode.core_type, Core::CoreSpeedMode::Normal, "AB", false, std::chrono::seconds(5));
             REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
             CHECK(result.matched);
+        }
+    }
+}
+
+TEST_CASE_METHOD(HeadlessCoreFixture, "PI DMAs load data from odd ROM addresses", "[system][dma]")
+{
+    const bool doubleword_write = GENERATE(false, true);
+    const auto rom_path = create_odd_dma_rom(temp_dir, doubleword_write);
+
+    for (const auto &mode : kCoreModes)
+    {
+        DYNAMIC_SECTION(mode.name << (doubleword_write ? " with SD" : " with SW"))
+        {
+            const auto result = run_rom_until(
+                rom_path, mode.core_type, Core::CoreSpeedMode::Normal, "@", false, std::chrono::seconds(5));
+            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+            // The register itself never shows the lowest bit: 0x30 before the DMA, and 0x40 after it.
+            CHECK(result.output == std::string("0\0\0\0MIO0DATA@", 13));
         }
     }
 }

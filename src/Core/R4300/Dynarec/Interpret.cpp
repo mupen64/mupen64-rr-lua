@@ -57,7 +57,7 @@ static bool decode(R4300::precomp_instr &instruction)
 
 static bool is_compiled(uint32_t addr)
 {
-    return R4300::g_state.blocks[addr >> 12]->entry_points[(addr & 0xFFF) / 4] >= not_compiled_stubs_size;
+    return R4300::g_state.blocks[addr >> 12]->compiled[(addr & 0xFFF) / 4];
 }
 
 // COMPAT: Interpreted delay slots get compiled as well, even though that code isn't used yet. Instructions are
@@ -70,7 +70,7 @@ static bool compile_delay_slot_ahead(R4300::precomp_instr &instruction)
     if (addr >> 12 != current_addr >> 12)
     {
         auto *const actual = R4300::g_state.actual;
-        const auto *const block = g_state.runtime.block;
+        auto *const block = g_state.runtime.block;
         const auto dynarec_interp = R4300::g_state.dynarec_interp;
         // Looks up the page.
         R4300::jump_to(addr);
@@ -134,11 +134,19 @@ void interpret_at_pc()
 static void resume()
 {
     const auto addr = static_cast<uint32_t>(current_instruction().addr);
+    auto *const block = g_state.runtime.block;
+    // Outdated code only keeps running until it leaves its page.
+    const bool leaves_page = !block || addr >> 12 != static_cast<uint32_t>(block->start) >> 12;
+    if (leaves_page && R4300::g_state.invalid_code[addr >> 12] && !R4300::g_state.skip_jump)
+    {
+        R4300::jump_to(addr);
+        return;
+    }
     // Stay in blocks that continue in other pages, whose own blocks might not have been compiled yet.
-    if (const auto *block = g_state.runtime.block; block && R4300::is_local_address(*block, addr))
+    if (block && R4300::is_local_address(*block, addr))
     {
         const auto index = (addr - static_cast<uint32_t>(block->start)) / 4;
-        if (index >= R4300::page_slots && block->entry_points[index] >= not_compiled_stubs_size)
+        if (index >= R4300::page_slots && block->compiled[index])
         {
             resume_at(*block, index);
             return;
@@ -211,6 +219,19 @@ void enter_not_compiled()
         R4300::jump_to(addr);
     else
         run_first_instruction();
+}
+
+void leave_fragment()
+{
+    const auto addr = static_cast<uint32_t>(current_instruction().addr);
+    auto &block = *g_state.runtime.block;
+    const auto index = (addr - static_cast<uint32_t>(block.start)) / 4;
+    if (!block.redirected) resume_at(block, index);
+    // The block is outdated, so the code that has been compiled for the target must not be used.
+    else if (index < R4300::page_slots)
+        enter_not_compiled();
+    else
+        R4300::jump_to(addr);
 }
 
 // COMPAT: The first instruction of the next block is always interpreted. That matters for the timing, since annulled

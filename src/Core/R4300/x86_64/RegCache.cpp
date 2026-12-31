@@ -12,10 +12,13 @@
 
 #include <asmjit/x86.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <string_view>
+#include <utility>
 
 namespace Core::Dynarec
 {
@@ -25,6 +28,8 @@ namespace
 {
 RegisterMap g_registers;
 const InstructionPlan *g_plan{};
+// The instruction that the code is being emitted for, to report it if something goes wrong.
+const R4300::precomp_instr *g_instruction{};
 // Bit mask of the current instruction's results that its emitter has asked for.
 uint32_t g_requested_results{};
 
@@ -32,7 +37,7 @@ uint32_t g_requested_results{};
 [[noreturn]] void fail(std::string_view reason)
 {
     g_params->log_error(std::format("[Dynarec] FATAL: {} (address={:#010x}, word={:#010x})", reason,
-        static_cast<uint32_t>(g_recomp.dst->addr), g_recomp.src));
+        static_cast<uint32_t>(g_instruction->addr), g_instruction->src));
     std::abort();
 }
 
@@ -53,13 +58,14 @@ const int64_t *gpr_address(GuestValue value)
     return &R4300::g_state.reg[value];
 }
 
-// Gets the location of an FPR. Clobbers R10, so that R8 and R9 survive.
+// Gets the location of an FPR. May clobber R10, so that R8 and R9 survive.
 x86::Mem fpr_mem(GuestValue value)
 {
     const bool is_double = value >= value_fpr_double;
     const auto fpr = value - (is_double ? value_fpr_double : value_fpr_single);
     const uint32_t size = is_double ? 8 : 4;
-    if (fpr == 0) return state_mem(&R4300::g_state.reg_cop1_fgr_64[0], size);
+    // An even register starts at its own 64 bits in both FR modes, so only the odd ones need their pointer.
+    if (!(fpr & 1)) return state_mem(&R4300::g_state.reg_cop1_fgr_64[fpr], size);
 
     const void *pointer = is_double ? static_cast<const void *>(&R4300::g_state.reg_cop1_double[fpr])
                                     : static_cast<const void *>(&R4300::g_state.reg_cop1_simple[fpr]);
@@ -94,7 +100,7 @@ void emit_store(int32_t slot, GuestValue value)
 void emit_stores(uint32_t slots)
 {
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
-        if (slots & (uint32_t{1} << slot)) emit_store(slot, g_registers.values[slot]);
+        if (slots & slot_bit(slot)) emit_store(slot, g_registers.values[slot]);
 }
 
 int32_t find_source(GuestValue value)
@@ -127,8 +133,9 @@ void set_current_registers(const RegisterMap &registers)
     g_registers = registers;
 }
 
-void enter_instruction(const InstructionPlan &plan)
+void enter_instruction(const R4300::precomp_instr &instr, const InstructionPlan &plan)
 {
+    g_instruction = &instr;
     clean_registers(plan.entry);
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
     {
@@ -136,6 +143,11 @@ void enter_instruction(const InstructionPlan &plan)
         if (value != value_none && value != g_registers.values[slot]) fail("register plan doesn't match the code");
     }
     g_registers = plan.entry;
+}
+
+std::optional<uint32_t> known_base()
+{
+    return g_plan->known_base;
 }
 
 void begin_operands(const InstructionPlan &plan)
@@ -194,6 +206,80 @@ void emit_register_loads(const RegisterMap &registers)
 {
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
         if (registers.values[slot] != value_none) emit_load(slot, registers.values[slot]);
+}
+
+static void emit_move(int32_t to, int32_t from)
+{
+    if (to < gpr_slot_count)
+        assembler().mov(gpr_host(to), gpr_host(from));
+    else
+        assembler().movaps(xmm_host(to), xmm_host(from));
+}
+
+static void emit_swap(int32_t first, int32_t second)
+{
+    auto &a = assembler();
+    if (first < gpr_slot_count)
+    {
+        a.xchg(gpr_host(first), gpr_host(second));
+        return;
+    }
+    a.movaps(x86::xmm0, xmm_host(first));
+    a.movaps(xmm_host(first), xmm_host(second));
+    a.movaps(xmm_host(second), x86::xmm0);
+}
+
+void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
+{
+    set_current_registers(from);
+    // This has to come first, since loads can read an FPR that is a part of a modified one.
+    uint32_t stores = 0;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+    {
+        if (!(from.dirty & slot_bit(slot))) continue;
+        const auto target = to.find(from.values[slot]);
+        if (target < 0 || !(to.dirty & slot_bit(target))) stores |= slot_bit(slot);
+    }
+    emit_stores(stores);
+
+    // The slots that still have to be moved into each slot, or -1.
+    std::array<int32_t, register_slot_count> sources;
+    uint32_t loads = 0;
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+    {
+        const auto value = to.values[slot];
+        sources[slot] = value == value_none ? -1 : from.find(value);
+        if (value != value_none && sources[slot] < 0) loads |= slot_bit(slot);
+        if (sources[slot] == slot) sources[slot] = -1;
+    }
+    while (true)
+    {
+        const auto is_pending = [](int32_t source) { return source >= 0; };
+        const auto pending = std::ranges::find_if(sources, is_pending);
+        if (pending == sources.end()) break;
+
+        // Start with slots whose own value isn't needed anymore. If there are none, the moves form a cycle.
+        auto slot = static_cast<int32_t>(pending - sources.begin());
+        bool is_cycle = true;
+        for (int32_t i = 0; i < register_slot_count && is_cycle; ++i)
+        {
+            if (sources[i] < 0 || std::ranges::contains(sources, i)) continue;
+            slot = i;
+            is_cycle = false;
+        }
+        const auto source = std::exchange(sources[slot], -1);
+        if (!is_cycle)
+        {
+            emit_move(slot, source);
+            continue;
+        }
+        emit_swap(slot, source);
+        std::ranges::replace(sources, slot, source);
+        if (sources[source] == source) sources[source] = -1;
+    }
+    for (int32_t slot = 0; slot < register_slot_count; ++slot)
+        if (loads & slot_bit(slot)) emit_load(slot, to.values[slot]);
+    set_current_registers(to);
 }
 
 void write_back_registers_for_call()

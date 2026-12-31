@@ -2941,28 +2941,35 @@ static bool is_rom_write_pending()
     return memory.rom_write_pending;
 }
 
+// The cart address register keeps its lowest bit for DMA::pi_write, but games can't see it.
+static uint32_t read_pi_register(uint16_t offset)
+{
+    const uint32_t value = *R4300::g_state.memory.readpi[offset];
+    return offset == 0x4 ? value & ~1u : value;
+}
+
 void read_pi()
 {
-    *R4300::g_state.rdword = *(R4300::g_state.memory.readpi[address_low()]);
+    *R4300::g_state.rdword = read_pi_register(address_low());
     if (address_low() == 0x10 && is_rom_write_pending()) *R4300::g_state.rdword |= 2; // IO busy
 }
 
 void read_pib()
 {
-    *R4300::g_state.rdword =
-        *((unsigned char *)R4300::g_state.memory.readpi[address_low() & 0xfffc] + ((address_low() & 3) ^ S8));
+    const uint32_t value = read_pi_register(address_low() & 0xfffc);
+    *R4300::g_state.rdword = *((unsigned char *)&value + ((address_low() & 3) ^ S8));
 }
 
 void read_pih()
 {
-    *R4300::g_state.rdword = *((uint16_t *)((unsigned char *)R4300::g_state.memory.readpi[address_low() & 0xfffc] +
-                                            ((address_low() & 3) ^ S16)));
+    const uint32_t value = read_pi_register(address_low() & 0xfffc);
+    *R4300::g_state.rdword = *((uint16_t *)((unsigned char *)&value + ((address_low() & 3) ^ S16)));
 }
 
 void read_pid()
 {
-    *R4300::g_state.rdword = ((uint64_t)(*R4300::g_state.memory.readpi[address_low()]) << 32) |
-                             *R4300::g_state.memory.readpi[address_low() + 4];
+    *R4300::g_state.rdword =
+        (static_cast<uint64_t>(read_pi_register(address_low())) << 32) | read_pi_register(address_low() + 4);
 }
 
 static void clear_pi_interrupt()
@@ -2980,7 +2987,7 @@ void write_pi()
         return;
         break;
     case 0x4:
-        R4300::g_state.pi_register.pi_cart_addr_reg = R4300::g_state.word & ~1u;
+        R4300::g_state.pi_register.pi_cart_addr_reg = R4300::g_state.word;
         return;
         break;
     case 0x8:
@@ -3131,7 +3138,7 @@ void write_pid()
     {
     case 0x0:
         R4300::g_state.pi_register.pi_dram_addr_reg = (R4300::g_state.dword >> 32) & 0x00FFFFFE;
-        R4300::g_state.pi_register.pi_cart_addr_reg = R4300::g_state.dword & ~1u;
+        R4300::g_state.pi_register.pi_cart_addr_reg = static_cast<uint32_t>(R4300::g_state.dword);
         return;
         break;
     case 0x8:

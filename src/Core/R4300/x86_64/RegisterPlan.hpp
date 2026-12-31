@@ -6,11 +6,13 @@
 
 #pragma once
 
+#include <R4300/Dynarec/CodeCache.hpp>
 #include <R4300/InstructionDecode.hpp>
 #include <R4300/Precomp.hpp>
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <span>
 #include <vector>
@@ -51,6 +53,11 @@ GuestValue gpr_value(const int64_t *addr);
 inline constexpr int32_t gpr_slot_count = 9;
 inline constexpr int32_t xmm_slot_count = 12;
 inline constexpr int32_t register_slot_count = gpr_slot_count + xmm_slot_count;
+
+constexpr uint32_t slot_bit(int32_t slot)
+{
+    return uint32_t{1} << slot;
+}
 
 /** The guest registers that are held in host registers at some point in the code. The first slots are GPRs. */
 struct RegisterMap
@@ -107,6 +114,8 @@ struct InstructionPlan
 
     // The result, if the optimizer already knows it. The instruction then doesn't read any registers.
     std::optional<int64_t> constant;
+    // The value of a load's or store's base register, if the optimizer already knows it.
+    std::optional<uint32_t> known_base;
     // Whether the instruction doesn't do anything that can be observed.
     bool removed{};
     // Whether this or a later instruction relies on constants from earlier ones. Entering the fragment here then needs
@@ -125,6 +134,8 @@ struct InstructionPlan
     // The instructions that start with the registers from `exit`, or -1.
     int32_t next{-1};
     int32_t annulled_next{-1};
+    // The target of the branch in front of this delay slot if that can keep the registers, or -1.
+    int32_t taken{-1};
     // The start of the loop that the branch in front of this delay slot jumps back to, or -1.
     int32_t loop{-1};
     // Whether that jump can keep the registers.
@@ -136,6 +147,17 @@ struct InstructionPlan
     uint32_t exit_needed{};
 };
 
+/** A branch to another instruction of the page, which doesn't write the registers back first. */
+struct LocalJump
+{
+    // Offset of the displacement in the fragment's code.
+    int32_t disp_pos{};
+    uint32_t addr{};
+    RegisterMap registers;
+    // Whether the jump always stays in the fragment, even if that's outdated.
+    bool is_loop{};
+};
+
 struct Fragment
 {
     R4300::precomp_block *block{};
@@ -144,12 +166,17 @@ struct Fragment
     // Index of the first instruction in the block.
     int32_t start{};
     int32_t end{};
+    // The end of each part of the function, see R4300::find_function_parts().
+    std::vector<int32_t> part_ends;
     // The decoded instructions, including the ones that follow the end. Only kept while compiling.
     std::vector<R4300::precomp_instr> instructions;
     // Offsets of the code for each of those instructions, which expects its guest registers to be loaded.
     std::vector<uint32_t> code_offsets;
     // Includes the delay slot of the last instruction, if that lies behind the end.
     std::vector<InstructionPlan> plans;
+    std::vector<LocalJump> local_jumps;
+    // The caches of the register jumps, which the code points to.
+    std::deque<InlineJumpCache> inline_caches;
 
     [[nodiscard]] R4300::precomp_instr &instruction(int32_t index)
     {
@@ -172,6 +199,8 @@ struct Fragment
 extern Fragment g_fragment;
 
 bool is_jump(R4300::InstructionOpcode opcode);
+/** Returns whether branches to an instruction can keep the registers that it expects. */
+bool can_keep_registers(const Fragment &fragment, int32_t index);
 /** Returns whether an instruction gets emitted as a part of the branch in front of it. */
 bool is_inline_delay_slot(R4300::InstructionOpcode opcode);
 Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction);

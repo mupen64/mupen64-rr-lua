@@ -261,14 +261,17 @@ void on_task_changed(Core::CoreVCRTask value)
 {
     g_main_ctx.dispatcher->invoke([=] {
         static auto previous_value = value;
+        static std::filesystem::path previous_path;
+        const auto path = g_main_ctx.core_ctx->vcr_get_path();
 
-        if ((vcr_is_task_recording(value) && !vcr_is_task_recording(previous_value)) ||
-            task_is_playback(value) && !task_is_playback(previous_value) &&
-                !g_main_ctx.core_ctx->vcr_get_path().empty())
+        // Branching a movie while recording changes the path, but not the task.
+        if ((vcr_is_task_recording(value) && (!vcr_is_task_recording(previous_value) || path != previous_path)) ||
+            task_is_playback(value) && !task_is_playback(previous_value) && !path.empty())
         {
-            RecentMenu::add(AppActions::RECENT_MOVIES, g_config.recent_movie_paths, g_main_ctx.core_ctx->vcr_get_path(),
-                g_config.is_recent_movie_paths_frozen);
+            RecentMenu::add(
+                AppActions::RECENT_MOVIES, g_config.recent_movie_paths, path, g_config.is_recent_movie_paths_frozen);
         }
+        previous_path = path;
 
         update_titlebar();
         previous_value = value;
