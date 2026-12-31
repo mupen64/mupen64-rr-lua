@@ -152,13 +152,13 @@ extern CodegenInternal g_codegeni;
 
 // Calls.cpp
 void emit_update_count(uint32_t addr);
-void emit_prepare_interpreter_call(uintptr_t handler);
+void emit_prepare_interpreter_call(const R4300::precomp_instr &instr, uintptr_t handler);
 void emit_call_sync_before();
 void emit_call_sync_after();
-void emit_check_cop1_unusable();
+void emit_check_cop1_unusable(const R4300::precomp_instr &instr);
 void emit_count_from(const x86::Gp &count);
-void emit_interpreter_call(uintptr_t handler, int32_t jump);
-void emit_slow_path_call(uintptr_t function);
+void emit_interpreter_call(const R4300::precomp_instr &instr, uintptr_t handler, int32_t jump);
+void emit_slow_path_call(const R4300::precomp_instr &instr, uintptr_t function);
 
 // LoadStore.cpp
 void emit_find_mapped_call(const x86::Gp &base, int32_t disp, uint32_t align_mask, bool is_store);
@@ -167,12 +167,13 @@ const MemoryHelpers &memory_helpers();
 
 // Coalescing.cpp
 const CodegenInternal::FusedMemRun *find_fused_mem_run(uint32_t addr);
-void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const x86::Gp &base);
+void emit_fused_mem_check(
+    const R4300::precomp_instr &instr, const CodegenInternal::FusedMemRun &run, const x86::Gp &base);
 x86::Mem fused_mem_operand(const CodegenInternal::FusedMemRun &run, int32_t disp, int32_t size);
 
 // Branches.cpp
 void emit_compare_destination(uint32_t taken, uint32_t fallthrough);
-x86::CondCode emit_local_branch_flags(LocalBranchKind kind);
+x86::CondCode emit_local_branch_flags(const R4300::precomp_instr &instr, LocalBranchKind kind);
 
 // Loops.cpp
 bool is_loop_fast_safe_opcode(R4300::InstructionOpcode op);
@@ -183,6 +184,6 @@ void emit_loop_exit_with_countdown(const LoopExit &loop);
 // JumpDispatch.cpp
 void emit_fallthrough(uint32_t addr);
 JumpDispatcher build_jump_dispatcher();
-void emit_dispatch_jump(bool check_interrupt);
+void emit_dispatch_jump(const R4300::precomp_instr &instr, bool check_interrupt);
 std::optional<asmjit::Label> emit_shadow_push(uint32_t return_pc);
 } // namespace Core::Dynarec

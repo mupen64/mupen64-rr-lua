@@ -23,22 +23,22 @@
 namespace Core::Dynarec
 {
 // The flag is only visible to helpers. Most instructions just call them in slow paths, which can set it themselves.
-static void emit_flagged_delay_slot()
+static void emit_flagged_delay_slot(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
-    const bool pending = is_loop_fast_safe_opcode(delay_slot_opcode());
+    const bool pending = is_loop_fast_safe_opcode(delay_slot_opcode(instr));
     if (!pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 1);
     g_codegeni.delay_slot_flag_pending = pending;
-    compile_delay_slot();
+    compile_delay_slot(instr);
     g_codegeni.delay_slot_flag_pending = false;
     if (!pending) a.mov(state_mem(&R4300::g_state.delay_slot, 1), 0);
 }
 
-void emit_delay_slot()
+void emit_delay_slot(const R4300::precomp_instr &instr)
 {
-    emit_flagged_delay_slot();
+    emit_flagged_delay_slot(instr);
     flush_registers();
-    if (!g_codegeni.active_run) emit_update_count(g_recomp.dst->addr + 4);
+    if (!g_codegeni.active_run) emit_update_count(instr.addr + 8);
 }
 
 void emit_check_interrupt(uint32_t addr)
@@ -68,7 +68,7 @@ static void emit_check_interrupt_out(uint32_t addr)
     call_reg64(x86::rax);
 }
 
-static void emit_jump_out_to(uint32_t target)
+static void emit_jump_out_to(const R4300::precomp_instr &instr, uint32_t target)
 {
     auto &a = assembler();
     constexpr uint32_t alias_bit = 0x20000000;
@@ -82,7 +82,7 @@ static void emit_jump_out_to(uint32_t target)
     {
         a.mov(x86::ebx, target);
         a.xor_(x86::r8d, x86::r8d);
-        emit_dispatch_jump(true);
+        emit_dispatch_jump(instr, true);
         return;
     }
 
@@ -97,7 +97,7 @@ static void emit_jump_out_to(uint32_t target)
     const SlowPath path{link};
     a.pop(x86::r13);
     a.mov(x86::ebx, target);
-    a.mov(x86::r14d, static_cast<uint32_t>(g_recomp.dst->addr) + 4);
+    a.mov(x86::r14d, static_cast<uint32_t>(instr.addr) + 8);
     a.jmp(state_mem(&dispatcher->link_out, 8));
 }
 
@@ -114,37 +114,37 @@ void emit_check_interrupt_reg() // addr is in EAX
     bind(skip);
 }
 
-void emit_j()
+void emit_j(const R4300::precomp_instr &instr)
 {
     uint32_t naddr;
 
-    if (!can_compile_jump())
+    if (!can_compile_jump(instr))
     {
-        emit_interpreter_call((uintptr_t)R4300::J, 1);
+        emit_interpreter_call(instr, (uintptr_t)R4300::J, 1);
         return;
     }
 
-    emit_delay_slot();
-    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
+    emit_delay_slot(instr);
+    naddr = (instr.f.j.inst_index << 2) | ((instr.addr + 4) & 0xF0000000);
 
     emit_check_interrupt_out(naddr);
     jmp(naddr);
 }
 
-void emit_j_out()
+void emit_j_out(const R4300::precomp_instr &instr)
 {
     uint32_t naddr;
 
-    if (!can_compile_jump())
+    if (!can_compile_jump(instr))
     {
-        emit_interpreter_call((uintptr_t)R4300::J_OUT, 1);
+        emit_interpreter_call(instr, (uintptr_t)R4300::J_OUT, 1);
         return;
     }
 
-    emit_delay_slot();
-    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
+    emit_delay_slot(instr);
+    naddr = (instr.f.j.inst_index << 2) | ((instr.addr + 4) & 0xF0000000);
 
-    emit_jump_out_to(naddr);
+    emit_jump_out_to(instr, naddr);
 }
 
 static void emit_idle_count_advance()
@@ -162,34 +162,34 @@ static void emit_idle_count_advance()
     bind(j);
 }
 
-void emit_j_idle()
+void emit_j_idle(const R4300::precomp_instr &instr)
 {
-    if (!can_compile_jump())
+    if (!can_compile_jump(instr))
     {
-        emit_interpreter_call((uintptr_t)R4300::J_IDLE, 1);
+        emit_interpreter_call(instr, (uintptr_t)R4300::J_IDLE, 1);
         return;
     }
 
     emit_idle_count_advance();
-    emit_j();
+    emit_j(instr);
 }
 
-void emit_jal()
+void emit_jal(const R4300::precomp_instr &instr)
 {
     uint32_t naddr;
 
-    if (!can_compile_jump())
+    if (!can_compile_jump(instr))
     {
-        emit_interpreter_call((uintptr_t)R4300::JAL, 1);
+        emit_interpreter_call(instr, (uintptr_t)R4300::JAL, 1);
         return;
     }
 
-    emit_branchlink();
-    emit_delay_slot();
+    emit_branchlink(instr);
+    emit_delay_slot(instr);
 
-    const uint32_t return_pc = g_recomp.dst->addr + 4;
+    const uint32_t return_pc = instr.addr + 8;
 
-    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
+    naddr = (instr.f.j.inst_index << 2) | ((instr.addr + 4) & 0xF0000000);
 
     emit_check_interrupt_out(naddr);
     const auto stub = emit_shadow_push(return_pc);
@@ -201,25 +201,25 @@ void emit_jal()
     }
 }
 
-void emit_jal_out()
+void emit_jal_out(const R4300::precomp_instr &instr)
 {
     uint32_t naddr;
 
-    if (!can_compile_jump())
+    if (!can_compile_jump(instr))
     {
-        emit_interpreter_call((uintptr_t)R4300::JAL_OUT, 1);
+        emit_interpreter_call(instr, (uintptr_t)R4300::JAL_OUT, 1);
         return;
     }
 
-    emit_branchlink();
-    emit_delay_slot();
+    emit_branchlink(instr);
+    emit_delay_slot(instr);
 
-    const uint32_t return_pc = g_recomp.dst->addr + 4;
+    const uint32_t return_pc = instr.addr + 8;
 
-    naddr = ((g_recomp.dst - 1)->f.j.inst_index << 2) | (g_recomp.dst->addr & 0xF0000000);
+    naddr = (instr.f.j.inst_index << 2) | ((instr.addr + 4) & 0xF0000000);
 
     const auto stub = emit_shadow_push(return_pc);
-    emit_jump_out_to(naddr);
+    emit_jump_out_to(instr, naddr);
     if (stub)
     {
         // The jump itself never continues here.
@@ -228,23 +228,23 @@ void emit_jal_out()
     }
 }
 
-void emit_jal_idle()
+void emit_jal_idle(const R4300::precomp_instr &instr)
 {
-    if (!can_compile_jump())
+    if (!can_compile_jump(instr))
     {
-        emit_interpreter_call((uintptr_t)R4300::JAL_IDLE, 1);
+        emit_interpreter_call(instr, (uintptr_t)R4300::JAL_IDLE, 1);
         return;
     }
 
     emit_idle_count_advance();
-    emit_jal();
+    emit_jal(instr);
 }
 
-static void emit_equality_flags()
+static void emit_equality_flags(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
-    auto *rs = g_recomp.dst->f.i.rs;
-    auto *rt = g_recomp.dst->f.i.rt;
+    auto *rs = instr.f.i.rs;
+    auto *rt = instr.f.i.rt;
     if (rs == rt)
     {
         a.cmp(x86::eax, x86::eax);
@@ -299,7 +299,8 @@ static void emit_selected_exit(uint32_t taken, uint32_t fallthrough, const x86::
     emit_fallthrough(fallthrough);
 }
 
-static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, x86::CondCode skip_taken)
+static void emit_coalesced_exit(
+    const R4300::precomp_instr &instr, uint32_t taken_addr, uint32_t fallthrough_addr, x86::CondCode skip_taken)
 {
     auto &a = assembler();
     const auto &run = *g_codegeni.active_run;
@@ -311,7 +312,7 @@ static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, 
     jmp_with_registers(taken_addr);
 
     bind(not_taken);
-    if (g_recomp.dst->addr == run.last_branch_delay_addr)
+    if (instr.addr + 4 == run.last_branch_delay_addr)
     {
         a.add(state_mem(&R4300::Count(), 4), static_cast<int32_t>(delta));
         a.mov(state_mem(&R4300::g_state.last_addr, 4), fallthrough_addr);
@@ -321,23 +322,23 @@ static void emit_coalesced_exit(uint32_t taken_addr, uint32_t fallthrough_addr, 
 }
 
 // Sets the flags for a branch, and returns the condition for taking it.
-x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
+x86::CondCode emit_local_branch_flags(const R4300::precomp_instr &instr, LocalBranchKind kind)
 {
     auto &a = assembler();
     using enum LocalBranchKind;
     switch (kind)
     {
     case Eq:
-        emit_equality_flags();
+        emit_equality_flags(instr);
         return x86::CondCode::kEqual;
     case Ne:
-        emit_equality_flags();
+        emit_equality_flags(instr);
         return x86::CondCode::kNotEqual;
     case LtZero:
     case GeZero:
     case LeZero:
     case GtZero: {
-        auto *rs = g_recomp.dst->f.i.rs;
+        auto *rs = instr.f.i.rs;
         if (rs == R4300::g_state.reg)
         {
             a.cmp(x86::eax, x86::eax); // ZF=1, SF=0, OF=0
@@ -353,55 +354,54 @@ x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
         return x86::CondCode::kSignedGT;
     }
     case Bc1f:
-        emit_check_cop1_unusable();
+        emit_check_cop1_unusable(instr);
         a.test(state_mem(&R4300::g_state.FCR31, 4), 0x800000);
         return x86::CondCode::kEqual;
     case Bc1t:
-        emit_check_cop1_unusable();
+        emit_check_cop1_unusable(instr);
         a.test(state_mem(&R4300::g_state.FCR31, 4), 0x800000);
         return x86::CondCode::kNotEqual;
     }
     std::unreachable();
 }
 
-void emit_branch_condition(LocalBranchKind kind)
+void emit_branch_condition(const R4300::precomp_instr &instr, LocalBranchKind kind)
 {
-    assembler().set(emit_local_branch_flags(kind), branch_result_reg.r8());
+    assembler().set(emit_local_branch_flags(instr, kind), branch_result_reg.r8());
 }
 
-void emit_local_branch(LocalBranchKind kind, bool likely)
+void emit_local_branch(const R4300::precomp_instr &instr, LocalBranchKind kind, bool likely)
 {
     auto &a = assembler();
-    auto *branch = g_recomp.dst;
-    const uint32_t taken = branch->addr + 4 + branch->f.i.immediate * 4;
-    const uint32_t fallthrough = branch->addr + 8;
-    const bool nop = delay_slot_opcode() == R4300::InstructionOpcode::NOP;
-    const auto taken_cond = emit_local_branch_flags(kind);
+    const uint32_t taken = instr.addr + 4 + instr.f.i.immediate * 4;
+    const uint32_t fallthrough = instr.addr + 8;
+    const bool nop = delay_slot_opcode(instr) == R4300::InstructionOpcode::NOP;
+    const auto taken_cond = emit_local_branch_flags(instr, kind);
     if (g_codegeni.active_run)
     {
         if (nop)
         {
-            emit_flagged_delay_slot();
-            emit_coalesced_exit(taken, fallthrough, negate(taken_cond));
+            emit_flagged_delay_slot(instr);
+            emit_coalesced_exit(instr, taken, fallthrough, negate(taken_cond));
         }
         else
         {
             a.set(taken_cond, branch_result_reg.r8());
-            emit_flagged_delay_slot();
-            emit_branch_test();
+            emit_flagged_delay_slot(instr);
+            emit_branch_test(instr);
         }
         return;
     }
 
     const bool annul = likely && !nop;
-    const auto branch_index = g_fragment.index_of(*branch);
+    const auto branch_index = g_fragment.index_of(instr);
     const auto &slot_plan = g_fragment.plan(branch_index + 1);
     if (annul && !slot_plan.loop_linked)
     {
         const auto annulled = code_label();
         a.j(negate(taken_cond), annulled);
         const auto before_slot = current_registers();
-        emit_flagged_delay_slot();
+        emit_flagged_delay_slot(instr);
         a.mov(x86::r8d, fallthrough);
         emit_count_from(x86::r8d);
         emit_branch_interrupt_check(taken, x86::r8d);
@@ -409,7 +409,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
 
         bind(annulled);
         set_current_registers(before_slot);
-        a.mov(x86::r8d, branch->addr);
+        a.mov(x86::r8d, instr.addr);
         emit_count_from(x86::r8d);
         emit_branch_interrupt_check(fallthrough, x86::r8d);
         emit_fallthrough(fallthrough);
@@ -425,7 +425,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         const auto execute = code_label();
         a.j(taken_cond, execute);
         write_back_registers_for_call();
-        a.mov(x86::r8d, branch->addr);
+        a.mov(x86::r8d, instr.addr);
         a.jmp(join);
         bind(execute);
         a.mov(x86::r12d, taken);
@@ -446,7 +446,7 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
         }
     }
 
-    emit_flagged_delay_slot();
+    emit_flagged_delay_slot(instr);
 
     if (slot_plan.loop_linked)
     {
@@ -474,15 +474,15 @@ void emit_local_branch(LocalBranchKind kind, bool likely)
     emit_selected_exit(taken, fallthrough, x86::r8d, slot_plan.loop >= 0);
 }
 
-void emit_branch_test()
+void emit_branch_test(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
-    const uint32_t taken_addr = g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4;
-    const uint32_t fallthrough_addr = g_recomp.dst->addr + 4;
+    const uint32_t taken_addr = instr.addr + 4 + instr.f.i.immediate * 4;
+    const uint32_t fallthrough_addr = instr.addr + 8;
     if (g_codegeni.active_run)
     {
         a.test(branch_result_reg.r8(), branch_result_reg.r8());
-        emit_coalesced_exit(taken_addr, fallthrough_addr, x86::CondCode::kEqual);
+        emit_coalesced_exit(instr, taken_addr, fallthrough_addr, x86::CondCode::kEqual);
         return;
     }
 
@@ -493,20 +493,20 @@ void emit_branch_test()
     emit_selected_exit(taken_addr, fallthrough_addr, x86::eax);
 }
 
-void emit_branch_test_out()
+void emit_branch_test_out(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
     a.test(branch_result_reg.r8(), branch_result_reg.r8());
     const auto skip = code_label();
     a.je(skip);
-    emit_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    emit_jump_out_to(instr, instr.addr + 4 + instr.f.i.immediate * 4);
 
     bind(skip);
-    emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    emit_fallthrough(g_recomp.dst->addr + 4);
+    emit_check_interrupt_out(instr.addr + 8);
+    emit_fallthrough(instr.addr + 8);
 }
 
-void emit_branch_test_idle()
+void emit_branch_test_idle(const R4300::precomp_instr &)
 {
     auto &a = assembler();
     a.test(branch_result_reg.r8(), branch_result_reg.r8());
@@ -518,34 +518,36 @@ void emit_branch_test_idle()
     bind(skip);
 }
 
-void emit_likely_branch_test()
+void emit_likely_branch_test(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
+    flush_registers();
     a.test(branch_result_reg.r8(), branch_result_reg.r8());
     const auto skip = code_label();
     a.je(skip);
-    emit_delay_slot();
-    emit_check_interrupt_out(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
-    jmp(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    emit_delay_slot(instr);
+    emit_check_interrupt_out(instr.addr + 4 + instr.f.i.immediate * 4);
+    jmp(instr.addr + 4 + instr.f.i.immediate * 4);
 
     bind(skip);
-    emit_update_count(g_recomp.dst->addr - 4);
-    emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    emit_fallthrough(g_recomp.dst->addr + 4);
+    emit_update_count(instr.addr);
+    emit_check_interrupt_out(instr.addr + 8);
+    emit_fallthrough(instr.addr + 8);
 }
 
-void emit_likely_branch_test_out()
+void emit_likely_branch_test_out(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
+    flush_registers();
     a.test(branch_result_reg.r8(), branch_result_reg.r8());
     const auto skip = code_label();
     a.je(skip);
-    emit_delay_slot();
-    emit_jump_out_to(g_recomp.dst->addr + (g_recomp.dst - 1)->f.i.immediate * 4);
+    emit_delay_slot(instr);
+    emit_jump_out_to(instr, instr.addr + 4 + instr.f.i.immediate * 4);
 
     bind(skip);
-    emit_update_count(g_recomp.dst->addr - 4);
-    emit_check_interrupt_out(g_recomp.dst->addr + 4);
-    emit_fallthrough(g_recomp.dst->addr + 4);
+    emit_update_count(instr.addr);
+    emit_check_interrupt_out(instr.addr + 8);
+    emit_fallthrough(instr.addr + 8);
 }
 } // namespace Core::Dynarec

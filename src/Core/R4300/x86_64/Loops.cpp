@@ -239,8 +239,7 @@ static void emit_count_from_countdown(uint32_t elapsed)
 void emit_loop_exit_with_countdown(const LoopExit &loop)
 {
     auto &a = assembler();
-    auto *const saved_dst = g_recomp.dst;
-    const uint32_t saved_src = g_recomp.src;
+    const auto &branch = g_fragment.instruction(loop.branch);
     const auto &entry = g_fragment.plan(loop.first).entry;
     const auto &branch_plan = g_fragment.plan(loop.branch);
     const int32_t slot = loop.branch + 1;
@@ -275,11 +274,9 @@ void emit_loop_exit_with_countdown(const LoopExit &loop)
     g_codegeni.loop_countdown_addr = loop.taken;
     for (int32_t i = loop.first; i < loop.branch; ++i) emit_planned_instruction(i);
 
-    g_recomp.dst = &g_fragment.instruction(loop.branch);
-    g_recomp.src = static_cast<uint32_t>(g_fragment.source[loop.branch]);
-    enter_instruction(branch_plan);
+    enter_instruction(branch, branch_plan);
     begin_operands(branch_plan);
-    const auto taken_cond = emit_local_branch_flags(loop.kind);
+    const auto taken_cond = emit_local_branch_flags(branch, loop.kind);
     const auto exit_fast = code_label();
     a.j(negate(taken_cond), exit_fast);
 
@@ -326,7 +323,5 @@ void emit_loop_exit_with_countdown(const LoopExit &loop)
     emit_fallthrough(loop.fallthrough);
 
     g_codegeni.loop_countdown_addr = 0;
-    g_recomp.dst = saved_dst;
-    g_recomp.src = saved_src;
 }
 } // namespace Core::Dynarec

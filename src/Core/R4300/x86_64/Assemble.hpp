@@ -80,7 +80,7 @@ void jmp_with_registers(uint32_t mi_addr, bool is_loop = false);
 void je_with_registers(uint32_t mi_addr, bool is_loop = false);
 void je_loop_body(uint32_t offset);
 void jmp_loop_body(uint32_t offset);
-void emit_register_jump(bool returns_via_ra);
+void emit_register_jump(const R4300::precomp_instr &instr, bool returns_via_ra);
 void je_near(uint32_t mi_addr);
 void call_reg64(const asmjit::x86::Gp &reg);
 void mov_reg32_reg32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
@@ -103,7 +103,7 @@ void resolve_fallthrough(uint32_t next_addr);
 
 asmjit::x86::Mem indexed_mem(uintptr_t addr, const asmjit::x86::Gp &index, uint32_t size, uint32_t shift = 0,
     const asmjit::x86::Gp &scratch = asmjit::x86::r11);
-void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit);
+void emit_trapping_alu_reg(const R4300::precomp_instr &instr, asmjit::InstId instruction, bool is_64bit);
 /** Calls a function from a slow path, keeping the cached registers intact. */
-void emit_slow_path_call(uintptr_t function);
+void emit_slow_path_call(const R4300::precomp_instr &instr, uintptr_t function);
 } // namespace Core::Dynarec

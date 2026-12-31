@@ -28,6 +28,8 @@ namespace
 {
 RegisterMap g_registers;
 const InstructionPlan *g_plan{};
+// The instruction that the code is being emitted for, to report it if something goes wrong.
+const R4300::precomp_instr *g_instruction{};
 // Bit mask of the current instruction's results that its emitter has asked for.
 uint32_t g_requested_results{};
 
@@ -35,7 +37,7 @@ uint32_t g_requested_results{};
 [[noreturn]] void fail(std::string_view reason)
 {
     g_params->log_error(std::format("[Dynarec] FATAL: {} (address={:#010x}, word={:#010x})", reason,
-        static_cast<uint32_t>(g_recomp.dst->addr), g_recomp.src));
+        static_cast<uint32_t>(g_instruction->addr), g_instruction->src));
     std::abort();
 }
 
@@ -131,8 +133,9 @@ void set_current_registers(const RegisterMap &registers)
     g_registers = registers;
 }
 
-void enter_instruction(const InstructionPlan &plan)
+void enter_instruction(const R4300::precomp_instr &instr, const InstructionPlan &plan)
 {
+    g_instruction = &instr;
     clean_registers(plan.entry);
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
     {
