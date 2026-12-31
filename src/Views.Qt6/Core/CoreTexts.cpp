@@ -92,6 +92,8 @@ namespace
     QT_TRID_NOOP("core.error.unknown-flashram-mode"),
     //% "Unknown FlashRAM DMA read mode {}"
     QT_TRID_NOOP("core.error.unknown-flashram-dma-read"),
+    //% "Unknown FlashRAM DMA write mode {}"
+    QT_TRID_NOOP("core.error.unknown-flashram-dma-write"),
     //% "Interrupt pool exhausted"
     QT_TRID_NOOP("core.error.interrupt-pool-exhausted"),
     //% "Delay slot TLB refill exception"

@@ -42,6 +42,7 @@ inline constexpr auto error_tlb_invalid = "core.error.tlb-invalid";
 inline constexpr auto error_tlb_mod = "core.error.tlb-mod";
 inline constexpr auto error_unknown = "core.error.unknown";
 inline constexpr auto error_unknown_flashram_dma_read = "core.error.unknown-flashram-dma-read";
+inline constexpr auto error_unknown_flashram_dma_write = "core.error.unknown-flashram-dma-write";
 inline constexpr auto error_unknown_flashram_mode = "core.error.unknown-flashram-mode";
 inline constexpr auto error_unknown_si_dma_pif_address = "core.error.unknown-si-dma-pif-address";
 inline constexpr auto error_xtlb_refill = "core.error.xtlb-refill";

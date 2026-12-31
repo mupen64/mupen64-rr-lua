@@ -838,214 +838,219 @@ Emulation will now stop.</translation>
         <source>Unknown FlashRAM DMA read mode {}</source>
         <translation>Unknown FlashRAM DMA read mode {}</translation>
     </message>
-    <message id="core.error.interrupt-pool-exhausted">
+    <message id="core.error.unknown-flashram-dma-write">
         <location filename="../Core/CoreTexts.cpp" line="96"/>
+        <source>Unknown FlashRAM DMA write mode {}</source>
+        <translation>Unknown FlashRAM DMA write mode {}</translation>
+    </message>
+    <message id="core.error.interrupt-pool-exhausted">
+        <location filename="../Core/CoreTexts.cpp" line="98"/>
         <source>Interrupt pool exhausted</source>
         <translation>Interrupt pool exhausted</translation>
     </message>
     <message id="core.error.delay-slot-tlb-refill">
-        <location filename="../Core/CoreTexts.cpp" line="98"/>
+        <location filename="../Core/CoreTexts.cpp" line="100"/>
         <source>Delay slot TLB refill exception</source>
         <translation>Delay slot TLB refill exception</translation>
     </message>
     <message id="core.error.tlb-invalid">
-        <location filename="../Core/CoreTexts.cpp" line="100"/>
+        <location filename="../Core/CoreTexts.cpp" line="102"/>
         <source>TLB invalid exception</source>
         <translation>TLB invalid exception</translation>
     </message>
     <message id="core.error.xtlb-refill">
-        <location filename="../Core/CoreTexts.cpp" line="102"/>
+        <location filename="../Core/CoreTexts.cpp" line="104"/>
         <source>XTLB refill exception</source>
         <translation>XTLB refill exception</translation>
     </message>
     <message id="core.error.tlb-mod">
-        <location filename="../Core/CoreTexts.cpp" line="104"/>
+        <location filename="../Core/CoreTexts.cpp" line="106"/>
         <source>TLB modification exception</source>
         <translation>TLB modification exception</translation>
     </message>
     <message id="core.error.coprocessor-unusable">
-        <location filename="../Core/CoreTexts.cpp" line="106"/>
+        <location filename="../Core/CoreTexts.cpp" line="108"/>
         <source>Coprocessor unusable exception</source>
         <translation>Coprocessor unusable exception</translation>
     </message>
     <message id="core.error.prefetch-unmapped-memory">
-        <location filename="../Core/CoreTexts.cpp" line="108"/>
+        <location filename="../Core/CoreTexts.cpp" line="110"/>
         <source>Attempted to prefetch unmapped memory at {}</source>
         <translation>Attempted to prefetch unmapped memory at {}</translation>
     </message>
     <message id="core.savestate.hash-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="111"/>
+        <location filename="../Core/CoreTexts.cpp" line="113"/>
         <source>The savestate was created on a ROM with hash {}, but is being loaded on another ROM.
 The emulator may crash. Are you sure you want to continue?</source>
         <translation>The savestate was created on a ROM with hash {}, but is being loaded on another ROM.
 The emulator may crash. Are you sure you want to continue?</translation>
     </message>
     <message id="core.savestate.movie-restore-warning">
-        <location filename="../Core/CoreTexts.cpp" line="114"/>
+        <location filename="../Core/CoreTexts.cpp" line="116"/>
         <source>Failed to restore movie: {} Loading the savestate might desynchronize the movie.
 Are you sure you want to continue?</source>
         <translation>Failed to restore movie: {} Loading the savestate might desynchronize the movie.
 Are you sure you want to continue?</translation>
     </message>
     <message id="core.savestate.movie-restore-not-from-movie">
-        <location filename="../Core/CoreTexts.cpp" line="116"/>
+        <location filename="../Core/CoreTexts.cpp" line="118"/>
         <source>The savestate is not from this movie.</source>
         <translation>The savestate is not from this movie.</translation>
     </message>
     <message id="core.savestate.movie-restore-invalid-frame">
-        <location filename="../Core/CoreTexts.cpp" line="118"/>
+        <location filename="../Core/CoreTexts.cpp" line="120"/>
         <source>The savestate frame is outside the movie's bounds.</source>
         <translation>The savestate frame is outside the movie's bounds.</translation>
     </message>
     <message id="core.savestate.movie-restore-invalid-format">
-        <location filename="../Core/CoreTexts.cpp" line="120"/>
+        <location filename="../Core/CoreTexts.cpp" line="122"/>
         <source>The savestate freeze buffer format is invalid.</source>
         <translation>The savestate freeze buffer format is invalid.</translation>
     </message>
     <message id="core.savestate.movie-restore-unknown-error">
-        <location filename="../Core/CoreTexts.cpp" line="122"/>
+        <location filename="../Core/CoreTexts.cpp" line="124"/>
         <source>An unknown error occurred.</source>
         <translation>An unknown error occurred.</translation>
     </message>
     <message id="core.savestate.not-from-movie-warning">
-        <location filename="../Core/CoreTexts.cpp" line="125"/>
+        <location filename="../Core/CoreTexts.cpp" line="127"/>
         <source>The savestate is not from a movie. Loading it might desynchronize the movie.
 Are you sure you want to continue?</source>
         <translation>The savestate is not from a movie. Loading it might desynchronize the movie.
 Are you sure you want to continue?</translation>
     </message>
     <message id="core.vcr.raw-input-warning">
-        <location filename="../Core/CoreTexts.cpp" line="128"/>
+        <location filename="../Core/CoreTexts.cpp" line="130"/>
         <source>Warning: An active controller in the input plugin is set to accept "Raw Data". This can cause issues when recording and playing movies.</source>
         <translation>Warning: An active controller in the input plugin is set to accept "Raw Data". This can cause issues when recording and playing movies.</translation>
     </message>
     <message id="core.vcr.seek-save-failed">
-        <location filename="../Core/CoreTexts.cpp" line="130"/>
+        <location filename="../Core/CoreTexts.cpp" line="132"/>
         <source>Failed to save seek savestate at frame {}.</source>
         <translation>Failed to save seek savestate at frame {}.</translation>
     </message>
     <message id="core.vcr.record-reset-failed">
-        <location filename="../Core/CoreTexts.cpp" line="132"/>
+        <location filename="../Core/CoreTexts.cpp" line="134"/>
         <source>Failed to reset the ROM when starting recording from the beginning.
 Recording will be stopped.</source>
         <translation>Failed to reset the ROM when starting recording from the beginning.
 Recording will be stopped.</translation>
     </message>
     <message id="core.vcr.playback-reset-failed">
-        <location filename="../Core/CoreTexts.cpp" line="134"/>
+        <location filename="../Core/CoreTexts.cpp" line="136"/>
         <source>Failed to reset the ROM when starting playback from the beginning.
 Playback will be stopped.</source>
         <translation>Failed to reset the ROM when starting playback from the beginning.
 Playback will be stopped.</translation>
     </message>
     <message id="core.vcr.user-reset-failed">
-        <location filename="../Core/CoreTexts.cpp" line="136"/>
+        <location filename="../Core/CoreTexts.cpp" line="138"/>
         <source>Failed to reset the ROM following a user-invoked reset.</source>
         <translation>Failed to reset the ROM following a user-invoked reset.</translation>
     </message>
     <message id="core.vcr.movie-reset-failed">
-        <location filename="../Core/CoreTexts.cpp" line="138"/>
+        <location filename="../Core/CoreTexts.cpp" line="140"/>
         <source>Failed to reset the ROM following a movie-invoked reset.
 Playback will be stopped.</source>
         <translation>Failed to reset the ROM following a movie-invoked reset.
 Playback will be stopped.</translation>
     </message>
     <message id="core.vcr.seek-exceeded">
-        <location filename="../Core/CoreTexts.cpp" line="141"/>
+        <location filename="../Core/CoreTexts.cpp" line="143"/>
         <source>The seek passed its target frame without stopping. This incident was logged; please report it with the log file.</source>
         <translation>The seek passed its target frame without stopping. This incident was logged; please report it with the log file.</translation>
     </message>
     <message id="core.vcr.record-save-state-failed">
-        <location filename="../Core/CoreTexts.cpp" line="143"/>
+        <location filename="../Core/CoreTexts.cpp" line="145"/>
         <source>Failed to save a savestate while starting recording.
 Recording will be stopped.</source>
         <translation>Failed to save a savestate while starting recording.
 Recording will be stopped.</translation>
     </message>
     <message id="core.vcr.playback-load-state-failed">
-        <location filename="../Core/CoreTexts.cpp" line="145"/>
+        <location filename="../Core/CoreTexts.cpp" line="147"/>
         <source>Failed to load a savestate while starting playback.
 Playback will be stopped.</source>
         <translation>Failed to load a savestate while starting playback.
 Playback will be stopped.</translation>
     </message>
     <message id="core.vcr.seek-load-state-failed">
-        <location filename="../Core/CoreTexts.cpp" line="147"/>
+        <location filename="../Core/CoreTexts.cpp" line="149"/>
         <source>Failed to load the seek savestate.</source>
         <translation>Failed to load the seek savestate.</translation>
     </message>
     <message id="core.vcr.zero-seek-interval">
-        <location filename="../Core/CoreTexts.cpp" line="149"/>
+        <location filename="../Core/CoreTexts.cpp" line="151"/>
         <source>The seek savestate interval cannot be 0 when seeking backwards during recording.</source>
         <translation>The seek savestate interval cannot be 0 when seeking backwards during recording.</translation>
     </message>
     <message id="core.vcr.controller-disabled-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="151"/>
+        <location filename="../Core/CoreTexts.cpp" line="153"/>
         <source>Controller {} is disabled by the input plugin but enabled in the movie. Playback cannot start.</source>
         <translation>Controller {} is disabled by the input plugin but enabled in the movie. Playback cannot start.</translation>
     </message>
     <message id="core.vcr.controller-extra">
-        <location filename="../Core/CoreTexts.cpp" line="153"/>
+        <location filename="../Core/CoreTexts.cpp" line="155"/>
         <source>Controller {} is enabled by the input plugin but disabled in the movie. Playback might desynchronize.</source>
         <translation>Controller {} is enabled by the input plugin but disabled in the movie. Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.controller-missing-mempak">
-        <location filename="../Core/CoreTexts.cpp" line="155"/>
+        <location filename="../Core/CoreTexts.cpp" line="157"/>
         <source>Controller {} has a Memory Pak in the movie. Playback might desynchronize.</source>
         <translation>Controller {} has a Memory Pak in the movie. Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.controller-missing-rumblepak">
-        <location filename="../Core/CoreTexts.cpp" line="157"/>
+        <location filename="../Core/CoreTexts.cpp" line="159"/>
         <source>Controller {} has a Rumble Pak in the movie. Playback might desynchronize.</source>
         <translation>Controller {} has a Rumble Pak in the movie. Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.controller-extra-pak">
-        <location filename="../Core/CoreTexts.cpp" line="159"/>
+        <location filename="../Core/CoreTexts.cpp" line="161"/>
         <source>Controller {} has no Memory Pak or Rumble Pak in the movie. Playback might desynchronize.</source>
         <translation>Controller {} has no Memory Pak or Rumble Pak in the movie. Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.newer-movie-format-warning">
-        <location filename="../Core/CoreTexts.cpp" line="161"/>
+        <location filename="../Core/CoreTexts.cpp" line="163"/>
         <source>The movie is from a newer version of Mupen64. Playback might desynchronize.</source>
         <translation>The movie is from a newer version of Mupen64. Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.old-extended-data-warning">
-        <location filename="../Core/CoreTexts.cpp" line="164"/>
+        <location filename="../Core/CoreTexts.cpp" line="166"/>
         <source>The movie predates the extended format but contains data in an extended section. The movie may be corrupted. Are you sure you want to continue?</source>
         <translation>The movie predates the extended format but contains data in an extended section. The movie may be corrupted. Are you sure you want to continue?</translation>
     </message>
     <message id="core.vcr.cheat-load-warning">
-        <location filename="../Core/CoreTexts.cpp" line="166"/>
+        <location filename="../Core/CoreTexts.cpp" line="168"/>
         <source>This movie has an associated cheat file that could not be loaded. Playback might desynchronize.</source>
         <translation>This movie has an associated cheat file that could not be loaded. Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.choice.switch-rom">
-        <location filename="../Core/CoreTexts.cpp" line="168"/>
+        <location filename="../Core/CoreTexts.cpp" line="170"/>
         <source>Switch ROM</source>
         <translation>Switch ROM</translation>
     </message>
     <message id="core.vcr.choice.play-anyway">
-        <location filename="../Core/CoreTexts.cpp" line="170"/>
+        <location filename="../Core/CoreTexts.cpp" line="172"/>
         <source>Play Anyway</source>
         <translation>Play Anyway</translation>
     </message>
     <message id="core.vcr.rom-name-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="173"/>
+        <location filename="../Core/CoreTexts.cpp" line="175"/>
         <source>The movie was recorded on ROM '{}', but is being played back on '{}'. Playback might desynchronize. How do you want to continue?</source>
         <translation>The movie was recorded on ROM '{}', but is being played back on '{}'. Playback might desynchronize. How do you want to continue?</translation>
     </message>
     <message id="core.vcr.rom-country-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="176"/>
+        <location filename="../Core/CoreTexts.cpp" line="178"/>
         <source>The movie was recorded on a {} ROM, but is being played back on {}. Playback might desynchronize. How do you want to continue?</source>
         <translation>The movie was recorded on a {} ROM, but is being played back on {}. Playback might desynchronize. How do you want to continue?</translation>
     </message>
     <message id="core.vcr.rom-crc-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="179"/>
+        <location filename="../Core/CoreTexts.cpp" line="181"/>
         <source>The movie was recorded with ROM CRC {}, but the current ROM has CRC {}. Playback might desynchronize. How do you want to continue?</source>
         <translation>The movie was recorded with ROM CRC {}, but the current ROM has CRC {}. Playback might desynchronize. How do you want to continue?</translation>
     </message>
     <message id="core.vcr.sync-settings-mismatch.1">
-        <location filename="../Core/CoreTexts.cpp" line="181"/>
+        <location filename="../Core/CoreTexts.cpp" line="183"/>
         <source>The movie has different synchronization characteristics than expected:
 {}
 Playback might desynchronize.</source>
@@ -1054,7 +1059,7 @@ Playback might desynchronize.</source>
 Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.sync-settings-mismatch.2">
-        <location filename="../Core/CoreTexts.cpp" line="184"/>
+        <location filename="../Core/CoreTexts.cpp" line="186"/>
         <source>The movie has different synchronization characteristics than expected:
 {}
 {}
@@ -1065,7 +1070,7 @@ Playback might desynchronize.</source>
 Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.sync-settings-mismatch.3">
-        <location filename="../Core/CoreTexts.cpp" line="187"/>
+        <location filename="../Core/CoreTexts.cpp" line="189"/>
         <source>The movie has different synchronization characteristics than expected:
 {}
 {}
@@ -1078,7 +1083,7 @@ Playback might desynchronize.</source>
 Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.sync-settings-mismatch.4">
-        <location filename="../Core/CoreTexts.cpp" line="190"/>
+        <location filename="../Core/CoreTexts.cpp" line="192"/>
         <source>The movie has different synchronization characteristics than expected:
 {}
 {}
@@ -1093,7 +1098,7 @@ Playback might desynchronize.</source>
 Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.sync-settings-mismatch.5">
-        <location filename="../Core/CoreTexts.cpp" line="193"/>
+        <location filename="../Core/CoreTexts.cpp" line="195"/>
         <source>The movie has different synchronization characteristics than expected:
 {}
 {}
@@ -1110,117 +1115,117 @@ Playback might desynchronize.</source>
 Playback might desynchronize.</translation>
     </message>
     <message id="core.vcr.sync.bool-not-specified">
-        <location filename="../Core/CoreTexts.cpp" line="195"/>
+        <location filename="../Core/CoreTexts.cpp" line="197"/>
         <source>{} was not specified in the movie.</source>
         <translation>{} was not specified in the movie.</translation>
     </message>
     <message id="core.vcr.sync.bool-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="197"/>
+        <location filename="../Core/CoreTexts.cpp" line="199"/>
         <source>{} was {} in the movie, but {} in the emulator.</source>
         <translation>{} was {} in the movie, but {} in the emulator.</translation>
     </message>
     <message id="core.vcr.sync.value-not-specified">
-        <location filename="../Core/CoreTexts.cpp" line="199"/>
+        <location filename="../Core/CoreTexts.cpp" line="201"/>
         <source>{} was not specified in the movie.</source>
         <translation>{} was not specified in the movie.</translation>
     </message>
     <message id="core.vcr.sync.value-mismatch">
-        <location filename="../Core/CoreTexts.cpp" line="201"/>
+        <location filename="../Core/CoreTexts.cpp" line="203"/>
         <source>{} was {} in the movie, but {} in the emulator.</source>
         <translation>{} was {} in the movie, but {} in the emulator.</translation>
     </message>
     <message id="core.vcr.sync.enabled">
-        <location filename="../Core/CoreTexts.cpp" line="203"/>
+        <location filename="../Core/CoreTexts.cpp" line="205"/>
         <source>enabled</source>
         <translation>enabled</translation>
     </message>
     <message id="core.vcr.sync.disabled">
-        <location filename="../Core/CoreTexts.cpp" line="205"/>
+        <location filename="../Core/CoreTexts.cpp" line="207"/>
         <source>disabled</source>
         <translation>disabled</translation>
     </message>
     <message id="core.vcr.sync.wii-vc-mode">
-        <location filename="../Core/CoreTexts.cpp" line="207"/>
+        <location filename="../Core/CoreTexts.cpp" line="209"/>
         <source>WiiVC mode</source>
         <translation>WiiVC mode</translation>
     </message>
     <message id="core.vcr.sync.ceqs-correctness">
-        <location filename="../Core/CoreTexts.cpp" line="209"/>
+        <location filename="../Core/CoreTexts.cpp" line="211"/>
         <source>C.EQ.S correctness</source>
         <translation>C.EQ.S correctness</translation>
     </message>
     <message id="core.vcr.sync.rdp-completion-accuracy">
-        <location filename="../Core/CoreTexts.cpp" line="211"/>
+        <location filename="../Core/CoreTexts.cpp" line="213"/>
         <source>RDP completion accuracy</source>
         <translation>RDP completion accuracy</translation>
     </message>
     <message id="core.vcr.sync.cpu-counter-factor">
-        <location filename="../Core/CoreTexts.cpp" line="213"/>
+        <location filename="../Core/CoreTexts.cpp" line="215"/>
         <source>CPU counter factor</source>
         <translation>CPU counter factor</translation>
     </message>
     <message id="core.vcr.sync.rcp-lag-factor">
-        <location filename="../Core/CoreTexts.cpp" line="215"/>
+        <location filename="../Core/CoreTexts.cpp" line="217"/>
         <source>RCP lag factor</source>
         <translation>RCP lag factor</translation>
     </message>
     <message id="core.summercart.seek-error-1">
-        <location filename="../Core/CoreTexts.cpp" line="217"/>
+        <location filename="../Core/CoreTexts.cpp" line="219"/>
         <source>Seek operation 1 failed.</source>
         <translation>Seek operation 1 failed.</translation>
     </message>
     <message id="core.summercart.seek-error-2">
-        <location filename="../Core/CoreTexts.cpp" line="219"/>
+        <location filename="../Core/CoreTexts.cpp" line="221"/>
         <source>Seek operation 2 failed.</source>
         <translation>Seek operation 2 failed.</translation>
     </message>
     <message id="core.summercart.read-error">
-        <location filename="../Core/CoreTexts.cpp" line="221"/>
+        <location filename="../Core/CoreTexts.cpp" line="223"/>
         <source>Read error.</source>
         <translation>Read error.</translation>
     </message>
     <message id="core.summercart.invalid-vhd">
-        <location filename="../Core/CoreTexts.cpp" line="223"/>
+        <location filename="../Core/CoreTexts.cpp" line="225"/>
         <source>Invalid VHD file.</source>
         <translation>Invalid VHD file.</translation>
     </message>
     <message id="core.summercart.invalid-vhd-type">
-        <location filename="../Core/CoreTexts.cpp" line="225"/>
+        <location filename="../Core/CoreTexts.cpp" line="227"/>
         <source>Invalid VHD type: a fixed disk is required.</source>
         <translation>Invalid VHD type: a fixed disk is required.</translation>
     </message>
     <message id="core.summercart.open-image-failed">
-        <location filename="../Core/CoreTexts.cpp" line="227"/>
+        <location filename="../Core/CoreTexts.cpp" line="229"/>
         <source>Could not open the SD image file.</source>
         <translation>Could not open the SD image file.</translation>
     </message>
     <message id="core.summercart.open-state-failed">
-        <location filename="../Core/CoreTexts.cpp" line="229"/>
+        <location filename="../Core/CoreTexts.cpp" line="231"/>
         <source>Could not open the SD state file.</source>
         <translation>Could not open the SD state file.</translation>
     </message>
     <message id="core.summercart.allocate-buffer-failed">
-        <location filename="../Core/CoreTexts.cpp" line="231"/>
+        <location filename="../Core/CoreTexts.cpp" line="233"/>
         <source>Could not allocate a buffer.</source>
         <translation>Could not allocate a buffer.</translation>
     </message>
     <message id="core.summercart.read-title">
-        <location filename="../Core/CoreTexts.cpp" line="233"/>
+        <location filename="../Core/CoreTexts.cpp" line="235"/>
         <source>SD read error</source>
         <translation>SD read error</translation>
     </message>
     <message id="core.summercart.write-title">
-        <location filename="../Core/CoreTexts.cpp" line="235"/>
+        <location filename="../Core/CoreTexts.cpp" line="237"/>
         <source>SD write error</source>
         <translation>SD write error</translation>
     </message>
     <message id="core.summercart.save-title">
-        <location filename="../Core/CoreTexts.cpp" line="237"/>
+        <location filename="../Core/CoreTexts.cpp" line="239"/>
         <source>Save error</source>
         <translation>Save error</translation>
     </message>
     <message id="core.summercart.load-title">
-        <location filename="../Core/CoreTexts.cpp" line="239"/>
+        <location filename="../Core/CoreTexts.cpp" line="241"/>
         <source>Load error</source>
         <translation>Load error</translation>
     </message>

@@ -197,7 +197,7 @@ void dma_write()
         break;
     default:
         R4300::critical_stop(
-            {TextKey::error_unknown_flashram_dma_read, {std::format("{:#06x}", R4300::g_state.flashram_state.mode)}});
+            {TextKey::error_unknown_flashram_dma_write, {std::format("{:#06x}", R4300::g_state.flashram_state.mode)}});
     }
 }
 } // namespace Core::FlashRAM

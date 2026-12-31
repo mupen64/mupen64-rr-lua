@@ -1915,8 +1915,12 @@ TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_bool_flags_mismatch_config",
     REQUIRE(warnings[0].args[2].nested->key == Core::TextKey::vcr_sync_disabled);
     REQUIRE(warnings[1].key == Core::TextKey::vcr_sync_bool_mismatch);
     REQUIRE(warnings[1].args[0].nested->key == Core::TextKey::vcr_sync_ceqs_correctness);
+    REQUIRE(warnings[1].args[1].nested->key == Core::TextKey::vcr_sync_disabled);
+    REQUIRE(warnings[1].args[2].nested->key == Core::TextKey::vcr_sync_enabled);
     REQUIRE(warnings[2].key == Core::TextKey::vcr_sync_bool_mismatch);
     REQUIRE(warnings[2].args[0].nested->key == Core::TextKey::vcr_sync_rdp_completion_accuracy);
+    REQUIRE(warnings[2].args[1].nested->key == Core::TextKey::vcr_sync_enabled);
+    REQUIRE(warnings[2].args[2].nested->key == Core::TextKey::vcr_sync_disabled);
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_warnings_when_double_values_mismatch_config", "vcr_get_sync_warnings")

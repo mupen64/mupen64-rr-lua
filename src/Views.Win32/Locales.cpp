@@ -158,6 +158,7 @@ void register_core()
     add_core(Core::TextKey::error_read_sc_regd_not_supported, "Reading SC_REGD is not supported by the RCP");
     add_core(Core::TextKey::error_unknown_flashram_mode, "Unknown FlashRAM command with mode {}");
     add_core(Core::TextKey::error_unknown_flashram_dma_read, "Unknown FlashRAM DMA read mode {}");
+    add_core(Core::TextKey::error_unknown_flashram_dma_write, "Unknown FlashRAM DMA write mode {}");
     add_core(Core::TextKey::error_interrupt_pool_exhausted, "Interrupt pool exhausted");
     add_core(Core::TextKey::error_delay_slot_tlb_refill, "Delay slot TLB refill exception");
     add_core(Core::TextKey::error_tlb_invalid, "TLB invalid exception");
