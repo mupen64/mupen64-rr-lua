@@ -90,6 +90,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Reworked how the dynamic recompiler stores its code: all of it is now in one 32 MB ring buffer that overwrites the oldest code, and decoded instructions are no longer kept in memory.
   - Code that has been invalidated gets used again if nothing it was compiled from has changed, which makes loading savestates faster.
   - Branches inside of a function keep values in registers, instead of writing them to memory and loading them again.
+  - Results of 32-bit instructions only get sign-extended to 64 bits when something needs the upper half.
   - These ideas come from the "new dynarec" of [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core). Many thanks to Ari64, who created it, and to Gillou68310, Bobby Smiles, Richard Goedeken, Sven Eckelmann, and everyone else who has worked on it since.
 - Improved performance of the dynamic recompiler core in WiiVC mode.
 - Moved Lua to a dedicated thread.

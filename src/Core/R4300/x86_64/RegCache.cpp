@@ -94,8 +94,16 @@ void emit_store(int32_t slot, GuestValue value)
         a.movss(fpr_mem(value), xmm_host(slot));
 }
 
+void emit_extensions(uint32_t slots)
+{
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+        if (slots & (uint32_t{1} << slot)) assembler().movsxd(gpr_host(slot), gpr_host(slot).r32());
+}
+
+// Sign-extends the registers as well, since the CPU state holds all bits.
 void emit_stores(uint32_t slots)
 {
+    emit_extensions(slots & g_registers.narrow);
     for (int32_t slot = 0; slot < register_slot_count; ++slot)
         if (slots & (uint32_t{1} << slot)) emit_store(slot, g_registers.values[slot]);
 }
@@ -137,6 +145,7 @@ void enter_instruction(const InstructionPlan &plan)
     {
         const auto value = plan.entry.values[slot];
         if (value != value_none && value != g_registers.values[slot]) fail("register plan doesn't match the code");
+        if (plan.entry.words & ~g_registers.words & (uint32_t{1} << slot)) fail("register isn't known to be a word");
     }
     g_registers = plan.entry;
 }
@@ -183,6 +192,36 @@ x86::Gp result_register(GuestValue value)
     return gpr_host(find_result(value));
 }
 
+x86::Gp sized_operand(const x86::Gp &source)
+{
+    return g_plan->uses_words ? x86::Gp(source.r32()) : source;
+}
+
+void emit_word_result(const x86::Gp &result, const x86::Gp &source)
+{
+    auto &a = assembler();
+    const auto slot = uint32_t{1} << g_plan->write_slots[0];
+    if (g_plan->exit.narrow & slot)
+    {
+        if (result != source) a.mov(result.r32(), source.r32());
+    }
+    // Copies of words that have already been extended.
+    else if (g_plan->operands.moves_word && g_plan->uses_words)
+    {
+        if (result != source) a.mov(result, source);
+    }
+    else
+    {
+        a.movsxd(result, source.r32());
+    }
+}
+
+void extend_source_for_slow_path(const x86::Gp &source)
+{
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+        if (gpr_host(slot) == source.r64()) emit_extensions(g_registers.narrow & (uint32_t{1} << slot));
+}
+
 x86::Vec source_fpr(uint8_t fpr, FprWidth width)
 {
     return xmm_host(find_source(fpr_value(fpr, width)));
@@ -191,6 +230,30 @@ x86::Vec source_fpr(uint8_t fpr, FprWidth width)
 x86::Vec result_fpr(uint8_t fpr, FprWidth width)
 {
     return xmm_host(find_result(fpr_value(fpr, width)));
+}
+
+void emit_word_checks(
+    const RegisterMap &registers, const RegisterMap &target, uint32_t words_needed, const asmjit::Label &mismatch)
+{
+    auto &a = assembler();
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+    {
+        if (!(words_needed & (uint32_t{1} << slot))) continue;
+        const auto source = registers.find(target.values[slot]);
+        if (source >= 0 && (registers.words & (uint32_t{1} << source))) continue;
+        if (source >= 0)
+        {
+            a.movsxd(x86::r8, gpr_host(source).r32());
+            a.cmp(x86::r8, gpr_host(source));
+        }
+        else
+        {
+            const auto *const address = gpr_address(target.values[slot]);
+            a.movsxd(x86::r8, state_mem(address, 4));
+            a.cmp(x86::r8, state_mem(address, 8));
+        }
+        a.jne(mismatch);
+    }
 }
 
 void emit_register_loads(const RegisterMap &registers)
@@ -232,6 +295,15 @@ void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
         if (target < 0 || !(to.dirty & (uint32_t{1} << target))) stores |= uint32_t{1} << slot;
     }
     emit_stores(stores);
+    // The remaining ones only have to be extended if the target expects that.
+    uint32_t extensions = 0;
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+    {
+        if (!(from.narrow & ~stores & (uint32_t{1} << slot))) continue;
+        const auto target = to.find(from.values[slot]);
+        if (target >= 0 && !(to.narrow & (uint32_t{1} << target))) extensions |= uint32_t{1} << slot;
+    }
+    emit_extensions(extensions);
 
     // The slots that still have to be moved into each slot, or -1.
     std::array<int32_t, register_slot_count> sources;
@@ -285,9 +357,14 @@ void reload_registers_after_call()
 
 void clean_registers(const RegisterMap &target)
 {
-    const auto kept = g_registers.matching(target) & target.dirty;
-    emit_stores(g_registers.dirty & ~kept);
-    g_registers.dirty &= kept;
+    const auto matching = g_registers.matching(target);
+    const auto stores = g_registers.dirty & ~(matching & target.dirty);
+    emit_stores(stores);
+    g_registers.dirty &= ~stores;
+    g_registers.narrow &= ~stores;
+    const auto extensions = g_registers.narrow & matching & ~target.narrow;
+    emit_extensions(extensions);
+    g_registers.narrow &= ~extensions;
 }
 
 void flush_registers()

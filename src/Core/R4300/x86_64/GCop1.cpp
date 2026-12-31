@@ -184,7 +184,7 @@ void emit_mfc1()
     const x86::Vec src_xmm = source_fpr(g_recomp.dst->f.r.nrd, FprWidth::Single);
     const x86::Gp rt = result_register(g_recomp.dst->f.r.rt);
     a.movd(rt.r32(), src_xmm);
-    a.movsxd(rt, rt.r32());
+    emit_word_result(rt, rt);
 }
 
 void emit_dmfc1()

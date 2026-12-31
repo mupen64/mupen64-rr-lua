@@ -54,7 +54,7 @@ constexpr Operands interpreted{.flush = true};
 } // namespace
 
 // Every register that an emitter asks for has to be listed here, and it has to write exactly the listed results.
-Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
+static Operands describe_registers(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
 {
     // Only valid for the respective operand formats.
     const auto rs = [&] { return gpr_value(instruction.f.r.rs); };
@@ -341,5 +341,150 @@ Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp
     default:
         return interpreted;
     }
+}
+
+// Has to match what the emitters do with the upper halves of the registers. Anything that isn't listed uses all bits.
+static void describe_words(Operands &operands, R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
+{
+    using enum R4300::InstructionOpcode;
+    using enum WordUse;
+    const auto set = [&](WordUse first, WordUse second, WordResult result = WordResult::Unknown) {
+        operands.uses = {first, second};
+        operands.result = result;
+    };
+    // $zero isn't a part of these reads.
+    const bool has_one_input = (operands.reads[0] == value_none) != (operands.reads[1] == value_none);
+    // Only valid for the respective operand formats.
+    const auto has_shift = [&] { return (instruction.f.r.sa & 31) != 0; };
+    switch (opcode)
+    {
+    case ADDU:
+        set(Low, Low, WordResult::Word);
+        operands.moves_word = has_one_input;
+        break;
+    case SUBU:
+        set(Low, Low, WordResult::Word);
+        operands.moves_word = has_one_input && operands.reads[0] != value_none;
+        break;
+    case ADDIU:
+        set(Low, Low, WordResult::Word);
+        operands.moves_word = has_one_input && !instruction.f.i.immediate;
+        break;
+    case SLL:
+        set(Low, Low, WordResult::Word);
+        operands.moves_word = has_one_input && !has_shift();
+        break;
+    case SRL:
+        // Shifting zeros in leaves a positive word.
+        set(Low, Low, has_shift() ? WordResult::Extended : WordResult::Word);
+        operands.moves_word = has_one_input && !has_shift();
+        break;
+    case SRA:
+        // The VR4300 shifts all 64 bits.
+        set(has_shift() ? Word : Low, Low, WordResult::Word);
+        operands.moves_word = has_one_input && !has_shift();
+        break;
+    case SRAV:
+        set(Low, Word, WordResult::Word);
+        break;
+    case SLLV:
+    case SRLV:
+    case ADD:
+    case SUB:
+    case ADDI:
+    case MFC1:
+        set(Low, Low, WordResult::Word);
+        break;
+
+    case LUI:
+    case ANDI:
+    case MULTU:
+    case DIV:
+    case DIVU:
+    case LB:
+    case LBU:
+    case LH:
+    case LHU:
+    case LW:
+    case CFC1:
+        set(Low, Low, WordResult::Extended);
+        break;
+    case MULT:
+        set(Full, Full, WordResult::Extended);
+        break;
+    case SLT:
+    case SLTU:
+    case SLTI:
+    case SLTIU:
+        set(Word, Word, WordResult::Extended);
+        break;
+
+    case AND:
+    case OR:
+    case XOR:
+    case NOR:
+    case ORI:
+    case XORI:
+    case MFHI:
+    case MFLO:
+    case MTHI:
+    case MTLO:
+        set(Word, Word, WordResult::SameAsInputs);
+        break;
+    case DADDU:
+        if (has_one_input) set(Word, Word, WordResult::SameAsInputs);
+        break;
+
+    case LWU:
+    case LD:
+    case SB:
+    case SH:
+    case SW:
+    case LWC1:
+    case LDC1:
+    case SWC1:
+    case SDC1:
+    case MTC1:
+    case JR:
+    case JALR:
+        set(Low, Low);
+        break;
+    case SD:
+        set(Low, Full);
+        break;
+
+#define BRANCH_CASES(op)                                                                                               \
+    case op:                                                                                                           \
+    case op##_IDLE:                                                                                                    \
+    case op##_OUT:
+        BRANCH_CASES(BEQ)
+        BRANCH_CASES(BNE)
+        BRANCH_CASES(BEQL)
+        BRANCH_CASES(BNEL)
+        BRANCH_CASES(BLEZ)
+        BRANCH_CASES(BGTZ)
+        BRANCH_CASES(BLTZ)
+        BRANCH_CASES(BGEZ)
+        BRANCH_CASES(BLEZL)
+        BRANCH_CASES(BGTZL)
+        BRANCH_CASES(BLTZL)
+        BRANCH_CASES(BGEZL)
+        BRANCH_CASES(BLTZAL)
+        BRANCH_CASES(BGEZAL)
+        BRANCH_CASES(BLTZALL)
+        BRANCH_CASES(BGEZALL)
+#undef BRANCH_CASES
+        set(Word, Word);
+        break;
+    default:
+        break;
+    }
+}
+
+Operands describe_operands(R4300::InstructionOpcode opcode, const R4300::precomp_instr &instruction)
+{
+    auto result = describe_registers(opcode, instruction);
+    if (!result.flush) describe_words(result, opcode, instruction);
+    return result;
 }
 } // namespace Core::Dynarec

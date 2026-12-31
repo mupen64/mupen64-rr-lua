@@ -99,6 +99,14 @@ constexpr uint32_t MFLO(uint8_t rd)
 {
     return mips_r(0, 0, 0, rd, 0, 0x12);
 }
+constexpr uint32_t MTHI(uint8_t rs)
+{
+    return mips_r(0, rs, 0, 0, 0, 0x11);
+}
+constexpr uint32_t MTLO(uint8_t rs)
+{
+    return mips_r(0, rs, 0, 0, 0, 0x13);
+}
 constexpr uint32_t MULT(uint8_t rs, uint8_t rt)
 {
     return mips_r(0, rs, rt, 0, 0, 0x18);
@@ -3950,7 +3958,7 @@ TEST_CASE("x64 dynarec loads the registers of a loop when entering it behind the
 TEST_CASE("Code that runs into the next page sees changes to that page", "[dynarec][page][smc]")
 {
     CoreTestEnv env;
-    const ScopedCodeCache cache{GENERATE(Core::Dynarec::code_cache_size, size_t{16} * 1024)};
+    const ScopedCodeCache cache{GENERATE(Core::Dynarec::code_cache_size, size_t{56} * 1024)};
     constexpr uint32_t function = 0x80001FF8u;
     constexpr uint32_t patched = 0x80002004u;
 
@@ -4064,7 +4072,7 @@ TEST_CASE("x64 dynarec runs loops and functions across multiple pages", "[dynare
 TEST_CASE("x64 dynarec leaves outdated code when it branches into another page", "[dynarec][page][smc]")
 {
     CoreTestEnv env;
-    const ScopedCodeCache cache{GENERATE(Core::Dynarec::code_cache_size, size_t{24} * 1024)};
+    const ScopedCodeCache cache{GENERATE(Core::Dynarec::code_cache_size, size_t{56} * 1024)};
     // The code replaces an instruction in a later page of its own function, and then branches to it.
     constexpr uint32_t function = 0x80002FE0u;
     const uint32_t target = GENERATE(0x80003010u, 0x80004010u);
@@ -4472,7 +4480,7 @@ TEST_CASE("x64 dynarec unlinks the jumps into expired code", "[dynarec][code-cac
 {
     using Core::Dynarec::CodeFragment;
     CoreTestEnv env;
-    const ScopedCodeCache cache{64 * 1024};
+    const ScopedCodeCache cache{144 * 1024};
 
     constexpr uint32_t callee = 0x80002000u;
     constexpr uint32_t big = 0x80003000u;
@@ -4797,7 +4805,7 @@ TEST_CASE("x64 dynarec never runs outdated code after random changes", "[dynarec
     CoreTestEnv env;
     env.params.log_trace = count_reused_fragments;
     const auto seed = GENERATE(range(0u, 100u));
-    const ScopedCodeCache cache{seed % 3 == 2 ? size_t{144} * 1024 : Core::Dynarec::code_cache_size};
+    const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
     CAPTURE(seed);
     std::mt19937 rng(seed);
     const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
@@ -5172,6 +5180,972 @@ TEST_CASE("x64 dynarec moves registers between branches and targets that hold th
         for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(random()) * 5;
         CAPTURE(seed);
         env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+}
+
+namespace
+{
+constexpr uint32_t BLEZL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x16, rs, 0, off);
+}
+constexpr uint32_t BGTZL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x17, rs, 0, off);
+}
+constexpr uint32_t BLTZALL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x12, off);
+}
+constexpr uint32_t BGEZALL(uint8_t rs, int16_t off)
+{
+    return mips_i(0x01, rs, 0x13, off);
+}
+constexpr uint32_t MFC0(uint8_t rt, uint8_t rd)
+{
+    return mips_r(16, 0, rt, rd, 0, 0);
+}
+constexpr uint32_t MTC0(uint8_t rt, uint8_t rd)
+{
+    return mips_r(16, 4, rt, rd, 0, 0);
+}
+constexpr uint32_t kERET = 0x42000018;
+constexpr uint32_t kExceptionVector = 0x80000180u;
+
+// Values that behave differently if only one of their halves gets used.
+int64_t random_wide(std::mt19937 &rng)
+{
+    const auto low = static_cast<uint32_t>(rng());
+    uint64_t value = 0;
+    switch (rng() % 10)
+    {
+    case 0:
+        value = (static_cast<uint64_t>(rng()) << 32) | low;
+        break;
+    case 1:
+        value = static_cast<uint64_t>(static_cast<int32_t>(low));
+        break;
+    case 2:
+        value = 0x80000000u | low;
+        break;
+    case 3:
+        value = 0xFFFFFFFFu;
+        break;
+    case 4:
+        value = 0x80000000u;
+        break;
+    case 5:
+        value = 0xFFFFFFFF80000000u;
+        break;
+    case 6:
+        value = 0;
+        break;
+    case 7:
+        value = UINT64_MAX;
+        break;
+    case 8:
+        value = static_cast<uint64_t>(rng() % 3) << 32;
+        break;
+    default:
+        value = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(rng() % 5) - 2));
+        break;
+    }
+    return static_cast<int64_t>(value);
+}
+
+void load_constant(std::vector<uint32_t> &code, uint8_t rt, uint32_t value)
+{
+    code.push_back(LUI(rt, static_cast<uint16_t>(value >> 16)));
+    code.push_back(ORI(rt, rt, static_cast<uint16_t>(value & 0xFFFF)));
+}
+
+void push_doubleword(std::vector<uint32_t> &words, int64_t value)
+{
+    words.push_back(static_cast<uint32_t>(static_cast<uint64_t>(value) >> 32));
+    words.push_back(static_cast<uint32_t>(value));
+}
+} // namespace
+
+TEST_CASE("x64 dynarec keeps all 64 bits of random mixed-width code", "[dynarec][words][random]")
+{
+    CoreTestEnv env;
+    // Whether the programs do something: results of both kinds, and no program that leaves everything alone.
+    uint32_t words = 0, wide = 0, changed = 0;
+    constexpr uint32_t seeds = 600;
+    for (uint32_t seed = 1; seed <= seeds; ++seed)
+    {
+        std::mt19937 rng(seed);
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        // Some programs need more registers than the host has.
+        const uint8_t registers = seed % 4 == 0 ? 20 : seed % 4 == 1 ? 5 : 9;
+        const bool likely = seed % 2 != 0;
+        constexpr uint8_t pointer = 22, address = 27, data = 28, counter = 29;
+
+        const auto dest = [&] { return static_cast<uint8_t>(1 + below(registers)); };
+        const auto source = [&]() -> uint8_t {
+            if (below(12) == 0) return 0;
+            if (below(30) == 0) return data;
+            return dest();
+        };
+        const auto shift = [&] { return static_cast<uint8_t>(below(4) == 0 ? 0 : below(32)); };
+        const auto imm = [&] { return static_cast<int16_t>(below(3) == 0 ? below(5) - 2 : rng()); };
+        const auto offset = [&](uint32_t size) { return static_cast<int16_t>(below(256 / size) * size); };
+        const auto plain = [&]() -> uint32_t {
+            const uint8_t rd = dest();
+            const uint8_t rs = below(4) == 0 ? rd : source();
+            const uint8_t rt = below(4) == 0 ? rd : source();
+            const auto special = [&](uint8_t fn) { return mips_r(0, rs, rt, rd, 0, fn); };
+            const auto shifted = [&](uint8_t fn) { return mips_r(0, 0, rt, rd, shift(), fn); };
+            switch (below(20))
+            {
+            case 0:
+            case 1:
+            case 2: {
+                const std::array ops{ADDU(rd, rs, rt), SUBU(rd, rs, rt), ADDIU(rd, rs, imm())};
+                return ops[below(ops.size())];
+            }
+            case 3:
+            case 4: {
+                const std::array ops{
+                    shifted(0x00), shifted(0x02), shifted(0x03), special(0x04), special(0x06), special(0x07)};
+                return ops[below(ops.size())];
+            }
+            case 5:
+            case 6: {
+                // Moves.
+                const std::array ops{ADDU(rd, rs, 0), ADDU(rd, 0, rt), SUBU(rd, rs, 0), SUBU(rd, 0, rt), OR(rd, rs, 0),
+                    OR(rd, 0, rt), SLL(rd, rt, 0)};
+                return ops[below(ops.size())];
+            }
+            case 7:
+            case 8: {
+                const std::array ops{DADDU(rd, rs, rt), DADDIU(rd, rs, imm()), DSUBU(rd, rs, rt), shifted(0x38),
+                    shifted(0x3A), shifted(0x3B), shifted(0x3C), shifted(0x3E), shifted(0x3F), special(0x14),
+                    special(0x16), special(0x17)};
+                return ops[below(ops.size())];
+            }
+            case 9:
+            case 10: {
+                const auto uimm = static_cast<uint16_t>(imm());
+                const std::array ops{AND(rd, rs, rt), OR(rd, rs, rt), XOR(rd, rs, rt), NOR(rd, rs, rt),
+                    ANDI(rd, rs, uimm), ORI(rd, rs, uimm), XORI(rd, rs, uimm)};
+                return ops[below(ops.size())];
+            }
+            case 11:
+            case 12: {
+                const std::array ops{SLT(rd, rs, rt), SLTU(rd, rs, rt), SLTI(rd, rs, imm()), SLTIU(rd, rs, imm())};
+                return ops[below(ops.size())];
+            }
+            case 13:
+                return LUI(rd, static_cast<uint16_t>(rng()));
+            case 14:
+                // MULT, MULTU, DIV, DIVU, DMULTU
+                {
+                    constexpr std::array<uint8_t, 5> ops{0x18, 0x19, 0x1A, 0x1B, 0x1D};
+                    return mips_r(0, rs, rt, 0, 0, ops[below(ops.size())]);
+                }
+            case 15: {
+                // MFHI, MFLO, MTHI, MTLO
+                const std::array ops{MFHI(rd), MFLO(rd), mips_r(0, rs, 0, 0, 0, 0x11), mips_r(0, rs, 0, 0, 0, 0x13)};
+                return ops[below(ops.size())];
+            }
+            case 16:
+            case 17: {
+                const std::array ops{LB(rd, offset(1), data), LBU(rd, offset(1), data), LH(rd, offset(2), data),
+                    LHU(rd, offset(2), data), LW(rd, offset(4), data), LWU(rd, offset(4), data),
+                    LD(rd, offset(8), data)};
+                return ops[below(ops.size())];
+            }
+            case 18: {
+                const std::array ops{
+                    SB(rt, offset(1), data), SH(rt, offset(2), data), SW(rt, offset(4), data), SD(rt, offset(8), data)};
+                return ops[below(ops.size())];
+            }
+            default: {
+                const auto fpr = static_cast<uint8_t>(below(6));
+                const std::array ops{MTC1(rt, fpr), MFC1(rd, fpr), DMTC1(rt, fpr), DMFC1(rd, fpr)};
+                return ops[below(ops.size())];
+            }
+            }
+        };
+        const auto branch = [&](int16_t distance) -> uint32_t {
+            const uint8_t rs = source();
+            const uint8_t rt = below(4) == 0 ? 0 : source();
+            const std::array ops{BEQ(rs, rt, distance), BNE(rs, rt, distance), BLEZ(rs, distance), BGTZ(rs, distance),
+                BLTZ(rs, distance), BGEZ(rs, distance), BEQL(rs, rt, distance), BNEL(rs, rt, distance),
+                BLEZL(rs, distance), BGTZL(rs, distance), BLTZL(rs, distance), BGEZL(rs, distance)};
+            return ops[below(likely ? ops.size() : ops.size() / 2)];
+        };
+
+        // Every other program runs across the end of a page.
+        const uint32_t base = seed % 8 < 4 ? kEntryAddr : 0x80003000u - 4 * (16 + seed % 48);
+        std::vector<uint32_t> code = {LUI(data, 0x8001), ADDIU(pointer, data, 0x400)};
+        const auto first = static_cast<uint32_t>(code.size());
+        const auto item = [&] {
+            if (below(5) == 0)
+            {
+                code.push_back(branch(static_cast<int16_t>(1 + below(7))));
+                code.push_back(plain());
+            }
+            else
+                code.push_back(plain());
+        };
+        while (code.size() < first + 60)
+        {
+            if (below(6) != 0)
+            {
+                item();
+                continue;
+            }
+            // Every way back uses up an iteration in its delay slot.
+            code.push_back(ADDIU(counter, 0, static_cast<int16_t>(1 + below(4))));
+            const auto start = static_cast<int32_t>(code.size());
+            for (auto left = 3 + below(10); left; --left) item();
+            code.push_back(BGTZ(counter, static_cast<int16_t>(start - static_cast<int32_t>(code.size()) - 1)));
+            code.push_back(ADDIU(counter, counter, -1));
+        }
+        // Forward branches can skip up to here.
+        for (int i = 0; i < 8; ++i) code.push_back(plain());
+        const auto end = static_cast<uint32_t>(code.size());
+
+        // Enters the code again in several places, with registers that aren't words.
+        std::vector<uint32_t> entries;
+        for (int i = 0; i < 6; ++i) entries.push_back(base + 4 * (first + below(end - first)));
+        entries.push_back(0);
+        code.push_back(LW(address, 0, pointer));
+        const auto leave = code.size();
+        code.push_back(NOP());
+        code.push_back(ADDIU(pointer, pointer, 4));
+        for (int i = 0; i < 3; ++i) code.push_back(LD(dest(), static_cast<int16_t>(0x500 + 8 * below(16)), data));
+        code.push_back(ADDIU(counter, 0, 2));
+        code.push_back(JR(address));
+        code.push_back(NOP());
+        code[leave] = BEQ(address, 0, static_cast<int16_t>(code.size() - leave - 1));
+        // Half of the programs leave writing the registers back to the end of the code.
+        if (seed % 4 < 2)
+        {
+            for (uint8_t reg = 1; reg <= registers; ++reg)
+                code.push_back(SD(reg, static_cast<int16_t>(0x100 + 8 * reg), data));
+            code.push_back(MFHI(1));
+            code.push_back(SD(1, 0x100, data));
+        }
+        append_halt(code, base);
+
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_words = 128;
+        // The dynarec doesn't count the annulled delay slot of a likely branch.
+        tcfg.check_count_vs_interp = !likely;
+        for (uint8_t reg = 1; reg <= registers; ++reg) tcfg.initial_reg[reg] = random_wide(rng);
+        tcfg.initial_data = {{0x80010000u, {}}, {0x80010400u, entries}, {0x80010500u, {}}};
+        for (int i = 0; i < 32; ++i) push_doubleword(tcfg.initial_data[0].words, random_wide(rng));
+        for (int i = 0; i < 16; ++i) push_doubleword(tcfg.initial_data[2].words, random_wide(rng));
+
+        CAPTURE(seed);
+        std::vector<ProgramPlacement> programs = {{base, code}};
+        if (base != kEntryAddr) programs.push_back({kEntryAddr, {J_OP(base), NOP()}});
+        env.verify_equivalent(programs, tcfg);
+
+        const auto result = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+        bool differs = false;
+        for (uint8_t reg = 1; reg <= registers; ++reg)
+        {
+            const int64_t value = result.reg[reg];
+            (value == static_cast<int32_t>(value) ? words : wide)++;
+            differs |= value != tcfg.initial_reg[reg];
+        }
+        changed += differs;
+        // Every entry has been used.
+        CHECK(result.reg[pointer] == static_cast<int32_t>(0x80010400u + 4 * 7));
+    }
+    CHECK(words > seeds);
+    CHECK(wide > seeds);
+    CHECK(changed == seeds);
+}
+
+TEST_CASE("x64 dynarec checks the registers when entering code that relies on words", "[dynarec][words][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80020000u;
+    constexpr uint32_t set_table = 0x80010000u;
+    constexpr uint32_t output = 0x80030000u;
+    // 0: ordinary branches, 1: likely branches, 2: branches that link
+    const int variant = GENERATE(0, 1, 2);
+    CAPTURE(variant);
+
+    // $1-$3 get compared, $4-$6 are the arguments, and $10-$17 and $31 are the results.
+    using Branch = uint32_t (*)(int16_t);
+    std::vector<Branch> branches;
+    if (variant == 0)
+        branches = {[](int16_t o) { return BEQ(1, 2, o); }, [](int16_t o) { return BNE(1, 2, o); },
+            [](int16_t o) { return BEQ(2, 3, o); }, [](int16_t o) { return BNE(1, 0, o); },
+            [](int16_t o) { return BEQ(0, 3, o); }, [](int16_t o) { return BLEZ(1, o); },
+            [](int16_t o) { return BGTZ(1, o); }, [](int16_t o) { return BLTZ(1, o); },
+            [](int16_t o) { return BGEZ(1, o); }, [](int16_t o) { return BLTZ(2, o); },
+            [](int16_t o) { return BGTZ(3, o); }, [](int16_t o) { return BLEZ(2, o); },
+            [](int16_t o) { return BGEZ(3, o); }};
+    else if (variant == 1)
+        branches = {[](int16_t o) { return BEQL(1, 2, o); }, [](int16_t o) { return BNEL(1, 2, o); },
+            [](int16_t o) { return BEQL(2, 3, o); }, [](int16_t o) { return BNEL(3, 0, o); },
+            [](int16_t o) { return BLEZL(1, o); }, [](int16_t o) { return BGTZL(1, o); },
+            [](int16_t o) { return BLTZL(1, o); }, [](int16_t o) { return BGEZL(1, o); },
+            [](int16_t o) { return BLTZL(2, o); }, [](int16_t o) { return BGTZL(2, o); },
+            [](int16_t o) { return BLEZL(3, o); }, [](int16_t o) { return BGEZL(3, o); }};
+    else
+        branches = {[](int16_t o) { return BLTZAL(1, o); }, [](int16_t o) { return BGEZAL(1, o); },
+            [](int16_t o) { return BLTZALL(2, o); }, [](int16_t o) { return BGEZALL(2, o); },
+            [](int16_t o) { return BLTZAL(3, o); }, [](int16_t o) { return BGEZAL(3, o); }};
+
+    const auto make_words = std::array{ADDU(1, 4, 0), ADDU(2, 0, 5), ADDIU(3, 6, 0)};
+    std::vector<uint32_t> callee(make_words.begin(), make_words.end());
+    const std::array compares{SLT(13, 1, 2), SLTU(13, 2, 1), SLTI(13, 1, 0), SLTIU(13, 3, 1), SLT(13, 3, 0),
+        AND(13, 1, 2), OR(13, 1, 3), XOR(13, 2, 3), NOR(13, 1, 2), ANDI(13, 1, 0xFFFF), ORI(13, 2, 0), XORI(13, 3, 1),
+        SLTU(13, 0, 1), XOR(13, 1, 2)};
+    for (size_t i = 0; i < compares.size(); ++i)
+    {
+        // Results of earlier comparisons stay visible.
+        callee.insert(callee.end(), {compares[i], DADDU(12, 12, 12), DADDU(12, 12, 13)});
+    }
+    for (size_t i = 0; i < branches.size(); ++i)
+    {
+        const auto bit = static_cast<uint16_t>(1u << i);
+        if (i == branches.size() / 2) callee.insert(callee.end(), make_words.begin(), make_words.end());
+        // Skips one instruction if taken. Likely branches skip their delay slot otherwise.
+        callee.insert(callee.end(), {branches[i](2), ORI(10, 10, bit), ORI(11, 11, bit)});
+        if (variant == 2) callee.push_back(DADDU(17, 17, 31));
+    }
+    // Entering at the delay slot of the first one falls through to the second one.
+    callee.insert(callee.end(), {JR(30), NOP(), JR(30), NOP()});
+    const auto indices = static_cast<uint16_t>(callee.size() - 1);
+
+    // What gets compared has the same low halves in some sets, but compares differently.
+    using Set = std::array<uint64_t, 3>;
+    const std::vector<Set> sets = {
+        {0x100000000u, 0, 0x100000001u},
+        {0x80000000u, 0xFFFFFFFF80000000u, 0xFFFFFFFFu},
+        {0xFFFFFFFF00000001u, 1, 0x8000000000000000u},
+        {0x7FFFFFFFFFFFFFFFu, UINT64_MAX, 0x8000000000000005u},
+        {0x180000000u, 0x280000000u, 0x100000000u},
+        {0, 0, UINT64_MAX},
+        {5, 5, 0},
+    };
+    // Words that every branch decides the same way, as their order around zero is the same. Making words of the
+    // arguments doesn't change anything about them.
+    const auto equivalent = [](const Set &set) {
+        std::vector<int64_t> values = {0};
+        for (const auto value : set) values.push_back(static_cast<int64_t>(value));
+        std::sort(values.begin(), values.end());
+        values.erase(std::unique(values.begin(), values.end()), values.end());
+        const auto rank = [&](int64_t value) {
+            return std::find(values.begin(), values.end(), value) - values.begin();
+        };
+        Set result{};
+        for (size_t i = 0; i < set.size(); ++i)
+            result[i] = static_cast<uint64_t>(rank(static_cast<int64_t>(set[i])) - rank(0));
+        return result;
+    };
+    const auto make_table = [&](bool words) {
+        ProgramPlacement table{set_table, {}};
+        for (size_t s = 0; s < sets.size(); ++s)
+        {
+            for (const auto value : words ? equivalent(sets[s]) : sets[s])
+                push_doubleword(table.words, static_cast<int64_t>(value));
+            // The arguments belong to another set.
+            for (const auto value : sets[(s + 3) % sets.size()])
+                push_doubleword(table.words,
+                    words ? static_cast<int64_t>(static_cast<int32_t>(value)) : static_cast<int64_t>(value));
+        }
+        return table;
+    };
+
+    // $7: set, $8: remaining sets, $9: entry, $22: remaining entries, $24: hash, $25: output
+    std::vector<uint32_t> code = {LUI(25, 0x8003)};
+    for (int round = 0; round < 3; ++round)
+    {
+        load_constant(code, 7, set_table);
+        code.push_back(ADDIU(8, 0, static_cast<int16_t>(sets.size())));
+        const auto set_loop = code.size();
+        load_constant(code, 9, function);
+        code.push_back(ADDIU(22, 0, static_cast<int16_t>(indices)));
+        const auto entry_loop = code.size();
+        const auto prepare = [&] {
+            for (uint8_t reg = 1; reg <= 6; ++reg) code.push_back(LD(reg, static_cast<int16_t>(8 * (reg - 1)), 7));
+            for (uint8_t reg = 10; reg <= 17; ++reg) code.push_back(ADDU(reg, 0, 0));
+            code.push_back(ADDU(31, 0, 0));
+        };
+        const auto hash = [&] {
+            for (uint8_t reg : {1, 2, 3, 10, 11, 12, 13, 17, 31})
+                code.insert(code.end(), {DADDU(24, 24, 24), DADDU(24, 24, reg)});
+        };
+        // From the start.
+        prepare();
+        load_constant(code, 27, function);
+        code.insert(code.end(), {JALR(30, 27), NOP()});
+        hash();
+        // From the entry, with JR in the second round.
+        prepare();
+        if (round == 1)
+        {
+            load_constant(code, 30, kEntryAddr + 4 * static_cast<uint32_t>(code.size() + 4));
+            code.insert(code.end(), {JR(9), NOP()});
+        }
+        else
+            code.insert(code.end(), {JALR(30, 9), NOP()});
+        hash();
+        code.insert(code.end(), {SD(24, 0, 25), ADDIU(25, 25, 8), ADDIU(9, 9, 4), ADDIU(22, 22, -1)});
+        code.push_back(BGTZ(22, static_cast<int16_t>(entry_loop - code.size() - 1)));
+        code.push_back(NOP());
+        code.insert(code.end(), {ADDIU(7, 7, 48), ADDIU(8, 8, -1)});
+        code.push_back(BGTZ(8, static_cast<int16_t>(set_loop - code.size() - 1)));
+        code.push_back(NOP());
+    }
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = output;
+    tcfg.rdram_check_words = static_cast<uint32_t>(3 * sets.size() * indices * 2);
+    REQUIRE(output + 4 * tcfg.rdram_check_words <= 0x80040000u);
+    // Annulled likely branches count differently in compiled code.
+    const bool likely = variant != 0;
+    tcfg.check_count_vs_interp = !likely;
+
+    const std::vector<ProgramPlacement> programs = {{kEntryAddr, code}, {function, callee}, make_table(false)};
+    env.verify_equivalent(programs, tcfg);
+    if (!likely) return;
+
+    // Count only depends on the decisions, so compiled code has to count the same with words.
+    const std::vector<ProgramPlacement> word_programs = {{kEntryAddr, code}, {function, callee}, make_table(true)};
+    env.verify_equivalent(word_programs, tcfg);
+    const auto ref = env.run_once(programs, tcfg, ExecEngine::CachedInterp);
+    const auto word_ref = env.run_once(word_programs, tcfg, ExecEngine::CachedInterp);
+    REQUIRE(ref.count == word_ref.count);
+    const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+    const auto word_dyna = env.run_once(word_programs, tcfg, ExecEngine::Dynarec);
+    CHECK(dyna.count == word_dyna.count);
+}
+
+TEST_CASE("x64 dynarec uses all bits of memory addresses and jump targets", "[dynarec][words][random]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t callee_addr = 0x80005000u;
+    constexpr uint32_t area = 0x80010000u;
+    for (uint32_t seed = 1; seed <= 200; ++seed)
+    {
+        std::mt19937 rng(seed);
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        const bool unaligned = seed % 3 == 0;
+        // $1-$6: data, $8: base or target, $9-$11: parts of them, $20: iterations, $25: log of exceptions
+        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(6)); };
+
+        std::vector<uint32_t> code;
+        const auto constant = [&](uint8_t rt, uint32_t value) {
+            const auto low = static_cast<int16_t>(value);
+            code.push_back(LUI(rt, static_cast<uint16_t>((value - static_cast<uint32_t>(low)) >> 16)));
+            code.push_back(below(2) ? ADDIU(rt, rt, low) : DADDIU(rt, rt, low));
+        };
+        // Gets an address into a register, with all kinds of upper halves.
+        const auto compute = [&](uint8_t rt, uint32_t value) {
+            const uint32_t part = below(2) ? below(0x20000) : static_cast<uint32_t>(rng());
+            switch (below(7))
+            {
+            case 0:
+                constant(rt, value);
+                break;
+            case 1:
+                constant(9, value - part);
+                constant(10, part);
+                code.push_back(ADDU(rt, 9, 10));
+                break;
+            case 2:
+                constant(9, value + part);
+                constant(10, part);
+                code.push_back(SUBU(rt, 9, 10));
+                break;
+            case 3:
+                // A 64-bit addition leaves something else in the upper half.
+                constant(rt, value);
+                code.insert(
+                    code.end(), {ORI(11, 0, static_cast<uint16_t>(rng())), DSLL32(11, 11, 0), DADDU(rt, rt, 11)});
+                break;
+            case 4:
+                // Zero-extended.
+                constant(rt, value);
+                code.insert(code.end(), {DSLL32(rt, rt, 0), DSRL32(rt, rt, 0)});
+                break;
+            case 5:
+                constant(rt, value);
+                code.insert(code.end(), {DSLL32(rt, rt, 0), DSRL32(rt, rt, 0), ADDU(rt, rt, 0)});
+                break;
+            default:
+                code.insert(code.end(),
+                    {LUI(9, static_cast<uint16_t>(value >> 16)), ORI(rt, 9, static_cast<uint16_t>(value & 0xFFFF))});
+                break;
+            }
+        };
+        // Loads and stores of every size, with their alignments.
+        const auto access = [&](uint8_t base, int16_t offset, uint32_t &size) -> uint32_t {
+            const uint8_t reg = gpr();
+            const auto fpr = static_cast<uint8_t>(below(8));
+            const std::array<std::pair<uint32_t, uint32_t>, 15> ops{
+                {{LB(reg, offset, base), 1}, {LBU(reg, offset, base), 1}, {LH(reg, offset, base), 2},
+                    {LHU(reg, offset, base), 2}, {LW(reg, offset, base), 4}, {LWU(reg, offset, base), 4},
+                    {LD(reg, offset, base), 8}, {SB(reg, offset, base), 1}, {SH(reg, offset, base), 2},
+                    {SW(reg, offset, base), 4}, {SD(reg, offset, base), 8}, {LWC1(fpr, offset, base), 4},
+                    {SWC1(fpr, offset, base), 4}, {LDC1(fpr, offset, base), 8}, {SDC1(fpr, offset, base), 8}}};
+            const auto [op, op_size] = ops[below(ops.size())];
+            size = op_size;
+            return op;
+        };
+
+        code.push_back(ADDIU(20, 0, 3));
+        const auto loop = code.size();
+        for (int i = 0; i < 12; ++i)
+        {
+            const auto offset = static_cast<int16_t>(below(2) ? static_cast<int32_t>(below(256)) - 128 : 8 * below(8));
+            // The offset has to be known for aligning the address.
+            uint32_t size;
+            auto state = rng;
+            (void)access(8, offset, size);
+            const uint32_t misalignment = unaligned && size > 1 && below(4) == 0 ? 1 + below(size - 1) : 0;
+            const uint32_t address = area + 128 + size * below(32) + misalignment;
+            compute(8, address - static_cast<uint32_t>(static_cast<int32_t>(offset)));
+            auto after = rng;
+            rng = state;
+            code.push_back(access(8, offset, size));
+            rng = after;
+            // Another access through the same base, before something changes it.
+            uint32_t second;
+            const uint32_t again = access(8, offset, second);
+            if (below(2) && !misalignment && second <= size) code.push_back(again);
+            const uint8_t reg = gpr();
+            code.push_back(below(2) ? DADDU(reg, reg, 8) : ADDU(reg, gpr(), 8));
+            if (below(3) == 0)
+            {
+                // A jump to a function, or over the next instruction.
+                const bool call = below(2);
+                const bool link = call || below(2);
+                if (call)
+                    compute(8, callee_addr + 8 * below(3));
+                else
+                {
+                    // Computing the target takes a variable number of instructions, so compute it twice.
+                    const size_t at = code.size();
+                    const auto state_before = rng;
+                    compute(8, kEntryAddr);
+                    const size_t length = code.size() - at;
+                    code.resize(at);
+                    rng = state_before;
+                    compute(8, kEntryAddr + 4 * static_cast<uint32_t>(at + length + 3));
+                }
+                if (link)
+                    code.push_back(JALR(31, 8));
+                else
+                    code.push_back(JR(8));
+                code.push_back(ADDIU(2, 2, 1));
+                if (!call) code.push_back(ADDIU(3, 3, 100));
+                if (link) code.push_back(DADDU(4, 4, 31));
+            }
+        }
+        code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
+        code.push_back(ADDIU(20, 20, -1));
+        append_halt(code, kEntryAddr);
+
+        const std::vector<uint32_t> callee = {
+            ADDIU(5, 5, 1), NOP(), ADDIU(5, 5, 16), NOP(), ADDIU(5, 5, 256), SW(5, 0x200, 12), JR(31), DADDU(6, 6, 31)};
+        // Logs what happened and continues behind the instruction.
+        const std::vector<uint32_t> handler = {MFC0(27, 8), DADDU(25, 25, 25), DADDU(25, 25, 27), MFC0(27, 13),
+            DADDU(25, 25, 27), MFC0(27, 14), ADDIU(27, 27, 4), MTC0(27, 14), kERET, NOP()};
+
+        DynarecTestConfig tcfg;
+        tcfg.fast_memory = seed % 4 != 1;
+        tcfg.rdram_check_words = 192;
+        for (uint8_t reg = 1; reg <= 6; ++reg) tcfg.initial_reg[reg] = random_wide(rng);
+        tcfg.initial_reg[12] = static_cast<int32_t>(area);
+        tcfg.initial_data = {{area, std::vector<uint32_t>(128)}};
+        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(rng());
+
+        CAPTURE(seed);
+        env.verify_equivalent({{kEntryAddr, code}, {callee_addr, callee}, {kExceptionVector, handler}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec keeps loop registers correct when they stop being words", "[dynarec][words][random]")
+{
+    CoreTestEnv env;
+    for (uint32_t seed = 1; seed <= 400; ++seed)
+    {
+        std::mt19937 rng(seed);
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        const bool likely = seed % 2 != 0;
+        // $1-$5 change between words and other values, $6 collects them, and $20-$21 count the iterations.
+        const uint8_t registers = seed % 3 == 0 ? 2 : 5;
+        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(registers)); };
+        // Mostly works on one register, so that it often changes its kind within an iteration.
+        const uint8_t main = gpr();
+        const auto dest = [&] { return below(2) ? main : gpr(); };
+        const auto change = [&]() -> uint32_t {
+            const uint8_t rd = dest();
+            const uint8_t rs = below(2) ? rd : gpr();
+            const auto sa = static_cast<uint8_t>(below(32));
+            const std::array ops{// Stop being words.
+                DADDU(rd, rs, gpr()), DADDIU(rd, rs, 0x7FFF), DSLL(rd, rs, sa), DSLL32(rd, rs, sa), DSRL32(rd, rs, 0),
+                LD(rd, static_cast<int16_t>(8 * below(8)), 28),
+                // Become words.
+                ADDU(rd, rs, gpr()), ADDU(rd, rs, 0), SLL(rd, rs, 0), SRA(rd, rs, sa), DSRA32(rd, rs, sa),
+                LW(rd, static_cast<int16_t>(4 * below(16)), 28), ADDIU(rd, rs, static_cast<int16_t>(below(5) - 2)),
+                // Either.
+                OR(rd, rs, gpr()), XOR(rd, rs, gpr()), AND(rd, rs, gpr())};
+            return ops[below(ops.size())];
+        };
+        std::vector<uint32_t> code = {LUI(28, 0x8001)};
+        const auto compare = [&] {
+            const uint8_t rs = dest();
+            const uint8_t rt = below(4) == 0 ? 0 : gpr();
+            switch (below(3))
+            {
+            case 0:
+                code.push_back(below(2) ? SLT(7, rs, rt) : SLTU(7, rs, rt));
+                code.insert(code.end(), {DADDU(6, 6, 6), DADDU(6, 6, 7)});
+                break;
+            default: {
+                // Skips the change behind the delay slot if taken.
+                const std::array ops{
+                    BEQ(rs, rt, 2), BNE(rs, rt, 2), BLTZ(rs, 2), BGTZ(rs, 2), BEQL(rs, rt, 2), BNEL(rs, rt, 2)};
+                code.push_back(ops[below(likely ? ops.size() : 4)]);
+                code.push_back(below(2) ? DADDIU(6, 6, 1) : change());
+                code.push_back(DADDU(6, 6, rs));
+                break;
+            }
+            }
+        };
+        const auto body = [&](uint32_t length) {
+            for (uint32_t i = 0; i < length; ++i)
+                if (below(3) == 0)
+                    compare();
+                else
+                    code.push_back(change());
+        };
+
+        // The registers are words when the loop is entered, apart from the ones that it compares against.
+        for (uint8_t reg = 1; reg <= registers; ++reg)
+            if (below(3) != 0) code.push_back(below(2) ? ADDU(reg, reg, 0) : SLL(reg, reg, 0));
+        code.push_back(ADDIU(20, 0, static_cast<int16_t>(2 + below(4))));
+        code.push_back(ADDIU(21, 0, static_cast<int16_t>(below(4))));
+        const auto into = code.size();
+        code.insert(code.end(), {NOP(), NOP()});
+        const auto outer = code.size();
+        body(1 + below(4));
+        const auto middle = code.size();
+        body(1 + below(4));
+        code.push_back(ADDIU(21, 0, static_cast<int16_t>(1 + below(3))));
+        const auto inner = code.size();
+        body(1 + below(3));
+        const auto inner_middle = code.size();
+        body(1 + below(3));
+        code.push_back(BGTZ(21, static_cast<int16_t>(inner - code.size() - 1)));
+        code.push_back(ADDIU(21, 21, -1));
+        body(below(3));
+        compare();
+        code.push_back(BGTZ(20, static_cast<int16_t>(outer - code.size() - 1)));
+        code.push_back(ADDIU(20, 20, -1));
+        // Branches into the middle of one of the loops, depending on $9.
+        const size_t targets[] = {middle, inner_middle};
+        code[into] = BNE(9, 0, static_cast<int16_t>(targets[seed / 2 % 2] - into - 1));
+        for (uint8_t reg = 1; reg <= registers; ++reg)
+            code.push_back(SD(reg, static_cast<int16_t>(0x100 + 8 * reg), 28));
+        append_halt(code, kEntryAddr);
+
+        DynarecTestConfig tcfg;
+        tcfg.check_count_vs_interp = !likely;
+        tcfg.rdram_check_words = 96;
+        tcfg.initial_data = {{0x80010000u, {}}};
+        // Low halves are often equal to the ones of other values.
+        const auto value = [&]() -> int64_t {
+            if (below(2)) return random_wide(rng);
+            return static_cast<int64_t>((static_cast<uint64_t>(below(3)) << 32) | below(3));
+        };
+        for (int i = 0; i < 8; ++i) push_doubleword(tcfg.initial_data[0].words, value());
+        for (uint8_t reg = 1; reg <= registers; ++reg) tcfg.initial_reg[reg] = value();
+        for (int entry = 0; entry < 2; ++entry)
+        {
+            CAPTURE(seed, entry);
+            tcfg.initial_reg[9] = entry;
+            env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+        }
+    }
+}
+
+TEST_CASE("x64 dynarec checks the registers that words get derived from", "[dynarec][words][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80020000u;
+    constexpr uint32_t data = 0x80010000u;
+    // $1 and $2 always are words, unless the code gets entered behind the loads.
+    const std::vector<std::vector<uint32_t>> derivations = {
+        {OR(3, 1, 2)},
+        {AND(3, 1, 2)},
+        {XOR(3, 1, 2)},
+        {NOR(3, 1, 2)},
+        {ORI(3, 1, 0x100)},
+        {XORI(3, 2, 0x100)},
+        {OR(3, 1, 0)},
+        {OR(3, 0, 2)},
+        {DADDU(3, 1, 0)},
+        {DADDU(3, 0, 2)},
+        {MTLO(1), MFLO(3)},
+        {MTHI(2), MFHI(3)},
+        {OR(4, 1, 0), XOR(5, 4, 2), AND(3, 5, 4)},
+    };
+    for (size_t i = 0; i < derivations.size(); ++i)
+    {
+        CAPTURE(i);
+        std::vector<uint32_t> callee = {LW(1, 0, 25), LW(2, 4, 25)};
+        callee.insert(callee.end(), derivations[i].begin(), derivations[i].end());
+        // Comparing with the result of a 32-bit instruction makes this rely on words.
+        callee.insert(callee.end(), {ADDU(6, 7, 8), SLT(10, 3, 6), SLTU(11, 6, 3), XOR(12, 3, 6), JR(31), NOP()});
+        const auto entries = static_cast<uint32_t>(callee.size() - 2);
+
+        std::vector<uint32_t> code;
+        load_constant(code, 25, data);
+        load_constant(code, 24, 0x80030000u);
+        for (int round = 0; round < 2; ++round)
+        {
+            for (uint32_t entry = 0; entry < entries; ++entry)
+            {
+                for (const uint8_t reg : {1, 2, 3, 4, 5, 6, 7, 8})
+                    code.push_back(LD(reg, static_cast<int16_t>(8 * reg), 25));
+                code.insert(code.end(), {MTLO(3), MTHI(4)});
+                load_constant(code, 27, function + entry * 4);
+                code.insert(code.end(), {JALR(31, 27), NOP()});
+                for (const uint8_t reg : {3, 6, 10, 11, 12})
+                    code.insert(code.end(), {SD(reg, 0, 24), ADDIU(24, 24, 8)});
+            }
+        }
+        append_halt(code, kEntryAddr);
+
+        ProgramPlacement values{data, {5, 0x80000001u}};
+        for (const uint64_t value : {uint64_t{0x100000002}, uint64_t{0xFFFFFFFE00000003}, uint64_t{0x80000000},
+                 uint64_t{0x7FFFFFFF00000001}, uint64_t{0x200000000}, uint64_t{0x3FFFFFFFF}, uint64_t{1}, uint64_t{2}})
+            push_doubleword(values.words, static_cast<int64_t>(value));
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_base = 0x80030000u;
+        tcfg.rdram_check_words = 2 * entries * 5 * 2;
+        env.verify_equivalent({{kEntryAddr, code}, {function, callee}, values}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec reports exceptions in delay slots of branches that rely on words", "[dynarec][words][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80002000u;
+    constexpr uint32_t vector = 0x80000180u;
+    const uint32_t slot = GENERATE(as<uint32_t>{}, ADD(10, 18, 19), LW(10, 0, 18));
+    const uint32_t branch = GENERATE(as<uint32_t>{}, BNE(1, 2, 4), BNEL(1, 2, 4));
+    CAPTURE(slot, branch);
+
+    const std::vector<uint32_t> callee = {
+        ADDU(1, 4, 0), ADDU(2, 5, 0), branch, slot, ADDIU(12, 12, 1), NOP(), NOP(), ADDIU(13, 13, 1), JR(31), NOP()};
+    std::vector<uint32_t> code = {LUI(16, 0x8001), LUI(18, 0x8001)};
+    load_constant(code, 27, function);
+    // Compiles everything first, without raising an exception.
+    code.insert(code.end(), {JALR(31, 27), ADDU(19, 0, 0), JALR(31, 27), NOP()});
+    // Only differ in their upper halves.
+    code.insert(code.end(), {LUI(18, 0x8001), ORI(18, 18, 1), ADDU(19, 18, 0), DADDU(1, 21, 0), DADDU(2, 22, 0)});
+    code.insert(code.end(), {ADDIU(27, 27, 8), JR(27), NOP()});
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> handler = {MFC0(20, 13), MFC0(21, 14), SW(20, 0, 16), SW(21, 4, 16)};
+    append_halt(handler, vector);
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_reg[5] = 1;
+    tcfg.initial_reg[21] = 0x100000001;
+    tcfg.initial_reg[22] = 1;
+    tcfg.rdram_check_words = 8;
+    const std::vector<ProgramPlacement> programs = {{kEntryAddr, code}, {function, callee}, {vector, handler}};
+    env.verify_equivalent(programs, tcfg);
+    const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+    CHECK((dyna.rdram_slice[0] & 0x80000000u) != 0);
+    CHECK(dyna.rdram_slice[1] == function + 4 * 2);
+    CHECK(Core::R4300::g_state.delay_slot == 0);
+}
+
+TEST_CASE("x64 dynarec tells constant words from other constants", "[dynarec][words][optimizer]")
+{
+    CoreTestEnv env;
+    for (const bool is_word : {false, true})
+    {
+        CAPTURE(is_word);
+        std::vector<uint32_t> code = {LUI(25, 0x8001), ORI(1, 0, 5), is_word ? DSLL(2, 1, 4) : DSLL32(2, 1, 0),
+            is_word ? DSRL(3, 1, 1) : DSRL(3, 2, 1), ADDU(6, 7, 8), SLT(10, 6, 2), SLTU(11, 2, 6), XOR(12, 6, 3),
+            BNE(6, 2, 2), NOP(), ADDIU(13, 0, 1)};
+        for (const uint8_t reg : {2, 3, 6, 10, 11, 12, 13}) code.push_back(SD(reg, static_cast<int16_t>(8 * reg), 25));
+        append_halt(code, kEntryAddr);
+        DynarecTestConfig tcfg;
+        tcfg.initial_reg[7] = 3;
+        tcfg.initial_reg[8] = 4;
+        tcfg.rdram_check_words = 32;
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec checks registers when a loop loses its words one by one", "[dynarec][words][loop]")
+{
+    CoreTestEnv env;
+    const int count = GENERATE(range(1, 10));
+    CAPTURE(count);
+    const auto reg = [](int i) { return static_cast<uint8_t>(1 + i); };
+
+    // Every iteration moves the values along, so whether a register always holds a word depends on the next one. That's
+    // more than the allocator keeps looking for, so the end of the loop has to check the registers.
+    std::vector<uint32_t> code;
+    load_constant(code, 20, 0x80000000u - 20 - static_cast<uint32_t>(count));
+    for (int i = 0; i <= count; ++i) code.push_back(LUI(reg(i), 0x8000));
+    const auto loop = code.size();
+    for (int i = 0; i < count; ++i) code.push_back(OR(reg(i), reg(i + 1), 0));
+    // The first subtraction already leaves the range of words.
+    code.insert(code.end(), {DADDIU(reg(count), reg(count), -1), ADDIU(20, 20, 1)});
+    // At some point, only the upper halves are different.
+    code.insert(code.end(), {BEQ(reg(0), 20, 3), NOP()});
+    code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
+    code.insert(code.end(), {NOP(), LUI(25, 0x8001), SD(20, 0, 25)});
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 2;
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    const auto dyna = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
+    CHECK(dyna.rdram_slice[1] == 0x80000000u);
+}
+
+TEST_CASE("x64 dynarec keeps words across function calls, exceptions and invalidation", "[dynarec][words][random]")
+{
+    CoreTestEnv env;
+    constexpr std::array<uint32_t, 2> functions{0x80004000u, 0x80005000u};
+    for (uint32_t seed = 1; seed <= 300; ++seed)
+    {
+        std::mt19937 rng(seed);
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        // The cached interpreter doesn't notice changes to the code that it's running.
+        const bool patches = seed % 2 != 0;
+        const bool interrupts = seed % 4 < 2;
+        // $1-$8: data, $20: iterations, $25: log of exceptions, $28: data address, $29: new code
+        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(8)); };
+        const auto word_op = [&]() -> uint32_t {
+            const uint8_t rd = gpr(), rs = below(2) ? rd : gpr(), rt = gpr();
+            const std::array ops{ADDU(rd, rs, rt), SUBU(rd, rs, rt), ADDIU(rd, rs, static_cast<int16_t>(rng())),
+                SLL(rd, rs, static_cast<uint8_t>(below(32))), SRA(rd, rs, static_cast<uint8_t>(below(32))),
+                ADDU(rd, rs, 0), LUI(rd, static_cast<uint16_t>(rng())),
+                LW(rd, static_cast<int16_t>(4 * below(16)), 28)};
+            return ops[below(ops.size())];
+        };
+        const auto other_op = [&]() -> uint32_t {
+            const uint8_t rd = gpr(), rs = below(2) ? rd : gpr(), rt = gpr();
+            const std::array ops{SLT(rd, rs, rt), SLTU(rd, rs, rt), XOR(rd, rs, rt), OR(rd, rs, rt), AND(rd, rs, rt),
+                NOR(rd, rs, rt), DADDU(rd, rs, rt), DSLL32(rd, rs, 0), SD(rs, static_cast<int16_t>(8 * below(8)), 28),
+                LD(rd, static_cast<int16_t>(8 * below(8)), 28)};
+            return ops[below(ops.size())];
+        };
+        // Instructions that compiled code leaves to the interpreter.
+        const auto interpreted = [&]() -> uint32_t {
+            const uint8_t rs = gpr(), rt = gpr();
+            const auto offset = static_cast<int16_t>(below(56));
+            const std::array ops{mips_r(0, rs, rt, 0, 0, 0x1C), mips_r(0, rs, rt, 0, 0, 0x1E), MFLO(rt), MFHI(rt),
+                mips_r(0, rs, rt, 0, 0, 0x30), mips_r(0, rs, rt, 0, 0, 0x32), mips_r(0, rs, rt, 0, 0, 0x34),
+                mips_r(0, rs, rt, 0, 0, 0x36), mips_i(1, rs, 0x0A, 0), mips_i(0x22, 28, rt, offset),
+                mips_i(0x26, 28, rt, offset), mips_i(0x1A, 28, rt, offset), mips_i(0x1B, 28, rt, offset),
+                mips_i(0x2A, 28, rt, offset), mips_i(0x2E, 28, rt, offset), mips_i(0x2C, 28, rt, offset),
+                mips_r(0, 0, 0, 0, 0, 0x0C)};
+            return ops[below(ops.size())];
+        };
+
+        std::vector<uint32_t> code = {LUI(28, 0x8001)};
+        if (interrupts) code.insert(code.end(), {LUI(27, 0x3400), ORI(27, 27, 0x8001), MTC0(27, 12), ADDU(27, 0, 0)});
+        code.push_back(ADDIU(20, 0, 4));
+        const auto loop = code.size();
+        const auto patch = [&](uint32_t address) {
+            const uint32_t instruction = below(2) ? word_op() : DADDU(gpr(), gpr(), gpr());
+            load_constant(code, 29, instruction);
+            load_constant(code, 27, address);
+            code.insert(code.end(), {SW(29, 0, 27), ADDU(27, 0, 0)});
+        };
+        for (int i = 0; i < 30; ++i)
+        {
+            switch (below(12))
+            {
+            case 0:
+                code.push_back(JAL_OP(functions[below(2)]));
+                code.push_back(word_op());
+                break;
+            case 1:
+                code.push_back(interpreted());
+                break;
+            case 2: {
+                const uint8_t rs = gpr(), rt = below(4) == 0 ? 0 : gpr();
+                const std::array ops{BEQ(rs, rt, 2), BNE(rs, rt, 2), BLTZ(rs, 2), BGTZ(rs, 2)};
+                code.insert(code.end(), {ops[below(ops.size())], word_op(), other_op()});
+                break;
+            }
+            case 3:
+                if (patches)
+                {
+                    // Changes the instruction behind the next jump, or one of a function. Like the cached interpreter,
+                    // compiled code doesn't see changes behind a conditional branch of the same page.
+                    if (below(3) == 0)
+                        patch(functions[below(2)] + 4 * below(3));
+                    else
+                    {
+                        const auto at = static_cast<uint32_t>(code.size());
+                        patch(kEntryAddr + 4 * (at + 8));
+                        code.insert(code.end(), {J_OP(kEntryAddr + 4 * (at + 8)), NOP(), word_op()});
+                    }
+                }
+                break;
+            case 4:
+                if (interrupts)
+                    code.insert(code.end(), {MFC0(27, 9), ADDIU(27, 27, static_cast<int16_t>(1 + below(30))),
+                                                MTC0(27, 11), ADDU(27, 0, 0)});
+                break;
+            case 5:
+            case 6:
+                code.push_back(other_op());
+                break;
+            default:
+                code.push_back(word_op());
+                break;
+            }
+        }
+        code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
+        code.push_back(ADDIU(20, 20, -1));
+        for (uint8_t reg = 1; reg <= 8; ++reg) code.push_back(SD(reg, static_cast<int16_t>(0x100 + 8 * reg), 28));
+        code.push_back(SD(25, 0x100, 28));
+        append_halt(code, kEntryAddr);
+        REQUIRE(code.size() < 0x400);
+
+        std::vector<ProgramPlacement> programs = {{kEntryAddr, code}};
+        for (const auto function : functions)
+            programs.push_back({function,
+                {word_op(), other_op(), word_op(), BNE(gpr(), gpr(), 2), word_op(), other_op(), JR(31), word_op()}});
+        // Interrupts get acknowledged, and exceptions of instructions get skipped. Count differs between the
+        // interpreters, so it doesn't stay in a register.
+        programs.push_back(
+            {kExceptionVector, {MFC0(27, 13), ANDI(27, 27, 0x7C), DADDU(25, 25, 27), BNE(27, 0, 6), NOP(), MFC0(27, 9),
+                                   ADDIU(27, 27, 0x4000), MTC0(27, 11), BEQ(0, 0, 4), NOP(), MFC0(27, 14),
+                                   ADDIU(27, 27, 4), MTC0(27, 14), ADDU(27, 0, 0), kERET, NOP()}});
+
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_words = 96;
+        for (uint8_t reg = 1; reg <= 8; ++reg) tcfg.initial_reg[reg] = random_wide(rng);
+        tcfg.initial_data = {{0x80010000u, {}}};
+        for (int i = 0; i < 8; ++i) push_doubleword(tcfg.initial_data[0].words, random_wide(rng));
+
+        CAPTURE(seed);
+        if (patches)
+        {
+            const auto ref = env.run_once(programs, tcfg, ExecEngine::PureInterp);
+            const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+            CoreTestEnv::check_snapshots(dyna, ref, false);
+        }
+        else
+            env.verify_equivalent(programs, tcfg);
     }
 }
 #endif

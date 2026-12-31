@@ -118,6 +118,8 @@ void resume_at(R4300::precomp_block &block, uint32_t index);
 void interpret_at_pc();
 /** Runs the instructions of the current run until it ends or something jumps out of it. */
 void interpret_run();
+/** Runs a single instruction of the current run, whose compiled code can't be entered with the current registers. */
+void interpret_mismatch();
 void run_interpreter_call();
 void run_interpreted_branch();
 void enter_not_compiled();
