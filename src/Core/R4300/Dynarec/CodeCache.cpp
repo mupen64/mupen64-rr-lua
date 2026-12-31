@@ -61,9 +61,14 @@ const CodeFragment *find_newest(const R4300::precomp_block &page, int32_t index)
     return nullptr;
 }
 
+int32_t index_in(const R4300::precomp_block &page, uint32_t addr)
+{
+    return static_cast<int32_t>((addr - page.start) / 4);
+}
+
 void link_jump(const R4300::precomp_block &page, const CodeFragment &fragment, DynarecJump &jump)
 {
-    const auto index = static_cast<int32_t>((jump.mi_addr - page.start) / 4);
+    const auto index = index_in(page, jump.mi_addr);
     const auto *target = find_newest(page, index);
     const bool is_direct = target == &fragment && jump.direct;
     if (!target || (jump.exit_writes_back && !is_direct))
@@ -95,7 +100,7 @@ void link_range(CodeFragment &fragment, const R4300::CompiledRange &linked, bool
         if (!other || other->ranges.front() != i) continue;
         for (auto &jump : other->jumps)
         {
-            const auto index = static_cast<int32_t>((jump.mi_addr - page.start) / 4);
+            const auto index = index_in(page, jump.mi_addr);
             if (other == &fragment || relink_all || (index >= linked.start && index < linked.slot_end()))
                 link_jump(page, *other, jump);
         }
@@ -249,6 +254,7 @@ bool use_function_part(R4300::precomp_block &page, const int32_t *source, size_t
     const auto &part = page.ranges[range];
     // The end of the block belongs to the code in front of it.
     if (part.ends_block) return false;
+    const CompileContext context{R4300::can_leave_page(page), part.code_end, CompileSettings::current()};
     const auto matches = [&](const CodeFragment &fragment) {
         const auto end = std::ranges::find(fragment.part_ends, part.end);
         if (end == fragment.part_ends.end()) return false;
@@ -256,13 +262,10 @@ bool use_function_part(R4300::precomp_block &page, const int32_t *source, size_t
         const auto start = end == fragment.part_ends.begin() ? fragment.start : *std::prev(end);
         if (start != part.start) return false;
         // Only the parts that have been entered get watched for changes, so everything has to be compared.
-        const auto &inputs = fragment.inputs;
-        if (inputs.code_end != part.code_end || inputs.can_leave_page != R4300::can_leave_page(page) ||
-            inputs.settings != CompileSettings::current())
-            return false;
         const std::span current{source + part.start, source + part.end + 1};
-        return std::ranges::equal(
-            current, std::span{inputs.words}.subspan(static_cast<size_t>(start - fragment.start), current.size()));
+        const auto compiled =
+            std::span{fragment.inputs.words}.subspan(static_cast<size_t>(start - fragment.start), current.size());
+        return fragment.inputs.context == context && std::ranges::equal(current, compiled);
     };
     for (const auto &other : page.ranges | std::views::reverse)
     {
@@ -275,7 +278,7 @@ bool use_function_part(R4300::precomp_block &page, const int32_t *source, size_t
 
 const unsigned char *find_code(const R4300::precomp_block &page, uint32_t addr)
 {
-    const auto index = static_cast<int32_t>((addr - page.start) / 4);
+    const auto index = index_in(page, addr);
     const auto *fragment = find_newest(page, index);
     return fragment ? fragment->code + fragment->entry_points[static_cast<size_t>(index - fragment->start)] : nullptr;
 }

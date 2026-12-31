@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <format>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -235,9 +236,7 @@ CompileInputs compile_inputs(
         .start = range.start,
         .end = end,
         .ends_block = range.ends_block,
-        .can_leave_page = R4300::can_leave_page(block),
-        .code_end = block.code_end,
-        .settings = CompileSettings::current(),
+        .context{R4300::can_leave_page(block), block.code_end, CompileSettings::current()},
         .words{source + range.start, source + end + 1},
     };
 }
@@ -309,17 +308,19 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
 {
     block.ranges.push_back({start, end, ends_block, block.code_end, nullptr});
     const auto range = block.ranges.size() - 1;
+    const auto log_existing = [&](std::string_view action) {
+        g_params->log_trace(std::format("[Dynarec] {} block={:#010x} entry={:#010x} guest_slots={}", action,
+            block.start, static_cast<uint32_t>(block.start) + start * 4, end - start));
+    };
     if (use_function_part(block, source, range, false))
     {
-        g_params->log_trace(std::format("[Dynarec] entered part block={:#010x} entry={:#010x} guest_slots={}",
-            block.start, static_cast<uint32_t>(block.start) + start * 4, end - start));
+        log_existing("entered part");
         return;
     }
     auto part_ends = R4300::find_function_parts(source, block, start, end);
     if (reuse_fragment(block, compile_inputs(block, source, block.ranges.back(), part_ends.back())))
     {
-        g_params->log_trace(std::format("[Dynarec] reused block={:#010x} entry={:#010x} guest_slots={}", block.start,
-            static_cast<uint32_t>(block.start) + start * 4, end - start));
+        log_existing("reused");
         return;
     }
     compile_range(block, source, range, std::move(part_ends), false);

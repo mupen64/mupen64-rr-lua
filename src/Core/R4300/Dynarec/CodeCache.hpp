@@ -58,6 +58,18 @@ struct CompileSettings
     bool operator==(const CompileSettings &) const = default;
 };
 
+/** What the emitted code depends on besides the instructions. */
+struct CompileContext
+{
+    // Whether the page could continue in the following ones.
+    bool can_leave_page{};
+    // The page's code_end, which decides where branches go.
+    uintptr_t code_end{};
+    CompileSettings settings;
+
+    bool operator==(const CompileContext &) const = default;
+};
+
 /**
  * Everything that the code of a fragment depends on, other than its page. Compiling the same inputs again results in
  * the same code. Anything new that affects the emitted code has to be added here, or outdated code gets reused.
@@ -67,11 +79,7 @@ struct CompileInputs
     int32_t start{};
     int32_t end{};
     bool ends_block{};
-    // Whether the page could continue in the following ones.
-    bool can_leave_page{};
-    // The page's code_end, which decides where branches go.
-    uintptr_t code_end{};
-    CompileSettings settings;
+    CompileContext context;
     // The instructions, including the one behind the end, since that can be a delay slot.
     std::vector<int32_t> words;
 
