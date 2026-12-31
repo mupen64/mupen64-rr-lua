@@ -22,6 +22,7 @@
 #include <Alloc.hpp>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -65,18 +66,20 @@ struct PatchedJumpLink
     std::array<unsigned char, 5> original_bytes;
 };
 
-struct alignas(16) JumpCacheEntry
+struct alignas(16) JumpTableEntry
 {
     uint32_t guest_addr;
     uint32_t epoch;
     const unsigned char *target;
 };
-static_assert(sizeof(JumpCacheEntry) == 16);
-static_assert(offsetof(JumpCacheEntry, epoch) == 4);
-static_assert(offsetof(JumpCacheEntry, target) == 8);
+static_assert(sizeof(JumpTableEntry) == 16);
+static_assert(offsetof(JumpTableEntry, epoch) == 4);
+static_assert(offsetof(JumpTableEntry, target) == 8);
 
-constexpr uint32_t jump_cache_size = 4096;
-constexpr uint32_t jump_cache_offset_mask = (jump_cache_size - 1) << 4;
+// Has two entries for each hash, with the newer one first.
+using JumpTableBin = std::array<JumpTableEntry, 2>;
+static_assert(sizeof(JumpTableBin) == 32);
+constexpr size_t jump_table_size = 65536;
 
 struct ShadowReturn
 {
@@ -86,13 +89,15 @@ struct ShadowReturn
 static_assert(sizeof(ShadowReturn) == 16);
 constexpr uint32_t shadow_return_capacity = 32;
 
-struct JumpCache
+// Finds compiled code by its address.
+struct JumpTable
 {
+    // Entries from older epochs are outdated.
     uint32_t epoch{1};
-    JumpCacheEntry entries[jump_cache_size]{};
+    std::array<JumpTableBin, jump_table_size> bins{};
 };
 
-JumpCache g_jump_cache;
+JumpTable g_jump_table;
 
 enum class MemorySize
 {
@@ -394,18 +399,18 @@ static const MemoryHelpers &memory_helpers()
     return helpers;
 }
 
-void invalidate_jump_cache()
+void invalidate_jump_table()
 {
     // Entries hold native pointers into compiled blocks.
     g_codegeni.shadow_return_top = 0;
     for (const auto &link : g_codegeni.patched_links)
         std::memcpy(link.patch_addr, link.original_bytes.data(), link.original_bytes.size());
     g_codegeni.patched_links.clear();
-    if (++g_jump_cache.epoch == 0)
+    if (++g_jump_table.epoch == 0)
     {
-        std::memset(g_jump_cache.entries, 0, sizeof(g_jump_cache.entries));
+        g_jump_table.bins.fill({});
         clear_inline_caches();
-        g_jump_cache.epoch = 1;
+        g_jump_table.epoch = 1;
     }
 }
 
@@ -452,12 +457,13 @@ static bool can_cache_jump(uint32_t target)
 
 static void cache_jump(uint32_t target, const unsigned char *code)
 {
-    // Has to match emit_jump_cache_offset().
-    const auto offset = ((target << 2) ^ (target >> 10)) & jump_cache_offset_mask;
-    g_jump_cache.entries[offset / sizeof(JumpCacheEntry)] = {target, g_jump_cache.epoch, code};
+    // Has to match emit_find_bin().
+    auto &bin = g_jump_table.bins[((target >> 16) ^ target) & 0xFFFF];
+    bin[1] = bin[0];
+    bin[0] = {target, g_jump_table.epoch, code};
 }
 
-// Looks up a target that isn't in the jump cache.
+// Looks up a target that isn't in the jump table.
 static void resolve_jump_miss()
 {
     g_codegeni.request.resolved_target = nullptr;
@@ -1058,16 +1064,17 @@ static void emit_dispatch_interrupt_check()
     call_reg64(x86::rax);
 }
 
-static void emit_jump_cache_offset(const x86::Gp &dst_reg, const x86::Gp &scratch_reg)
+// Gets the bin of the jump table for the address in EBX.
+static void emit_find_bin(const x86::Gp &dst_reg)
 {
     auto &a = assembler();
-    // Map aligned guest PC in EBX to byte offset ((EBX << 2) ^ (EBX >> 10)) & 0xFFF0.
-    mov_reg32_reg32(dst_reg, x86::rbx);
-    a.shl(dst_reg.r32(), 2);
-    mov_reg32_reg32(scratch_reg, x86::rbx);
-    a.shr(scratch_reg.r32(), 10);
-    a.xor_(dst_reg.r32(), scratch_reg.r32());
-    a.and_(dst_reg.r32(), static_cast<int32_t>(jump_cache_offset_mask));
+    a.mov(dst_reg.r32(), x86::ebx);
+    a.shr(dst_reg.r32(), 16);
+    a.xor_(dst_reg.r32(), x86::ebx);
+    a.movzx(dst_reg.r32(), dst_reg.r16());
+    a.shl(dst_reg.r32(), std::countr_zero(sizeof(JumpTableBin)));
+    mov_reg64_imm64(x86::rcx, reinterpret_cast<uintptr_t>(g_jump_table.bins.data()));
+    a.add(dst_reg, x86::rcx);
 }
 
 static JumpDispatcher build_jump_dispatcher()
@@ -1088,24 +1095,29 @@ static JumpDispatcher build_jump_dispatcher()
     emit_dispatch_interrupt_check();
     const auto after_interrupt = current_code_length();
 
-    const auto entries_base = reinterpret_cast<uintptr_t>(g_jump_cache.entries);
-
     a.cmp(state_mem(&R4300::g_state.skip_jump, 4), 0);
     a.jne(fallback_entry);
 
-    // Fast path: probe the L2-resident direct-mapped jump cache.
-    // Page invalidations bump g_jump_cache.epoch (see dynarec_mem_invalidate / check_memory / init_blocks),
-    // so an epoch + guest_addr match avoids touching invalid_code[] on every hit.
+    // Invalidating pages starts a new epoch (see dynarec_mem_invalidate / check_memory / init_blocks), so entries with
+    // the current one don't need any other checks.
     const auto emit_probe = [&](const asmjit::Label &miss) {
-        emit_jump_cache_offset(x86::rax, x86::rcx);
-        mov_reg64_imm64(x86::r10, entries_base);
-        a.add(x86::r10, x86::rax);
-        a.cmp(x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, guest_addr)), 4), x86::ebx);
+        const auto second = code_label();
+        const auto found = code_label();
+        emit_find_bin(x86::rax);
+        a.mov(x86::edx, state_mem(&g_jump_table.epoch, 4));
+        // The address and the epoch get compared at once.
+        a.mov(x86::rcx, x86::rdx);
+        a.shl(x86::rcx, 32);
+        a.or_(x86::rcx, x86::rbx);
+        a.cmp(x86::ptr(x86::rax, 0, 8), x86::rcx);
+        a.short_().jne(second);
+        a.mov(x86::r10, x86::ptr(x86::rax, offsetof(JumpTableEntry, target), 8));
+        a.short_().jmp(found);
+        bind(second);
+        a.cmp(x86::ptr(x86::rax, sizeof(JumpTableEntry), 8), x86::rcx);
         a.short_().jne(miss);
-        a.mov(x86::edx, state_mem(&g_jump_cache.epoch, 4));
-        a.cmp(x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, epoch)), 4), x86::edx);
-        a.short_().jne(miss);
-        a.mov(x86::r10, x86::ptr(x86::r10, static_cast<int32_t>(offsetof(JumpCacheEntry, target)), 8));
+        a.mov(x86::r10, x86::ptr(x86::rax, sizeof(JumpTableEntry) + offsetof(JumpTableEntry, target), 8));
+        bind(found);
     };
     const auto emit_lookup = [&](void (*lookup)()) {
         a.mov(state_mem(&g_codegeni.request.target_addr, 4), x86::ebx);
@@ -1115,7 +1127,7 @@ static JumpDispatcher build_jump_dispatcher()
     emit_probe(cache_miss);
     a.jmp(fill_site);
 
-    // Cache miss path: full lookup + populate JumpCache for subsequent hits.
+    // Cache miss path: full lookup + add it to the jump table for subsequent hits.
     a.align(asmjit::AlignMode::kCode, 16);
     bind(cache_miss);
     const auto cache_miss_off = current_code_length();
@@ -1126,7 +1138,7 @@ static JumpDispatcher build_jump_dispatcher()
     a.mov(x86::r10, state_mem(&g_codegeni.request.resolved_target, 8));
     a.test(x86::r10, x86::r10);
     a.je(fallback_entry);
-    a.mov(x86::edx, state_mem(&g_jump_cache.epoch, 4));
+    a.mov(x86::edx, state_mem(&g_jump_table.epoch, 4));
     bind(fill_site);
     a.test(x86::r8, x86::r8);
     const auto skip_ic_fill = code_label();
@@ -1321,7 +1333,7 @@ void emit_register_jump(bool returns_via_ra)
     mov_reg64_imm64(x86::r8, reinterpret_cast<uintptr_t>(&ic));
     a.cmp(state_mem(&R4300::g_state.skip_jump, 4), 0);
     a.jne(ic_miss);
-    a.mov(x86::eax, state_mem(&g_jump_cache.epoch, 4));
+    a.mov(x86::eax, state_mem(&g_jump_table.epoch, 4));
     a.shl(x86::rax, 32);
     a.or_(x86::rax, x86::rbx);
     for (int32_t offset : {0, static_cast<int32_t>(sizeof(InlineJumpCacheEntry))})
@@ -1358,7 +1370,7 @@ static void emit_jump_out_to(uint32_t target)
     emit_check_interrupt_out(target);
 
     // Every invalidation of a fast-RDRAM page (write, DMA, block free/init, savestate load) calls
-    // invalidate_jump_cache(), which unpatches all direct links back to `call link`.
+    // invalidate_jump_table(), which unpatches all direct links back to `call link`.
     const auto link = code_label();
     a.call(link);
 

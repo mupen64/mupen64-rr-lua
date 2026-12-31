@@ -234,7 +234,7 @@ void start()
     g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
 
     g_rjumpi.stopped = false;
-    invalidate_jump_cache();
+    invalidate_jump_table();
 
     if (!g_rjumpi.enter) build_enter();
 

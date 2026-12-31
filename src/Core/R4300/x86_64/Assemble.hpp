@@ -51,7 +51,7 @@ constexpr asmjit::x86::CondCode negate(asmjit::x86::CondCode condition)
     return static_cast<asmjit::x86::CondCode>(static_cast<uint8_t>(condition) ^ 1);
 }
 
-void invalidate_jump_cache();
+void invalidate_jump_table();
 void emit_jump_cop1_unusable();
 void cmp_reg_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
 void mov_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);

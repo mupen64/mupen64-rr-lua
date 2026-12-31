@@ -112,7 +112,7 @@ void activate(CodeFragment &fragment, size_t range_index, bool restored)
     for (int32_t i = range.start; i < range.slot_end(); ++i) page.compiled.set(static_cast<size_t>(i));
     link_range(fragment, range, restored);
     // Cached targets can be older code for the same instructions.
-    invalidate_jump_cache();
+    invalidate_jump_table();
 }
 
 // Leaves the ranges of a fragment without any code.
@@ -145,7 +145,7 @@ void expire(size_t count)
         for (auto &jump : fragment.jumps)
             if (jump.into && jump.into->expiring) point_to_exit(fragment, jump);
     // Unlinks all jumps between pages, and forgets the other pointers into the code.
-    invalidate_jump_cache();
+    invalidate_jump_table();
     for (size_t i = 0; i < count; ++i) g_fragments.pop_front();
 }
 
@@ -293,7 +293,7 @@ void retire_fragments(R4300::precomp_block &page)
     page.ranges.clear();
     page.compiled.reset();
     page.redirected = false;
-    invalidate_jump_cache();
+    invalidate_jump_table();
 }
 
 // NOTE: This can run inside of the write fault handler, so it must not allocate.
@@ -325,7 +325,7 @@ size_t code_cache_capacity()
 
 void reset_code_cache(size_t size)
 {
-    invalidate_jump_cache();
+    invalidate_jump_table();
     for (auto &fragment : g_fragments)
     {
         if (fragment.page) forget_ranges(fragment);

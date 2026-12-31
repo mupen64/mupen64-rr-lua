@@ -58,7 +58,7 @@ bool handle_rdram_write_fault(uintptr_t fault_addr)
     const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
     R4300::invalidate_page((0x80000000u + page_offset) >> 12);
     R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
-    invalidate_jump_cache();
+    invalidate_jump_table();
     return true;
 }
 
@@ -396,7 +396,7 @@ void invalidate_rdram_page(uint32_t guest_addr)
         R4300::invalidate_page((0x80000000u + page_offset) >> 12);
         R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
     }
-    invalidate_jump_cache();
+    invalidate_jump_table();
 }
 
 void unprotect_all_rdram()
@@ -415,6 +415,6 @@ void unprotect_all_rdram()
 void free_blocks()
 {
     unprotect_all_rdram();
-    invalidate_jump_cache();
+    invalidate_jump_table();
 }
 } // namespace Core::Dynarec
