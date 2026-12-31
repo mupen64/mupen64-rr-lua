@@ -639,17 +639,17 @@ static const CodegenInternal::FusedMemRun *find_fused_mem_run(uint32_t addr)
     return nullptr;
 }
 
-void emit_interpret_run(const asmjit::Label &header, void (*function)())
+static void emit_interpret_run(const asmjit::Label &header)
 {
     auto &a = assembler();
     a.lea(x86::rcx, x86::ptr(header));
     a.mov(state_mem(&g_state.runtime.run, 8), x86::rcx);
-    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(function));
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(interpret_run));
     call_reg64(x86::rax);
     a.ud2();
 }
 
-void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uint32_t end_addr)
+static void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uint32_t end_addr)
 {
     auto &a = assembler();
     bind(label);
@@ -662,7 +662,6 @@ void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uint32_t e
 // Gets the 64-bit guest address in R8.
 static void emit_slow_address(const x86::Gp &base, int32_t disp)
 {
-    extend_source_for_slow_path(base);
     assembler().lea(x86::r8, x86::ptr(base.r64(), disp));
 }
 
@@ -703,7 +702,7 @@ static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const 
         write_back_registers_for_call();
         emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
         const auto header = code_label();
-        emit_interpret_run(header, interpret_run);
+        emit_interpret_run(header);
         emit_run_header(header, run.start_addr, run.end_addr);
     }
 }
@@ -947,7 +946,7 @@ void begin_coalesced_instruction(uint32_t addr)
         write_back_registers_for_call();
         emit_set_pc(addr);
         const auto header = code_label();
-        emit_interpret_run(header, interpret_run);
+        emit_interpret_run(header);
         emit_run_header(header, run.start_addr, run.end_addr);
     }
 }
@@ -991,7 +990,7 @@ void emit_coalesced_entry_stubs(const R4300::precomp_block &block, std::span<Reg
             entries[static_cast<size_t>(idx - g_fragment.start)] = {};
             g_fragment.code_offset(idx) = static_cast<uint32_t>(current_code_length());
             emit_set_pc(static_cast<uint32_t>(g_fragment.instruction(idx).addr));
-            emit_interpret_run(header, interpret_run);
+            emit_interpret_run(header);
         }
         emit_run_header(header, start_addr, end_addr);
     };
@@ -1561,13 +1560,13 @@ static void emit_equality_flags()
     else if (rs == R4300::g_state.reg || rt == R4300::g_state.reg)
     {
         const auto host = source_register(rs == R4300::g_state.reg ? rt : rs);
-        a.test(sized_operand(host), sized_operand(host));
+        a.test(host, host);
     }
     else
     {
         const auto lhs = source_register(rs);
         const auto rhs = source_register(rt);
-        a.cmp(sized_operand(lhs), sized_operand(rhs));
+        a.cmp(lhs, rhs);
     }
 }
 
@@ -2002,7 +2001,7 @@ static x86::CondCode emit_local_branch_flags(LocalBranchKind kind)
         }
         else
         {
-            const auto host = sized_operand(source_register(rs));
+            const auto host = source_register(rs);
             a.test(host, host);
         }
         if (kind == LtZero) return x86::CondCode::kSignedLT;
@@ -2194,14 +2193,14 @@ static void emit_add_imm32()
     const auto rt = result_register(result);
     if (!imm)
     {
-        emit_word_result(rt, rs);
+        a.movsxd(rt, rs.r32());
         return;
     }
     if (rt == rs)
         a.add(rt.r32(), static_cast<int32_t>(imm));
     else
         lea_reg32_reg32_imm32(rt, rs, imm);
-    emit_word_result(rt, rt);
+    a.movsxd(rt, rt.r32());
 }
 
 void emit_addi()
@@ -2228,7 +2227,7 @@ static void emit_slt_imm(x86::CondCode condition)
 
     const auto rs_reg = source_register(rs);
     const auto rt_reg = result_register(result);
-    cmp_reg_imm32(sized_operand(rs_reg), imm);
+    cmp_reg64_imm32(rs_reg, imm);
     set_reg32_cc(rt_reg, condition);
 }
 
@@ -2293,7 +2292,7 @@ static void emit_bitwise_imm(uint16_t imm, asmjit::InstId instruction)
     const auto src = source_register(rs);
     const auto rt = result_register(result);
     mov_reg64_reg64(rt, src);
-    if (imm) assembler().emit(instruction, sized_operand(rt), imm);
+    if (imm) assembler().emit(instruction, rt, imm);
 }
 
 void emit_ori()
@@ -2844,7 +2843,7 @@ static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand 
     if (is_64bit)
         mov_reg64_reg64(dst, x86::r10);
     else
-        emit_word_result(dst, x86::r10);
+        a.movsxd(dst, x86::r10d);
 }
 
 void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit)

@@ -169,66 +169,6 @@ void interpret_run()
         resume();
 }
 
-// Returns whether an instruction is a likely branch that skips its delay slot.
-static bool is_annulling(uint32_t word)
-{
-    R4300::precomp_instr instruction{};
-    const auto opcode = R4300::decode_instruction(instruction, word);
-    // Only valid for branches that have these operands.
-    const auto rs = [&] { return *instruction.f.i.rs; };
-    const auto rt = [&] { return *instruction.f.i.rt; };
-    const bool condition = R4300::g_state.FCR31 & 0x800000;
-
-    using enum R4300::InstructionOpcode;
-    switch (opcode)
-    {
-    case BEQL:
-        return rs() != rt();
-    case BNEL:
-        return rs() == rt();
-    case BLEZL:
-        return rs() > 0;
-    case BGTZL:
-        return rs() <= 0;
-    case BLTZL:
-    case BLTZALL:
-        return rs() >= 0;
-    case BGEZL:
-    case BGEZALL:
-        return rs() < 0;
-    case BC1FL:
-        return condition;
-    case BC1TL:
-        return !condition;
-    default:
-        return false;
-    }
-}
-
-void interpret_mismatch()
-{
-    const auto header = read_run_header(g_state.runtime.run);
-    g_state.runtime.block = header.block;
-    uint32_t word;
-    const auto offset = static_cast<uint32_t>(current_instruction().addr) - header.start_addr;
-    std::memcpy(&word, g_state.runtime.run + sizeof(header) + offset, sizeof(word));
-    // COMPAT: Compiled code counts everything in front of annulled branches, but not the branch and its delay slot. The
-    // interpreter counts either all or none of them.
-    if (is_annulling(word))
-    {
-        R4300::update_count();
-        R4300::g_state.last_addr = static_cast<uint32_t>(current_instruction().addr) + 8;
-    }
-    // Exceptions in the delay slot have to know that the branch is interpreted.
-    R4300::g_state.dynarec_interp = true;
-    interpret_at_pc();
-    R4300::g_state.dynarec_interp = false;
-    if (R4300::g_state.stop)
-        stop();
-    else
-        resume();
-}
-
 void run_interpreter_call()
 {
     const auto &call = g_state.runtime.interpreter_call;

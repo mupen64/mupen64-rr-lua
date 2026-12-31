@@ -90,7 +90,6 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Reworked how the dynamic recompiler stores its code: all of it is now in one 32 MB ring buffer that overwrites the oldest code, and decoded instructions are no longer kept in memory.
   - Code that has been invalidated gets used again if nothing it was compiled from has changed, which makes loading savestates faster.
   - Branches inside of a function keep values in registers, instead of writing them to memory and loading them again.
-  - Results of 32-bit instructions only get sign-extended to 64 bits when something needs the upper half.
   - Unaligned loads and stores (`LWL`, `LWR`, `SWL`, `SWR`), and 64-bit multiplications and divisions, get compiled instead of interpreted.
   - Memory that games map with the TLB gets accessed directly, like the rest of RDRAM.
   - Functions get compiled as a whole, even if they return in multiple places.

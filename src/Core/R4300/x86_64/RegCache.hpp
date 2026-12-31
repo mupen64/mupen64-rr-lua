@@ -32,23 +32,13 @@ void finish_operands();
  */
 void commit_results();
 
-// Every loaded GPR, HI and LO holds its architectural 64-bit value, except for words whose upper half can contain
-// anything (see RegisterMap::narrow). Instructions only get those as inputs if describe_operands() says that they don't
-// need the upper half.
+// Every loaded GPR, HI and LO holds its architectural 64-bit value, so word results have to be extended.
 asmjit::x86::Gp source_register(const int64_t *addr);
 asmjit::x86::Gp result_register(const int64_t *addr);
 asmjit::x86::Gp result_register(GuestValue value);
-/** Gets the part of an input that has to be used if all of its bits matter: just the lower half if it's a word. */
-asmjit::x86::Gp sized_operand(const asmjit::x86::Gp &source);
-/** Writes a word to the current instruction's result, and only sign-extends it if necessary. */
-void emit_word_result(const asmjit::x86::Gp &result, const asmjit::x86::Gp &source);
-/** Sign-extends an input in a slow path, unless that has already happened. */
-void extend_source_for_slow_path(const asmjit::x86::Gp &source);
 asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
 asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
 
-/** Jumps to a label if one of the current registers in some slots isn't a word. Clobbers R8. */
-void emit_word_checks(uint32_t slots, const asmjit::Label &mismatch);
 /** Loads all registers of a map from the CPU state. */
 void emit_register_loads(const RegisterMap &registers);
 /** Turns the registers at a branch into the ones that its target expects. */

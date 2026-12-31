@@ -20,9 +20,4 @@ namespace Core::Dynarec
 void fold_constants(Fragment &fragment);
 /** Finds out which GPRs, HI and LO can still be observed, and drops instructions that only write to other ones. */
 void remove_dead_writes(Fragment &fragment);
-/**
- * Finds the registers that only hold sign-extended words, so that instructions can leave out the sign extension until
- * something needs the upper half. Has to run after the registers have been allocated.
- */
-void track_words(Fragment &fragment);
 } // namespace Core::Dynarec

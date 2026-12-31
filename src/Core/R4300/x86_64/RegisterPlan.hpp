@@ -65,11 +65,6 @@ struct RegisterMap
     std::array<GuestValue, register_slot_count> values;
     // Slots whose value hasn't been written back to the CPU state.
     uint32_t dirty{};
-    // Slots whose value is known to be a sign-extended 32-bit word.
-    uint32_t words{};
-    // Slots of words whose upper half hasn't been sign-extended yet, and can contain anything. All of them are dirty,
-    // since writing them back extends them.
-    uint32_t narrow{};
     // Whether the previous instruction already made sure that COP1 is usable.
     bool cop1_checked{};
 
@@ -78,34 +73,11 @@ struct RegisterMap
     [[nodiscard]] int32_t find(GuestValue value) const;
     /** Gets the slots that hold the same value in both maps. */
     [[nodiscard]] uint32_t matching(const RegisterMap &other) const;
-    /** Returns whether everything that a target expects to be a word is known to be one. */
-    [[nodiscard]] bool has_words_for(const RegisterMap &target) const;
     /** Gets the map after writing everything back. */
     [[nodiscard]] RegisterMap cleaned() const;
     [[nodiscard]] bool empty() const;
     void set(int32_t slot, GuestValue value, bool is_dirty);
     void keep(uint32_t slots);
-};
-
-/** Which bits of a register an instruction depends on. */
-enum class WordUse : uint8_t
-{
-    Full,
-    // Only the lower half, no matter what the upper one is.
-    Low,
-    // Only the lower half if all inputs are known to be words.
-    Word,
-};
-
-enum class WordResult : uint8_t
-{
-    Unknown,
-    // A word that always gets sign-extended.
-    Extended,
-    // A word that only has to be sign-extended once something needs the upper half.
-    Word,
-    // Like Word if all inputs are known to be words.
-    SameAsInputs,
 };
 
 /** What the code that gets emitted for an instruction does with the guest registers. */
@@ -118,10 +90,6 @@ struct Operands
     bool cop1{};
     // Whether the instruction can neither raise an exception nor leave the block.
     bool transparent{};
-    std::array<WordUse, 2> uses{};
-    WordResult result{};
-    // Whether the instruction just copies the lower half of its only input.
-    bool moves_word{};
 };
 
 enum class BranchType : uint8_t
@@ -160,10 +128,6 @@ struct InstructionPlan
     RegisterMap active;
     RegisterMap exit;
     std::array<int8_t, 2> write_slots{-1, -1};
-    // Whether the emitted code relies on the inputs being words.
-    bool uses_words{};
-    // The slots in `entry` that later code relies on being words. Entering the fragment here has to check that.
-    uint32_t words_needed{};
 
     // The instructions that start with the registers from `exit`, or -1.
     int32_t next{-1};

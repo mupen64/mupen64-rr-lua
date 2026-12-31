@@ -44,12 +44,12 @@ static void emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = fa
     const uint8_t sa = g_recomp.dst->f.r.sa & 31;
     if (!sa)
     {
-        emit_word_result(rd, rt);
+        a.movsxd(rd, rt.r32());
         return;
     }
     mov_reg32_reg32(rd, rt);
     a.emit(shift, rd.r32(), sa);
-    if (!always_non_negative) emit_word_result(rd, rd);
+    if (!always_non_negative) a.movsxd(rd, rd.r32());
 }
 
 void emit_sll()
@@ -78,13 +78,13 @@ void emit_sra()
     const uint8_t sa = g_recomp.dst->f.r.sa & 31;
     if (!sa)
     {
-        emit_word_result(rd, rt);
+        a.movsxd(rd, rt.r32());
         return;
     }
     // VR4300 SRA shifts the full 64-bit source before sign-extending bit 31.
     mov_reg64_reg64(x86::r8, rt);
-    a.sar(sized_operand(x86::r8), sa);
-    emit_word_result(rd, x86::r8);
+    a.sar(x86::r8, sa);
+    a.movsxd(rd, x86::r8d);
 }
 
 // Shifts R8 by a guest register.
@@ -104,7 +104,7 @@ static void emit_shift_var(asmjit::InstId shift, const x86::Gp &value)
 static void emit_shift_var32(asmjit::InstId shift)
 {
     emit_shift_var(shift, x86::r8d);
-    emit_word_result(result_register(g_recomp.dst->f.r.rd), x86::r8);
+    assembler().movsxd(result_register(g_recomp.dst->f.r.rd), x86::r8d);
 }
 
 static void emit_shift_var64(asmjit::InstId shift)
@@ -133,9 +133,9 @@ void emit_srav()
     a.mov(x86::r9, x86::rcx);
     mov_reg32_reg32(x86::rcx, rs);
     a.and_(x86::ecx, 0x1F);
-    a.sar(sized_operand(x86::r8), x86::cl);
+    a.sar(x86::r8, x86::cl);
     a.mov(x86::rcx, x86::r9);
-    emit_word_result(result_register(g_recomp.dst->f.r.rd), x86::r8);
+    a.movsxd(result_register(g_recomp.dst->f.r.rd), x86::r8d);
 }
 
 void emit_jr()
@@ -382,7 +382,7 @@ static void emit_add32()
         else
         {
             const auto input = source_register(source);
-            emit_word_result(result_register(result), input);
+            a.movsxd(result_register(result), input.r32());
         }
         return;
     }
@@ -396,7 +396,7 @@ static void emit_add32()
         a.add(rd.r32(), left.r32());
     else
         a.lea(rd.r32(), x86::ptr(left, right));
-    emit_word_result(rd, rd);
+    a.movsxd(rd, rd.r32());
 }
 
 void emit_add()
@@ -426,7 +426,7 @@ static void emit_sub32()
     if (rt == R4300::g_state.reg)
     {
         const auto left = source_register(rs);
-        emit_word_result(result_register(result), left);
+        a.movsxd(result_register(result), left.r32());
         return;
     }
 
@@ -436,7 +436,7 @@ static void emit_sub32()
         const auto rd = result_register(result);
         mov_reg32_reg32(rd, right);
         a.neg(rd.r32());
-        emit_word_result(rd, rd);
+        a.movsxd(rd, rd.r32());
         return;
     }
 
@@ -445,7 +445,7 @@ static void emit_sub32()
     const x86::Gp output = rd == right ? x86::Gp(x86::r10) : rd;
     mov_reg32_reg32(output, left);
     a.sub(output.r32(), right.r32());
-    emit_word_result(rd, output);
+    a.movsxd(rd, output.r32());
 }
 
 enum class Alu64
@@ -509,7 +509,7 @@ template <Alu64 op> static void gen_alu64(asmjit::InstId instruction)
     else
     {
         mov_reg64_reg64(rd, rs);
-        a.emit(instruction, sized_operand(rd), sized_operand(rt));
+        a.emit(instruction, rd, rt);
     }
     if constexpr (op == Alu64::Nor) a.not_(rd);
 }
@@ -567,7 +567,7 @@ static void emit_slt_reg(x86::CondCode condition)
         }
         const auto rs_reg = source_register(rs);
         const auto rd_reg = result_register(result);
-        a.test(sized_operand(rs_reg), sized_operand(rs_reg));
+        a.test(rs_reg, rs_reg);
         set_reg32_cc(rd_reg, x86::CondCode::kSignedLT);
         return;
     }
@@ -575,7 +575,7 @@ static void emit_slt_reg(x86::CondCode condition)
     {
         const auto rt_reg = source_register(rt);
         const auto rd_reg = result_register(result);
-        a.test(sized_operand(rt_reg), sized_operand(rt_reg));
+        a.test(rt_reg, rt_reg);
         set_reg32_cc(
             rd_reg, condition == x86::CondCode::kSignedLT ? x86::CondCode::kSignedGT : x86::CondCode::kNotEqual);
         return;
@@ -584,7 +584,7 @@ static void emit_slt_reg(x86::CondCode condition)
     const auto rs_reg = source_register(rs);
     const auto rt_reg = source_register(rt);
     const auto rd_reg = result_register(result);
-    a.cmp(sized_operand(rs_reg), sized_operand(rt_reg));
+    a.cmp(rs_reg, rt_reg);
     set_reg32_cc(rd_reg, condition);
 }
 

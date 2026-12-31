@@ -126,9 +126,7 @@ void emit_local_jumps(std::vector<JumpPatch> &patches)
         uint32_t direct = 0;
         const auto index = start + static_cast<int32_t>((jump.addr - g_fragment.instruction(start).addr) / 4);
         const auto *const target = can_keep_registers(g_fragment, index) ? &g_fragment.plan(index).entry : nullptr;
-        // Branches with another jump in their delay slot aren't a part of the plan, so their target might rely on words
-        // that they don't have. Entering it from outside checks that.
-        if (target && jump.registers.has_words_for(*target))
+        if (target)
         {
             auto registers = jump.registers;
             direct = static_cast<uint32_t>(current_code_length());
@@ -182,11 +180,7 @@ void emit_jump_exits(R4300::precomp_block &block)
 // Emits the code for entering the fragment at each instruction, which loads the registers that the instruction expects.
 std::vector<uint32_t> emit_entry_points(std::span<const RegisterMap> entries, std::vector<JumpPatch> &patches)
 {
-    auto &a = assembler();
-    const auto run_header = code_label();
-    const auto interpret = code_label();
     std::vector<uint32_t> result;
-    std::vector<std::pair<uint32_t, asmjit::Label>> mismatches;
     for (size_t i = 0; i < entries.size(); ++i)
     {
         const auto index = g_fragment.start + static_cast<int32_t>(i);
@@ -200,24 +194,8 @@ std::vector<uint32_t> emit_entry_points(std::span<const RegisterMap> entries, st
         result.push_back(static_cast<uint32_t>(current_code_length()));
         if (registers.cop1_checked) emit_cop1_entry_check(addr);
         emit_register_loads(registers);
-        if (const auto words = g_fragment.plan(index).words_needed)
-            emit_word_checks(words, mismatches.emplace_back(addr, code_label()).second);
         patches.push_back({emit_patchable_jump(Inst::kIdJmp), g_fragment.code_offset(index)});
     }
-    if (mismatches.empty()) return result;
-
-    // The interpreter runs instructions whose code relies on words if the registers turn out to hold something else.
-    for (const auto &[addr, label] : mismatches)
-    {
-        bind(label);
-        emit_set_pc(addr);
-        a.jmp(interpret);
-    }
-    bind(interpret);
-    emit_interpret_run(run_header, interpret_mismatch);
-    // Includes the delay slot of the last instruction.
-    const auto start_addr = static_cast<uint32_t>(g_fragment.instruction(g_fragment.start).addr);
-    emit_run_header(run_header, start_addr, start_addr + (g_fragment.end - g_fragment.start + 1) * 4);
     return result;
 }
 
@@ -358,7 +336,7 @@ x86::Mem indexed_mem(uintptr_t addr, const x86::Gp &index, uint32_t size, uint32
     return x86::ptr(scratch, 0, size);
 }
 
-void cmp_reg_imm32(const x86::Gp &reg, int32_t imm32)
+void cmp_reg64_imm32(const x86::Gp &reg, int32_t imm32)
 {
     auto &a = assembler();
     if (imm32 == 0)

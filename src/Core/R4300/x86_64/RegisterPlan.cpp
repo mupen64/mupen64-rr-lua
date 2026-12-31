@@ -458,18 +458,6 @@ uint32_t RegisterMap::matching(const RegisterMap &other) const
     return result;
 }
 
-bool RegisterMap::has_words_for(const RegisterMap &target) const
-{
-    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
-    {
-        // $zero always is one.
-        if (!(target.words & slot_bit(slot)) || target.values[slot] == 0) continue;
-        const auto source = find(target.values[slot]);
-        if (source < 0 || !(words & slot_bit(source))) return false;
-    }
-    return true;
-}
-
 RegisterMap RegisterMap::cleaned() const
 {
     RegisterMap result;
@@ -560,7 +548,7 @@ static void describe_instructions(Fragment &fragment, std::span<const R4300::Ins
 void plan_fragment(Fragment &fragment, std::span<const R4300::InstructionOpcode> opcodes)
 {
     describe_instructions(fragment, opcodes);
-    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers, track_words};
+    constexpr std::array passes{fold_constants, remove_dead_writes, allocate_registers};
     for (const auto pass : passes) pass(fragment);
 }
 

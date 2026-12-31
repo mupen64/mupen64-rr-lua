@@ -53,7 +53,7 @@ constexpr asmjit::x86::CondCode negate(asmjit::x86::CondCode condition)
 
 void invalidate_jump_table();
 void emit_jump_cop1_unusable();
-void cmp_reg_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
+void cmp_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
 void mov_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
 void mov_reg64_reg64(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
 
@@ -72,9 +72,6 @@ void mov_m64_imm64(void *_m64, uintptr_t imm64);
 void emit_set_pc(uint32_t addr);
 void emit_set_pc(const asmjit::x86::Gp &addr);
 void jmp(uint32_t mi_addr);
-/** Emits a call that hands the instructions behind a header over to the interpreter. PC has to be set already. */
-void emit_interpret_run(const asmjit::Label &header, void (*function)());
-void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uint32_t end_addr);
 /**
  * Emits a jump inside of the page that keeps the current registers, which don't have to be written back. If `is_loop`
  * is set, it stays in the fragment even if that's outdated, and can_keep_registers() has to be true for its target.
