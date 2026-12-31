@@ -240,6 +240,7 @@ static void json_read_file(json &j)
     FRONTEND_VALUE(multi_frame_advance_count)
     FRONTEND_VALUE(silent_mode_dialog_choices)
     FRONTEND_VALUE(dont_ask_again_dialog_choices)
+    FRONTEND_VALUE(silenced_notifications)
     remove_session_dialog_choices(g_config.dont_ask_again_dialog_choices);
     FRONTEND_VALUE(trusted_lua_paths)
     FRONTEND_VALUE(lua_paths)
@@ -340,6 +341,7 @@ static void json_write_file(json &j)
     FRONTEND_VALUE(seeker_value)
     FRONTEND_VALUE(multi_frame_advance_count)
     FRONTEND_VALUE(silent_mode_dialog_choices)
+    FRONTEND_VALUE(silenced_notifications)
     FRONTEND_VALUE(trusted_lua_paths)
     FRONTEND_VALUE(lua_paths)
     FRONTEND_VALUE(hotkeys)
@@ -383,6 +385,11 @@ static void config_patch(Config &cfg)
         // something's malformed, fuck off and use default values
         cfg.rombrowser_column_widths = AppConfig::default_config().rombrowser_column_widths;
     }
+
+#ifndef MUPEN64RR_ENABLE_DYNAREC
+    // The config can come from a build that has the dynamic recompiler.
+    if (cfg.core.core_type == 1) cfg.core.core_type = 0;
+#endif
 
     // Causes too many issues
     if (cfg.core.seek_savestate_interval == 1)

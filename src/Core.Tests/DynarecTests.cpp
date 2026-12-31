@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#if defined(MUPEN64RR_ENABLE_DYNAREC) && (defined(_M_X64) || defined(__x86_64__))
+#ifdef MUPEN64RR_ENABLE_DYNAREC
 
 #include "Common.hpp"
 #include "Core/API.hpp"
@@ -21,12 +21,14 @@
 #include <Core/R4300/Precomp.hpp>
 #include <Core/R4300/R4300.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <random>
 #include <vector>
 
 namespace
@@ -77,6 +79,10 @@ constexpr uint32_t SLLV(uint8_t rd, uint8_t rt, uint8_t rs)
 constexpr uint32_t JR(uint8_t rs)
 {
     return mips_r(0, rs, 0, 0, 0, 0x08);
+}
+constexpr uint32_t J(uint32_t target)
+{
+    return (0x02u << 26) | ((target >> 2) & 0x03FFFFFF);
 }
 constexpr uint32_t JALR(uint8_t rd, uint8_t rs)
 {
@@ -451,7 +457,6 @@ constexpr uint32_t kHaltPage = 0xBF00u;
 
 struct CpuSnapshot
 {
-    std::vector<int64_t *> wrapper_inputs;
     std::array<int64_t, 32> reg{};
     int64_t hi{};
     int64_t lo{};
@@ -476,12 +481,30 @@ enum class ExecEngine
     Dynarec,
 };
 
+// Finds the code of an instruction, skipping the wrapper that loads its registers if there's one. Wrappers end with a
+// jump back to that code, and are followed by either the next one or the end of the code.
+uint32_t find_body(const Core::R4300::precomp_block &block, uint32_t index)
+{
+    constexpr uint32_t jump_size = 5;
+    const uint32_t entry = block.entry_points[index];
+    uint32_t end = block.code_length;
+    for (int32_t i = 0; i < block.entry_point_count; ++i)
+        if (block.entry_points[i] > entry) end = std::min(end, block.entry_points[i]);
+    if (end < entry + jump_size || block.code[end - jump_size] != 0xE9) return entry;
+    int32_t displacement;
+    std::memcpy(&displacement, block.code + end - sizeof(displacement), sizeof(displacement));
+    const auto target = end + static_cast<uint32_t>(displacement);
+    return target < entry ? target : entry;
+}
+
 struct DynarecTestConfig
 {
     uint32_t inspect_wrapper_at{};
     uint32_t capture_code_at{};
     bool fast_memory = true;
     bool float_exception_emulation = false;
+    bool c_eq_s_nan_accurate = true;
+    bool wii_vc_emulation = false;
     bool check_pure_interp = true;
     bool check_count_vs_interp = true;
     uint32_t rdram_check_base = 0x00010000u;
@@ -516,7 +539,6 @@ struct CoreTestEnv
         cfg = {};
         cfg.is_compiled_jump_enabled = 1;
         cfg.float_exception_emulation = 0;
-        cfg.wii_vc_emulation = 0;
         params = {};
         params.cfg = &cfg;
         params.log_trace = [](std::string_view) {};
@@ -542,6 +564,8 @@ struct CoreTestEnv
         const std::vector<ProgramPlacement> &sections, const DynarecTestConfig &tcfg, ExecEngine engine)
     {
         cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
+        cfg.c_eq_s_nan_accurate = tcfg.c_eq_s_nan_accurate ? 1 : 0;
+        cfg.wii_vc_emulation = tcfg.wii_vc_emulation ? 1 : 0;
         cfg.is_compiled_jump_enabled = 1;
 
         Core::R4300::free_blocks();
@@ -611,24 +635,28 @@ struct CoreTestEnv
             Core::R4300::init_blocks();
             Core::R4300::g_state.last_addr = 0xa4000040;
             Core::Dynarec::start();
+            for (const auto &sec : sections)
+            {
+                // Decoded instructions only exist while compiling or interpreting them.
+                const auto *block = Core::R4300::g_state.blocks[sec.addr >> 12];
+                REQUIRE((!block || !block->block));
+            }
             if (tcfg.inspect_wrapper_at)
             {
                 auto *block = Core::R4300::g_state.blocks[tcfg.inspect_wrapper_at >> 12];
                 REQUIRE(block);
-                const auto &info = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].reg_cache_infos;
-                REQUIRE(info.need_map);
-                for (auto *input : info.needed_registers)
-                    if (input) snap.wrapper_inputs.push_back(input);
+                const auto index = (tcfg.inspect_wrapper_at & 0xFFF) / 4;
+                REQUIRE(find_body(*block, index) != block->entry_points[index]);
             }
             if (tcfg.capture_code_at)
             {
                 auto *block = Core::R4300::g_state.blocks[tcfg.capture_code_at >> 12];
                 REQUIRE(block);
-                const auto offset = block->block[(tcfg.capture_code_at & 0xFFF) / 4].local_addr;
-                const auto end = block->block[((tcfg.capture_code_at & 0xFFF) + 8) / 4].local_addr;
+                const auto offset = find_body(*block, (tcfg.capture_code_at & 0xFFF) / 4);
+                const auto end = find_body(*block, ((tcfg.capture_code_at & 0xFFF) + 8) / 4);
                 if (tcfg.inspect_wrapper_at)
                 {
-                    const auto body = block->block[(tcfg.inspect_wrapper_at & 0xFFF) / 4].local_addr;
+                    const auto body = find_body(*block, (tcfg.inspect_wrapper_at & 0xFFF) / 4);
                     snap.wrapper_body_offset = static_cast<int32_t>(body) - static_cast<int32_t>(offset);
                 }
                 REQUIRE(offset < end);
@@ -712,7 +740,7 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     CoreTestEnv env;
     DynarecTestConfig cfg;
     std::vector<uint32_t> code;
-    constexpr uint8_t count = Core::R4300::reg_cache_struct::register_count;
+    constexpr uint8_t count = 9;
     for (uint8_t r = 1; r <= count; ++r)
     {
         cfg.initial_reg[r] = (int64_t{r} << 48) | 0xFFFF'FFF0;
@@ -730,11 +758,6 @@ TEST_CASE("x64 dynarec restores nine full GPRs on a loop back edge", "[dynarec][
     const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
     const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
     CoreTestEnv::check_snapshots(dyna, ref, true);
-    for (uint8_t r = 1; r <= count; ++r)
-    {
-        CAPTURE(r);
-        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[r]) == 1);
-    }
 }
 
 TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", "[dynarec][gpr][loop]")
@@ -769,9 +792,8 @@ TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", 
         CoreTestEnv::check_snapshots(dyna, ref, !likely);
         // Existing dynarec timing ends an annulled likely branch at the branch PC, not PC + 8.
         if (likely) CHECK(dyna.count + 4 == ref.count);
-        CHECK(std::count(dyna.wrapper_inputs.begin(), dyna.wrapper_inputs.end(), &Core::R4300::g_state.reg[8]) == 1);
 
-        // A direct JE/JMP rel32 must reach the mapped body, bypassing its external reload stub.
+        // A direct JE/JMP must reach the mapped body, bypassing its external reload stub.
         const auto &bytes = dyna.code_from_capture;
         bool direct = false;
         for (size_t i = 0; i + 5 <= bytes.size(); ++i)
@@ -782,6 +804,9 @@ TEST_CASE("x64 dynarec preserves compatible GPR values across a hot loop edge", 
                 std::memcpy(&rel, bytes.data() + i + 2, sizeof(rel));
                 direct |= static_cast<int64_t>(i + 6) + rel == dyna.wrapper_body_offset;
             }
+            // JE/JMP rel8
+            if (bytes[i] == 0x74 || bytes[i] == 0xEB)
+                direct |= static_cast<int64_t>(i + 2) + static_cast<int8_t>(bytes[i + 1]) == dyna.wrapper_body_offset;
             if (bytes[i] == 0xE9)
             {
                 int32_t rel;
@@ -1600,6 +1625,270 @@ TEST_CASE("x64 dynarec matches interpreter on COP1 arithmetic, converts, compare
     }
 }
 
+TEST_CASE("TLB miss in a delay slot ignores an earlier pure interpreter session", "[dynarec][tlb]")
+{
+    constexpr uint32_t stale_addr = 0x80002000u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    std::vector<uint32_t> code = {
+        ADDIU(8, 0, 1),
+        BEQ(0, 0, 2),
+        LW(9, 0x4000, 0), // not mapped
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> refill_handler = {ADDIU(10, 0, 2)};
+    append_halt(refill_handler, 0x80000000u);
+    std::vector<uint32_t> stale_code = {ADDIU(11, 0, 3)};
+    append_halt(stale_code, stale_addr);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine));
+    Core::PureInterp::g_state.address = stale_addr;
+    const auto result =
+        env.run_once({{kEntryAddr, code}, {0x80000000u, refill_handler}, {stale_addr, stale_code}}, tcfg, engine);
+    CHECK(result.reg[8] == 1);
+    CHECK(result.reg[10] == 2);
+    CHECK(result.reg[11] == 0);
+}
+
+TEST_CASE("TLB miss in a delay slot on the page after the branch", "[dynarec][tlb]")
+{
+    constexpr auto MTC0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+    constexpr uint32_t TLBWI = 0x42000002;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    // Maps 0x10000-0x11FFF to 0x80020000-0x80021FFF.
+    std::vector<uint32_t> code = {
+        ADDIU(8, 0, 5),
+        MTC0(8, 0), // Index
+        ADDIU(8, 0, (0x20 << 6) | 7),
+        MTC0(8, 2), // EntryLo0
+        ADDIU(8, 0, (0x21 << 6) | 7),
+        MTC0(8, 3), // EntryLo1
+        MTC0(0, 5), // PageMask
+        LUI(8, 0x0001),
+        MTC0(8, 10), // EntryHi
+        TLBWI,
+        ORI(8, 8, 0x0FFC),
+        JR(8),
+        NOP(),
+    };
+    const std::vector<uint32_t> branch = {
+        BEQ(0, 0, 4),
+        LW(9, 0x4000, 0), // not mapped
+        ADDIU(11, 0, 3),
+        NOP(),
+    };
+    std::vector<uint32_t> refill_handler = {ADDIU(10, 0, 2)};
+    append_halt(refill_handler, 0x80000000u);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine));
+    const auto result =
+        env.run_once({{kEntryAddr, code}, {0x80020FFCu, branch}, {0x80000000u, refill_handler}}, tcfg, engine);
+    CHECK(result.reg[10] == 2);
+    CHECK(result.reg[11] == 0);
+}
+
+TEST_CASE("Uncached stores overwrite code that already ran from cached addresses", "[dynarec]")
+{
+    constexpr uint32_t function_addr = 0x80002000u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const std::vector<uint32_t> function = {
+        JR(31),
+        ADDIU(9, 9, 1),
+    };
+    const uint32_t replacement = ADDIU(9, 9, 0x100);
+    std::vector<uint32_t> code = {
+        LUI(16, function_addr >> 16),
+        ORI(16, 16, function_addr & 0xFFFF),
+        LUI(17, (function_addr | 0x20000000u) >> 16),
+        ORI(17, 17, function_addr & 0xFFFF),
+        LUI(8, replacement >> 16),
+        ORI(8, 8, replacement & 0xFFFF),
+        JALR(31, 16),
+        NOP(),
+        SW(8, 4, 17),
+        JALR(31, 16),
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine));
+    const auto result = env.run_once({{kEntryAddr, code}, {function_addr, function}}, tcfg, engine);
+    CHECK(result.reg[9] == 0x101);
+}
+
+TEST_CASE("ERET in a delay slot takes precedence over the branch", "[dynarec]")
+{
+    constexpr auto MTC0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+    constexpr uint32_t ERET = 0x42000018;
+    constexpr uint32_t return_addr = 0x80002000u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const bool likely = GENERATE(false, true);
+    std::vector<uint32_t> code = {
+        LUI(8, return_addr >> 16),
+        ORI(8, 8, return_addr & 0xFFFF),
+        MTC0(8, 14), // EPC
+        likely ? BEQL(0, 0, 2) : BEQ(0, 0, 2),
+        ERET,
+        NOP(),
+        ADDIU(9, 0, 1),
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> returned = {ADDIU(10, 10, 2)};
+    append_halt(returned, return_addr);
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    CAPTURE(static_cast<int>(engine), likely);
+    const auto result = env.run_once({{kEntryAddr, code}, {return_addr, returned}}, tcfg, engine);
+    CHECK(result.reg[9] == 0);
+    CHECK(result.reg[10] == 2);
+}
+
+TEST_CASE("Cached interpreter follows a jump in the delay slot of another jump", "[dynarec]")
+{
+    constexpr uint32_t outer_target = kEntryAddr + 0x400;
+    constexpr uint32_t inner_target = 0x80002800u;
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const uint32_t outer = GENERATE(J(outer_target), JR(8));
+    const std::vector<uint32_t> code = {
+        LUI(8, outer_target >> 16),
+        ORI(8, 8, outer_target & 0xFFFF),
+        outer,
+        J(inner_target),
+        NOP(),
+    };
+    std::vector<uint32_t> wrong = {ADDIU(9, 9, 0x100)};
+    append_halt(wrong, outer_target);
+    std::vector<uint32_t> right = {ADDIU(9, 9, 1)};
+    append_halt(right, inner_target);
+
+    CAPTURE(outer);
+    const auto result = env.run_once(
+        {{kEntryAddr, code}, {outer_target, wrong}, {inner_target, right}}, tcfg, ExecEngine::CachedInterp);
+    CHECK(result.reg[9] == 1);
+}
+
+TEST_CASE("signaling float comparisons with a NaN jump to the exception handler", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.float_exception_emulation = true;
+    tcfg.initial_data = {{0x80010000u, {0x7FBFFFFFu, 0, 0x7FF7FFFFu, 0xFFFFFFFFu}}}; // float NaN, double NaN
+
+    const auto engine = GENERATE(ExecEngine::CachedInterp, ExecEngine::PureInterp, ExecEngine::Dynarec);
+    const uint8_t fmt = GENERATE(uint8_t{FMT_S}, uint8_t{FMT_D});
+    const uint8_t condition = GENERATE(range(uint8_t{8}, uint8_t{16}));
+    CAPTURE(static_cast<int>(engine), fmt, condition);
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        fmt == FMT_S ? LWC1(2, 0, 16) : LDC1(2, 8, 16),
+        FP_CMP(fmt, 2, 2, condition),
+        ADDIU(8, 0, 1),
+    };
+    append_halt(code, kEntryAddr);
+    // The first instruction of the handler must not be skipped.
+    std::vector<uint32_t> handler = {ADDIU(9, 0, 2), ADDIU(10, 0, 3)};
+    append_halt(handler, 0x80000180u);
+
+    const auto result = env.run_once({{kEntryAddr, code}, {0x80000180u, handler}}, tcfg, engine);
+    CHECK(result.reg[8] == 0);
+    CHECK(result.reg[9] == 2);
+    CHECK(result.reg[10] == 3);
+}
+
+TEST_CASE("x64 dynarec follows the C.EQ.S NaN accuracy option", "[dynarec]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.c_eq_s_nan_accurate = GENERATE(true, false);
+    CAPTURE(tcfg.c_eq_s_nan_accurate);
+    tcfg.initial_data = {{0x80010000u, {0x7FBFFFFFu, 0x3F800000u, 0x40000000u}}}; // NaN, 1.0, 2.0
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        LWC1(0, 0, 16),
+        LWC1(2, 4, 16),
+        LWC1(4, 8, 16),
+    };
+    // Stores the condition bit of each comparison in its own register. Every comparison runs with the condition bit
+    // both set and clear beforehand, so that a result left over from the previous comparison is noticed.
+    const auto compare = [&code](uint8_t fs, uint8_t ft, uint8_t result_reg) {
+        code.push_back(FP_CMP(FMT_S, fs, ft, 0x02)); // C.EQ.S
+        code.push_back(CFC1(result_reg, 31));
+    };
+    compare(2, 2, 8); // 1.0 == 1.0, sets the condition bit
+    compare(0, 0, 9); // NaN == NaN
+    compare(2, 2, 24);
+    compare(0, 2, 10); // NaN == 1.0
+    compare(2, 4, 11); // 1.0 == 2.0, clears the condition bit
+    compare(0, 0, 12);
+    compare(2, 4, 25);
+    compare(2, 0, 13); // 1.0 == NaN
+    append_halt(code, kEntryAddr);
+
+    const auto dyna = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
+    const auto condition = [&dyna](size_t reg) { return (dyna.reg[reg] & 0x800000) != 0; };
+    CHECK(condition(8));
+    CHECK(condition(24));
+    CHECK_FALSE(condition(11));
+    CHECK_FALSE(condition(25));
+    for (const size_t reg : {9, 10, 12, 13})
+    {
+        INFO("GPR $" << reg);
+        CHECK(condition(reg) == !tcfg.c_eq_s_nan_accurate);
+    }
+
+    // The interpreters are always accurate.
+    if (tcfg.c_eq_s_nan_accurate) env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("CVT.S.D truncates with Wii VC emulation and keeps the rounding mode", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.wii_vc_emulation = GENERATE(true, false);
+    tcfg.float_exception_emulation = GENERATE(false, true);
+    const uint16_t rounding_mode = GENERATE(0, 1, 2, 3);
+    CAPTURE(tcfg.wii_vc_emulation, tcfg.float_exception_emulation, rounding_mode);
+    // 1/3 and -1/3 as doubles, then 1.0f and a value that's too small to be added to it exactly.
+    tcfg.initial_data = {{0x80010000u, {0x3FD55555u, 0x55555555u, 0xBFD55555u, 0x55555555u, 0x3F800000u, 0x33C00000u}}};
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        ORI(17, 0, rounding_mode),
+        CTC1(17, 31),
+        LDC1(0, 0, 16),
+        LDC1(2, 8, 16),
+        LWC1(4, 16, 16),
+        LWC1(5, 20, 16),
+        FP_CVT_S(FMT_D, 6, 0),
+        FP_CVT_S(FMT_D, 2, 2), // Overwrites its own input.
+        FP_ADD(FMT_S, 7, 4, 5),
+        MFC1(8, 6),
+        MFC1(9, 2),
+        MFC1(10, 7),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+
+    const auto result = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
+    const bool rounds_up = !tcfg.wii_vc_emulation && (rounding_mode == 0 || rounding_mode == 2);
+    const bool rounds_down = !tcfg.wii_vc_emulation && (rounding_mode == 0 || rounding_mode == 3);
+    CHECK(static_cast<uint32_t>(result.reg[8]) == (rounds_up ? 0x3EAAAAABu : 0x3EAAAAAAu));
+    CHECK(static_cast<uint32_t>(result.reg[9]) == (rounds_down ? 0xBEAAAAABu : 0xBEAAAAAAu));
+    // Other instructions still use the rounding mode of the game.
+    const bool add_rounds_up = rounding_mode == 0 || rounding_mode == 2;
+    CHECK(static_cast<uint32_t>(result.reg[10]) == (add_rounds_up ? 0x3F800001u : 0x3F800000u));
+}
+
 TEST_CASE("x64 dynarec matches interpreter on FP exception emulation normal and denormal paths", "[dynarec]")
 {
     CoreTestEnv env;
@@ -1855,7 +2144,7 @@ TEST_CASE("x64 dynarec J_IDLE preserves dirty cached GPRs before flushing", "[dy
     CHECK(Core::R4300::g_state.reg[9] == 0x5678);
 }
 
-TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, SMC, and subblocks", "[dynarec]")
+TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, wrapped entries, SMC, and subblocks", "[dynarec]")
 {
     CoreTestEnv env;
     DynarecTestConfig tcfg;
@@ -1865,7 +2154,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     constexpr uint32_t kPage1 = kEntryAddr;         // 0x80001000 (caller)
     constexpr uint32_t kPage1Sub = 0x80001800u;     // second subblock in caller page
     constexpr uint32_t kPage1EndLoop = 0x80001FF0u; // ends with branch at 0x80001FFC
-    constexpr uint32_t kPage2 = 0x80002000u;        // target page with mid-block need_map entry
+    constexpr uint32_t kPage2 = 0x80002000u;        // target page with wrapped mid-block entry
     constexpr uint32_t kPage2Entry = 0x80002010u;   // mid-block entry (after live reg defs)
     constexpr uint32_t kPage2Sub = 0x80002800u;     // second subblock in target page
     constexpr uint32_t kPage3Smc = 0x80003000u;     // SMC target page (KSEG0 + KSEG1 alias)
@@ -1880,7 +2169,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     // 0x80002004: ADDIU $t4, $s0, 3     (caches $s0 and $t4)
     // 0x80002008: ADDIU $t5, $t4, 5
     // 0x8000200C: ADDIU $s1, $s1, 10
-    // 0x80002010: ADDIU $s1, $s1, 7     <-- kPage2Entry: jumping here tests need_map / jump_wrapper
+    // 0x80002010: ADDIU $s1, $s1, 7     <-- kPage2Entry: jumping here tests the wrapper
     // 0x80002014: ADDU  $s1, $s1, $t4   (uses $t4 from regcache if entered from 0x80002000!)
     // 0x80002018: JR    $ra
     // 0x8000201C: ADDIU $s2, $s2, 1
@@ -1949,7 +2238,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     // 1. JAL_OUT to Page 2 start (compiles Page 2 on iter 1, links on iter 2, direct E9 on iters 3..12)
     main_code.push_back(JAL_OP(kPage2));
     main_code.push_back(ADDIU(17, 17, 1));
-    // 2. JAL_OUT to mid-block entry kPage2Entry (need_map == true -> jump_wrapper)
+    // 2. JAL_OUT to mid-block entry kPage2Entry (needs a wrapper)
     main_code.push_back(JAL_OP(kPage2Entry));
     main_code.push_back(NOP());
     // 3. JAL_OUT to Page 3 SMC target
@@ -2050,7 +2339,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
 
         std::vector<uint32_t> driver = {
             LUI(8, 0x8001),
-            // Compile KSEG1 alias page first (via JR) so blocks[0xA0003]->block[0].ops != NOTCOMPILED.
+            // Compile KSEG1 alias page first (via JR) so that is_compiled_from(0xA0003000) is true.
             LUI(9, 0xA000),
             ORI(9, 9, 0x3000),
             JALR(31, 9),
@@ -2080,7 +2369,7 @@ TEST_CASE("x64 dynarec direct cross-page *_OUT linking handles loops, need_map, 
     }
 }
 
-TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via jump_wrapper", "[dynarec]")
+TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via entry wrappers", "[dynarec]")
 {
     CoreTestEnv env;
     DynarecTestConfig tcfg;
@@ -2119,10 +2408,10 @@ TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via jump_wrappe
 
     // Target FP block at 0x80002000:
     // +0x00: LWC1  $f0, 0($s0)     (inline CU1 check)
-    // +0x04: LWC1  $f2, 4($s0)     (deduplicated -> need_cop1_check=true)
-    // +0x08: ADD.S $f4, $f0, $f2   (deduplicated -> need_cop1_check=true) <-- mid-run jump target!
-    // +0x0C: MUL.S $f4, $f4, $f2   (deduplicated -> need_cop1_check=true)
-    // +0x10: C.EQ.S $f4, $f4       (deduplicated -> need_cop1_check=true)
+    // +0x04: LWC1  $f2, 4($s0)     (deduplicated -> checked by the wrapper)
+    // +0x08: ADD.S $f4, $f0, $f2   (deduplicated -> checked by the wrapper) <-- mid-run jump target!
+    // +0x0C: MUL.S $f4, $f4, $f2   (deduplicated -> checked by the wrapper)
+    // +0x10: C.EQ.S $f4, $f4       (deduplicated -> checked by the wrapper)
     // +0x14: BC1T  +2              (deduplicated -> jumps to +0x20)
     // +0x18:   ADD.S $f4, $f4, $f0 (delay slot of BC1T, deduplicated!)
     // +0x1C: ADDIU $s5, $s5, 999   (skipped by BC1T)
@@ -2152,11 +2441,11 @@ TEST_CASE("x64 dynarec deduplicates COP1 checks and enforces CU1 via jump_wrappe
     constexpr uint32_t MTC0_STATUS_T1 = mips_r(16, 4, 9, 12, 0, 0); // mtc0 $t1, Status
     std::vector<uint32_t> main_code = {
         LUI(16, 0x8001), // $s0 = 0x80010000
-        // 1. Call full FP block with CU1=1 so all deduplicated sites & jump_wrappers are compiled.
+        // 1. Call full FP block with CU1=1 so all deduplicated sites & wrappers are compiled.
         JAL_OP(kFpBlock),
         NOP(),
         // 2. Disable CU1 and jump directly into deduplicated ADD.S at kFpBlock + 0x08 via JAL_OUT.
-        //    jump_wrapper must catch CU1=0 with EPC == kFpBlock + 0x08, handler re-enables CU1 + ERET.
+        //    The wrapper must catch CU1=0 with EPC == kFpBlock + 0x08, handler re-enables CU1 + ERET.
         ADDIU(9, 0, 0),
         MTC0_STATUS_T1,
         JAL_OP(kFpBlock + 0x08u),
@@ -2248,7 +2537,7 @@ TEST_CASE("x64 dynarec intra-block liveness and clean-first eviction preserve al
     code.push_back(ADDU(7, 11, 0));   // $a3 = $t3 from delay slot
     code.push_back(ADDIU(11, 0, 99)); // overwrites $t3 on fallthrough
 
-    // Jump once into mid_overwrite (using $t4/$t5/$t6/$t7/$v1/$t1 already in memory) to verify jump_wrapper!
+    // Jump once into mid_overwrite (using $t4/$t5/$t6/$t7/$v1/$t1 already in memory) to verify the wrapper!
     // Put $a0 = 1 in the delay slot so the loop decrements $a0 to 0 and exits immediately.
     code.push_back(BNE(24, 0, 3)); // $t8 != 0 -> done
     code.push_back(NOP());
@@ -2267,12 +2556,12 @@ TEST_CASE("x64 dynarec intra-block liveness and clean-first eviction preserve al
     env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
 
-TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and jump_wrapper reloads", "[dynarec]")
+TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and wrapper reloads", "[dynarec]")
 {
     CoreTestEnv env;
 
     // 1. High XMM register pressure (>16 live/evicted FPRs across xmm4..xmm15),
-    //    mixing .S/.D, LWC1/SWC1/LDC1/SDC1, MFC1/MTC1/DMFC1/DMTC1, CVT, and mid-block jump_wrapper reload.
+    //    mixing .S/.D, LWC1/SWC1/LDC1/SDC1, MFC1/MTC1/DMFC1/DMTC1, CVT, and mid-block wrapper reload.
     {
         DynarecTestConfig tcfg;
         tcfg.rdram_check_base = 0x00010000u;
@@ -2337,7 +2626,7 @@ TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and ju
         code.push_back(SWC1(9, 88, 16));
         code.push_back(SWC1(13, 92, 16));
 
-        // Loop once into mid_fp via J to verify jump_wrapper reloads cached XMM registers!
+        // Loop once into mid_fp via J to verify that the wrapper reloads cached XMM registers!
         code.push_back(BNE(19, 0, 3));
         code.push_back(NOP());
         code.push_back(ADDIU(19, 0, 1));
@@ -2520,7 +2809,7 @@ TEST_CASE(
         ADDIU(18, 0, 7),
     };
 
-    // Block B: loops with dirty GPRs (exercises nested jump_wrapper AsmJitCode) with no .slow path of its own.
+    // Block B: loops with dirty GPRs (exercises entry wrappers) with no .slow path of its own.
     std::vector<uint32_t> block_b = {
         ADDIU(19, 0, 0),
         ADDIU(20, 0, 4),
@@ -2545,18 +2834,18 @@ TEST_CASE("x64 dynarec resolves intra-block and cross-fragment interrupts and gu
     tcfg.rdram_check_words = 16;
 
     // Exercise:
-    // 1. Forward + backward intra-fragment branches (both non-need_map direct Label jumps and need_map loop back-edge).
+    // 1. Forward + backward intra-fragment branches (both unwrapped direct Label jumps and wrapped loop back-edge).
     // 2. Interrupt delivery emitted in the first fragment (Label) and reused by a later fragment (patch_rel32).
     std::vector<uint32_t> code = {
         LUI(16, 0x8001),
         ADDIU(8, 0, 0),  // accumulator
         ADDIU(9, 0, 3),  // outer count
         ADDIU(10, 0, 0), // skip flag
-        // Branch forward inside the same fragment (non-need_map target).
+        // Branch forward inside the same fragment (unwrapped target).
         BEQ(10, 0, 2),
         NOP(),
         ADDIU(8, 8, 99), // skipped
-        // Target of forward branch & loop header (need_map target with live dirty GPRs).
+        // Target of forward branch & loop header (wrapped target with live dirty GPRs).
         DADDIU(8, 8, 5),
         ADDIU(9, 9, -1),
         BNE(9, 0, -3),
@@ -2710,7 +2999,7 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
     };
 
     // Alternate between two call sites twice to exercise both IC ways on hits.
-    // Then loop with dirty GPRs + dirty XMM FPR across a need_map loop header (inline direct-jmp stub).
+    // Then loop with dirty GPRs + dirty XMM FPR across a wrapped loop header.
     std::vector<uint32_t> main_code = {
         LUI(16, 0x8001),
         ADDIU(8, 0, 0),
@@ -2731,7 +3020,7 @@ TEST_CASE("x64 dynarec JR inline cache handles polymorphic returns and direct lo
         LWC1(2, 0, 16), // $f2 = 1.0f
         LWC1(4, 4, 16), // $f4 = 2.0f
         ADDIU(19, 0, 4),
-        // Loop header (need_map with both GPR and XMM):
+        // Loop header (wrapped, with both GPR and XMM):
         FP_ADD(FMT_S, 2, 2, 4), // $f2 += 2.0f
         DADDIU(8, 8, 3),
         ADDIU(19, 19, -1),
@@ -3191,7 +3480,7 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
 
     auto *blk = Core::R4300::g_state.blocks[kEntryAddr >> 12];
     REQUIRE(blk != nullptr);
-    const auto entry_off = blk->block[3].local_addr;
+    const auto entry_off = find_body(*blk, 3);
     // Expect:
     //   45 8b 87 ... (mov r8d, [Count()])
     //   45 8b 8f ... (mov r9d, [next_interrupt])
@@ -3207,6 +3496,589 @@ TEST_CASE("x64 dynarec coalesced entry guard handles uint32_t Count wraparound",
     CHECK(p[17] == 0x0f);
     CHECK(p[18] == 0x86);
     Core::R4300::free_blocks();
+}
+
+TEST_CASE("x64 dynarec fuses narrow accesses for every alignment of the base", "[dynarec][memory]")
+{
+    CoreTestEnv env;
+    const bool halves = GENERATE(false, true);
+    const int32_t offset = GENERATE(0, 1, 2, 3);
+    if (halves && (offset & 1)) return; // Raises an address error.
+    CAPTURE(halves, offset);
+
+    std::vector<uint32_t> code;
+    if (halves)
+        code = {LH(8, 0, 4), LHU(10, 2, 4), LH(11, 4, 4), LB(12, 7, 4), LHU(13, -2, 4), NOP(), SH(8, 34, 4),
+            SH(10, 32, 4), SB(11, 37, 4), SH(12, 38, 4)};
+    else
+        code = {LB(8, 0, 4), LBU(10, 1, 4), LB(11, 2, 4), LBU(12, 3, 4), LB(13, -1, 4), NOP(), SB(8, 35, 4),
+            SB(10, 34, 4), SB(11, 33, 4), SB(12, 32, 4)};
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 32;
+    tcfg.initial_reg[4] = static_cast<int32_t>(0x80010010u + offset);
+    tcfg.initial_data = {{0x80010008u, {0x81A2C3E4u, 0x05F6978Au, 0x9BACBDCEu, 0xDF102132u, 0x43D4E5F6u}}};
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec enters delay slots on their own", "[dynarec][branch][count]")
+{
+    CoreTestEnv env;
+    // The first round goes through the branch, and the second one jumps straight into its delay slot.
+    const bool taken = GENERATE(false, true);
+    const bool run_after_slot = GENERATE(false, true);
+    const auto [branch, slot] = GENERATE(table<uint32_t, uint32_t>({
+        {BNE(1, 0, 9), ADDIU(8, 8, 1)},
+        {BNE(1, 0, 9), LW(8, 0, 16)},
+        {BNE(1, 0, 9), SW(9, 4, 16)},
+        {BNEL(1, 0, 9), ADDIU(8, 8, 1)},
+        {BGEZAL(1, 9), SW(31, 8, 16)},
+        {JAL_OP(kEntryAddr + 4 * 13), ADDIU(8, 8, 1)},
+        {JAL_OP(0x80002000u), SW(8, 12, 16)},
+    }));
+    CAPTURE(taken, run_after_slot, branch, slot);
+
+    std::vector<uint32_t> code = {
+        NOP(),                                             // 0
+        LUI(16, 0x8001),                                   // 1
+        ORI(17, 0, 0x1010),                                // 2
+        branch,                                            // 3
+        slot,                                              // 4
+        run_after_slot ? ADDIU(10, 10, 1) : LW(10, 0, 16), // 5
+        BNE(2, 0, 6),                                      // 6 -> 13
+        ADDIU(11, 11, 1),                                  // 7
+        BNE(3, 0, 4),                                      // 8 -> 13
+        ADDIU(12, 12, 1),                                  // 9
+        SW(12, 16, 16),                                    // 10
+        J_OP(kEntryAddr + 4 * 14),                         // 11
+        NOP(),                                             // 12
+        ADDIU(13, 13, 1),                                  // 13
+        LUI(18, 0x8000),                                   // 14
+        OR(17, 17, 18),                                    // 15
+        ADDIU(9, 9, -1),                                   // 16
+        BLTZ(9, 3),                                        // 17 -> 21
+        NOP(),                                             // 18
+        JR(17),                                            // 19 -> 4
+        NOP(),                                             // 20
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> callee = {ADDIU(14, 14, 1), JR(31), SW(14, 20, 16)};
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 16;
+    tcfg.initial_reg[9] = 3;
+    for (int exit = 0; exit < 3; ++exit)
+    {
+        CAPTURE(exit);
+        tcfg.initial_reg[1] = taken ? 1 : 0;
+        tcfg.initial_reg[2] = exit == 1 ? 1 : 0;
+        tcfg.initial_reg[3] = exit == 2 ? 1 : 0;
+        // The dynarec doesn't count the annulled delay slot of a likely branch.
+        tcfg.check_count_vs_interp = taken || branch >> 26 != 0x15;
+        env.verify_equivalent({{kEntryAddr, code}, {0x80002000u, callee}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec reports exceptions in delay slots of every kind of branch", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t vector = 0x80000180u;
+    const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
+    const uint32_t slot = GENERATE(as<uint32_t>{}, ADD(10, 1, 1), LW(10, 2, 16), SH(1, 1, 16), LWC1(2, 0, 16),
+        FP_ADD(FMT_S, 0, 2, 4), mips_r(0, 0, 0, 0, 0, 0x0C));
+    const uint32_t branch = GENERATE(as<uint32_t>{}, BEQ(0, 0, 4), BNE(0, 0, 4), BNEL(1, 0, 4),
+        JAL_OP(kEntryAddr + 4 * 10), JAL_OP(0x80002000u), JR(17));
+    CAPTURE(slot, branch);
+
+    std::vector<uint32_t> code = {
+        LUI(1, 0x7FFF),             // 0
+        LUI(16, 0x8001),            // 1
+        LUI(17, 0x8000),            // 2
+        ORI(17, 17, 0x1028),        // 3
+        mips_r(16, 4, 0, 12, 0, 0), // 4: disables COP1
+        branch,                     // 5
+        slot,                       // 6
+        ADDIU(12, 0, 1),            // 7
+        NOP(),                      // 8
+        NOP(),                      // 9
+        ADDIU(13, 0, 1),            // 10
+    };
+    append_halt(code, kEntryAddr);
+    std::vector<uint32_t> callee = {ADDIU(14, 0, 1)};
+    append_halt(callee, 0x80002000u);
+    std::vector<uint32_t> handler = {mfc0(20, 13), mfc0(21, 14), SW(20, 0, 16), SW(21, 4, 16)};
+    append_halt(handler, vector);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 8;
+    env.verify_equivalent({{kEntryAddr, code}, {0x80002000u, callee}, {vector, handler}}, tcfg);
+    // The branch delay bit and the address of the branch.
+    const auto dyna =
+        env.run_once({{kEntryAddr, code}, {0x80002000u, callee}, {vector, handler}}, tcfg, ExecEngine::Dynarec);
+    CHECK((dyna.rdram_slice[0] & 0x80000000u) != 0);
+    CHECK(dyna.rdram_slice[1] == kEntryAddr + 4 * 5);
+    CHECK(Core::R4300::g_state.delay_slot == 0);
+}
+
+TEST_CASE("x64 dynarec checks CU1 on local branches into COP1 code", "[dynarec][branch][fpu]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t vector = 0x80000180u;
+    const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
+    const auto mtc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+
+    // The second round enters the addition with COP1 disabled, and the handler enables it again.
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),        // 0
+        ORI(19, 0, 2),          // 1
+        LWC1(0, 0, 16),         // 2
+        LWC1(2, 4, 16),         // 3
+        BEQ(0, 0, 2),           // 4 -> 7
+        NOP(),                  // 5
+        FP_ADD(FMT_S, 0, 0, 2), // 6
+        FP_ADD(FMT_S, 2, 0, 2), // 7
+        SWC1(2, 8, 16),         // 8
+        ADDIU(19, 19, -1),      // 9
+        mtc0(0, 12),            // 10
+        BNE(19, 0, -8),         // 11 -> 4
+        NOP(),                  // 12
+    };
+    append_halt(code, kEntryAddr);
+    const std::vector<uint32_t> handler = {
+        ADDIU(23, 23, 1),
+        mfc0(20, 13),
+        mfc0(21, 14),
+        SW(20, 16, 16),
+        SW(21, 20, 16),
+        LUI(27, 0x3400),
+        mtc0(27, 12),
+        mips_r(16, 16, 0, 0, 0, 0x18), // ERET
+        NOP(),
+    };
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 8;
+    tcfg.initial_data = {{0x80010000u, {0x40000000u, 0x40400000u}}};
+    const std::vector<ProgramPlacement> program = {{kEntryAddr, code}, {vector, handler}};
+    env.verify_equivalent(program, tcfg);
+    const auto dyna = env.run_once(program, tcfg, ExecEngine::Dynarec);
+    CHECK(dyna.reg[23] == 1);
+    CHECK(dyna.rdram_slice[2] == 0x40E00000u); // 2 + (2 + 3)
+    CHECK(dyna.rdram_slice[5] == kEntryAddr + 4 * 7);
+}
+
+TEST_CASE("x64 dynarec matches the interpreters for random branchy code", "[dynarec][branch][random]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t vector = 0x80000180u;
+    constexpr uint32_t callee_addr = 0x80006000u;
+    const auto mfc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 0, rt, rd, 0, 0); };
+    const auto mtc0 = [](uint8_t rt, uint8_t rd) { return mips_r(16, 4, rt, rd, 0, 0); };
+    constexpr uint8_t count = 9, compare = 11, status = 12;
+
+    for (uint32_t seed = 1; seed <= 600u; ++seed)
+    {
+        std::minstd_rand random{seed};
+        // Every other program runs across the end of a page.
+        const uint32_t base = seed <= 300u ? kEntryAddr : 0x80003000u - 4 * (16 + seed % 64);
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(random() >> 4) % limit; };
+        const bool likely = seed % 2 != 0;     // Whether to include likely branches.
+        const bool interrupts = seed % 3 != 0; // Whether to handle timer interrupts, instead of ignoring them.
+
+        // $1-$12 and $f0-$f10 hold data, $f12-$f18 constants, $16 the data address, and $20 the remaining iterations.
+        const auto gpr = [&] { return static_cast<uint8_t>(1 + below(12)); };
+        const auto fpr = [&] { return static_cast<uint8_t>(2 * below(6)); };
+        const auto constant = [&] { return static_cast<uint8_t>(12 + 2 * below(4)); };
+        const auto offset = [&](int32_t align) { return static_cast<int16_t>(below(64 / align) * align); };
+        const auto plain = [&]() -> uint32_t {
+            switch (below(26))
+            {
+            case 0:
+                return NOP();
+            case 1:
+                return ADDU(gpr(), gpr(), gpr());
+            case 2:
+                return SUBU(gpr(), gpr(), gpr());
+            case 3:
+                return XOR(gpr(), gpr(), gpr());
+            case 4:
+                return SLT(gpr(), gpr(), gpr());
+            case 5:
+                return DADDU(gpr(), gpr(), gpr());
+            case 6:
+            case 7:
+                return ADDIU(gpr(), gpr(), static_cast<int16_t>(below(65536)));
+            case 8:
+                return ORI(gpr(), gpr(), static_cast<uint16_t>(below(65536)));
+            case 9:
+                return SLL(gpr(), gpr(), static_cast<uint8_t>(below(32)));
+            case 10:
+                return LUI(gpr(), static_cast<uint16_t>(below(65536)));
+            case 11:
+                return MULT(gpr(), gpr());
+            case 12:
+                return MFLO(gpr());
+            case 13:
+            case 14:
+                return LW(gpr(), offset(4), 16);
+            case 15:
+                return SW(gpr(), offset(4), 16);
+            case 16:
+                return LHU(gpr(), offset(2), 16);
+            case 17:
+                return SB(gpr(), offset(1), 16);
+            case 18:
+                return LWC1(fpr(), static_cast<int16_t>(64 + 4 * below(4)), 16);
+            case 19:
+                return SWC1(fpr(), offset(4), 16);
+            case 20:
+                return FP_ADD(FMT_S, fpr(), constant(), constant());
+            case 21:
+                return FP_MOV(FMT_S, fpr(), fpr());
+            case 22:
+                return FP_NEG(FMT_S, fpr(), constant());
+            case 23:
+                return FP_CMP(FMT_S, fpr(), constant(), below(2) ? 12 : 14);
+            case 24:
+                return MFC1(gpr(), fpr());
+            default:
+                return SDC1(fpr(), offset(8), 16);
+            }
+        };
+
+        std::vector<uint32_t> code = {
+            LUI(16, 0x8001),
+            LWC1(12, 64, 16),
+            LWC1(14, 68, 16),
+            LWC1(16, 72, 16),
+            LWC1(18, 76, 16),
+        };
+        for (uint8_t reg = 0; reg <= 10; reg += 2) code.push_back(FP_MOV(FMT_S, reg, constant()));
+        if (interrupts)
+        {
+            code.push_back(LUI(21, 0x3400));
+            code.push_back(ORI(21, 21, 0x8001));
+            code.push_back(mtc0(21, status));
+        }
+
+        const auto first = static_cast<int32_t>(code.size());
+        const int32_t last = first + 40 + static_cast<int32_t>(below(40));
+        while (static_cast<int32_t>(code.size()) < last)
+        {
+            const auto index = static_cast<int32_t>(code.size());
+            const auto kind = below(12);
+            if (kind < 6)
+            {
+                code.push_back(plain());
+            }
+            else if (kind < 9)
+            {
+                const auto distance = static_cast<int16_t>(below(last - index) + 1);
+                switch (below(likely ? 9 : 6))
+                {
+                case 0:
+                    code.push_back(BEQ(gpr(), gpr(), distance));
+                    break;
+                case 1:
+                    code.push_back(BNE(gpr(), gpr(), distance));
+                    break;
+                case 2:
+                    code.push_back(BLTZ(gpr(), distance));
+                    break;
+                case 3:
+                    code.push_back(BGEZ(gpr(), distance));
+                    break;
+                case 4:
+                    code.push_back(BLEZ(gpr(), distance));
+                    break;
+                case 5:
+                    code.push_back(BGTZ(gpr(), distance));
+                    break;
+                case 6:
+                    code.push_back(BEQL(gpr(), gpr(), distance));
+                    break;
+                case 7:
+                    code.push_back(BNEL(gpr(), gpr(), distance));
+                    break;
+                default:
+                    code.push_back(BGEZL(gpr(), distance));
+                    break;
+                }
+                code.push_back(plain());
+            }
+            else if (kind == 9)
+            {
+                const auto distance = static_cast<int16_t>(below(last - index) + 1);
+                code.push_back(FP_CMP(FMT_S, fpr(), constant(), below(2) ? 12 : 14));
+                for (auto nops = below(3); nops; --nops) code.push_back(NOP());
+                if (likely && below(2))
+                    code.push_back(below(2) ? BC1TL(distance) : BC1FL(distance));
+                else
+                    code.push_back(below(2) ? BC1T(distance) : BC1F(distance));
+                // NOTE: The interpreters execute the slot before they read the condition, unlike the dynarec.
+                auto slot = plain();
+                while (slot >> 26 == 0x11 && (slot & 0x3F) >= 0x30) slot = plain();
+                code.push_back(slot);
+            }
+            else if (kind == 10 && index > first)
+            {
+                // Every way back uses up an iteration in its delay slot.
+                code.push_back(BGTZ(20, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + below(index - first)))));
+                code.push_back(ADDIU(20, 20, -1));
+            }
+            else if (below(2))
+            {
+                code.push_back(JAL_OP(callee_addr));
+                code.push_back(plain());
+            }
+            else
+            {
+                // Makes the timer expire at one of the next branches.
+                code.push_back(mfc0(21, count));
+                code.push_back(ADDIU(21, 21, static_cast<int16_t>(1 + below(40))));
+                code.push_back(mtc0(21, compare));
+            }
+        }
+        // Forward branches can skip up to here.
+        for (int32_t i = 0; i < 6; ++i) code.push_back(plain());
+        code.push_back(SWC1(0, 0, 16));
+        code.push_back(SWC1(2, 4, 16));
+        code.push_back(SWC1(4, 8, 16));
+        // These contain Count, which only has to match in one of the interpreters.
+        code.push_back(ADDU(21, 0, 0));
+        code.push_back(ADDU(27, 0, 0));
+        append_halt(code, base);
+
+        const std::vector<uint32_t> callee = {plain(), BEQ(gpr(), gpr(), 2), plain(), plain(), JR(31), plain()};
+        const std::vector<uint32_t> handler = {
+            mfc0(27, count), ADDIU(27, 27, 0x4000), mtc0(27, compare), mips_r(16, 16, 0, 0, 0, 0x18), NOP()};
+
+        DynarecTestConfig tcfg;
+        tcfg.rdram_check_words = 32;
+        // The dynarec doesn't count the annulled delay slot of a likely branch.
+        tcfg.check_count_vs_interp = !likely;
+        for (uint8_t reg = 1; reg <= 12; ++reg) tcfg.initial_reg[reg] = static_cast<int32_t>(random() * 7);
+        tcfg.initial_reg[20] = 12;
+        tcfg.initial_data = {{0x80010000u, std::vector<uint32_t>(16)}};
+        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(random()) * 5;
+        for (uint32_t word : {0x3F800000u, 0x40000000u, 0xC0400000u, 0x3F000000u})
+            tcfg.initial_data[0].words.push_back(word);
+
+        CAPTURE(seed);
+        std::vector<ProgramPlacement> programs = {{base, code}, {callee_addr, callee}, {vector, handler}};
+        if (base != kEntryAddr) programs.push_back({kEntryAddr, {J_OP(base), NOP()}});
+        env.verify_equivalent(programs, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec loads the registers of a loop when entering it behind their last use", "[dynarec][branch][loop]")
+{
+    CoreTestEnv env;
+    const bool enter_at_header = GENERATE(false, true);
+    const bool header_is_slot = GENERATE(false, true);
+    // Longer loops don't get a copy with a countdown.
+    const int32_t padding = GENERATE(0, 24);
+    CAPTURE(enter_at_header, header_is_slot, padding);
+
+    const auto back_edge = static_cast<int16_t>(9 + padding);
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),                                // 0
+        LWC1(2, 8, 16),                                 // 1
+        BNE(9, 0, static_cast<int16_t>(back_edge - 3)), // 2 -> back edge
+        NOP(),                                          // 3
+        LW(8, 0, 16),                                   // 4: stays cached for the loop
+        header_is_slot ? BNE(0, 0, 4) : NOP(),          // 5
+        DADDU(10, 10, 8),                               // 6: loop header
+        SW(12, 4, 16),                                  // 7
+        FP_ADD(FMT_S, 4, 4, 2),                         // 8
+    };
+    code.insert(code.end(), static_cast<size_t>(padding), NOP());
+    code.push_back(BGTZ(20, static_cast<int16_t>(6 - back_edge - 1)));
+    code.push_back(ADDIU(20, 20, -1));
+    code.push_back(SWC1(4, 12, 16));
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_words = 8;
+    tcfg.initial_data = {{0x80010000u, {0x12345678u, 0u, 0x40400000u, 0u}}};
+    // Unlike a jump to the back edge, falling into the loop doesn't depend on the wrappers.
+    tcfg.initial_reg[9] = enter_at_header ? 0 : 1;
+    tcfg.initial_reg[8] = 0x1122334455667788LL;
+    tcfg.initial_reg[12] = 0x0BADF00D;
+    tcfg.initial_reg[20] = 5;
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("Code that runs into the next page sees changes to that page", "[dynarec][page][smc]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80001FF8u;
+    constexpr uint32_t patched = 0x80002004u;
+
+    // The last page only gets entered by running into it, so nothing else compiles or protects it.
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        LUI(17, static_cast<uint16_t>(patched >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(patched & 0xFFFFu)),
+        LW(18, 0, 16),
+        ADDIU(20, 0, 3),
+        // loop:
+        JAL_OP(function),
+        NOP(),
+        SW(18, 0, 17), // Replaces the instruction in the next page.
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -5),
+        NOP(),
+    };
+    append_halt(entry, kEntryAddr);
+    const std::vector<uint32_t> code = {
+        ADDIU(8, 8, 1),
+        ADDIU(8, 8, 2),
+        ADDIU(8, 8, 4),
+        ADDIU(8, 8, 8), // Patched
+        JR(31),
+        NOP(),
+    };
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_data = {{0x80010000u, {ADDIU(8, 8, 256)}}};
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec runs loops and functions across multiple pages", "[dynarec][page][count]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80001FE0u;
+    constexpr uint32_t last_page = 0x80004000u;
+    constexpr size_t far_code = (last_page - function) / 4 + 5;
+
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        ADDIU(20, 0, 9),
+        // loop:
+        JAL_OP(function),
+        ANDI(4, 20, 3),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -4),
+        SW(8, 0, 16),
+    };
+    append_halt(entry, kEntryAddr);
+
+    std::vector<uint32_t> code = {
+        ADDIU(9, 0, 6),
+        // This loop starts in the first page, and ends in the second one.
+        ADDIU(8, 8, 1),
+        LW(10, 4, 16),
+        ADDU(10, 10, 8),
+        SW(10, 4, 16),
+        BEQ(9, 4, 2), // 0x1FF4
+        NOP(),
+        ADDIU(8, 8, 16), // 0x1FFC
+        ADDIU(9, 9, -1), // 0x2000
+        BGTZ(9, -9),
+        ADDIU(8, 8, 256),
+        BNE(4, 0, static_cast<int16_t>(far_code - 12)), // Leads to code behind the return.
+        ADDIU(8, 8, 3),
+        JR(31),
+        ADDIU(8, 8, 5),
+    };
+    code.resize(far_code);
+    code.insert(code.end(), {
+                                ADDIU(8, 8, 7),
+                                BEQ(8, 0, static_cast<int16_t>(-static_cast<int32_t>(far_code) - 2)),
+                                ADDIU(8, 8, 9),
+                                JR(31),
+                                ADDIU(8, 8, 11),
+                            });
+    for (const bool fast_memory : {true, false})
+    {
+        DynarecTestConfig tcfg;
+        tcfg.fast_memory = fast_memory;
+        env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec leaves outdated code when it branches into another page", "[dynarec][page][smc]")
+{
+    CoreTestEnv env;
+    // The code replaces an instruction in a later page of its own function, and then branches to it.
+    constexpr uint32_t function = 0x80002FE0u;
+    const uint32_t target = GENERATE(0x80003010u, 0x80004010u);
+    std::vector<uint32_t> entry = {
+        LUI(16, 0x8001),
+        LUI(17, static_cast<uint16_t>(target >> 16)),
+        ORI(17, 17, static_cast<uint16_t>(target & 0xFFFFu)),
+        ADDIU(20, 0, 4),
+        LW(18, 0, 16),
+        // loop:
+        JAL_OP(function),
+        ADDU(18, 18, 21),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -4),
+        ADDIU(21, 0, 1), // Changes the immediate of the next replacement.
+    };
+    append_halt(entry, kEntryAddr);
+    std::vector<uint32_t> code = {
+        ADDIU(8, 8, 1),
+        SW(18, 0, 17),
+        BEQ(0, 0, static_cast<int16_t>((target - (function + 12)) / 4)),
+        NOP(),
+        JR(31),
+        NOP(),
+    };
+    code.resize((target - function) / 4);
+    code.insert(code.end(), {ADDIU(8, 8, 2), JR(31), NOP()});
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_data = {{0x80010000u, {ADDIU(8, 8, 256)}}};
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}}, tcfg);
+}
+
+TEST_CASE("Code at the end of RDRAM stays in its page", "[dynarec][page]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x807FFFE8u;
+    std::vector<uint32_t> entry = {ADDIU(20, 0, 3), JAL_OP(function), NOP(), ADDIU(20, 20, -1), BNE(20, 0, -4), NOP()};
+    append_halt(entry, kEntryAddr);
+    env.verify_equivalent({
+        {kEntryAddr, entry},
+        {function, {ADDIU(8, 0, 3), ADDIU(8, 8, -1), BNE(8, 0, -2), ADDIU(9, 9, 1), JR(31), ADDIU(9, 9, 16)}},
+    });
+}
+
+TEST_CASE("x64 dynarec compiles jumps behind direct links into another page", "[dynarec][page]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80003000u;
+    constexpr uint32_t lwl = mips_i(0x22, 16, 9, 0);
+
+    std::vector<uint32_t> entry = {
+        ADDIU(20, 0, 5),
+        LUI(16, 0x8001),
+        // loop:
+        SLTI(10, 20, 2),  // Only set in the last iteration, when the call is linked.
+        lwl,              // Interpreted, which makes this page the current one.
+        JAL_OP(function), // Doesn't change the current page once it's linked.
+        NOP(),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -6),
+        NOP(),
+    };
+    append_halt(entry, kEntryAddr);
+    const std::vector<uint32_t> code = {
+        BNE(10, 0, 3),
+        NOP(),
+        JR(31),
+        ADDIU(8, 8, 1),
+        J_OP(function + 4 * 7), // Gets compiled when the branch is taken for the first time.
+        ADDIU(8, 8, 16),
+        ADDIU(8, 8, 256),
+        JR(31),
+        ADDIU(8, 8, 4096),
+    };
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}});
 }
 
 TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots", "[dynarec][asmjit][branch]")
@@ -3231,6 +4103,194 @@ TEST_CASE("x64 dynarec equality branches use flags directly for NOP delay slots"
             const std::array<unsigned char, 4> setcc{0x41, 0x0F, cc, 0xC4};
             CHECK(std::search(bytes.begin(), bytes.end(), setcc.begin(), setcc.end()) == bytes.end());
         }
+    }
+}
+
+TEST_CASE("x64 dynarec folds constants and drops the instructions that only lead up to them", "[dynarec][optimizer]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig cfg;
+    cfg.capture_code_at = kEntryAddr + 8;
+    std::vector<uint32_t> code = {
+        BNE(0, 0, 1),
+        NOP(),
+        LUI(8, 0x1234),
+        ORI(8, 8, 0x5678),
+        SW(8, 0, 9),
+    };
+    append_halt(code, kEntryAddr);
+    cfg.initial_reg[9] = static_cast<int32_t>(0x80010000u);
+
+    const auto ref = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::CachedInterp);
+    const auto dyna = env.run_once({{kEntryAddr, code}}, cfg, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, ref, true);
+    // Both instructions together are a single MOV r32, imm32.
+    const auto &bytes = dyna.code_from_capture;
+    const std::array<unsigned char, 4> immediate{0x78, 0x56, 0x34, 0x12};
+    CHECK(std::search(bytes.begin(), bytes.end(), immediate.begin(), immediate.end()) != bytes.end());
+    CHECK(bytes.size() <= 6);
+}
+
+TEST_CASE("x64 dynarec can enter optimized code at any instruction", "[dynarec][optimizer]")
+{
+    CoreTestEnv env;
+    const auto seed = GENERATE(range(0u, 24u));
+    CAPTURE(seed);
+    std::mt19937 rng(seed);
+    const auto pick = [&](uint32_t count) { return static_cast<uint32_t>(rng() % count); };
+    // $zero to $a3
+    const auto reg = [&] { return static_cast<uint8_t>(pick(8)); };
+    const auto imm = [&] { return static_cast<uint16_t>(rng()); };
+
+    constexpr uint8_t target = 20;
+    constexpr uint8_t end = 21;
+    constexpr uint8_t output = 23;
+    constexpr uint32_t length = 40;
+    constexpr uint32_t output_addr = 0x80010000u;
+
+    // Likely branches that aren't taken intentionally advance Count differently in the dynarec.
+    const bool likely = seed % 2 != 0;
+
+    const auto alu = [&]() -> uint32_t {
+        const auto simm = static_cast<int16_t>(imm());
+        const auto sa = static_cast<uint8_t>(pick(32));
+        switch (pick(20))
+        {
+        case 0:
+        case 1:
+        case 2:
+        case 3:
+            return LUI(reg(), imm());
+        case 4:
+        case 5:
+            return ADDIU(reg(), reg(), simm);
+        case 6:
+            return DADDIU(reg(), reg(), simm);
+        case 7:
+        case 8:
+            return ORI(reg(), reg(), imm());
+        case 9:
+            return ANDI(reg(), reg(), imm());
+        case 10:
+            return XORI(reg(), reg(), imm());
+        case 11:
+            return SLTI(reg(), reg(), simm);
+        case 12:
+            return SLTIU(reg(), reg(), simm);
+        case 13:
+            // SLL to DSRA32
+            {
+                constexpr std::array<uint8_t, 9> shifts{0x00, 0x02, 0x03, 0x38, 0x3A, 0x3B, 0x3C, 0x3E, 0x3F};
+                return mips_r(0, 0, reg(), reg(), sa, shifts[pick(shifts.size())]);
+            }
+        case 14:
+            // SLLV to DSRAV, which don't get folded.
+            {
+                constexpr std::array<uint8_t, 6> shifts{0x04, 0x06, 0x07, 0x14, 0x16, 0x17};
+                return mips_r(0, reg(), reg(), reg(), 0, shifts[pick(shifts.size())]);
+            }
+        case 15:
+            // MULT, MULTU, DIV, DIVU
+            return mips_r(0, reg(), reg(), 0, 0, static_cast<uint8_t>(0x18 + pick(4)));
+        case 16:
+            // MFHI, MFLO
+            return mips_r(0, 0, 0, reg(), 0, pick(2) ? 0x10 : 0x12);
+        default: {
+            // ADDU, SUBU, AND, OR, XOR, NOR, SLT, SLTU, DADDU, DSUBU
+            constexpr std::array<uint8_t, 10> ops{0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2D, 0x2F};
+            return mips_r(0, reg(), reg(), reg(), 0, ops[pick(ops.size())]);
+        }
+        }
+    };
+
+    std::vector<uint32_t> code = {JR(target), NOP()};
+    const auto first = static_cast<uint32_t>(code.size());
+    while (code.size() < first + length)
+    {
+        const auto left = first + length - static_cast<uint32_t>(code.size());
+        const auto kind = pick(12);
+        if (kind == 0 && left >= 6)
+        {
+            constexpr std::array branches{BEQ, BNE, BEQL, BNEL};
+            code.push_back(branches[pick(2) + (likely ? 2 : 0)](reg(), reg(), static_cast<int16_t>(1 + pick(4))));
+            code.push_back(alu());
+        }
+        else if (kind == 1)
+            code.push_back(LW(reg(), 0, output));
+        else
+            code.push_back(alu());
+    }
+    // Store the results, and then enter the code at the next instruction with what's left in the registers.
+    for (uint8_t r = 1; r < 8; ++r) code.push_back(SD(r, static_cast<int16_t>(r * 8), output));
+    code.push_back(ADDIU(output, output, 64));
+    code.push_back(ADDIU(target, target, 4));
+    code.push_back(BNE(target, end, static_cast<int16_t>(-static_cast<int32_t>(code.size()) - 1)));
+    code.push_back(NOP());
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig cfg;
+    for (uint8_t r = 1; r < 8; ++r)
+        cfg.initial_reg[r] = static_cast<int64_t>((static_cast<uint64_t>(rng()) << 32) | rng());
+    cfg.initial_reg[target] = static_cast<int32_t>(kEntryAddr + first * 4);
+    cfg.initial_reg[end] = static_cast<int32_t>(kEntryAddr + (first + length) * 4);
+    cfg.initial_reg[output] = static_cast<int32_t>(output_addr);
+    cfg.rdram_check_words = (length + 1) * 16;
+    cfg.check_count_vs_interp = !likely;
+    env.verify_equivalent({{kEntryAddr, code}}, cfg);
+}
+
+TEST_CASE("x64 dynarec interprets runs like it has compiled them", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    const uint32_t patched = ADDIU(10, 10, 64);
+    std::vector<uint32_t> code = {
+        LUI(9, static_cast<uint16_t>(patched >> 16)),
+        ORI(9, 9, static_cast<uint16_t>(patched & 0xFFFF)),
+        LUI(8, static_cast<uint16_t>(kEntryAddr >> 16)),
+        ORI(8, 8, static_cast<uint16_t>(kEntryAddr & 0xFFFF)),
+        BNE(0, 0, 9),     // 4: A run can only start behind a branch.
+        NOP(),            // 5
+        ADDIU(10, 10, 1), // 6: The run starts here.
+        BNE(0, 0, 6),     // 7
+        ADDIU(10, 10, 2), // 8: Gets changed, but the current block keeps running the old code.
+        BNE(0, 0, 4),     // 9
+        ADDIU(10, 10, 4), // 10
+        BNE(11, 0, 2),    // 11: Leaves after the second time.
+        ADDIU(11, 11, 1), // 12
+        BEQ(0, 0, -7),    // 13: Enters the middle of the run, which gets interpreted.
+        SW(9, 8 * 4, 8),  // 14
+    };
+    append_halt(code, kEntryAddr);
+    // Keeps the block from continuing in the next page, which would make it notice the change.
+    code.insert(code.end(), {JR(31), NOP()});
+    const auto ref = env.run_once({{kEntryAddr, code}}, {}, ExecEngine::CachedInterp);
+    const auto dyna = env.run_once({{kEntryAddr, code}}, {}, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dyna, ref, true);
+    CHECK(dyna.reg[10] == 1 + 2 + 4 + 2 + 4);
+}
+
+TEST_CASE("x64 dynarec runs branches whose delay slot is in the next page", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80005FF8;
+    std::vector<uint32_t> code = {
+        ADDIU(20, 0, 3),
+        JAL_OP(function),
+        NOP(),
+        ADDIU(20, 20, -1),
+        BNE(20, 0, -4),
+        NOP(),
+    };
+    append_halt(code, kEntryAddr);
+    for (const auto branch : {JR(31), BEQ(0, 0, 2), BNEL(0, 0, 2), BEQL(0, 0, 2)})
+    {
+        CAPTURE(branch);
+        const std::vector<uint32_t> callee = {
+            ADDIU(8, 8, 1), branch, ADDIU(8, 8, 16), ADDIU(8, 8, 256), JR(31), ADDIU(8, 8, 4096)};
+        DynarecTestConfig cfg;
+        const auto ref = env.run_once({{kEntryAddr, code}, {function, callee}}, cfg, ExecEngine::CachedInterp);
+        const auto dyna = env.run_once({{kEntryAddr, code}, {function, callee}}, cfg, ExecEngine::Dynarec);
+        CoreTestEnv::check_snapshots(dyna, ref, false);
     }
 }
 

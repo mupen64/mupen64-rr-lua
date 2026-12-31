@@ -66,8 +66,7 @@ void JR()
 {
     g_state.local_rs32 = irs32();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (static_cast<uint32_t>(g_state.local_rs32) & 3u)
@@ -84,19 +83,15 @@ void JALR()
 {
     uint64_t *dest = (uint64_t *)g_state.PC->f.r.rd;
     g_state.local_rs32 = rrs32();
+    // The delay slot already sees the new link register.
+    if (dest != reinterpret_cast<uint64_t *>(g_state.reg))
+        *dest = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
     {
-        if (dest != reinterpret_cast<uint64_t *>(g_state.reg))
-        {
-            *dest = g_state.PC->addr;
-            sign_extended(*dest);
-        }
-
         if (static_cast<uint32_t>(g_state.local_rs32) & 3u)
         {
             Exception::address_error_exception(static_cast<uint32_t>(g_state.local_rs32), 2);
@@ -170,8 +165,7 @@ void DSRAV()
 
 void MULT()
 {
-    int64_t temp;
-    temp = rrs() * rrt();
+    const int64_t temp = mult_word(rrs(), rrt());
     g_state.hi = temp >> 32;
     g_state.lo = temp;
     sign_extended(g_state.lo);
@@ -341,11 +335,13 @@ void DDIVU()
 
 void ADD()
 {
-    if (g_state.PC->f.r.rd != g_state.reg)
+    int64_t result;
+    if (add_overflows(rrs32(), rrt32(), result))
     {
-        rrd32() = rrs32() + rrt32();
-        sign_extended(rrd());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 
@@ -358,11 +354,13 @@ void ADDU()
 
 void SUB()
 {
-    if (g_state.PC->f.r.rd != g_state.reg)
+    int64_t result;
+    if (sub_overflows(rrs32(), rrt32(), result))
     {
-        rrd32() = rrs32() - rrt32();
-        sign_extended(rrd());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 
@@ -417,7 +415,13 @@ void SLTU()
 
 void DADD()
 {
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = rrs() + rrt();
+    int64_t result;
+    if (add_overflows(rrs(), rrt(), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 
@@ -429,7 +433,13 @@ void DADDU()
 
 void DSUB()
 {
-    if (g_state.PC->f.r.rd != g_state.reg) rrd() = rrs() - rrt();
+    int64_t result;
+    if (sub_overflows(rrs(), rrt(), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.r.rd != g_state.reg) rrd() = result;
     g_state.PC++;
 }
 

@@ -15,6 +15,8 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added `memory.readqword2`, `memory.writeqword2`, `memory.readdouble2`, and `memory.writedouble2`.
 - Added support for drag-and-dropping cheat files (`.cht`) onto Mupen.
 - Added a "Don't show again" button that silences toasts of a given type until a restart.
+- Added a "More..." button to the config dialog with "Open config folder" and "Reset all settings" options.
+- Removed the "Reset all to default" context menu option from the config dialog in favor of the "Reset all settings" option.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
 - Added seek string format help to the Seeker dialog.
 - Added a drag-and-drop overlay to inform about supported file types.
@@ -27,21 +29,28 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added more built-in 16:9 resolutions to TASVideo.
 - Overhauled the statusbar.
 - Overhauled the cheat dialog (with new import/export buttons).
+- Overhauled the ROM country icons in the rombrowser.
+- Overhauled the TASInput combo panel.
 - Improved command palette search.
 - Improved the layout of the movie recording/playback dialog.
 - Replaced on/off option item text in the config dialog and command palette with checkboxes.
 - Changed readonly option items in the config dialog to be grayed out instead of accompanied by a "deny" icon.
 - Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 - Removed Lua presenter and lazy renderer initialization settings from the config dialog.
+- Removed the ability to change WiiVC mode while a ROM is running.
+- Removed the x86 dynamic recompiler.
 
 ## 🐞 Bugfixes
 
 - Fixed movie backups losing inputs when loading an earlier savestate in read-write mode.
 - Fixed movie backups overwriting each other when created within the same second.
+- Fixed movies playing back with the cheats of the previous movie when started during its playback.
+- Fixed cheat changes being ignored after switching from movie playback to recording.
 - Fixed TASInput randomly ignoring inputs while emulation was running.
 - Fixed various crashes related to the Lua painter API under wine.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 - Fixed issues with framebuffer staleness related to savestates.
+- Fixed savestate actions sometimes taking effect a frame late while emulation is running.
 - Fixed a framebuffer emulation inaccuracy.
 - Fixed the crash handler not triggering in certain cases.
 - Fixed Mupen sometimes staying around as a zombie process after closing.
@@ -49,6 +58,8 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed screenshots not respecting configured screenshot directory.
 - Fixed certain settings not being saved when changed from outside the config dialog.
 - Fixed captures started too early or right after savestate loads having buggy audio.
+- Fixed emulation running on for a moment instead of waiting for operations like starting a capture to finish.
+- Fixed captures missing their first frame when started while the game is running.
 - Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.
 - Fixed Unicode text input and clipboard text in Lua scripts.
@@ -70,11 +81,16 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed multi-line subtitles in toasts causing them to fill the window horizontally.
 - Fixed low contrast on option item changed indicators in dark mode.
 - Fixed inconsistent capitalization of option item names.
+- Fixed the FPS and VI/s counters fluctuating excessively, especially during fast-forward and after unpausing.
+- Fixed emulation running slightly below full speed when some frames take too long to emulate.
+- Fixed very low speed modifiers (below about 3%) causing emulation to run at unlimited speed.
+- Fixed incorrect SM64 texture environment mapping in TASVideo (BoB bubbles, Metal Mario, etc...). 
 
 ## ⚡ Performance
 
 - Greatly improved end-to-end performance.
 - Improved performance of the dynamic recompiler core (better code generation).
+- Improved performance of the dynamic recompiler core in WiiVC mode.
 - Moved Lua to a dedicated thread.
 - Moved game and overlay rendering to a dedicated thread.
 - Improved state save and load performance.

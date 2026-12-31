@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Common.Win32/Common.hpp>
+#include <Common.Win32/WinUtils.hpp>
 #include <WinDarkMode.h>
 #include <ole2.h>
 #include <algorithm>
@@ -48,19 +49,23 @@ class Target final : public IDropTarget
 
     std::optional<std::filesystem::path> read_file(IDataObject *data) const
     {
+        if (!data) return std::nullopt;
         FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         STGMEDIUM medium{};
         if (FAILED(data->GetData(&format, &medium))) return std::nullopt;
-        const auto drop = static_cast<HDROP>(medium.hGlobal);
         std::optional<std::filesystem::path> path;
-        if (DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0) == 1)
+        if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal)
         {
-            const auto length = DragQueryFileW(drop, 0, nullptr, 0);
-            std::wstring filename(length + 1, L'\0');
-            if (length && DragQueryFileW(drop, 0, filename.data(), static_cast<UINT>(filename.size())) == length)
+            const auto drop = static_cast<HDROP>(medium.hGlobal);
+            if (DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0) == 1)
             {
-                filename.resize(length);
-                path = std::move(filename);
+                const auto length = DragQueryFileW(drop, 0, nullptr, 0);
+                std::wstring filename(length + 1, L'\0');
+                if (length && DragQueryFileW(drop, 0, filename.data(), static_cast<UINT>(filename.size())) == length)
+                {
+                    filename.resize(length);
+                    path = std::move(filename);
+                }
             }
         }
         ReleaseStgMedium(&medium);
@@ -104,8 +109,8 @@ class Target final : public IDropTarget
         const bool resized =
             previous.right - previous.left != client.right || previous.bottom - previous.top != client.bottom;
         if (!show && !resized && previous.left == origin.x && previous.top == origin.y) return;
-        SetWindowPos(overlay, HWND_TOP, origin.x, origin.y, client.right, client.bottom,
-            SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_NOZORDER));
+        SetWindowPos(overlay, get_insert_after_for_owned_popup(overlay), origin.x, origin.y, client.right,
+            client.bottom, SWP_NOACTIVATE | SWP_NOOWNERZORDER | (show ? SWP_SHOWWINDOW : SWP_NOZORDER));
         if (show || resized) InvalidateRect(overlay, nullptr, FALSE);
     }
 
@@ -130,6 +135,7 @@ class Target final : public IDropTarget
 
     HRESULT STDMETHODCALLTYPE DragEnter(IDataObject *data, DWORD, POINTL, DWORD *effect) override
     {
+        if (!effect) return E_INVALIDARG;
         m_dragged_file = read_file(data);
         if (IsWindowEnabled(owner)) layout(true);
         *effect = accepts(m_dragged_file) ? *effect & DROPEFFECT_COPY : DROPEFFECT_NONE;
@@ -138,6 +144,7 @@ class Target final : public IDropTarget
 
     HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD *effect) override
     {
+        if (!effect) return E_INVALIDARG;
         if (IsWindowEnabled(owner) && !IsWindowVisible(overlay)) layout(true);
         *effect = accepts(m_dragged_file) ? *effect & DROPEFFECT_COPY : DROPEFFECT_NONE;
         return S_OK;
@@ -152,6 +159,7 @@ class Target final : public IDropTarget
 
     HRESULT STDMETHODCALLTYPE Drop(IDataObject *data, DWORD, POINTL, DWORD *effect) override
     {
+        if (!effect) return E_INVALIDARG;
         const bool can_copy = (*effect & DROPEFFECT_COPY) != 0;
         DragLeave();
         *effect = DROPEFFECT_NONE;

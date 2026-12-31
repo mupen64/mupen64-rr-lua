@@ -36,6 +36,22 @@ struct Entry
 };
 
 void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writable);
+
+/** Implements TLBWI and TLBWR. */
+void write_entry(uint32_t index);
+
+/** Implements TLBR. */
+void read_entry(uint32_t index);
+
+/** Implements TLBP. */
+void probe_entry();
+
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w);
 int32_t probe_nop(uint32_t address);
+
+/**
+ * Checks if an address can be written to, and raises the exception of a store if not. Unaligned stores need this before
+ * they read the old value, which would raise the exception of a load.
+ */
+bool check_store(uint32_t address);
 } // namespace Core::TLB

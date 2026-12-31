@@ -2,11 +2,8 @@
   "dependencies": [
     {
       "name": "ffmpeg",
+      "default-features": false,
       "features": ["avcodec", "avformat"]
-    },
-    {
-      "name": "asmjit",
-      "platform": "x64 | x86"
     },
     "catch2",
     "libdeflate",

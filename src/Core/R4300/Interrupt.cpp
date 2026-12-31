@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <thread>
 
 namespace Core::Interrupt
 {
@@ -326,8 +328,12 @@ void translate_event_queue(uint32_t base)
         aux->count = (aux->count - R4300::Count()) + base;
         aux = aux->next;
     }
-    add_interrupt_event_count(COMPARE_INT, R4300::Compare());
+    // SPECIAL_INT has to be queued first. A Compare value behind Count then lands after it and waits for Count to wrap
+    // around. The other way around, the timer interrupt would fire early.
+    // NOTE: This doesn't affect SM64 and its decomp hacks. Only their boot code writes Count, and it writes Compare
+    // immediately afterwards, which requeues COMPARE_INT anyway.
     add_interrupt_event_count(SPECIAL_INT, 0);
+    add_interrupt_event_count(COMPARE_INT, R4300::Compare());
 }
 
 void save_eventqueue_infos(std::vector<uint8_t> &buffer)
@@ -402,7 +408,7 @@ void check_interrupt()
 void gen_interrupt()
 {
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (R4300::g_state.stop)
+    if (R4300::g_state.stop && R4300::g_state.dynacore)
     {
         Dynarec::stop();
     }
@@ -447,6 +453,10 @@ void gen_interrupt()
 
         // Detecting when a new frame is being presented requires checking if the VI origin changed.
         const bool vi_origin_changed = R4300::g_state.interrupts.last_vi_origin != R4300::g_state.vi_register.vi_origin;
+
+        // Work which the core has to wait for (e.g. starting a capture) must be done before the frontend sees this VI.
+        while (R4300::g_state.wait_counter && !R4300::g_state.stop)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
         g_params->callbacks.vi(vi_origin_changed);
         VCR::on_vi();
@@ -518,6 +528,7 @@ void gen_interrupt()
         remove_interrupt_event();
         R4300::g_state.MI_register.mi_intr_reg |= 0x10;
         R4300::g_state.pi_register.read_pi_status_reg &= ~3; // PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY clear
+        R4300::g_state.pi_register.read_pi_status_reg |= Memory::PI_STATUS_INTERRUPT;
         break;
 
     case AI_INT:
@@ -584,7 +595,7 @@ void gen_interrupt()
             return; // check if there is any pending interrupt that isn't masked away
     }
 
-    R4300::Cause() &= 0xFFFFFF83u;
+    R4300::Cause() &= 0x8000FF00u;
     Exception::exception_general();
 }
 } // namespace Core::Interrupt

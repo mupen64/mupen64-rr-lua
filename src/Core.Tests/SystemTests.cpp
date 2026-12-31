@@ -14,19 +14,26 @@
 #include <Core/R4300/Precomp.hpp>
 #include <Core/R4300/R4300.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/interfaces/catch_interfaces_test_invoker.hpp>
+#include <catch2/internal/catch_unique_ptr.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -46,23 +53,55 @@ struct CoreMode
     int32_t core_type;
 };
 
-struct SpeedModeCase
+// A setting that can affect the sync of movies.
+struct SyncSetting
 {
     const char *name;
-    Core::CoreSpeedMode speed_mode;
+    int32_t Core::CoreCfg::*value;
 };
+
+constexpr SyncSetting kSyncSettings[] = {
+    // The suites run in fast forward when this is off.
+    {"ultra fast forward", &Core::CoreCfg::allow_ultra_fast_forward},
+    {"WiiVC", &Core::CoreCfg::wii_vc_emulation},
+    {"accurate C.EQ.S", &Core::CoreCfg::c_eq_s_nan_accurate},
+    {"accurate RDP completion", &Core::CoreCfg::accurate_rdp_completion},
+    {"float crashes", &Core::CoreCfg::float_exception_emulation},
+};
+constexpr uint32_t kSyncSettingCombinations = 1u << std::size(kSyncSettings);
 
 constexpr CoreMode kCoreModes[] = {
     {"Cached Interpreter", 0},
     {"Pure Interpreter", 2},
 #if defined(MUPEN64RR_ENABLE_DYNAREC)
-    {"Dynarec", 1},
+    {"Dynarec x64", 1},
 #endif
 };
 
-constexpr SpeedModeCase kSpeedModes[] = {
-    {"Normal", Core::CoreSpeedMode::Normal},
-    {"UltraFastForward", Core::CoreSpeedMode::UltraFastForward},
+// One of the configurations that the test suites run with.
+struct SuiteConfiguration
+{
+    CoreMode core;
+    // Every bit enables the setting at that index of kSyncSettings.
+    uint32_t enabled_settings;
+
+    std::string name() const
+    {
+        std::string settings;
+        for (size_t i = 0; i < std::size(kSyncSettings); ++i)
+        {
+            if (!(enabled_settings >> i & 1)) continue;
+            if (!settings.empty()) settings += " + ";
+            settings += kSyncSettings[i].name;
+        }
+        if (settings.empty()) settings = "all settings off";
+        return std::string(core.name) + " with " + settings;
+    }
+
+    void apply_settings(Core::CoreCfg &cfg) const
+    {
+        for (size_t i = 0; i < std::size(kSyncSettings); ++i) cfg.*kSyncSettings[i].value = enabled_settings >> i & 1;
+    }
 };
 
 // Minimal MIPS III encoders used to build the self-contained ISViewer smoke-test ROM.
@@ -129,6 +168,10 @@ constexpr uint32_t sw(uint8_t rt, uint16_t off, uint8_t base)
 constexpr uint32_t sd(uint8_t rt, uint16_t off, uint8_t base)
 {
     return mips_i(0x3F, base, rt, off);
+}
+constexpr uint32_t jr(uint8_t rs)
+{
+    return mips_r(0x00, rs, 0, 0, 0, 0x08);
 }
 constexpr uint32_t bne(uint8_t rs, uint8_t rt, int16_t off)
 {
@@ -233,6 +276,39 @@ std::filesystem::path create_isviewer_smoke_rom(const std::filesystem::path &dir
     return rom_path;
 }
 
+// Generates a ROM whose boot code prints a character, overwrites the instruction that loads it and jumps back.
+std::filesystem::path create_self_modifying_rom(const std::filesystem::path &dir)
+{
+    constexpr uint32_t boot_pc = 0xA4000040u;
+    constexpr size_t loop_index = 5;
+    constexpr uint32_t loop_pc = boot_pc + loop_index * 4;
+    const std::vector<uint32_t> code = {
+        lui(kT0, 0xB3FF),
+        lui(kT1, loop_pc >> 16),
+        ori(kT1, kT1, loop_pc & 0xFFFF),
+        lui(kT2, ori(kT3, kZero, 'B') >> 16),
+        ori(kT5, kZero, 1),
+        // loop:
+        ori(kT3, kZero, 'A'),
+        sb(kT3, 0x20, kT0),
+        sw(kT5, 0x14, kT0),
+        ori(kT4, kT2, 'B'),
+        sw(kT4, 0, kT1),
+        jr(kT1),
+        nop(),
+    };
+
+    std::vector<uint8_t> rom(0x10000, 0);
+    write_be32(rom, 0, 0x80371240);
+    rom[0x3E] = 'E';
+    for (size_t i = 0; i < code.size(); ++i) write_be32(rom, 0x40 + i * 4, code[i]);
+
+    const auto rom_path = dir / "self_modifying.z64";
+    std::ofstream out(rom_path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    return rom_path;
+}
+
 std::optional<std::string> get_env_var(const char *name)
 {
 #if defined(_WIN32)
@@ -254,36 +330,116 @@ std::optional<std::string> get_env_var(const char *name)
 #endif
 }
 
+constexpr std::string_view nemu64_end_marker = "Finished in ";
+
 std::optional<std::pair<int64_t, int64_t>> parse_nemu64_summary(std::string_view output)
 {
-    const auto parse_after = [output](std::string_view key) -> std::optional<int64_t> {
-        const size_t pos = output.rfind(key);
+    // Failed <failed> of <total> tests (<rate>% success rate)
+    size_t pos = output.rfind(nemu64_end_marker);
+    if (pos == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    const auto parse_after = [output, &pos](std::string_view key) -> std::optional<int64_t> {
+        pos = output.find(key, pos);
         if (pos == std::string_view::npos)
         {
             return std::nullopt;
         }
-        const char *begin = output.data() + pos + key.size();
-        const char *end = output.data() + output.size();
-        while (begin < end && *begin == ' ')
-        {
-            ++begin;
-        }
         int64_t value = 0;
-        const auto [ptr, ec] = std::from_chars(begin, end, value);
-        if (ec != std::errc{})
-        {
-            return std::nullopt;
-        }
-        return value;
+        const char *begin = output.data() + pos + key.size();
+        const auto [ptr, ec] = std::from_chars(begin, output.data() + output.size(), value);
+        return ec == std::errc{} ? std::optional(value) : std::nullopt;
     };
 
-    const auto tests = parse_after("Tests:");
-    const auto failed = parse_after("Failed:");
+    const auto failed = parse_after("Failed ");
+    const auto tests = parse_after(" of ");
     if (!tests || !failed)
     {
         return std::nullopt;
     }
     return std::make_pair(*tests, *failed);
+}
+
+constexpr std::string_view accu64_end_marker = "ACCU64/1 END ";
+
+struct Accu64Summary
+{
+    int64_t passed{};
+    int64_t failed{};
+    int64_t skipped{};
+};
+
+// Whether Accu64 expects a test to be skipped for this reason, e.g. because it has to be started manually. It counts
+// all other skipped tests as failed (cf.
+// https://github.com/rcombs/Accu64/blob/e2cf56c515656a7aaecc8fea3cf9676f2fbed110/src/report.c#L280-L305).
+bool is_accu64_skip_expected(uint32_t reason)
+{
+    switch (reason)
+    {
+    case 0x00020000: // Fast mode
+    case 0x00040000: // Cold restart
+    case 0x00080000: // Targeted
+    case 0x00100000: // On demand
+    case 0x00200000: // Expansion
+    case 0x01000000: // Boot fixture
+    case 0x02000000: // No EEPROM
+    case 0x08000000: // Runtime config
+    case 0x10000000: // TV region
+        return true;
+    default:
+        reason &= ~0xFu;
+        return reason == 0x400 || reason == 0x800; // Controller
+    }
+}
+
+// Counts the results like Accu64 does in its own summary, which it only shows on the screen.
+std::optional<Accu64Summary> parse_accu64_results(std::string_view output)
+{
+    // ACCU64/1 BEGIN <run> <number of tests>
+    // ACCU64/1 <id> <result> <value> <lower> <upper> [<offset> <outside>] <name>
+    // ACCU64/1 END <run>
+    const size_t begin = output.rfind("ACCU64/1 BEGIN ");
+    if (begin == std::string_view::npos) return std::nullopt;
+
+    std::istringstream lines{std::string(output.substr(begin))};
+    std::string line;
+    std::string word;
+    int64_t test_count = 0;
+    std::getline(lines, line);
+    std::istringstream(line) >> word >> word >> word >> test_count;
+
+    Accu64Summary summary;
+    while (std::getline(lines, line))
+    {
+        std::istringstream fields(line);
+        std::string id;
+        std::string kind;
+        std::string value;
+        fields >> word >> id >> kind >> value;
+        if (word != "ACCU64/1" || id.empty() || !std::ranges::all_of(id, [](char c) { return c >= '0' && c <= '9'; }))
+            continue;
+
+        if (kind == "SKIPPED")
+        {
+            uint32_t reason = 0;
+            std::from_chars(value.data(), value.data() + value.size(), reason, 16);
+            ++(is_accu64_skip_expected(reason) ? summary.skipped : summary.failed);
+        }
+        else if (kind.starts_with("TIMING"))
+        {
+            std::string outside;
+            fields >> word >> word >> word >> outside;
+            ++(outside == "0" || outside == "+0" ? summary.passed : summary.failed);
+        }
+        else
+        {
+            const bool passed = kind == "MATCH" || kind == "MATCH_EXPECTED" || kind == "EXPECTED" || kind == "OBSERVED";
+            ++(passed ? summary.passed : summary.failed);
+        }
+    }
+    if (test_count <= 0 || summary.passed + summary.failed + summary.skipped != test_count) return std::nullopt;
+    return summary;
 }
 
 struct RunResult
@@ -311,7 +467,6 @@ static std::string describe_text(const Core::LocalizedText &text)
 
 struct HeadlessCoreFixture
 {
-    static inline std::atomic<uint64_t> s_next_id{0};
     static inline HeadlessCoreFixture *s_active_fixture{};
 
     std::filesystem::path temp_dir;
@@ -383,7 +538,9 @@ struct HeadlessCoreFixture
 
     HeadlessCoreFixture()
     {
-        const uint64_t id = s_next_id.fetch_add(1);
+        // Several test processes can run at the same time, so the directory has to be unique across all of them.
+        std::random_device random;
+        const uint64_t id = (static_cast<uint64_t>(random()) << 32) | random();
         temp_dir = std::filesystem::temp_directory_path() / ("mupen64rr_systest_" + std::to_string(id));
         std::filesystem::create_directories(temp_dir);
         config_dir_utf8 = temp_dir.string();
@@ -414,6 +571,10 @@ struct HeadlessCoreFixture
                 output_cv.notify_all();
             }
         };
+        // Continuing passes the floating point exception on to the game.
+        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<Core::LocalizedText> &choices,
+                                                 const Core::LocalizedText &, const Core::LocalizedText &,
+                                                 Core::CoreMessageTone) -> size_t { return choices.size() - 1; };
         params.get_saves_directory = [this] { return temp_dir; };
         params.get_backups_directory = [this] { return temp_dir; };
         params.get_summercart_directory = [this] { return temp_dir; };
@@ -496,7 +657,8 @@ struct HeadlessCoreFixture
     }
 
     RunResult run_rom_until(const std::filesystem::path &rom_path, int32_t core_type, Core::CoreSpeedMode speed_mode,
-        std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout)
+        std::string_view end_marker, bool wait_for_newline, std::chrono::milliseconds timeout,
+        std::string_view progress_tag = {})
     {
         cfg.core_type = core_type;
         ctx->vr_set_speed_mode(speed_mode);
@@ -519,7 +681,7 @@ struct HeadlessCoreFixture
 
         {
             std::unique_lock lock(output_mutex);
-            result.matched = output_cv.wait_for(lock, timeout, [this, end_marker, wait_for_newline] {
+            const auto finished = [this, end_marker, wait_for_newline] {
                 if (critical_error.load())
                 {
                     return true;
@@ -530,7 +692,27 @@ struct HeadlessCoreFixture
                     return false;
                 }
                 return !wait_for_newline || output.find('\n', pos) != std::string::npos;
-            });
+            };
+            const auto start = std::chrono::steady_clock::now();
+            const auto deadline = start + timeout;
+            constexpr auto report_interval = std::chrono::seconds(10);
+            auto next_check = !progress_tag.empty() ? std::min(start + report_interval, deadline) : deadline;
+            for (;;)
+            {
+                result.matched = output_cv.wait_until(lock, next_check, finished);
+                if (result.matched || next_check == deadline)
+                {
+                    break;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+                lock.unlock();
+                std::fprintf(stderr, "[%.*s] Still running after %lld seconds\n", static_cast<int>(progress_tag.size()),
+                    progress_tag.data(), static_cast<long long>(elapsed));
+                std::fflush(stderr);
+                lock.lock();
+                next_check = std::min(now + report_interval, deadline);
+            }
             if (critical_error.load())
             {
                 result.matched = false;
@@ -600,20 +782,38 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores"
     }
 }
 
-TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", "[system][nemu64-test]")
+TEST_CASE_METHOD(HeadlessCoreFixture, "Boot code can overwrite itself", "[system]")
 {
-    std::string rom_path_str;
-    if (auto env_path = get_env_var("MUPEN64RR_NEMU64_TEST_ROM"); env_path && !env_path->empty())
-    {
-        rom_path_str = std::move(*env_path);
-    }
-#if defined(MUPEN64RR_NEMU64_TEST_ROM)
-    else
-    {
-        rom_path_str = MUPEN64RR_NEMU64_TEST_ROM;
-    }
-#endif
+    const auto rom_path = create_self_modifying_rom(temp_dir);
 
+    for (const auto &mode : kCoreModes)
+    {
+        SECTION(mode.name)
+        {
+            const auto result = run_rom_until(
+                rom_path, mode.core_type, Core::CoreSpeedMode::Normal, "AB", false, std::chrono::seconds(5));
+            REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+            CHECK(result.matched);
+        }
+    }
+}
+
+static std::chrono::seconds get_timeout(const char *env_name, std::chrono::seconds default_timeout)
+{
+    const auto value = get_env_var(env_name);
+    if (!value) return default_timeout;
+
+    int64_t seconds = 0;
+    const auto [ptr, ec] = std::from_chars(value->data(), value->data() + value->size(), seconds);
+    return ec == std::errc{} && seconds > 0 ? std::chrono::seconds(seconds) : default_timeout;
+}
+
+static void run_nemu64_suite(HeadlessCoreFixture &fixture, const SuiteConfiguration &configuration)
+{
+    std::string rom_path_str = get_env_var("MUPEN64RR_NEMU64_TEST_ROM").value_or("");
+#if defined(MUPEN64RR_NEMU64_TEST_ROM)
+    if (rom_path_str.empty()) rom_path_str = MUPEN64RR_NEMU64_TEST_ROM;
+#endif
     if (rom_path_str.empty())
     {
         SKIP("Set MUPEN64RR_NEMU64_TEST_ROM (CMake option or env var) to run nemu64-test");
@@ -622,36 +822,106 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "nemu64-test suite across all CPU cores", 
     const std::filesystem::path rom_path(rom_path_str);
     REQUIRE(std::filesystem::exists(rom_path));
 
-    auto timeout = std::chrono::seconds(60);
-    if (auto env_timeout = get_env_var("MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS"); env_timeout && !env_timeout->empty())
-    {
-        int64_t seconds = 0;
-        const auto [ptr, ec] = std::from_chars(env_timeout->data(), env_timeout->data() + env_timeout->size(), seconds);
-        if (ec == std::errc{} && seconds > 0)
-        {
-            timeout = std::chrono::seconds(seconds);
-        }
-    }
+    const auto timeout = get_timeout("MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS", std::chrono::seconds(60));
+    configuration.apply_settings(fixture.cfg);
 
-    for (const auto &mode : kCoreModes)
-    {
-        for (const auto &speed : kSpeedModes)
-        {
-            SECTION(std::string(mode.name) + " (" + speed.name + ")")
-            {
-                const auto result = run_rom_until(rom_path, mode.core_type, speed.speed_mode, "Done!", true, timeout);
-                INFO("Core: " << mode.name);
-                INFO("Speed mode: " << speed.name);
-                INFO("Output:\n" << result.output);
-                INFO("Logs:\n" << logs);
-                REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
-                REQUIRE(result.matched);
+    const auto name = configuration.name();
+    std::fprintf(stderr, "[nemu64-test] Running %s\n", name.c_str());
+    std::fflush(stderr);
+    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type,
+        Core::CoreSpeedMode::UltraFastForward, nemu64_end_marker, true, timeout, "nemu64-test");
+    INFO("Configuration: " << name);
+    INFO("Output:\n" << result.output);
+    INFO("Logs:\n" << fixture.logs);
+    REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+    REQUIRE(result.matched);
 
-                const auto summary = parse_nemu64_summary(result.output);
-                REQUIRE(summary.has_value());
-                CHECK(summary->first > 0);
-                CHECK(summary->second == 0);
-            }
-        }
-    }
+    const auto summary = parse_nemu64_summary(result.output);
+    REQUIRE(summary.has_value());
+    std::fprintf(stderr, "[nemu64-test] %s finished with %lld tests and %lld failures\n", name.c_str(),
+        static_cast<long long>(summary->first), static_cast<long long>(summary->second));
+    std::fflush(stderr);
+    CHECK(summary->first > 0);
+    CHECK(summary->second == 0);
 }
+
+static void run_accu64_suite(HeadlessCoreFixture &fixture, const SuiteConfiguration &configuration)
+{
+    std::string rom_path_str = get_env_var("MUPEN64RR_ACCU64_TEST_ROM").value_or("");
+#if defined(MUPEN64RR_ACCU64_TEST_ROM)
+    if (rom_path_str.empty()) rom_path_str = MUPEN64RR_ACCU64_TEST_ROM;
+#endif
+    if (rom_path_str.empty())
+    {
+        SKIP("Set MUPEN64RR_ACCU64_TEST_ROM (CMake option or env var) to run Accu64");
+    }
+
+    const std::filesystem::path rom_path(rom_path_str);
+    REQUIRE(std::filesystem::exists(rom_path));
+
+    const auto timeout = get_timeout("MUPEN64RR_ACCU64_TEST_TIMEOUT_SECONDS", std::chrono::seconds(180));
+    configuration.apply_settings(fixture.cfg);
+
+    const auto name = configuration.name();
+    std::fprintf(stderr, "[accu64] Running %s\n", name.c_str());
+    std::fflush(stderr);
+    const auto result = fixture.run_rom_until(rom_path, configuration.core.core_type,
+        Core::CoreSpeedMode::UltraFastForward, accu64_end_marker, true, timeout, "accu64");
+    INFO("Configuration: " << name);
+    INFO("Output:\n" << result.output);
+    INFO("Logs:\n" << fixture.logs);
+    REQUIRE(result.start_result == Core::CoreResult::Res_Ok);
+    REQUIRE(result.matched);
+
+    const auto summary = parse_accu64_results(result.output);
+    REQUIRE(summary.has_value());
+    std::fprintf(stderr, "[accu64] %s finished with %lld passed, %lld failed and %lld skipped tests\n", name.c_str(),
+        static_cast<long long>(summary->passed), static_cast<long long>(summary->failed),
+        static_cast<long long>(summary->skipped));
+    std::fflush(stderr);
+    CHECK(summary->passed > 0);
+    CHECK(summary->failed == 0);
+}
+
+namespace
+{
+using SuiteFunction = void (*)(HeadlessCoreFixture &, const SuiteConfiguration &);
+
+class SuiteInvoker : public Catch::ITestInvoker
+{
+  public:
+    SuiteInvoker(SuiteFunction function, const SuiteConfiguration &configuration)
+        : m_function(function), m_configuration(configuration)
+    {
+    }
+
+    void invoke() const override
+    {
+        HeadlessCoreFixture fixture;
+        m_function(fixture, m_configuration);
+    }
+
+  private:
+    SuiteFunction m_function;
+    SuiteConfiguration m_configuration;
+};
+
+// Registers a test case for every configuration, so that they can run in parallel processes.
+bool register_suite(const std::string &name, const std::string &tags, SuiteFunction function)
+{
+    for (const auto &core : kCoreModes)
+    {
+        for (uint32_t settings = 0; settings < kSyncSettingCombinations; ++settings)
+        {
+            const SuiteConfiguration configuration{core, settings};
+            const auto test_name = name + " suite: " + configuration.name();
+            REGISTER_TEST_CASE(Catch::Detail::make_unique<SuiteInvoker>(function, configuration), test_name, tags);
+        }
+    }
+    return true;
+}
+
+[[maybe_unused]] const bool nemu64_registered =
+    register_suite("nemu64-test", "[system][nemu64-test]", run_nemu64_suite);
+[[maybe_unused]] const bool accu64_registered = register_suite("accu64", "[system][accu64]", run_accu64_suite);
+} // namespace

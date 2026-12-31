@@ -14,9 +14,14 @@ project(mupen64-rr
 # Options
 # ===========================================
 
-# The dynarec only supports x86 and x86_64; building for any other
-# architecture (e.g. ARM64) errors out (see src/Core/CMakeLists.txt).
-set(MUPEN64RR_ENABLE_DYNAREC ON CACHE BOOL "If on, enables the dynamic recompiler.")
+# The dynarec only supports x86_64, other architectures always build without it.
+set(MUPEN64RR_ENABLE_DYNAREC ON CACHE BOOL "If on, enables the dynamic recompiler (x86_64 only).")
+# With Clang, the compile triplet determines the architecture instead of CMAKE_SYSTEM_PROCESSOR.
+if(MUPEN64RR_ENABLE_DYNAREC AND NOT (CMAKE_SIZEOF_VOID_P EQUAL 8
+    AND "${CMAKE_C_COMPILER_TARGET} ${CMAKE_SYSTEM_PROCESSOR}" MATCHES "^(amd64|x86_64)-| (AMD64|amd64|x86_64)$"))
+    message(STATUS "The dynamic recompiler only supports x86_64, building without it")
+    set(MUPEN64RR_ENABLE_DYNAREC OFF)
+endif()
 
 # The Windows view can, of course, only be compiled on Windows.
 # This is in place to allow future frontends to be written separately.
@@ -270,6 +275,12 @@ if(MSVC)
 
     # Enable UTF-8 in Windows-adjacent APIs where possible
     add_compile_options(/utf-8)
+
+    # Lua raises errors by unwinding out of its extern "C" functions, but CMake's default of /EHsc makes the compiler
+    # assume that those never unwind. The resulting unwind tables are wrong for calls into Lua, so that an invalid
+    # argument passed to a function bound with sol can terminate the program.
+    # This applies to all targets because they share a precompiled header.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHs>" "$<$<COMPILE_LANGUAGE:CXX>:/EHc->")
 endif()
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|i[346]86|x86_64|AMD64|amd64|x64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "^GNU$|Clang$")

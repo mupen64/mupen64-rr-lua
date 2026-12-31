@@ -5,14 +5,13 @@
  */
 
 #include "Common.Views/App.hpp"
-#include "Common.Views/LuaHelpers.hpp"
+#include <sol/sol.hpp>
 #include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
 #include "Main.hpp"
-#include <cstddef>
+#include <exception>
 #include <expected>
 #include <filesystem>
-#include <lua.hpp>
 #include <lua/LuaRealm.hpp>
 
 #include <Common/Assert.hpp>
@@ -20,9 +19,12 @@
 #include <Common.Views/ActionManager.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
+#include <lua/LuaValues.hpp>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 static const std::string &mupen_api_lua_code()
 {
@@ -42,8 +44,24 @@ static const std::string &sandbox_lua_code()
     return code;
 }
 
+/**
+ * \brief Pushes the message of a C++ exception thrown by an API function, prefixed with the script location like
+ * luaL_error does.
+ */
+static int push_exception_message(lua_State *L, sol::optional<const std::exception &>, sol::string_view message)
+{
+    // Added by sol::error.
+    constexpr std::string_view sol_prefix = "lua: error: ";
+    if (message.starts_with(sol_prefix)) message.remove_prefix(sol_prefix.size());
+
+    luaL_where(L, 1);
+    lua_pushlstring(L, message.data(), message.size());
+    lua_concat(L, 2);
+    return 1;
+}
+
 LuaRealm::LuaRealm(const std::filesystem::path &path, LuaStoppingFn stopping, LuaPrintFn print)
-    : m_l(luaL_newstate()), m_path(path), stopping(std::move(stopping)), print(std::move(print))
+    : m_path(path), stopping(std::move(stopping)), print(std::move(print))
 {
     need(LuaThread::is_current(), "LuaRealm constructor must be called on the Lua thread");
 }
@@ -56,12 +74,6 @@ std::shared_ptr<LuaRealm> LuaRealm::create(const std::filesystem::path &path, Lu
 LuaRealm::~LuaRealm()
 {
     need(LuaThread::is_current(), "LuaRealm destructor must be called on the Lua thread");
-    if (m_l)
-    {
-        lua_freecallbacks(m_l);
-        lua_close(m_l);
-        m_l = nullptr;
-    }
 }
 
 std::expected<void, std::string> LuaRealm::start(const bool trusted)
@@ -76,53 +88,35 @@ std::expected<void, std::string> LuaRealm::start(const bool trusted)
     // Register before executing user code so API calls can find this realm.
     LuaRealmManager::instance().add_realm(env);
 
-    bool has_error = false;
-
-    if (luaL_dostring(env->l(), mupen_api_lua_code().c_str()))
-    {
-        has_error = true;
-        goto fail;
-    }
-
-    LuaRealmManager::instance().register_functions(env->l());
-
-    if (luaL_dostring(env->l(), inspect_lua_code().c_str()))
-    {
-        has_error = true;
-        goto fail;
-    }
-
-    lua_getglobal(env->l(), "__mupen_apply_shims");
-    if (!lua_isfunction(env->l(), -1) || lua_pcall(env->l(), 0, 0, 0))
-    {
-        has_error = true;
-        goto fail;
-    }
-    lua_pushnil(env->l());
-    lua_setglobal(env->l(), "__mupen_apply_shims");
-
-    if (!trusted && luaL_dostring(env->l(), sandbox_lua_code().c_str()))
-    {
-        has_error = true;
-        goto fail;
-    }
-
-    // Do not run the user script if a prelude failed, as that could compromise the sandbox.
-    if (luaL_dofile(env->l(), env->m_path.string().c_str()))
-    {
-        has_error = true;
-    }
-
-fail:
-    if (has_error)
-    {
-        size_t message_len = 0;
-        const char *message = lua_tolstring(env->l(), -1, &message_len);
-        const std::string error = message ? std::string(message, message_len)
-                                          : "(unknown error in script's global scope, not of type string or number)";
+    const auto fail = [&](const sol::protected_function_result &result) {
+        auto message = LuaCore::error_message(result);
         env->stop();
-        return std::unexpected(error);
+        return std::unexpected(std::move(message));
+    };
+
+    m_l.set_exception_handler(push_exception_message);
+    m_l.open_libraries();
+    if (auto result = m_l.safe_script(mupen_api_lua_code(), sol::script_pass_on_error); !result.valid())
+        return fail(result);
+
+    LuaRealmManager::instance().register_functions(l());
+
+    if (auto result = m_l.safe_script(inspect_lua_code(), sol::script_pass_on_error); !result.valid())
+        return fail(result);
+
+    const sol::protected_function apply_shims = m_l["__mupen_apply_shims"];
+    if (auto result = apply_shims(); !result.valid()) return fail(result);
+    m_l["__mupen_apply_shims"] = sol::nil;
+
+    // A failed prelude must never allow an untrusted script to run.
+    if (!trusted)
+    {
+        if (auto result = m_l.safe_script(sandbox_lua_code(), sol::script_pass_on_error); !result.valid())
+            return fail(result);
     }
+
+    if (auto result = m_l.safe_script_file(m_path.string(), sol::script_pass_on_error); !result.valid())
+        return fail(result);
 
     env->m_started = true;
     return {};
@@ -144,46 +138,22 @@ void LuaRealm::stop()
     env->renderer.pre_shutdown();
     for (const auto &window : env->windows) window->renderer->pre_shutdown();
 
-    const auto actions = env->registered_actions;
+    // Removal reenters the Lua thread and erases each registration.
+    std::vector<std::string> paths;
+    for (const auto &[path, registration] : registered_actions) paths.push_back(path);
     LuaThread::on_ui([&] {
         ActionManager::begin_batch_work();
-        for (const auto &[action, original] : actions)
-        {
-            ActionManager::remove(action);
-        }
+        for (const auto &path : paths) ActionManager::remove(path);
         ActionManager::end_batch_work();
     });
 
-    for (const auto &pair : env->active_breakpoints)
-    {
-        g_main_ctx.core_ctx->dbg_remove_breakpoint(pair.first);
-        lua_freecallback(env->l(), pair.second);
-    }
+    for (const auto &[id, callback] : active_breakpoints) g_main_ctx.core_ctx->dbg_remove_breakpoint(id);
+    active_breakpoints.clear();
+    pending_callbacks.clear();
 
-    for (auto callback : env->step_callbacks)
-    {
-        lua_freecallback(env->l(), callback);
-    }
-
-    for (int key = LuaRealmManager::REG_LUACLASS; key < LuaRealmManager::_COUNT; ++key)
-    {
-        lua_rawgeti(env->l(), LUA_REGISTRYINDEX, key);
-        if (lua_isnil(env->l(), -1))
-        {
-            lua_pop(env->l(), 1);
-            continue;
-        }
-
-        const int n = luaL_len(env->l(), -1);
-        g_view_logger->trace(L"Unsubscribing {} functions of key {}...", n, static_cast<int>(key));
-
-        LuaRealmManager::instance().m_callback_counts[key] -= n;
-
-        lua_newtable(env->l());
-        lua_rawseti(env->l(), LUA_REGISTRYINDEX, key);
-
-        lua_pop(env->l(), 1);
-    }
+    for (const auto &[key, handlers] : m_handlers)
+        LuaRealmManager::instance().m_callback_counts[key] -= handlers.size();
+    m_handlers.clear();
 
     LuaRealmManager::instance().remove_realm(env.get());
     for (const auto &window : env->windows)

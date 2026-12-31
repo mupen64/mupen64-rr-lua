@@ -5,19 +5,20 @@
  */
 
 #include "Common.Views/App.hpp"
-#include "Common.Views/LuaHelpers.hpp"
 #include <Common/IOUtils.hpp>
 #include "Main.hpp"
 #include <WinDarkMode.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <functional>
-#include <lua.hpp>
+#include <optional>
+#include <sol/sol.hpp>
+#include <vector>
 #include <lua/LuaWindow.hpp>
 #include <lua/LuaRealmManager.hpp>
 #include <lua/LuaThread.hpp>
+#include <lua/LuaValues.hpp>
 #include <components/HotkeyTracker.hpp>
 #include <memory>
 #include <string>
@@ -35,115 +36,100 @@ std::string_view anchor_side(std::string_view anchor)
     return anchor;
 }
 
-LuaWindow *check_window(lua_State *L, bool allow_closed = false)
+LuaWindow *check_window(const sol::object &self, bool allow_closed = false)
 {
-    auto *window = *static_cast<LuaWindow **>(luaL_checkudata(L, 1, WINDOW_MT));
-    if (window->closed && !allow_closed) luaL_error(L, "window is closed");
+    auto *L = self.lua_state();
+    self.push();
+    const auto *value = static_cast<LuaWindow **>(luaL_testudata(L, -1, WINDOW_MT));
+    lua_pop(L, 1);
+    if (!value) throw sol::error("expected a Window");
+    auto *window = *value;
+    if (window->closed && !allow_closed) throw sol::error("window is closed");
     return window;
 }
 
-void push_window(lua_State *L, LuaWindow *window)
+sol::object get_window(lua_State *L, LuaWindow *window)
 {
     lua_rawgetp(L, LUA_REGISTRYINDEX, window);
-    if (!lua_isnil(L, -1)) return;
-    lua_pop(L, 1);
-    auto **value = static_cast<LuaWindow **>(lua_newuserdata(L, sizeof(LuaWindow *)));
-    *value = window;
-    luaL_setmetatable(L, WINDOW_MT);
-    lua_newtable(L);
-    lua_setuservalue(L, -2);
-    lua_pushvalue(L, -1);
-    lua_rawsetp(L, LUA_REGISTRYINDEX, window);
-}
-
-int subscribe(lua_State *L, uint8_t key)
-{
-    check_window(L, key == LuaRealmManager::REG_CLOSED && lua_toboolean(L, 3));
-    luaL_checktype(L, 2, LUA_TFUNCTION);
-    const bool unregister = lua_toboolean(L, 3);
-    lua_getuservalue(L, 1);
-    lua_rawgeti(L, -1, key);
     if (lua_isnil(L, -1))
     {
         lua_pop(L, 1);
+        auto **value = static_cast<LuaWindow **>(lua_newuserdata(L, sizeof(LuaWindow *)));
+        *value = window;
+        luaL_setmetatable(L, WINDOW_MT);
         lua_newtable(L);
+        lua_setuservalue(L, -2);
         lua_pushvalue(L, -1);
-        lua_rawseti(L, -3, key);
+        lua_rawsetp(L, LUA_REGISTRYINDEX, window);
     }
-    const auto count = lua_rawlen(L, -1);
+    const sol::object self(L, -1);
+    lua_pop(L, 1);
+    return self;
+}
+
+sol::table window_callbacks(const sol::object &self)
+{
+    auto *L = self.lua_state();
+    self.push();
+    lua_getuservalue(L, -1);
+    const sol::table callbacks(L, -1);
+    lua_pop(L, 2);
+    return callbacks;
+}
+
+void subscribe(const sol::object &self, const sol::function &callback, const sol::object &remove, uint8_t key)
+{
+    // sol accepts nil for function parameters.
+    if (!callback.valid()) throw sol::error("expected a function");
+
+    const auto type = remove.get_type();
+    const bool unregister = remove.valid() && (type != sol::type::boolean || remove.as<bool>());
+    check_window(self, key == LuaRealmManager::REG_CLOSED && unregister);
+    auto callbacks = window_callbacks(self);
+    auto list = callbacks.raw_get<sol::optional<sol::table>>(key);
+    if (!list)
+    {
+        list = sol::state_view(self.lua_state()).create_table();
+        callbacks.raw_set(key, *list);
+    }
+    const auto count = list->size();
     if (unregister)
     {
         for (size_t i = 1; i <= count; ++i)
         {
-            lua_rawgeti(L, -1, i);
-            const bool match = lua_rawequal(L, -1, 2);
-            lua_pop(L, 1);
-            if (!match) continue;
-            for (size_t j = i; j < count; ++j)
-            {
-                lua_rawgeti(L, -1, j + 1);
-                lua_rawseti(L, -2, j);
-            }
-            lua_pushnil(L);
-            lua_rawseti(L, -2, count);
-            return 0;
+            if (list->raw_get<sol::function>(i) != callback) continue;
+            for (size_t j = i; j < count; ++j) list->raw_set(j, list->raw_get<sol::function>(j + 1));
+            list->raw_set(count, sol::lua_nil);
+            return;
         }
-        return luaL_error(L, "callback is not registered on this window");
+        throw sol::error("callback is not registered on this window");
     }
-    lua_pushvalue(L, 2);
-    lua_rawseti(L, -2, count + 1);
-    return 0;
+    list->raw_set(count + 1, callback);
 }
 
-int atpaint(lua_State *L)
+sol::table size(const sol::object &self)
 {
-    return subscribe(L, LuaRealmManager::REG_ATPAINT);
-}
-int atkey(lua_State *L)
-{
-    return subscribe(L, LuaRealmManager::REG_ATKEY);
-}
-int atmouse(lua_State *L)
-{
-    return subscribe(L, LuaRealmManager::REG_ATMOUSE);
-}
-int closed(lua_State *L)
-{
-    return subscribe(L, LuaRealmManager::REG_CLOSED);
-}
-
-int size(lua_State *L)
-{
-    auto *window = check_window(L);
+    auto *window = check_window(self);
     RECT rect{};
-    if (!GetClientRect(window->hwnd, &rect)) return luaL_error(L, "failed to query window size");
-    lua_createtable(L, 0, 2);
-    lua_pushinteger(L, rect.right - rect.left);
-    lua_setfield(L, -2, "x");
-    lua_pushinteger(L, rect.bottom - rect.top);
-    lua_setfield(L, -2, "y");
-    return 1;
+    if (!GetClientRect(window->hwnd, &rect)) throw sol::error("failed to query window size");
+    return sol::state_view(self.lua_state())
+        .create_table_with("x", rect.right - rect.left, "y", rect.bottom - rect.top);
 }
 
-int mouse_position(lua_State *L)
+sol::table mouse_position(const sol::object &self)
 {
-    auto *window = check_window(L);
+    auto *window = check_window(self);
     POINT position{};
     if (!GetCursorPos(&position) || !ScreenToClient(window->hwnd, &position))
-        return luaL_error(L, "failed to query mouse position");
-    lua_createtable(L, 0, 2);
-    lua_pushinteger(L, position.x);
-    lua_setfield(L, -2, "x");
-    lua_pushinteger(L, position.y);
-    lua_setfield(L, -2, "y");
-    return 1;
+        throw sol::error("failed to query mouse position");
+    return sol::state_view(self.lua_state()).create_table_with("x", position.x, "y", position.y);
 }
 
-int resize(lua_State *L)
+void resize(const sol::object &self, lua_Integer requested_width, lua_Integer requested_height)
 {
-    auto *window = check_window(L);
-    const auto width = std::clamp<lua_Integer>(luaL_checkinteger(L, 2), 1, 32767);
-    const auto height = std::clamp<lua_Integer>(luaL_checkinteger(L, 3), 1, 32767);
+    auto *window = check_window(self);
+    const auto width = std::clamp<lua_Integer>(requested_width, 1, 32767);
+    const auto height = std::clamp<lua_Integer>(requested_height, 1, 32767);
 
     const bool success = LuaThread::on_ui([&] {
         RECT client_rect{}, window_rect{};
@@ -158,64 +144,59 @@ int resize(lua_State *L)
         window->updating_anchor = previous;
         return resized;
     });
-    if (!success) return luaL_error(L, "failed to resize window");
+    if (!success) throw sol::error("failed to resize window");
     RECT rect{};
     if (window->renderer && GetClientRect(window->hwnd, &rect))
         window->renderer->resize(rect.right - rect.left, rect.bottom - rect.top);
     window->reposition();
-    return 0;
 }
 
-bool window_option(lua_State *L, const char *name, bool fallback)
+bool window_option(const sol::table &options, const char *name, bool fallback)
 {
-    lua_getfield(L, 1, name);
-    const bool value = lua_isnil(L, -1) ? fallback : luaL_checkboolean(L, -1);
-    lua_pop(L, 1);
-    return value;
+    const sol::object value = options[name];
+    if (!value.valid()) return fallback;
+    if (value.get_type() != sol::type::boolean) throw sol::error(std::string(name) + " must be a boolean");
+    return value.as<bool>();
 }
 } // namespace
 
-bool LuaWindow::call(uint8_t key, const std::function<int(lua_State *)> &invoke)
+bool LuaWindow::call(
+    uint8_t key, const std::function<sol::protected_function_result(const sol::main_protected_function &)> &invoke)
 {
     if (closed && key != LuaRealmManager::REG_CLOSED) return true;
     auto *L = realm->l();
-    const int top = lua_gettop(L);
     lua_rawgetp(L, LUA_REGISTRYINDEX, this);
-    if (lua_isnil(L, -1))
-    {
-        lua_settop(L, top);
-        return true;
-    }
-    lua_getuservalue(L, -1);
-    lua_rawgeti(L, -1, key);
-    if (lua_isnil(L, -1))
-    {
-        lua_settop(L, top);
-        return true;
-    }
-    const auto count = lua_rawlen(L, -1);
-    lua_newtable(L);
-    for (size_t i = 1; i <= count; ++i)
-    {
-        lua_rawgeti(L, -2, i);
-        lua_rawseti(L, -2, i);
-    }
+    const sol::object self(L, -1);
+    lua_pop(L, 1);
+    if (!self.valid()) return true;
+
+    const auto callbacks = window_callbacks(self).raw_get<sol::optional<sol::table>>(key);
+    if (!callbacks) return true;
+    const auto count = callbacks->size();
+    std::vector<sol::main_protected_function> snapshot;
+    snapshot.reserve(count);
+    // Without an explicit handler, sol looks one up in _G. This runs outside a protected call, so a script's strict
+    // __index metamethod could raise an unprotected error there.
+    const sol::reference handler = sol::make_object(
+        L, &sol::c_call<decltype(&sol::default_traceback_error_handler), &sol::default_traceback_error_handler>);
+    for (size_t i = 1; i <= count; ++i) snapshot.emplace_back(L, callbacks->raw_get<sol::main_object>(i), handler);
+
     auto *previous = realm->active_renderer;
     realm->active_renderer = renderer ? renderer.get() : &realm->renderer;
     bool success = true;
-    for (size_t i = 1; i <= count && (!closed || key == LuaRealmManager::REG_CLOSED); ++i)
+    for (const auto &callback : snapshot)
     {
-        lua_rawgeti(L, -1, i);
-        if (invoke(L) == LUA_OK) continue;
-        const char *error = lua_tostring(L, -1);
-        const std::string message = error ? error : "Lua window callback failed";
+        if (closed && key != LuaRealmManager::REG_CLOSED) break;
+        const auto result = invoke(callback);
+        if (result.valid()) continue;
+        auto message = LuaCore::error_message(result);
+        if (message.empty()) message = "Lua window callback failed";
         realm->print(realm, message + "\r\n");
         g_view_logger->info("Lua error: {}", message);
         success = false;
         break;
     }
     realm->active_renderer = previous;
-    lua_settop(L, top);
     return success;
 }
 
@@ -287,7 +268,7 @@ bool LuaWindow::close()
         renderer->pre_shutdown();
         LuaThread::on_ui([&] { ShowWindow(hwnd, SW_HIDE); });
     }
-    return call(LuaRealmManager::REG_CLOSED, [](lua_State *L) { return lua_pcall(L, 0, 0, 0); });
+    return call(LuaRealmManager::REG_CLOSED, [](const sol::main_protected_function &callback) { return callback(); });
 }
 
 LRESULT CALLBACK LuaWindow::wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
@@ -359,57 +340,61 @@ namespace LuaCore::Window
 {
 void register_types(lua_State *L)
 {
-    static const luaL_Reg methods[] = {{"atpaint", atpaint}, {"atkey", atkey}, {"atmouse", atmouse}, {"closed", closed},
-        {"resize", resize}, {"size", size}, {"mouse_position", mouse_position}, {nullptr, nullptr}};
     luaL_newmetatable(L, WINDOW_MT);
-    luaL_setfuncs(L, methods, 0);
-    lua_pushvalue(L, -1);
-    lua_setfield(L, -2, "__index");
-    lua_pushliteral(L, "Window");
-    lua_setfield(L, -2, "__metatable");
+    sol::table metatable(L, -1);
     lua_pop(L, 1);
+
+    const auto bind_event = [&](const char *name, uint8_t key) {
+        metatable.set_function(name, [key](const sol::object &self, const sol::function &callback,
+                                         const sol::object &remove) { subscribe(self, callback, remove, key); });
+    };
+    bind_event("atpaint", LuaRealmManager::REG_ATPAINT);
+    bind_event("atkey", LuaRealmManager::REG_ATKEY);
+    bind_event("atmouse", LuaRealmManager::REG_ATMOUSE);
+    bind_event("closed", LuaRealmManager::REG_CLOSED);
+    metatable.set_function("resize", resize);
+    metatable.set_function("size", size);
+    metatable.set_function("mouse_position", mouse_position);
+    metatable["__index"] = metatable;
+    metatable["__metatable"] = "Window";
 }
 
-int main(lua_State *L)
+sol::object main(sol::this_state state)
 {
-    auto *realm = LuaRealmManager::instance().get_by_state(L);
+    auto *realm = LuaRealmManager::instance().get_by_state(state);
     if (!realm->main_window)
     {
         realm->main_window = std::make_unique<LuaWindow>();
         realm->main_window->realm = realm;
         realm->main_window->hwnd = g_main_ctx.hwnd;
     }
-    push_window(L, realm->main_window.get());
-    return 1;
+    return get_window(state, realm->main_window.get());
 }
 
-int create(lua_State *L)
+sol::object create(const sol::table &options)
 {
-    luaL_checktype(L, 1, LUA_TTABLE);
-    lua_getfield(L, 1, "id");
-    luaL_checktype(L, -1, LUA_TSTRING);
-    size_t id_length{};
-    const char *id = lua_tolstring(L, -1, &id_length);
-    luaL_argcheck(L, id_length > 0 && strlen(id) == id_length, 1, "id must be nonempty and contain no NUL bytes");
-    auto *realm = LuaRealmManager::instance().get_by_state(L);
-    if (realm->is_stopping) return luaL_error(L, "cannot create windows while the script is stopping");
+    const sol::object id_value = options["id"];
+    if (id_value.get_type() != sol::type::string) throw sol::error("id must be a string");
+    const auto id = id_value.as<std::string>();
+    if (id.empty() || id.find('\0') != std::string::npos)
+        throw sol::error("id must be nonempty and contain no NUL bytes");
+    auto *realm = LuaRealmManager::instance().get_by_state(options.lua_state());
+    if (realm->is_stopping) throw sol::error("cannot create windows while the script is stopping");
     for (const auto &window : realm->windows)
-        if (window->id == id) return luaL_error(L, "window id already exists: %s", id);
-    lua_getfield(L, 1, "anchor");
-    const char *anchor = lua_isnil(L, -1) ? "" : luaL_checkstring(L, -1);
-    const auto side = anchor_side(anchor);
-    luaL_argcheck(
-        L, !*anchor || side == "left" || side == "right" || side == "top" || side == "bottom", 1, "invalid anchor");
-    lua_getfield(L, 1, "size");
-    luaL_checktype(L, -1, LUA_TTABLE);
-    lua_getfield(L, -1, "x");
-    const auto width = std::clamp<lua_Integer>(luaL_checkinteger(L, -1), 1, 32767);
-    lua_getfield(L, -2, "y");
-    const auto height = std::clamp<lua_Integer>(luaL_checkinteger(L, -1), 1, 32767);
+        if (window->id == id) throw sol::error("window id already exists: " + id);
 
-    const bool minimizable = window_option(L, "minimizable", true);
-    const bool maximizable = window_option(L, "maximizable", false);
-    const bool closable = window_option(L, "closable", true);
+    const sol::object anchor_value = options["anchor"];
+    const std::string anchor = anchor_value.valid() ? anchor_value.as<const char *>() : "";
+    const auto side = anchor_side(anchor);
+    if (!anchor.empty() && side != "left" && side != "right" && side != "top" && side != "bottom")
+        throw sol::error("invalid anchor");
+    const sol::table dimensions = options["size"];
+    const auto width = std::clamp<lua_Integer>(dimensions.get<lua_Integer>("x"), 1, 32767);
+    const auto height = std::clamp<lua_Integer>(dimensions.get<lua_Integer>("y"), 1, 32767);
+
+    const bool minimizable = window_option(options, "minimizable", true);
+    const bool maximizable = window_option(options, "maximizable", false);
+    const bool closable = window_option(options, "closable", true);
 
     auto window = std::make_unique<LuaWindow>();
     window->realm = realm;
@@ -442,17 +427,13 @@ int create(lua_State *L)
         if (!closable) EnableMenuItem(GetSystemMenu(hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND | MF_GRAYED);
         return hwnd;
     });
-    if (!window->hwnd)
-    {
-        window.reset();
-        return luaL_error(L, "failed to create Lua window");
-    }
+    if (!window->hwnd) throw sol::error("failed to create Lua window");
     auto *result = window.get();
     realm->windows.push_back(std::move(window));
     result->reposition();
     result->renderer->initialize(result->hwnd);
-    push_window(L, result);
+    auto self = get_window(options.lua_state(), result);
     LuaThread::on_ui([&] { ShowWindow(result->hwnd, SW_SHOWNOACTIVATE); });
-    return 1;
+    return self;
 }
 } // namespace LuaCore::Window

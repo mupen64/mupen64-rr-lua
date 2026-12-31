@@ -6,68 +6,46 @@
 
 #pragma once
 
-#include <R4300/Precomp.hpp>
+#include <R4300/x86_64/RegisterPlan.hpp>
+
+#include <asmjit/x86.h>
 
 #include <cstdint>
 
+/** Emits the loads and stores that carry out the register plans, and gives emitters access to the registers. */
 namespace Core::Dynarec
 {
-enum class FprWidth : uint8_t
-{
-    Single,
-    Double,
-};
+/** Gets the guest registers that are loaded at the current point in the code. */
+const RegisterMap &current_registers();
+/** Tells what is loaded at a point in the code that gets reached in another way than from the code in front of it. */
+void set_current_registers(const RegisterMap &registers);
 
-void init_cache(R4300::precomp_instr *start);
-void analyze_block_liveness(const int32_t *source, const R4300::precomp_block &block, int32_t start);
-void clear_block_liveness();
-void record_entry_dirty_registers();
-void discard_loop_registers();
-bool prepare_loop_link(R4300::precomp_instr &target);
-void begin_instruction_cop1_state();
-bool try_skip_cop1_check();
-int32_t allocate_fpr(uint8_t fpr, FprWidth width);
-int32_t allocate_fpr_w(uint8_t fpr, FprWidth width);
-int32_t reserve_fpr_w(uint8_t fpr, FprWidth width);
-void commit_fpr_w(int32_t xmm, uint8_t fpr, FprWidth width);
-void mark_fpr_dirty(int32_t xmm);
-void flush_aliasing_fprs(uint8_t fpr, FprWidth width);
-void free_all_registers();
-void free_register(int32_t reg);
-// Every cached GPR, HI and LO holds its architectural 64-bit value.
-// Word producers must extend their result before the next instruction.
-int32_t allocate_register(int64_t *addr);
-int32_t allocate_register_w(int64_t *addr);
-int32_t reserve_register_w(int64_t *addr);
-void commit_register_w(int32_t host, int64_t *addr);
-void build_wrapper(R4300::precomp_instr *, R4300::precomp_block *);
-void build_wrappers(R4300::precomp_instr *, int32_t, int32_t, R4300::precomp_block *);
-void allocate_register_manually(int32_t reg, int64_t *addr);
-void allocate_register_manually_w(int32_t reg, int64_t *addr, bool load);
-void simplify_access();
+/** Has to be called in front of the point where an instruction can be entered. */
+void enter_instruction(const InstructionPlan &plan);
+/** Loads the inputs of an instruction, and frees the registers for its results. */
+void begin_operands(const InstructionPlan &plan);
+/** Has to be called after emitting an instruction that isn't a branch. */
+void finish_operands();
+/**
+ * Makes the results of the current instruction a part of the current registers. This happens on its own at the end of
+ * the instruction, unless there's more code that needs to know about them.
+ */
+void commit_results();
+
+// Every loaded GPR, HI and LO holds its architectural 64-bit value, so word results have to be extended.
+asmjit::x86::Gp source_register(const int64_t *addr);
+asmjit::x86::Gp result_register(const int64_t *addr);
+asmjit::x86::Gp result_register(GuestValue value);
+asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
+asmjit::x86::Vec result_fpr(uint8_t fpr, FprWidth width);
+
+/** Loads all registers of a map from the CPU state. */
+void emit_register_loads(const RegisterMap &registers);
+/** Writes modified registers back in a slow path. They still count as modified in the code behind it. */
 void write_back_registers_for_call();
-void reload_registers_after_call(const int64_t *overwritten = nullptr);
-
-struct CacheStateSnapshot
-{
-    static constexpr int32_t max_gpr_slots = 15;
-    static constexpr int32_t max_xmm_slots = R4300::reg_cache_struct::xmm_register_count;
-    int64_t *reg_content[max_gpr_slots]{};
-    R4300::precomp_instr *last_access[max_gpr_slots]{};
-    R4300::precomp_instr *free_since[max_gpr_slots]{};
-    bool dirty[max_gpr_slots]{};
-    bool cop1_checked{};
-    bool cop1_checked_this_instr{};
-    R4300::precomp_instr *xmm_last_access[max_xmm_slots]{};
-    R4300::precomp_instr *xmm_free_since[max_xmm_slots]{};
-    uint8_t xmm_fpr[max_xmm_slots]{};
-    FprWidth xmm_width[max_xmm_slots]{};
-    bool xmm_dirty[max_xmm_slots]{};
-};
-
-void set_cache_metadata_suppressed(bool suppressed);
-CacheStateSnapshot save_cache_state();
-void restore_cache_state(const CacheStateSnapshot &snapshot);
-bool can_match_cache_state(const CacheStateSnapshot &target);
-void emit_match_cache_state_spills(const CacheStateSnapshot &target);
+void reload_registers_after_call();
+/** Writes modified registers back, unless the target of a jump also expects them to be modified. */
+void clean_registers(const RegisterMap &target = {});
+/** Writes modified registers back and drops all of them. */
+void flush_registers();
 } // namespace Core::Dynarec

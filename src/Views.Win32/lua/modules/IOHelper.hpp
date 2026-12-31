@@ -6,8 +6,9 @@
 
 #pragma once
 
-#include <lua.hpp>
-#include <Common.Views/LuaHelpers.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
+#include <string>
 #include <Common.Win32/WinUtils.hpp>
 
 #include "Main.hpp"
@@ -18,11 +19,9 @@
 namespace LuaCore::IOHelper
 {
 // IO
-static int LuaFileDialog(lua_State *L)
+static std::string LuaFileDialog(sol::stack_object value, int32_t type)
 {
-    const auto filter = std::string(luaL_checkstring(L, 1));
-    const int32_t type = luaL_checkinteger(L, 2);
-
+    const std::string filter = check_string(value);
     const auto path = LuaThread::on_ui([&] {
         BetterEmulationLock lock;
         WindowDisabler disabler(LuaDialog::hwnd());
@@ -30,7 +29,6 @@ static int LuaFileDialog(lua_State *L)
         return FilePicker::show_save_dialog("s_lua_api", g_main_ctx.hwnd, filter);
     });
 
-    lua_pushstring(L, path.string().c_str());
-    return 1;
+    return path.string();
 }
 } // namespace LuaCore::IOHelper

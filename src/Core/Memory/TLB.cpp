@@ -61,6 +61,12 @@ uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w)
     return 0x00000000;
 }
 
+bool check_store(uint32_t address)
+{
+    if (address >= 0x80000000 && address < 0xC0000000) return true;
+    return virtual_to_physical_address(address, 1) != 0;
+}
+
 int32_t probe_nop(uint32_t address)
 {
     uint32_t a;
@@ -94,6 +100,12 @@ int32_t probe_nop(uint32_t address)
 
 static void invalidate_tlb_range(uint32_t start, uint32_t end, bool dirty)
 {
+    if (R4300::g_state.interpcore) // doesn't have any code blocks
+    {
+        std::fill(R4300::g_state.tlb_lut_r + (start >> 12), R4300::g_state.tlb_lut_r + (end >> 12) + 1, 0);
+        if (dirty) std::fill(R4300::g_state.tlb_lut_w + (start >> 12), R4300::g_state.tlb_lut_w + (end >> 12) + 1, 0);
+        return;
+    }
     for (uint32_t i = start >> 12; i <= end >> 12; i++)
     {
         const uint32_t phys = R4300::g_state.tlb_lut_r[i];
@@ -123,6 +135,7 @@ static void invalidate_tlb_range(uint32_t start, uint32_t end, bool dirty)
 
 static void revalidate_tlb_range(uint32_t start, uint32_t end)
 {
+    if (R4300::g_state.interpcore) return;
     for (uint32_t i = start >> 12; i <= end >> 12; i++)
     {
         if (!R4300::g_state.blocks[i] || !R4300::g_state.blocks[i]->hash) continue;
@@ -134,7 +147,9 @@ static void revalidate_tlb_range(uint32_t start, uint32_t end)
     }
 }
 
-static void write_tlb_entry(uint32_t index)
+// NOTE: SM64 and HackerSM64 only map 32-bit addresses with valid page masks. Those read back the same as before, so
+// storing the upper address bits and normalizing the page mask can't affect them.
+void write_entry(uint32_t index)
 {
     Entry &entry = R4300::g_state.tlb_e[index & 0x1Fu];
     if (entry.v_even) invalidate_tlb_range(entry.start_even, entry.end_even, entry.d_even != 0);
@@ -150,11 +165,16 @@ static void write_tlb_entry(uint32_t index)
     entry.v_even = (R4300::EntryLo0() & 0x2) >> 1;
     entry.v_odd = (R4300::EntryLo1() & 0x2) >> 1;
     entry.asid = (R4300::EntryHi() & 0xFF);
-    entry.vpn2 = (R4300::EntryHi() & 0xFFFFE000) >> 13;
-    entry.mask = (R4300::PageMask() & 0x1FFE000) >> 13;
+    // Each pair of mask bits takes the value of its upper bit.
+    const uint32_t mask_pairs = (R4300::PageMask() >> 13) & 0xAAA;
+    entry.mask = mask_pairs | (mask_pairs >> 1);
+    const uint64_t entry_hi = R4300::cop0_get_64(10);
+    entry.vpn2 = ((entry_hi >> 13) & 0x7FFFFFF) & ~entry.mask;
+    entry.r = entry_hi >> 62;
 
-    const uint32_t masked_vpn2 = entry.vpn2 & ~entry.mask;
-    entry.start_even = masked_vpn2 << 13;
+    // The lookup tables, like PC, only cover 32 bits. Entries for 64-bit addresses are found through their lower half,
+    // whatever the upper bits are.
+    entry.start_even = static_cast<uint32_t>(entry.vpn2) << 13;
     entry.end_even = entry.start_even + (entry.mask << 12) + 0xFFF;
     entry.phys_even = entry.pfn_even << 12;
 
@@ -175,26 +195,47 @@ static void write_tlb_entry(uint32_t index)
     }
 }
 
+void read_entry(uint32_t index)
+{
+    const Entry &entry = R4300::g_state.tlb_e[index & 0x1Fu];
+    R4300::PageMask() = entry.mask << 13;
+    R4300::cop0_set_64(10, (static_cast<uint64_t>(entry.r & 3) << 62) |
+                               (static_cast<uint64_t>(entry.vpn2 & 0x7FFFFFF) << 13) | entry.asid);
+    R4300::EntryLo0() =
+        ((entry.pfn_even & 0xFFFFF) << 6) | (entry.c_even << 3) | (entry.d_even << 2) | (entry.v_even << 1) | entry.g;
+    R4300::EntryLo1() =
+        ((entry.pfn_odd & 0xFFFFF) << 6) | (entry.c_odd << 3) | (entry.d_odd << 2) | (entry.v_odd << 1) | entry.g;
+}
+
+void probe_entry()
+{
+    const uint64_t entry_hi = R4300::cop0_get_64(10);
+    const auto vpn2 = static_cast<int32_t>((entry_hi >> 13) & 0x7FFFFFF);
+    R4300::Index() = 0x80000000;
+    for (uint32_t i = 0; i < 32; i++)
+    {
+        const Entry &entry = R4300::g_state.tlb_e[i];
+        if ((entry.vpn2 & ~entry.mask) != (vpn2 & ~entry.mask) || (entry.r & 3) != static_cast<int>(entry_hi >> 62))
+            continue;
+        if (!entry.g && entry.asid != (entry_hi & 0xFF)) continue;
+        R4300::Index() = i;
+        break;
+    }
+}
+
 } // namespace Core::TLB
 
 namespace Core::R4300
 {
 void TLBR()
 {
-    int32_t index;
-    index = Index() & 0x1F;
-    PageMask() = g_state.tlb_e[index].mask << 13;
-    EntryHi() = ((g_state.tlb_e[index].vpn2 << 13) | g_state.tlb_e[index].asid);
-    EntryLo0() = (g_state.tlb_e[index].pfn_even << 6) | (g_state.tlb_e[index].c_even << 3) |
-                 (g_state.tlb_e[index].d_even << 2) | (g_state.tlb_e[index].v_even << 1) | g_state.tlb_e[index].g;
-    EntryLo1() = (g_state.tlb_e[index].pfn_odd << 6) | (g_state.tlb_e[index].c_odd << 3) |
-                 (g_state.tlb_e[index].d_odd << 2) | (g_state.tlb_e[index].v_odd << 1) | g_state.tlb_e[index].g;
+    TLB::read_entry(Index());
     g_state.PC++;
 }
 
 void TLBWI()
 {
-    TLB::write_tlb_entry(Index() & 0x1Fu);
+    TLB::write_entry(Index() & 0x1Fu);
     g_state.PC++;
 }
 
@@ -203,24 +244,13 @@ void TLBWR()
     update_count();
     const uint32_t wired = Wired();
     Random() = (wired >= 32u) ? ((Count() / 2u) % 32u) : (((Count() / 2u) % (32u - wired)) + wired);
-    TLB::write_tlb_entry(Random());
+    TLB::write_entry(Random());
     g_state.PC++;
 }
 
 void TLBP()
 {
-    int32_t i;
-    Index() |= 0x80000000;
-    for (i = 0; i < 32; i++)
-    {
-        if (((g_state.tlb_e[i].vpn2 & (~g_state.tlb_e[i].mask)) ==
-                (((EntryHi() & 0xFFFFE000) >> 13) & (~g_state.tlb_e[i].mask))) &&
-            ((g_state.tlb_e[i].g) || (g_state.tlb_e[i].asid == (EntryHi() & 0xFF))))
-        {
-            Index() = i;
-            break;
-        }
-    }
+    TLB::probe_entry();
     g_state.PC++;
 }
 
@@ -240,6 +270,13 @@ void ERET()
     g_state.llbit = 0;
     Interrupt::check_interrupt();
     g_state.last_addr = g_state.PC->addr;
+    if (g_state.delay_slot && !g_state.dynacore)
+    {
+        // Abandon the branch, like exceptions do.
+        g_state.skip_jump = g_state.PC->addr;
+        g_state.next_interrupt = 0;
+        return;
+    }
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 } // namespace Core::R4300

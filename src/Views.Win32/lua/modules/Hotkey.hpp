@@ -6,8 +6,9 @@
 
 #pragma once
 
-#include <lua.hpp>
-#include <Common.Views/LuaHelpers.hpp>
+#include <sol/sol.hpp>
+#include <lua/LuaValues.hpp>
+#include <string>
 
 #include <Common.Views/Hotkey.hpp>
 #include <Common.Win32/WinUtils.hpp>
@@ -21,155 +22,63 @@
 
 namespace LuaCore::Hotkey
 {
-static void push_trigger(lua_State *L, const ::Hotkey::Trigger &trigger)
+static sol::table make_trigger(sol::state_view lua, const ::Hotkey::Trigger &trigger)
 {
-    lua_newtable(L);
-
-    if (std::holds_alternative<std::monostate>(trigger))
-    {
-        lua_pushstring(L, "none");
-    }
-    else if (std::holds_alternative<::Hotkey::KeyCode>(trigger))
-    {
-        lua_pushstring(L, "keycode");
-        lua_pushinteger(L, std::get<::Hotkey::KeyCode>(trigger).get());
-        lua_setfield(L, -3, "value");
-    }
-    else
-    {
-        lua_pushstring(L, "mousebutton");
-        lua_pushinteger(L, std::get<::Hotkey::MouseButton>(trigger).get());
-        lua_setfield(L, -3, "value");
-    }
-
-    lua_setfield(L, -2, "type");
+    if (std::holds_alternative<std::monostate>(trigger)) return lua.create_table_with("type", "none");
+    if (const auto *keycode = std::get_if<::Hotkey::KeyCode>(&trigger))
+        return lua.create_table_with("type", "keycode", "value", keycode->get());
+    return lua.create_table_with("type", "mousebutton", "value", std::get<::Hotkey::MouseButton>(trigger).get());
 }
 
-static void push_legacy_hotkey(lua_State *L, const ::Hotkey &hotkey)
+static sol::table make_hotkey(sol::state_view lua, const ::Hotkey &hotkey)
 {
-    lua_newtable(L);
-
-    const auto key = LuaThread::on_ui([&] { return HotkeyUtils::trigger_to_vk(hotkey.trigger).value_or(0); });
-    lua_pushinteger(L, key);
-    lua_setfield(L, -2, "key");
-
-    lua_pushboolean(L, hotkey.ctrl);
-    lua_setfield(L, -2, "ctrl");
-
-    lua_pushboolean(L, hotkey.shift);
-    lua_setfield(L, -2, "shift");
-
-    lua_pushboolean(L, hotkey.alt);
-    lua_setfield(L, -2, "alt");
-
-    lua_pushlstring(L, hotkey.context.data(), hotkey.context.size());
-    lua_setfield(L, -2, "context");
+    return lua.create_table_with("trigger", make_trigger(lua, hotkey.trigger), "ctrl", hotkey.ctrl, "shift",
+        hotkey.shift, "alt", hotkey.alt, "context", hotkey.context);
 }
 
-static void push_hotkey(lua_State *L, const ::Hotkey &hotkey)
+static ::Hotkey::Trigger check_trigger(const sol::table &trigger)
 {
-    lua_newtable(L);
-
-    push_trigger(L, hotkey.trigger);
-    lua_setfield(L, -2, "trigger");
-
-    lua_pushboolean(L, hotkey.ctrl);
-    lua_setfield(L, -2, "ctrl");
-
-    lua_pushboolean(L, hotkey.shift);
-    lua_setfield(L, -2, "shift");
-
-    lua_pushboolean(L, hotkey.alt);
-    lua_setfield(L, -2, "alt");
-
-    lua_pushlstring(L, hotkey.context.data(), hotkey.context.size());
-    lua_setfield(L, -2, "context");
-}
-
-static ::Hotkey::Trigger check_trigger(lua_State *L, int i)
-{
-    luaL_checktype(L, i, LUA_TTABLE);
-
-    lua_getfield(L, i, "type");
-    const std::string type = luaL_checkstring(L, -1);
-    lua_pop(L, 1);
-
+    const std::string type = trigger["type"];
     if (type == "none") return std::monostate{};
-    if (type != "keycode" && type != "mousebutton")
-    {
-        luaL_error(L, "Unknown hotkey trigger type: %s", type.c_str());
-        std::unreachable();
-    }
+    if (type != "keycode" && type != "mousebutton") throw sol::error("Unknown hotkey trigger type: " + type);
 
-    lua_getfield(L, i, "value");
-    const auto value = luaL_checkinteger(L, -1);
-    lua_pop(L, 1);
-
+    const lua_Integer value = trigger["value"];
     if (type == "keycode") return ::Hotkey::KeyCode(static_cast<SDL_Keycode>(value));
     return ::Hotkey::MouseButton(static_cast<SDL_MouseButtonFlags>(value));
 }
 
-static ::Hotkey check_hotkey(lua_State *L, int i)
+static ::Hotkey check_hotkey(const sol::table &options)
 {
-    luaL_checktype(L, i, LUA_TTABLE);
-
-    lua_getfield(L, i, "trigger");
-    const bool has_trigger = !lua_isnil(L, -1);
-    lua_pop(L, 1);
-
-    lua_getfield(L, i, "key");
-    const bool has_key = !lua_isnil(L, -1);
-    lua_pop(L, 1);
-
-    if (has_trigger == has_key)
-    {
-        luaL_error(L, "Expected exactly one of 'trigger' or deprecated 'key'");
-    }
+    const sol::object trigger_value = options["trigger"];
+    const sol::object key_value = options["key"];
+    const bool has_trigger = trigger_value.get_type() != sol::type::lua_nil;
+    const bool has_key = key_value.get_type() != sol::type::lua_nil;
+    if (has_trigger == has_key) throw sol::error("Expected exactly one of 'trigger' or deprecated 'key'");
 
     ::Hotkey hotkey = ::Hotkey::make_empty();
     if (has_trigger)
     {
-        lua_getfield(L, i, "trigger");
-        hotkey.trigger = check_trigger(L, -1);
-        lua_pop(L, 1);
+        hotkey.trigger = check_trigger(trigger_value.as<sol::table>());
     }
     else
     {
-        lua_getfield(L, i, "key");
-        const auto key = static_cast<uint32_t>(luaL_checkinteger(L, -1));
+        const auto key = static_cast<uint32_t>(key_value.as<lua_Integer>());
         const auto trigger = LuaThread::on_ui([&] { return HotkeyUtils::vk_to_trigger(key); });
-        lua_pop(L, 1);
-
-        if (!trigger.has_value())
-        {
-            luaL_error(L, "Unknown Windows virtual keycode: %u", key);
-        }
+        if (!trigger) throw sol::error("Unknown Windows virtual keycode: " + std::to_string(key));
         hotkey.trigger = *trigger;
     }
 
-    lua_getfield(L, i, "ctrl");
-    hotkey.ctrl = luaL_opt(L, lua_toboolean, -1, false);
-    lua_pop(L, 1);
-
-    lua_getfield(L, i, "shift");
-    hotkey.shift = luaL_opt(L, lua_toboolean, -1, false);
-    lua_pop(L, 1);
-
-    lua_getfield(L, i, "alt");
-    hotkey.alt = luaL_opt(L, lua_toboolean, -1, false);
-    lua_pop(L, 1);
-
-    lua_getfield(L, i, "context");
-    hotkey.context = luaL_optstring(L, -1, "window.builtin.main");
-    lua_pop(L, 1);
-
+    hotkey.ctrl = truthy(options["ctrl"]);
+    hotkey.shift = truthy(options["shift"]);
+    hotkey.alt = truthy(options["alt"]);
+    const sol::object context = options["context"];
+    hotkey.context = context.valid() ? check_string(context) : "window.builtin.main";
     return hotkey;
 }
 
-static int prompt(lua_State *L)
+static sol::variadic_results prompt(sol::this_state state, sol::stack_object value)
 {
-    const auto caption = luaL_checkstlstring(L, 1);
-
+    const std::string caption = check_string(value);
     ::Hotkey hotkey = ::Hotkey::make_empty();
 
     const bool confirmed = LuaThread::on_ui([&] {
@@ -177,13 +86,14 @@ static int prompt(lua_State *L)
         return HotkeyUtils::show_prompt(g_main_ctx.hwnd, caption, hotkey);
     });
 
-    if (!confirmed)
-    {
-        return 0;
-    }
+    if (!confirmed) return {};
 
-    push_legacy_hotkey(L, hotkey);
-    push_hotkey(L, hotkey);
-    return 2;
+    sol::state_view lua(state);
+    const auto key = LuaThread::on_ui([&] { return HotkeyUtils::trigger_to_vk(hotkey.trigger).value_or(0); });
+    sol::variadic_results results;
+    results.emplace_back(lua.create_table_with(
+        "key", key, "ctrl", hotkey.ctrl, "shift", hotkey.shift, "alt", hotkey.alt, "context", hotkey.context));
+    results.emplace_back(make_hotkey(lua, hotkey));
+    return results;
 }
 } // namespace LuaCore::Hotkey

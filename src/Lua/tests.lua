@@ -163,9 +163,44 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('callbacks', function()
+            retest.it('unregisters_the_original_function_only', function()
+                local function make_callback()
+                    local calls = 0
+                    return function() calls = calls + 1 end
+                end
+
+                local callback = make_callback()
+                local other = make_callback()
+                emu.atinput(callback)
+                retest.expect(function() emu.atinput(other, true) end).to.fail()
+                retest.expect(function() emu.atvi(callback, true) end).to.fail()
+                emu.atinput(callback, true)
+                retest.expect(function() emu.atinput(callback, true) end).to.fail()
+            end)
+
+            retest.it('removes_one_registration_at_a_time', function()
+                local callback = function() end
+                emu.atinput(callback)
+                emu.atinput(callback, false)
+                emu.atinput(callback, true)
+                emu.atinput(callback, true)
+                retest.expect(function() emu.atinput(callback, true) end).to.fail()
+            end)
+
+            retest.it('ignores_registering_nil', function()
+                retest.expect(function() emu.atvi(nil) end).to_not.fail()
+                retest.expect(function() emu.atvi(nil, true) end).to.fail()
+            end)
+
             retest.it('unregistering_nonregistered_callback_doesnt_crash', function()
                 local success = pcall(emu.atinput, function() end, true)
                 retest.expect(success).to.equal(false)
+            end)
+        end)
+
+        retest.describe('play_sound', function()
+            retest.it('converts_numeric_paths', function()
+                retest.expect(emu.play_sound(1)).to.equal("1")
             end)
         end)
 
@@ -331,6 +366,22 @@ retest.describe('mupen64', function()
             end)
         end)
 
+        retest.describe('get_seek_completion', function()
+            retest.it('returns_minus_one_target_when_not_seeking', function()
+                retest.expect(movie.is_seeking()).to.equal(false)
+                local completion = movie.get_seek_completion()
+                retest.expect(math.type(completion[1])).to.equal("integer")
+                retest.expect(completion[2]).to.equal(-1)
+            end)
+        end)
+
+        retest.describe('begin_warp_modify', function()
+            retest.it('rejects_userdata', function()
+                retest.expect(function() movie.begin_warp_modify(emu.main_window()) end).to.fail()
+                retest.expect(function() movie.begin_warp_modify({ emu.main_window() }) end).to.fail()
+            end)
+        end)
+
         retest.describe('get_seek_info', function()
             retest.it('exists_and_prints_deprecation_warning', function()
                 __prev_print = print
@@ -346,6 +397,10 @@ retest.describe('mupen64', function()
     end)
 
     retest.describe('savestate', function()
+        retest.it('errors_when_callback_is_nil', function()
+            retest.expect(function() savestate.do_memory('', 'save', nil) end).to.fail()
+        end)
+
         retest.describe('savefile', function()
             retest.it('calls_dofile', function()
                 local FILENAME = "test.st"
@@ -382,6 +437,23 @@ retest.describe('mupen64', function()
     end)
 
     retest.describe('input', function()
+        retest.describe('diff', function()
+            retest.it('returns_keys_missing_from_the_second_table', function()
+                local diff = input.diff({ A = true, B = true }, { A = true })
+                retest.expect(diff.A).to.equal(nil)
+                retest.expect(diff.B).to.equal(true)
+            end)
+
+            retest.it('treats_nil_first_table_as_empty', function()
+                retest.expect(next(input.diff(nil, { A = true }))).to.equal(nil)
+            end)
+
+            retest.it('rejects_userdata', function()
+                retest.expect(function() input.diff(emu.main_window(), {}) end).to.fail()
+                retest.expect(function() input.diff({}, emu.main_window()) end).to.fail()
+            end)
+        end)
+
         retest.describe('map_virtual_key_ex', function()
             retest.it('exists_and_prints_deprecation_warning', function()
                 __prev_print = print
@@ -393,6 +465,14 @@ retest.describe('mupen64', function()
                 print = __prev_print
                 retest.expect(printed_str:find("deprecated") ~= nil).to.equal(true)
             end)
+        end)
+    end)
+
+    retest.describe('api_errors', function()
+        retest.it('include_the_script_location', function()
+            local ok, err = pcall(function() emu.get_hint('nonexistent') end)
+            retest.expect(ok).to.equal(false)
+            retest.expect(err:match("tests%.lua:%d+: (.*)$")).to.equal("Unknown hint 'nonexistent'")
         end)
     end)
 
@@ -930,6 +1010,27 @@ retest.describe('mupen64', function()
         retest.it('rejects_invalid_image_sizes', function()
             retest.expect(function() painter.new_image(0, 1) end).to.fail()
             retest.expect(function() painter.new_image(1, -1) end).to.fail()
+        end)
+
+        retest.it('restores_the_painter_after_a_non_string_error', function()
+            local image = painter.new_image(4, 4)
+            local marker = {}
+            local ok, err = pcall(function()
+                image:paint(function() error(marker) end)
+            end)
+            retest.expect(ok).to.equal(false)
+            retest.expect(rawequal(err, marker)).to.equal(true)
+            image:paint(function(p) retest.expect(painter.current() == p).to.equal(true) end)
+            image:close()
+        end)
+
+        retest.it('rejects_userdata_points', function()
+            local image = painter.new_image(4, 4)
+            image:paint(function(p)
+                retest.expect(function() p:polyline(image) end).to.fail()
+                retest.expect(function() p:polygon(image) end).to.fail()
+            end)
+            image:close()
         end)
 
         retest.it('invalidates_callback_scoped_painters', function()
@@ -1716,6 +1817,48 @@ retest.describe('mupen64', function()
         end)
 
         retest.describe('get_params', function()
+            retest.it('keeps_coroutine_callbacks_alive_until_removal', function()
+                local path = "test.coroutine"
+                local refs = setmetatable({}, { __mode = "v" })
+                local function register()
+                    local fn = function() return "value" end
+                    refs[1] = fn
+                    local params = { { key = "a", name = "First", get_initial_value = fn } }
+                    assert(action.add({ path = path, params = params }))
+                    assert(action.get_params(path)[1].get_initial_value == fn)
+                end
+                local ok = coroutine.resume(coroutine.create(register))
+                retest.expect(ok).to.equal(true)
+                collectgarbage()
+                retest.expect(action.get_params(path)[1].get_initial_value()).to.equal("value")
+                action.remove(path)
+                collectgarbage()
+                retest.expect(refs[1]).to.equal(nil)
+            end)
+            retest.it('preserves_callbacks_across_copies_and_replacement', function()
+                local path = "test.callback-identity"
+                local params = {
+                    {
+                        key = "a", name = "First",
+                        validator = function(value) return value end,
+                        get_initial_value = function() return "first" end,
+                        get_hints = function(prefix) return { prefix .. "a" } end,
+                    },
+                    { key = "b", name = "Second" },
+                }
+                retest.expect(action.add({ path = path, params = params })).to.equal(true)
+                retest.expect(action.add({ path = path, params = {} })).to.equal(false)
+                local copy = action.get_params(path)
+                retest.expect(copy).to.equal(params)
+                copy[1].validator = nil
+                collectgarbage()
+                retest.expect(action.get_params(path)).to.equal(params)
+                action.remove(path)
+                local replacement = { { key = "a", name = "New", get_initial_value = function() return "new" end } }
+                retest.expect(action.add({ path = path, params = replacement })).to.equal(true)
+                retest.expect(action.get_params(path)).to.equal(replacement)
+                retest.expect(copy[1].get_initial_value()).to.equal("first")
+            end)
             retest.it('returns_params_using_a_legacy_path', function()
                 local path = "Legacy Test > Set value... ---"
                 local params = { { key = "value", name = "Value", validator = function() end } }

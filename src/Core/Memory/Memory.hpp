@@ -11,6 +11,10 @@
 
 namespace Core::Memory
 {
+/// Set in PI_STATUS while the PI interrupt is pending.
+/// NOTE: SM64 and HackerSM64 only check the busy bits of PI_STATUS, so this can't affect them.
+constexpr uint32_t PI_STATUS_INTERRUPT = 1u << 3;
+
 inline constexpr int S8 = 3;
 inline constexpr int S16 = 2;
 inline constexpr int Sh16 = 1;
@@ -205,6 +209,9 @@ void write_flashram_commandb();
 void write_flashram_commandh();
 void write_flashram_commandd();
 void write_rom();
+void write_romb();
+void write_romh();
+void write_romd();
 void write_pif();
 void write_pifb();
 void write_pifh();

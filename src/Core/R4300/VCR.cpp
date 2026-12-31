@@ -115,20 +115,21 @@ bool write_backup_impl()
     auto path = stem;
     path += ".m64";
 
-    constexpr auto mode = std::ios::binary | std::ios::noreplace;
-    std::ofstream out(path, mode);
+    bool created = IOUtils::create_new_file(path);
     std::error_code error;
-    for (size_t suffix = 1; !out.is_open() && std::filesystem::exists(std::filesystem::symlink_status(path, error));
-        ++suffix)
+    for (size_t suffix = 1; !created && std::filesystem::exists(std::filesystem::symlink_status(path, error)); ++suffix)
     {
         path = stem;
         path += std::format(".{}.m64", suffix);
-        out.open(path, mode);
+        created = IOUtils::create_new_file(path);
     }
 
-    if (out.is_open())
+    if (created)
     {
-        if (write_movie_impl(&g_state.hdr, g_state.inputs, out)) return true;
+        std::ofstream out(path, std::ios::binary);
+        if (out.is_open() && write_movie_impl(&g_state.hdr, g_state.inputs, out)) return true;
+
+        out.close();
 
         std::filesystem::remove(path, error);
     }
@@ -1524,7 +1525,7 @@ std::vector<LocalizedText> get_sync_warnings(const SyncData &sync_data)
 
     append_warning_bool(TextKey::vcr_sync_wii_vc_mode, sync_data.wii_vc, g_params->cfg->wii_vc_emulation);
     append_warning_bool(TextKey::vcr_sync_ceqs_correctness, sync_data.c_eq_s_accurate,
-        R4300::is_ceqs_effectively_accurate(), g_params->cfg->core_type != 1);
+        R4300::is_ceqs_effectively_accurate(), !R4300::uses_dynarec());
     append_warning_bool(TextKey::vcr_sync_rdp_completion_accuracy, sync_data.accurate_rdp_completion,
         g_params->cfg->accurate_rdp_completion);
     append_warning_double(TextKey::vcr_sync_cpu_counter_factor, sync_data.cpu_cf, g_params->cfg->cpu_cf);
@@ -1585,6 +1586,12 @@ CoreResult start_playback(std::filesystem::path path)
     const auto rom_warnings_result = show_rom_warnings(header, path);
     if (rom_warnings_result.has_value()) return rom_warnings_result.value();
 
+    // This removes the cheats of the previous movie, so it has to happen before adding the new ones.
+    {
+        anti_lock bypass;
+        g_ctx.vcr_stop_all();
+    }
+
     const auto cht_path = find_accompanying_file_for_movie(path, {".cht"});
 
     if (!cht_path.empty())
@@ -1604,11 +1611,6 @@ CoreResult start_playback(std::filesystem::path path)
     {
         // Push a fake empty layer to ensure that the potentially active cheats are overriden by nothing
         Cheats::layer_push({});
-    }
-
-    {
-        anti_lock bypass;
-        g_ctx.vcr_stop_all();
     }
 
     g_state.current_sample = 0;
@@ -2041,6 +2043,9 @@ CoreResult stop_all()
 
     clear_seek_savestates(post_unlock_callbacks);
 
+    // Recordings can have a cheat layer too if they were continued from playback.
+    Cheats::layer_pop();
+
     if (is_recording || is_playback)
     {
         for (int i = 0; i < 4; i++)
@@ -2087,7 +2092,6 @@ CoreResult stop_all()
     if (is_playback)
     {
         g_state.task = CoreVCRTask::Idle;
-        Cheats::layer_pop();
 
         {
             anti_lock bypass;

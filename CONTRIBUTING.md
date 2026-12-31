@@ -37,15 +37,13 @@ For distros where dependencies are reasonably up-to-date (e.g. latest Ubuntu, la
 ```sh
 # core dependencies
 sudo pacman -S --needed base-devel cmake ninja clang pkgconf catch2 libdeflate lz4 lua
-yay -S --needed libsafec asmjit-git
+yay -S --needed libsafec
 
 # Qt frontend
 sudo pacman -S --needed qt6-base qt6-declarative qt6-tools qt6-canvaspainter
 ```
 
 Find equivalent packages for your distro as needed.
-
-With the dynarec enabled, CMake also needs the AsmJit development package (`libasmjit-dev` on Ubuntu or `asmjit-devel` on Fedora). For a local AsmJit installation, add its prefix to `CMAKE_PREFIX_PATH`.
 
 ### vcpkg + manual Qt install
 
@@ -151,7 +149,7 @@ Use `mingw-linux-x64-release-with-symbols` or `mingw-linux-x86-release-with-symb
 
 ## Major dependencies
 
-If you need to include a large cross-platform library, it should be found via `find_package`.
+If you need to include a large cross-platform library, it should be found via `find_package` (exception is asmjit which is outdated on vcpkg :/).
 
 - Add it to `vcpkg.json`; be sure to specify platform restrictions if they are necessary.
 - Restrict versions to those available in the **latest Ubuntu** and **latest Fedora**.
@@ -203,7 +201,7 @@ add_library(vendor::argh ALIAS argh)
 
 ### Pull Request Guidelines
 
-- **Title:** Adhere to Conventional Commits (e.g. `feat(VCR): ...` or `fix(Views.Win32): ...`), matching what will become the squash merge commit.
+- **Title** follows the [Commit Style](#commit-style) guidelines and becomes the squash merge commit title.
 - **Description:** Provide a clear overview:
   - **Summary & Context:** What problem does this PR address and why?
   - **Changes:** Bullet points of modified components or key logic.
@@ -233,16 +231,18 @@ original authors belong in the `NOTICE` file, not in per-file headers.
 
 Commits to the `main` branch must adhere to [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/#specification).
 
+When you include a scope, use the affected project layer, such as `Core`, `Lua`, or `Views.Win32`. Put individual file or module names in the description when they help identify the change.
+
 Only squash merge commits to `main` are allowed.
 
 Example commits:
 
 ```
-fix(VCR): fix crash when playing a movie while holding B
+fix(Core): fix crash when playing a movie while holding B
 ```
 
 ```
-feat(ConfigDialog): add plugin config API
+feat(Views.Win32): add plugin config API
 ```
 
 # Code Style

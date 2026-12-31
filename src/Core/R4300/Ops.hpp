@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 namespace Core::R4300
 {
 void NI();
@@ -50,6 +52,10 @@ void COP2_LS();
 void COP3();
 void COP1_UNIMP();
 void MTC0();
+/// Writes to a COP0 register. Returns whether check_status_interrupts() has to be called after advancing to the next
+/// instruction.
+bool write_cop0(uint32_t index, uint64_t value);
+void check_status_interrupts();
 void DMTC0();
 void MFC0();
 void DMFC0();

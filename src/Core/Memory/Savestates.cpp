@@ -15,6 +15,7 @@
 
 #include <Core.hpp>
 #include <Core/API.hpp>
+#include <Memory/DMA.hpp>
 #include <Memory/FlashRAM.hpp>
 #include <Memory/Memory.hpp>
 #include <Memory/Savestates.hpp>
@@ -29,7 +30,6 @@
 #include <R4300/Rom.hpp>
 #include <R4300/VCR.hpp>
 #include <algorithm>
-#include <bit>
 #include <span>
 #include <cstddef>
 #include <cstdint>
@@ -285,9 +285,7 @@ static std::vector<uint8_t> generate_savestate(
         Memory::check_register_validity(&R4300::g_state.si_register))
     {
         g_params->log_warn("[ST] Finishing up DMA...");
-        for (size_t i = 0; i < 64 / 4; i++)
-            R4300::g_state.rdram[R4300::g_state.si_register.si_dram_addr / 4 + i] =
-                std::byteswap(R4300::g_state.PIF_RAM[i]);
+        DMA::copy_pif_ram_to_rdram();
         R4300::update_count();
         Interrupt::add_interrupt_event(Interrupt::SI_INT, 0x900);
         R4300::g_state.savestate_resume.skip_dma = true;

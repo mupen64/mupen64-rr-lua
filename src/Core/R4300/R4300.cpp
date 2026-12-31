@@ -83,20 +83,32 @@ R4300Internal g_r4300i;
 
 static inline void check_memory()
 {
-    const auto page = g_state.address >> 12;
-    if (g_state.invalid_code[page] || g_state.blocks[page]->block[(g_state.address & 0xFFF) / 4].ops == NOTCOMPILED)
-        return;
+    // The code might have been compiled for the other one of the cached and uncached addresses.
+    constexpr uint32_t alias_bit = 0x20000000;
+    for (const uint32_t address : {g_state.address, g_state.address ^ alias_bit})
+    {
+        const auto page = address >> 12;
+        if (g_state.invalid_code[page] || !is_compiled_from(address)) continue;
 
-    g_state.invalid_code[page] = 1;
+        invalidate_page(page);
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-    Dynarec::invalidate_rdram_page(g_state.address);
+        Dynarec::invalidate_rdram_page(address);
+#endif
+    }
+}
+
+bool uses_dynarec()
+{
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    return g_params->cfg->core_type == 1;
+#else
+    return false;
 #endif
 }
 
 bool is_ceqs_effectively_accurate()
 {
-    if (g_params->cfg->core_type != 1) return true;
-    return g_params->cfg->c_eq_s_nan_accurate;
+    return !uses_dynarec() || g_params->cfg->c_eq_s_nan_accurate;
 }
 
 static std::filesystem::path get_save_path(const std::string_view extension)
@@ -273,9 +285,6 @@ void FIN_BLOCK()
     {
         jump_to((g_state.PC - 1)->addr + 4);
         g_state.PC->ops();
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (g_state.dynacore) Dynarec::jump();
-#endif
     }
     else
     {
@@ -291,25 +300,17 @@ void FIN_BLOCK()
         }
         else
             g_state.PC->ops();
-
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-        if (g_state.dynacore) Dynarec::jump();
-#endif
     }
 }
 
 void J()
 {
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
-        g_state.PC = g_state.actual->block +
-                     (((((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000)) -
-                          g_state.actual->start) >>
-                         2);
+        jump_in_block(((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000));
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -318,8 +319,7 @@ void J_OUT()
 {
     g_state.jump_target = (g_state.PC->addr & 0xF0000000) | (g_state.PC->f.j.inst_index << 2);
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump) jump_to(g_state.jump_target);
@@ -340,40 +340,28 @@ void J_IDLE()
 
 void JAL()
 {
+    // The delay slot already sees the new link register.
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump)
-    {
-        g_state.reg[31] = g_state.PC->addr;
-        sign_extended(g_state.reg[31]);
-
-        g_state.PC = g_state.actual->block +
-                     (((((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000)) -
-                          g_state.actual->start) >>
-                         2);
-    }
+        jump_in_block(((g_state.PC - 2)->f.j.inst_index << 2) | ((g_state.PC - 1)->addr & 0xF0000000));
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
 
 void JAL_OUT()
 {
+    // The delay slot already sees the new link register.
+    g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.PC->addr + 8));
     g_state.jump_target = (g_state.PC->addr & 0xF0000000) | (g_state.PC->f.j.inst_index << 2);
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (!g_state.skip_jump)
-    {
-        g_state.reg[31] = g_state.PC->addr;
-        sign_extended(g_state.reg[31]);
-
-        jump_to(g_state.jump_target);
-    }
+    if (!g_state.skip_jump) jump_to(g_state.jump_target);
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -394,12 +382,10 @@ void BEQ()
     g_state.local_rs = irs();
     g_state.local_rt = irt();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs == g_state.local_rt && !g_state.skip_jump && !g_state.beq_ignore_jmp)
-        g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs == g_state.local_rt && !g_state.skip_jump && !g_state.beq_ignore_jmp) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -410,8 +396,7 @@ void BEQ_OUT()
     g_state.local_rt = irt();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs == g_state.local_rt)
@@ -441,11 +426,10 @@ void BNE()
     g_state.local_rs = irs();
     g_state.local_rt = irt();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs != g_state.local_rt && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs != g_state.local_rt && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -456,8 +440,7 @@ void BNE_OUT()
     g_state.local_rt = irt();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs != g_state.local_rt)
@@ -486,11 +469,10 @@ void BLEZ()
 {
     g_state.local_rs = irs();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs <= 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs <= 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -500,8 +482,7 @@ void BLEZ_OUT()
     g_state.local_rs = irs();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs <= 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -529,11 +510,10 @@ void BGTZ()
 {
     g_state.local_rs = irs();
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
-    if (g_state.local_rs > 0 && !g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+    if (g_state.local_rs > 0 && !g_state.skip_jump) branch_in_block();
     g_state.last_addr = g_state.PC->addr;
     if (g_state.next_interrupt <= Count()) Interrupt::gen_interrupt();
 }
@@ -543,8 +523,7 @@ void BGTZ_OUT()
     g_state.local_rs = irs();
     g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
     g_state.PC++;
-    g_state.delay_slot = 1;
-    g_state.PC->ops();
+    run_delay_slot();
     update_count();
     g_state.delay_slot = 0;
     if (!g_state.skip_jump && g_state.local_rs > 0) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -570,11 +549,13 @@ void BGTZ_IDLE()
 
 void ADDI()
 {
-    if (g_state.PC->f.i.rt != g_state.reg)
+    int64_t result;
+    if (add_overflows(irs32(), static_cast<int32_t>(iimmediate()), result))
     {
-        irt32() = irs32() + iimmediate();
-        sign_extended(irt());
+        Exception::integer_overflow_exception();
+        return;
     }
+    if (g_state.PC->f.i.rt != g_state.reg) irt() = result;
     g_state.PC++;
 }
 
@@ -633,11 +614,10 @@ void BEQL()
     if (irs() == irt())
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -654,8 +634,7 @@ void BEQL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -690,11 +669,10 @@ void BNEL()
     if (irs() != irt())
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -711,8 +689,7 @@ void BNEL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -747,11 +724,10 @@ void BLEZL()
     if (irs() <= 0)
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -768,8 +744,7 @@ void BLEZL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -804,11 +779,10 @@ void BGTZL()
     if (irs() > 0)
     {
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
-        if (!g_state.skip_jump) g_state.PC += (g_state.PC - 2)->f.i.immediate - 1;
+        if (!g_state.skip_jump) branch_in_block();
     }
     else
     {
@@ -825,8 +799,7 @@ void BGTZL_OUT()
     {
         g_state.jump_target = (int32_t)g_state.PC->f.i.immediate;
         g_state.PC++;
-        g_state.delay_slot = 1;
-        g_state.PC->ops();
+        run_delay_slot();
         update_count();
         g_state.delay_slot = 0;
         if (!g_state.skip_jump) jump_to(g_state.PC->addr + ((g_state.jump_target - 1) << 2));
@@ -858,7 +831,13 @@ void BGTZL_IDLE()
 
 void DADDI()
 {
-    if (g_state.PC->f.i.rt != g_state.reg) irt() = irs() + iimmediate();
+    int64_t result;
+    if (add_overflows(irs(), static_cast<int64_t>(iimmediate()), result))
+    {
+        Exception::integer_overflow_exception();
+        return;
+    }
+    if (g_state.PC->f.i.rt != g_state.reg) irt() = result;
     g_state.PC++;
 }
 
@@ -1154,6 +1133,7 @@ void SB()
     g_state.PC++;
     g_state.address = lsaddr();
     g_state.byte = (unsigned char)(lsrt() & 0xFF);
+    g_state.word = (uint32_t)lsrt();
     Memory::write_byte_in_memory();
     check_memory();
 }
@@ -1170,6 +1150,7 @@ void SH()
     }
     g_state.address = addr;
     g_state.hword = (uint16_t)(lsrt() & 0xFFFF);
+    g_state.word = (uint32_t)lsrt();
     Memory::write_hword_in_memory();
     check_memory();
 }
@@ -1178,6 +1159,7 @@ void SWL()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 3)
     {
     case 0:
@@ -1211,6 +1193,7 @@ void SWL()
     case 3:
         g_state.address = lsaddr();
         g_state.byte = (unsigned char)(lsrt() >> 24);
+        g_state.word = g_state.byte;
         Memory::write_byte_in_memory();
         check_memory();
         break;
@@ -1237,6 +1220,7 @@ void SDL()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 7)
     {
     case 0:
@@ -1329,6 +1313,7 @@ void SDR()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 7)
     {
     case 0:
@@ -1421,6 +1406,7 @@ void SWR()
 {
     uint64_t old_word = 0;
     g_state.PC++;
+    if (!TLB::check_store(lsaddr())) return;
     switch ((lsaddr()) & 3)
     {
     case 0:
@@ -1710,13 +1696,6 @@ void NOTCOMPILED()
             g_params->log_info("not compiled exception");
     }
     g_state.PC->ops();
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_state.dynacore)
-    {
-        g_state.dynarec_interp = 0;
-        Dynarec::jump();
-    }
-#endif
 }
 
 void NOTCOMPILED2()
@@ -1724,18 +1703,23 @@ void NOTCOMPILED2()
     NOTCOMPILED();
 }
 
+// Both pages contain the same memory.
+static void sync_invalid_pages(uint32_t a, uint32_t b)
+{
+    if (g_state.invalid_code[a] && !g_state.invalid_code[b]) invalidate_page(b);
+    if (g_state.invalid_code[b] && !g_state.invalid_code[a]) invalidate_page(a);
+}
+
 static uint32_t update_invalid_addr(uint32_t addr)
 {
     if (addr >= 0x80000000 && addr < 0xa0000000)
     {
-        if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(addr + 0x20000000) >> 12] = 1;
-        if (g_state.invalid_code[(addr + 0x20000000) >> 12]) g_state.invalid_code[addr >> 12] = 1;
+        sync_invalid_pages(addr >> 12, (addr + 0x20000000) >> 12);
         return addr;
     }
     else if (addr >= 0xa0000000 && addr < 0xc0000000)
     {
-        if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(addr - 0x20000000) >> 12] = 1;
-        if (g_state.invalid_code[(addr - 0x20000000) >> 12]) g_state.invalid_code[addr >> 12] = 1;
+        sync_invalid_pages(addr >> 12, (addr - 0x20000000) >> 12);
         return addr;
     }
     else
@@ -1745,10 +1729,8 @@ static uint32_t update_invalid_addr(uint32_t addr)
         {
             uint32_t beg_paddr = paddr - (addr - (addr & ~0xFFF));
             update_invalid_addr(paddr);
-            if (g_state.invalid_code[(beg_paddr + 0x000) >> 12]) g_state.invalid_code[addr >> 12] = 1;
-            if (g_state.invalid_code[(beg_paddr + 0xFFC) >> 12]) g_state.invalid_code[addr >> 12] = 1;
-            if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(beg_paddr + 0x000) >> 12] = 1;
-            if (g_state.invalid_code[addr >> 12]) g_state.invalid_code[(beg_paddr + 0xFFC) >> 12] = 1;
+            // Pages are aligned, so this is a single one.
+            sync_invalid_pages(addr >> 12, beg_paddr >> 12);
         }
         return paddr;
     }
@@ -1767,27 +1749,20 @@ void jump_to_func()
     g_state.actual = g_state.blocks[addr >> 12];
     if (g_state.invalid_code[addr >> 12])
     {
-        if (!g_state.blocks[addr >> 12])
-        {
-            g_state.blocks[addr >> 12] = (precomp_block *)malloc(sizeof(precomp_block));
-            g_state.actual = g_state.blocks[addr >> 12];
-            g_state.blocks[addr >> 12]->code = NULL;
-            g_state.blocks[addr >> 12]->block = NULL;
-            g_state.blocks[addr >> 12]->jumps_table = NULL;
-        }
-        g_state.blocks[addr >> 12]->start = addr & ~0xFFF;
-        g_state.blocks[addr >> 12]->end = (addr & ~0xFFF) + 0x1000;
+        g_state.actual = &get_or_create_block(addr);
         init_block(*g_state.actual);
     }
-    g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_state.dynacore)
     {
+        Dynarec::set_pc(addr & ~3u);
         g_state.dynarec_interp = 0;
         Dynarec::jump();
+        return;
     }
 #endif
+    g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);
 }
 
 void raise_cop_unusable(uint32_t cop)
@@ -1806,6 +1781,19 @@ void raise_cop1_unimplemented()
     g_state.FCR31 = (g_state.FCR31 & ~(0x3Fu << 12)) | (1u << 17); // Cause.E = 1
     Cause() = (Cause() & 0x8000FF00u) | (15u << 2);                // ExcCode = FPE
     Exception::exception_general();
+}
+
+// NOTE: SM64 and its decomp hacks never write cause bits themselves, except when restoring a thread that has already
+// crashed, so this can't affect them.
+bool check_fcr31_exception()
+{
+    constexpr uint32_t unimplemented = 1u << 5; // always enabled
+    const uint32_t cause = (g_state.FCR31 & fcr31_cause_mask) >> 12;
+    const uint32_t enabled = ((g_state.FCR31 >> 7) & 0x1Fu) | unimplemented;
+    if (!(cause & enabled)) return false;
+    Cause() = (Cause() & 0x8000FF00u) | (15u << 2); // ExcCode = FPE
+    Exception::exception_general();
+    return true;
 }
 
 void COP1_UNIMP()
@@ -1867,11 +1855,6 @@ void COP2()
 
 void COP3()
 {
-    if (!(Status() & (1u << 31)))
-    {
-        raise_cop_unusable(3);
-        return;
-    }
     raise_reserved_instruction();
 }
 
@@ -1885,11 +1868,10 @@ void update_count()
 {
     const bool interp = g_state.interpcore;
     const uint32_t addr = interp ? PureInterp::g_state.address : g_state.PC->addr;
-    if (!interp && addr < g_state.last_addr) [[unlikely]]
-    {
-        g_params->log_info("PC->addr < last_addr");
-    }
-    Count() += (addr - g_state.last_addr) / 2;
+    // PC can be behind if an exception or a branch in a delay slot has already updated Count. Counting that as progress
+    // would make Count jump by up to 2^31.
+    if (addr >= g_state.last_addr) [[likely]]
+        Count() += (addr - g_state.last_addr) / 2;
     g_state.last_addr = addr;
 }
 
@@ -1982,7 +1964,7 @@ void core_start()
     Random() = 31;
     Status() = 0x34000000;
     Config_cop0() = 0x7006e463;
-    PRevID() = 0xb00;
+    PRevID() = 0xb22;
     Count() = 0x5000;
     Cause() = 0x5C;
     Context() = 0x7FFFF0;
@@ -2143,10 +2125,6 @@ void core_start()
 
     switch (g_state.dynacore)
     {
-#if !defined(MUPEN64RR_ENABLE_DYNAREC)
-    case 1:
-        g_params->log_info("dynarec is disabled, switching to cached interpreter");
-#endif
     case 0:
         CachedInterp::run();
         break;
@@ -2252,11 +2230,10 @@ void emu_thread(std::stop_token stop_token)
 
         const uint32_t core_type = g_params->cfg->core_type;
 #ifdef MUPEN64RR_ENABLE_DYNAREC
-        constexpr uint8_t default_core_type = 1;
+        g_state.dynacore = core_type <= 2 ? static_cast<uint8_t>(core_type) : 1;
 #else
-        constexpr uint8_t default_core_type = 0;
+        g_state.dynacore = core_type == 2 ? 2 : 0;
 #endif
-        g_state.dynacore = core_type <= 2 ? static_cast<uint8_t>(core_type) : default_core_type;
 
         g_params->callbacks.emu_launched_changed(true);
         g_params->callbacks.emu_starting_changed(false);

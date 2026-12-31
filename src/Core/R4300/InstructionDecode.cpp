@@ -51,10 +51,10 @@ constexpr OpcodeSelector tlb_table[64] = {NOP, TLBR, TLBWI, NOP, NOP, NOP, TLBWR
     NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP, NOP,
     NOP, NOP, NOP, NOP, NOP};
 
-constexpr OpcodeSelector cop0_table[32] = {MFC0, DMFC0, RESERVED, RESERVED, MTC0, DMTC0, RESERVED, RESERVED, RESERVED,
-    RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, SELECT_TLB, SELECT_TLB, SELECT_TLB,
+constexpr OpcodeSelector cop0_table[32] = {MFC0, DMFC0, NOP, RESERVED, MTC0, DMTC0, NOP, RESERVED, NOP, RESERVED,
+    RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, RESERVED, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB,
     SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB,
-    SELECT_TLB, SELECT_TLB, SELECT_TLB, SELECT_TLB};
+    SELECT_TLB, SELECT_TLB, SELECT_TLB};
 
 constexpr OpcodeSelector bc_table[4] = {BC1F, BC1T, BC1FL, BC1TL};
 
@@ -200,7 +200,7 @@ InstructionOpcode identify_opcode(uint32_t word)
         switch (opcode)
         {
         case SELECT_BC:
-            opcode = bc_table[(word >> 16) & 3];
+            opcode = (word >> 18) & 7 ? OpcodeSelector::RESERVED : bc_table[(word >> 16) & 3];
             break;
         case SELECT_S:
             opcode = s_table[word & 0x3f];

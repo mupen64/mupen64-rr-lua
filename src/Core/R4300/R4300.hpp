@@ -46,6 +46,7 @@ struct R4300State
     alignas(64) int64_t reg[32]{};
     uint32_t reg_cop0[32]{};
     uint32_t reg_cop0_hi[32]{};
+    uint64_t cop0_latch{}; // last value written to any COP0 register
     int64_t hi{};
     int64_t lo{};
     int32_t local_rs32{};
@@ -189,6 +190,8 @@ struct R4300State
         char framebuffer_read[0x800]{};
         bool first_framebuffer_setting{};
         uint32_t rom_last_write{};
+        uint32_t rom_write_count{};
+        bool rom_write_pending{};
     } memory;
 
     // Number of VIs since the last input poll.
@@ -227,6 +230,9 @@ uint32_t peek_count();
 void raise_cop_unusable(uint32_t cop);
 void raise_cop1_unusable();
 void raise_cop1_unimplemented();
+
+/** Raises a floating point exception if FCR31 has a cause bit that is enabled. Returns whether it did. */
+bool check_fcr31_exception();
 void raise_reserved_instruction();
 void critical_stop(const LocalizedText &message = {TextKey::error_unknown});
 
@@ -250,6 +256,8 @@ CoreSpeedMode get_effective_speed_mode();
 void set_speed_mode(CoreSpeedMode mode);
 bool get_gs_button();
 void set_gs_button(bool value);
+/** Whether the configured core type is the dynamic recompiler, and it exists in this build. */
+bool uses_dynarec();
 bool is_ceqs_effectively_accurate();
 
 inline void jump_to(uint32_t address)

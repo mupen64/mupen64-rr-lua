@@ -14,7 +14,6 @@
 #include <filesystem>
 
 #include "Disasm.hpp"
-#include "Interpreter/PureInterp.hpp"
 #include "R4300.hpp"
 #include <R4300/Precomp.hpp>
 #include "R4300/BlockCache.hpp"
@@ -25,7 +24,6 @@ namespace
 {
 struct TracelogInternal
 {
-    bool enabled{};
     bool use_binary{};
     FILE *log_file{};
     char buffer[0x10000]{};
@@ -34,11 +32,6 @@ struct TracelogInternal
 
 TracelogInternal g_tracelogi;
 } // namespace
-
-bool active()
-{
-    return g_tracelogi.enabled;
-}
 
 void flush_buf()
 {
@@ -301,21 +294,21 @@ void log(uint32_t pc, uint32_t w)
     write_buf();
 }
 
-void log_pure()
+void log_pure(uint32_t address, uint32_t op)
 {
     if (!g_tracelogi.use_binary)
     {
-        log(PureInterp::g_state.address, R4300::g_state.vr_op);
+        log(address, op);
     }
     else
     {
-        log_bin(PureInterp::g_state.address, R4300::g_state.vr_op);
+        log_bin(address, op);
     }
 }
 
 void log_interp_ops()
 {
-    if (g_tracelogi.enabled)
+    if (active())
     {
         if (!g_tracelogi.use_binary)
         {
@@ -334,7 +327,7 @@ void start(std::filesystem::path path, bool binary, bool append)
     g_tracelogi.use_binary = binary;
     IOUtils::path_fopen_s(g_tracelogi.log_file, path, "wb");
 
-    g_tracelogi.enabled = true;
+    g_active = true;
     if (R4300::g_state.interpcore == 0)
     {
         R4300::recompile(UINT32_MAX);
@@ -343,7 +336,7 @@ void start(std::filesystem::path path, bool binary, bool append)
 
 void stop()
 {
-    g_tracelogi.enabled = false;
+    g_active = false;
     flush_buf();
     fclose(g_tracelogi.log_file);
 }

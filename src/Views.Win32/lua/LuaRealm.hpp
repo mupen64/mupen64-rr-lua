@@ -8,7 +8,11 @@
 
 #include <expected>
 
-#include <lua.hpp>
+#include <sol/sol.hpp>
+#include <memory>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 #include <Core/API.hpp>
 
@@ -27,7 +31,7 @@ using LuaPrintFn = std::function<void(const LuaRealm *env, const std::string &te
 class LuaRealm : public std::enable_shared_from_this<LuaRealm>
 {
   private:
-    lua_State *m_l;
+    friend class LuaRealmManager;
     std::filesystem::path m_path;
     bool m_started{};
     std::unordered_map<std::string, std::string> m_hints;
@@ -56,17 +60,12 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
      */
     void stop();
 
-    /**
-     * \brief Registers or unregisters a function in the Lua realm.
-     * The Lua stack must contain the function at the top and the registration bool below it.
-     * \param key The key of the function to register or unregister.
-     */
-    void register_or_unregister_function(uint8_t key);
+    void register_or_unregister_function(uint8_t key, sol::main_protected_function fn, bool remove);
 
     std::string query_hint(const std::string &name);
     std::expected<void, std::string> try_set_hint(const std::string &name, const std::string &value);
 
-    lua_State *l() const { return m_l; }
+    lua_State *l() const { return m_l.lua_state(); }
     std::filesystem::path path() const { return m_path; }
 
     bool is_stopping{};
@@ -75,11 +74,23 @@ class LuaRealm : public std::enable_shared_from_this<LuaRealm>
     LuaRenderer &current_renderer() { return active_renderer ? *active_renderer : renderer; }
     std::unique_ptr<LuaWindow> main_window;
     std::vector<std::unique_ptr<LuaWindow>> windows;
-    // Action ID to the original path supplied by the script.
-    std::unordered_map<ActionManager::action_path, std::string> registered_actions;
-    std::unordered_map<std::string, std::vector<ActionParamMeta>> param_meta_map;
-    std::vector<std::pair<Core::CoreBreakpointId, uintptr_t *>> active_breakpoints;
-    std::vector<uintptr_t *> step_callbacks;
+
+  private:
+    // Closing the state runs the script's finalizers, which can still access the windows and renderer above.
+    // All references into the state must be declared below it so that they are released before it is closed.
+    sol::state m_l;
+    std::unordered_map<uint8_t, std::vector<std::shared_ptr<sol::main_protected_function>>> m_handlers;
+
+  public:
+    using Callback = std::shared_ptr<sol::main_protected_function>;
+    struct ActionRegistration
+    {
+        std::string original;
+        std::vector<Callback> callbacks;
+    };
+    std::unordered_map<ActionManager::action_path, ActionRegistration> registered_actions;
+    std::unordered_map<Core::CoreBreakpointId, Callback> active_breakpoints;
+    std::unordered_set<Callback> pending_callbacks;
     LuaStoppingFn stopping;
     LuaPrintFn print;
 };

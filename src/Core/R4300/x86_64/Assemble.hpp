@@ -7,98 +7,55 @@
 #pragma once
 
 #include <R4300/Precomp.hpp>
+#include <R4300/x86_64/RegisterPlan.hpp>
 
+#include <cassert>
 #include <cstddef>
 #include <R4300/Dynarec/AsmJitCode.hpp>
 #include <R4300/Dynarec/AsmJitEncoder.hpp>
 
 #include <cstdint>
+#include <span>
 
 namespace Core::Dynarec
 {
-inline constexpr int EAX = 0;
-inline constexpr int ECX = 1;
-inline constexpr int EDX = 2;
-inline constexpr int EBX = 3;
-inline constexpr int ESP = 4;
-inline constexpr int EBP = 5;
-inline constexpr int ESI = 6;
-inline constexpr int EDI = 7;
-
-constexpr int32_t R8 = 8;
-constexpr int32_t R9 = 9;
-constexpr int32_t R10 = 10;
-constexpr int32_t R11 = 11;
-constexpr int32_t R12 = 12;
-constexpr int32_t R13 = 13;
-constexpr int32_t R14 = 14;
-constexpr int32_t R15 = 15;
-
-constexpr int32_t branch_result_reg = R12;
-constexpr int32_t cache_registers[] = {EAX, ECX, EDX, EBX, EBP, ESI, EDI, R13, R14};
-constexpr int32_t cache_register_slots = R14 + 1;
+constexpr auto branch_result_reg = asmjit::x86::r12;
+// Physical register IDs.
+constexpr int32_t cache_registers[] = {
+    asmjit::x86::Gp::kIdAx,
+    asmjit::x86::Gp::kIdCx,
+    asmjit::x86::Gp::kIdDx,
+    asmjit::x86::Gp::kIdBx,
+    asmjit::x86::Gp::kIdBp,
+    asmjit::x86::Gp::kIdSi,
+    asmjit::x86::Gp::kIdDi,
+    asmjit::x86::Gp::kIdR13,
+    asmjit::x86::Gp::kIdR14,
+};
 constexpr int32_t xmm_cache_first = 4;
-constexpr int32_t xmm_cache_count = R4300::reg_cache_struct::xmm_register_count;
 
-inline constexpr int AX = 0;
-inline constexpr int CX = 1;
-inline constexpr int DX = 2;
-inline constexpr int BX = 3;
-inline constexpr int SP = 4;
-inline constexpr int BP = 5;
-inline constexpr int SI = 6;
-inline constexpr int DI = 7;
+static_assert(sizeof(cache_registers) / sizeof(*cache_registers) == gpr_slot_count);
+static_assert(xmm_cache_first + xmm_slot_count == 16);
 
-inline constexpr int AL = 0;
-inline constexpr int CL = 1;
-inline constexpr int DL = 2;
-inline constexpr int BL = 3;
-inline constexpr int AH = 4;
-inline constexpr int CH = 5;
-inline constexpr int DH = 6;
-inline constexpr int BH = 7;
-
-static_assert(sizeof(cache_registers) / sizeof(*cache_registers) == R4300::reg_cache_struct::register_count);
-
-} // namespace Core::Dynarec
-
-namespace Core::R4300
+/** Gets the assembler that code is currently being emitted to. One must be active. */
+inline asmjit::x86::Assembler &assembler()
 {
-inline int64_t *&reg_cache_struct::needed_register(int32_t host)
-{
-    // Pack the cache_registers order, skipping RSP and the scratch registers.
-    if (host <= Dynarec::EBX) return needed_registers[host];
-    if (host <= Dynarec::EDI) return needed_registers[host - 1];
-    return needed_registers[7 + host - Dynarec::R13];
+    auto *active = active_assembler();
+    assert(active);
+    return *active;
 }
 
-} // namespace Core::R4300
-
-namespace Core::Dynarec
+/** Gets the opposite of a condition. */
+constexpr asmjit::x86::CondCode negate(asmjit::x86::CondCode condition)
 {
-enum class X64Condition : uint8_t
-{
-    Below = 0x92,
-    Equal = 0x94,
-    NotEqual = 0x95,
-    Less = 0x9C,
-    GreaterEqual = 0x9D,
-    LessEqual = 0x9E,
-    Greater = 0x9F,
-};
+    return static_cast<asmjit::x86::CondCode>(static_cast<uint8_t>(condition) ^ 1);
+}
 
 void invalidate_jump_cache();
 void emit_jump_cop1_unusable();
-void call_near_rj(uint32_t rel32);
-void cmp_reg64_imm32(int32_t reg64, int32_t imm32);
-void mov_reg64_imm32(int32_t reg64, int32_t imm32);
-void mov_reg64_reg64(int32_t dst, int32_t src);
-void add_reg64_imm32(int32_t reg, int32_t imm32);
-void or_reg64_imm32(int32_t reg, int32_t imm32);
-void xor_reg64_imm32(int32_t reg, int32_t imm32);
-void shl_reg64_imm8(int32_t reg, uint8_t imm8);
-void shr_reg64_imm8(int32_t reg, uint8_t imm8);
-void sar_reg64_imm8(int32_t reg, uint8_t imm8);
+void cmp_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
+void mov_reg64_imm32(const asmjit::x86::Gp &reg, int32_t imm32);
+void mov_reg64_reg64(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
 
 // Base kept in r15 across recompiled code (see the dynarec_start trampoline).
 uintptr_t get_base();
@@ -107,37 +64,43 @@ void debug();
 
 void reserve_code(size_t required);
 
-void mov_reg64_imm64(int32_t reg32, uintptr_t imm64);
-void set_reg8_cc(int32_t reg, X64Condition condition);
-void set_reg32_cc(int32_t reg, X64Condition condition);
-void lea_reg32_reg32_imm32(int32_t dst, int32_t base, int32_t disp);
+void mov_reg64_imm64(const asmjit::x86::Gp &reg, uintptr_t imm64);
+void set_reg32_cc(const asmjit::x86::Gp &reg, asmjit::x86::CondCode condition);
+void lea_reg32_reg32_imm32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &base, int32_t disp);
 void mov_m64_imm64(void *_m64, uintptr_t imm64);
+/** Sets the program counter to an address, which is all that helpers know about the current instruction. */
+void emit_set_pc(uint32_t addr);
+void emit_set_pc(const asmjit::x86::Gp &addr);
 void jmp(uint32_t mi_addr);
 void je_loop_body(uint32_t offset);
 void jmp_loop_body(uint32_t offset);
 void emit_register_jump(bool returns_via_ra);
 void je_near(uint32_t mi_addr);
-void jne_near(uint32_t mi_addr);
-void jge_near(uint32_t mi_addr);
-void jle_near(uint32_t mi_addr);
-void call_reg64(uint32_t reg32);
-void jl_near(uint32_t mi_addr);
-void mov_reg32_reg32(uint32_t reg1, uint32_t reg2);
-void cmp_eax_imm32(uint32_t imm32);
-void cmp_rax_imm64(uintptr_t imm64); // x64: mov r11, imm64 ; cmp rax, r11
-void jg_near(uint32_t mi_addr);
+void call_reg64(const asmjit::x86::Gp &reg);
+void mov_reg32_reg32(const asmjit::x86::Gp &dst, const asmjit::x86::Gp &src);
 void call_shared_helper(const unsigned char *const *entry);
-void cmp_reg32_imm8(int32_t reg32, unsigned char imm8);
-void cmp_reg32_imm32(int32_t reg32, uint32_t imm32);
 
-void ucomis_xmm_mem(int32_t xmm, const void *value, bool single_precision);
-void test_reg32_imm32(int32_t reg32, uint32_t imm32);
-
-void analyze_block_coalesced_counts(const int32_t *source, const R4300::precomp_block &block, int32_t start);
+inline constexpr int32_t not_compiled_stub_size = 5;
+// The code of a block begins with a stub for every instruction of its page. Entry points behind those are compiled.
+inline constexpr uint32_t not_compiled_stubs_size = R4300::page_slots * not_compiled_stub_size;
+void analyze_block_coalesced_counts(
+    const int32_t *source, const R4300::precomp_block &block, int32_t start, int32_t end);
 void clear_block_coalesced_counts();
-void begin_coalesced_instruction(R4300::precomp_instr &instruction);
-void emit_coalesced_entry_stubs(R4300::precomp_instr *dest, R4300::precomp_block *block);
+void begin_coalesced_instruction(uint32_t addr);
+/** `entries` has the registers that each instruction of the fragment expects. */
+void emit_coalesced_entry_stubs(const R4300::precomp_block &block, std::span<RegisterMap> entries);
+/** Finishes the code that has been emitted for the current fragment, and links it. */
+void finalize_code(R4300::precomp_block &block, std::span<RegisterMap> entries);
+bool is_in_coalesced_run(uint32_t addr);
 bool is_coalesced_interior_instruction(uint32_t addr);
+/** Prepares for falling into the instruction at an address, in case a coalesced run starts there. */
+void emit_coalesced_run_entry(uint32_t addr);
+/** Has to be called before emitting the code at an address, so that the previous branch can fall through to it. */
+void resolve_fallthrough(uint32_t next_addr);
 
-asmjit::x86::Mem indexed_mem(uintptr_t addr, int32_t index, uint32_t size, uint32_t shift = 0, int32_t scratch = R11);
+asmjit::x86::Mem indexed_mem(uintptr_t addr, const asmjit::x86::Gp &index, uint32_t size, uint32_t shift = 0,
+    const asmjit::x86::Gp &scratch = asmjit::x86::r11);
+void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit);
+/** Calls a function from a slow path, keeping the cached registers intact. */
+void emit_slow_path_call(uintptr_t function);
 } // namespace Core::Dynarec

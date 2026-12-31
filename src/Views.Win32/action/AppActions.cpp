@@ -353,8 +353,8 @@ static void queue_slot_job(int slot, Core::CoreSTJob job)
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
-        g_main_ctx.core_ctx->vr_wait_decrement();
         g_main_ctx.core_ctx->st_do_file(get_st_with_slot_path(slot), job, nullptr, false);
+        g_main_ctx.core_ctx->vr_wait_decrement();
     });
 }
 
@@ -386,8 +386,8 @@ static void save_state_as()
 
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
-        g_main_ctx.core_ctx->vr_wait_decrement();
         (void)g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Save, nullptr, false);
+        g_main_ctx.core_ctx->vr_wait_decrement();
     });
 }
 
@@ -403,8 +403,8 @@ static void load_state_as()
 
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
-        g_main_ctx.core_ctx->vr_wait_decrement();
         (void)g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
+        g_main_ctx.core_ctx->vr_wait_decrement();
     });
 }
 
@@ -412,13 +412,12 @@ static void undo_load_state()
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
-        g_main_ctx.core_ctx->vr_wait_decrement();
-
         std::vector<uint8_t> buf{};
         g_main_ctx.core_ctx->st_get_undo_savestate(buf);
 
         if (buf.empty())
         {
+            g_main_ctx.core_ctx->vr_wait_decrement();
             DialogService::show_notification(ViewNotificationId::undo_load_unavailable, "No load to undo", std::nullopt,
                 Core::CoreMessageTone::Warn);
             return;
@@ -441,6 +440,7 @@ static void undo_load_state()
                     std::nullopt, Core::CoreMessageTone::Error);
             },
             false);
+        g_main_ctx.core_ctx->vr_wait_decrement();
     });
 }
 

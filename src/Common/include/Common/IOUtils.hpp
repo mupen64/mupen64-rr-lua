@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cassert>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -18,7 +19,6 @@
 #include <windows.h>
 #elif defined(__linux__)
 #include <stdexcept>
-#include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <iconv.h>
@@ -66,6 +66,18 @@ inline bool write_entire_file(const std::filesystem::path &path, std::span<const
 
     out.write(reinterpret_cast<const char *>(data.data()), data.size());
     return out.good();
+}
+
+// Creates an empty file. Fails if there already is something at the path.
+inline bool create_new_file(const std::filesystem::path &path)
+{
+    // NOTE: std::ios::noreplace can't be used for this, because libstdc++ fails to open any wide path with it.
+#ifdef _WIN32
+    FILE *file = _wfopen(path.c_str(), L"wbx");
+#else
+    FILE *file = fopen(path.c_str(), "wbx");
+#endif
+    return file != nullptr && fclose(file) == 0;
 }
 
 // Checks if two files are equal. Returns 0 if not equal, 1 if equal, and -1 on error.

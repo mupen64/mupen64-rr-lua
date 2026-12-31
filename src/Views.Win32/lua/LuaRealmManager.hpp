@@ -31,7 +31,6 @@ class LuaRealmManager
   public:
     enum callback_key : uint8_t
     {
-        REG_LUACLASS = LUA_RIDX_LAST + 1,
         REG_ATUPDATESCREEN,
         REG_ATPAINT,
         REG_ATVI,
@@ -93,25 +92,24 @@ class LuaRealmManager
      */
     LuaRealm *get_by_state(lua_State *lua_state) const;
 
+    using Invoke = std::function<sol::protected_function_result(const sol::main_protected_function &)>;
+
     /**
      * \brief Calls the specified callback key on the given Lua realm.
      * \param env The Lua realm to call the callback on.
      * \param key The callback key to invoke.
-     * \param function Invokes the Lua function on the stack, supplying any event arguments.
+     * \param function Invokes the Lua function supplying any event arguments.
      * \return True if the callback was successfully invoked, false otherwise.
      */
     bool call_by_key(
-        const LuaRealm *env, callback_key key,
-        const std::function<int(lua_State *)> &function = [](lua_State *l) { return lua_pcall(l, 0, 0, 0); });
+        const LuaRealm *env, callback_key key, const Invoke &function = [](const auto &fn) { return fn(); });
 
     /**
      * \brief Calls the specified callback key on all active Lua realms.
      * \param key The callback key to invoke.
-     * \param function Invokes the Lua function on the stack, supplying any event arguments.
+     * \param function Invokes the Lua function supplying any event arguments.
      */
-    void call_by_key(
-        callback_key key,
-        const std::function<int(lua_State *)> &function = [](lua_State *l) { return lua_pcall(l, 0, 0, 0); });
+    void call_by_key(callback_key key, const Invoke &function = [](const auto &fn) { return fn(); });
 
     void call_window_message(void *wnd, unsigned int msg, std::uintptr_t w, std::intptr_t l);
     void call_vi();

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <R4300/Dynarec.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
 
@@ -72,9 +73,43 @@ constexpr auto &iimmediate(const R4300State &state = g_state)
     return state.PC->f.i.immediate;
 }
 
-constexpr int64_t lsaddr(const R4300State &state = g_state)
+/// Computes a + b, returning whether the signed result overflowed.
+constexpr bool add_overflows(int64_t a, int64_t b, int64_t &result)
 {
-    return (state.PC - 1)->f.i.immediate + (*(state.PC - 1)->f.i.rs);
+    result = static_cast<int64_t>(static_cast<uint64_t>(a) + static_cast<uint64_t>(b));
+    return ((a ^ result) & (b ^ result)) < 0;
+}
+
+constexpr bool add_overflows(int32_t a, int32_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(a) + b;
+    return result != static_cast<int32_t>(result);
+}
+
+/// Computes a - b, returning whether the signed result overflowed.
+constexpr bool sub_overflows(int64_t a, int64_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(static_cast<uint64_t>(a) - static_cast<uint64_t>(b));
+    return ((a ^ b) & (a ^ result)) < 0;
+}
+
+constexpr bool sub_overflows(int32_t a, int32_t b, int64_t &result)
+{
+    result = static_cast<int64_t>(a) - b;
+    return result != static_cast<int32_t>(result);
+}
+
+inline int64_t translate64(int64_t a)
+{
+    if (a == static_cast<int32_t>(a) || !(g_state.reg_cop0[12] & 0x80)) return a;
+    if ((static_cast<uint64_t>(a) >> 62) == 2 && !(static_cast<uint64_t>(a) & 0x07FFFFFF00000000ULL))
+        return static_cast<int32_t>(0xA0000000u | (static_cast<uint32_t>(a) & 0x1FFFFFFFu));
+    return a;
+}
+
+inline int64_t lsaddr(const R4300State &state = g_state)
+{
+    return translate64((state.PC - 1)->f.i.immediate + (*(state.PC - 1)->f.i.rs));
 }
 
 constexpr auto &lsrt(const R4300State &state = g_state)
@@ -107,9 +142,9 @@ constexpr auto &lfoffset(const R4300State &state = g_state)
     return state.PC->f.lf.offset;
 }
 
-constexpr int64_t lslfaddr(const R4300State &state = g_state)
+inline int64_t lslfaddr(const R4300State &state = g_state)
 {
-    return (state.PC - 1)->f.lf.offset + state.reg[(state.PC - 1)->f.lf.base];
+    return translate64((state.PC - 1)->f.lf.offset + state.reg[(state.PC - 1)->f.lf.base]);
 }
 
 constexpr auto &lslfft(const R4300State &state = g_state)
@@ -285,6 +320,37 @@ constexpr uint32_t &ErrorEPC()
 
 constexpr uint32_t cop1_usable_mask = 1u << 29;
 constexpr uint32_t fcr31_write_mask = 0x0183FFFFu;
+constexpr uint32_t fcr31_cause_mask = 0x0003F000u;
+/// Multiplies like MULT does on hardware. It uses all of rs, but only the lower 35 bits of rt.
+/// NOTE: This only matters for operands that aren't sign-extended words, which the 32-bit code of SM64 and its decomp
+/// hacks doesn't produce.
+inline int64_t mult_word(int64_t rs, int64_t rt)
+{
+    return static_cast<int64_t>(static_cast<uint64_t>(rs) * static_cast<uint64_t>((rt << 29) >> 29));
+}
+
+constexpr bool is_cop0_unused_reg(uint32_t reg)
+{
+    return reg == 7 || (reg >= 21 && reg <= 25) || reg == 31;
+}
+
+/// Gets the value of a COP0 register whose value isn't stored in the register file.
+/// Unused registers return the value that was last written to any COP0 register. Random counts down to Wired.
+/// NOTE: SM64 and HackerSM64 never read any of these, nor PRevID, so this can't affect them.
+/// (cf.
+/// https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/r4300/mips_instructions.def#L1255-L1262)
+inline uint64_t read_cop0_computed(uint32_t reg)
+{
+    if (is_cop0_unused_reg(reg)) return g_state.cop0_latch;
+    const uint32_t instructions = peek_count() / 2;
+    return Wired() >= 32 ? 63 - instructions % 64 : 31 - instructions % (32 - Wired());
+}
+
+constexpr bool is_cop0_computed_reg(uint32_t reg)
+{
+    return reg == 1 || is_cop0_unused_reg(reg);
+}
+
 constexpr uint32_t cop0_wired_write_mask = 0x0000003Fu;
 constexpr uint32_t cop0_status_write_mask = 0xFF54FFFFu;
 constexpr uint32_t cop0_status_preserve_mask = 0x00200000u; // TS is read-only (cleared only by reset)
@@ -316,12 +382,8 @@ inline int32_t check_cop1_unusable()
     return 1;
 }
 
-#if defined(_M_X64) || defined(__x86_64__)
 // A full page starts with 1024 five-byte calls and a shared footer.
 inline constexpr int CODE_BLOCK_SIZE = 8192;
-#else
-inline constexpr int CODE_BLOCK_SIZE = 81920;
-#endif
 inline constexpr int JUMP_TABLE_SIZE = 1000;
 
 #if defined(_M_X64) || defined(__x86_64__)
@@ -333,7 +395,7 @@ constexpr int32_t MUP_ROUND_FLOOR = FE_DOWNWARD;
 
 #else
 
-// The 32-bit recompiler loads these words directly with FLDCW.
+// x87 control words, which set_rounding loads with FLDCW.
 constexpr int32_t MUP_ROUND_TRUNC = 0xE3F;
 constexpr int32_t MUP_ROUND_NEAREST = 0x23F;
 constexpr int32_t MUP_ROUND_CEIL = 0xA3F;
@@ -404,7 +466,7 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
     }
     std::memcpy(dest, &result, sizeof(result));
 #elif defined(_MSC_VER)
-    // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
+    // x86-32 has no SSE conversion to int64, and set_rounding only affects the x87.
     if constexpr (Mode != use_current_rounding) set_rounding(Mode);
     if constexpr (single)
     {
@@ -438,7 +500,7 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
         }
     }
 #else
-    // x86-32 has no SSE conversion to int64 and the dynarec sets only x87 rounding.
+    // x86-32 has no SSE conversion to int64, and set_rounding only affects the x87.
     if constexpr (Mode != use_current_rounding) set_rounding(Mode);
     if constexpr (single)
     {
@@ -457,5 +519,47 @@ inline void convert_to_integer(const volatile Float *src, void *dest)
     }
 #endif
     if constexpr (Mode != use_current_rounding) set_rounding();
+}
+
+// Continues at an address in the current block.
+inline void jump_in_block(uint32_t addr)
+{
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    if (g_state.dynacore)
+    {
+        Dynarec::set_pc(addr);
+        return;
+    }
+#endif
+    g_state.PC = g_state.actual->block + ((addr - g_state.actual->start) >> 2);
+}
+
+// Continues at the target of a branch in the current block, after having run its delay slot.
+inline void branch_in_block()
+{
+    const int32_t offset = (g_state.PC - 2)->f.i.immediate - 1;
+#ifdef MUPEN64RR_ENABLE_DYNAREC
+    if (g_state.dynacore)
+    {
+        Dynarec::set_pc(static_cast<uint32_t>(g_state.PC->addr) + offset * 4);
+        return;
+    }
+#endif
+    g_state.PC += offset;
+}
+
+// Runs the delay slot of a branch in the cached interpreter. If it jumped elsewhere, the branch gets abandoned, like
+// when exceptions occur. COMPAT: On hardware, the jump in the delay slot also uses the first instruction at the target
+// of the branch as its own delay slot. SM64 and its decomp hacks don't have jumps in delay slots.
+inline void run_delay_slot()
+{
+    const auto *next = g_state.PC + 1;
+    g_state.delay_slot = 1;
+    g_state.PC->ops();
+    if (g_state.PC == next || g_state.skip_jump || g_state.beq_ignore_jmp) [[likely]]
+        return;
+
+    g_state.skip_jump = g_state.PC->addr;
+    g_state.next_interrupt = 0;
 }
 } // namespace Core::R4300

@@ -415,8 +415,8 @@ void EmuContext::doSavestateFile(
     m_core_ctx->vr_wait_increment();
     Core::CoreCtx *coreCtx = m_core_ctx;
     m_task_pool.start([coreCtx, path, job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
-        coreCtx->vr_wait_decrement();
         coreCtx->st_do_file(path, job, coreCallback, ignoreWarnings);
+        coreCtx->vr_wait_decrement();
     });
 }
 
@@ -433,8 +433,8 @@ void EmuContext::doSavestateMemory(
     Core::CoreCtx *coreCtx = m_core_ctx;
     m_task_pool.start(
         [coreCtx, buffer = std::move(buffer), job, coreCallback = toCoreCallback(std::move(callback)), ignoreWarnings] {
-            coreCtx->vr_wait_decrement();
             coreCtx->st_do_memory(buffer, job, coreCallback, ignoreWarnings);
+            coreCtx->vr_wait_decrement();
         });
 }
 

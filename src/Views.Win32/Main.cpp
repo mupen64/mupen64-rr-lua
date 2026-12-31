@@ -656,8 +656,8 @@ void load_dropped_file(const std::filesystem::path &path)
         if (!g_main_ctx.core_ctx->vr_get_launched()) break;
         g_main_ctx.core_ctx->vr_wait_increment();
         ThreadPool::submit_task([path] {
-            g_main_ctx.core_ctx->vr_wait_decrement();
             g_main_ctx.core_ctx->st_do_file(path, Core::CoreSTJob::Load, nullptr, false);
+            g_main_ctx.core_ctx->vr_wait_decrement();
         });
         break;
     case DroppedFileType::Lua:
@@ -809,7 +809,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT Message, WPARAM wParam, LPARAM lParam)
         SetTimer(hwnd, sdl_timer_id, 1000 / 60, sdl_timer_proc);
         return 0;
     case WM_DESTROY:
-        g_config.silenced_notifications.clear();
         KillTimer(hwnd, sdl_timer_id);
         PostQuitMessage(0);
         return 0;
@@ -1196,7 +1195,6 @@ std::unordered_map<std::string, size_t> get_silent_mode_dialog_choices()
 {
     return {
         {VIEW_DLG_MOVIE_OVERWRITE_WARNING, 0},
-        {VIEW_DLG_RESET_SETTINGS, 0},
         {VIEW_DLG_RESET_PLUGIN_SETTINGS, 0},
         {VIEW_DLG_LAG_EXCEEDED, 0},
         {VIEW_DLG_CLOSE_ROM_WARNING, 0},

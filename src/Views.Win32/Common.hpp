@@ -10,8 +10,6 @@
 #define _MSVC_STL_HARDENING 1
 #endif
 
-#define SPDLOG_LEVEL_NAMES {"🔍", "🪲", "ℹ️", "⚠️", "❌", "💥", ""}
-
 #include <Core/API.hpp>
 
 #pragma warning(push, 0)
@@ -43,7 +41,6 @@ using Microsoft::WRL::ComPtr;
 #include <Common.Views/App.hpp>
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
-#include <Common.Views/LuaHelpers.hpp>
 
 #include <Common.Win32/ResizeAnchor.hpp>
 #include <Common.Win32/JoystickControl.hpp>

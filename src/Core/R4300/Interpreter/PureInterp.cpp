@@ -4,10 +4,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 
-#include "Core/Types.hpp"
-#include "R4300/InstructionDecode.hpp"
 #include <Core.hpp>
 #include <Core/API.hpp>
+#include <Core/Types.hpp>
 #include <Memory/Memory.hpp>
 #include <Memory/TLB.hpp>
 #include <R4300/Cop1Helpers.hpp>
@@ -15,1028 +14,553 @@
 #include <R4300/Exception.hpp>
 #include <R4300/Interrupt.hpp>
 #include <R4300/Macros.hpp>
+#include <R4300/Ops.hpp>
 #include <R4300/Interpreter/PureInterp.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Precomp.hpp>
 #include <R4300/Rom.hpp>
 #include <R4300/Tracelog.hpp>
-#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <format>
+#include <limits>
+#include <type_traits>
 
 namespace Core::PureInterp
 {
 PureInterpreterState g_state;
 
-void prefetch();
-
 namespace
 {
-struct PureInterpreterInternal
+// Handlers decode the operands themselves. They only need a few shifts for that, which is a lot cheaper than decoding
+// the whole instruction in advance.
+using Handler = void (*)(uint32_t op);
+
+extern const Handler interp_ops[64];
+
+constexpr auto &cpu = R4300::g_state;
+
+constexpr uint32_t rs(uint32_t op)
 {
-    R4300::precomp_instr decoded_instruction{};
-};
+    return (op >> 21) & 0x1F;
+}
 
-PureInterpreterInternal g_pure_interpreter_internal;
+constexpr uint32_t rt(uint32_t op)
+{
+    return (op >> 16) & 0x1F;
+}
 
-extern void (*const interp_ops[64])();
-} // namespace
+constexpr uint32_t rd(uint32_t op)
+{
+    return (op >> 11) & 0x1F;
+}
 
-static void NI()
+constexpr uint32_t sa(uint32_t op)
+{
+    return (op >> 6) & 0x1F;
+}
+
+constexpr uint32_t ft(uint32_t op)
+{
+    return rt(op);
+}
+
+constexpr uint32_t fs(uint32_t op)
+{
+    return rd(op);
+}
+
+constexpr uint32_t fd(uint32_t op)
+{
+    return sa(op);
+}
+
+constexpr int64_t immediate(uint32_t op)
+{
+    return static_cast<int16_t>(op);
+}
+
+/// Sign-extends the lower word of a value, like all instructions with word results do.
+constexpr int64_t word(uint64_t value)
+{
+    return static_cast<int32_t>(value);
+}
+
+void write_reg(uint32_t index, int64_t value)
+{
+    if (index) cpu.reg[index] = value;
+}
+
+/// Fetches the instruction at the current address from anywhere but RDRAM.
+[[gnu::noinline]] uint32_t fetch_uncommon()
+{
+    uint32_t address = g_state.address;
+
+    // If the address isn't mapped, this continues at the exception handler.
+    while (address < 0x80000000 || address >= 0xC0000000)
+    {
+        const uint32_t physical = TLB::virtual_to_physical_address(address, 2);
+        address = physical ? physical : g_state.address;
+    }
+
+    if ((address & 0xDF800000) == 0x80000000) return cpu.rdram[(address & 0x7FFFFF) / 4];
+    if (address >= 0xA4000000 && address < 0xA4001000) return cpu.SP_DMEM[(address & 0xFFF) / 4];
+    if (address > 0xB0000000) return reinterpret_cast<const uint32_t *>(cpu.rom.data)[(address & 0xFFFFFFF) / 4];
+
+    R4300::critical_stop({TextKey::error_prefetch_unmapped_memory, {std::format("{:#08x}", address)}});
+    return 0;
+}
+
+/// Reads the instruction at the current address.
+uint32_t fetch()
+{
+    // RDRAM through KSEG0 or KSEG1. Everything else is kept out of this function, so that it can be inlined.
+    const uint32_t address = g_state.address;
+    const uint32_t op = (address & 0xDF800000) == 0x80000000 ? cpu.rdram[(address & 0x7FFFFF) / 4] : fetch_uncommon();
+
+    if (Tracelog::active()) [[unlikely]]
+        Tracelog::log_pure(g_state.address, op);
+    return op;
+}
+
+void execute(uint32_t op)
+{
+    interp_ops[op >> 26](op);
+}
+
+void NI(uint32_t)
 {
     R4300::raise_reserved_instruction();
 }
 
-static uint64_t *load_target(int64_t *rt, uint64_t &sink)
+void NOP(uint32_t)
 {
-    return rt == R4300::g_state.reg ? &sink : reinterpret_cast<uint64_t *>(rt);
-}
-
-static void SLL()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = (uint32_t)(R4300::rrt32()) << R4300::rsa();
-        R4300::sign_extended(R4300::rrd());
-    }
     g_state.address += 4;
 }
 
-static void SRL()
+template <auto Compute> void register_op(uint32_t op)
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = (uint32_t)R4300::rrt32() >> R4300::rsa();
-        R4300::sign_extended(R4300::rrd());
-    }
+    write_reg(rd(op), Compute(cpu.reg[rs(op)], cpu.reg[rt(op)]));
     g_state.address += 4;
 }
 
-static void SRA()
+template <auto Compute> void shift_op(uint32_t op)
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = static_cast<int32_t>(R4300::rrt() >> R4300::rsa());
-        R4300::sign_extended(R4300::rrd());
-    }
+    write_reg(rd(op), Compute(cpu.reg[rt(op)], sa(op)));
     g_state.address += 4;
 }
 
-static void SLLV()
+template <auto Compute> void immediate_op(uint32_t op)
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = (uint32_t)(R4300::rrt32()) << (R4300::rrs32() & 0x1F);
-        R4300::sign_extended(R4300::rrd());
-    }
+    write_reg(rt(op), Compute(cpu.reg[rs(op)], immediate(op)));
     g_state.address += 4;
 }
 
-static void SRLV()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = (uint32_t)R4300::rrt32() >> (R4300::rrs32() & 0x1F);
-        R4300::sign_extended(R4300::rrd());
-    }
-    g_state.address += 4;
-}
+constexpr auto add_overflows = [](auto a, auto b, int64_t &result) { return R4300::add_overflows(a, b, result); };
+constexpr auto sub_overflows = [](auto a, auto b, int64_t &result) { return R4300::sub_overflows(a, b, result); };
 
-static void SRAV()
+/// Implements the additions and subtractions that raise an exception if they overflow.
+template <typename Integer, auto Overflows, bool Immediate = false> void overflow_op(uint32_t op)
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
+    const int64_t operand = Immediate ? immediate(op) : cpu.reg[rt(op)];
+    int64_t result;
+    if (Overflows(static_cast<Integer>(cpu.reg[rs(op)]), static_cast<Integer>(operand), result))
     {
-        R4300::rrd32() = static_cast<int32_t>(R4300::rrt() >> (R4300::rrs32() & 0x1F));
-        R4300::sign_extended(R4300::rrd());
-    }
-    g_state.address += 4;
-}
-
-static void JR()
-{
-    R4300::g_state.local_rs32 = R4300::irs32();
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (static_cast<uint32_t>(R4300::g_state.local_rs32) & 3u)
-    {
-        Exception::address_error_exception(static_cast<uint32_t>(R4300::g_state.local_rs32), 2);
+        Exception::integer_overflow_exception();
         return;
     }
-    g_state.address = R4300::g_state.local_rs32;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    write_reg(Immediate ? rt(op) : rd(op), result);
+    g_state.address += 4;
 }
 
-static void JALR()
+void raise_exception(uint32_t code)
 {
-    uint64_t *dest = (uint64_t *)R4300::g_state.PC->f.r.rd;
-    R4300::g_state.local_rs32 = R4300::rrs32();
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (!R4300::g_state.skip_jump)
-    {
-        if (dest != reinterpret_cast<uint64_t *>(R4300::g_state.reg))
-        {
-            *dest = g_state.address;
-            R4300::sign_extended(*dest);
-        }
+    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (code << 2);
+    Exception::exception_general();
+}
 
-        if (static_cast<uint32_t>(R4300::g_state.local_rs32) & 3u)
+void trap_if(bool condition)
+{
+    if (condition)
+        raise_exception(13);
+    else
+        g_state.address += 4;
+}
+
+template <auto Condition> void trap_op(uint32_t op)
+{
+    trap_if(Condition(cpu.reg[rs(op)], cpu.reg[rt(op)]));
+}
+
+template <auto Condition> void trap_immediate_op(uint32_t op)
+{
+    trap_if(Condition(cpu.reg[rs(op)], immediate(op)));
+}
+
+constexpr auto equal = [](int64_t a, int64_t b) { return a == b; };
+constexpr auto not_equal = [](int64_t a, int64_t b) { return a != b; };
+constexpr auto less = [](int64_t a, int64_t b) { return a < b; };
+constexpr auto less_unsigned = [](uint64_t a, uint64_t b) { return a < b; };
+constexpr auto greater_equal = [](int64_t a, int64_t b) { return a >= b; };
+constexpr auto greater_equal_unsigned = [](uint64_t a, uint64_t b) { return a >= b; };
+
+constexpr Handler SLL = shift_op<[](uint32_t rt, uint32_t sa) { return word(rt << sa); }>;
+constexpr Handler SRL = shift_op<[](uint32_t rt, uint32_t sa) { return word(rt >> sa); }>;
+constexpr Handler SRA = shift_op<[](int64_t rt, uint32_t sa) { return word(rt >> sa); }>;
+constexpr Handler DSLL = shift_op<[](uint64_t rt, uint32_t sa) { return rt << sa; }>;
+constexpr Handler DSRL = shift_op<[](uint64_t rt, uint32_t sa) { return rt >> sa; }>;
+constexpr Handler DSRA = shift_op<[](int64_t rt, uint32_t sa) { return rt >> sa; }>;
+constexpr Handler DSLL32 = shift_op<[](uint64_t rt, uint32_t sa) { return rt << (32 + sa); }>;
+constexpr Handler DSRL32 = shift_op<[](uint64_t rt, uint32_t sa) { return rt >> (32 + sa); }>;
+constexpr Handler DSRA32 = shift_op<[](int64_t rt, uint32_t sa) { return rt >> (32 + sa); }>;
+
+constexpr Handler SLLV = register_op<[](uint32_t rs, uint32_t rt) { return word(rt << (rs & 0x1F)); }>;
+constexpr Handler SRLV = register_op<[](uint32_t rs, uint32_t rt) { return word(rt >> (rs & 0x1F)); }>;
+constexpr Handler SRAV = register_op<[](uint32_t rs, int64_t rt) { return word(rt >> (rs & 0x1F)); }>;
+constexpr Handler DSLLV = register_op<[](uint32_t rs, uint64_t rt) { return rt << (rs & 0x3F); }>;
+constexpr Handler DSRLV = register_op<[](uint32_t rs, uint64_t rt) { return rt >> (rs & 0x3F); }>;
+constexpr Handler DSRAV = register_op<[](uint32_t rs, int64_t rt) { return rt >> (rs & 0x3F); }>;
+
+constexpr Handler ADDU = register_op<[](uint32_t rs, uint32_t rt) { return word(rs + rt); }>;
+constexpr Handler SUBU = register_op<[](uint32_t rs, uint32_t rt) { return word(rs - rt); }>;
+constexpr Handler DADDU = register_op<[](uint64_t rs, uint64_t rt) { return rs + rt; }>;
+constexpr Handler DSUBU = register_op<[](uint64_t rs, uint64_t rt) { return rs - rt; }>;
+constexpr Handler AND = register_op<[](int64_t rs, int64_t rt) { return rs & rt; }>;
+constexpr Handler OR = register_op<[](int64_t rs, int64_t rt) { return rs | rt; }>;
+constexpr Handler XOR = register_op<[](int64_t rs, int64_t rt) { return rs ^ rt; }>;
+constexpr Handler NOR = register_op<[](int64_t rs, int64_t rt) { return ~(rs | rt); }>;
+constexpr Handler SLT = register_op<less>;
+constexpr Handler SLTU = register_op<less_unsigned>;
+
+constexpr Handler ADDIU = immediate_op<[](uint32_t rs, uint32_t immediate) { return word(rs + immediate); }>;
+constexpr Handler DADDIU = immediate_op<[](uint64_t rs, uint64_t immediate) { return rs + immediate; }>;
+constexpr Handler SLTI = immediate_op<less>;
+constexpr Handler SLTIU = immediate_op<less_unsigned>;
+constexpr Handler ANDI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs & immediate; }>;
+constexpr Handler ORI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs | immediate; }>;
+constexpr Handler XORI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs ^ immediate; }>;
+constexpr Handler LUI = immediate_op<[](int64_t, uint32_t immediate) { return word(immediate << 16); }>;
+
+constexpr Handler ADD = overflow_op<int32_t, add_overflows>;
+constexpr Handler SUB = overflow_op<int32_t, sub_overflows>;
+constexpr Handler ADDI = overflow_op<int32_t, add_overflows, true>;
+constexpr Handler DADD = overflow_op<int64_t, add_overflows>;
+constexpr Handler DSUB = overflow_op<int64_t, sub_overflows>;
+constexpr Handler DADDI = overflow_op<int64_t, add_overflows, true>;
+
+constexpr Handler TGE = trap_op<greater_equal>;
+constexpr Handler TGEU = trap_op<greater_equal_unsigned>;
+constexpr Handler TLT = trap_op<less>;
+constexpr Handler TLTU = trap_op<less_unsigned>;
+constexpr Handler TEQ = trap_op<equal>;
+constexpr Handler TNE = trap_op<not_equal>;
+constexpr Handler TGEI = trap_immediate_op<greater_equal>;
+constexpr Handler TGEIU = trap_immediate_op<greater_equal_unsigned>;
+constexpr Handler TLTI = trap_immediate_op<less>;
+constexpr Handler TLTIU = trap_immediate_op<less_unsigned>;
+constexpr Handler TEQI = trap_immediate_op<equal>;
+constexpr Handler TNEI = trap_immediate_op<not_equal>;
+
+void SYSCALL(uint32_t)
+{
+    raise_exception(8);
+}
+
+void BREAK(uint32_t)
+{
+    raise_exception(9);
+}
+
+void MFHI(uint32_t op)
+{
+    write_reg(rd(op), cpu.hi);
+    g_state.address += 4;
+}
+
+void MTHI(uint32_t op)
+{
+    cpu.hi = cpu.reg[rs(op)];
+    g_state.address += 4;
+}
+
+void MFLO(uint32_t op)
+{
+    write_reg(rd(op), cpu.lo);
+    g_state.address += 4;
+}
+
+void MTLO(uint32_t op)
+{
+    cpu.lo = cpu.reg[rs(op)];
+    g_state.address += 4;
+}
+
+void write_hi_lo(int64_t hi, int64_t lo)
+{
+    cpu.hi = hi;
+    cpu.lo = lo;
+    g_state.address += 4;
+}
+
+void MULT(uint32_t op)
+{
+    const int64_t result = R4300::mult_word(cpu.reg[rs(op)], cpu.reg[rt(op)]);
+    write_hi_lo(result >> 32, word(result));
+}
+
+void MULTU(uint32_t op)
+{
+    const uint64_t result =
+        static_cast<uint64_t>(static_cast<uint32_t>(cpu.reg[rs(op)])) * static_cast<uint32_t>(cpu.reg[rt(op)]);
+    write_hi_lo(word(result >> 32), word(result));
+}
+
+template <typename Integer> void divide_op(uint32_t op)
+{
+    // 32-bit results are always sign-extended.
+    using Result = std::make_signed_t<Integer>;
+    const auto a = static_cast<Integer>(cpu.reg[rs(op)]);
+    const auto b = static_cast<Integer>(cpu.reg[rt(op)]);
+    if (b == 0)
+    {
+        write_hi_lo(static_cast<Result>(a), std::is_signed_v<Integer> && a < 0 ? 1 : -1);
+        return;
+    }
+    if constexpr (std::is_signed_v<Integer>)
+    {
+        // The result doesn't fit, and the host would raise an exception.
+        if (a == std::numeric_limits<Integer>::min() && b == -1)
         {
-            Exception::address_error_exception(static_cast<uint32_t>(R4300::g_state.local_rs32), 2);
+            write_hi_lo(0, a);
             return;
         }
-
-        g_state.address = R4300::g_state.local_rs32;
     }
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    write_hi_lo(static_cast<Result>(a % b), static_cast<Result>(a / b));
 }
 
-static void SYSCALL()
+constexpr Handler DIV = divide_op<int32_t>;
+constexpr Handler DIVU = divide_op<uint32_t>;
+constexpr Handler DDIV = divide_op<int64_t>;
+constexpr Handler DDIVU = divide_op<uint64_t>;
+
+uint64_t multiply_high(uint64_t a, uint64_t b)
 {
-    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (8u << 2);
-    Exception::exception_general();
+    const uint64_t a_low = static_cast<uint32_t>(a), a_high = a >> 32;
+    const uint64_t b_low = static_cast<uint32_t>(b), b_high = b >> 32;
+    const uint64_t middle = ((a_low * b_low) >> 32) + a_low * b_high;
+    const uint64_t carry = middle + static_cast<uint64_t>(static_cast<uint32_t>(a_high * b_low));
+    return (carry >> 32) + ((a_high * b_low) >> 32) + a_high * b_high;
 }
 
-static void BREAK()
+void DMULT(uint32_t op)
 {
-    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (9u << 2);
-    Exception::exception_general();
+    const uint64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
+    // A negative operand is 2^64 lower than its unsigned value.
+    const uint64_t excess = (cpu.reg[rs(op)] < 0 ? b : 0) + (cpu.reg[rt(op)] < 0 ? a : 0);
+    write_hi_lo(multiply_high(a, b) - excess, a * b);
 }
 
-static void raise_trap()
+void DMULTU(uint32_t op)
 {
-    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (13u << 2);
-    Exception::exception_general();
+    const uint64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
+    write_hi_lo(multiply_high(a, b), a * b);
 }
 
-static void SYNC()
-{
-#ifdef LUA_BREAKPOINTSYNC_PURE
-    LuaBreakpointSyncPure();
-#else
-    g_state.address += 4;
-#endif
-}
+constexpr uint32_t cop1_condition = 1u << 23;
 
-static void MFHI()
+/// Gets a floating point register. Its type determines which of the two register views gets used.
+template <typename T> T &fpr(uint32_t index)
 {
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::g_state.hi;
-    g_state.address += 4;
-}
-
-static void MTHI()
-{
-    R4300::g_state.hi = R4300::rrs();
-    g_state.address += 4;
-}
-
-static void MFLO()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::g_state.lo;
-    g_state.address += 4;
-}
-
-static void MTLO()
-{
-    R4300::g_state.lo = R4300::rrs();
-    g_state.address += 4;
-}
-
-static void DSLLV()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrt() << (R4300::rrs32() & 0x3F);
-    g_state.address += 4;
-}
-
-static void DSRLV()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-        R4300::rrd() = (uint64_t)R4300::rrt() >> (R4300::rrs32() & 0x3F);
-    g_state.address += 4;
-}
-
-static void DSRAV()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-        R4300::rrd() = (int64_t)R4300::rrt() >> (R4300::rrs32() & 0x3F);
-    g_state.address += 4;
-}
-
-static void MULT()
-{
-    int64_t temp;
-    temp = R4300::rrs() * R4300::rrt();
-    R4300::g_state.hi = temp >> 32;
-    R4300::g_state.lo = temp;
-    R4300::sign_extended(R4300::g_state.lo);
-    g_state.address += 4;
-}
-
-static void MULTU()
-{
-    uint64_t temp;
-    temp = (uint32_t)R4300::rrs() * (uint64_t)((uint32_t)R4300::rrt());
-    R4300::g_state.hi = (int64_t)temp >> 32;
-    R4300::g_state.lo = temp;
-    R4300::sign_extended(R4300::g_state.lo);
-    g_state.address += 4;
-}
-
-static void DIV()
-{
-    if (!R4300::rrt32())
-    {
-        R4300::g_state.lo = (R4300::rrs32() < 0) ? 1 : -1;
-        R4300::g_state.hi = R4300::rrs32();
-    }
-    else if (R4300::rrs32() == INT32_MIN && R4300::rrt32() == -1)
-    {
-        R4300::g_state.lo = INT32_MIN;
-        R4300::g_state.hi = 0;
-    }
+    if constexpr (sizeof(T) == sizeof(float))
+        return *reinterpret_cast<T *>(cpu.reg_cop1_simple[index]);
     else
-    {
-        R4300::g_state.lo = R4300::rrs32() / R4300::rrt32();
-        R4300::g_state.hi = R4300::rrs32() % R4300::rrt32();
-    }
-    R4300::sign_extended(R4300::g_state.lo);
-    R4300::sign_extended(R4300::g_state.hi);
-    g_state.address += 4;
+        return *reinterpret_cast<T *>(cpu.reg_cop1_double[index]);
 }
 
-static void DIVU()
+void handle_due_interrupt()
 {
-    if (!R4300::rrt32())
-    {
-        R4300::g_state.lo = -1;
-        R4300::g_state.hi = static_cast<int32_t>(R4300::rrs32());
-    }
-    else
-    {
-        R4300::g_state.lo =
-            static_cast<int32_t>(static_cast<uint32_t>(R4300::rrs32()) / static_cast<uint32_t>(R4300::rrt32()));
-        R4300::g_state.hi =
-            static_cast<int32_t>(static_cast<uint32_t>(R4300::rrs32()) % static_cast<uint32_t>(R4300::rrt32()));
-    }
-    R4300::sign_extended(R4300::g_state.lo);
-    R4300::sign_extended(R4300::g_state.hi);
-    g_state.address += 4;
+    if (cpu.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
 }
 
-static void DMULT()
+/// Skips an idle loop and advances to the next interrupt.
+bool skip_idle()
 {
-    uint64_t op1, op2, op3, op4;
-    uint64_t result1, result2, result3, result4;
-    uint64_t temp1, temp2, temp3, temp4;
-    int32_t sign = 0;
+    if (!TLB::probe_nop(g_state.address + 4)) return false;
 
-    if (R4300::rrs() < 0)
-    {
-        op2 = -R4300::rrs();
-        sign = 1 - sign;
-    }
-    else
-        op2 = R4300::rrs();
-    if (R4300::rrt() < 0)
-    {
-        op4 = -R4300::rrt();
-        sign = 1 - sign;
-    }
-    else
-        op4 = R4300::rrt();
-
-    op1 = op2 & 0xFFFFFFFF;
-    op2 = (op2 >> 32) & 0xFFFFFFFF;
-    op3 = op4 & 0xFFFFFFFF;
-    op4 = (op4 >> 32) & 0xFFFFFFFF;
-
-    temp1 = op1 * op3;
-    temp2 = (temp1 >> 32) + op1 * op4;
-    temp3 = op2 * op3;
-    temp4 = (temp3 >> 32) + op2 * op4;
-
-    result1 = temp1 & 0xFFFFFFFF;
-    result2 = temp2 + (temp3 & 0xFFFFFFFF);
-    result3 = (result2 >> 32) + temp4;
-    result4 = (result3 >> 32);
-
-    R4300::g_state.lo = result1 | (result2 << 32);
-    R4300::g_state.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
-    if (sign)
-    {
-        R4300::g_state.hi = ~R4300::g_state.hi;
-        if (!R4300::g_state.lo)
-            R4300::g_state.hi++;
-        else
-            R4300::g_state.lo = ~R4300::g_state.lo + 1;
-    }
-    g_state.address += 4;
-}
-
-static void DMULTU()
-{
-    uint64_t op1, op2, op3, op4;
-    uint64_t result1, result2, result3, result4;
-    uint64_t temp1, temp2, temp3, temp4;
-
-    op1 = R4300::rrs() & 0xFFFFFFFF;
-    op2 = (R4300::rrs() >> 32) & 0xFFFFFFFF;
-    op3 = R4300::rrt() & 0xFFFFFFFF;
-    op4 = (R4300::rrt() >> 32) & 0xFFFFFFFF;
-
-    temp1 = op1 * op3;
-    temp2 = (temp1 >> 32) + op1 * op4;
-    temp3 = op2 * op3;
-    temp4 = (temp3 >> 32) + op2 * op4;
-
-    result1 = temp1 & 0xFFFFFFFF;
-    result2 = temp2 + (temp3 & 0xFFFFFFFF);
-    result3 = (result2 >> 32) + temp4;
-    result4 = (result3 >> 32);
-
-    R4300::g_state.lo = result1 | (result2 << 32);
-    R4300::g_state.hi = (result3 & 0xFFFFFFFF) | (result4 << 32);
-
-    g_state.address += 4;
-}
-
-static void DDIV()
-{
-    if (!R4300::rrt())
-    {
-        R4300::g_state.lo = (R4300::rrs() < 0) ? 1 : -1;
-        R4300::g_state.hi = R4300::rrs();
-    }
-    else if (R4300::rrs() == INT64_MIN && R4300::rrt() == -1)
-    {
-        R4300::g_state.lo = INT64_MIN;
-        R4300::g_state.hi = 0;
-    }
-    else
-    {
-        R4300::g_state.lo = (int64_t)R4300::rrs() / (int64_t)R4300::rrt();
-        R4300::g_state.hi = (int64_t)R4300::rrs() % (int64_t)R4300::rrt();
-    }
-    g_state.address += 4;
-}
-
-static void DDIVU()
-{
-    if (!R4300::rrt())
-    {
-        R4300::g_state.lo = -1;
-        R4300::g_state.hi = R4300::rrs();
-    }
-    else
-    {
-        R4300::g_state.lo = (uint64_t)R4300::rrs() / (uint64_t)R4300::rrt();
-        R4300::g_state.hi = (uint64_t)R4300::rrs() % (uint64_t)R4300::rrt();
-    }
-    g_state.address += 4;
-}
-
-static void ADD()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = R4300::rrs32() + R4300::rrt32();
-        R4300::sign_extended(R4300::rrd());
-    }
-    g_state.address += 4;
-}
-
-static void ADDU()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = R4300::rrs32() + R4300::rrt32();
-        R4300::sign_extended(R4300::rrd());
-    }
-    g_state.address += 4;
-}
-
-static void SUB()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = R4300::rrs32() - R4300::rrt32();
-        R4300::sign_extended(R4300::rrd());
-    }
-    g_state.address += 4;
-}
-
-static void SUBU()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-    {
-        R4300::rrd32() = R4300::rrs32() - R4300::rrt32();
-        R4300::sign_extended(R4300::rrd());
-    }
-    g_state.address += 4;
-}
-
-static void AND()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() & R4300::rrt();
-    g_state.address += 4;
-}
-
-static void OR()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() | R4300::rrt();
-    g_state.address += 4;
-}
-
-static void XOR()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() ^ R4300::rrt();
-    g_state.address += 4;
-}
-
-static void NOR()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = ~(R4300::rrs() | R4300::rrt());
-    g_state.address += 4;
-}
-
-static void SLT()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() < R4300::rrt() ? 1 : 0;
-    g_state.address += 4;
-}
-
-static void SLTU()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg)
-        R4300::rrd() = (uint64_t)R4300::rrs() < (uint64_t)R4300::rrt() ? 1 : 0;
-    g_state.address += 4;
-}
-
-static void DADD()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() + R4300::rrt();
-    g_state.address += 4;
-}
-
-static void DADDU()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() + R4300::rrt();
-    g_state.address += 4;
-}
-
-static void DSUB()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() - R4300::rrt();
-    g_state.address += 4;
-}
-
-static void DSUBU()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrs() - R4300::rrt();
-    g_state.address += 4;
-}
-
-static void TGE()
-{
-    if (R4300::rrs() >= R4300::rrt())
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TGEU()
-{
-    if (static_cast<uint64_t>(R4300::rrs()) >= static_cast<uint64_t>(R4300::rrt()))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TLT()
-{
-    if (R4300::rrs() < R4300::rrt())
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TLTU()
-{
-    if (static_cast<uint64_t>(R4300::rrs()) < static_cast<uint64_t>(R4300::rrt()))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TEQ()
-{
-    if (R4300::rrs() == R4300::rrt())
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TNE()
-{
-    if (R4300::rrs() != R4300::rrt())
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TGEI()
-{
-    if (R4300::irs() >= static_cast<int64_t>(R4300::iimmediate()))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TGEIU()
-{
-    if (static_cast<uint64_t>(R4300::irs()) >= static_cast<uint64_t>(static_cast<int64_t>(R4300::iimmediate())))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TLTI()
-{
-    if (R4300::irs() < static_cast<int64_t>(R4300::iimmediate()))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TLTIU()
-{
-    if (static_cast<uint64_t>(R4300::irs()) < static_cast<uint64_t>(static_cast<int64_t>(R4300::iimmediate())))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TEQI()
-{
-    if (R4300::irs() == static_cast<int64_t>(R4300::iimmediate()))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void TNEI()
-{
-    if (R4300::irs() != static_cast<int64_t>(R4300::iimmediate()))
-        raise_trap();
-    else
-        g_state.address += 4;
-}
-
-static void DSLL()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrt() << R4300::rsa();
-    g_state.address += 4;
-}
-
-static void DSRL()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = (uint64_t)R4300::rrt() >> R4300::rsa();
-    g_state.address += 4;
-}
-
-static void DSRA()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrt() >> R4300::rsa();
-    g_state.address += 4;
-}
-
-static void DSLL32()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = R4300::rrt() << (32 + R4300::rsa());
-    g_state.address += 4;
-}
-
-static void DSRL32()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = (uint64_t)R4300::rrt() >> (32 + R4300::rsa());
-    g_state.address += 4;
-}
-
-static void DSRA32()
-{
-    if (R4300::g_state.PC->f.r.rd != R4300::g_state.reg) R4300::rrd() = (int64_t)R4300::rrt() >> (32 + R4300::rsa());
-    g_state.address += 4;
-}
-
-static constexpr void (*interp_special[64])(void) = {SLL, NI, SRL, SRA, SLLV, NI, SRLV, SRAV, JR, JALR, NI, NI, SYSCALL,
-    BREAK, NI, SYNC, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV,
-    DDIVU, ADD, ADDU, SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, TGE, TGEU, TLT, TLTU,
-    TEQ, NI, TNE, NI, DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
-
-static void BLTZ()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::g_state.local_rs < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
     R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs < 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    const int32_t skip = cpu.next_interrupt - R4300::Count();
+    if (skip <= 3) return false;
+
+    R4300::Count() += skip & 0xFFFFFFFC;
+    return true;
 }
 
-static void BGEZ()
+/// Runs the delay slot of a jump. Returns false if it raised an exception or loaded a savestate that already set the
+/// address, in which case the jump has to be abandoned.
+bool run_delay_slot()
 {
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::g_state.local_rs >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
     g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
+    cpu.delay_slot = 1;
+    cpu.beq_ignore_jmp = false;
+    execute(fetch());
     R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs >= 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    cpu.delay_slot = 0;
+    return !cpu.skip_jump && !cpu.beq_ignore_jmp;
 }
 
-static void BLTZL()
+void finish_jump()
 {
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::irs() < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::irs() < 0)
+    cpu.last_addr = g_state.address;
+    handle_due_interrupt();
+}
+
+void link(uint32_t index)
+{
+    write_reg(index, word(g_state.address + 8));
+}
+
+constexpr uint32_t LIKELY = 1;
+constexpr uint32_t LINK = 2;
+// COMPAT: The instructions in front of a likely branch that isn't taken don't advance Count. The cached interpreter
+// does the same, and fixing it would change the timing of existing movies.
+constexpr uint32_t UNCOUNTED = 4;
+// COMPAT: The condition should be evaluated before the delay slot, but compilers might have moved a comparison there.
+constexpr uint32_t LATE = 8;
+
+// NOTE: Idle loops only get skipped if the branch is taken. This didn't use to be the case for BGTZ, but SM64 and its
+// decomp hacks don't have loops that consist of a single BGTZ.
+template <auto Condition, uint32_t Flags = 0> void branch(uint32_t op)
+{
+    bool taken = Condition(op);
+    if constexpr (Flags & LINK) link(31);
+    if (taken && immediate(op) == -1 && skip_idle()) return;
+
+    if ((Flags & LIKELY) && !taken)
     {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
         g_state.address += 8;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BGEZL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::irs() >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::irs() >= 0)
-    {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
+        if constexpr (!(Flags & UNCOUNTED)) R4300::update_count();
     }
     else
-        g_state.address += 8;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BLTZAL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::g_state.local_rs < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs < 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BGEZAL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::g_state.local_rs >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs >= 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BLTZALL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::g_state.local_rs < 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::g_state.local_rs < 0)
     {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
+        const bool completed = run_delay_slot();
+        if constexpr (Flags & LATE) taken = Condition(op);
+        // This is relative to the end of the delay slot, because likely branches in there can skip another instruction.
+        if (taken && completed) g_state.address += (immediate(op) - 1) * 4;
     }
-    else
-        g_state.address += 8;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    finish_jump();
 }
 
-static void BGEZALL()
+constexpr auto rs_equals_rt = [](uint32_t op) { return cpu.reg[rs(op)] == cpu.reg[rt(op)]; };
+constexpr auto rs_differs_from_rt = [](uint32_t op) { return cpu.reg[rs(op)] != cpu.reg[rt(op)]; };
+constexpr auto rs_negative = [](uint32_t op) { return cpu.reg[rs(op)] < 0; };
+constexpr auto rs_not_negative = [](uint32_t op) { return cpu.reg[rs(op)] >= 0; };
+constexpr auto rs_positive = [](uint32_t op) { return cpu.reg[rs(op)] > 0; };
+constexpr auto rs_not_positive = [](uint32_t op) { return cpu.reg[rs(op)] <= 0; };
+constexpr auto cop1_true = [](uint32_t) { return (cpu.FCR31 & cop1_condition) != 0; };
+constexpr auto cop1_false = [](uint32_t) { return (cpu.FCR31 & cop1_condition) == 0; };
+
+constexpr Handler BEQ = branch<rs_equals_rt>;
+constexpr Handler BNE = branch<rs_differs_from_rt>;
+constexpr Handler BLEZ = branch<rs_not_positive>;
+constexpr Handler BGTZ = branch<rs_positive>;
+constexpr Handler BEQL = branch<rs_equals_rt, LIKELY>;
+constexpr Handler BNEL = branch<rs_differs_from_rt, LIKELY>;
+constexpr Handler BLEZL = branch<rs_not_positive, LIKELY>;
+constexpr Handler BGTZL = branch<rs_positive, LIKELY>;
+
+constexpr Handler BLTZ = branch<rs_negative>;
+constexpr Handler BGEZ = branch<rs_not_negative>;
+constexpr Handler BLTZL = branch<rs_negative, LIKELY | UNCOUNTED>;
+constexpr Handler BGEZL = branch<rs_not_negative, LIKELY | UNCOUNTED>;
+constexpr Handler BLTZAL = branch<rs_negative, LINK>;
+constexpr Handler BGEZAL = branch<rs_not_negative, LINK>;
+constexpr Handler BLTZALL = branch<rs_negative, LIKELY | LINK | UNCOUNTED>;
+constexpr Handler BGEZALL = branch<rs_not_negative, LIKELY | LINK | UNCOUNTED>;
+
+constexpr Handler BC1F = branch<cop1_false, LATE>;
+constexpr Handler BC1T = branch<cop1_true, LATE>;
+constexpr Handler BC1FL = branch<cop1_false, LIKELY | UNCOUNTED>;
+constexpr Handler BC1TL = branch<cop1_true, LIKELY | UNCOUNTED>;
+
+template <bool Link> void jump_op(uint32_t op)
 {
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.reg[31] = static_cast<int64_t>(static_cast<int32_t>(g_state.address + 8));
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::g_state.local_rs >= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::g_state.local_rs >= 0)
+    const uint32_t target = (op & 0x3FFFFFF) << 2 | (g_state.address & 0xF0000000);
+    if (target == g_state.address && skip_idle()) return;
+    // The delay slot already sees the new link register.
+    if constexpr (Link) link(31);
+    if (run_delay_slot()) g_state.address = target;
+    finish_jump();
+}
+
+constexpr Handler J = jump_op<false>;
+constexpr Handler JAL = jump_op<true>;
+
+// NOTE: An exception in the delay slot takes precedence over an unaligned target. JR used to raise both, but SM64 and
+// its decomp hacks don't jump to unaligned addresses.
+void jump_to_register(uint32_t target)
+{
+    if (run_delay_slot())
     {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
+        if (target & 3)
+        {
+            Exception::address_error_exception(target, 2);
+            return;
+        }
+        g_state.address = target;
     }
-    else
-        g_state.address += 8;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    finish_jump();
 }
 
-static constexpr void (*interp_regimm[32])(void) = {BLTZ, BGEZ, BLTZL, BGEZL, NI, NI, NI, NI, TGEI, TGEIU, TLTI, TLTIU,
-    TEQI, NI, TNEI, NI, BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
-
-static void TLBR()
+void JR(uint32_t op)
 {
-    int32_t index;
-    index = R4300::Index() & 0x1F;
-    R4300::PageMask() = R4300::g_state.tlb_e[index].mask << 13;
-    R4300::EntryHi() = ((R4300::g_state.tlb_e[index].vpn2 << 13) | R4300::g_state.tlb_e[index].asid);
-    R4300::EntryLo0() = (R4300::g_state.tlb_e[index].pfn_even << 6) | (R4300::g_state.tlb_e[index].c_even << 3) |
-                        (R4300::g_state.tlb_e[index].d_even << 2) | (R4300::g_state.tlb_e[index].v_even << 1) |
-                        R4300::g_state.tlb_e[index].g;
-    R4300::EntryLo1() = (R4300::g_state.tlb_e[index].pfn_odd << 6) | (R4300::g_state.tlb_e[index].c_odd << 3) |
-                        (R4300::g_state.tlb_e[index].d_odd << 2) | (R4300::g_state.tlb_e[index].v_odd << 1) |
-                        R4300::g_state.tlb_e[index].g;
+    jump_to_register(cpu.reg[rs(op)]);
+}
+
+void JALR(uint32_t op)
+{
+    const uint32_t target = cpu.reg[rs(op)];
+    link(rd(op));
+    jump_to_register(target);
+}
+
+constexpr Handler interp_special[64] = {SLL, NI, SRL, SRA, SLLV, NI, SRLV, SRAV, JR, JALR, NI, NI, SYSCALL, BREAK, NI,
+    NOP, MFHI, MTHI, MFLO, MTLO, DSLLV, NI, DSRLV, DSRAV, MULT, MULTU, DIV, DIVU, DMULT, DMULTU, DDIV, DDIVU, ADD, ADDU,
+    SUB, SUBU, AND, OR, XOR, NOR, NI, NI, SLT, SLTU, DADD, DADDU, DSUB, DSUBU, TGE, TGEU, TLT, TLTU, TEQ, NI, TNE, NI,
+    DSLL, NI, DSRL, DSRA, DSLL32, NI, DSRL32, DSRA32};
+
+constexpr Handler interp_regimm[32] = {BLTZ, BGEZ, BLTZL, BGEZL, NI, NI, NI, NI, TGEI, TGEIU, TLTI, TLTIU, TEQI, NI,
+    TNEI, NI, BLTZAL, BGEZAL, BLTZALL, BGEZALL, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI, NI};
+
+void TLBR(uint32_t op)
+{
+    TLB::read_entry(R4300::Index());
     g_state.address += 4;
 }
 
-static void clear_tlb_pages(uint32_t start, uint32_t end, bool writable)
+void TLBWI(uint32_t op)
 {
-    if (start >= end) return;
-
-    const uint32_t first_page = start >> 12;
-    const uint32_t page_count = ((end - 1) >> 12) - first_page + 1;
-    std::fill_n(R4300::g_state.tlb_lut_r + first_page, page_count, 0);
-    if (writable) std::fill_n(R4300::g_state.tlb_lut_w + first_page, page_count, 0);
-}
-
-static void TLBWI()
-{
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_even)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even, R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_even);
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_odd)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_odd, R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_odd);
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].g = (R4300::EntryLo0() & R4300::EntryLo1() & 1);
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_even = (R4300::EntryLo0() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_odd = (R4300::EntryLo1() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].c_even = (R4300::EntryLo0() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].c_odd = (R4300::EntryLo1() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_even = (R4300::EntryLo0() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_odd = (R4300::EntryLo1() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_even = (R4300::EntryLo0() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_odd = (R4300::EntryLo1() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].asid = (R4300::EntryHi() & 0xFF);
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].vpn2 = (R4300::EntryHi() & 0xFFFFE000) >> 13;
-    // tlb_e[Index&0x3F].r = (EntryHi & 0xC000000000000000LL) >> 62;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].mask = (R4300::PageMask() & 0x1FFE000) >> 13;
-
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even = R4300::g_state.tlb_e[R4300::Index() & 0x3F].vpn2 << 13;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even = R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even +
-                                                           (R4300::g_state.tlb_e[R4300::Index() & 0x3F].mask << 12) +
-                                                           0xFFF;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_even = R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_even << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_even)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_even,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even, R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_even,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_even);
-
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd = R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_even + 1;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_odd = R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd +
-                                                          (R4300::g_state.tlb_e[R4300::Index() & 0x3F].mask << 12) +
-                                                          0xFFF;
-    R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_odd = R4300::g_state.tlb_e[R4300::Index() & 0x3F].pfn_odd << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Index() & 0x3F].v_odd)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Index() & 0x3F].start_odd,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].end_odd, R4300::g_state.tlb_e[R4300::Index() & 0x3F].phys_odd,
-            R4300::g_state.tlb_e[R4300::Index() & 0x3F].d_odd);
+    TLB::write_entry(R4300::Index());
     g_state.address += 4;
 }
 
-static void TLBWR()
+void TLBWR(uint32_t op)
 {
     R4300::update_count();
-    R4300::Random() = (R4300::Count() / 2 % (32 - R4300::Wired())) + R4300::Wired();
-    if (R4300::g_state.tlb_e[R4300::Random()].v_even)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_even,
-            R4300::g_state.tlb_e[R4300::Random()].end_even, R4300::g_state.tlb_e[R4300::Random()].d_even);
-    if (R4300::g_state.tlb_e[R4300::Random()].v_odd)
-        clear_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_odd, R4300::g_state.tlb_e[R4300::Random()].end_odd,
-            R4300::g_state.tlb_e[R4300::Random()].d_odd);
-    R4300::g_state.tlb_e[R4300::Random()].g = (R4300::EntryLo0() & R4300::EntryLo1() & 1);
-    R4300::g_state.tlb_e[R4300::Random()].pfn_even = (R4300::EntryLo0() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Random()].pfn_odd = (R4300::EntryLo1() & 0x3FFFFFC0) >> 6;
-    R4300::g_state.tlb_e[R4300::Random()].c_even = (R4300::EntryLo0() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Random()].c_odd = (R4300::EntryLo1() & 0x38) >> 3;
-    R4300::g_state.tlb_e[R4300::Random()].d_even = (R4300::EntryLo0() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Random()].d_odd = (R4300::EntryLo1() & 0x4) >> 2;
-    R4300::g_state.tlb_e[R4300::Random()].v_even = (R4300::EntryLo0() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Random()].v_odd = (R4300::EntryLo1() & 0x2) >> 1;
-    R4300::g_state.tlb_e[R4300::Random()].asid = (R4300::EntryHi() & 0xFF);
-    R4300::g_state.tlb_e[R4300::Random()].vpn2 = (R4300::EntryHi() & 0xFFFFE000) >> 13;
-    // tlb_e[Random].r = (EntryHi & 0xC000000000000000LL) >> 62;
-    R4300::g_state.tlb_e[R4300::Random()].mask = (R4300::PageMask() & 0x1FFE000) >> 13;
-
-    R4300::g_state.tlb_e[R4300::Random()].start_even = R4300::g_state.tlb_e[R4300::Random()].vpn2 << 13;
-    R4300::g_state.tlb_e[R4300::Random()].end_even =
-        R4300::g_state.tlb_e[R4300::Random()].start_even + (R4300::g_state.tlb_e[R4300::Random()].mask << 12) + 0xFFF;
-    R4300::g_state.tlb_e[R4300::Random()].phys_even = R4300::g_state.tlb_e[R4300::Random()].pfn_even << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Random()].v_even)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_even,
-            R4300::g_state.tlb_e[R4300::Random()].end_even, R4300::g_state.tlb_e[R4300::Random()].phys_even,
-            R4300::g_state.tlb_e[R4300::Random()].d_even);
-    R4300::g_state.tlb_e[R4300::Random()].start_odd = R4300::g_state.tlb_e[R4300::Random()].end_even + 1;
-    R4300::g_state.tlb_e[R4300::Random()].end_odd =
-        R4300::g_state.tlb_e[R4300::Random()].start_odd + (R4300::g_state.tlb_e[R4300::Random()].mask << 12) + 0xFFF;
-    R4300::g_state.tlb_e[R4300::Random()].phys_odd = R4300::g_state.tlb_e[R4300::Random()].pfn_odd << 12;
-
-    if (R4300::g_state.tlb_e[R4300::Random()].v_odd)
-        TLB::map_tlb_pages(R4300::g_state.tlb_e[R4300::Random()].start_odd,
-            R4300::g_state.tlb_e[R4300::Random()].end_odd, R4300::g_state.tlb_e[R4300::Random()].phys_odd,
-            R4300::g_state.tlb_e[R4300::Random()].d_odd);
+    const uint32_t wired = R4300::Wired();
+    R4300::Random() = wired >= 32 ? R4300::Count() / 2 % 32 : R4300::Count() / 2 % (32 - wired) + wired;
+    TLB::write_entry(R4300::Random());
     g_state.address += 4;
 }
 
-static void TLBP()
+void TLBP(uint32_t op)
 {
-    int32_t i;
-    R4300::Index() |= 0x80000000;
-    for (i = 0; i < 32; i++)
-    {
-        if (((R4300::g_state.tlb_e[i].vpn2 & (~R4300::g_state.tlb_e[i].mask)) ==
-                (((R4300::EntryHi() & 0xFFFFE000) >> 13) & (~R4300::g_state.tlb_e[i].mask))) &&
-            ((R4300::g_state.tlb_e[i].g) || (R4300::g_state.tlb_e[i].asid == (R4300::EntryHi() & 0xFF))))
-        {
-            R4300::Index() = i;
-            break;
-        }
-    }
+    TLB::probe_entry();
     g_state.address += 4;
 }
 
-static void ERET()
+void ERET(uint32_t op)
 {
     R4300::update_count();
     if (R4300::Status() & 0x4u)
@@ -1049,2501 +573,636 @@ static void ERET()
         R4300::Status() &= ~0x2u;
         g_state.address = R4300::EPC();
     }
-    R4300::g_state.llbit = 0;
+    cpu.llbit = 0;
     Interrupt::check_interrupt();
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    cpu.last_addr = g_state.address;
+    if (cpu.delay_slot)
+    {
+        // Abandon the branch, like exceptions do.
+        cpu.skip_jump = g_state.address;
+        cpu.next_interrupt = 0;
+        return;
+    }
+    handle_due_interrupt();
 }
 
-static void TLB_NOP()
+void MFC0(uint32_t op)
 {
+    const uint32_t index = rd(op);
+    write_reg(
+        rt(op), word(R4300::is_cop0_computed_reg(index) ? R4300::read_cop0_computed(index) : cpu.reg_cop0[index]));
     g_state.address += 4;
 }
 
-static constexpr void (*interp_tlb[64])(void) = {TLB_NOP, TLBR, TLBWI, TLB_NOP, TLB_NOP, TLB_NOP, TLBWR, TLB_NOP, TLBP,
-    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, NI, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, ERET, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP, TLB_NOP,
-    TLB_NOP, TLB_NOP, TLB_NOP};
-
-static void MFC0()
+void DMFC0(uint32_t op)
 {
-    if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
-    {
-        R4300::rrt32() = R4300::g_state.reg_cop0[R4300::g_state.PC->f.r.nrd];
-        R4300::sign_extended(R4300::rrt());
-    }
+    const uint32_t index = rd(op);
+    write_reg(rt(op), R4300::is_cop0_computed_reg(index) ? R4300::read_cop0_computed(index)
+                      : R4300::is_cop0_64bit_reg(index)  ? R4300::cop0_get_64(index)
+                                                         : cpu.reg_cop0[index]);
     g_state.address += 4;
 }
 
-static void DMFC0()
+void MTC0(uint32_t op)
 {
-    if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
-    {
-        const uint32_t nrd = R4300::g_state.PC->f.r.nrd;
-        R4300::rrt() = R4300::is_cop0_64bit_reg(nrd) ? R4300::cop0_get_64(nrd)
-                                                     : static_cast<uint64_t>(R4300::g_state.reg_cop0[nrd]);
-    }
+    const bool check_interrupts = R4300::write_cop0(rd(op), cpu.reg[rt(op)]);
     g_state.address += 4;
+    if (check_interrupts) R4300::check_status_interrupts();
 }
 
-static void MTC0()
+void TLB(uint32_t op)
 {
-    switch (R4300::g_state.PC->f.r.nrd)
+    switch (op & 0x3F)
     {
-    case 0: // Index
-        R4300::Index() = R4300::rrt() & 0x8000003F;
-        break;
-    case 1: // Random
-        break;
-    case 2: // EntryLo0
-        R4300::EntryLo0() = R4300::rrt() & 0x3FFFFFFF;
-        break;
-    case 3: // EntryLo1
-        R4300::EntryLo1() = R4300::rrt() & 0x3FFFFFFF;
-        break;
-    case 4: // Context
-        R4300::cop0_set_64(4, (static_cast<uint64_t>(R4300::rrt()) & 0xFFFFFFFFFF800000ULL) |
-                                  (R4300::cop0_get_64(4) & 0x00000000007FFFF0ULL));
-        break;
-    case 5: // PageMask
-        R4300::PageMask() = R4300::rrt() & 0x01FFE000;
-        break;
-    case 6: // Wired
-        R4300::Wired() = R4300::rrt() & R4300::cop0_wired_write_mask;
-        R4300::Random() = 31;
-        break;
-    case 8: // BadVAddr
-        break;
-    case 9: // Count
-        R4300::update_count();
-        if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-        R4300::g_state.debug_count += R4300::Count();
-        Interrupt::translate_event_queue(R4300::rrt() & 0xFFFFFFFF);
-        R4300::Count() = R4300::rrt() & 0xFFFFFFFF;
-        R4300::g_state.debug_count -= R4300::Count();
-        break;
-    case 10: // EntryHi
-        R4300::cop0_set_64(10, static_cast<uint64_t>(R4300::rrt()) & 0xC00000FFFFFFE0FFULL);
-        break;
-    case 11: // Compare
-        R4300::update_count();
-        Interrupt::remove_event(Interrupt::COMPARE_INT);
-        Interrupt::add_interrupt_event_count(Interrupt::COMPARE_INT, (uint32_t)R4300::rrt());
-        R4300::Compare() = R4300::rrt();
-        R4300::Cause() = R4300::Cause() & 0xFFFF7FFF; // Timer interrupt is clear
-        break;
-    case 12: { // Status
-        const uint32_t new_status =
-            (R4300::Status() & R4300::cop0_status_preserve_mask) | (R4300::rrt32() & R4300::cop0_status_write_mask);
-        if ((new_status & 0x04000000) != (R4300::Status() & 0x04000000))
-        {
-            if (new_status & 0x04000000)
-            {
-                int32_t i;
-                for (i = 0; i < 32; i++)
-                {
-                    // reg_cop1_fgr_64[i]=reg_cop1_fgr_32[i];
-                    R4300::g_state.reg_cop1_double[i] = (double *)&R4300::g_state.reg_cop1_fgr_64[i];
-                    R4300::g_state.reg_cop1_simple[i] = (float *)&R4300::g_state.reg_cop1_fgr_64[i];
-                }
-            }
-            else
-            {
-                int32_t i;
-                for (i = 0; i < 32; i++)
-                {
-                    R4300::g_state.reg_cop1_double[i] = (double *)&R4300::g_state.reg_cop1_fgr_64[i & ~1];
-                    R4300::g_state.reg_cop1_simple[i] = (float *)&R4300::g_state.reg_cop1_fgr_64[i & ~1] + (i & 1);
-                }
-            }
-        }
-        R4300::Status() = new_status;
-        g_state.address += 4;
-        Interrupt::check_interrupt();
-        R4300::update_count();
-        if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-        g_state.address -= 4;
-        break;
-    }
-    case 13: // Cause
-        R4300::Cause() =
-            (R4300::Cause() & ~R4300::cop0_cause_write_mask) | (R4300::rrt32() & R4300::cop0_cause_write_mask);
-        g_state.address += 4;
-        Interrupt::check_interrupt();
-        R4300::update_count();
-        if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-        g_state.address -= 4;
-        break;
-    case 14: // EPC
-        R4300::cop0_set_64(14, static_cast<uint64_t>(R4300::rrt()));
-        break;
-    case 15: // PRevID
-        break;
-    case 16: // Config
-        R4300::Config_cop0() =
-            (R4300::Config_cop0() & ~R4300::cop0_config_write_mask) | (R4300::rrt32() & R4300::cop0_config_write_mask);
-        break;
-    case 17: // LLAddr
-        R4300::LLAddr() = R4300::rrt();
-        break;
-    case 18: // WatchLo
-        R4300::WatchLo() = R4300::rrt() & 0xFFFFFFFF;
-        break;
-    case 19: // WatchHi
-        R4300::WatchHi() = R4300::rrt() & 0xFFFFFFFF;
-        break;
-    case 20: // XContext (bits 63:33 are PTEBase R/W; lower 33 bits are R/BadVPN2/0, read-only)
-        R4300::cop0_set_64(20, (static_cast<uint64_t>(R4300::rrt()) & 0xFFFFFFFE00000000ULL) |
-                                   (R4300::cop0_get_64(20) & 0x00000001FFFFFFF0ULL));
-        break;
-    case 26: // PErr
-        R4300::PErr() = R4300::rrt32() & R4300::cop0_perr_write_mask;
-        break;
-    case 27: // CacheErr
-        break;
-    case 28: // TagLo
-        R4300::TagLo() = R4300::rrt() & 0x0FFFFFC0;
-        break;
-    case 29: // TagHi
-        R4300::TagHi() = 0;
-        break;
-    case 30: // ErrorEPC
-        R4300::cop0_set_64(30, static_cast<uint64_t>(R4300::rrt()));
-        break;
-    case 7: // Unused COP0 registers: writes are ignored on VR4300
-    case 21:
-    case 22:
-    case 23:
-    case 24:
-    case 25:
-    case 31:
-        break;
+    case 0x01:
+        return TLBR(op);
+    case 0x02:
+        return TLBWI(op);
+    case 0x06:
+        return TLBWR(op);
+    case 0x08:
+        return TLBP(op);
+    case 0x10:
+        return NI(op);
+    case 0x18:
+        return ERET(op);
     default:
-        R4300::critical_stop({TextKey::error_unknown_mtc0_write, {std::to_string(R4300::g_state.PC->f.r.nrd)}});
+        return NOP(op);
     }
+}
+
+constexpr Handler interp_cop0[32] = {MFC0, DMFC0, NOP, NI, MTC0, MTC0, NOP, NI, NOP, NI, NI, NI, NI, NI, NI, NI, TLB,
+    TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB};
+
+constexpr Handler interp_cop1_bc[4] = {BC1F, BC1T, BC1FL, BC1TL};
+
+void UNIMPLEMENTED(uint32_t)
+{
+    R4300::raise_cop1_unimplemented();
+}
+
+template <typename Float, auto Compute> void float_op(uint32_t op)
+{
+    R4300::set_rounding();
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    if (R4300::reject_float_input(fpr<Float>(ft(op)))) return;
+    fpr<Float>(fd(op)) = Compute(fpr<Float>(fs(op)), fpr<Float>(ft(op)));
+    if (R4300::reject_float_output(fpr<Float>(fd(op)))) return;
     g_state.address += 4;
 }
 
-static void TLB()
+template <typename Float> void DIV_FMT(uint32_t op)
 {
-    interp_tlb[(R4300::g_state.vr_op & 0x3F)]();
+    if ((cpu.FCR31 & 0x400) && fpr<Float>(ft(op)) == 0) g_params->log_info("float division by 0");
+    float_op<Float, [](Float a, Float b) { return a / b; }>(op);
 }
 
-static constexpr void (*interp_cop0[32])(void) = {MFC0, DMFC0, NI, NI, MTC0, MTC0, NI, NI, NI, NI, NI, NI, NI, NI, NI,
-    NI, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB, TLB};
-
-static void BC1F()
+template <typename Float> void SQRT_FMT(uint32_t op)
 {
-    int16_t local_immediate = R4300::iimmediate();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((R4300::g_state.FCR31 & 0x800000) == 0)
+    R4300::set_rounding();
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    fpr<Float>(fd(op)) = sqrt(fpr<Float>(fs(op)));
+    if (R4300::reject_float_output(fpr<Float>(fd(op)))) return;
+    g_state.address += 4;
+}
+
+template <typename Float> void ABS_FMT(uint32_t op)
+{
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    fpr<Float>(fd(op)) = fabs(fpr<Float>(fs(op)));
+    g_state.address += 4;
+}
+
+template <typename Float> void NEG_FMT(uint32_t op)
+{
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    fpr<Float>(fd(op)) = -fpr<Float>(fs(op));
+    g_state.address += 4;
+}
+
+template <typename Float> void MOV_FMT(uint32_t op)
+{
+    fpr<Float>(fd(op)) = fpr<Float>(fs(op));
+    g_state.address += 4;
+}
+
+/// Implements the conversions to integers. The ones that use the rounding mode of FCR31 write their result to another
+/// register view than the others.
+// NOTE: TRUNC.L.D used to keep the host's rounding mode if its conversion raised an exception. Games can't observe
+// that, because all instructions that round set the mode first. The cached interpreter always restores it too.
+template <typename Float, typename Integer, int Mode = R4300::use_current_rounding> void to_integer_op(uint32_t op)
+{
+    using Destination = std::conditional_t<Mode == R4300::use_current_rounding, Float, double>;
+    if (R4300::reject_float_input(fpr<Float>(fs(op)))) return;
+    if constexpr (Mode == R4300::use_current_rounding) R4300::set_rounding();
+    R4300::convert_to_integer<Integer, Mode>(&fpr<Float>(fs(op)), &fpr<Destination>(fd(op)));
+    if (R4300::reject_float_conversion()) return;
+    g_state.address += 4;
+}
+
+template <typename Integer, typename Float> void from_integer_op(uint32_t op)
+{
+    R4300::set_rounding();
+    fpr<Float>(fd(op)) = fpr<Integer>(fs(op));
+    g_state.address += 4;
+}
+
+void CVT_D_S(uint32_t op)
+{
+    if (R4300::reject_float_input(fpr<float>(fs(op)))) return;
+    fpr<double>(fd(op)) = fpr<float>(fs(op));
+    g_state.address += 4;
+}
+
+void CVT_S_D(uint32_t op)
+{
+    if (R4300::reject_float_input(fpr<double>(fs(op)))) return;
+    R4300::set_rounding(g_params->cfg->wii_vc_emulation ? R4300::MUP_ROUND_TRUNC : cpu.rounding_mode);
+    fpr<float>(fd(op)) = fpr<double>(fs(op));
+    R4300::set_rounding();
+    if (R4300::reject_float_output(fpr<float>(fd(op)))) return;
+    g_state.address += 4;
+}
+
+/// Implements all comparisons. The lower bits of the instruction select the relations that they accept.
+template <typename Float> void compare_op(uint32_t op)
+{
+    constexpr uint32_t accept_unordered = 1, accept_equal = 2, accept_less = 4, signaling = 8;
+    const Float a = fpr<Float>(fs(op)), b = fpr<Float>(ft(op));
+    bool condition;
+    if (std::isnan(a) || std::isnan(b)) [[unlikely]]
+    {
+        if ((op & signaling) && g_params->cfg->float_exception_emulation)
         {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
+            R4300::fail_float_input();
+            return;
         }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if ((R4300::g_state.FCR31 & 0x800000) == 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BC1T()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((R4300::g_state.FCR31 & 0x800000) != 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if ((R4300::g_state.FCR31 & 0x800000) != 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BC1FL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((R4300::g_state.FCR31 & 0x800000) == 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if ((R4300::g_state.FCR31 & 0x800000) == 0)
-    {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
+        // COMPAT: On hardware, signaling comparisons of unordered operands raise an exception. They fail here instead.
+        condition = (op & accept_unordered) && !(op & signaling);
     }
     else
-        g_state.address += 8;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BC1TL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if ((R4300::g_state.FCR31 & 0x800000) != 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if ((R4300::g_state.FCR31 & 0x800000) != 0)
     {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
+        condition = ((op & accept_less) && a < b) || ((op & accept_equal) && a == b);
     }
-    else
-        g_state.address += 8;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
+    cpu.FCR31 = condition ? cpu.FCR31 | cop1_condition : cpu.FCR31 & ~cop1_condition;
+    g_state.address += 4;
 }
 
-static constexpr void (*interp_cop1_bc[4])(void) = {BC1F, BC1T, BC1FL, BC1TL};
+using HandlerTable = std::array<Handler, 64>;
 
-static void ADD_S()
+template <typename Float> constexpr HandlerTable make_float_table()
 {
+    HandlerTable table;
+    table.fill(UNIMPLEMENTED);
+    table[0x00] = float_op<Float, [](Float a, Float b) { return a + b; }>;
+    table[0x01] = float_op<Float, [](Float a, Float b) { return a - b; }>;
+    table[0x02] = float_op<Float, [](Float a, Float b) { return a * b; }>;
+    table[0x03] = DIV_FMT<Float>;
+    table[0x04] = SQRT_FMT<Float>;
+    table[0x05] = ABS_FMT<Float>;
+    table[0x06] = MOV_FMT<Float>;
+    table[0x07] = NEG_FMT<Float>;
+    table[0x08] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_NEAREST>;
+    table[0x09] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_TRUNC>;
+    table[0x0A] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_CEIL>;
+    table[0x0B] = to_integer_op<Float, int64_t, R4300::MUP_ROUND_FLOOR>;
+    table[0x0C] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_NEAREST>;
+    table[0x0D] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_TRUNC>;
+    table[0x0E] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_CEIL>;
+    table[0x0F] = to_integer_op<Float, int32_t, R4300::MUP_ROUND_FLOOR>;
+    if constexpr (sizeof(Float) == sizeof(float))
+        table[0x21] = CVT_D_S;
+    else
+        table[0x20] = CVT_S_D;
+    table[0x24] = to_integer_op<Float, int32_t>;
+    table[0x25] = to_integer_op<Float, int64_t>;
+    for (uint32_t function = 0x30; function < 0x40; ++function) table[function] = compare_op<Float>;
+    return table;
+}
+
+template <typename Integer> constexpr HandlerTable make_integer_table()
+{
+    HandlerTable table;
+    table.fill(UNIMPLEMENTED);
+    table[0x20] = from_integer_op<Integer, float>;
+    table[0x21] = from_integer_op<Integer, double>;
+    return table;
+}
+
+constexpr HandlerTable interp_cop1_s = make_float_table<float>();
+constexpr HandlerTable interp_cop1_d = make_float_table<double>();
+constexpr HandlerTable interp_cop1_w = make_integer_table<int32_t>();
+constexpr HandlerTable interp_cop1_l = make_integer_table<int64_t>();
+
+template <const HandlerTable &Table> void cop1_format(uint32_t op)
+{
+    Table[op & 0x3F](op);
+}
+
+void MFC1(uint32_t op)
+{
+    write_reg(rt(op), fpr<int32_t>(fs(op)));
+    g_state.address += 4;
+}
+
+void DMFC1(uint32_t op)
+{
+    write_reg(rt(op), fpr<int64_t>(fs(op)));
+    g_state.address += 4;
+}
+
+void CFC1(uint32_t op)
+{
+    if (fs(op) == 31) write_reg(rt(op), cpu.FCR31);
+    if (fs(op) == 0) write_reg(rt(op), cpu.FCR0);
+    g_state.address += 4;
+}
+
+void MTC1(uint32_t op)
+{
+    fpr<int32_t>(fs(op)) = cpu.reg[rt(op)];
+    g_state.address += 4;
+}
+
+void DMTC1(uint32_t op)
+{
+    fpr<int64_t>(fs(op)) = cpu.reg[rt(op)];
+    g_state.address += 4;
+}
+
+void CTC1(uint32_t op)
+{
+    constexpr int32_t modes[] = {
+        R4300::MUP_ROUND_NEAREST, R4300::MUP_ROUND_TRUNC, R4300::MUP_ROUND_CEIL, R4300::MUP_ROUND_FLOOR};
+    if (fs(op) == 31) cpu.FCR31 = cpu.reg[rt(op)] & R4300::fcr31_write_mask;
+    cpu.rounding_mode = modes[cpu.FCR31 & 3];
     R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] + *R4300::g_state.reg_cop1_simple[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_simple[R4300::cffd()])) return;
+    if (fs(op) == 31 && R4300::check_fcr31_exception()) return;
     g_state.address += 4;
 }
 
-static void SUB_S()
+void BC(uint32_t op)
 {
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] - *R4300::g_state.reg_cop1_simple[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_simple[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void MUL_S()
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] * *R4300::g_state.reg_cop1_simple[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_simple[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void DIV_S()
-{
-    if ((R4300::g_state.FCR31 & 0x400) && *R4300::g_state.reg_cop1_simple[R4300::cfft()] == 0)
+    if ((op >> 18) & 7)
     {
-        g_params->log_info("div_s by 0");
+        R4300::raise_cop1_unimplemented();
+        return;
     }
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] / *R4300::g_state.reg_cop1_simple[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_simple[R4300::cffd()])) return;
-    g_state.address += 4;
+    interp_cop1_bc[(op >> 16) & 3](op);
 }
 
-static void SQRT_S()
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = sqrt(*R4300::g_state.reg_cop1_simple[R4300::cffs()]);
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_simple[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void ABS_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = fabs(*R4300::g_state.reg_cop1_simple[R4300::cffs()]);
-    g_state.address += 4;
-}
-
-static void MOV_S()
-{
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = *R4300::g_state.reg_cop1_simple[R4300::cffs()];
-    g_state.address += 4;
-}
-
-static void NEG_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = -(*R4300::g_state.reg_cop1_simple[R4300::cffs()]);
-    g_state.address += 4;
-}
-
-static void ROUND_L_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_NEAREST>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void TRUNC_L_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_TRUNC>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CEIL_L_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_CEIL>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void FLOOR_L_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_FLOOR>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void ROUND_W_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_NEAREST>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void TRUNC_W_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_TRUNC>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CEIL_W_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_CEIL>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void FLOOR_W_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_FLOOR>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CVT_D_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = *R4300::g_state.reg_cop1_simple[R4300::cffs()];
-    g_state.address += 4;
-}
-
-static void CVT_W_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int32_t>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_simple[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CVT_L_S()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_simple[R4300::cffs()])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int64_t>(
-        R4300::g_state.reg_cop1_simple[R4300::cffs()], R4300::g_state.reg_cop1_simple[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void C_F_S()
-{
-    R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_UN_S()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]))
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_EQ_S()
-{
-    if (!std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) &&
-        !std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]) &&
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] == *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_UEQ_S()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]) ||
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] == *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_OLT_S()
-{
-    if (!std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) &&
-        !std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]) &&
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] < *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_ULT_S()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]) ||
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] < *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_OLE_S()
-{
-    if (!std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) &&
-        !std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]) &&
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] <= *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_ULE_S()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()]) ||
-        *R4300::g_state.reg_cop1_simple[R4300::cffs()] <= *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_SF_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGLE_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_SEQ_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] == *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGL_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] == *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_LT_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] < *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGE_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] < *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_LE_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] <= *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGT_S()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_simple[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_simple[R4300::cffs()] <= *R4300::g_state.reg_cop1_simple[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static constexpr void (*interp_cop1_s[64])(void) = {ADD_S, SUB_S, MUL_S, DIV_S, SQRT_S, ABS_S, MOV_S, NEG_S, ROUND_L_S,
-    TRUNC_L_S, CEIL_L_S, FLOOR_L_S, ROUND_W_S, TRUNC_W_S, CEIL_W_S, FLOOR_W_S, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, CVT_D_S, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, CVT_W_S,
-    CVT_L_S, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, C_F_S, C_UN_S, C_EQ_S, C_UEQ_S, C_OLT_S, C_ULT_S, C_OLE_S, C_ULE_S, C_SF_S,
-    C_NGLE_S, C_SEQ_S, C_NGL_S, C_LT_S, C_NGE_S, C_LE_S, C_NGT_S};
-
-static void ADD_D()
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] + *R4300::g_state.reg_cop1_double[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_double[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void SUB_D()
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] - *R4300::g_state.reg_cop1_double[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_double[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void MUL_D()
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] * *R4300::g_state.reg_cop1_double[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_double[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void DIV_D()
-{
-    if ((R4300::g_state.FCR31 & 0x400) && *R4300::g_state.reg_cop1_double[R4300::cfft()] == 0)
-    {
-        // FCR31 |= 0x8020;
-        /*FCR31 |= 0x8000;
-        R4300::Cause() = 15 << 2;
-        exception_general();*/
-        g_params->log_info("div_d by 0");
-        // return;
-    }
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cfft()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] =
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] / *R4300::g_state.reg_cop1_double[R4300::cfft()];
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_double[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void SQRT_D()
-{
-    R4300::set_rounding();
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = sqrt(*R4300::g_state.reg_cop1_double[R4300::cffs()]);
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_double[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void ABS_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = fabs(*R4300::g_state.reg_cop1_double[R4300::cffs()]);
-    g_state.address += 4;
-}
-
-static void MOV_D()
-{
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = *R4300::g_state.reg_cop1_double[R4300::cffs()];
-    g_state.address += 4;
-}
-
-static void NEG_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = -(*R4300::g_state.reg_cop1_double[R4300::cffs()]);
-    g_state.address += 4;
-}
-
-static void ROUND_L_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_NEAREST>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void TRUNC_L_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    // COMPAT: TRUNC.L.D checks exceptions before restoring the rounding mode???
-    R4300::set_rounding(R4300::MUP_ROUND_TRUNC);
-    R4300::convert_to_integer<int64_t>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    R4300::set_rounding();
-    g_state.address += 4;
-}
+constexpr auto interp_cop1 = [] {
+    std::array<Handler, 32> table;
+    table.fill(UNIMPLEMENTED);
+    table[0x00] = MFC1;
+    table[0x01] = DMFC1;
+    table[0x02] = CFC1;
+    table[0x04] = MTC1;
+    table[0x05] = DMTC1;
+    table[0x06] = CTC1;
+    table[0x08] = BC;
+    table[0x10] = cop1_format<interp_cop1_s>;
+    table[0x11] = cop1_format<interp_cop1_d>;
+    table[0x14] = cop1_format<interp_cop1_w>;
+    table[0x15] = cop1_format<interp_cop1_l>;
+    return table;
+}();
 
-static void CEIL_L_D()
+void SPECIAL(uint32_t op)
 {
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_CEIL>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
+    interp_special[op & 0x3F](op);
 }
 
-static void FLOOR_L_D()
+void REGIMM(uint32_t op)
 {
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int64_t, R4300::MUP_ROUND_FLOOR>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
+    interp_regimm[(op >> 16) & 0x1F](op);
 }
 
-static void ROUND_W_D()
+void COP0(uint32_t op)
 {
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_NEAREST>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
+    interp_cop0[(op >> 21) & 0x1F](op);
 }
 
-static void TRUNC_W_D()
+bool check_cop2_unusable()
 {
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_TRUNC>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CEIL_W_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_CEIL>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void FLOOR_W_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::convert_to_integer<int32_t, R4300::MUP_ROUND_FLOOR>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CVT_S_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    if (g_params->cfg->wii_vc_emulation)
-    {
-        R4300::set_rounding(R4300::MUP_ROUND_TRUNC);
-    }
-    else
-    {
-        R4300::set_rounding();
-    }
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = *R4300::g_state.reg_cop1_double[R4300::cffs()];
-    R4300::set_rounding();
-    if (R4300::reject_float_output(*R4300::g_state.reg_cop1_simple[R4300::cffd()])) return;
-    g_state.address += 4;
-}
-
-static void CVT_W_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int32_t>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void CVT_L_D()
-{
-    if (R4300::reject_float_input(*R4300::g_state.reg_cop1_double[R4300::cffs()])) return;
-    R4300::set_rounding();
-    R4300::convert_to_integer<int64_t>(
-        R4300::g_state.reg_cop1_double[R4300::cffs()], R4300::g_state.reg_cop1_double[R4300::cffd()]);
-    if (R4300::reject_float_conversion()) return;
-    g_state.address += 4;
-}
-
-static void C_F_D()
-{
-    R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_UN_D()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]))
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_EQ_D()
-{
-    if (!std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) &&
-        !std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]) &&
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] == *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_UEQ_D()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]) ||
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] == *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_OLT_D()
-{
-    if (!std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) &&
-        !std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]) &&
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] < *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_ULT_D()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]) ||
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] < *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_OLE_D()
-{
-    if (!std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) &&
-        !std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]) &&
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] <= *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_ULE_D()
-{
-    if (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()]) ||
-        *R4300::g_state.reg_cop1_double[R4300::cffs()] <= *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_SF_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGLE_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_SEQ_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_double[R4300::cffs()] == *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGL_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_double[R4300::cffs()] == *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_LT_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_double[R4300::cffs()] < *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGE_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_double[R4300::cffs()] < *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_LE_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_double[R4300::cffs()] <= *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static void C_NGT_D()
-{
-    if (g_params->cfg->float_exception_emulation && (std::isnan(*R4300::g_state.reg_cop1_double[R4300::cffs()]) ||
-                                                        std::isnan(*R4300::g_state.reg_cop1_double[R4300::cfft()])))
-    {
-        R4300::fail_float_input();
-    }
-    if (*R4300::g_state.reg_cop1_double[R4300::cffs()] <= *R4300::g_state.reg_cop1_double[R4300::cfft()])
-        R4300::g_state.FCR31 |= 0x800000;
-    else
-        R4300::g_state.FCR31 &= ~0x800000;
-    g_state.address += 4;
-}
-
-static constexpr void (*interp_cop1_d[64])(void) = {ADD_D, SUB_D, MUL_D, DIV_D, SQRT_D, ABS_D, MOV_D, NEG_D, ROUND_L_D,
-    TRUNC_L_D, CEIL_L_D, FLOOR_L_D, ROUND_W_D, TRUNC_W_D, CEIL_W_D, FLOOR_W_D, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, CVT_S_D,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, CVT_W_D, CVT_L_D,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, C_F_D, C_UN_D, C_EQ_D, C_UEQ_D, C_OLT_D, C_ULT_D, C_OLE_D, C_ULE_D, C_SF_D,
-    C_NGLE_D, C_SEQ_D, C_NGL_D, C_LT_D, C_NGE_D, C_LE_D, C_NGT_D};
-
-static void CVT_S_W()
-{
-    R4300::set_rounding();
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = *((int32_t *)R4300::g_state.reg_cop1_simple[R4300::cffs()]);
-    g_state.address += 4;
-}
-
-static void CVT_D_W()
-{
-    R4300::set_rounding();
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = *((int32_t *)R4300::g_state.reg_cop1_simple[R4300::cffs()]);
-    g_state.address += 4;
-}
-
-static constexpr void (*interp_cop1_w[64])(void) = {R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, CVT_S_W, CVT_D_W,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented};
-
-static void CVT_S_L()
-{
-    R4300::set_rounding();
-    *R4300::g_state.reg_cop1_simple[R4300::cffd()] = *((int64_t *)(R4300::g_state.reg_cop1_double[R4300::cffs()]));
-    g_state.address += 4;
-}
-
-static void CVT_D_L()
-{
-    R4300::set_rounding();
-    *R4300::g_state.reg_cop1_double[R4300::cffd()] = *((int64_t *)(R4300::g_state.reg_cop1_double[R4300::cffs()]));
-    g_state.address += 4;
-}
-
-static constexpr void (*interp_cop1_l[64])(void) = {R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, CVT_S_L, CVT_D_L,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented};
-
-static void MFC1()
-{
-    if (R4300::check_cop1_unusable()) return;
-    if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
-    {
-        R4300::rrt32() = *((int32_t *)R4300::g_state.reg_cop1_simple[R4300::rfs()]);
-        R4300::sign_extended(R4300::rrt());
-    }
-    g_state.address += 4;
-}
-
-static void DMFC1()
-{
-    if (R4300::check_cop1_unusable()) return;
-    if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
-        R4300::rrt() = *((int64_t *)(R4300::g_state.reg_cop1_double[R4300::rfs()]));
-    g_state.address += 4;
-}
-
-static void CFC1()
-{
-    if (R4300::check_cop1_unusable()) return;
-    if (R4300::g_state.PC->f.r.rt != R4300::g_state.reg)
-    {
-        if (R4300::rfs() == 31)
-        {
-            R4300::rrt32() = R4300::g_state.FCR31;
-            R4300::sign_extended(R4300::rrt());
-        }
-        if (R4300::rfs() == 0)
-        {
-            R4300::rrt32() = R4300::g_state.FCR0;
-            R4300::sign_extended(R4300::rrt());
-        }
-    }
-    g_state.address += 4;
-}
-
-static void MTC1()
-{
-    *((int32_t *)R4300::g_state.reg_cop1_simple[R4300::rfs()]) = R4300::rrt32();
-    g_state.address += 4;
-}
-
-static void DMTC1()
-{
-    *((int64_t *)R4300::g_state.reg_cop1_double[R4300::rfs()]) = R4300::rrt();
-    g_state.address += 4;
-}
-
-static void CTC1()
-{
-    if (R4300::check_cop1_unusable()) return;
-    if (R4300::rfs() == 31) R4300::g_state.FCR31 = R4300::rrt32() & R4300::fcr31_write_mask;
-    switch ((R4300::g_state.FCR31 & 3))
-    {
-    case 0:
-        R4300::g_state.rounding_mode = R4300::MUP_ROUND_NEAREST;
-        break;
-    case 1:
-        R4300::g_state.rounding_mode = R4300::MUP_ROUND_TRUNC;
-        break;
-    case 2:
-        R4300::g_state.rounding_mode = R4300::MUP_ROUND_CEIL;
-        break;
-    case 3:
-        R4300::g_state.rounding_mode = R4300::MUP_ROUND_FLOOR;
-        break;
-    }
-    // if ((FCR31 >> 7) & 0x1F) g_core->log_info("FPU Exception enabled : {:#06x}\n",
-    //				   (int32_t)((FCR31 >> 7) & 0x1F));
-    R4300::set_rounding();
-    g_state.address += 4;
-}
-
-static void BC()
-{
-    interp_cop1_bc[(R4300::g_state.vr_op >> 16) & 3]();
-}
-
-static void S()
-{
-    interp_cop1_s[(R4300::g_state.vr_op & 0x3F)]();
-}
-
-static void D()
-{
-    interp_cop1_d[(R4300::g_state.vr_op & 0x3F)]();
-}
-
-static void W()
-{
-    interp_cop1_w[(R4300::g_state.vr_op & 0x3F)]();
-}
-
-static void L()
-{
-    interp_cop1_l[(R4300::g_state.vr_op & 0x3F)]();
-}
-
-static constexpr void (*interp_cop1[32])(void) = {MFC1, DMFC1, CFC1, R4300::raise_cop1_unimplemented, MTC1, DMTC1, CTC1,
-    R4300::raise_cop1_unimplemented, BC, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, S, D, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, W, L, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented,
-    R4300::raise_cop1_unimplemented, R4300::raise_cop1_unimplemented};
-
-static void SPECIAL()
-{
-    interp_special[(R4300::g_state.vr_op & 0x3F)]();
-}
-
-static void REGIMM()
-{
-    interp_regimm[((R4300::g_state.vr_op >> 16) & 0x1F)]();
-}
-
-// skips idle loop and advances to next interrupt
-static inline bool skip_idle()
-{
-    if (!TLB::probe_nop(g_state.address + 4)) return false;
-
-    R4300::update_count();
-    const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-    if (skip <= 3) return false;
-
-    R4300::Count() += skip & 0xFFFFFFFC;
+    if (R4300::Status() & (1u << 30)) return false;
+    R4300::raise_cop_unusable(2);
     return true;
 }
 
-static void J()
+void raise_cop2_reserved_instruction()
 {
-    uint32_t naddr = (R4300::g_state.PC->f.j.inst_index << 2) | (g_state.address & 0xF0000000);
-    if (naddr == g_state.address)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    g_state.address = naddr;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void JAL()
-{
-    uint32_t naddr = (R4300::g_state.PC->f.j.inst_index << 2) | (g_state.address & 0xF0000000);
-    if (naddr == g_state.address)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (!R4300::g_state.skip_jump)
-    {
-        R4300::g_state.reg[31] = g_state.address;
-        R4300::sign_extended(R4300::g_state.reg[31]);
-
-        g_state.address = naddr;
-    }
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BEQ()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.local_rt = R4300::irt();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address &&
-        R4300::g_state.local_rs == R4300::g_state.local_rt)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs == R4300::g_state.local_rt && !R4300::g_state.beq_ignore_jmp)
-        g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BNE()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.local_rt = R4300::irt();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address &&
-        R4300::g_state.local_rs != R4300::g_state.local_rt)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs != R4300::g_state.local_rt) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BLEZ()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address && R4300::g_state.local_rs <= 0)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs <= 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BGTZ()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address && R4300::g_state.local_rs <= 0)
-    {
-        if (skip_idle()) return;
-    }
-    g_state.address += 4;
-    R4300::g_state.delay_slot = 1;
-    prefetch();
-    interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    R4300::update_count();
-    R4300::g_state.delay_slot = 0;
-    if (R4300::g_state.local_rs > 0) g_state.address += (local_immediate - 1) * 4;
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void ADDI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg)
-    {
-        R4300::irt32() = R4300::irs32() + R4300::iimmediate();
-        R4300::sign_extended(R4300::irt());
-    }
-    g_state.address += 4;
-}
-
-static void ADDIU()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg)
-    {
-        R4300::irt32() = R4300::irs32() + R4300::iimmediate();
-        R4300::sign_extended(R4300::irt());
-    }
-    g_state.address += 4;
-}
-
-static void SLTI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() < R4300::iimmediate() ? 1 : 0;
-    g_state.address += 4;
-}
-
-static void SLTIU()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg)
-        R4300::irt() = (uint64_t)R4300::irs() < (uint64_t)((int64_t)R4300::iimmediate()) ? 1 : 0;
-    g_state.address += 4;
-}
-
-static void ANDI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() & (uint16_t)R4300::iimmediate();
-    g_state.address += 4;
-}
-
-static void ORI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() | (uint16_t)R4300::iimmediate();
-    g_state.address += 4;
-}
-
-static void XORI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() ^ (uint16_t)R4300::iimmediate();
-    g_state.address += 4;
-}
-
-static void LUI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg)
-    {
-        R4300::irt32() = R4300::iimmediate() << 16;
-        R4300::sign_extended(R4300::irt());
-    }
-    g_state.address += 4;
-}
-
-static void COP0()
-{
-    interp_cop0[((R4300::g_state.vr_op >> 21) & 0x1F)]();
-}
-
-static void COP2_LS()
-{
-    if (!(R4300::Status() & (1u << 30)))
-    {
-        R4300::raise_cop_unusable(2);
-        return;
-    }
     R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (2u << 28) | (10u << 2);
     Exception::exception_general();
 }
 
-static void COP2()
+void COP2_LS(uint32_t)
 {
-    if (!(R4300::Status() & (1u << 30)))
-    {
-        R4300::raise_cop_unusable(2);
-        return;
-    }
-    const uint32_t sub = (R4300::g_state.vr_op >> 21) & 0x1Fu;
-    auto *const rt = R4300::g_state.PC->f.r.rt;
-    switch (sub)
+    if (check_cop2_unusable()) return;
+    raise_cop2_reserved_instruction();
+}
+
+void COP2(uint32_t op)
+{
+    if (check_cop2_unusable()) return;
+    switch (rs(op))
     {
     case 0: // MFC2
     case 2: // CFC2
-        if (rt != R4300::g_state.reg)
-            *rt = static_cast<int64_t>(static_cast<int32_t>(static_cast<uint32_t>(R4300::g_state.cop2_latch)));
-        g_state.address += 4;
-        return;
+        write_reg(rt(op), word(cpu.cop2_latch));
+        break;
     case 1: // DMFC2
-        if (rt != R4300::g_state.reg) *rt = static_cast<int64_t>(R4300::g_state.cop2_latch);
-        g_state.address += 4;
-        return;
+        write_reg(rt(op), cpu.cop2_latch);
+        break;
     case 4: // MTC2
     case 5: // DMTC2
     case 6: // CTC2
-        R4300::g_state.cop2_latch = static_cast<uint64_t>(*rt);
-        g_state.address += 4;
-        return;
+        cpu.cop2_latch = cpu.reg[rt(op)];
+        break;
     default:
-        R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (2u << 28) | (10u << 2);
-        Exception::exception_general();
+        raise_cop2_reserved_instruction();
         return;
     }
+    g_state.address += 4;
 }
 
-static void COP3()
-{
-    if (!(R4300::Status() & (1u << 31)))
-    {
-        R4300::raise_cop_unusable(3);
-        return;
-    }
-    R4300::raise_reserved_instruction();
-}
-
-static void COP1()
+void COP1(uint32_t op)
 {
     if (R4300::check_cop1_unusable()) return;
-    interp_cop1[((R4300::g_state.vr_op >> 21) & 0x1F)]();
+    interp_cop1[(op >> 21) & 0x1F](op);
 }
 
-static void BEQL()
+constexpr uint32_t uncached_bit = 0x20000000;
+
+/// Gets where RDRAM stores the bytes of an address, for an access of the given size.
+template <typename T> void *rdram_at(uint32_t address)
 {
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.local_rt = R4300::irt();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::irs() == R4300::irt())
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::g_state.local_rs == R4300::g_state.local_rt)
+    constexpr uint32_t swizzle = sizeof(T) < 4 ? 4 - sizeof(T) : 0;
+    return reinterpret_cast<uint8_t *>(cpu.rdram) + ((address & 0xFFFFFF) ^ swizzle);
+}
+
+constexpr uint64_t swap_words(uint64_t value)
+{
+    return value << 32 | value >> 32;
+}
+
+/// Selects one of the variants that exist of everything related to memory accesses, depending on the size of the type.
+template <typename T, typename Variant>
+constexpr Variant &by_size(Variant &byte, Variant &halfword, Variant &word, Variant &doubleword)
+{
+    if constexpr (sizeof(T) == 1)
+        return byte;
+    else if constexpr (sizeof(T) == 2)
+        return halfword;
+    else if constexpr (sizeof(T) == 4)
+        return word;
+    else
+        return doubleword;
+}
+
+/// Reads an unsigned integer from memory. Returns false if that raised an exception.
+template <typename T> bool read_memory(uint32_t address, uint64_t &value)
+{
+    const auto handler = by_size<T>(cpu.readmemb, cpu.readmemh, cpu.readmem, cpu.readmemd)[address >> 16];
+    const auto rdram_handler =
+        by_size<T>(Memory::read_rdramb, Memory::read_rdramh, Memory::read_rdram, Memory::read_rdramd);
+
+    if (handler == rdram_handler) [[likely]]
     {
+        T result;
+        std::memcpy(&result, rdram_at<T>(address), sizeof(T));
+        if constexpr (sizeof(T) == 8) result = swap_words(result);
+        value = result;
+        return true;
+    }
+
+    cpu.address = address;
+    cpu.rdword = &value;
+    handler();
+    return cpu.address != 0;
+}
+
+/// Writes the lower bytes of a register to memory. Returns false if that raised an exception.
+template <typename T> bool write_memory(uint32_t address, uint64_t value)
+{
+    const auto handler = by_size<T>(cpu.writememb, cpu.writememh, cpu.writemem, cpu.writememd)[address >> 16];
+    const auto rdram_handler =
+        by_size<T>(Memory::write_rdramb, Memory::write_rdramh, Memory::write_rdram, Memory::write_rdramd);
+
+    // Uncached stores can be affected by the repeat mode of the MI, which the handler takes care of.
+    if (handler == rdram_handler && !(address & uncached_bit)) [[likely]]
+    {
+        const T result = sizeof(T) == 8 ? swap_words(value) : value;
+        std::memcpy(rdram_at<T>(address), &result, sizeof(T));
+        return true;
+    }
+
+    cpu.address = address;
+    cpu.byte = value;
+    cpu.hword = value;
+    cpu.word = value;
+    cpu.dword = value;
+    handler();
+    return cpu.address != 0;
+}
+
+uint32_t memory_address(uint32_t op)
+{
+    return R4300::translate64(cpu.reg[rs(op)] + immediate(op));
+}
+
+/// Raises an exception and returns false if an address isn't aligned to the size of an access.
+template <typename T> bool check_alignment(uint32_t address, bool store)
+{
+    if (!(address & (sizeof(T) - 1))) [[likely]]
+        return true;
+    Exception::address_error_exception(address, store);
+    return false;
+}
+
+// NOTE: Loads that raise an exception don't modify their register. LB and the unaligned loads used to extend or merge
+// it regardless, but SM64 and its decomp hacks don't return from the exceptions that this could affect.
+/// Loads an integer and extends it to the size of a register, depending on whether its type is signed.
+template <typename T> void load_op(uint32_t op)
+{
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, false)) return;
+    g_state.address += 4;
+    uint64_t value = 0;
+    if (read_memory<std::make_unsigned_t<T>>(address, value)) write_reg(rt(op), static_cast<T>(value));
+}
+
+template <typename T> void store_op(uint32_t op)
+{
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, true)) return;
+    g_state.address += 4;
+    write_memory<T>(address, cpu.reg[rt(op)]);
+}
+
+constexpr Handler LB = load_op<int8_t>;
+constexpr Handler LBU = load_op<uint8_t>;
+constexpr Handler LH = load_op<int16_t>;
+constexpr Handler LHU = load_op<uint16_t>;
+constexpr Handler LW = load_op<int32_t>;
+constexpr Handler LWU = load_op<uint32_t>;
+constexpr Handler LD = load_op<int64_t>;
+constexpr Handler SB = store_op<uint8_t>;
+constexpr Handler SH = store_op<uint16_t>;
+constexpr Handler SW = store_op<uint32_t>;
+constexpr Handler SD = store_op<uint64_t>;
+
+/// Loads the bytes from an address up to the end of its word or doubleword into the upper bytes of a register.
+template <typename T> void load_left_op(uint32_t op)
+{
+    constexpr uint32_t offset_mask = sizeof(T) - 1;
+    const uint32_t address = memory_address(op);
+    g_state.address += 4;
+    uint64_t value = 0;
+    if (!read_memory<T>(address & ~offset_mask, value)) return;
+
+    const uint32_t shift = (address & offset_mask) * 8;
+    const T kept = static_cast<T>(cpu.reg[rt(op)]) & ((T{1} << shift) - 1);
+    write_reg(rt(op), static_cast<std::make_signed_t<T>>(kept | static_cast<T>(value) << shift));
+}
+
+/// Loads the bytes from the start of a word or doubleword up to an address into the lower bytes of a register.
+template <typename T> void load_right_op(uint32_t op)
+{
+    constexpr uint32_t offset_mask = sizeof(T) - 1;
+    const uint32_t address = memory_address(op);
+    g_state.address += 4;
+    uint64_t value = 0;
+    if (!read_memory<T>(address & ~offset_mask, value)) return;
+
+    // LWR only sign-extends the register if it loads the whole word.
+    const uint32_t shift = (~address & offset_mask) * 8;
+    const uint64_t kept = shift ? cpu.reg[rt(op)] & ~static_cast<uint64_t>(static_cast<T>(~T{0}) >> shift) : 0;
+    const uint64_t loaded = static_cast<T>(value) >> shift;
+    write_reg(rt(op), shift ? kept | loaded : static_cast<std::make_signed_t<T>>(loaded));
+}
+
+/// Implements the unaligned stores, which only replace a part of a word or doubleword.
+template <typename T, bool Left> void store_unaligned_op(uint32_t op)
+{
+    constexpr uint32_t offset_mask = sizeof(T) - 1;
+    const uint32_t address = memory_address(op);
+    g_state.address += 4;
+    if (!TLB::check_store(address)) return;
+
+    const uint32_t shift = ((Left ? address : ~address) & offset_mask) * 8;
+    const T value = cpu.reg[rt(op)];
+    uint64_t old_value = 0;
+    if (shift) read_memory<T>(address & ~offset_mask, old_value);
+
+    constexpr T all = ~T{0};
+    const T stored_bits = Left ? all >> shift : all << shift;
+    const T stored = Left ? value >> shift : value << shift;
+    write_memory<T>(address & ~offset_mask, stored | (static_cast<T>(old_value) & ~stored_bits));
+}
+
+constexpr Handler LWL = load_left_op<uint32_t>;
+constexpr Handler LWR = load_right_op<uint32_t>;
+constexpr Handler LDL = load_left_op<uint64_t>;
+constexpr Handler LDR = load_right_op<uint64_t>;
+constexpr Handler SWL = store_unaligned_op<uint32_t, true>;
+constexpr Handler SWR = store_unaligned_op<uint32_t, false>;
+constexpr Handler SDL = store_unaligned_op<uint64_t, true>;
+constexpr Handler SDR = store_unaligned_op<uint64_t, false>;
+
+template <typename T> void load_linked_op(uint32_t op)
+{
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, false)) return;
+    g_state.address += 4;
+    uint64_t value = 0;
+    if (!read_memory<std::make_unsigned_t<T>>(address, value)) return;
+
+    // The handler of mapped addresses replaces them with the physical one.
+    const bool mapped = address < 0x80000000 || address >= 0xC0000000;
+    R4300::LLAddr() = ((mapped ? cpu.address : address) & 0x1FFFFFFF) >> 4;
+    write_reg(rt(op), static_cast<T>(value));
+    cpu.llbit = 1;
+}
+
+template <typename T> void store_conditional_op(uint32_t op)
+{
+    if (cpu.llbit)
+    {
+        const uint32_t address = memory_address(op);
+        if (!check_alignment<T>(address, true)) return;
         g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
+        if (!write_memory<T>(address, cpu.reg[rt(op)])) return;
+        cpu.llbit = 0;
+        write_reg(rt(op), 1);
     }
     else
     {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BNEL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    R4300::g_state.local_rt = R4300::irt();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::irs() != R4300::irt())
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::g_state.local_rs != R4300::g_state.local_rt)
-    {
         g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BLEZL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::irs() <= 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::g_state.local_rs <= 0)
-    {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void BGTZL()
-{
-    int16_t local_immediate = R4300::iimmediate();
-    R4300::g_state.local_rs = R4300::irs();
-    if ((g_state.address + (local_immediate + 1) * 4) == g_state.address)
-        if (R4300::irs() > 0)
-        {
-            if (TLB::probe_nop(g_state.address + 4))
-            {
-                R4300::update_count();
-                const int32_t skip = R4300::g_state.next_interrupt - R4300::Count();
-                if (skip > 3)
-                {
-                    R4300::Count() += (skip & 0xFFFFFFFC);
-                    return;
-                }
-            }
-        }
-    if (R4300::g_state.local_rs > 0)
-    {
-        g_state.address += 4;
-        R4300::g_state.delay_slot = 1;
-        prefetch();
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::update_count();
-        R4300::g_state.delay_slot = 0;
-        g_state.address += (local_immediate - 1) * 4;
-    }
-    else
-    {
-        g_state.address += 8;
-        R4300::update_count();
-    }
-    R4300::g_state.last_addr = g_state.address;
-    if (R4300::g_state.next_interrupt <= R4300::Count()) Interrupt::gen_interrupt();
-}
-
-static void DADDI()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() + R4300::iimmediate();
-    g_state.address += 4;
-}
-
-static void DADDIU()
-{
-    if (R4300::g_state.PC->f.i.rt != R4300::g_state.reg) R4300::irt() = R4300::irs() + R4300::iimmediate();
-    g_state.address += 4;
-}
-
-static void LDL()
-{
-    uint64_t word = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const bool write_rt = rt != R4300::g_state.reg;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
-    {
-    case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-        R4300::g_state.rdword = load_target(rt, word);
-        Memory::read_dword_in_memory();
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFF) | (word << 8);
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFF) | (word << 16);
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFF) | (word << 24);
-        break;
-    case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFF) | (word << 32);
-        break;
-    case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFLL) | (word << 40);
-        break;
-    case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFLL) | (word << 48);
-        break;
-    case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFFFLL) | (word << 56);
-        break;
+        write_reg(rt(op), 0);
     }
 }
 
-static void LDR()
-{
-    uint64_t word = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const bool write_rt = rt != R4300::g_state.reg;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
-    {
-    case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFFF00LL) | (word >> 56);
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFF0000LL) | (word >> 48);
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFF000000LL) | (word >> 40);
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFF00000000LL) | (word >> 32);
-        break;
-    case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFF0000000000LL) | (word >> 24);
-        break;
-    case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFF000000000000LL) | (word >> 16);
-        break;
-    case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &word;
-        Memory::read_dword_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFF00000000000000LL) | (word >> 8);
-        break;
-    case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = load_target(rt, word);
-        Memory::read_dword_in_memory();
-        break;
-    }
-}
+constexpr Handler LL = load_linked_op<int32_t>;
+constexpr Handler LLD = load_linked_op<int64_t>;
+constexpr Handler SC = store_conditional_op<uint32_t>;
+constexpr Handler SCD = store_conditional_op<uint64_t>;
 
-static void LB()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    g_state.address += 4;
-    R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-    R4300::g_state.rdword = load_target(rt, sink);
-    Memory::read_byte_in_memory();
-    if (rt != R4300::g_state.reg) R4300::sign_extendedb(R4300::irt());
-}
-
-static void LH()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 1u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    Memory::read_hword_in_memory();
-    if (R4300::g_state.address && rt != R4300::g_state.reg) R4300::sign_extendedh(R4300::irt());
-}
-
-static void LWL()
-{
-    uint64_t word = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const bool write_rt = rt != R4300::g_state.reg;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
-    {
-    case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-        R4300::g_state.rdword = load_target(rt, word);
-        Memory::read_word_in_memory();
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFF) | (word << 8);
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFF) | (word << 16);
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFF) | (word << 24);
-        break;
-    }
-    if (write_rt) R4300::sign_extended(R4300::irt());
-}
-
-static void LW()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    g_state.address += 4;
-    Memory::read_word_in_memory();
-    if (R4300::g_state.address && rt != R4300::g_state.reg) R4300::sign_extended(R4300::irt());
-}
-
-static void LBU()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    g_state.address += 4;
-    R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-    R4300::g_state.rdword = load_target(rt, sink);
-    Memory::read_byte_in_memory();
-}
-
-static void LHU()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 1u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    Memory::read_hword_in_memory();
-}
-
-static void LWR()
-{
-    uint64_t word = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const bool write_rt = rt != R4300::g_state.reg;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
-    {
-    case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFFFF00LL) | ((word >> 24) & 0xFF);
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFFFF0000LL) | ((word >> 16) & 0xFFFF);
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &word;
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::irt() = (R4300::irt() & 0xFFFFFFFFFF000000LL) | ((word >> 8) & 0xFFFFFF);
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = load_target(rt, word);
-        Memory::read_word_in_memory();
-        if (write_rt) R4300::sign_extended(R4300::irt());
-    }
-}
-
-static void LWU()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    g_state.address += 4;
-    Memory::read_word_in_memory();
-}
-
-static void SB()
-{
-    g_state.address += 4;
-    R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-    R4300::g_state.byte = (unsigned char)(R4300::irt() & 0xFF);
-    Memory::write_byte_in_memory();
-}
-
-static void SH()
-{
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 1u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.hword = (uint16_t)(R4300::irt() & 0xFFFF);
-    Memory::write_hword_in_memory();
-}
-
-static void SWL()
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
-    {
-    case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.word = (uint32_t)R4300::irt();
-        Memory::write_word_in_memory();
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_word_in_memory();
-        R4300::g_state.word = ((uint32_t)R4300::irt() >> 8) | (old_word & 0xFF000000);
-        Memory::write_word_in_memory();
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_word_in_memory();
-        R4300::g_state.word = ((uint32_t)R4300::irt() >> 16) | (old_word & 0xFFFF0000);
-        Memory::write_word_in_memory();
-        break;
-    case 3:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-        R4300::g_state.byte = (unsigned char)(R4300::irt() >> 24);
-        Memory::write_byte_in_memory();
-        break;
-    }
-}
-
-static void SW()
-{
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.word = (uint32_t)(R4300::irt() & 0xFFFFFFFF);
-    Memory::write_word_in_memory();
-}
-
-static void SDL()
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
-    {
-    case 0:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.dword = R4300::irt();
-        Memory::write_dword_in_memory();
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 8) | (old_word & 0xFF00000000000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 16) | (old_word & 0xFFFF000000000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 24) | (old_word & 0xFFFFFF0000000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 32) | (old_word & 0xFFFFFFFF00000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 40) | (old_word & 0xFFFFFFFFFF000000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 48) | (old_word & 0xFFFFFFFFFFFF0000LL);
-        Memory::write_dword_in_memory();
-        break;
-    case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = ((uint64_t)R4300::irt() >> 56) | (old_word & 0xFFFFFFFFFFFFFF00LL);
-        Memory::write_dword_in_memory();
-        break;
-    }
-}
-
-static void SDR()
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 7)
-    {
-    case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 56) | (old_word & 0x00FFFFFFFFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 48) | (old_word & 0x0000FFFFFFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 40) | (old_word & 0x000000FFFFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 32) | (old_word & 0x00000000FFFFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 4:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 24) | (old_word & 0x0000000000FFFFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 5:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 16) | (old_word & 0x000000000000FFFFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 6:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_dword_in_memory();
-        R4300::g_state.dword = (R4300::irt() << 8) | (old_word & 0x00000000000000FFLL);
-        Memory::write_dword_in_memory();
-        break;
-    case 7:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFF8;
-        R4300::g_state.dword = R4300::irt();
-        Memory::write_dword_in_memory();
-        break;
-    }
-}
-
-static void SWR()
-{
-    uint64_t old_word = 0;
-    g_state.address += 4;
-    switch ((R4300::iimmediate() + R4300::irs32()) & 3)
-    {
-    case 0:
-        R4300::g_state.address = R4300::iimmediate() + R4300::irs32();
-        R4300::g_state.rdword = &old_word;
-        Memory::read_word_in_memory();
-        R4300::g_state.word = ((uint32_t)R4300::irt() << 24) | (old_word & 0x00FFFFFF);
-        Memory::write_word_in_memory();
-        break;
-    case 1:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_word_in_memory();
-        R4300::g_state.word = ((uint32_t)R4300::irt() << 16) | (old_word & 0x0000FFFF);
-        Memory::write_word_in_memory();
-        break;
-    case 2:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.rdword = &old_word;
-        Memory::read_word_in_memory();
-        R4300::g_state.word = ((uint32_t)R4300::irt() << 8) | (old_word & 0x000000FF);
-        Memory::write_word_in_memory();
-        break;
-    case 3:
-        R4300::g_state.address = (R4300::iimmediate() + R4300::irs32()) & 0xFFFFFFFC;
-        R4300::g_state.word = (uint32_t)R4300::irt();
-        Memory::write_word_in_memory();
-        break;
-    }
-}
-
-static void CACHE()
-{
-    g_state.address += 4;
-}
-
-static void LL()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    g_state.address += 4;
-    Memory::read_word_in_memory();
-    if (R4300::g_state.address)
-    {
-        const uint32_t paddr =
-            ((addr < 0x80000000u || addr >= 0xC0000000u) ? R4300::g_state.address : addr) & 0x1FFFFFFFu;
-        R4300::LLAddr() = paddr >> 4;
-        if (rt != R4300::g_state.reg) R4300::sign_extended(R4300::irt());
-        R4300::g_state.llbit = 1;
-    }
-}
-
-static void LLD()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    g_state.address += 4;
-    Memory::read_dword_in_memory();
-    if (R4300::g_state.address)
-    {
-        const uint32_t paddr =
-            ((addr < 0x80000000u || addr >= 0xC0000000u) ? R4300::g_state.address : addr) & 0x1FFFFFFFu;
-        R4300::LLAddr() = paddr >> 4;
-        R4300::g_state.llbit = 1;
-    }
-}
-
-static void LWC1()
-{
-    uint64_t temp;
-    if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = &temp;
-    Memory::read_word_in_memory();
-    if (R4300::g_state.address) *((int32_t *)R4300::g_state.reg_cop1_simple[R4300::lfft()]) = *R4300::g_state.rdword;
-}
-
-static void LDC1()
+template <typename T> void load_cop1_op(uint32_t op)
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, false)) return;
     g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = (uint64_t *)R4300::g_state.reg_cop1_double[R4300::lfft()];
-    Memory::read_dword_in_memory();
+    uint64_t value = 0;
+    if (read_memory<T>(address, value)) fpr<T>(ft(op)) = value;
 }
 
-static void LD()
-{
-    uint64_t sink = 0;
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 0);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.rdword = load_target(rt, sink);
-    Memory::read_dword_in_memory();
-}
-
-static void SC()
-{
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    if (R4300::g_state.llbit)
-    {
-        const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-        if (addr & 3u)
-        {
-            Exception::address_error_exception(addr, 1);
-            return;
-        }
-        g_state.address += 4;
-        R4300::g_state.address = addr;
-        R4300::g_state.word = (uint32_t)(R4300::irt() & 0xFFFFFFFF);
-        Memory::write_word_in_memory();
-        if (R4300::g_state.address)
-        {
-            R4300::g_state.llbit = 0;
-            if (rt != R4300::g_state.reg) R4300::irt() = 1;
-        }
-    }
-    else
-    {
-        g_state.address += 4;
-        if (rt != R4300::g_state.reg) R4300::irt() = 0;
-    }
-}
-
-static void SCD()
-{
-    auto *const rt = R4300::g_state.PC->f.i.rt;
-    if (R4300::g_state.llbit)
-    {
-        const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-        if (addr & 7u)
-        {
-            Exception::address_error_exception(addr, 1);
-            return;
-        }
-        g_state.address += 4;
-        R4300::g_state.address = addr;
-        R4300::g_state.dword = R4300::irt();
-        Memory::write_dword_in_memory();
-        if (R4300::g_state.address)
-        {
-            R4300::g_state.llbit = 0;
-            if (rt != R4300::g_state.reg) R4300::irt() = 1;
-        }
-    }
-    else
-    {
-        g_state.address += 4;
-        if (rt != R4300::g_state.reg) R4300::irt() = 0;
-    }
-}
-
-static void SWC1()
+template <typename T> void store_cop1_op(uint32_t op)
 {
     if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
-    if (addr & 3u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
+    const uint32_t address = memory_address(op);
+    if (!check_alignment<T>(address, true)) return;
     g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.word = *((int32_t *)R4300::g_state.reg_cop1_simple[R4300::lfft()]);
-    Memory::write_word_in_memory();
+    write_memory<T>(address, fpr<T>(ft(op)));
 }
 
-static void SDC1()
+constexpr Handler LWC1 = load_cop1_op<uint32_t>;
+constexpr Handler LDC1 = load_cop1_op<uint64_t>;
+constexpr Handler SWC1 = store_cop1_op<uint32_t>;
+constexpr Handler SDC1 = store_cop1_op<uint64_t>;
+
+void CACHE(uint32_t)
 {
-    if (R4300::check_cop1_unusable()) return;
-    const uint32_t addr = R4300::lfoffset() + R4300::g_state.reg[R4300::lfbase()];
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
     g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.dword = *((uint64_t *)R4300::g_state.reg_cop1_double[R4300::lfft()]);
-    Memory::write_dword_in_memory();
 }
 
-static void SD()
-{
-    const uint32_t addr = R4300::iimmediate() + R4300::irs32();
-    if (addr & 7u)
-    {
-        Exception::address_error_exception(addr, 1);
-        return;
-    }
-    g_state.address += 4;
-    R4300::g_state.address = addr;
-    R4300::g_state.dword = R4300::irt();
-    Memory::write_dword_in_memory();
-}
-
-namespace
-{
-void (*const interp_ops[64])() = {SPECIAL, REGIMM, J, JAL, BEQ, BNE, BLEZ, BGTZ, ADDI, ADDIU, SLTI, SLTIU, ANDI, ORI,
-    XORI, LUI, COP0, COP1, COP2, COP3, BEQL, BNEL, BLEZL, BGTZL, DADDI, DADDIU, LDL, LDR, NI, NI, NI, NI, LB, LH, LWL,
-    LW, LBU, LHU, LWR, LWU, SB, SH, SWL, SW, SDL, SDR, SWR, CACHE, LL, LWC1, COP2_LS, NI, LLD, LDC1, COP2_LS, LD, SC,
-    SWC1, COP2_LS, NI, SCD, SDC1, COP2_LS, SD};
+const Handler interp_ops[64] = {SPECIAL, REGIMM, J, JAL, BEQ, BNE, BLEZ, BGTZ, ADDI, ADDIU, SLTI, SLTIU, ANDI, ORI,
+    XORI, LUI, COP0, COP1, COP2, NI, BEQL, BNEL, BLEZL, BGTZL, DADDI, DADDIU, LDL, LDR, NI, NI, NI, NI, LB, LH, LWL, LW,
+    LBU, LHU, LWR, LWU, SB, SH, SWL, SW, SDL, SDR, SWR, CACHE, LL, LWC1, COP2_LS, NI, LLD, LDC1, COP2_LS, LD, SC, SWC1,
+    COP2_LS, NI, SCD, SDC1, COP2_LS, SD};
 } // namespace
-
-// Get opcode from address (interp_address)
-void prefetch()
-{
-    if ((g_state.address >= 0x80000000) && (g_state.address < 0xc0000000))
-    {
-        if ((g_state.address < 0x80800000) || (g_state.address >= 0xa0000000 && g_state.address < 0xa0800000))
-        {
-            R4300::g_state.vr_op = *(uint32_t *)&((unsigned char *)R4300::g_state.rdram)[(g_state.address & 0x7FFFFF)];
-            /*if ((debug_count+Count) > 0xabaa20)
-              g_params->log_info("count:%x, add:%x, op:%x, l{}\n", (int32_t)(Count+debug_count),
-                 interp_addr, op, line);*/
-            R4300::decode_instruction(*R4300::g_state.PC, R4300::g_state.vr_op);
-        }
-        else if ((g_state.address >= 0xa4000000) && (g_state.address < 0xa4001000))
-        {
-            R4300::g_state.vr_op = R4300::g_state.SP_DMEM[(g_state.address & 0xFFF) / 4];
-            R4300::decode_instruction(*R4300::g_state.PC, R4300::g_state.vr_op);
-        }
-        else if ((g_state.address > 0xb0000000))
-        {
-            R4300::g_state.vr_op = ((uint32_t *)R4300::g_state.rom.data)[(g_state.address & 0xFFFFFFF) / 4];
-            R4300::decode_instruction(*R4300::g_state.PC, R4300::g_state.vr_op);
-        }
-        else
-        {
-            R4300::critical_stop(
-                {TextKey::error_prefetch_unmapped_memory, {std::format("{:#08x}", (int32_t)g_state.address)}});
-        }
-    }
-    else
-    {
-        uint32_t addr = g_state.address, phys;
-        phys = TLB::virtual_to_physical_address(g_state.address, 2);
-        if (phys != 0x00000000)
-            g_state.address = phys;
-        else
-        {
-            prefetch();
-            return;
-        }
-        prefetch();
-        g_state.address = addr;
-        return;
-    }
-    if (g_ctx.tl_active()) Tracelog::log_pure();
-}
 
 void run()
 {
     g_state.address = 0xa4000040;
-    R4300::g_state.stop = 0;
-    g_pure_interpreter_internal.decoded_instruction = {};
-    R4300::g_state.PC = &g_pure_interpreter_internal.decoded_instruction;
-    R4300::g_state.last_addr = g_state.address;
-    R4300::g_state.core_executing = true;
-    g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
-    g_params->log_info(std::format("core_executing: {}", (bool)R4300::g_state.core_executing));
-    while (!R4300::g_state.stop)
+    cpu.stop = 0;
+    // Only holds the address, which gets read after the core has stopped.
+    static R4300::precomp_instr instruction{};
+    cpu.PC = &instruction;
+    cpu.last_addr = g_state.address;
+    cpu.core_executing = true;
+    g_params->callbacks.core_executing_changed(cpu.core_executing);
+    g_params->log_info(std::format("core_executing: {}", (bool)cpu.core_executing));
+    while (!cpu.stop)
     {
-        const uint32_t instr_addr = g_state.address;
+        const uint32_t op = fetch();
 
-        prefetch();
+        if (Debug::has_breakpoints()) [[unlikely]]
+            Debug::call_breakpoints_and_wait({.address = g_state.address, .opcode = op});
 
-        CoreDbgCPUState state = {.address = instr_addr, .opcode = R4300::g_state.vr_op};
-
-        Debug::call_breakpoints_and_wait(state);
-
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-        R4300::g_state.beq_ignore_jmp = false;
+        execute(op);
     }
-    R4300::g_state.PC->addr = g_state.address;
-}
-
-void interprete_section(uint32_t addr)
-{
-    g_state.address = addr;
-    g_pure_interpreter_internal.decoded_instruction = {};
-    R4300::g_state.PC = &g_pure_interpreter_internal.decoded_instruction;
-    R4300::g_state.last_addr = g_state.address;
-    while (!R4300::g_state.stop && (addr >> 12) == (g_state.address >> 12))
-    {
-        prefetch();
-        if (g_ctx.tl_active()) Tracelog::log_pure();
-        R4300::g_state.PC->addr = g_state.address;
-        interp_ops[((R4300::g_state.vr_op >> 26) & 0x3F)]();
-    }
-    R4300::g_state.PC->addr = g_state.address;
+    cpu.PC->addr = g_state.address;
 }
 } // namespace Core::PureInterp

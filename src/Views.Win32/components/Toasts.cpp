@@ -11,6 +11,7 @@
 #include "Core/Types.hpp"
 #include "Main.hpp"
 #include "WinDarkMode.h"
+#include <Common.Win32/WinUtils.hpp>
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -107,7 +108,8 @@ void relayout_impl()
         const int height = static_cast<int>(window_rect.bottom - window_rect.top);
         const int x = origin.x + margin;
 
-        SetWindowPos(hwnd, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, get_insert_after_for_owned_popup(hwnd), x, y, width, height,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
         y += height + margin;
     }
 }
@@ -225,6 +227,7 @@ INT_PTR CALLBACK toast_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
         if (LOWORD(wparam) == IDC_TOAST_SILENCE && HIWORD(wparam) == BN_CLICKED && toast)
         {
             g_config.silenced_notifications[toast->id] = true;
+            AppConfig::save();
             DestroyWindow(hwnd);
         }
         return 0;
