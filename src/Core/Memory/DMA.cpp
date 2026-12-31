@@ -212,8 +212,8 @@ static void transfer_to_cart()
     Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000 /*pi_register.pi_rd_len_reg*/);
 }
 
-// Returns the end of the transfer in RDRAM.
-static uint32_t transfer_from_cart()
+// Returns the end of the transfer in RDRAM. The ROM address is the cart address with its lowest bit.
+static uint32_t transfer_from_cart(uint32_t rom_address)
 {
     uint32_t longueur = (R4300::g_state.pi_register.pi_wr_len_reg & 0xFFFFFF) + 1;
     uint32_t dram_end = R4300::g_state.pi_register.pi_dram_addr_reg + longueur;
@@ -281,7 +281,7 @@ static uint32_t transfer_from_cart()
         return dram_end;
     }
 
-    const uint32_t rom_offset = (R4300::g_state.pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF;
+    const uint32_t rom_offset = (rom_address - 0x10000000) & 0x7FFFFFF;
     if (rom_offset > R4300::g_state.rom.size || R4300::g_state.pi_register.pi_dram_addr_reg > 0x7FFFFF)
     {
         R4300::g_state.pi_register.read_pi_status_reg |= 3;
@@ -336,15 +336,21 @@ static void advance_pi_addresses(uint32_t length_reg, uint32_t dram_end)
 
 void pi_read()
 {
+    auto &pi = R4300::g_state.pi_register;
+    pi.pi_cart_addr_reg &= ~1u;
     transfer_to_cart();
-    const auto &pi = R4300::g_state.pi_register;
     advance_pi_addresses(pi.pi_rd_len_reg, pi.pi_dram_addr_reg + (pi.pi_rd_len_reg & 0xFFFFFF) + 1);
 }
 
+// COMPAT: Hardware ignores the lowest bit of the cart address. Some SM64 hacks, such as Super Mario Nightmare 64, store
+// compressed segments at odd ROM addresses and crash if these are loaded from the byte in front of them.
 void pi_write()
 {
-    const uint32_t dram_end = transfer_from_cart();
-    advance_pi_addresses(R4300::g_state.pi_register.pi_wr_len_reg, dram_end);
+    auto &pi = R4300::g_state.pi_register;
+    const uint32_t rom_address = pi.pi_cart_addr_reg;
+    pi.pi_cart_addr_reg &= ~1u;
+    const uint32_t dram_end = transfer_from_cart(rom_address);
+    advance_pi_addresses(pi.pi_wr_len_reg, dram_end);
 }
 
 // NOTE: Row count, skip, alignment, wrapping and the address registers after a DMA can't affect SM64 and its decomp
