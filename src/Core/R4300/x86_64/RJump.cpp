@@ -17,6 +17,7 @@
 #endif
 
 #include <Core.hpp>
+#include <Memory/TLB.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
@@ -226,6 +227,7 @@ void start()
     // Can still be set if the last run has been stopped while interpreting.
     g_state.runtime.run = nullptr;
     g_state.runtime.block = nullptr;
+    g_state.runtime.fixed_mapping_start = TLB::has_fixed_mapping() ? TLB::fixed_mapping_start : UINT32_MAX;
     const auto addr = static_cast<uint32_t>(current_instruction().addr);
     g_rjumpi.resume_target = {R4300::g_state.blocks[addr >> 12], (addr & 0xFFF) / 4};
     R4300::g_state.core_executing = true;

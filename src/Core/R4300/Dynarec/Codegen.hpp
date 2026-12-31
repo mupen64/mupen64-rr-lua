@@ -53,6 +53,8 @@ struct DynarecState
         const unsigned char *run{};
         // The block that instructions are being interpreted for, until something jumps out of it.
         R4300::precomp_block *block{};
+        // Compiled code has to let handlers access everything from here on, instead of using the TLB's lookup tables.
+        uint32_t fixed_mapping_start{};
     } runtime;
 };
 

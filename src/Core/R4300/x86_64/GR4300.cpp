@@ -127,6 +127,9 @@ struct MemoryHelpers
     }};
     const unsigned char *call_r9{};
     const unsigned char *cop1_unusable{};
+    // Get the RDRAM offset of an address like the TLB's lookup tables do.
+    const unsigned char *find_mapped_read{};
+    const unsigned char *find_mapped_write{};
 };
 
 struct CoalescedCountRun
@@ -161,6 +164,7 @@ struct CodegenInternal
         int32_t span{};
         // Size of the widest access, which the base has to be aligned to.
         int32_t alignment{};
+        bool has_stores{};
     };
     std::vector<FusedMemRun> fused_mem_runs;
     // Address that the last emitted branch continues at, unless the next instruction already is at that address.
@@ -254,10 +258,70 @@ static void emit_memory_handler_lookup(MemoryHandler *table)
     a.mov(x86::r9, indexed_mem(reinterpret_cast<uintptr_t>(table), x86::r9, 8, 3, x86::r10));
 }
 
+// Turns the 64-bit guest address in R8 into the 32-bit one in R8D. XKPHYS addresses never hit the RDRAM fast path once
+// truncated, so they only need to be translated in slow paths. Clobbers R9.
+static void emit_translate_address()
+{
+    constexpr uint64_t xkphys_mask = 0xC7FFFFFF00000000; // Ignores the cache attribute (bits 61:59).
+    constexpr uint8_t status_kx = 0x80;
+    auto &a = assembler();
+    const auto done = code_label();
+    mov_reg64_imm64(x86::r9, xkphys_mask);
+    a.and_(x86::r9, x86::r8);
+    a.btc(x86::r9, 63);
+    a.test(x86::r9, x86::r9);
+    a.jne(done);
+    a.test(state_mem(&R4300::Status(), 1), status_kx);
+    a.je(done);
+    a.and_(x86::r8d, 0x1FFFFFFF);
+    a.or_(x86::r8d, 0xA0000000u);
+    bind(done);
+    a.mov(x86::r8d, x86::r8d);
+}
+
+// Takes a 64-bit guest address in R8 and the bits that its alignment doesn't allow in R10. Returns the 32-bit address
+// in R8, and sets the carry flag if it's mapped to RDRAM that compiled code can access directly, at the offset in R9.
+// Clobbers R10 and R11.
+static void emit_find_mapped(bool is_store)
+{
+    auto &a = assembler();
+    const auto table = [](const auto *data) { return reinterpret_cast<uintptr_t>(data); };
+    const auto fail = code_label();
+    emit_translate_address();
+    a.test(x86::r8d, x86::r10d);
+    a.jne(fail);
+    a.cmp(x86::r8d, state_mem(&g_state.runtime.fixed_mapping_start, 4));
+    a.jae(fail);
+    mov_reg32_reg32(x86::r11, x86::r8);
+    a.shr(x86::r11d, 12);
+    a.mov(x86::r9d, indexed_mem(table(R4300::g_state.tlb_lut_r), x86::r11, 4, 2, x86::r10));
+    if (is_store)
+    {
+        // Read-only pages raise an exception, and stores to mapped code have to invalidate it.
+        a.cmp(x86::r9d, indexed_mem(table(R4300::g_state.tlb_lut_w), x86::r11, 4, 2, x86::r10));
+        a.jne(fail);
+        a.cmp(indexed_mem(table(R4300::g_state.invalid_code), x86::r11, 1, 0, x86::r10), 0);
+        a.je(fail);
+    }
+    a.sub(x86::r9d, INT32_MIN);
+    a.cmp(x86::r9d, static_cast<int32_t>(sizeof(R4300::g_state.rdram)));
+    a.jae(fail);
+    // The tables contain the address of some byte in the page.
+    a.mov(x86::r10d, x86::r8d);
+    a.xor_(x86::r10d, x86::r9d);
+    a.and_(x86::r10d, 0xFFF);
+    a.xor_(x86::r9d, x86::r10d);
+    a.stc();
+    a.ret();
+    bind(fail);
+    a.clc();
+    a.ret();
+}
+
 static MemoryHelpers build_memory_helpers()
 {
     MemoryHelpers helpers;
-    constexpr int32_t capacity = 512;
+    constexpr int32_t capacity = 1024;
     auto *code = static_cast<unsigned char *>(Alloc::malloc_exec(capacity));
     if (!code) return helpers;
 
@@ -286,6 +350,11 @@ static MemoryHelpers build_memory_helpers()
     call_reg64(x86::rax);
     a.ud2();
 
+    helpers.find_mapped_read = code + current_code_length();
+    emit_find_mapped(false);
+    helpers.find_mapped_write = code + current_code_length();
+    emit_find_mapped(true);
+
     helper_code.finish();
     assert(g_state.assembler.code_length <= capacity);
     if (perf_map_enabled())
@@ -306,9 +375,13 @@ static MemoryHelpers build_memory_helpers()
             helpers.writes[3].entry, static_cast<size_t>(helpers.call_r9 - helpers.writes[3].entry), write_names[3]);
         perf_map_record(
             helpers.call_r9, static_cast<size_t>(helpers.cop1_unusable - helpers.call_r9), "dynarec_mem_call_r9");
-        perf_map_record(helpers.cop1_unusable,
-            static_cast<size_t>((code + g_state.assembler.code_length) - helpers.cop1_unusable),
+        perf_map_record(helpers.cop1_unusable, static_cast<size_t>(helpers.find_mapped_read - helpers.cop1_unusable),
             "dynarec_cop1_unusable");
+        perf_map_record(helpers.find_mapped_read,
+            static_cast<size_t>(helpers.find_mapped_write - helpers.find_mapped_read), "dynarec_find_mapped_read");
+        perf_map_record(helpers.find_mapped_write,
+            static_cast<size_t>((code + g_state.assembler.code_length) - helpers.find_mapped_write),
+            "dynarec_find_mapped_write");
         perf_map_flush();
     }
     g_state.assembler = saved_assembler;
@@ -535,6 +608,12 @@ static bool is_fused_mem_load_opcode(R4300::InstructionOpcode op)
     return op == LB || op == LBU || op == LH || op == LHU || op == LW;
 }
 
+static bool is_fused_mem_store_opcode(R4300::InstructionOpcode op)
+{
+    using enum R4300::InstructionOpcode;
+    return op == SB || op == SH || op == SW || op == SWC1;
+}
+
 static bool is_fused_mem_fp_opcode(R4300::InstructionOpcode op)
 {
     using enum R4300::InstructionOpcode;
@@ -572,6 +651,18 @@ void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uint32_t e
     a.embed(words, end_addr - start_addr);
 }
 
+// Gets the 32-bit guest address in R8 for a slow path. The carry flag is set if it's mapped to RDRAM, with the offset
+// in R9. Like the memory_map of mupen64plus-core's new_dynarec, this is only necessary for addresses outside of KSEG0.
+static void emit_find_mapped_call(const x86::Gp &base, int16_t disp, uint32_t align_mask, bool is_store)
+{
+    auto &a = assembler();
+    const auto &helpers = memory_helpers();
+    extend_source_for_slow_path(base);
+    a.lea(x86::r8, x86::ptr(base.r64(), disp));
+    a.mov(x86::r10d, align_mask);
+    call_shared_helper(is_store ? &helpers.find_mapped_write : &helpers.find_mapped_read);
+}
+
 static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const x86::Gp &base)
 {
     auto &a = assembler();
@@ -587,6 +678,16 @@ static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const 
     }
     {
         const SlowPath path{slow};
+        const auto interpret = code_label();
+        emit_find_mapped_call(
+            base, static_cast<int16_t>(run.min_disp), static_cast<uint32_t>(run.alignment - 1), run.has_stores);
+        a.jnc(interpret);
+        // The next page can be mapped to something else.
+        a.mov(x86::r10d, x86::r9d);
+        a.and_(x86::r10d, 0xFFF);
+        a.cmp(x86::r10d, 0x1000 - run.span);
+        a.jbe(path.continuation());
+        bind(interpret);
         write_back_registers_for_call();
         emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
         const auto header = code_label();
@@ -762,6 +863,7 @@ void analyze_block_coalesced_counts(
 
         const bool first_is_fp = is_fused_mem_fp_opcode(op0);
         int32_t alignment = sz0;
+        bool has_stores = is_fused_mem_store_opcode(op0);
         int32_t min_disp = disp0 & ~3;
         int32_t max_end = (disp0 + sz0 + 3) & ~3;
         int32_t j = run_i + 1;
@@ -785,6 +887,7 @@ void analyze_block_coalesced_counts(
             min_disp = new_min;
             max_end = new_max_end;
             alignment = std::max(alignment, sz);
+            has_stores |= is_fused_mem_store_opcode(op);
             ++j;
             if (is_fused_mem_load_opcode(op) && static_cast<int32_t>((word >> 16) & 31u) == base_reg) stop_after = true;
         }
@@ -797,6 +900,7 @@ void analyze_block_coalesced_counts(
                 .min_disp = min_disp,
                 .span = max_end - min_disp,
                 .alignment = alignment,
+                .has_stores = has_stores,
             });
             run_i = j;
         }
@@ -2316,41 +2420,22 @@ static void emit_memory_check(const MemoryHandlers &handlers, const x86::Gp &bas
     }
 }
 
-// XKPHYS addresses never hit the RDRAM fast path once truncated, so they only need to be translated here.
-// Leaves the 32-bit guest address in r8d. Clobbers r9.
-static void emit_slow_address(const x86::Gp &base, int16_t disp)
-{
-    constexpr uint64_t xkphys_mask = 0xC7FFFFFF00000000; // Ignores the cache attribute (bits 61:59).
-    constexpr uint8_t status_kx = 0x80;
-    auto &a = assembler();
-    const auto done = code_label();
-    a.lea(x86::r8, x86::ptr(base.r64(), disp));
-    mov_reg64_imm64(x86::r9, xkphys_mask);
-    a.and_(x86::r9, x86::r8);
-    a.btc(x86::r9, 63);
-    a.test(x86::r9, x86::r9);
-    a.jne(done);
-    a.test(state_mem(&R4300::Status(), 1), status_kx);
-    a.je(done);
-    a.and_(x86::r8d, 0x1FFFFFFF);
-    a.or_(x86::r8d, 0xA0000000u);
-    bind(done);
-    a.mov(x86::r8d, x86::r8d);
-}
-
 static void emit_slow_memory_prelude(const MemoryHandlers &handlers, const x86::Gp &base, int16_t disp, MemorySize size,
-    bool is_store, const asmjit::Label &continuation, asmjit::Label &addr_err, bool &has_addr_err)
+    bool is_store, const asmjit::Label &direct, asmjit::Label &addr_err, bool &has_addr_err)
 {
     auto &a = assembler();
     has_addr_err = false;
-    extend_source_for_slow_path(base);
-    emit_slow_address(base, disp);
     if (!R4300::g_state.fast_memory)
     {
+        extend_source_for_slow_path(base);
+        a.lea(x86::r8, x86::ptr(base.r64(), disp));
+        emit_translate_address();
         emit_memory_handler_lookup(handlers.table);
         return;
     }
     const uint8_t align_mask = alignment_mask_for(size);
+    emit_find_mapped_call(base, disp, align_mask, is_store);
+    a.jc(direct);
     if (align_mask)
     {
         a.test(x86::r8b, align_mask);
@@ -2358,7 +2443,6 @@ static void emit_slow_memory_prelude(const MemoryHandlers &handlers, const x86::
         a.jne(addr_err);
         has_addr_err = true;
     }
-    (void)continuation;
 }
 
 static void emit_integer_load(MemorySize size, bool sign_extend)
@@ -2397,6 +2481,8 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
     const x86::Gp dst = write_target ? result_register(target) : x86::Gp();
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, size, false, slow);
+    const auto direct = code_label();
+    bind(direct);
 
     emit_rdram_offset();
     if (write_target)
@@ -2435,7 +2521,7 @@ static void emit_integer_load(MemorySize size, bool sign_extend)
         asmjit::Label addr_err;
         bool has_addr_err = false;
         emit_slow_memory_prelude(
-            handlers, base, g_recomp.dst->f.i.immediate, size, false, path.continuation(), addr_err, has_addr_err);
+            handlers, base, g_recomp.dst->f.i.immediate, size, false, direct, addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
         emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
@@ -2507,6 +2593,8 @@ static void emit_integer_store(MemorySize size)
     const auto value = source_register(g_recomp.dst->f.i.rt);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, size, true, slow);
+    const auto direct = code_label();
+    bind(direct);
 
     emit_rdram_offset();
     switch (size)
@@ -2534,7 +2622,7 @@ static void emit_integer_store(MemorySize size)
         asmjit::Label addr_err;
         bool has_addr_err = false;
         emit_slow_memory_prelude(
-            handlers, base, g_recomp.dst->f.i.immediate, size, true, path.continuation(), addr_err, has_addr_err);
+            handlers, base, g_recomp.dst->f.i.immediate, size, true, direct, addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
         a.mov(state_mem(&R4300::g_state.address, 4), x86::r8d);
@@ -2569,9 +2657,14 @@ static void emit_integer_store(MemorySize size)
 }
 
 // Lets the interpreter access memory that isn't RDRAM.
-static void emit_unaligned_slow_path(uintptr_t handler)
+static void emit_unaligned_slow_path(uintptr_t handler, const x86::Gp &base, bool is_store, const asmjit::Label &direct)
 {
     auto &a = assembler();
+    if (R4300::g_state.fast_memory)
+    {
+        emit_find_mapped_call(base, g_recomp.dst->f.i.immediate, 0, is_store);
+        a.jc(direct);
+    }
     write_back_registers_for_call();
     emit_call_sync_before();
     emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
@@ -2605,6 +2698,8 @@ static void emit_unaligned_load(bool is_left, uintptr_t handler)
     const auto slow = code_label();
     // Any alignment is fine.
     emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, MemorySize::Byte, false, slow);
+    const auto direct = code_label();
+    bind(direct);
     const x86::Gp dst = write_target ? result_register(target) : x86::Gp();
     if (write_target)
     {
@@ -2636,7 +2731,7 @@ static void emit_unaligned_load(bool is_left, uintptr_t handler)
     }
 
     const SlowPath path{slow};
-    emit_unaligned_slow_path(handler);
+    emit_unaligned_slow_path(handler, base, false, direct);
 }
 
 static void emit_unaligned_store(bool is_left, uintptr_t handler)
@@ -2648,6 +2743,8 @@ static void emit_unaligned_store(bool is_left, uintptr_t handler)
     const auto shift = is_left ? x86::Inst::kIdShr : x86::Inst::kIdShl;
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, MemorySize::Byte, true, slow);
+    const auto direct = code_label();
+    bind(direct);
 
     emit_rdram_offset();
     emit_unaligned_offset(is_left);
@@ -2665,7 +2762,7 @@ static void emit_unaligned_store(bool is_left, uintptr_t handler)
     a.mov(x86::dword_ptr(x86::r9), x86::r8d);
 
     const SlowPath path{slow};
-    emit_unaligned_slow_path(handler);
+    emit_unaligned_slow_path(handler, base, true, direct);
 }
 
 void emit_lwl()
@@ -2836,6 +2933,8 @@ static void emit_fp_load(bool is_double)
     const x86::Vec dst_xmm = result_fpr(ft, width);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, false, slow);
+    const auto direct = code_label();
+    bind(direct);
 
     void *fpr_slot = is_double ? static_cast<void *>(&R4300::g_state.reg_cop1_double[ft])
                                : static_cast<void *>(&R4300::g_state.reg_cop1_simple[ft]);
@@ -2856,7 +2955,7 @@ static void emit_fp_load(bool is_double)
         asmjit::Label addr_err;
         bool has_addr_err = false;
         emit_slow_memory_prelude(
-            handlers, base, g_recomp.dst->f.lf.offset, size, false, path.continuation(), addr_err, has_addr_err);
+            handlers, base, g_recomp.dst->f.lf.offset, size, false, direct, addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
         emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
@@ -2916,6 +3015,8 @@ static void emit_fp_store(bool is_double)
     const x86::Vec src_xmm = source_fpr(ft, width);
     const auto slow = code_label();
     emit_memory_check(handlers, base, g_recomp.dst->f.lf.offset, size, true, slow);
+    const auto direct = code_label();
+    bind(direct);
 
     void *fpr_slot = is_double ? static_cast<void *>(&R4300::g_state.reg_cop1_double[ft])
                                : static_cast<void *>(&R4300::g_state.reg_cop1_simple[ft]);
@@ -2935,8 +3036,7 @@ static void emit_fp_store(bool is_double)
         const SlowPath path{slow};
         asmjit::Label addr_err;
         bool has_addr_err = false;
-        emit_slow_memory_prelude(
-            handlers, base, g_recomp.dst->f.lf.offset, size, true, path.continuation(), addr_err, has_addr_err);
+        emit_slow_memory_prelude(handlers, base, g_recomp.dst->f.lf.offset, size, true, direct, addr_err, has_addr_err);
         write_back_registers_for_call();
         emit_call_sync_before();
         emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
