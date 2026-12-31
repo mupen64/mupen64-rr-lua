@@ -56,13 +56,14 @@ const int64_t *gpr_address(GuestValue value)
     return &R4300::g_state.reg[value];
 }
 
-// Gets the location of an FPR. Clobbers R10, so that R8 and R9 survive.
+// Gets the location of an FPR. May clobber R10, so that R8 and R9 survive.
 x86::Mem fpr_mem(GuestValue value)
 {
     const bool is_double = value >= value_fpr_double;
     const auto fpr = value - (is_double ? value_fpr_double : value_fpr_single);
     const uint32_t size = is_double ? 8 : 4;
-    if (fpr == 0) return state_mem(&R4300::g_state.reg_cop1_fgr_64[0], size);
+    // An even register starts at its own 64 bits in both FR modes, so only the odd ones need their pointer.
+    if (!(fpr & 1)) return state_mem(&R4300::g_state.reg_cop1_fgr_64[fpr], size);
 
     const void *pointer = is_double ? static_cast<const void *>(&R4300::g_state.reg_cop1_double[fpr])
                                     : static_cast<const void *>(&R4300::g_state.reg_cop1_simple[fpr]);
@@ -139,6 +140,11 @@ void enter_instruction(const InstructionPlan &plan)
         if (value != value_none && value != g_registers.values[slot]) fail("register plan doesn't match the code");
     }
     g_registers = plan.entry;
+}
+
+std::optional<uint32_t> known_base()
+{
+    return g_plan->known_base;
 }
 
 void begin_operands(const InstructionPlan &plan)

@@ -3290,6 +3290,126 @@ TEST_CASE("x64 dynarec XMM FPR caching handles pressure, FR=0/1 aliasing, and wr
     }
 }
 
+TEST_CASE("x64 dynarec runs the same FPU code in both FR modes", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 64;
+    tcfg.initial_data = {{0x80010000u,
+        {0x3F800000u, 0x40000000u, 0x40400000u, 0x40800000u, 0x40900000u, 0x40A00000u, 0x40C00000u, 0x40E00000u}}};
+
+    constexpr uint32_t function = 0x80002000u;
+    constexpr uint32_t MTC0_STATUS_T0 = mips_r(16, 4, 8, 12, 0, 0); // mtc0 $t0, Status
+
+    std::vector<uint32_t> code;
+    for (uint8_t f = 0; f < 8; ++f) code.push_back(LWC1(f, static_cast<int16_t>(f * 4), 16));
+    emit(code, {JAL_OP(function), NOP()});
+    // The results end up behind the ones of the first call.
+    for (const uint32_t status : {0x3000u, 0x3400u, 0x3000u})
+        emit(code, {ADDIU(17, 17, 32), LUI(8, static_cast<uint16_t>(status)), MTC0_STATUS_T0, JAL_OP(function), NOP()});
+    append_halt(code, kEntryAddr);
+
+    // Uses even and odd registers, as singles and as doubles.
+    const std::vector<uint32_t> callee = {
+        FP_ADD(FMT_S, 8, 0, 2),
+        FP_ADD(FMT_S, 9, 1, 3),
+        FP_MUL(FMT_D, 10, 4, 6),
+        FP_SUB(FMT_S, 0, 0, 8),
+        SWC1(8, 0, 17),
+        SWC1(9, 4, 17),
+        SWC1(0, 8, 17),
+        SWC1(1, 12, 17),
+        SDC1(10, 16, 17),
+        SDC1(4, 24, 17),
+        JR(31),
+        NOP(),
+    };
+
+    std::vector<uint32_t> entry = {LUI(16, 0x8001), ADDIU(17, 16, 64)};
+    entry.insert(entry.end(), code.begin(), code.end());
+    env.verify_equivalent({{kEntryAddr, entry}, {function, callee}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec accesses addresses that are known at compile time", "[dynarec][memory]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 64;
+    tcfg.initial_data = {{0x80010000u, {0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u, 0x3F800000u, 0x40000000u,
+                                           0x40400000u, 0x40800000u}},
+        {0x80010080u, {0xCAFEBABEu, 0x12345678u}}};
+
+    constexpr uint32_t function = 0x80002000u;
+    // All of these share one base register, across other accesses and instructions.
+    const std::vector<uint32_t> callee = {
+        LUI(8, 0x8001),
+        LW(9, 0, 8),
+        LB(10, 5, 8),
+        LH(11, 6, 8),
+        LD(12, 8, 8),
+        ADDU(9, 9, 10),
+        SW(9, 32, 8),
+        SD(12, 40, 8),
+        LWL(13, 1, 8),
+        LWR(13, 4, 8),
+        SWL(13, 49, 8),
+        SWR(13, 54, 8),
+        LWC1(0, 16, 8),
+        LWC1(1, 20, 8),
+        LWC1(2, 24, 8),
+        LWC1(3, 28, 8),
+        SWC1(3, 56, 8),
+        SWC1(2, 60, 8),
+        SWC1(1, 64, 8),
+        SWC1(0, 68, 8),
+        LDC1(4, 8, 8),
+        SDC1(4, 72, 8),
+        // The base register is overwritten by the access itself.
+        LW(8, 0, 8),
+        JR(31),
+        NOP(),
+    };
+
+    std::vector<uint32_t> entry = {LUI(16, 0x8001)};
+    // The first call interprets the LUI, so only the second one goes through the code that knows the address.
+    emit(entry, {JAL_OP(function), NOP(), JAL_OP(function), NOP()});
+    // Entering behind the LUI has to use the register, whatever it holds.
+    for (const uint32_t offset : {4u, 20u, 44u})
+        emit(entry, {LUI(8, 0x8001), ADDIU(8, 8, 0x80), JAL_OP(function + offset), NOP(), SW(9, 0x90, 16)});
+    // A loop that moves the base register can't rely on the value in front of it.
+    emit(entry, {ADDIU(17, 0, 3), LUI(8, 0x8001), LW(9, 0, 8), ADDIU(8, 8, 4), ADDIU(17, 17, -1), BNE(17, 0, -4), NOP(),
+                    SW(9, 0x94, 16)});
+    append_halt(entry, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, entry}, {function, callee}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec handles known addresses outside of the RDRAM fast path", "[dynarec][memory]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    tcfg.rdram_check_base = 0x00010000u;
+    tcfg.rdram_check_words = 16;
+
+    std::vector<uint32_t> exception_handler = {LUI(8, 0x8001), ADDIU(9, 0, 1), SW(9, 0, 8)};
+    append_halt(exception_handler, kExceptionVector);
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        // MI_VERSION_REG
+        LUI(8, 0xA430),
+        LW(10, 4, 8),
+        SW(10, 4, 16),
+        // Not aligned.
+        LUI(8, 0x8001),
+        LW(11, 2, 8),
+        SW(11, 8, 16),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}, {kExceptionVector, exception_handler}}, tcfg);
+}
+
 TEST_CASE("x64 dynarec matches interpreter across all setcc branch and SLT conditions", "[dynarec][asmjit]")
 {
     CoreTestEnv env;

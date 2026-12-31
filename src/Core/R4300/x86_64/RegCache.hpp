@@ -11,6 +11,7 @@
 #include <asmjit/x86.h>
 
 #include <cstdint>
+#include <optional>
 
 /** Emits the loads and stores that carry out the register plans, and gives emitters access to the registers. */
 namespace Core::Dynarec
@@ -34,6 +35,8 @@ void commit_results();
 
 // Every loaded GPR, HI and LO holds its architectural 64-bit value, so word results have to be extended.
 asmjit::x86::Gp source_register(const int64_t *addr);
+// Gets the value of the base register of the current load or store, if it's known at compile time.
+std::optional<uint32_t> known_base();
 asmjit::x86::Gp result_register(const int64_t *addr);
 asmjit::x86::Gp result_register(GuestValue value);
 asmjit::x86::Vec source_fpr(uint8_t fpr, FprWidth width);
