@@ -1708,9 +1708,7 @@ TEST_CASE_METHOD(VcrBranchFixture, "removes_seek_savestates_after_current_sample
 TEST_CASE_METHOD(VcrBranchFixture, "keeps_polled_input_when_called_from_input_callback", "vcr_branch_movie")
 {
     set_up_movie(GENERATE(Core::CoreVCRTask::Playback, Core::CoreVCRTask::Recording));
-    g_core_params.callbacks.input = [](auto &&...) {
-        REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
-    };
+    g_core_params.callbacks.input = [](auto &&...) { REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok); };
 
     Core::CoreButtons input{};
     Core::VCR::on_controller_poll(0, &input);
