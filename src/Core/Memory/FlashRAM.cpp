@@ -102,7 +102,7 @@ void command(uint32_t command)
             Memory::read_save_file(R4300::g_state.sram_file, R4300::g_state.flashram, 0x20000);
 
             for (int32_t i = R4300::g_state.flashram_state.erase_offset;
-                 i < (R4300::g_state.flashram_state.erase_offset + 128); i++)
+                i < (R4300::g_state.flashram_state.erase_offset + 128); i++)
                 R4300::g_state.flashram[i ^ Memory::S8] = 0xff;
 
             Memory::write_save_file(R4300::g_state.sram_file, R4300::g_state.flashram, 0x20000);

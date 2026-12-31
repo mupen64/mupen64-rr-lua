@@ -172,9 +172,8 @@ static void transfer_to_cart()
             length =
                 clamp_dma_length(R4300::g_state.pi_register.pi_dram_addr_reg, sizeof(R4300::g_state.rdram), length);
             for (uint32_t i = 0; i < length; i++)
-                R4300::g_state.sram[(sram_offset + i) ^ Memory::S8] =
-                    ((unsigned char *)
-                            R4300::g_state.rdram)[(R4300::g_state.pi_register.pi_dram_addr_reg + i) ^ Memory::S8];
+                R4300::g_state.sram[(sram_offset + i) ^ Memory::S8] = ((unsigned char *)
+                        R4300::g_state.rdram)[(R4300::g_state.pi_register.pi_dram_addr_reg + i) ^ Memory::S8];
 
             Memory::write_save_file(R4300::g_state.sram_file, R4300::g_state.sram, 0x8000);
             R4300::g_state.flashram_state.use_flashram = -1;
