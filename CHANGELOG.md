@@ -10,6 +10,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 ## ✨ Features
 
 - Added an Overwrite in-place movie toggle for recording over existing input samples.
+- Added a Branch Movie action, which continues the current movie in a new numbered copy.
 - Added ten rows of savestate slots (total of 100 slots).
 - Added scoped hotkeys (with Lua API).
 - Added Lua script-owned window API.
