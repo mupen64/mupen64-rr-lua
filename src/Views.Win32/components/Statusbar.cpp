@@ -52,29 +52,26 @@ std::string format_sync_differences(const Core::CoreVCRSyncParams &movie, const 
 {
     const auto &i18n = I18n::get();
     std::string differences;
-    const auto append = [&](const std::string &line) {
+    const auto append = [&](const std::string_view name_key, const auto &movie_value, const auto &chosen_value) {
+        if (movie_value == chosen_value) return;
         if (!differences.empty()) differences += '\n';
-        differences += line;
+        differences += i18n.format("statusbar.sync_diff.entry", i18n.get(name_key), movie_value, chosen_value);
     };
     const auto bool_str = [&](const bool value) {
         return i18n.get(value ? "statusbar.sync_diff.enabled" : "statusbar.sync_diff.disabled");
     };
-    const auto append_bool = [&](const std::string_view name_key, const bool movie_value, const bool chosen_value) {
-        if (movie_value == chosen_value) return;
-        append(i18n.format(
-            "statusbar.sync_diff.entry", i18n.get(name_key), bool_str(movie_value), bool_str(chosen_value)));
-    };
-    const auto append_double = [&](const std::string_view name_key, const double movie_value,
-                                   const double chosen_value) {
-        if (movie_value == chosen_value) return;
-        append(i18n.format("statusbar.sync_diff.entry", i18n.get(name_key), movie_value, chosen_value));
+    const auto mode_str = [&](const bool modern) {
+        return i18n.get(modern ? "statusbar.sync_diff.modern" : "statusbar.sync_diff.legacy");
     };
 
-    append_bool("statusbar.sync_diff.wii_vc", movie.wii_vc_emulation, chosen.wii_vc_emulation != 0);
-    append_bool("statusbar.sync_diff.ceqs", movie.c_eq_s_nan_accurate, chosen.accuracy_mode != 0);
-    append_bool("statusbar.sync_diff.rdp_completion", movie.accurate_rdp_completion, chosen.accuracy_mode != 0);
-    append_double("statusbar.sync_diff.cpu_cf", movie.cpu_cf, chosen.cpu_cf);
-    append_double("statusbar.sync_diff.rcp_lag_factor", movie.rcp_lag_factor,
+    // Older movies could be recorded with only some of the improvements, which doesn't match either mode.
+    append("statusbar.sync_diff.accuracy_mode",
+        movie.c_eq_s_nan_accurate == movie.accurate_rdp_completion ? mode_str(movie.c_eq_s_nan_accurate)
+                                                                   : i18n.get("statusbar.sync_diff.historical"),
+        mode_str(chosen.accuracy_mode != 0));
+    append("statusbar.sync_diff.wii_vc", bool_str(movie.wii_vc_emulation), bool_str(chosen.wii_vc_emulation != 0));
+    append("statusbar.sync_diff.cpu_cf", movie.cpu_cf, chosen.cpu_cf);
+    append("statusbar.sync_diff.rcp_lag_factor", movie.rcp_lag_factor,
         chosen.rcp_lag_emulation ? chosen.rcp_lag_factor : 0.0);
     return differences;
 }
@@ -404,9 +401,11 @@ void Statusbar::create()
     translations.add("statusbar.sync_diff.entry", "{}: {} in movie, {} in your settings.", "en-us");
     translations.add("statusbar.sync_diff.enabled", "enabled", "en-us");
     translations.add("statusbar.sync_diff.disabled", "disabled", "en-us");
+    translations.add("statusbar.sync_diff.accuracy_mode", "Accuracy mode", "en-us");
+    translations.add("statusbar.sync_diff.legacy", "Legacy", "en-us");
+    translations.add("statusbar.sync_diff.modern", "Modern", "en-us");
+    translations.add("statusbar.sync_diff.historical", "Historical", "en-us");
     translations.add("statusbar.sync_diff.wii_vc", "WiiVC mode", "en-us");
-    translations.add("statusbar.sync_diff.ceqs", "C.EQ.S correctness", "en-us");
-    translations.add("statusbar.sync_diff.rdp_completion", "RDP completion accuracy", "en-us");
     translations.add("statusbar.sync_diff.cpu_cf", "CPU counter factor", "en-us");
     translations.add("statusbar.sync_diff.rcp_lag_factor", "RCP lag factor", "en-us");
     translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
