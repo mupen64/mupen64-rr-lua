@@ -5284,9 +5284,10 @@ TEST_CASE(
     CoreTestEnv env;
     std::vector<uint32_t> code = {
         LUI(16, 0x8001),
-        BNE(8, 0, 2),
-        J_OP(0x80007000u), // The dynarec ignores jumps in delay slots.
-        SLL(8, 9, 4),      // The only instruction that leads to the next one as far as the register plan knows.
+        BNE(8, 0, 3),
+        BNE(0, 0, 1), // The dynarec ignores jumps in delay slots.
+        NOP(),
+        SLL(8, 9, 4), // The only instruction that leads to the next one as far as the register plan knows.
         SLTI(10, 8, 1),
         SD(8, 0, 16),
     };
@@ -6318,6 +6319,34 @@ TEST_CASE("x64 dynarec loads and stores unaligned words", "[dynarec][unaligned]"
     // The pure interpreter doesn't clear the rest of the word when storing a byte there.
     tcfg.check_pure_interp = memory != 0xA4000100u;
     env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec accesses physical memory through 64-bit addresses", "[dynarec][memory]")
+{
+    CoreTestEnv env;
+    const bool fast_memory = GENERATE(true, false);
+    CAPTURE(fast_memory);
+    std::vector<uint32_t> code = {
+        LUI(8, 0x9800),
+        ORI(9, 0, 0x8000),
+        DSLL(9, 9, 1),
+        DSLL32(8, 8, 0),
+        DADDU(8, 8, 9), // 0x9800000000010000
+        LW(10, 0, 8),
+        LD(11, 8, 8),
+        LWL(12, 1, 8),
+        SW(11, 16, 8),
+        SD(10, 24, 8),
+    };
+    append_halt(code, kEntryAddr);
+    DynarecTestConfig tcfg;
+    tcfg.fast_memory = fast_memory;
+    tcfg.initial_data = {{0x80010000u, {0x12345678, 0x9ABCDEF0, 0x0BADF00D, 0x7EADBEEF}}};
+    tcfg.rdram_check_base = 0x80010000u;
+    tcfg.rdram_check_words = 8;
+    tcfg.prepare = [] { Core::R4300::Status() |= 0x80; };
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    CHECK(Core::R4300::g_state.reg[10] == 0x12345678);
 }
 
 TEST_CASE("x64 dynarec runs random unaligned accesses and 64-bit divisions", "[dynarec][unaligned][random]")

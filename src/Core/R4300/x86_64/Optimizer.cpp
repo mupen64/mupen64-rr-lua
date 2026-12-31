@@ -173,7 +173,6 @@ Words track_instruction(InstructionPlan &plan, Words words)
         plan.uses_words = (word_uses & words.narrow) && !(word_uses & ~words.known);
     words.narrow &= ~(uses[static_cast<size_t>(WordUse::Full)] | (plan.uses_words ? 0 : word_uses));
     words.restrict_to(plan.active);
-    if (operands.flush) return {};
 
     const bool has_word_inputs = !(reads & ~words.known);
     bool is_word = false;
