@@ -1827,6 +1827,8 @@ TEST_CASE_METHOD(VcrFixture, "ignores_rcp_lag_factor_when_lag_emulation_is_disab
 {
     Core::CoreCfg chosen{};
     chosen.core_type = 1;
+    // Builds without the dynarec always have accurate comparisons.
+    chosen.c_eq_s_nan_accurate = true;
     chosen.rcp_lag_factor = 2.0;
     chosen.rcp_lag_emulation = false;
     Core::CoreCfg movie = chosen;
