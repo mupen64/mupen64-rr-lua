@@ -275,12 +275,7 @@ static void emit_swap(int32_t first, int32_t second)
 void emit_register_transfer(const RegisterMap &from, const RegisterMap &to)
 {
     set_current_registers(from);
-    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
-    {
-        if (!(to.words & slot_bit(slot)) || to.values[slot] == 0) continue;
-        const auto source = from.find(to.values[slot]);
-        if (source < 0 || !(from.words & slot_bit(source))) fail("register isn't known to be a word");
-    }
+    if (!from.has_words_for(to)) fail("register isn't known to be a word");
     // This has to come first, since loads can read an FPR that is a part of a modified one.
     uint32_t stores = 0;
     for (int32_t slot = 0; slot < register_slot_count; ++slot)

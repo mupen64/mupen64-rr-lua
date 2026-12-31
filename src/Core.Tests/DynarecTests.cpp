@@ -5001,6 +5001,28 @@ TEST_CASE("x64 dynarec leaves annulled branches out of Count", "[dynarec][branch
     CHECK(dyna.count + 4 * iterations == ref.count);
 }
 
+TEST_CASE(
+    "x64 dynarec checks for words behind branches that have a jump in their delay slot", "[dynarec][branch][words]")
+{
+    CoreTestEnv env;
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        BNE(8, 0, 2),
+        J_OP(0x80007000u), // The dynarec ignores jumps in delay slots.
+        SLL(8, 9, 4),      // The only instruction that leads to the next one as far as the register plan knows.
+        SLTI(10, 8, 1),
+        SD(8, 0, 16),
+    };
+    append_halt(code, kEntryAddr);
+    DynarecTestConfig tcfg;
+    tcfg.initial_reg[8] = int64_t{1} << 32;
+    const auto dyna = env.run_once({{kEntryAddr, code}}, tcfg, ExecEngine::Dynarec);
+    CHECK(dyna.reg[8] == int64_t{1} << 32);
+    CHECK(dyna.reg[10] == 0);
+    CHECK(dyna.rdram_slice[0] == 1);
+    CHECK(dyna.rdram_slice[1] == 0);
+}
+
 TEST_CASE("x64 dynarec writes registers back before skipping a jump in a delay slot", "[dynarec][branch][keep]")
 {
     CoreTestEnv env;

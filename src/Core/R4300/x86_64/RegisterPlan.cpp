@@ -458,6 +458,18 @@ uint32_t RegisterMap::matching(const RegisterMap &other) const
     return result;
 }
 
+bool RegisterMap::has_words_for(const RegisterMap &target) const
+{
+    for (int32_t slot = 0; slot < gpr_slot_count; ++slot)
+    {
+        // $zero always is one.
+        if (!(target.words & slot_bit(slot)) || target.values[slot] == 0) continue;
+        const auto source = find(target.values[slot]);
+        if (source < 0 || !(words & slot_bit(source))) return false;
+    }
+    return true;
+}
+
 RegisterMap RegisterMap::cleaned() const
 {
     RegisterMap result;

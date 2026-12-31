@@ -78,6 +78,8 @@ struct RegisterMap
     [[nodiscard]] int32_t find(GuestValue value) const;
     /** Gets the slots that hold the same value in both maps. */
     [[nodiscard]] uint32_t matching(const RegisterMap &other) const;
+    /** Returns whether everything that a target expects to be a word is known to be one. */
+    [[nodiscard]] bool has_words_for(const RegisterMap &target) const;
     /** Gets the map after writing everything back. */
     [[nodiscard]] RegisterMap cleaned() const;
     [[nodiscard]] bool empty() const;

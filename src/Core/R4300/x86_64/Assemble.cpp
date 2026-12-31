@@ -125,19 +125,21 @@ void emit_local_jumps(std::vector<JumpPatch> &patches)
         }
         uint32_t direct = 0;
         const auto index = start + static_cast<int32_t>((jump.addr - g_fragment.instruction(start).addr) / 4);
-        if (can_keep_registers(g_fragment, index))
+        const auto *const target = can_keep_registers(g_fragment, index) ? &g_fragment.plan(index).entry : nullptr;
+        // Branches with another jump in their delay slot aren't a part of the plan, so their target might rely on words
+        // that they don't have. Entering it from outside checks that.
+        if (target && jump.registers.has_words_for(*target))
         {
-            const auto &target = g_fragment.plan(index).entry;
             auto registers = jump.registers;
             direct = static_cast<uint32_t>(current_code_length());
-            if (target.cop1_checked && !registers.cop1_checked)
+            if (target->cop1_checked && !registers.cop1_checked)
             {
                 set_current_registers(registers);
                 clean_registers();
                 emit_cop1_entry_check(jump.addr);
                 registers = current_registers();
             }
-            emit_register_transfer(registers, target);
+            emit_register_transfer(registers, *target);
             const auto code_offset = g_fragment.code_offset(index);
             if (static_cast<uint32_t>(current_code_length()) == direct)
                 direct = code_offset;
