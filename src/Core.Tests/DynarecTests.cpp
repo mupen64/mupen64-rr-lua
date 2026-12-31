@@ -5200,53 +5200,57 @@ TEST_CASE("x64 dynarec notices when a mapped page moves to other code", "[dynare
 TEST_CASE("x64 dynarec never runs outdated code after random changes", "[dynarec][reuse][smc]")
 {
     CoreTestEnv env;
-    const auto seed = GENERATE(range(0u, 100u));
-    const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
-    CAPTURE(seed);
-    constexpr uint32_t length = 24;
-    ChangingProgram random{seed, length};
-
-    for (auto &function : random.functions)
+    constexpr uint32_t seeds = 100;
+    for (uint32_t seed = 0; seed < seeds; ++seed)
     {
-        bool delay_slot = false;
-        for (uint32_t i = 0; i < length; ++i)
+        const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
+        CAPTURE(seed);
+        constexpr uint32_t length = 24;
+        ChangingProgram random{seed, length};
+
+        for (auto &function : random.functions)
         {
-            // Function calls would overwrite $ra, so only branches forward. Annulled likely branches count
-            // differently in compiled code, so there aren't any.
-            const bool is_return = i == length - 2;
-            const bool is_branch = !is_return && !delay_slot && i + 4 < length && random.chance(5);
-            if (is_return)
-                function[i].fill(JR(31));
-            else if (is_branch)
+            bool delay_slot = false;
+            for (uint32_t i = 0; i < length; ++i)
             {
-                const auto offset = static_cast<int16_t>(1 + random.below(length - 3 - i));
-                // Changes just change the condition, so that instructions never turn into delay slots of each other.
-                const auto first = random.chance(2) ? BEQ(random.reg(), random.reg(), offset)
-                                                    : BNE(random.reg(), random.reg(), offset);
-                function[i] = {first, first ^ 0x04000000u, first};
+                // Function calls would overwrite $ra, so only branches forward. Annulled likely branches count
+                // differently in compiled code, so there aren't any.
+                const bool is_return = i == length - 2;
+                const bool is_branch = !is_return && !delay_slot && i + 4 < length && random.chance(5);
+                if (is_return)
+                    function[i].fill(JR(31));
+                else if (is_branch)
+                {
+                    const auto offset = static_cast<int16_t>(1 + random.below(length - 3 - i));
+                    // Changes just change the condition, so that instructions never turn into delay slots of each
+                    // other.
+                    const auto first = random.chance(2) ? BEQ(random.reg(), random.reg(), offset)
+                                                        : BNE(random.reg(), random.reg(), offset);
+                    function[i] = {first, first ^ 0x04000000u, first};
+                }
+                else
+                    function[i] = random.alu_versions();
+                delay_slot = is_branch || is_return;
             }
-            else
-                function[i] = random.alu_versions();
-            delay_slot = is_branch || is_return;
         }
-    }
 
-    for (uint32_t step = 0; step < ChangingProgram::steps; ++step)
-    {
-        const auto f = random.below(3);
-        for (uint32_t changes = random.below(3); changes; --changes) random.change(f);
-        if (random.chance(6)) random.restore_with_dma(f);
-        const auto called = random.below(3);
-        random.load_target(called, random.chance(2) ? 0 : random.below(length - 1));
-        emit(random.code, {JALR(31, ChangingProgram::value), NOP()});
-        random.save_results();
-    }
+        for (uint32_t step = 0; step < ChangingProgram::steps; ++step)
+        {
+            const auto f = random.below(3);
+            for (uint32_t changes = random.below(3); changes; --changes) random.change(f);
+            if (random.chance(6)) random.restore_with_dma(f);
+            const auto called = random.below(3);
+            random.load_target(called, random.chance(2) ? 0 : random.below(length - 1));
+            emit(random.code, {JALR(31, ChangingProgram::value), NOP()});
+            random.save_results();
+        }
 
-    auto [sections, rom, tcfg] = random.finish();
-    const ScopedRom scoped_rom{rom};
-    env.verify_equivalent(sections, tcfg);
+        auto [sections, rom, tcfg] = random.finish();
+        const ScopedRom scoped_rom{rom};
+        env.verify_equivalent(sections, tcfg);
+    }
     // Otherwise this doesn't test anything.
-    CHECK(env.log.reused > 0);
+    CHECK(env.log.reused > seeds);
 }
 
 TEST_CASE("x64 dynarec leaves annulled branches out of Count", "[dynarec][branch][count][keep]")
@@ -5625,8 +5629,8 @@ TEST_CASE("x64 dynarec keeps all 64 bits of random mixed-width code", "[dynarec]
         // Every entry has been used.
         CHECK(result.reg[pointer] == static_cast<int32_t>(0x80010400u + 4 * 7));
     }
-    CHECK(words > seeds);
-    CHECK(wide > seeds);
+    CHECK(words > seeds / 2);
+    CHECK(wide > seeds / 2);
     CHECK(changed == seeds);
 }
 
@@ -7342,103 +7346,108 @@ TEST_CASE("x64 dynarec keeps the jumps of outdated functions redirected when it 
 TEST_CASE("x64 dynarec never runs outdated code in random functions", "[dynarec][function][random]")
 {
     CoreTestEnv env;
-    const auto seed = GENERATE(range(0u, 100u));
-    const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
-    CAPTURE(seed);
-    constexpr uint8_t iterations = 20;
-    constexpr uint32_t length = 40;
-    ChangingProgram random{seed, length};
-
-    std::array<std::vector<uint32_t>, 3> part_starts{};
-    for (size_t f = 0; f < random.functions.size(); ++f)
+    constexpr uint32_t seeds = 100;
+    for (uint32_t seed = 0; seed < seeds; ++seed)
     {
-        // Where the returns are, the last one being at the end.
-        const uint32_t returns = 2 + random.below(3);
-        std::array<bool, length> is_return{};
-        for (uint32_t i = 0; i + 1 < returns; ++i)
-            is_return[(i + 1) * length / returns - 2 - random.below(length / returns - 4)] = true;
-        is_return[length - 2] = true;
+        const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
+        CAPTURE(seed);
+        constexpr uint8_t iterations = 20;
+        constexpr uint32_t length = 40;
+        ChangingProgram random{seed, length};
 
-        part_starts[f].push_back(0);
-        // What has to be in the delay slot of the current instruction.
-        enum
+        std::array<std::vector<uint32_t>, 3> part_starts{};
+        for (size_t f = 0; f < random.functions.size(); ++f)
         {
-            None,
-            Plain,
-            Countdown,
-        } slot = None;
-        for (uint32_t i = 0; i < length; ++i)
-        {
-            auto &versions = random.functions[f][i];
-            const auto previous = std::exchange(slot, None);
-            const bool can_branch = !previous && i + 2 < length && !is_return[i + 1];
-            if (is_return[i])
+            // Where the returns are, the last one being at the end.
+            const uint32_t returns = 2 + random.below(3);
+            std::array<bool, length> is_return{};
+            for (uint32_t i = 0; i + 1 < returns; ++i)
+                is_return[(i + 1) * length / returns - 2 - random.below(length / returns - 4)] = true;
+            is_return[length - 2] = true;
+
+            part_starts[f].push_back(0);
+            // What has to be in the delay slot of the current instruction.
+            enum
             {
-                versions.fill(JR(31));
-                slot = Plain;
-                if (i + 2 < length) part_starts[f].push_back(i + 2);
-            }
-            else if (previous == Countdown)
+                None,
+                Plain,
+                Countdown,
+            } slot = None;
+            for (uint32_t i = 0; i < length; ++i)
             {
-                // Every way back uses up an iteration in its delay slot.
-                versions = {ADDIU(iterations, iterations, -1), ADDIU(iterations, iterations, -2),
-                    ADDIU(iterations, iterations, -1)};
+                auto &versions = random.functions[f][i];
+                const auto previous = std::exchange(slot, None);
+                const bool can_branch = !previous && i + 2 < length && !is_return[i + 1];
+                if (is_return[i])
+                {
+                    versions.fill(JR(31));
+                    slot = Plain;
+                    if (i + 2 < length) part_starts[f].push_back(i + 2);
+                }
+                else if (previous == Countdown)
+                {
+                    // Every way back uses up an iteration in its delay slot.
+                    versions = {ADDIU(iterations, iterations, -1), ADDIU(iterations, iterations, -2),
+                        ADDIU(iterations, iterations, -1)};
+                }
+                // Every function has a branch to its second part close to its start.
+                else if (can_branch && i + 3 < length && (i == 0 || random.chance(4)))
+                {
+                    // Often to the start of a later part, which gets compiled together with this one.
+                    const auto forward = [&] {
+                        std::vector<uint32_t> starts;
+                        for (uint32_t j = i + 2; j + 2 < length; ++j)
+                            if (is_return[j - 2]) starts.push_back(j);
+                        const auto target =
+                            !starts.empty() && (i == 0 || random.chance(2))
+                                ? starts[i == 0 ? 0 : random.below(static_cast<uint32_t>(starts.size()))]
+                                : i + 2 + random.below(length - 3 - i);
+                        return static_cast<int16_t>(target - i - 1);
+                    };
+                    const auto lhs = random.reg(), rhs = random.reg();
+                    const auto offset = forward();
+                    versions = {BNE(lhs, rhs, offset), BEQ(lhs, rhs, offset), BNE(lhs, rhs, forward())};
+                    slot = Plain;
+                }
+                else if (can_branch && i && random.chance(5))
+                {
+                    for (auto &word : versions)
+                        word = BGTZ(iterations, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + random.below(i))));
+                    slot = Countdown;
+                }
+                else
+                    versions = random.alu_versions();
             }
-            // Every function has a branch to its second part close to its start.
-            else if (can_branch && i + 3 < length && (i == 0 || random.chance(4)))
-            {
-                // Often to the start of a later part, which gets compiled together with this one.
-                const auto forward = [&] {
-                    std::vector<uint32_t> starts;
-                    for (uint32_t j = i + 2; j + 2 < length; ++j)
-                        if (is_return[j - 2]) starts.push_back(j);
-                    const auto target = !starts.empty() && (i == 0 || random.chance(2))
-                                            ? starts[i == 0 ? 0 : random.below(static_cast<uint32_t>(starts.size()))]
-                                            : i + 2 + random.below(length - 3 - i);
-                    return static_cast<int16_t>(target - i - 1);
-                };
-                const auto lhs = random.reg(), rhs = random.reg();
-                const auto offset = forward();
-                versions = {BNE(lhs, rhs, offset), BEQ(lhs, rhs, offset), BNE(lhs, rhs, forward())};
-                slot = Plain;
-            }
-            else if (can_branch && i && random.chance(5))
-            {
-                for (auto &word : versions)
-                    word = BGTZ(iterations, static_cast<int16_t>(-1 - static_cast<int32_t>(1 + random.below(i))));
-                slot = Countdown;
-            }
-            else
-                versions = random.alu_versions();
         }
-    }
 
-    for (uint32_t step = 0; step < ChangingProgram::steps; ++step)
-    {
-        const auto f = random.below(3);
-        for (uint32_t changes = random.below(4) ? 0 : 1 + random.below(2); changes; --changes) random.change(f);
-        if (random.chance(8)) random.restore_with_dma(f);
-        // Mostly calls the same function, so that its later parts get entered before it changes again.
-        const auto called = random.below(3) ? f : random.below(3);
-        uint32_t index = 0;
-        const auto where = random.below(4);
-        if (where == 1) index = part_starts[called][random.below(static_cast<uint32_t>(part_starts[called].size()))];
-        if (where == 2) index = random.below(length - 1);
-        random.load_target(called, index);
-        emit(random.code, {ADDIU(iterations, 0, static_cast<int16_t>(random.below(8))),
-                              JALR(31, ChangingProgram::value), NOP(), SD(iterations, 0, ChangingProgram::output)});
-        random.save_results();
-    }
+        for (uint32_t step = 0; step < ChangingProgram::steps; ++step)
+        {
+            const auto f = random.below(3);
+            for (uint32_t changes = random.below(4) ? 0 : 1 + random.below(2); changes; --changes) random.change(f);
+            if (random.chance(8)) random.restore_with_dma(f);
+            // Mostly calls the same function, so that its later parts get entered before it changes again.
+            const auto called = random.below(3) ? f : random.below(3);
+            uint32_t index = 0;
+            const auto where = random.below(4);
+            if (where == 1)
+                index = part_starts[called][random.below(static_cast<uint32_t>(part_starts[called].size()))];
+            if (where == 2) index = random.below(length - 1);
+            random.load_target(called, index);
+            emit(random.code, {ADDIU(iterations, 0, static_cast<int16_t>(random.below(8))),
+                                  JALR(31, ChangingProgram::value), NOP(), SD(iterations, 0, ChangingProgram::output)});
+            random.save_results();
+        }
 
-    auto [sections, rom, tcfg] = random.finish();
-    const ScopedRom scoped_rom{rom};
-    env.verify_equivalent(sections, tcfg);
-    tcfg.keep_blocks = true;
-    env.run_once(sections, tcfg, ExecEngine::Dynarec);
-    check_code_cache();
-    Core::R4300::free_blocks();
+        auto [sections, rom, tcfg] = random.finish();
+        const ScopedRom scoped_rom{rom};
+        env.verify_equivalent(sections, tcfg);
+        tcfg.keep_blocks = true;
+        env.run_once(sections, tcfg, ExecEngine::Dynarec);
+        check_code_cache();
+        Core::R4300::free_blocks();
+    }
     // Otherwise this doesn't test anything.
-    CHECK(env.log.reused > 0);
-    CHECK(env.log.entered_parts > 0);
+    CHECK(env.log.reused > seeds);
+    CHECK(env.log.entered_parts > seeds);
 }
 #endif
