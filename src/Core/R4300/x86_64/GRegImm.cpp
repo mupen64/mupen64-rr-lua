@@ -16,10 +16,10 @@ namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
 
-void emit_branchlink()
+void emit_branchlink(const R4300::precomp_instr &instr)
 {
     const x86::Gp r31 = result_register(&R4300::g_state.reg[31]);
-    mov_reg64_imm32(r31, static_cast<int32_t>(g_recomp.dst->addr + 8));
+    mov_reg64_imm32(r31, static_cast<int32_t>(instr.addr + 8));
     commit_results();
 }
 } // namespace Core::Dynarec

@@ -18,21 +18,21 @@
 
 namespace Core::Dynarec
 {
-static void emit_trapping_add_imm(bool is_64bit);
+static void emit_trapping_add_imm(const R4300::precomp_instr &instr, bool is_64bit);
 
-static void emit_add_imm32()
+static void emit_add_imm32(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
-    const auto imm = g_recomp.dst->f.i.immediate;
-    const auto result = g_recomp.dst->f.i.rt;
+    const auto imm = instr.f.i.immediate;
+    const auto result = instr.f.i.rt;
     if (result == R4300::g_state.reg) return;
-    if (g_recomp.dst->f.i.rs == R4300::g_state.reg)
+    if (instr.f.i.rs == R4300::g_state.reg)
     {
         mov_reg64_imm32(result_register(result), imm);
         return;
     }
 
-    const auto rs = source_register(g_recomp.dst->f.i.rs);
+    const auto rs = source_register(instr.f.i.rs);
     const auto rt = result_register(result);
     if (!imm)
     {
@@ -46,21 +46,21 @@ static void emit_add_imm32()
     a.movsxd(rt, rt.r32());
 }
 
-void emit_addi()
+void emit_addi(const R4300::precomp_instr &instr)
 {
-    emit_trapping_add_imm(false);
+    emit_trapping_add_imm(instr, false);
 }
 
-void emit_addiu()
+void emit_addiu(const R4300::precomp_instr &instr)
 {
-    emit_add_imm32();
+    emit_add_imm32(instr);
 }
 
-static void emit_slt_imm(x86::CondCode condition)
+static void emit_slt_imm(const R4300::precomp_instr &instr, x86::CondCode condition)
 {
-    auto *rs = g_recomp.dst->f.i.rs;
-    const auto result = g_recomp.dst->f.i.rt;
-    const int32_t imm = g_recomp.dst->f.i.immediate;
+    auto *rs = instr.f.i.rs;
+    const auto result = instr.f.i.rt;
+    const int32_t imm = instr.f.i.immediate;
     if (rs == R4300::g_state.reg)
     {
         const bool less = condition == x86::CondCode::kSignedLT ? (0 < imm) : (0u < static_cast<uint32_t>(imm));
@@ -74,45 +74,45 @@ static void emit_slt_imm(x86::CondCode condition)
     set_reg32_cc(rt_reg, condition);
 }
 
-void emit_slti()
+void emit_slti(const R4300::precomp_instr &instr)
 {
-    emit_slt_imm(x86::CondCode::kSignedLT);
+    emit_slt_imm(instr, x86::CondCode::kSignedLT);
 }
 
-void emit_sltiu()
+void emit_sltiu(const R4300::precomp_instr &instr)
 {
-    emit_slt_imm(x86::CondCode::kUnsignedLT);
+    emit_slt_imm(instr, x86::CondCode::kUnsignedLT);
 }
 
-void emit_andi()
+void emit_andi(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
-    const auto result = g_recomp.dst->f.i.rt;
-    const auto imm = static_cast<uint16_t>(g_recomp.dst->f.i.immediate);
-    if (g_recomp.dst->f.i.rs == R4300::g_state.reg || !imm)
+    const auto result = instr.f.i.rt;
+    const auto imm = static_cast<uint16_t>(instr.f.i.immediate);
+    if (instr.f.i.rs == R4300::g_state.reg || !imm)
     {
         const auto rt = result_register(result);
         a.xor_(rt.r32(), rt.r32());
         return;
     }
 
-    const auto rs = source_register(g_recomp.dst->f.i.rs);
+    const auto rs = source_register(instr.f.i.rs);
     const auto rt = result_register(result);
     mov_reg32_reg32(rt, rs);
     a.and_(rt.r32(), static_cast<int32_t>(imm));
 }
 
-static void emit_add_imm64()
+static void emit_add_imm64(const R4300::precomp_instr &instr)
 {
-    const auto imm = g_recomp.dst->f.i.immediate;
-    const auto result = g_recomp.dst->f.i.rt;
-    if (g_recomp.dst->f.i.rs == R4300::g_state.reg)
+    const auto imm = instr.f.i.immediate;
+    const auto result = instr.f.i.rt;
+    if (instr.f.i.rs == R4300::g_state.reg)
     {
         mov_reg64_imm32(result_register(result), imm);
         return;
     }
 
-    const auto src = source_register(g_recomp.dst->f.i.rs);
+    const auto src = source_register(instr.f.i.rs);
     const auto rt = result_register(result);
     if (!imm)
         mov_reg64_reg64(rt, src);
@@ -122,10 +122,10 @@ static void emit_add_imm64()
         assembler().lea(rt, x86::ptr(src, imm, 0));
 }
 
-static void emit_bitwise_imm(uint16_t imm, asmjit::InstId instruction)
+static void emit_bitwise_imm(const R4300::precomp_instr &instr, uint16_t imm, asmjit::InstId instruction)
 {
-    auto *rs = g_recomp.dst->f.i.rs;
-    const auto result = g_recomp.dst->f.i.rt;
+    auto *rs = instr.f.i.rs;
+    const auto result = instr.f.i.rt;
     if (rs == R4300::g_state.reg)
     {
         mov_reg64_imm32(result_register(result), imm);
@@ -138,37 +138,38 @@ static void emit_bitwise_imm(uint16_t imm, asmjit::InstId instruction)
     if (imm) assembler().emit(instruction, rt, imm);
 }
 
-void emit_ori()
+void emit_ori(const R4300::precomp_instr &instr)
 {
-    emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), x86::Inst::kIdOr);
+    emit_bitwise_imm(instr, static_cast<uint16_t>(instr.f.i.immediate), x86::Inst::kIdOr);
 }
 
-void emit_xori()
+void emit_xori(const R4300::precomp_instr &instr)
 {
-    emit_bitwise_imm(static_cast<uint16_t>(g_recomp.dst->f.i.immediate), x86::Inst::kIdXor);
+    emit_bitwise_imm(instr, static_cast<uint16_t>(instr.f.i.immediate), x86::Inst::kIdXor);
 }
 
-void emit_lui()
+void emit_lui(const R4300::precomp_instr &instr)
 {
-    const auto rt = result_register(g_recomp.dst->f.i.rt);
-    mov_reg64_imm32(rt, static_cast<int32_t>(static_cast<uint32_t>(g_recomp.dst->f.i.immediate) << 16));
+    const auto rt = result_register(instr.f.i.rt);
+    mov_reg64_imm32(rt, static_cast<int32_t>(static_cast<uint32_t>(instr.f.i.immediate) << 16));
 }
 
-void emit_daddi()
+void emit_daddi(const R4300::precomp_instr &instr)
 {
-    emit_trapping_add_imm(true);
+    emit_trapping_add_imm(instr, true);
 }
 
-void emit_daddiu()
+void emit_daddiu(const R4300::precomp_instr &instr)
 {
-    emit_add_imm64();
+    emit_add_imm64(instr);
 }
 
 // Works in R10 so that the destination is still intact if the result overflows.
-static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand &right, bool is_64bit, int64_t *result)
+static void emit_trapping_alu(const R4300::precomp_instr &instr, asmjit::InstId instruction,
+    const asmjit::Operand &right, bool is_64bit, int64_t *result)
 {
     auto &a = assembler();
-    const auto left = source_register(g_recomp.dst->f.r.rs);
+    const auto left = source_register(instr.f.r.rs);
     const bool write_result = result != R4300::g_state.reg;
     const x86::Gp dst = write_result ? result_register(result) : x86::Gp();
     mov_reg64_reg64(x86::r10, left);
@@ -177,7 +178,7 @@ static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand 
     a.jo(overflow);
     {
         const SlowPath path{overflow};
-        emit_slow_path_call(reinterpret_cast<uintptr_t>(Exception::integer_overflow_exception));
+        emit_slow_path_call(instr, reinterpret_cast<uintptr_t>(Exception::integer_overflow_exception));
     }
     if (!write_result) return;
     if (is_64bit)
@@ -186,14 +187,14 @@ static void emit_trapping_alu(asmjit::InstId instruction, const asmjit::Operand 
         a.movsxd(dst, x86::r10d);
 }
 
-void emit_trapping_alu_reg(asmjit::InstId instruction, bool is_64bit)
+void emit_trapping_alu_reg(const R4300::precomp_instr &instr, asmjit::InstId instruction, bool is_64bit)
 {
-    const auto right = source_register(g_recomp.dst->f.r.rt);
-    emit_trapping_alu(instruction, is_64bit ? right : right.r32(), is_64bit, g_recomp.dst->f.r.rd);
+    const auto right = source_register(instr.f.r.rt);
+    emit_trapping_alu(instr, instruction, is_64bit ? right : right.r32(), is_64bit, instr.f.r.rd);
 }
 
-static void emit_trapping_add_imm(bool is_64bit)
+static void emit_trapping_add_imm(const R4300::precomp_instr &instr, bool is_64bit)
 {
-    emit_trapping_alu(x86::Inst::kIdAdd, asmjit::imm(g_recomp.dst->f.i.immediate), is_64bit, g_recomp.dst->f.i.rt);
+    emit_trapping_alu(instr, x86::Inst::kIdAdd, asmjit::imm(instr.f.i.immediate), is_64bit, instr.f.i.rt);
 }
 } // namespace Core::Dynarec

@@ -309,7 +309,7 @@ JumpDispatcher build_jump_dispatcher()
     return {code, code + after_interrupt, code + link_out, code + fallback, code + same_page};
 }
 
-void emit_dispatch_jump(bool check_interrupt)
+void emit_dispatch_jump(const R4300::precomp_instr &instr, bool check_interrupt)
 {
     auto &a = assembler();
     auto &dispatcher = g_codegeni.dispatcher;
@@ -317,7 +317,7 @@ void emit_dispatch_jump(bool check_interrupt)
     const auto *entry = check_interrupt ? dispatcher->immediate : dispatcher->after_interrupt;
     if (entry)
     {
-        a.mov(x86::r14d, static_cast<uint32_t>(g_recomp.dst->addr) + 4);
+        a.mov(x86::r14d, static_cast<uint32_t>(instr.addr) + 8);
         const auto continuation = code_label();
         a.lea(x86::r13, x86::ptr(continuation));
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(entry));
@@ -328,7 +328,7 @@ void emit_dispatch_jump(bool check_interrupt)
 
     if (check_interrupt) emit_dispatch_interrupt_check();
     a.mov(state_mem(&R4300::g_state.jump_to_address, 4), x86::ebx);
-    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr) + 4);
+    emit_set_pc(static_cast<uint32_t>(instr.addr) + 8);
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(R4300::jump_to_func));
     call_reg64(x86::rax);
 }
@@ -387,7 +387,7 @@ static void emit_shadow_return()
     a.jmp(check_memory);
 }
 
-void emit_register_jump(bool returns_via_ra)
+void emit_register_jump(const R4300::precomp_instr &instr, bool returns_via_ra)
 {
     auto &a = assembler();
     a.test(x86::bl, static_cast<uint8_t>(3));
@@ -418,16 +418,15 @@ void emit_register_jump(bool returns_via_ra)
     auto &dispatcher = g_codegeni.dispatcher;
     if (!dispatcher) dispatcher = build_jump_dispatcher();
     // The same goes for code in other pages, which can outlive the page that the block starts in.
-    if (g_recomp.dst_block->start != 0xa4000000 && g_recomp.dst->addr < g_recomp.dst_block->end &&
-        dispatcher->same_page)
+    if (g_fragment.block->start != 0xa4000000 && instr.addr + 4 < g_fragment.block->end && dispatcher->same_page)
     {
         mov_reg32_reg32(x86::rax, x86::rbx);
         a.shr(x86::eax, 12);
-        a.cmp(x86::eax, g_recomp.dst_block->start >> 12);
+        a.cmp(x86::eax, g_fragment.block->start >> 12);
         a.short_().jne(cross_page);
 
         // Same-page jumps use the originating block, whether it's outdated or not.
-        mov_m64_imm64(&g_codegeni.request.page, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
+        mov_m64_imm64(&g_codegeni.request.page, reinterpret_cast<uintptr_t>(g_fragment.block));
         mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(dispatcher->same_page));
         a.jmp(x86::rax);
     }
@@ -452,14 +451,14 @@ void emit_register_jump(bool returns_via_ra)
     }
     a.jmp(ic_miss);
     const SlowPath miss{ic_miss};
-    emit_dispatch_jump(false);
+    emit_dispatch_jump(instr, false);
 }
 
 std::optional<asmjit::Label> emit_shadow_push(uint32_t return_pc)
 {
     auto &a = assembler();
     // Only the caller's own block can link this continuation through its normal guest jump table.
-    if (!R4300::is_local_address(*g_recomp.dst_block, return_pc)) return {};
+    if (!R4300::is_local_address(*g_fragment.block, return_pc)) return {};
 
     const auto stub = code_label();
     const auto base = reinterpret_cast<uintptr_t>(g_codegeni.shadow_returns.data());

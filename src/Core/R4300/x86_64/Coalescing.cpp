@@ -187,7 +187,8 @@ static void emit_run_header(const asmjit::Label &label, uint32_t start_addr, uin
     a.embed(words, end_addr - start_addr);
 }
 
-void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const x86::Gp &base)
+void emit_fused_mem_check(
+    const R4300::precomp_instr &instr, const CodegenInternal::FusedMemRun &run, const x86::Gp &base)
 {
     auto &a = assembler();
     if (const auto offset =
@@ -218,7 +219,7 @@ void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const x86::Gp
         a.jbe(path.continuation());
         bind(interpret);
         write_back_registers_for_call();
-        emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+        emit_set_pc(static_cast<uint32_t>(instr.addr));
         const auto header = code_label();
         emit_interpret_run(header);
         emit_run_header(header, run.start_addr, run.end_addr);

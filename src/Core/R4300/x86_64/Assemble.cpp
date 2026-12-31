@@ -78,9 +78,9 @@ static void emit_cop1_usable_test()
         static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
 }
 
-void emit_fin_block()
+void emit_fin_block(const R4300::precomp_instr &instr)
 {
-    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+    emit_set_pc(static_cast<uint32_t>(instr.addr));
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(enter_next_block));
     call_reg64(x86::rax);
     assembler().ud2();

@@ -19,7 +19,7 @@
 
 namespace Core::Dynarec
 {
-void emit_debug()
+void emit_debug(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
     // flush_registers();
@@ -32,8 +32,8 @@ void emit_debug()
     a.mov(state_mem(&g_codegeni.esi, 8), x86::rsi);
     a.mov(state_mem(&g_codegeni.edi, 8), x86::rdi);
 
-    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
-    a.mov(state_mem(&R4300::g_state.vr_op, 4), (uintptr_t)(g_recomp.src));
+    emit_set_pc(static_cast<uint32_t>(instr.addr));
+    a.mov(state_mem(&R4300::g_state.vr_op, 4), (uintptr_t)(instr.src));
     mov_reg64_imm64(x86::rax, (uintptr_t)debug);
     call_reg64(x86::rax);
 
@@ -48,18 +48,18 @@ void emit_debug()
 }
 
 // Tells the helpers which instruction to interpret.
-void emit_prepare_interpreter_call(uintptr_t handler)
+void emit_prepare_interpreter_call(const R4300::precomp_instr &instr, uintptr_t handler)
 {
-    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
-    assembler().mov(state_mem(&g_state.runtime.interpreter_call.word, 4), g_recomp.src);
+    emit_set_pc(static_cast<uint32_t>(instr.addr));
+    assembler().mov(state_mem(&g_state.runtime.interpreter_call.word, 4), instr.src);
     mov_m64_imm64(&g_state.runtime.interpreter_call.handler, handler);
 }
 
-void emit_interpreter_call(uintptr_t handler, int32_t jump)
+void emit_interpreter_call(const R4300::precomp_instr &instr, uintptr_t handler, int32_t jump)
 {
     flush_registers();
-    emit_prepare_interpreter_call(handler);
-    if (jump) mov_m64_imm64(&g_state.runtime.block, reinterpret_cast<uintptr_t>(g_recomp.dst_block));
+    emit_prepare_interpreter_call(instr, handler);
+    if (jump) mov_m64_imm64(&g_state.runtime.block, reinterpret_cast<uintptr_t>(g_fragment.block));
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(jump ? run_interpreted_branch : run_interpreter_call));
     call_reg64(x86::rax);
     if (jump) assembler().ud2();
@@ -80,16 +80,16 @@ void emit_update_count(uint32_t addr)
     emit_count_from(x86::eax);
 }
 
-void emit_ni()
+void emit_ni(const R4300::precomp_instr &)
 {
 }
 
-void emit_reserved()
+void emit_reserved(const R4300::precomp_instr &instr)
 {
-    emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::RESERVED), 0);
+    emit_interpreter_call(instr, reinterpret_cast<uintptr_t>(R4300::RESERVED), 0);
 }
 
-void emit_nop()
+void emit_nop(const R4300::precomp_instr &)
 {
 }
 
@@ -132,18 +132,18 @@ void emit_jump_cop1_unusable()
     a.ud2();
 }
 
-void emit_slow_path_call(uintptr_t function)
+void emit_slow_path_call(const R4300::precomp_instr &instr, uintptr_t function)
 {
     write_back_registers_for_call();
     emit_call_sync_before();
-    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+    emit_set_pc(static_cast<uint32_t>(instr.addr));
     mov_reg64_imm64(x86::rax, function);
     call_reg64(x86::rax);
     reload_registers_after_call();
     emit_call_sync_after();
 }
 
-void emit_check_cop1_unusable()
+void emit_check_cop1_unusable(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
     if (current_registers().cop1_checked) return;
@@ -159,10 +159,10 @@ void emit_check_cop1_unusable()
     a.je(slow);
     const SlowPath path{slow};
 
-    emit_slow_path_call(reinterpret_cast<uintptr_t>(R4300::raise_cop1_unusable));
+    emit_slow_path_call(instr, reinterpret_cast<uintptr_t>(R4300::raise_cop1_unusable));
 }
 
-void emit_cache()
+void emit_cache(const R4300::precomp_instr &)
 {
 }
 } // namespace Core::Dynarec
