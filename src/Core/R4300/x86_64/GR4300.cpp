@@ -1233,10 +1233,40 @@ static void emit_shadow_return()
     a.short_().jne(miss);
     a.cmp(state_mem(&R4300::g_state.skip_jump, 4), 0);
     a.short_().jne(miss);
+
+    // Outdated code can still make calls, but those have to return to the current code.
+    const auto is_invalid = [&] {
+        return indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.invalid_code), x86::r10, 1);
+    };
+    const auto mapped = code_label();
+    const auto check_memory = code_label();
+    const auto hit = code_label();
+    a.mov(x86::r10d, x86::ebx);
+    a.shr(x86::r10d, 12);
+    a.cmp(is_invalid(), 0);
+    a.short_().jne(miss);
+    a.lea(x86::r11d, x86::ptr(x86::rbx, INT32_MIN));
+    a.cmp(x86::r11d, 0x40000000);
+    a.jae(mapped);
+    bind(check_memory);
+    // The same memory can also have been changed through KSEG0 or KSEG1.
+    a.cmp(is_invalid(), 0);
+    a.short_().jne(miss);
+    a.xor_(x86::r10d, 0x20000);
+    a.cmp(is_invalid(), 0);
+    a.short_().jne(miss);
+    bind(hit);
     a.mov(state_mem(&g_codegeni.shadow_return_top, 4), x86::eax);
     a.jmp(indexed_mem(
         reinterpret_cast<uintptr_t>(g_codegeni.shadow_returns.data()) + offsetof(ShadowReturn, stub), x86::rax, 8));
     bind(miss);
+
+    const SlowPath path{mapped};
+    a.mov(x86::r10d, indexed_mem(reinterpret_cast<uintptr_t>(R4300::g_state.tlb_lut_r), x86::r10, 4, 2));
+    a.shr(x86::r10d, 12);
+    // Unmapping a page invalidates it, so this one is part of the fixed mapping to the ROM.
+    a.je(hit);
+    a.jmp(check_memory);
 }
 
 void emit_register_jump(bool returns_via_ra)

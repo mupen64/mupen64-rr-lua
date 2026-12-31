@@ -6785,4 +6785,105 @@ TEST_CASE("x64 dynarec notices when mapped code changes itself through its mappi
     CoreTestEnv::check_snapshots(
         env.run_once(programs, tcfg, ExecEngine::Dynarec), env.run_once(programs, tcfg, ExecEngine::PureInterp), false);
 }
+
+TEST_CASE("x64 dynarec returns from calls to the current code", "[dynarec][smc]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80002000u;
+    constexpr uint32_t leaf = 0x80003000u;
+    // The loop changes an instruction of its own page, and then calls into another one.
+    const std::vector<uint32_t> code = {
+        OR(25, 31, 0),
+        ADDIU(16, 0, 6),
+        // loop:
+        ADDIU(8, 8, 1), // gets replaced
+        SW(9, 0, 17),
+        JAL_OP(leaf),
+        ADDIU(9, 9, 1), // Changes the immediate of the next replacement.
+        ADDIU(16, 16, -1),
+        BGTZ(16, -6),
+        NOP(),
+        JR(25),
+        NOP(),
+    };
+    std::vector<uint32_t> entry;
+    load_constant(entry, 17, function + 2 * 4);
+    load_constant(entry, 9, code[2] + 0x100);
+    entry.insert(entry.end(), {JAL_OP(function), NOP()});
+    append_halt(entry, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, entry}, {function, code}, {leaf, {JR(31), ADDIU(12, 12, 1)}}});
+}
+
+TEST_CASE("x64 dynarec returns to the current code through all aliases of its page", "[dynarec][smc][tlb]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t page = 0x00002000u;
+    constexpr uint32_t leaf = 0x00001000u; // In the next page.
+    constexpr uint32_t mapped = 0x00400000u;
+    const uint32_t function = GENERATE(0x80000000u, 0xA0000000u, 0x00400000u) + page;
+    const uint32_t stored_to = GENERATE(0x80000000u, 0xA0000000u, 0x00400000u) + page;
+    // The leaf can also be what changes the code.
+    const bool leaf_stores = GENERATE(false, true);
+    CAPTURE(function, stored_to, leaf_stores);
+    const uint32_t store = SW(9, 0, 17);
+    const uint32_t changed = leaf_stores ? 6 : 2;
+    const std::vector<uint32_t> code = {
+        OR(25, 31, 0),
+        ADDIU(16, 0, 6),
+        // loop:
+        ADDIU(8, 8, 1), // gets replaced
+        leaf_stores ? NOP() : store,
+        JAL_OP(function + leaf),
+        ADDIU(9, 9, 1),
+        ADDIU(10, 10, 1), // gets replaced if the leaf stores
+        ADDIU(16, 16, -1),
+        BGTZ(16, -7),
+        NOP(),
+        JR(25),
+        NOP(),
+    };
+    std::vector<uint32_t> entry;
+    load_constant(entry, 17, stored_to + changed * 4);
+    load_constant(entry, 9, code[changed] + 0x100);
+    load_constant(entry, 19, function);
+    entry.insert(entry.end(), {JALR(31, 19), NOP()});
+    append_halt(entry, kEntryAddr);
+    const std::vector<ProgramPlacement> sections = {{kEntryAddr, entry}, {0x80000000u + page, code},
+        {0x80000000u + page + leaf, {leaf_stores ? store : NOP(), JR(31), ADDIU(12, 12, 1)}}};
+
+    DynarecTestConfig tcfg;
+    tcfg.prepare = [] { Core::TLB::map_tlb_pages(mapped + page, mapped + page + 0x1FFF, page, true); };
+    const auto pure = env.run_once(sections, tcfg, ExecEngine::PureInterp);
+    const auto dynarec = env.run_once(sections, tcfg, ExecEngine::Dynarec);
+    CoreTestEnv::check_snapshots(dynarec, pure, true);
+}
+
+TEST_CASE("x64 dynarec returns to the page that is mapped by then", "[dynarec][smc][tlb]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t TLBWI = 0x42000002;
+    constexpr uint32_t mapped = 0x00400000u;
+    constexpr uint32_t leaf = 0x00402000u;
+    const auto function = [](int16_t added) -> std::vector<uint32_t> {
+        return {OR(25, 31, 0), JAL_OP(leaf), NOP(), ADDIU(8, 8, added), JR(25), NOP()};
+    };
+    // Swaps the page that the calls come from.
+    const std::vector<uint32_t> remap = {XOR(9, 9, 10), MTC0(9, 2), TLBWI, NOP(), JR(31), NOP()};
+    std::vector<uint32_t> entry = {LUI(11, 0x0040), MTC0(11, 10), MTC0(0, 5), MTC0(0, 0), ADDIU(12, 0, 1), MTC0(12, 3)};
+    load_constant(entry, 9, (0x20 << 6) | 7);
+    load_constant(entry, 10, (0x20 ^ 0x21) << 6);
+    load_constant(entry, 18, mapped);
+    entry.insert(entry.end(), {MTC0(9, 2), TLBWI, NOP()});
+    for (int i = 0; i < 6; ++i) entry.insert(entry.end(), {JALR(31, 18), NOP()});
+    append_halt(entry, kEntryAddr);
+    DynarecTestConfig tcfg;
+    tcfg.prepare = [] { Core::TLB::map_tlb_pages(leaf, leaf + 0xFFF, 0x00022000, true); };
+    const std::vector<ProgramPlacement> sections = {
+        {kEntryAddr, entry}, {0x80020000u, function(1)}, {0x80021000u, function(0x100)}, {0x80022000u, remap}};
+    const auto pure = env.run_once(sections, tcfg, ExecEngine::PureInterp);
+    const auto dynarec = env.run_once(sections, tcfg, ExecEngine::Dynarec);
+    CHECK(pure.reg[8] == 0x303);
+    CoreTestEnv::check_snapshots(dynarec, pure, true);
+}
+
 #endif
