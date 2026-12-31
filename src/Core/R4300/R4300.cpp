@@ -36,6 +36,7 @@
 #include <Core.hpp>
 
 #include <Memory/Memory.hpp>
+#include <Memory/SaveFile.hpp>
 #include <Memory/Savestates.hpp>
 #include <R4300/Dynarec.hpp>
 #include <R4300/Exception.hpp>
@@ -790,13 +791,11 @@ void clear_save_data()
 
     {
         memset(g_state.sram, 0, sizeof(g_state.sram));
-        fseek(g_state.sram_file, 0, SEEK_SET);
-        fwrite(g_state.sram, 1, 0x8000, g_state.sram_file);
+        Memory::write_save_file(g_state.sram_file, g_state.sram, 0x8000);
     }
     {
         memset(g_state.eeprom, 0, sizeof(g_state.eeprom));
-        fseek(g_state.eeprom_file, 0, SEEK_SET);
-        fwrite(g_state.eeprom, 1, 0x800, g_state.eeprom_file);
+        Memory::write_save_file(g_state.eeprom_file, g_state.eeprom, 0x800);
     }
     {
         fseek(g_state.mpak_file, 0, SEEK_SET);

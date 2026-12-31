@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "Memory.hpp"
+#include "SaveFile.hpp"
 #include <Core.hpp>
 #include <R4300/R4300.hpp>
 #include <format>
@@ -98,15 +99,13 @@ void command(uint32_t command)
         case ERASE_MODE: {
             if (R4300::g_state.flashram_state.erase_offset > sizeof(R4300::g_state.flashram) - 128) break;
 
-            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-            fread(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
+            Memory::read_save_file(R4300::g_state.sram_file, R4300::g_state.flashram, 0x20000);
 
             for (int32_t i = R4300::g_state.flashram_state.erase_offset;
-                i < (R4300::g_state.flashram_state.erase_offset + 128); i++)
+                 i < (R4300::g_state.flashram_state.erase_offset + 128); i++)
                 R4300::g_state.flashram[i ^ Memory::S8] = 0xff;
 
-            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-            fwrite(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
+            Memory::write_save_file(R4300::g_state.sram_file, R4300::g_state.flashram, 0x20000);
         }
         break;
         case WRITE_MODE: {
@@ -114,16 +113,14 @@ void command(uint32_t command)
                 R4300::g_state.flashram_state.write_pointer > sizeof(R4300::g_state.rdram) - 128)
                 break;
 
-            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-            fread(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
+            Memory::read_save_file(R4300::g_state.sram_file, R4300::g_state.flashram, 0x20000);
 
             for (int32_t i = 0; i < 128; i++)
                 R4300::g_state.flashram[(R4300::g_state.flashram_state.erase_offset + i) ^ Memory::S8] =
                     ((unsigned char *)
                             R4300::g_state.rdram)[(R4300::g_state.flashram_state.write_pointer + i) ^ Memory::S8];
 
-            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-            fwrite(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.sram_file);
+            Memory::write_save_file(R4300::g_state.sram_file, R4300::g_state.flashram, 0x20000);
         }
         break;
         case STATUS_MODE:
@@ -174,8 +171,7 @@ void dma_read()
                 ? std::min(length, (uint32_t)sizeof(R4300::g_state.rdram) - R4300::g_state.pi_register.pi_dram_addr_reg)
                 : 0;
 
-        fseek(R4300::g_state.fram_file, 0, SEEK_SET);
-        fread(R4300::g_state.flashram, 1, 0x20000, R4300::g_state.fram_file);
+        Memory::read_save_file(R4300::g_state.fram_file, R4300::g_state.flashram, 0x20000);
 
         for (uint32_t i = 0; i < length; i++)
             ((unsigned char *)R4300::g_state.rdram)[(R4300::g_state.pi_register.pi_dram_addr_reg + i) ^ Memory::S8] =
