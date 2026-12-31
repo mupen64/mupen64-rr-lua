@@ -114,6 +114,8 @@ struct InstructionPlan
 
     // The result, if the optimizer already knows it. The instruction then doesn't read any registers.
     std::optional<int64_t> constant;
+    // The value of a load's or store's base register, if the optimizer already knows it.
+    std::optional<uint32_t> known_base;
     // Whether the instruction doesn't do anything that can be observed.
     bool removed{};
     // Whether this or a later instruction relies on constants from earlier ones. Entering the fragment here then needs

@@ -675,9 +675,26 @@ static void emit_find_mapped_call(const x86::Gp &base, int32_t disp, uint32_t al
     call_shared_helper(is_store ? &helpers.find_mapped_write : &helpers.find_mapped_read);
 }
 
+// Gets the RDRAM offset of an address, which is `disp` behind the base register, if the latter is known at compile
+// time. Only addresses in KSEG0 count, with more than `size` bytes of RDRAM behind them and aligned to `align_mask`.
+static std::optional<uint32_t> known_rdram_offset(int32_t disp, uint32_t size, uint32_t align_mask)
+{
+    const auto base = known_base();
+    if (!base) return {};
+    const uint32_t offset = *base + static_cast<uint32_t>(disp) - 0x80000000u;
+    if (offset >= sizeof(R4300::g_state.rdram) - size || (offset & align_mask)) return {};
+    return offset;
+}
+
 static void emit_fused_mem_check(const CodegenInternal::FusedMemRun &run, const x86::Gp &base)
 {
     auto &a = assembler();
+    if (const auto offset =
+            known_rdram_offset(run.min_disp, static_cast<uint32_t>(run.span), static_cast<uint32_t>(run.alignment - 1)))
+    {
+        a.mov(x86::r9d, *offset);
+        return;
+    }
     const int32_t adjusted_min = static_cast<int32_t>(static_cast<uint32_t>(run.min_disp) - 0x80000000u);
     a.lea(x86::r9d, x86::ptr(base, adjusted_min));
     a.cmp(x86::r9d, static_cast<int32_t>(sizeof(R4300::g_state.rdram)) - run.span);
@@ -2468,6 +2485,17 @@ static void emit_memory_check(const MemoryAccess &access, const asmjit::Label &s
 // can jump to the continuation of the slow path that it gets.
 static void emit_rdram_access(const MemoryAccess &access, const auto &emit_direct, const auto &emit_other)
 {
+    const uint32_t align_mask = alignment_mask_for(access.size);
+    // With fast memory, those never leave the direct path.
+    if (R4300::g_state.fast_memory)
+    {
+        if (const auto offset = known_rdram_offset(access.disp, align_mask, align_mask))
+        {
+            assembler().mov(x86::r9d, *offset);
+            emit_direct();
+            return;
+        }
+    }
     const auto slow = code_label();
     const auto direct = code_label();
     emit_memory_check(access, slow);
