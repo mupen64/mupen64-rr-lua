@@ -89,6 +89,7 @@ add_library(Mupen64RR_Core STATIC
     "R4300/Disasm.cpp"
     "R4300/Exception.cpp"
     "R4300/Interrupt.cpp"
+    "R4300/LoadStore.cpp"
     "R4300/R4300.cpp"
     "R4300/Rom.cpp"
     "R4300/Special.cpp"
