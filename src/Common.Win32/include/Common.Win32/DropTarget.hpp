@@ -7,6 +7,7 @@
 #pragma once
 
 #include <Common.Win32/Common.hpp>
+#include <Common.Win32/WinUtils.hpp>
 #include <WinDarkMode.h>
 #include <ole2.h>
 #include <algorithm>
@@ -108,8 +109,8 @@ class Target final : public IDropTarget
         const bool resized =
             previous.right - previous.left != client.right || previous.bottom - previous.top != client.bottom;
         if (!show && !resized && previous.left == origin.x && previous.top == origin.y) return;
-        SetWindowPos(overlay, HWND_TOP, origin.x, origin.y, client.right, client.bottom,
-            SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_NOZORDER));
+        SetWindowPos(overlay, get_insert_after_for_owned_popup(overlay), origin.x, origin.y, client.right,
+            client.bottom, SWP_NOACTIVATE | SWP_NOOWNERZORDER | (show ? SWP_SHOWWINDOW : SWP_NOZORDER));
         if (show || resized) InvalidateRect(overlay, nullptr, FALSE);
     }
 

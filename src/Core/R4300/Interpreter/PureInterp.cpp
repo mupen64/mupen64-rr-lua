@@ -739,6 +739,12 @@ template <typename Float> void compare_op(uint32_t op)
         }
         // COMPAT: On hardware, signaling comparisons of unordered operands raise an exception. They fail here instead.
         condition = (op & accept_unordered) && !(op & signaling);
+        // COMPAT: The legacy dynarec treated C.EQ.S with a NaN as true, so movies recorded with it need the same here.
+        if constexpr (std::is_same_v<Float, float>)
+        {
+            constexpr uint32_t relation_mask = accept_unordered | accept_equal | accept_less | signaling;
+            if ((op & relation_mask) == accept_equal) condition = !R4300::is_ceqs_accurate();
+        }
     }
     else
     {
