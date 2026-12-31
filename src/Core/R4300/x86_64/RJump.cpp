@@ -17,9 +17,11 @@
 #endif
 
 #include <Core.hpp>
+#include <Memory/TLB.hpp>
 #include <R4300/R4300.hpp>
 #include <R4300/Dynarec.hpp>
 #include <R4300/Dynarec/AsmJitErrorHandler.hpp>
+#include <R4300/Dynarec/CodeCache.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #include <R4300/x86_64/Assemble.hpp>
 #include <R4300/x86_64/PerfMap.hpp>
@@ -33,18 +35,22 @@ namespace x86 = asmjit::x86;
 
 namespace
 {
-// Both the code and the entry points of the block can still move before resuming.
 struct ResumeTarget
 {
-    const R4300::precomp_block *block;
+    R4300::precomp_block *block;
     uint32_t index;
 };
-static_assert(offsetof(ResumeTarget, index) == 8);
 
 struct RJumpInternal
 {
+    // Helpers return through this after resume_at() has set the target.
     unsigned char *jump_thunk{};
-    volatile ResumeTarget resume_target{};
+    // Enters the code at the target.
+    unsigned char *enter_thunk{};
+    // Continues with the code that the target has turned out to have.
+    unsigned char *code_thunk{};
+    ResumeTarget resume_target{};
+    const unsigned char *resume_code{};
     void (*enter)(void (*code)()){};
 
 #ifdef _WIN32
@@ -60,24 +66,52 @@ struct RJumpInternal
 RJumpInternal g_rjumpi;
 } // namespace
 
-void resume_at(const R4300::precomp_block &block, uint32_t index)
+void resume_at(R4300::precomp_block &block, uint32_t index)
 {
     g_state.runtime.run = nullptr;
     g_state.runtime.block = nullptr;
-    // An invalidated block has a stub for every instruction that isn't compiled, which looks up the address again.
-    g_rjumpi.resume_target.block = &block;
-    g_rjumpi.resume_target.index = index;
+    g_rjumpi.resume_target = {&block, index};
     *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.jump_thunk);
 }
 
 void jump()
 {
     const auto addr = static_cast<uint32_t>(R4300::g_state.PC->addr);
-    const auto *block = R4300::g_state.blocks[addr >> 12];
-    if (block && block->code)
+    auto *block = R4300::g_state.blocks[addr >> 12];
+    if (block)
         resume_at(*block, (addr & 0xFFF) / 4);
     else
         // This comes back here once the block exists.
+        R4300::jump_to(addr);
+}
+
+// Finds the code for the target. This happens as late as possible, since code can be invalidated or expire after
+// resume_at().
+static void enter_target()
+{
+    auto &block = *g_rjumpi.resume_target.block;
+    const auto index = g_rjumpi.resume_target.index;
+    const auto addr = static_cast<uint32_t>(block.start) + index * 4;
+    const auto *code = find_code(block, addr);
+    // Instructions that only have lost their code don't get interpreted again.
+    if (!code && block.compiled[index] && !R4300::g_state.invalid_code[block.start >> 12])
+    {
+        // Otherwise the exception has set another target.
+        if (!restore_fragment(block, static_cast<int32_t>(index))) return;
+        code = find_code(block, addr);
+    }
+
+    if (code)
+    {
+        g_rjumpi.resume_code = code;
+        *g_state.runtime.return_address = reinterpret_cast<uintptr_t>(g_rjumpi.code_thunk);
+        return;
+    }
+
+    current_instruction().addr = addr;
+    if (index < R4300::page_slots)
+        enter_not_compiled();
+    else
         R4300::jump_to(addr);
 }
 
@@ -133,19 +167,27 @@ static void emit_enter(x86::Assembler &a)
     a.ret();
 }
 
-/// Emits the thunk that helpers return through after jump() has filled RJumpInternal::resume_target.
-/// Drops the caller's saved R11 and enters the block at the instruction with that index.
-static void emit_jump_thunk(x86::Assembler &a)
+/// Emits the thunks between helpers and compiled code. They expect the stack to be the one of compiled code, apart from
+/// the saved R11 that helpers return to.
+static void emit_thunks(x86::Assembler &a, size_t &enter_offset, size_t &code_offset)
 {
+    // Drops the caller's saved R11.
     a.add(x86::rsp, 8);
-    a.mov(x86::r11, reinterpret_cast<uintptr_t>(&g_rjumpi.resume_target));
-    a.mov(x86::r10d, x86::dword_ptr(x86::r11, offsetof(ResumeTarget, index)));
-    a.mov(x86::r11, x86::qword_ptr(x86::r11, offsetof(ResumeTarget, block)));
-    a.shl(x86::r10, 2);
-    a.add(x86::r10, x86::qword_ptr(x86::r11, offsetof(R4300::precomp_block, entry_points)));
-    a.mov(x86::r10d, x86::dword_ptr(x86::r10));
-    a.add(x86::r10, x86::qword_ptr(x86::r11, offsetof(R4300::precomp_block, code)));
-    a.jmp(x86::r10);
+
+    // Calls enter_target() the same way that compiled code calls helpers.
+    enter_offset = a.offset();
+    a.push(x86::r11);
+    a.lea(x86::rcx, x86::ptr(x86::rsp, -8));
+    a.mov(x86::rax, reinterpret_cast<uintptr_t>(&g_state.runtime.return_address));
+    a.mov(x86::qword_ptr(x86::rax), x86::rcx);
+    a.mov(x86::rax, reinterpret_cast<uintptr_t>(enter_target));
+    a.call(x86::rax);
+    a.ud2();
+
+    code_offset = a.offset();
+    a.add(x86::rsp, 8);
+    a.mov(x86::rax, reinterpret_cast<uintptr_t>(&g_rjumpi.resume_code));
+    a.jmp(x86::qword_ptr(x86::rax));
 }
 
 static void build_enter()
@@ -155,7 +197,9 @@ static void build_enter()
     init_code_holder(code, a, asmjit::Arch::kX64);
     emit_enter(a);
     const auto thunk_offset = a.offset();
-    emit_jump_thunk(a);
+    size_t enter_offset{};
+    size_t code_offset{};
+    emit_thunks(a, enter_offset, code_offset);
     const auto size = a.offset();
 
     auto *buffer = static_cast<unsigned char *>(Alloc::malloc_exec(size));
@@ -167,6 +211,8 @@ static void build_enter()
     std::memcpy(buffer, a.buffer_data(), size);
     g_rjumpi.enter = reinterpret_cast<void (*)(void (*)())>(buffer);
     g_rjumpi.jump_thunk = buffer + thunk_offset;
+    g_rjumpi.enter_thunk = buffer + enter_offset;
+    g_rjumpi.code_thunk = buffer + code_offset;
 
     if (perf_map_enabled())
     {
@@ -181,14 +227,14 @@ void start()
     // Can still be set if the last run has been stopped while interpreting.
     g_state.runtime.run = nullptr;
     g_state.runtime.block = nullptr;
+    g_state.runtime.fixed_mapping_start = TLB::has_fixed_mapping() ? TLB::fixed_mapping_start : UINT32_MAX;
     const auto addr = static_cast<uint32_t>(current_instruction().addr);
-    const auto &block = *R4300::g_state.blocks[addr >> 12];
-    const auto code = reinterpret_cast<void (*)()>(block.code + block.entry_points[(addr & 0xFFF) / 4]);
+    g_rjumpi.resume_target = {R4300::g_state.blocks[addr >> 12], (addr & 0xFFF) / 4};
     R4300::g_state.core_executing = true;
     g_params->callbacks.core_executing_changed(R4300::g_state.core_executing);
 
     g_rjumpi.stopped = false;
-    invalidate_jump_cache();
+    invalidate_jump_table();
 
     if (!g_rjumpi.enter) build_enter();
 
@@ -200,7 +246,7 @@ void start()
     if (setjmp(g_rjumpi.context) == 0)
 #endif
     {
-        g_rjumpi.enter(code);
+        g_rjumpi.enter(reinterpret_cast<void (*)()>(g_rjumpi.enter_thunk));
     }
 }
 

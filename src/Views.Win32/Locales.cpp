@@ -72,6 +72,7 @@ void register_app_actions()
     add_name(AppActions::START_MOVIE_PLAYBACK_DIRECT, "Start Movie Playback...");
     add_name(AppActions::START_MOVIE_PLAYBACK, "Start Movie Playback");
     add_name(AppActions::CONTINUE_MOVIE_RECORDING, "Continue Movie Recording");
+    add_name(AppActions::BRANCH_MOVIE, "Branch Movie");
     add_name(AppActions::STOP_MOVIE, "Stop Movie");
     add_name(AppActions::CREATE_MOVIE_BACKUP, "Create Movie Backup");
     add_name(AppActions::RECENT_MOVIES, "Recent Movies");

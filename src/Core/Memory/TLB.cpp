@@ -36,16 +36,32 @@ void map_tlb_pages(uint32_t start, uint32_t end, uint32_t physical, bool writabl
     }
 }
 
+// golden eye hack (it uses TLB a lot)
+static uint32_t find_fixed_mapping()
+{
+    switch (R4300::g_state.rom.header.CRC1)
+    {
+    case std::byteswap(0xDCBC50D1): // US
+        return 0xb0034b30;
+    case std::byteswap(0x0414CA61): // E
+        return 0xb00329f0;
+    case std::byteswap(0xA24F4CF1): // J
+        return 0xb0034b70;
+    default:
+        return 0;
+    }
+}
+
+bool has_fixed_mapping()
+{
+    return find_fixed_mapping() != 0;
+}
+
 uint32_t virtual_to_physical_address(uint32_t addresse, int32_t w)
 {
-    if (addresse >= 0x7f000000 && addresse < 0x80000000) // golden eye hack (it uses TLB a lot)
+    if (addresse >= fixed_mapping_start && addresse < 0x80000000)
     {
-        if (R4300::g_state.rom.header.CRC1 == std::byteswap(0xDCBC50D1)) // US
-            return 0xb0034b30 + (addresse & 0xFFFFFF);
-        if (R4300::g_state.rom.header.CRC1 == std::byteswap(0x0414CA61)) // E
-            return 0xb00329f0 + (addresse & 0xFFFFFF);
-        if (R4300::g_state.rom.header.CRC1 == std::byteswap(0xA24F4CF1)) // J
-            return 0xb0034b70 + (addresse & 0xFFFFFF);
+        if (const uint32_t start = find_fixed_mapping()) return start + (addresse & 0xFFFFFF);
     }
     if (w == 1)
     {

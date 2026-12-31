@@ -13,9 +13,6 @@
 #include <format>
 #include <mutex>
 #include <string>
-#include <unordered_map>
-#include <utility>
-#include <vector>
 
 #ifndef _WIN32
 #include <unistd.h>
@@ -25,19 +22,11 @@ namespace Core::Dynarec
 {
 namespace
 {
-struct TrackedEntry
-{
-    size_t offset;
-    size_t size;
-    std::string name;
-};
-
 struct PerfMapWriter
 {
     std::mutex mutex;
     std::FILE *file{};
     bool enabled{};
-    std::unordered_map<uintptr_t, std::vector<TrackedEntry>> tracked;
 
     PerfMapWriter()
     {
@@ -108,36 +97,6 @@ void perf_map_record(const void *addr, size_t size, std::string_view name)
 
     const std::scoped_lock lock(w.mutex);
     w.write_entry(reinterpret_cast<uintptr_t>(addr), size, name);
-}
-
-void perf_map_record_in_buffer(const void *base, size_t offset, size_t size, std::string_view name)
-{
-    auto &w = writer();
-    if (!w.enabled || !base || size == 0) return;
-
-    const auto base_addr = reinterpret_cast<uintptr_t>(base);
-    const std::scoped_lock lock(w.mutex);
-    if (offset == 0) w.tracked[base_addr].clear();
-    w.tracked[base_addr].push_back({offset, size, std::string{name}});
-    w.write_entry(base_addr + offset, size, name);
-}
-
-void perf_map_relocate(const void *old_base, const void *new_base)
-{
-    auto &w = writer();
-    if (!w.enabled || !old_base || !new_base || old_base == new_base) return;
-
-    const auto old_addr = reinterpret_cast<uintptr_t>(old_base);
-    const auto new_addr = reinterpret_cast<uintptr_t>(new_base);
-    const std::scoped_lock lock(w.mutex);
-    auto it = w.tracked.find(old_addr);
-    if (it == w.tracked.end()) return;
-
-    auto entries = std::move(it->second);
-    w.tracked.erase(it);
-    for (const auto &entry : entries) w.write_entry(new_addr + entry.offset, entry.size, entry.name);
-    w.tracked[new_addr] = std::move(entries);
-    std::fflush(w.file);
 }
 
 void perf_map_flush()

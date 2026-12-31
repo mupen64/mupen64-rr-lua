@@ -92,6 +92,8 @@ CoreResult read_movie_inputs(std::filesystem::path path, std::vector<CoreButtons
 CoreResult start_playback(std::filesystem::path path);
 CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string author, std::string description);
 CoreResult continue_recording();
+std::filesystem::path get_branch_path(const std::filesystem::path &movie_path);
+CoreResult branch_movie();
 CoreResult replace_author_info(
     const std::filesystem::path &path, std::optional<std::string> author, std::optional<std::string> description);
 CoreVCRSeekInfo get_seek_info();

@@ -119,6 +119,36 @@ std::vector<bool> find_branch_targets(const Fragment &fragment)
     }
     return targets;
 }
+
+bool is_memory_access(R4300::InstructionOpcode opcode)
+{
+    using enum R4300::InstructionOpcode;
+    switch (opcode)
+    {
+    case LB:
+    case LBU:
+    case LH:
+    case LHU:
+    case LW:
+    case LWU:
+    case LD:
+    case LWL:
+    case LWR:
+    case SB:
+    case SH:
+    case SW:
+    case SD:
+    case SWL:
+    case SWR:
+    case LWC1:
+    case LDC1:
+    case SWC1:
+    case SDC1:
+        return true;
+    default:
+        return false;
+    }
+}
 } // namespace
 
 void fold_constants(Fragment &fragment)
@@ -130,6 +160,9 @@ void fold_constants(Fragment &fragment)
     std::array<int64_t, value_fpr_single> constants{};
     // Bit mask of the registers whose value is in `constants`. $zero always is.
     uint64_t known = 1;
+    // Like `known`, but for the base registers of loads and stores. Those only replace their address check, which
+    // leaves the registers in place, so this stays across other loads and stores.
+    uint64_t known_bases = 1;
     for (size_t i = 0; i < plans.size(); ++i)
     {
         auto &plan = plans[i];
@@ -137,7 +170,19 @@ void fold_constants(Fragment &fragment)
         // NOTE: Coalesced runs start behind a delay slot, and fused ones with a memory access. Both can continue in the
         // interpreter from there, which therefore never happens in the middle of a folded sequence.
         const bool behind_slot = i >= 2 && is_jump(plans[i - 2].opcode);
+        const bool is_access = is_memory_access(plan.opcode);
         if (!operands.transparent || behind_slot || targets[i]) known = 1;
+        if ((!operands.transparent && !is_access) || behind_slot || targets[i]) known_bases = 1;
+        if (is_access)
+        {
+            const auto base = operands.reads[0];
+            if (base != 0 && base < 32 && (known_bases & (uint64_t{1} << base)))
+            {
+                plan.known_base = static_cast<uint32_t>(constants[base]);
+                folded_reads[i] = uint64_t{1} << base;
+            }
+            known_bases &= ~gpr_mask(operands.writes);
+        }
         if (!operands.transparent) continue;
 
         const auto reads = gpr_mask(operands.reads);
@@ -149,10 +194,12 @@ void fold_constants(Fragment &fragment)
                 get(operands.reads[0]), get(operands.reads[1]));
         }
         known &= ~writes;
+        known_bases &= ~writes;
         if (!plan.constant) continue;
 
         constants[operands.writes[0]] = *plan.constant;
         known |= writes;
+        known_bases |= writes;
         folded_reads[i] = reads & ~uint64_t{1};
         plan.operands.reads = {value_none, value_none};
     }

@@ -643,6 +643,14 @@ extern "C"
         std::function<CoreResult()> vcr_continue_recording;
 
         /**
+         * \brief Starts recording to a new copy of the current movie, truncated to the current sample. The original
+         * movie isn't truncated. The copy uses the next free name, e.g. movie.1.m64 for movie.m64, or movie.2.m64 for
+         * movie.1.m64.
+         * \return The operation result
+         */
+        std::function<CoreResult()> vcr_branch_movie;
+
+        /**
          * \brief Replaces the author and description information of a movie
          * \param path The movie's path
          * \param author The movie author's name

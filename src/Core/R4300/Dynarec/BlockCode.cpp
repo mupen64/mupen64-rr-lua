@@ -6,14 +6,11 @@
 
 #include "Codegen.hpp"
 
-#include <Alloc.hpp>
 #include <Core.hpp>
 #include <R4300/BlockCache.hpp>
-#include <R4300/Macros.hpp>
 #include <R4300/R4300.hpp>
 
 #include <R4300/x86_64/Assemble.hpp>
-#include <R4300/x86_64/PerfMap.hpp>
 #include <R4300/x86_64/RegCache.hpp>
 #include <R4300/x86_64/RegisterPlan.hpp>
 #ifdef _WIN32
@@ -23,12 +20,13 @@
 #include <sys/mman.h>
 #endif
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
-#include <span>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Core::Dynarec
@@ -40,7 +38,6 @@ constexpr size_t rdram_page_count = sizeof(R4300::g_state.rdram) / rdram_page_si
 
 std::array<bool, rdram_page_count> g_rdram_protected{};
 bool g_any_rdram_protected{};
-bool g_fault_handler_installed{};
 
 bool handle_rdram_write_fault(uintptr_t fault_addr)
 {
@@ -62,7 +59,7 @@ bool handle_rdram_write_fault(uintptr_t fault_addr)
     const uint32_t page_offset = static_cast<uint32_t>(page_idx * rdram_page_size);
     R4300::invalidate_page((0x80000000u + page_offset) >> 12);
     R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
-    invalidate_jump_cache();
+    invalidate_jump_table();
     return true;
 }
 
@@ -98,7 +95,17 @@ void rdram_sigsegv_handler(int sig, siginfo_t *info, void *context)
 
 void ensure_rdram_fault_handler()
 {
-    if (g_fault_handler_installed) return;
+#ifdef _WIN32
+    static bool installed{};
+    if (installed) return;
+#else
+    // Something else can have replaced the handler since it was installed, such as Catch2, which does so for every run
+    // of a test case.
+    struct sigaction current{};
+    if (sigaction(SIGSEGV, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
+        current.sa_sigaction == rdram_sigsegv_handler)
+        return;
+#endif
     if ((reinterpret_cast<uintptr_t>(R4300::g_state.rdram) & (rdram_page_size - 1)) != 0)
     {
         g_params->log_error("[Dynarec] RDRAM is not 4 KiB aligned; cannot enable write protection");
@@ -110,6 +117,7 @@ void ensure_rdram_fault_handler()
         g_params->log_error("[Dynarec] Failed to install RDRAM write-fault handler");
         std::abort();
     }
+    installed = true;
 #else
     struct sigaction sa{};
     sa.sa_sigaction = rdram_sigsegv_handler;
@@ -121,11 +129,9 @@ void ensure_rdram_fault_handler()
         std::abort();
     }
 #endif
-    g_fault_handler_installed = true;
 }
 } // namespace
 
-RecompState g_recomp;
 Fragment g_fragment;
 DynarecState g_state;
 
@@ -145,112 +151,30 @@ DynarecAssemblerScope::~DynarecAssemblerScope()
     *m_saved.inst_pointer = m_code;
 }
 
-void reserve_entry_points(R4300::precomp_block &block, int32_t count)
+static void begin_block()
 {
-    if (count <= block.entry_point_count) return;
-    auto *const entry_points =
-        static_cast<uint32_t *>(realloc(block.entry_points, static_cast<size_t>(count) * sizeof(uint32_t)));
-    if (!entry_points)
-    {
-        g_params->log_error(std::format("[Dynarec] Failed to allocate entry points for block {:#010x}", block.start));
-        std::abort();
-    }
-    std::fill(entry_points + block.entry_point_count, entry_points + count, 0);
-    block.entry_points = entry_points;
-    block.entry_point_count = count;
-}
-
-void init_block_code(R4300::precomp_block &block, int32_t length)
-{
-    reserve_entry_points(block, length + R4300::block_end_slots);
-    if (!block.code)
-    {
-        block.code = Alloc::alloc_dynarec_code(R4300::CODE_BLOCK_SIZE);
-        if (!block.code)
-        {
-            g_params->log_error(
-                std::format("[Dynarec] Failed to allocate code buffer for block {:#010x}", block.start));
-            std::abort();
-        }
-        g_state.assembler.max_code_length = R4300::CODE_BLOCK_SIZE;
-    }
-    else
-    {
-        g_state.assembler.max_code_length = block.max_code_length;
-    }
-    g_state.assembler.code_length = 0;
-    g_state.assembler.inst_pointer = &block.code;
-
-    free(block.jumps_table);
-    block.jumps_table = nullptr;
-    init_assembler(nullptr, 0);
-
-    emit_not_compiled_stubs(static_cast<uint32_t>(block.start), length);
-    for (int32_t i = 0; i < length; ++i) block.entry_points[i] = static_cast<uint32_t>(i * not_compiled_stub_size);
-
-    block.code_length = g_state.assembler.code_length;
-    block.max_code_length = g_state.assembler.max_code_length;
-    finish_assembler(&block.jumps_table, &block.jumps_number);
-    if (perf_map_enabled())
-    {
-        perf_map_record_in_buffer(block.code, 0, static_cast<size_t>(block.code_length),
-            std::format("dynarec_not_compiled_stubs_{:08x}", static_cast<uint32_t>(block.start)));
-        perf_map_flush();
-    }
-    g_params->log_trace(std::format("[Dynarec] stubs block={:#010x} guest_slots={} code_bytes={} capacity_bytes={}",
-        block.start, length, block.code_length, block.max_code_length));
-}
-
-static void begin_block(R4300::precomp_block &block)
-{
-    g_recomp.dst_block = &block;
-    g_state.assembler.code_length = block.code_length;
-    g_state.assembler.max_code_length = block.max_code_length;
-    g_state.assembler.inst_pointer = &block.code;
-    init_assembler(block.jumps_table, block.jumps_number);
+    init_assembler();
     set_current_registers({});
     begin_asmjit_block();
 }
 
-static void finish_block(
-    R4300::precomp_block &block, uint32_t addr, int32_t guest_slots, std::span<RegisterMap> entries)
-{
-    const auto previous_length = block.code_length;
-    const auto body_end = current_code_length();
-    finalize_code(block, entries);
-    clear_block_coalesced_counts();
-    block.code_length = g_state.assembler.code_length;
-    block.max_code_length = g_state.assembler.max_code_length;
-    finish_assembler(&block.jumps_table, &block.jumps_number);
-    g_params->log_trace(std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} appended_bytes={} "
-                                    "body_bytes={} finalization_bytes={} code_bytes={} capacity_bytes={}",
-        block.start, addr, guest_slots, block.code_length - previous_length, body_end - previous_length,
-        g_state.assembler.code_length - body_end, block.code_length, block.max_code_length));
-}
-
-static void select_instruction(int32_t index)
-{
-    g_recomp.dst = &g_fragment.instruction(index);
-    g_recomp.src = static_cast<uint32_t>(g_fragment.source[index]);
-}
-
-static void emit_plan(const InstructionPlan &plan)
+static void emit_plan(const R4300::precomp_instr &instr, const InstructionPlan &plan)
 {
     begin_operands(plan);
     if (plan.constant && !plan.removed)
         mov_reg64_imm64(result_register(plan.operands.writes[0]), static_cast<uintptr_t>(*plan.constant));
     else if (!plan.removed)
-        emit_instruction(plan.opcode);
+        emit_instruction(instr, plan.opcode);
     // Branches end with the registers of their delay slot, which has its own plan.
     if (plan.branch == BranchType::None) finish_operands();
 }
 
 void emit_planned_instruction(int32_t index)
 {
-    select_instruction(index);
+    const auto &instruction = g_fragment.instruction(index);
     const auto &plan = g_fragment.plan(index);
-    enter_instruction(plan);
-    emit_plan(plan);
+    enter_instruction(instruction, plan);
+    emit_plan(instruction, plan);
 }
 
 // Emits an instruction that the block can be entered at.
@@ -258,11 +182,10 @@ static void emit_entry(int32_t index, const InstructionPlan &plan)
 {
     const auto &instruction = g_fragment.instruction(index);
     resolve_fallthrough(instruction.addr);
-    select_instruction(index);
-    enter_instruction(plan);
+    enter_instruction(instruction, plan);
     g_fragment.code_offset(index) = static_cast<uint32_t>(current_code_length());
     begin_coalesced_instruction(static_cast<uint32_t>(instruction.addr));
-    emit_plan(plan);
+    emit_plan(instruction, plan);
 }
 
 static void emit_block_end(int32_t index)
@@ -270,9 +193,8 @@ static void emit_block_end(int32_t index)
     auto &instruction = g_fragment.instruction(index);
     resolve_fallthrough(instruction.addr);
     flush_registers();
-    g_recomp.dst = &instruction;
     g_fragment.code_offset(index) = static_cast<uint32_t>(current_code_length());
-    emit_fin_block();
+    emit_fin_block(instruction);
 }
 
 // Decodes the instructions of the current fragment.
@@ -291,19 +213,37 @@ static std::vector<R4300::InstructionOpcode> decode_fragment()
     for (int32_t i = g_fragment.start; i < g_fragment.end; ++i)
     {
         const auto word = static_cast<uint32_t>(g_fragment.source[i]);
+        g_fragment.instruction(i).src = word;
         opcodes.push_back(
             R4300::prepare_instruction(g_fragment.instruction(i), word, block, g_fragment.source[i + 1] == 0));
     }
     return opcodes;
 }
 
-void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
+CompileInputs compile_inputs(
+    const R4300::precomp_block &block, const int32_t *source, const R4300::CompiledRange &range, int32_t end)
 {
-    begin_block(block);
+    return {
+        .start = range.start,
+        .end = end,
+        .ends_block = range.ends_block,
+        .context{R4300::can_leave_page(block), block.code_end, CompileSettings::current()},
+        .words{source + range.start, source + end + 1},
+    };
+}
+
+// Compiles one of the block's ranges, along with the rest of its function.
+static void compile_range(R4300::precomp_block &block, const int32_t *source, size_t range_index,
+    std::vector<int32_t> part_ends, bool restored)
+{
+    const auto range = block.ranges[range_index];
+    const auto [start, end, ends_block] = std::tuple{range.start, part_ends.back(), range.ends_block};
+    begin_block();
     g_fragment.block = &block;
     g_fragment.source = source;
     g_fragment.start = start;
     g_fragment.end = end;
+    g_fragment.part_ends = std::move(part_ends);
     const auto opcodes = decode_fragment();
     analyze_block_coalesced_counts(source, block, start, end);
     plan_fragment(g_fragment, opcodes);
@@ -344,24 +284,65 @@ void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_
         emit_coalesced_run_entry(next);
         jmp(next);
     }
-    finish_block(block, static_cast<uint32_t>(block.start) + start * 4, end - start, entries);
-    g_recomp = {};
+    const auto body_size = current_code_length();
+    finalize_code(block, range_index, entries, restored);
+    clear_block_coalesced_counts();
+    g_params->log_trace(std::format("[Dynarec] compiled block={:#010x} entry={:#010x} guest_slots={} body_bytes={} "
+                                    "code_bytes={} restored={}",
+        block.start, static_cast<uint32_t>(block.start) + start * 4, end - start, body_size,
+        g_state.assembler.code_length, restored));
     g_fragment = {};
 }
 
-R4300::InstructionOpcode delay_slot_opcode()
+void compile_fragment(R4300::precomp_block &block, const int32_t *source, int32_t start, int32_t end, bool ends_block)
 {
-    return g_fragment.plan(g_fragment.index_of(*g_recomp.dst) + 1).opcode;
+    block.ranges.push_back({start, end, ends_block, block.code_end, nullptr});
+    const auto range = block.ranges.size() - 1;
+    const auto log_existing = [&](std::string_view action) {
+        g_params->log_trace(std::format("[Dynarec] {} block={:#010x} entry={:#010x} guest_slots={}", action,
+            block.start, static_cast<uint32_t>(block.start) + start * 4, end - start));
+    };
+    if (use_function_part(block, source, range, false))
+    {
+        log_existing("entered part");
+        return;
+    }
+    auto part_ends = R4300::find_function_parts(source, block, start, end);
+    if (reuse_fragment(block, compile_inputs(block, source, block.ranges.back(), part_ends.back())))
+    {
+        log_existing("reused");
+        return;
+    }
+    compile_range(block, source, range, std::move(part_ends), false);
 }
 
-void compile_delay_slot()
+bool restore_fragment(R4300::precomp_block &block, int32_t index)
 {
-    const auto index = g_fragment.index_of(*g_recomp.dst) + 1;
+    size_t range = block.ranges.size() - 1;
+    while (index < block.ranges[range].start || index >= block.ranges[range].slot_end()) --range;
+
+    const auto *source = R4300::find_source(block, static_cast<uint32_t>(block.start));
+    if (!source) return false;
+    const auto code_end = std::exchange(block.code_end, block.ranges[range].code_end);
+    if (!use_function_part(block, source, range, true))
+    {
+        const auto &[start, end, ends_block, _, fragment] = block.ranges[range];
+        compile_range(block, source, range, R4300::find_function_parts(source, block, start, end), true);
+    }
+    block.code_end = code_end;
+    return true;
+}
+
+R4300::InstructionOpcode delay_slot_opcode(const R4300::precomp_instr &instr)
+{
+    return g_fragment.plan(g_fragment.index_of(instr) + 1).opcode;
+}
+
+void compile_delay_slot(const R4300::precomp_instr &instr)
+{
+    const auto index = g_fragment.index_of(instr) + 1;
     // Jumps in delay slots get ignored.
-    if (is_jump(g_fragment.plan(index).opcode))
-        select_instruction(index);
-    else
-        emit_planned_instruction(index);
+    if (!is_jump(g_fragment.plan(index).opcode)) emit_planned_instruction(index);
 }
 
 void protect_rdram_page(uint32_t guest_addr)
@@ -403,7 +384,7 @@ void invalidate_rdram_page(uint32_t guest_addr)
         R4300::invalidate_page((0x80000000u + page_offset) >> 12);
         R4300::invalidate_page((0xA0000000u + page_offset) >> 12);
     }
-    invalidate_jump_cache();
+    invalidate_jump_table();
 }
 
 void unprotect_all_rdram()
@@ -422,6 +403,6 @@ void unprotect_all_rdram()
 void free_blocks()
 {
     unprotect_all_rdram();
-    invalidate_jump_cache();
+    invalidate_jump_table();
 }
 } // namespace Core::Dynarec

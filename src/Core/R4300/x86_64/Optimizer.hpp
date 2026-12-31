@@ -8,7 +8,7 @@
 
 #include <R4300/x86_64/RegisterPlan.hpp>
 
-/** Passes that simplify the instructions of a fragment before they get registers. */
+/** Passes that simplify the instructions of a fragment. */
 namespace Core::Dynarec
 {
 /**
