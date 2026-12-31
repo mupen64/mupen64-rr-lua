@@ -900,17 +900,16 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Whether the Dynamic Recompiler core compiles jumps.",
         GENPROPS(bool, core.is_compiled_jump_enabled),
     });
+#endif
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
         .name = "Accurate C.EQ.S",
-        .tooltip = "Makes C.EQ.S comparisons with NaN return false in the Dynamic Recompiler core. Disable this "
-                   "option for legacy compatibility, where those comparisons return true.\n"
-                   "C.EQ.S correctness is always treated as enabled in the Interpreter and Pure Interpreter cores.",
+        .tooltip = "Makes C.EQ.S comparisons with NaN return false. Disable this option for legacy compatibility, "
+                   "where those comparisons return true.",
         GENPROPS(bool, core.c_eq_s_nan_accurate),
         .get_readonly_reason = readonly_when_emu_running,
     });
-#endif
     debug_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,
         .group_id = debug_group.id,
