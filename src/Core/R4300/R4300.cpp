@@ -611,16 +611,8 @@ void core_start()
         g_state.CIC_Chip = 2;
     }
 
-    switch (g_state.rom.header.Country_code & 0xFF)
+    if (Rom::tv_region(g_state.rom.header.Country_code) == Rom::TvRegion::PAL)
     {
-    case 0x44:
-    case 0x46:
-    case 0x49:
-    case 0x50:
-    case 0x53:
-    case 0x55:
-    case 0x58:
-    case 0x59:
         switch (g_state.CIC_Chip)
         {
         case 2:
@@ -645,12 +637,9 @@ void core_start()
         }
         g_state.reg[23] = 0x0000000000000006LL;
         g_state.reg[31] = 0xFFFFFFFFA4001554LL;
-        break;
-    case 0x37:
-    case 0x41:
-    case 0x45:
-    case 0x4A:
-    default:
+    }
+    else
+    {
         switch (g_state.CIC_Chip)
         {
         case 2:

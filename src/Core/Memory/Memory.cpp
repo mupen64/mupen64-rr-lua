@@ -1302,22 +1302,12 @@ struct VideoClock
 // The video clock of the console that the ROM is for.
 static VideoClock video_clock()
 {
-    switch (R4300::g_state.rom.header.Country_code & 0xFF)
+    switch (Rom::tv_region(R4300::g_state.rom.header.Country_code))
     {
-    case 0x44:
-    case 0x46:
-    case 0x49:
-    case 0x50:
-    case 0x53:
-    case 0x55:
-    case 0x58:
-    case 0x59:
-        return {49656530, 50}; // PAL
-    case 0x37:
-    case 0x41:
-    case 0x45:
-    case 0x4a:
-        return {48681812, 60}; // NTSC
+    case Rom::TvRegion::PAL:
+        return {49656530, 50};
+    case Rom::TvRegion::NTSC:
+        return {48681812, 60};
     default:
         return {};
     }

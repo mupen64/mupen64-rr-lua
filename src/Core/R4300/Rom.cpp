@@ -106,7 +106,7 @@ CoreROMHeader *get_rom_header()
     return &R4300::g_state.rom.header;
 }
 
-uint32_t get_vis_per_second(uint16_t country_code)
+TvRegion tv_region(uint16_t country_code)
 {
     switch (country_code & 0xFF)
     {
@@ -118,29 +118,25 @@ uint32_t get_vis_per_second(uint16_t country_code)
     case 0x55:
     case 0x58:
     case 0x59:
-        return 50;
+        return TvRegion::PAL;
     case 0x37:
     case 0x41:
     case 0x45:
     case 0x4a:
-        return 60;
+        return TvRegion::NTSC;
     default:
-        return 60;
+        return TvRegion::Unknown;
     }
+}
+
+uint32_t get_vis_per_second(uint16_t country_code)
+{
+    return tv_region(country_code) == TvRegion::PAL ? 50 : 60;
 }
 
 CoreSystemType system_type_for_country_code(const uint16_t country_code)
 {
-    switch (country_code & 0xFF)
-    {
-    case 0x37:
-    case 0x41:
-    case 0x45:
-    case 0x4a:
-        return CoreSystemType::NTSC;
-    default:
-        return CoreSystemType::PAL;
-    }
+    return tv_region(country_code) == TvRegion::NTSC ? CoreSystemType::NTSC : CoreSystemType::PAL;
 }
 
 uint32_t get_audio_sample_rate()
