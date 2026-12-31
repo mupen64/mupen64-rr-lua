@@ -6148,4 +6148,272 @@ TEST_CASE("x64 dynarec keeps words across function calls, exceptions and invalid
             env.verify_equivalent(programs, tcfg);
     }
 }
+
+namespace
+{
+constexpr uint32_t LWL(uint8_t rt, int16_t offset, uint8_t base)
+{
+    return mips_i(0x22, base, rt, static_cast<uint16_t>(offset));
+}
+constexpr uint32_t LWR(uint8_t rt, int16_t offset, uint8_t base)
+{
+    return mips_i(0x26, base, rt, static_cast<uint16_t>(offset));
+}
+constexpr uint32_t SWL(uint8_t rt, int16_t offset, uint8_t base)
+{
+    return mips_i(0x2A, base, rt, static_cast<uint16_t>(offset));
+}
+constexpr uint32_t SWR(uint8_t rt, int16_t offset, uint8_t base)
+{
+    return mips_i(0x2E, base, rt, static_cast<uint16_t>(offset));
+}
+constexpr uint32_t DMULT(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x1C);
+}
+constexpr uint32_t DDIV(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x1E);
+}
+constexpr uint32_t DDIVU(uint8_t rs, uint8_t rt)
+{
+    return mips_r(0, rs, rt, 0, 0, 0x1F);
+}
+} // namespace
+
+TEST_CASE("x64 dynarec loads and stores unaligned words", "[dynarec][unaligned]")
+{
+    CoreTestEnv env;
+    // Cached and uncached RDRAM, its end, and SP DMEM, which always takes the slow path.
+    const uint32_t memory = GENERATE(0x80010000u, 0xA0010000u, 0x807FFFF0u, 0xA4000100u);
+    const bool fast_memory = GENERATE(true, false);
+    CAPTURE(memory, fast_memory);
+
+    std::vector<uint32_t> code;
+    load_constant(code, 16, memory);
+    load_constant(code, 25, 0x80020000u);
+    uint32_t results = 0;
+    const auto store_result = [&](uint8_t reg) {
+        code.insert(code.end(), {SD(reg, 0, 25), ADDIU(25, 25, 8)});
+        ++results;
+    };
+    for (int16_t i = 0; i < 4; ++i) code.push_back(SW(static_cast<uint8_t>(20 + i), static_cast<int16_t>(4 * i), 16));
+    for (int16_t offset = 0; offset < 4; ++offset)
+    {
+        // Contain a word, something that isn't one, and a zero-extended one.
+        for (const uint8_t reg : {4, 5, 6})
+        {
+            for (const auto op : {LWL, LWR})
+            {
+                code.insert(code.end(), {DADDU(8, reg, 0), op(8, static_cast<int16_t>(4 + offset), 16)});
+                store_result(8);
+                // Relies on whether the result is a word.
+                code.insert(code.end(),
+                    {ADDU(9, reg, 0), op(9, static_cast<int16_t>(4 + offset), 16), SLT(10, 9, 7), DADDU(11, 9, 9)});
+                store_result(10);
+                store_result(11);
+            }
+            for (const auto op : {SWL, SWR})
+            {
+                code.insert(code.end(), {op(reg, static_cast<int16_t>(8 + offset), 16), LW(8, 8, 16)});
+                store_result(8);
+            }
+        }
+        // The base is the target, and nothing gets loaded.
+        code.insert(code.end(), {ADDIU(8, 16, offset), LWL(8, 4, 8)});
+        store_result(8);
+        code.insert(code.end(), {ADDIU(8, 16, offset), LWR(8, 4, 8), LWL(0, offset, 16), LWR(0, offset, 16)});
+        store_result(8);
+        code.insert(code.end(), {SWL(0, static_cast<int16_t>(8 + offset), 16), LW(8, 8, 16)});
+        store_result(8);
+        // The usual pair for a whole word.
+        code.insert(code.end(), {LWL(8, offset, 16), LWR(8, static_cast<int16_t>(offset + 3), 16),
+                                    SWL(8, static_cast<int16_t>(4 + offset), 16),
+                                    SWR(8, static_cast<int16_t>(7 + offset), 16), LD(9, 0, 16), LD(10, 8, 16)});
+        for (const uint8_t reg : {8, 9, 10}) store_result(reg);
+    }
+    append_halt(code, kEntryAddr);
+
+    DynarecTestConfig tcfg;
+    tcfg.fast_memory = fast_memory;
+    tcfg.initial_reg[4] = -0x12345678;
+    tcfg.initial_reg[5] = 0x123456789ABCDEF0;
+    tcfg.initial_reg[6] = 0xFEDCBA98;
+    tcfg.initial_reg[7] = 5;
+    tcfg.initial_reg[20] = 0x00112233;
+    tcfg.initial_reg[21] = static_cast<int32_t>(0x84556677);
+    tcfg.initial_reg[22] = static_cast<int32_t>(0x8899AABB);
+    tcfg.initial_reg[23] = 0x7CDDEEFF;
+    tcfg.rdram_check_base = 0x80020000u;
+    tcfg.rdram_check_words = 2 * results;
+    // The pure interpreter doesn't clear the rest of the word when storing a byte there.
+    tcfg.check_pure_interp = memory != 0xA4000100u;
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec runs random unaligned accesses and 64-bit divisions", "[dynarec][unaligned][random]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t area = 0x80010000u;
+    for (uint32_t seed = 1; seed <= 300; ++seed)
+    {
+        CAPTURE(seed);
+        std::mt19937 rng(seed);
+        const auto below = [&](uint32_t limit) { return static_cast<uint32_t>(rng() % limit); };
+        // The more registers there are, the more of them don't fit into host registers.
+        const uint32_t count = seed % 2 ? 6 : 18;
+        const auto reg = [&] { return static_cast<uint8_t>(below(count + 1)); };
+        const auto target = [&] { return static_cast<uint8_t>(1 + below(count)); };
+        const auto offset = [&] { return static_cast<int16_t>(static_cast<int32_t>(below(128)) - 64); };
+        constexpr uint8_t base = 21;
+
+        const auto instruction = [&]() -> uint32_t {
+            switch (below(18))
+            {
+            case 0:
+            case 1:
+                return LWL(reg(), offset(), base);
+            case 2:
+            case 3:
+                return LWR(reg(), offset(), base);
+            case 4:
+            case 5:
+                return SWL(reg(), offset(), base);
+            case 6:
+            case 7:
+                return SWR(reg(), offset(), base);
+            case 8:
+                return DMULT(reg(), reg());
+            case 9:
+                return DDIV(reg(), reg());
+            case 10:
+                return DDIVU(reg(), reg());
+            case 11:
+                return MFLO(target());
+            case 12:
+                return MFHI(target());
+            case 13:
+                return ADDU(target(), reg(), reg());
+            case 14:
+                return DADDU(target(), reg(), reg());
+            case 15:
+                return SLT(target(), reg(), reg());
+            case 16:
+                return LD(target(), static_cast<int16_t>(offset() & ~7), base);
+            default:
+                return DSLL32(target(), reg(), 0);
+            }
+        };
+        std::vector<uint32_t> code;
+        load_constant(code, base, area + 64 + below(4));
+        // Doublewords need an aligned base.
+        code.push_back(ADDIU(20, 0, 3));
+        const auto loop = code.size();
+        for (int i = 0; i < 60; ++i)
+        {
+            const auto word = instruction();
+            if (word >> 26 == 0x37)
+                code.insert(code.end(), {ORI(22, base, 7), XORI(22, 22, 7), (word & ~(31u << 21)) | (22u << 21)});
+            else if (below(8) == 0)
+                // Something else depends on the instruction in the delay slot, or it gets skipped.
+                code.insert(
+                    code.end(), {below(2) ? BNE(reg(), reg(), 2) : BEQL(reg(), reg(), 2), word, ADDIU(23, 23, 1)});
+            else
+                code.push_back(word);
+        }
+        code.push_back(ADDIU(20, 20, -1));
+        code.push_back(BGTZ(20, static_cast<int16_t>(loop - code.size() - 1)));
+        code.push_back(NOP());
+        append_halt(code, kEntryAddr);
+
+        DynarecTestConfig tcfg;
+        tcfg.fast_memory = seed % 4 != 1;
+        // Annulled likely branches count differently in compiled code.
+        tcfg.check_count_vs_interp = false;
+        for (uint8_t r = 1; r <= count; ++r)
+        {
+            constexpr std::array<int64_t, 6> special{0, -1, INT64_MIN, 1, INT32_MIN, 0xFFFFFFFF};
+            tcfg.initial_reg[r] = below(2) ? special[below(special.size())] : random_wide(rng);
+        }
+        tcfg.initial_data = {{area, std::vector<uint32_t>(64)}};
+        for (auto &word : tcfg.initial_data[0].words) word = static_cast<uint32_t>(rng());
+        tcfg.rdram_check_words = 64;
+        env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+    }
+}
+
+TEST_CASE("x64 dynarec divides and multiplies doublewords like the interpreter", "[dynarec][unaligned]")
+{
+    CoreTestEnv env;
+    constexpr std::array<int64_t, 9> values{0, 1, -1, INT64_MIN, INT64_MAX, 7, -7, 0x100000000, -0x123456789ABCDEF};
+    std::vector<uint32_t> code;
+    load_constant(code, 25, 0x80020000u);
+    for (uint8_t rs = 0; rs < values.size(); ++rs)
+    {
+        for (uint8_t rt = 0; rt < values.size(); ++rt)
+        {
+            for (const auto op : {DMULT, DDIV, DDIVU})
+                code.insert(
+                    code.end(), {op(rs, rt), MFLO(10), MFHI(11), SD(10, 0, 25), SD(11, 8, 25), ADDIU(25, 25, 16)});
+        }
+    }
+    append_halt(code, kEntryAddr);
+    DynarecTestConfig tcfg;
+    for (size_t i = 0; i < values.size(); ++i) tcfg.initial_reg[i] = values[i];
+    tcfg.rdram_check_base = 0x80020000u;
+    tcfg.rdram_check_words = static_cast<uint32_t>(values.size() * values.size() * 3 * 4);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec raises TLB exceptions for unaligned accesses", "[dynarec][unaligned]")
+{
+    CoreTestEnv env;
+    const uint32_t access = GENERATE(as<uint32_t>{}, LWL(8, 1, 17), LWR(8, 2, 17), SWL(9, 1, 17), SWR(9, 2, 17));
+    const bool in_delay_slot = GENERATE(false, true);
+    CAPTURE(access, in_delay_slot);
+    // Isn't mapped.
+    std::vector<uint32_t> code = {LUI(17, 0x0123), LUI(16, 0x8001), ADDU(10, 9, 9)};
+    if (in_delay_slot) code.push_back(BEQ(0, 0, 2));
+    code.insert(code.end(), {access, ADDIU(12, 12, 1), DADDU(10, 10, 8), SD(8, 0, 16), SD(10, 8, 16)});
+    append_halt(code, kEntryAddr);
+    // Logs the exception and its state, and leaves.
+    std::vector<uint32_t> handler = {LUI(16, 0x8001), SD(8, 16, 16), SD(9, 24, 16), SD(10, 32, 16), MFC0(20, 13),
+        MFC0(21, 14), MFC0(22, 8), SW(20, 40, 16), SW(21, 44, 16), SW(22, 48, 16)};
+    append_halt(handler, 0x80000000u);
+
+    DynarecTestConfig tcfg;
+    tcfg.initial_reg[8] = 0x123456789ABCDEF0;
+    tcfg.initial_reg[9] = 0x76543210;
+    tcfg.rdram_check_words = 32;
+    // COMPAT: The dynarec doesn't count the instructions in front of a TLB exception.
+    tcfg.check_count_vs_interp = false;
+    const std::vector<ProgramPlacement> programs = {
+        {kEntryAddr, code}, {0x80000000u, handler}, {kExceptionVector, handler}};
+    env.verify_equivalent(programs, tcfg);
+    const auto dyna = env.run_once(programs, tcfg, ExecEngine::Dynarec);
+    // The exception has happened.
+    CHECK(dyna.rdram_slice[11] == kEntryAddr + 4 * 3);
+}
+
+TEST_CASE("x64 dynarec notices unaligned stores into code", "[dynarec][unaligned][smc]")
+{
+    CoreTestEnv env;
+    constexpr uint32_t function = 0x80002000u;
+    const auto store = GENERATE(SWL, SWR);
+    const int16_t offset = GENERATE(0, 1, 2, 3);
+    const uint32_t alias = GENERATE(0u, 0x20000000u);
+    const bool fast_memory = GENERATE(true, false);
+    CAPTURE(offset, alias, fast_memory);
+    // Compiles the function first, and replaces some bytes of its second instruction then. It stays an ADDIU.
+    std::vector<uint32_t> code;
+    load_constant(code, 17, (function | alias) + 4);
+    load_constant(code, 9, 0x24242424u);
+    code.insert(code.end(), {JAL_OP(function), NOP(), JAL_OP(function), NOP()});
+    code.insert(code.end(), {store(9, offset, 17), JAL_OP(function), NOP(), JAL_OP(function), NOP()});
+    append_halt(code, kEntryAddr);
+    const std::vector<uint32_t> callee = {ADDIU(8, 8, 1), ADDIU(12, 12, 0x0202), JR(31), NOP()};
+    DynarecTestConfig tcfg;
+    tcfg.fast_memory = fast_memory;
+    env.verify_equivalent({{kEntryAddr, code}, {function, callee}}, tcfg);
+}
 #endif

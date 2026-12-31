@@ -557,6 +557,25 @@ bool find_loop_hints(const Fragment &fragment, std::vector<LoopHint> &hints)
     return found;
 }
 
+/** Whether an instruction used to be interpreted, so that all registers got written back in front of it. */
+bool was_interpreted(R4300::InstructionOpcode opcode)
+{
+    using enum R4300::InstructionOpcode;
+    switch (opcode)
+    {
+    case LWL:
+    case LWR:
+    case SWL:
+    case SWR:
+    case DMULT:
+    case DDIV:
+    case DDIVU:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /**
  * COMPAT: Loops only stay in outdated code if they could always keep their registers, even when branches still wrote
  * all registers back. That decides which instructions get interpreted after a page has been written to, and annulled
@@ -573,6 +592,8 @@ std::vector<bool> find_loops(Fragment &fragment)
     if (std::ranges::none_of(fragment.plans, jumps_back)) return loops;
 
     const auto unallocated = fragment.plans;
+    for (auto &plan : fragment.plans)
+        if (was_interpreted(plan.opcode)) plan.operands = {.flush = true};
     Allocator{fragment}.run();
     find_needed_registers(fragment, {});
     for (size_t i = 0; i < loops.size(); ++i) loops[i] = fragment.plans[i].loop_linked;

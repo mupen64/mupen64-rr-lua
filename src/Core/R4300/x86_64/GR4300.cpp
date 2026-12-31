@@ -2568,6 +2568,126 @@ static void emit_integer_store(MemorySize size)
     }
 }
 
+// Lets the interpreter access memory that isn't RDRAM.
+static void emit_unaligned_slow_path(uintptr_t handler)
+{
+    auto &a = assembler();
+    write_back_registers_for_call();
+    emit_call_sync_before();
+    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+    a.mov(state_mem(&g_state.runtime.interpreter_call.word, 4), g_recomp.src);
+    mov_m64_imm64(&g_state.runtime.interpreter_call.handler, handler);
+    mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(run_interpreter_call));
+    call_reg64(x86::rax);
+    reload_registers_after_call();
+    emit_call_sync_after();
+}
+
+// Splits the RDRAM offset in R9 into the one of the word, and the amount of bits to shift by in R10. LWL and SWL shift
+// by the bytes in front of the address, and LWR and SWR by the ones behind it.
+static void emit_unaligned_offset(bool is_left)
+{
+    auto &a = assembler();
+    a.lea(x86::r10d, x86::ptr(x86::r9, x86::r9, 3));
+    a.sub(x86::r10d, x86::r9d);
+    if (!is_left) a.not_(x86::r10d);
+    a.and_(x86::r10d, 24);
+    a.and_(x86::r9d, ~3);
+}
+
+static void emit_unaligned_load(bool is_left, uintptr_t handler)
+{
+    auto &a = assembler();
+    const auto target = g_recomp.dst->f.i.rt;
+    const bool write_target = target != R4300::g_state.reg;
+    const auto &handlers = memory_helpers().reads[std::to_underlying(MemorySize::Word)];
+    const auto base = source_register(g_recomp.dst->f.i.rs);
+    const auto slow = code_label();
+    // Any alignment is fine.
+    emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, MemorySize::Byte, false, slow);
+    const x86::Gp dst = write_target ? result_register(target) : x86::Gp();
+    if (write_target)
+    {
+        const auto shift = is_left ? x86::Inst::kIdShl : x86::Inst::kIdShr;
+        emit_rdram_offset();
+        emit_unaligned_offset(is_left);
+        a.mov(x86::r8, source_register(target));
+        a.mov(x86::r9d, indexed_mem((uintptr_t)R4300::g_state.rdram, x86::r9, 4, 0, x86::r11));
+        a.mov(x86::r11d, -1);
+        // RCX can hold another guest register.
+        a.xchg(x86::rcx, x86::r10);
+        a.emit(shift, x86::r9d, x86::cl);
+        a.emit(shift, x86::r11d, x86::cl);
+        a.mov(x86::rcx, x86::r10);
+        a.mov(x86::r10, x86::r11);
+        a.not_(x86::r10);
+        a.and_(x86::r8, x86::r10);
+        a.or_(x86::r8, x86::r9);
+        if (is_left)
+            a.movsxd(dst, x86::r8d);
+        else
+        {
+            // Keeps the upper half unless the whole word gets replaced.
+            a.movsxd(x86::r9, x86::r8d);
+            a.cmp(x86::r11d, -1);
+            a.cmove(x86::r8, x86::r9);
+            a.mov(dst, x86::r8);
+        }
+    }
+
+    const SlowPath path{slow};
+    emit_unaligned_slow_path(handler);
+}
+
+static void emit_unaligned_store(bool is_left, uintptr_t handler)
+{
+    auto &a = assembler();
+    const auto &handlers = memory_helpers().writes[std::to_underlying(MemorySize::Word)];
+    const auto base = source_register(g_recomp.dst->f.i.rs);
+    const auto value = source_register(g_recomp.dst->f.i.rt);
+    const auto shift = is_left ? x86::Inst::kIdShr : x86::Inst::kIdShl;
+    const auto slow = code_label();
+    emit_memory_check(handlers, base, g_recomp.dst->f.i.immediate, MemorySize::Byte, true, slow);
+
+    emit_rdram_offset();
+    emit_unaligned_offset(is_left);
+    mov_reg32_reg32(x86::r8, value);
+    a.mov(x86::r11d, -1);
+    // RCX can hold another guest register.
+    a.xchg(x86::rcx, x86::r10);
+    a.emit(shift, x86::r8d, x86::cl);
+    a.emit(shift, x86::r11d, x86::cl);
+    a.mov(x86::rcx, x86::r10);
+    a.not_(x86::r11d);
+    a.lea(x86::r9, indexed_mem((uintptr_t)R4300::g_state.rdram, x86::r9, 4, 0, x86::r10));
+    a.and_(x86::r11d, x86::dword_ptr(x86::r9));
+    a.or_(x86::r8d, x86::r11d);
+    a.mov(x86::dword_ptr(x86::r9), x86::r8d);
+
+    const SlowPath path{slow};
+    emit_unaligned_slow_path(handler);
+}
+
+void emit_lwl()
+{
+    emit_unaligned_load(true, reinterpret_cast<uintptr_t>(R4300::LWL));
+}
+
+void emit_lwr()
+{
+    emit_unaligned_load(false, reinterpret_cast<uintptr_t>(R4300::LWR));
+}
+
+void emit_swl()
+{
+    emit_unaligned_store(true, reinterpret_cast<uintptr_t>(R4300::SWL));
+}
+
+void emit_swr()
+{
+    emit_unaligned_store(false, reinterpret_cast<uintptr_t>(R4300::SWR));
+}
+
 void emit_lb()
 {
     emit_integer_load(MemorySize::Byte, true);

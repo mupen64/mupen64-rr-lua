@@ -342,6 +342,67 @@ void emit_dmultu()
     });
 }
 
+void emit_dmult()
+{
+    emit_with_rax_rdx([] {
+        assembler().mov(x86::rax, x86::r10);
+        assembler().imul(x86::r11);
+    });
+}
+
+static void emit_div64(bool is_signed)
+{
+    emit_with_rax_rdx([&] {
+        auto &a = assembler();
+        const auto nonzero = code_label();
+        const auto done = code_label();
+        a.mov(x86::rax, x86::r10);
+        a.test(x86::r11, x86::r11);
+        a.short_().jne(nonzero);
+        a.mov(x86::rdx, x86::r10);
+        if (is_signed)
+        {
+            // 1 for negative numbers, and -1 otherwise.
+            a.sar(x86::rax, 63);
+            a.and_(x86::eax, 2);
+            a.dec(x86::rax);
+        }
+        else
+            a.mov(x86::rax, -1);
+        a.short_().jmp(done);
+        bind(nonzero);
+        if (is_signed)
+        {
+            // IDIV faults for INT64_MIN / -1.
+            const auto divide = code_label();
+            a.cmp(x86::r11, -1);
+            a.short_().jne(divide);
+            a.neg(x86::rax);
+            a.xor_(x86::edx, x86::edx);
+            a.short_().jmp(done);
+            bind(divide);
+            a.cqo();
+            a.idiv(x86::r11);
+        }
+        else
+        {
+            a.xor_(x86::edx, x86::edx);
+            a.div(x86::r11);
+        }
+        bind(done);
+    });
+}
+
+void emit_ddiv()
+{
+    emit_div64(true);
+}
+
+void emit_ddivu()
+{
+    emit_div64(false);
+}
+
 static void emit_add32()
 {
     auto &a = assembler();

@@ -137,6 +137,10 @@ static Operands describe_registers(R4300::InstructionOpcode opcode, const R4300:
     case DIVU:
     case DMULTU:
         return {.reads = {rs(), rt()}, .writes = {value_lo, value_hi}, .transparent = true};
+    case DMULT:
+    case DDIV:
+    case DDIVU:
+        return {.reads = {rs(), rt()}, .writes = {value_lo, value_hi}};
 
     case ADD:
     case SUB:
@@ -153,10 +157,16 @@ static Operands describe_registers(R4300::InstructionOpcode opcode, const R4300:
     case LWU:
     case LD:
         return operands(rs(), value_none, rt());
+    case LWL:
+    case LWR:
+        // These only replace a part of the register.
+        return operands(rs(), non_zero(rt()), rt());
     case SB:
     case SH:
     case SW:
     case SD:
+    case SWL:
+    case SWR:
         return operands(rs(), rt(), value_none);
 
     case LWC1:
@@ -406,11 +416,16 @@ static void describe_words(Operands &operands, R4300::InstructionOpcode opcode, 
     case LH:
     case LHU:
     case LW:
+    case LWL:
     case CFC1:
         set(Low, Low, WordResult::Extended);
         break;
     case MULT:
         set(Full, Full, WordResult::Extended);
+        break;
+    case LWR:
+        // Only sign-extends the word if it replaces all of it.
+        set(Low, Full, WordResult::SameAsInputs);
         break;
     case SLT:
     case SLTU:
@@ -440,6 +455,8 @@ static void describe_words(Operands &operands, R4300::InstructionOpcode opcode, 
     case SB:
     case SH:
     case SW:
+    case SWL:
+    case SWR:
     case LWC1:
     case LDC1:
     case SWC1:
