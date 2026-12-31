@@ -66,6 +66,7 @@ const std::string START_MOVIE_RECORDING = APP + ".movie.start-movie-recording";
 const std::string START_MOVIE_PLAYBACK_DIRECT = APP + ".movie.start-movie-playback-direct";
 const std::string START_MOVIE_PLAYBACK = APP + ".movie.start-movie-playback";
 const std::string CONTINUE_MOVIE_RECORDING = APP + ".movie.continue-movie-recording";
+const std::string BRANCH_MOVIE = APP + ".movie.branch-movie";
 const std::string STOP_MOVIE = APP + ".movie.stop-movie";
 const std::string CREATE_MOVIE_BACKUP = APP + ".movie.create-movie-backup";
 const std::string RECENT_MOVIES = APP + ".movie.recent-movies";

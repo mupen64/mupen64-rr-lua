@@ -2,11 +2,15 @@
 
 This release adds many quality-of-life features, and massively improves performance throughout the app.
 
+This release's changes to the x64 dynamic recompiler are based primarily on the "new dynarec" of [Mupen64Plus](https://github.com/mupen64plus/mupen64plus-core).
+Many thanks to its creator, Ari64, maintainers Gillou68310 and bsmiles32, and all contributors who have worked on it since.
+
 Mupen64 now requires an SSE 4.1-capable CPU to run.
 
 ## ✨ Features
 
 - Added an Overwrite in-place movie toggle for recording over existing input samples.
+- Added a Branch Movie action, which continues the current movie in a new numbered copy.
 - Added ten rows of savestate slots (total of 100 slots).
 - Added scoped hotkeys (with Lua API).
 - Added Lua script-owned window API.

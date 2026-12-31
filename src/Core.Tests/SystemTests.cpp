@@ -968,13 +968,15 @@ TEST_CASE_METHOD(MovieFixture, "Movies restart the ROM if they need other sync s
         check_mode(false);
     }
 
-    SECTION("Continuing recording restarts and stays at the same frame")
+    SECTION("Continuing recording or branching restarts and stays at the same frame")
     {
+        const bool branch = GENERATE(false, true);
+        CAPTURE(branch);
         ctx->vr_pause_emu();
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         const auto sample = Core::VCR::g_state.current_sample;
         const auto frame = read(kFrameCounter);
-        REQUIRE(ctx->vcr_continue_recording() == Core::CoreResult::Res_Ok);
+        REQUIRE((branch ? ctx->vcr_branch_movie() : ctx->vcr_continue_recording()) == Core::CoreResult::Res_Ok);
         REQUIRE(wait_for([&] { return starts == 3; }));
         REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, 0));
         std::this_thread::sleep_for(std::chrono::milliseconds(50));

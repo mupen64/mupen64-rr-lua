@@ -112,6 +112,7 @@ CoreResult create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vcr_start_playback = VCR::start_playback;
     g_ctx.vcr_start_record = VCR::start_record;
     g_ctx.vcr_continue_recording = VCR::continue_recording;
+    g_ctx.vcr_branch_movie = VCR::branch_movie;
     g_ctx.vcr_replace_author_info = VCR::replace_author_info;
     g_ctx.vcr_get_seek_info = VCR::get_seek_info;
     g_ctx.vcr_begin_seek = VCR::begin_seek;

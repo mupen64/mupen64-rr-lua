@@ -25,7 +25,7 @@ static void emit_capture_register_jump_target()
     if (g_recomp.dst->f.r.rs == R4300::g_state.reg)
         assembler().xor_(x86::r12d, x86::r12d);
     else
-        mov_reg64_reg64(x86::r12, source_register(g_recomp.dst->f.r.rs));
+        mov_reg32_reg32(x86::r12, source_register(g_recomp.dst->f.r.rs));
 }
 
 static void emit_shift_imm32(asmjit::InstId shift, bool always_non_negative = false)
@@ -279,46 +279,50 @@ template <typename Emit> static void emit_with_rax_rdx(const Emit &emit_operatio
     a.mov(hi, x86::r11);
 }
 
-static void emit_div32(bool is_signed)
+static void emit_divide(bool is_signed, bool is_64bit)
 {
     emit_with_rax_rdx([&] {
         auto &a = assembler();
-        a.test(x86::r11d, x86::r11d);
+        const auto sized = [&](const x86::Gp &reg) { return is_64bit ? reg : x86::Gp(reg.r32()); };
+        const auto quotient = sized(x86::rax);
+        const auto remainder = sized(x86::rdx);
+        const auto dividend = sized(x86::r10);
+        const auto divisor = sized(x86::r11);
         const auto nonzero = code_label();
+        const auto done = code_label();
+        a.test(divisor, divisor);
         a.short_().jne(nonzero);
-        mov_reg32_reg32(x86::rdx, x86::r10);
-        a.mov(x86::eax, -1);
+        a.mov(remainder, dividend);
+        a.mov(quotient, -1);
         if (is_signed)
         {
-            a.test(x86::edx, x86::edx);
-            const auto pos = code_label();
-            a.short_().jns(pos);
-            a.mov(x86::eax, 1);
-            bind(pos);
+            a.test(remainder, remainder);
+            a.short_().jns(done);
+            a.mov(quotient, 1);
         }
-        const auto extend = code_label();
-        a.short_().jmp(extend);
+        a.short_().jmp(done);
         bind(nonzero);
-        mov_reg32_reg32(x86::rax, x86::r10);
+        a.mov(quotient, dividend);
         if (is_signed)
         {
-            // IDIV faults for INT32_MIN / -1. NEG gives the wrapping word result.
-            a.cmp(x86::r11d, -1);
+            // IDIV faults if the quotient overflows, which only -1 can cause. NEG gives the wrapping result.
             const auto divide = code_label();
+            a.cmp(divisor, -1);
             a.short_().jne(divide);
-            a.neg(x86::eax);
+            a.neg(quotient);
             a.xor_(x86::edx, x86::edx);
-            a.short_().jmp(extend);
+            a.short_().jmp(done);
             bind(divide);
-            a.cdq();
-            a.idiv(x86::r11d);
+            a.emit(is_64bit ? Inst::kIdCqo : Inst::kIdCdq);
+            a.idiv(divisor);
         }
         else
         {
             a.xor_(x86::edx, x86::edx);
-            a.div(x86::r11d);
+            a.div(divisor);
         }
-        bind(extend);
+        bind(done);
+        if (is_64bit) return;
         a.movsxd(x86::rax, x86::eax);
         a.movsxd(x86::rdx, x86::edx);
     });
@@ -326,12 +330,12 @@ static void emit_div32(bool is_signed)
 
 void emit_div()
 {
-    emit_div32(true);
+    emit_divide(true, false);
 }
 
 void emit_divu()
 {
-    emit_div32(false);
+    emit_divide(false, false);
 }
 
 void emit_dmultu()
@@ -340,6 +344,24 @@ void emit_dmultu()
         assembler().mov(x86::rax, x86::r10);
         assembler().mul(x86::r11);
     });
+}
+
+void emit_dmult()
+{
+    emit_with_rax_rdx([] {
+        assembler().mov(x86::rax, x86::r10);
+        assembler().imul(x86::r11);
+    });
+}
+
+void emit_ddiv()
+{
+    emit_divide(true, true);
+}
+
+void emit_ddivu()
+{
+    emit_divide(false, true);
 }
 
 static void emit_add32()

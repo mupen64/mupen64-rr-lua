@@ -17,6 +17,7 @@
 #include <R4300/Tracelog.hpp>
 
 #ifdef MUPEN64RR_ENABLE_DYNAREC
+#include <R4300/Dynarec/CodeCache.hpp>
 #include <R4300/Dynarec/Codegen.hpp>
 #endif
 
@@ -26,6 +27,8 @@
 #include <cstring>
 #include <format>
 #include <optional>
+#include <utility>
+#include <vector>
 
 namespace Core::R4300
 {
@@ -200,6 +203,30 @@ Fragment find_fragment(const int32_t *source, const precomp_block &block, int32_
     return {limit, false};
 }
 
+std::vector<int32_t> find_function_parts(const int32_t *source, const precomp_block &block, int32_t start, int32_t end)
+{
+    std::vector<int32_t> parts{end};
+    int32_t last_target = 0;
+    while (end < page_slots)
+    {
+        for (int32_t i = start; i < end; ++i)
+        {
+            const auto word = static_cast<uint32_t>(source[i]);
+            const auto *branch = get_direct_branch(identify_opcode(word));
+            if (!branch || branch->absolute_target) continue;
+            const auto target = i + 1 + static_cast<int16_t>(word & 0xFFFF);
+            if (target < page_slots) last_target = std::max(last_target, target);
+        }
+        if (last_target < end) break;
+        const auto next = find_fragment(source, block, end);
+        // Code that runs into the next page changes where the block ends, so it only gets compiled once it's needed.
+        if (!next.complete || next.end >= page_slots) break;
+        start = std::exchange(end, next.end);
+        parts.push_back(end);
+    }
+    return parts;
+}
+
 bool is_local_address(const precomp_block &block, uint32_t addr)
 {
     return addr >= block.start && addr < block.code_end;
@@ -235,8 +262,7 @@ precomp_block &get_or_create_block(uint32_t addr)
     auto *&block = g_state.blocks[addr >> 12];
     if (!block)
     {
-        block = static_cast<precomp_block *>(malloc(sizeof(precomp_block)));
-        *block = {};
+        block = new precomp_block{};
         block->start = addr & ~0xFFF;
         block->end = block->start + 0x1000;
         block->code_end = block->end;
@@ -268,16 +294,9 @@ static void watch_instruction(precomp_block &block, int32_t index)
     if (block.block[index].ops == NOTCOMPILED) block.block[index].ops = NOTCOMPILED2;
 }
 
-// Reserves slots in a block for instructions in other pages.
+// Reserves slots in a block of the cached interpreter for instructions in other pages.
 static void commit_slots(precomp_block &block, int32_t count)
 {
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    if (g_state.dynacore)
-    {
-        Dynarec::reserve_entry_points(block, count);
-        return;
-    }
-#endif
     if (Alloc::commit(block.block, count * sizeof(precomp_instr))) return;
     g_params->log_error(std::format("[Core] Failed to allocate instructions for block {:#010x}", block.start));
     std::abort();
@@ -324,20 +343,15 @@ void init_block(precomp_block &block)
     if (g_state.dynacore)
     {
         block.compiled_words.reset();
-        Dynarec::init_block_code(block, length);
+        Dynarec::retire_fragments(block);
     }
     else
 #endif
         init_instructions(block, length);
-    // A block with stubs is valid even before its instructions have been compiled.
+    // The block is valid even before its instructions have been compiled.
     g_state.invalid_code[block.start >> 12] = 0;
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     if (g_state.dynacore) Dynarec::protect_rdram_page(block.start);
-#endif
-
-#ifdef MUPEN64RR_ENABLE_DYNAREC
-    // Recursive initialization of aliases can replace the active assembler buffer.
-    const Dynarec::DynarecAssemblerScope assembler_scope(g_state.dynacore != 0);
 #endif
 
     if (block.end < 0x80000000 || block.start >= 0xc0000000)
@@ -394,7 +408,7 @@ void prepare_block(int32_t *source, precomp_block *block, uint32_t addr)
     const auto [end, complete] = find_fragment(source, *block, start);
     if (end >= length)
     {
-        commit_slots(*block, end + block_end_slots);
+        if (!g_state.dynacore) commit_slots(*block, end + block_end_slots);
         if (can_leave_page(*block)) watch_other_pages(*block, end);
     }
     const auto previous_code_end = block->code_end;
@@ -440,6 +454,7 @@ void free_blocks()
 {
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     Dynarec::free_blocks();
+    Dynarec::reset_code_cache(Dynarec::code_cache_capacity());
 #endif
     for (uint32_t i = 0; i < 0x100000; i++)
     {
@@ -450,23 +465,9 @@ void free_blocks()
                 Alloc::release(g_state.blocks[i]->block);
                 g_state.blocks[i]->block = NULL;
             }
-            free(g_state.blocks[i]->entry_points);
-            if (g_state.blocks[i]->jumps_table)
-            {
-                free(g_state.blocks[i]->jumps_table);
-                g_state.blocks[i]->jumps_table = NULL;
-            }
-            free(g_state.blocks[i]);
+            delete g_state.blocks[i];
             g_state.blocks[i] = NULL;
         }
-    }
-
-    if (const auto arena = Alloc::release_dynarec_code_arena(); arena.slabs)
-    {
-        g_params->log_trace(std::format("[Dynarec] arena slabs={} mapped_bytes={} block_buffers={} live_bytes={} "
-                                        "retired_bytes={} in_place_growths={} relocations={}",
-            arena.slabs, arena.mapped_bytes, arena.block_buffers, arena.live_bytes, arena.retired_bytes,
-            arena.in_place_growths, arena.relocations));
     }
 }
 
@@ -482,6 +483,17 @@ static uint32_t block_physical_address(uint32_t addr)
     }
 }
 
+int32_t *find_source(const precomp_block &block, uint32_t addr)
+{
+    if (addr >> 16 == 0xa400) return (int32_t *)g_state.SP_DMEM;
+
+    const uint32_t paddr = block_physical_address(addr);
+    if (!paddr) return nullptr;
+    const uint32_t offset = (paddr - (addr - block.start)) & 0x1FFFFFFF;
+    if ((paddr & 0x1FFFFFFF) >= 0x10000000) return (int32_t *)g_state.rom.data + ((offset - 0x10000000) >> 2);
+    return (int32_t *)(g_state.rdram + (offset >> 2));
+}
+
 void recompile(uint32_t addr)
 {
     if (addr == UINT32_MAX)
@@ -494,33 +506,8 @@ void recompile(uint32_t addr)
         return;
     }
 
-    if (addr >> 16 == 0xa400)
-    {
-        prepare_block((int32_t *)g_state.SP_DMEM, g_state.blocks[0xa4000000 >> 12], addr);
-    }
-    else
-    {
-        if (!g_state.blocks[addr >> 12])
-        {
-            return;
-        }
-
-        uint32_t paddr = block_physical_address(addr);
-        if (paddr)
-        {
-            if ((paddr & 0x1FFFFFFF) >= 0x10000000)
-            {
-                auto ptr = (int32_t *)g_state.rom.data +
-                           ((((paddr - (addr - g_state.blocks[addr >> 12]->start)) & 0x1FFFFFFF) - 0x10000000) >> 2);
-                prepare_block(ptr, g_state.blocks[addr >> 12], addr);
-            }
-            else
-            {
-                auto ptr = (int32_t *)(g_state.rdram +
-                                       (((paddr - (addr - g_state.blocks[addr >> 12]->start)) & 0x1FFFFFFF) >> 2));
-                prepare_block(ptr, g_state.blocks[addr >> 12], addr);
-            }
-        }
-    }
+    auto *block = g_state.blocks[addr >> 16 == 0xa400 ? 0xa4000000 >> 12 : addr >> 12];
+    if (!block) return;
+    if (auto *source = find_source(*block, addr)) prepare_block(source, block, addr);
 }
 } // namespace Core::R4300

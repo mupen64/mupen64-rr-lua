@@ -593,6 +593,16 @@ static void continue_movie_recording()
     });
 }
 
+static void branch_movie()
+{
+    g_main_ctx.core_ctx->vr_wait_increment();
+    g_main_ctx.core.submit_task([] {
+        const auto result = g_main_ctx.core_ctx->vcr_branch_movie();
+        g_main_ctx.core_ctx->vr_wait_decrement();
+        CoreUtils::show_error_dialog_for_result(result);
+    });
+}
+
 static void start_movie_playback_direct(const ActionManager::action_argument_map &params)
 {
     const auto path = params.at("path");
@@ -1100,6 +1110,7 @@ void AppActions::init()
         g_main_ctx.dispatcher->post([] {
             ActionManager::notify_enabled_changed(STOP_MOVIE);
             ActionManager::notify_enabled_changed(CONTINUE_MOVIE_RECORDING);
+            ActionManager::notify_enabled_changed(BRANCH_MOVIE);
             ActionManager::notify_enabled_changed(CREATE_MOVIE_BACKUP);
             ActionManager::notify_enabled_changed(SEEK_TO_DIRECT);
             ActionManager::notify_enabled_changed(SEEK_TO);
@@ -1229,8 +1240,8 @@ void AppActions::add()
         },
         {}, {}, {}, false, true);
     add_action(START_MOVIE_PLAYBACK, Hotkey(*HotkeyUtils::vk_to_trigger('P'), true, true), start_movie_playback);
-    add_action(
-        CONTINUE_MOVIE_RECORDING, Hotkey::make_empty(), continue_movie_recording, enable_during_playback, {}, {}, true);
+    add_action(CONTINUE_MOVIE_RECORDING, Hotkey::make_empty(), continue_movie_recording, enable_during_playback);
+    add_action(BRANCH_MOVIE, Hotkey::make_empty(), branch_movie, enable_when_emu_launched_and_vcr_active, {}, {}, true);
     add_action(STOP_MOVIE, Hotkey(*HotkeyUtils::vk_to_trigger('C'), true, true), stop_movie,
         enable_when_emu_launched_and_vcr_active);
     add_action(CREATE_MOVIE_BACKUP, Hotkey(*HotkeyUtils::vk_to_trigger('B'), true, true), create_movie_backup,

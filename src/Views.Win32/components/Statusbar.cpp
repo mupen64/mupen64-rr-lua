@@ -386,7 +386,7 @@ void Statusbar::create()
         "The emulator is operating with different settings to try to synchronize this movie.\n\n{}\n\n"
         "After playback stops, it will return to your chosen settings the next time the ROM is reset or a movie is "
         "started.\n\n"
-        "Continuing recording from playback will assume the movie synchronizes and reset its sync flags to your "
+        "Continuing or branching the movie will assume the movie synchronizes and reset its sync flags to your "
         "chosen settings. The ROM is restarted to apply them, and continues from the same frame.\n\n"
         "You can configure this behavior in Settings > VCR > Adjust Settings for Sync.",
         "en-us");
@@ -397,7 +397,7 @@ void Statusbar::create()
     translations.add("statusbar.sync_mismatch.tooltip",
         "Automatic settings adjustments are disabled. The movie needs different settings to synchronize, "
         "so playback may desynchronize.\n\n{}\n\n"
-        "Continuing recording from playback will assume the movie synchronizes and reset its sync flags to your "
+        "Continuing or branching the movie will assume the movie synchronizes and reset its sync flags to your "
         "chosen settings.\n\n"
         "To allow automatic adjustments, enable Settings > VCR > Adjust Settings for Sync.",
         "en-us");

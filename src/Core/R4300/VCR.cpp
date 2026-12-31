@@ -30,6 +30,7 @@
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <utility>
 
@@ -62,6 +63,8 @@ static constexpr bool is_author_character(char value)
 
 constexpr auto movie_magic = 0x1a34364d;
 constexpr auto latest_movie_version = 3;
+constexpr auto st_extensions = {".st"sv, ".savestate"sv};
+constexpr auto cht_extensions = {".cht"sv};
 
 VCRState g_state{};
 std::mutex g_mutex{};
@@ -226,16 +229,23 @@ static void request_sync_restart()
     });
 }
 
-static void upgrade_accuracy_format()
+// Marks a movie as recorded with the user's sync settings. Returns false if its format is from a newer version. The
+// settings have to be applied with apply_user_sync_settings() once the movie is the current one.
+static bool upgrade_accuracy_format(CoreVCRMovieHeader &hdr)
 {
     const auto current_version = CoreVCRMovieHeader{}.extended_version;
-    if (g_state.hdr.extended_version > current_version) return;
+    if (hdr.extended_version > current_version) return false;
 
+    hdr.extended_version = current_version;
+    hdr.extended_flags.data = 0;
+    hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
+    std::fill(std::begin(hdr.extended_data.reserved), std::end(hdr.extended_data.reserved), 0);
+    return true;
+}
+
+static void apply_user_sync_settings()
+{
     set_sync_config(extract_sync_params(*g_params->cfg));
-    g_state.hdr.extended_version = current_version;
-    g_state.hdr.extended_flags.data = 0;
-    g_state.hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
-    std::fill(std::begin(g_state.hdr.extended_data.reserved), std::end(g_state.hdr.extended_data.reserved), 0);
     request_sync_restart();
 }
 
@@ -366,7 +376,7 @@ static std::filesystem::path find_accompanying_file_for_movie(
 }
 
 static std::filesystem::path find_accompanying_file_for_movie(
-    const std::filesystem::path &path, std::initializer_list<std::string_view> extensions = {".st"sv, ".savestate"sv})
+    const std::filesystem::path &path, std::initializer_list<std::string_view> extensions = st_extensions)
 {
     return find_accompanying_file_for_movie(
         path, std::span<const std::string_view>{extensions.begin(), extensions.size()});
@@ -655,7 +665,7 @@ CoreResult unfreeze(const freeze_info &freeze)
         // here, we are going to take the input data from the savestate
         // and make it the input data for the current movie, then continue
         // writing new input data at the currentFrame pointer
-        upgrade_accuracy_format();
+        if (upgrade_accuracy_format(g_state.hdr)) apply_user_sync_settings();
         g_state.task = CoreVCRTask::Recording;
 
         // update header with new ROM info
@@ -914,6 +924,12 @@ void handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
     {
         g_state.inputs.push_back(*input);
         g_state.hdr.length_samples++;
+    }
+    else if (has_buffered_input && static_cast<size_t>(sample) >= g_state.inputs.size())
+    {
+        // The movie was branched in the input callback. The game already gets this input, but it has been cut off.
+        g_state.inputs.push_back(*input);
+        g_state.hdr.length_samples = g_state.inputs.size();
     }
 
     g_state.current_sample++;
@@ -1411,7 +1427,7 @@ CoreResult continue_recording()
         write_backup_impl();
     }
 
-    upgrade_accuracy_format();
+    if (upgrade_accuracy_format(g_state.hdr)) apply_user_sync_settings();
     g_state.task = CoreVCRTask::Recording;
     g_state.inputs.resize(g_state.current_sample);
     g_state.hdr.length_samples = g_state.inputs.size();
@@ -1422,6 +1438,174 @@ CoreResult continue_recording()
     {
         anti_lock bypass;
         g_params->callbacks.task_changed(g_state.task);
+    }
+
+    return CoreResult::Res_Ok;
+}
+
+std::filesystem::path get_branch_path(const std::filesystem::path &movie_path)
+{
+    // NOTE: The native string is used because converting it to a narrow one can fail on Windows.
+    auto stem = movie_path.stem().native();
+    using Char = std::filesystem::path::value_type;
+
+    const auto is_digit = [](const Char c) { return c >= Char('0') && c <= Char('9'); };
+    const auto dot_pos = stem.rfind(Char('.'));
+    const bool is_numbered = dot_pos != std::filesystem::path::string_type::npos && dot_pos + 1 < stem.size() &&
+                             std::all_of(stem.begin() + dot_pos + 1, stem.end(), is_digit);
+
+    if (!is_numbered)
+    {
+        stem += {Char('.'), Char('1')};
+    }
+    else
+    {
+        // Increment the digits directly, so that numbers of any length work.
+        auto pos = stem.size() - 1;
+        while (pos > dot_pos && stem[pos] == Char('9')) stem[pos--] = Char('0');
+        if (pos == dot_pos)
+            stem.insert(pos + 1, 1, Char('1'));
+        else
+            ++stem[pos];
+    }
+
+    auto result = movie_path;
+    result.replace_filename(stem);
+    result += movie_path.extension();
+    return result;
+}
+
+/**
+ * \brief Finds out how a branch gets a file that belongs to the original movie.
+ * \param source The original movie's file, or an empty path if it has none
+ * \param extensions The extensions the file can have
+ * \param copy_path Set to the path the file has to be copied to, or an empty path if the branch already uses it
+ * \return Whether the branch can use the file. If not, it would use one that belongs to another movie.
+ */
+static bool resolve_branch_file(const std::filesystem::path &branch_path, const std::filesystem::path &source,
+    std::initializer_list<std::string_view> extensions, std::filesystem::path &copy_path)
+{
+    copy_path.clear();
+    const auto existing = find_accompanying_file_for_movie(branch_path, extensions);
+    if (!existing.empty()) return existing == source;
+    if (!source.empty()) copy_path = std::filesystem::path(branch_path).replace_extension(source.extension());
+    return true;
+}
+
+/**
+ * \brief Creates a movie file for a branch of the current movie, along with the files it needs for playback.
+ * \return The branch's path, or an empty path if it couldn't be created
+ */
+static std::filesystem::path create_branch_files(
+    const CoreVCRMovieHeader &header, const std::vector<CoreButtons> &inputs)
+{
+    const bool needs_st = header.start_flags & MOVIE_START_FROM_SNAPSHOT;
+    const auto st_path =
+        needs_st ? find_accompanying_file_for_movie(g_state.movie_path, st_extensions) : std::filesystem::path{};
+    const auto cht_path = find_accompanying_file_for_movie(g_state.movie_path, cht_extensions);
+
+    std::error_code error;
+    auto path = g_state.movie_path;
+    std::filesystem::path st_copy_path, cht_copy_path;
+    while (true)
+    {
+        path = get_branch_path(path);
+        if (std::filesystem::exists(std::filesystem::symlink_status(path, error))) continue;
+        if (needs_st && !resolve_branch_file(path, st_path, st_extensions, st_copy_path)) continue;
+        if (!resolve_branch_file(path, cht_path, cht_extensions, cht_copy_path)) continue;
+        if (IOUtils::create_new_file(path)) break;
+        // Something else might have created it just now.
+        if (std::filesystem::exists(std::filesystem::symlink_status(path, error))) continue;
+        return {};
+    }
+
+    std::vector<std::filesystem::path> created_paths{path};
+    const auto copy = [&](const std::filesystem::path &from, const std::filesystem::path &to) {
+        if (to.empty()) return true;
+        if (!std::filesystem::copy_file(from, to, error)) return false;
+        created_paths.push_back(to);
+        return true;
+    };
+
+    std::ofstream out(path, std::ios::binary);
+    if (out.is_open() && write_movie_impl(&header, inputs, out) && copy(st_path, st_copy_path) &&
+        copy(cht_path, cht_copy_path))
+    {
+        return path;
+    }
+
+    out.close();
+    for (const auto &created_path : created_paths) std::filesystem::remove(created_path, error);
+    return {};
+}
+
+CoreResult branch_movie()
+{
+    std::unique_lock lock(g_mutex);
+
+    // There's no current sample to branch from while a movie is starting, a seek savestate is being loaded, or the ROM
+    // is restarting to apply other sync settings.
+    const auto can_branch = [] {
+        return (g_state.task == CoreVCRTask::Playback || g_state.task == CoreVCRTask::Recording) &&
+               !g_state.seek_savestate_loading && !g_state.sync_restarting;
+    };
+
+    if (!can_branch()) return CoreResult::VCR_NeedsPlaybackOrRecording;
+
+    // The branch ends at the current sample, so there's nothing left to seek to.
+    if (g_state.seek_to_frame.has_value())
+    {
+        {
+            anti_lock bypass;
+            g_ctx.vcr_stop_seek();
+        }
+        if (!can_branch()) return CoreResult::VCR_NeedsPlaybackOrRecording;
+    }
+
+    const bool was_recording = g_state.task == CoreVCRTask::Recording;
+
+    auto inputs = g_state.inputs;
+    inputs.resize(g_state.current_sample);
+    auto header = g_state.hdr;
+    header.length_samples = inputs.size();
+    header.length_vis = g_state.current_vi;
+    bool uses_user_settings = false;
+    if (!was_recording)
+    {
+        set_rom_info(&header);
+        uses_user_settings = upgrade_accuracy_format(header);
+    }
+
+    // The original keeps everything that has been recorded so far.
+    if (was_recording && !write_movie())
+    {
+        g_params->log_error("[VCR] Failed to save the original movie before branching");
+        return CoreResult::VCR_BadFile;
+    }
+
+    const auto path = create_branch_files(header, inputs);
+    if (path.empty())
+    {
+        g_params->log_error("[VCR] Failed to create a branch of the movie");
+        return CoreResult::VCR_BadFile;
+    }
+
+    g_params->log_info(std::format("[VCR] Branched movie at sample {}", g_state.current_sample));
+
+    g_state.movie_path = path;
+    g_state.inputs = std::move(inputs);
+    g_state.hdr = header;
+    g_state.task = CoreVCRTask::Recording;
+    if (uses_user_settings) apply_user_sync_settings();
+
+    std::queue<std::function<void()>> post_unlock_callbacks{};
+    invalidate_seek_savestates(static_cast<size_t>(g_state.current_sample) + 1, post_unlock_callbacks);
+
+    {
+        anti_lock bypass;
+        execute_post_unlock_callbacks(post_unlock_callbacks);
+        g_params->callbacks.task_changed(g_state.task);
+        g_params->callbacks.current_sample_changed(g_state.current_sample);
     }
 
     return CoreResult::Res_Ok;
@@ -1761,7 +1945,7 @@ CoreResult start_playback(std::filesystem::path path)
         g_ctx.vcr_stop_all();
     }
 
-    const auto cht_path = find_accompanying_file_for_movie(path, {".cht"});
+    const auto cht_path = find_accompanying_file_for_movie(path, cht_extensions);
 
     if (!cht_path.empty())
     {

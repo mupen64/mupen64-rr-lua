@@ -17,12 +17,14 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <unordered_map>
 
 #include <Common/IOUtils.hpp>
 #include <Core/Memory/Savestates.hpp>
@@ -1602,6 +1604,333 @@ TEST_CASE_METHOD(VcrFixture, "invokes_task_callback_correctly", "vcr_continue_re
     const auto result = Core::VCR::continue_recording();
 
     REQUIRE(called);
+}
+
+TEST_CASE("follows_naming_rule", "vcr_get_branch_path")
+{
+    const auto [original, expected] = GENERATE(table<std::string, std::string>({
+        {"movie.m64", "movie.1.m64"},
+        {"movie.1.m64", "movie.2.m64"},
+        {"movie.9.m64", "movie.10.m64"},
+        {"movie.1.1.m64", "movie.1.2.m64"},
+        {"movie.1.2.2.m64", "movie.1.2.3.m64"},
+        {"movie.1.99.m64", "movie.1.100.m64"},
+        {"movie.4294967296.m64", "movie.4294967297.m64"},
+        {"movie.1a.m64", "movie.1a.1.m64"},
+        {"movie 2.m64", "movie 2.1.m64"},
+        {"120.m64", "120.1.m64"},
+        {"folder.1/movie.m64", "folder.1/movie.1.m64"},
+    }));
+
+    CAPTURE(original);
+    CHECK(Core::VCR::get_branch_path(original) == std::filesystem::path(expected));
+}
+
+struct VcrBranchFixture : VcrFixture
+{
+    const std::filesystem::path test_directory = "vcr-branch-test";
+    const std::vector<Core::CoreButtons> original_inputs{{1}, {2}, {3}, {4}, {5}};
+
+    VcrBranchFixture()
+    {
+        remove_test_directory();
+        std::filesystem::create_directories(test_directory);
+        g_core_params.get_plugin_names = [](char *, char *, char *, char *) {};
+        g_core_params.get_backups_directory = [this] { return test_directory; };
+        g_cfg.vcr_backups = true;
+    }
+
+    ~VcrBranchFixture()
+    {
+        Core::VCR::stop_all();
+        g_core_params.get_backups_directory = [] { return std::filesystem::path{}; };
+        remove_test_directory();
+    }
+
+    void remove_test_directory() const
+    {
+        std::error_code error;
+        std::filesystem::remove_all(test_directory, error);
+    }
+
+    void write_file(std::string_view name, std::string_view contents) const
+    {
+        std::ofstream(test_directory / name, std::ios::binary) << contents;
+    }
+
+    std::string read_file(std::string_view name) const
+    {
+        const auto buf = IOUtils::read_entire_file(test_directory / name);
+        return {buf.begin(), buf.end()};
+    }
+
+    /** Sets up a movie that is at its third sample. */
+    void set_up_movie(Core::CoreVCRTask task, std::string_view name = "movie.m64",
+        uint16_t start_flags = Core::MOVIE_START_FROM_NOTHING) const
+    {
+        auto &state = Core::VCR::g_state;
+        state.movie_path = test_directory / name;
+        state.task = task;
+        state.hdr.magic = 0x1a34364d;
+        state.hdr.version = 3;
+        state.hdr.uid = 1234;
+        state.hdr.start_flags = start_flags;
+        state.hdr.controller_flags = Core::controller_present_mask(0);
+        state.hdr.length_samples = original_inputs.size();
+        state.hdr.length_vis = 10;
+        state.inputs = original_inputs;
+        state.current_sample = 2;
+        state.current_vi = 4;
+        write_file(name, "original");
+    }
+
+    std::vector<Core::CoreButtons> read_inputs(std::string_view name) const
+    {
+        std::vector<Core::CoreButtons> inputs;
+        REQUIRE(Core::VCR::read_movie_inputs(test_directory / name, inputs) == Core::CoreResult::Res_Ok);
+        return inputs;
+    }
+
+    size_t file_count() const
+    {
+        return std::distance(
+            std::filesystem::directory_iterator(test_directory), std::filesystem::directory_iterator{});
+    }
+};
+
+TEST_CASE_METHOD(VcrBranchFixture, "fails_when_not_playing_or_recording", "vcr_branch_movie")
+{
+    set_up_movie(GENERATE(Core::CoreVCRTask::Idle, Core::CoreVCRTask::StartRecordingFromReset,
+        Core::CoreVCRTask::StartRecordingFromSnapshot, Core::CoreVCRTask::StartPlaybackFromReset,
+        Core::CoreVCRTask::StartPlaybackFromSnapshot));
+
+    CHECK(Core::VCR::branch_movie() == Core::CoreResult::VCR_NeedsPlaybackOrRecording);
+    CHECK(file_count() == 1);
+    CHECK(Core::VCR::g_state.movie_path.filename() == "movie.m64");
+    Core::VCR::g_state.task = Core::CoreVCRTask::Idle;
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "records_truncated_copy_of_played_movie", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback);
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    const std::vector<Core::CoreButtons> expected{{1}, {2}};
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Recording);
+    CHECK(Core::VCR::get_path() == test_directory / "movie.1.m64");
+    CHECK(Core::VCR::g_state.inputs == expected);
+    CHECK(Core::VCR::g_state.hdr.length_samples == 2);
+    CHECK(Core::VCR::g_state.hdr.length_vis == 4);
+    CHECK(read_inputs("movie.1.m64") == expected);
+
+    // The original isn't changed, so it doesn't need a backup either.
+    CHECK(read_file("movie.m64") == "original");
+    CHECK(file_count() == 2);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "marks_branch_of_played_movie_with_user_settings", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback);
+    Core::VCR::g_state.hdr.extended_version = 4;
+    set_historical_flag(Core::VCR::g_state.hdr, 0x01, true);
+    set_historical_timing(Core::VCR::g_state.hdr, 2.5, 1.75);
+    Core::VCR::g_state.sync_config = Core::CoreVCRSyncParams{.wii_vc_emulation = true, .cpu_cf = 2.5};
+    g_cfg.accuracy_mode = GENERATE(0, 1);
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK(Core::VCR::g_state.sync_config == Core::VCR::extract_sync_params(g_cfg));
+    Core::CoreVCRMovieHeader header{};
+    REQUIRE(Core::VCR::parse_header(test_directory / "movie.1.m64", &header) == Core::CoreResult::Res_Ok);
+    CHECK(header.extended_version == 5);
+    CHECK(header.extended_flags.data == g_cfg.accuracy_mode);
+    CHECK(std::ranges::all_of(header.extended_data.reserved, [](auto byte) { return byte == 0; }));
+    CHECK(read_file("movie.m64") == "original");
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "keeps_settings_when_branch_cant_be_created", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback);
+    Core::VCR::g_state.hdr.extended_version = 4;
+    const Core::CoreVCRSyncParams movie_settings{.wii_vc_emulation = true};
+    Core::VCR::g_state.sync_config = movie_settings;
+    remove_test_directory();
+
+    CHECK(Core::VCR::branch_movie() == Core::CoreResult::VCR_BadFile);
+    CHECK(Core::VCR::g_state.sync_config == movie_settings);
+    CHECK(Core::VCR::g_state.hdr.extended_version == 4);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "fails_while_rom_is_restarting_for_sync", "vcr_branch_movie")
+{
+    set_up_movie(GENERATE(Core::CoreVCRTask::Playback, Core::CoreVCRTask::Recording));
+    Core::VCR::g_state.sync_restarting = true;
+
+    CHECK(Core::VCR::branch_movie() == Core::CoreResult::VCR_NeedsPlaybackOrRecording);
+    CHECK(file_count() == 1);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "saves_whole_original_when_recording", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Recording);
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Recording);
+    CHECK(read_inputs("movie.m64") == original_inputs);
+    CHECK(read_inputs("movie.1.m64") == std::vector<Core::CoreButtons>{{1}, {2}});
+    CHECK(file_count() == 2);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "records_new_inputs_to_branch", "vcr_branch_movie")
+{
+    set_up_movie(GENERATE(Core::CoreVCRTask::Playback, Core::CoreVCRTask::Recording));
+    g_core_params.input_get_keys = [](int32_t, Core::CoreButtons *input) { *input = {42}; };
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+    const auto original = read_file("movie.m64");
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+    REQUIRE(Core::VCR::stop_all() == Core::CoreResult::Res_Ok);
+
+    CHECK(input.value == 42);
+    CHECK(read_inputs("movie.1.m64") == std::vector<Core::CoreButtons>{{1}, {2}, {42}});
+    CHECK(read_file("movie.m64") == original);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "skips_names_of_existing_movies", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback);
+    write_file("movie.1.m64", "first");
+    write_file("movie.2.m64", "second");
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK(Core::VCR::get_path().filename() == "movie.3.m64");
+    CHECK(read_file("movie.1.m64") == "first");
+    CHECK(read_file("movie.2.m64") == "second");
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "shares_savestate_and_cheats_when_possible", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback, "movie.1.m64", Core::MOVIE_START_FROM_SNAPSHOT);
+    write_file("movie.st", "state");
+    write_file("movie.cht", "cheats");
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK(Core::VCR::get_path().filename() == "movie.2.m64");
+    CHECK(file_count() == 4);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "copies_savestate_and_cheats_that_cant_be_shared", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback, "movie.1.m64", Core::MOVIE_START_FROM_SNAPSHOT);
+    write_file("movie.1.savestate", "state");
+    write_file("movie.1.cht", "cheats");
+    // These would be used by movie.2.m64 and movie.3.m64.
+    write_file("movie.2.st", "other state");
+    write_file("movie.3.cht", "other cheats");
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK(Core::VCR::get_path().filename() == "movie.4.m64");
+    CHECK(read_file("movie.4.savestate") == "state");
+    CHECK(read_file("movie.4.cht") == "cheats");
+    CHECK(read_file("movie.2.st") == "other state");
+    CHECK(read_file("movie.3.cht") == "other cheats");
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "keeps_current_movie_when_branch_cant_be_created", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback);
+    const auto path = test_directory / "missing" / "movie.m64";
+    Core::VCR::g_state.movie_path = path;
+
+    CHECK(Core::VCR::branch_movie() == Core::CoreResult::VCR_BadFile);
+
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Playback);
+    CHECK(Core::VCR::g_state.movie_path == path);
+    CHECK(Core::VCR::g_state.inputs == original_inputs);
+    CHECK(Core::VCR::g_state.hdr.length_samples == original_inputs.size());
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "invokes_callbacks_without_lock", "vcr_branch_movie")
+{
+    set_up_movie(GENERATE(Core::CoreVCRTask::Playback, Core::CoreVCRTask::Recording));
+    bool task_changed{};
+    bool sample_changed{};
+    g_core_params.callbacks.task_changed = [&](const auto &task) {
+        task_changed = true;
+        CHECK_FALSE(is_vcr_lock_held());
+        CHECK(task == Core::CoreVCRTask::Recording);
+        CHECK(Core::VCR::get_path().filename() == "movie.1.m64");
+    };
+    g_core_params.callbacks.current_sample_changed = [&](const auto &) {
+        sample_changed = true;
+        CHECK_FALSE(is_vcr_lock_held());
+    };
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK(task_changed);
+    CHECK(sample_changed);
+    g_core_params.callbacks = {};
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "ends_seek", "vcr_branch_movie")
+{
+    set_up_movie(GENERATE(Core::CoreVCRTask::Playback, Core::CoreVCRTask::Recording));
+    Core::VCR::g_state.seek_to_frame = 4;
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    CHECK_FALSE(Core::VCR::is_seeking());
+    CHECK(read_inputs("movie.1.m64").size() == 2);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "fails_while_seek_savestate_is_loading", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Recording);
+    Core::VCR::g_state.seek_to_frame = 4;
+    Core::VCR::g_state.seek_savestate_loading = true;
+
+    CHECK(Core::VCR::branch_movie() == Core::CoreResult::VCR_NeedsPlaybackOrRecording);
+
+    CHECK(Core::VCR::is_seeking());
+    CHECK(file_count() == 1);
+}
+
+TEST_CASE_METHOD(VcrBranchFixture, "removes_seek_savestates_after_current_sample", "vcr_branch_movie")
+{
+    set_up_movie(Core::CoreVCRTask::Playback);
+    Core::VCR::g_state.seek_savestates = {{0, {}}, {2, {}}, {4, {}}};
+
+    REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok);
+
+    std::unordered_map<size_t, bool> frames;
+    Core::VCR::get_seek_savestate_frames(frames);
+    CHECK(frames == std::unordered_map<size_t, bool>{{0, true}, {2, true}});
+}
+
+/*
+ * Tests that the input that's being polled isn't lost when a script branches the movie from the input callback.
+ */
+TEST_CASE_METHOD(VcrBranchFixture, "keeps_polled_input_when_called_from_input_callback", "vcr_branch_movie")
+{
+    set_up_movie(GENERATE(Core::CoreVCRTask::Playback, Core::CoreVCRTask::Recording));
+    g_core_params.callbacks.input = [](auto &&...) { REQUIRE(Core::VCR::branch_movie() == Core::CoreResult::Res_Ok); };
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+
+    CHECK(input.value == 3);
+    CHECK(Core::VCR::g_state.inputs == std::vector<Core::CoreButtons>{{1}, {2}, {3}});
+    CHECK(Core::VCR::g_state.hdr.length_samples == 3);
+    CHECK(Core::VCR::g_state.current_sample == 3);
+    g_core_params.callbacks = {};
 }
 
 TEST_CASE_METHOD(VcrFixture, "doesnt_deadlock", "vcr_begin_warp_modify")
