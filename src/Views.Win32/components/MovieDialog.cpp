@@ -7,7 +7,6 @@
 #include "Common.Views/App.hpp"
 #include "Common.Win32/WinUtils.hpp"
 #include "Common.hpp"
-#include "Common/IOUtils.hpp"
 #include "Core/Types.hpp"
 #include "Main.hpp"
 #include <Locales.hpp>
@@ -377,7 +376,7 @@ static std::filesystem::path get_default_movie_path(bool readonly)
     {
         char rom_name[sizeof(rom_hdr->nom) + 1]{};
         std::memcpy(rom_name, rom_hdr->nom, sizeof(rom_hdr->nom));
-        const auto rom_country = IOUtils::rom_country_to_path_component(rom_hdr->Country_code);
+        const auto rom_country = Locales::country_name(rom_hdr->Country_code);
         return std::format("{} ({}).m64", rom_name, rom_country);
     }
 

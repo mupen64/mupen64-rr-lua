@@ -415,50 +415,6 @@ inline std::filesystem::path rom_name_to_path_component(const char str[20])
     return {rom_name_to_string(str)};
 }
 
-/**
- * \brief Converts a ROM's country code into the name that identifies its country in save, savestate and movie file
- * names.
- * \param country_code The country code from the ROM header.
- *
- * Existing files depend on these names, so they must not be changed or translated. Don't use them for display.
- */
-inline std::string rom_country_to_path_component(uint16_t country_code)
-{
-    switch (country_code & 0xFF)
-    {
-    case 0:
-        return "Demo";
-    case '7':
-        return "Beta";
-    case 0x41:
-        return "USA/Japan";
-    case 0x44:
-        return "Germany";
-    case 0x45:
-        return "USA";
-    case 0x46:
-        return "France";
-    case 'I':
-        return "Italy";
-    case 0x4A:
-        return "Japan";
-    case 'S':
-        return "Spain";
-    case 0x55:
-    case 0x59:
-        return "Australia";
-    case 0x50:
-    case 0x58:
-    case 0x20:
-    case 0x21:
-    case 0x38:
-    case 0x70:
-        return "Europe";
-    default:
-        return std::format("Unknown ({})", country_code & 0xFF);
-    }
-}
-
 // PORTABLE EQUIVALENTS
 // ==============================
 

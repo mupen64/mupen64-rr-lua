@@ -40,6 +40,44 @@ struct RomInternal
 RomInternal g_romi;
 } // namespace
 
+std::string country_code_to_country_name(uint16_t country_code)
+{
+    switch (country_code & 0xFF)
+    {
+    case 0:
+        return "Demo";
+    case '7':
+        return "Beta";
+    case 0x41:
+        return "USA/Japan";
+    case 0x44:
+        return "Germany";
+    case 0x45:
+        return "USA";
+    case 0x46:
+        return "France";
+    case 'I':
+        return "Italy";
+    case 0x4A:
+        return "Japan";
+    case 'S':
+        return "Spain";
+    case 0x55:
+    case 0x59:
+        return "Australia";
+    case 0x50:
+    case 0x58:
+    case 0x20:
+    case 0x21:
+    case 0x38:
+    case 0x70:
+        return "Europe";
+    default:
+        // return "Unknown (" + std::to_wstring(country_code & 0xFF) + ")";
+        return std::format("Unknown ({})", country_code & 0xFF);
+    }
+}
+
 void print_rom_info()
 {
     g_params->log_info("--- Rom Info ---");
@@ -58,7 +96,8 @@ void print_rom_info()
     g_params->log_info(std::format("Cartridge ID: {:#06x}", R4300::g_state.rom.header.Cartridge_ID));
     g_params->log_info(std::format("Size: {}", R4300::g_state.rom.size));
     g_params->log_info(std::format("PC: {:#06x}\n", std::byteswap(R4300::g_state.rom.header.PC)));
-    g_params->log_info(std::format("Country code: {:#04x}", R4300::g_state.rom.header.Country_code & 0xFF));
+    g_params->log_info(
+        std::format("Country: {}", country_code_to_country_name(R4300::g_state.rom.header.Country_code)));
     g_params->log_info("----------------");
 }
 

@@ -23,4 +23,12 @@ CoreROMHeader *get_rom_header();
 uint32_t get_vis_per_second(uint16_t country_code);
 CoreSystemType system_type_for_country_code(uint16_t country_code);
 uint32_t get_audio_sample_rate();
+
+/**
+ * \brief Gets the country name used in the core's save file names and logs.
+ *
+ * Existing save files depend on these names, so they must not be changed or translated. Views have their own for
+ * display.
+ */
+std::string country_code_to_country_name(uint16_t country_code);
 } // namespace Core::Rom
