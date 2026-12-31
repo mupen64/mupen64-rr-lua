@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -638,6 +639,12 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     REQUIRE(sync_params->accurate_rdp_completion == (version == 5 ? accurate : version >= 3 && !accurate));
     REQUIRE(sync_params->cpu_cf == (version == 5 ? 1.5 : version == 4 ? 2.5 : 1.0));
     REQUIRE(sync_params->rcp_lag_factor == (version == 5 ? 3.0 : version == 4 ? 1.75 : 0.0));
+
+    // The settings don't change until the ROM restarts.
+    REQUIRE(&Core::R4300::get_sync_config() == &g_cfg);
+    REQUIRE(Core::VCR::needs_sync_restart() == (adjust_settings_for_sync && (version < 5 || !accurate)));
+    Core::VCR::apply_sync_config();
+    REQUIRE_FALSE(Core::VCR::needs_sync_restart());
     if (!adjust_settings_for_sync)
     {
         REQUIRE(&Core::R4300::get_sync_config() == &g_cfg);
@@ -677,25 +684,13 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
         REQUIRE(Core::VCR::unfreeze(freeze) == Core::CoreResult::Res_Ok);
         rerecord = true;
     }
-    SECTION("changing the adjustment policy during playback updates effective settings")
-    {
-        Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
-        Core::VCR::g_state.inputs = {{1}, {2}};
-        Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
-        g_cfg.vcr_adjust_settings_for_sync = !adjust_settings_for_sync;
-        Core::R4300::g_state.invalid_code[17] = 0;
-        Core::CoreButtons input{};
-        Core::VCR::on_controller_poll(0, &input);
-        REQUIRE(Core::R4300::g_state.invalid_code[17] == 1);
-        REQUIRE(Core::R4300::get_sync_config().c_eq_s_nan_accurate ==
-                (adjust_settings_for_sync || (version >= 2 && accurate)));
-        REQUIRE(g_core_ctx->vcr_has_sync_override() == (version < 5 || !accurate));
-    }
     if (rerecord)
     {
         REQUIRE(Core::VCR::g_state.sync_config.has_value());
         REQUIRE(Core::VCR::g_state.hdr.extended_version == 5);
         REQUIRE(Core::VCR::g_state.hdr.extended_flags.data == 1);
+        REQUIRE(Core::VCR::needs_sync_restart() == (adjust_settings_for_sync && (version < 5 || !accurate)));
+        Core::VCR::apply_sync_config();
         REQUIRE(Core::R4300::get_sync_config().wii_vc_emulation == false);
         REQUIRE(Core::R4300::get_sync_config().c_eq_s_nan_accurate == true);
         REQUIRE(Core::R4300::get_sync_config().accurate_rdp_completion == true);
@@ -708,6 +703,13 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     REQUIRE(Core::VCR::stop_all() == Core::CoreResult::Res_Ok);
     REQUIRE_FALSE(Core::VCR::g_state.sync_config.has_value());
     REQUIRE_FALSE(Core::VCR::g_state.owns_cheat_layer);
+
+    // The ROM keeps using the movie's settings until it restarts.
+    const bool uses_movie_settings = adjust_settings_for_sync && !rerecord && (version < 5 || !accurate);
+    REQUIRE(g_core_ctx->vcr_has_sync_override() == uses_movie_settings);
+    REQUIRE(g_core_ctx->vcr_get_sync_params().has_value() == adjust_settings_for_sync);
+    REQUIRE(Core::VCR::needs_sync_restart() == uses_movie_settings);
+    Core::VCR::apply_sync_config();
     REQUIRE_FALSE(g_core_ctx->vcr_has_sync_override());
     REQUIRE_FALSE(g_core_ctx->vcr_get_sync_params().has_value());
     REQUIRE(&Core::R4300::get_sync_config() == &g_cfg);
@@ -715,12 +717,6 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
     REQUIRE(Core::R4300::get_sync_config().accurate_rdp_completion == true);
     REQUIRE(Core::R4300::get_sync_config().cpu_cf == 1.5);
     REQUIRE(Core::R4300::get_sync_config().rcp_lag_factor == 3.0);
-
-    // Compiled comparisons must be regenerated after returning to the user's mode.
-    Core::R4300::g_state.invalid_code[17] = 0;
-    Core::CoreButtons input{};
-    Core::VCR::on_controller_poll(0, &input);
-    REQUIRE(Core::R4300::g_state.invalid_code[17] == 1);
 }
 
 TEST_CASE_METHOD(VcrFixture, "missing_snapshot_does_not_override_settings", "vcr_start_playback")
@@ -1717,6 +1713,19 @@ TEST_CASE_METHOD(VcrFixture, "returns_correct_sync_data_for_extended_version_4",
     REQUIRE(sync_data->rcp_lag_factor == 1.5);
 }
 
+TEST_CASE_METHOD(VcrFixture, "ignores_invalid_factors_of_extended_version_4", "vcr_get_sync_data_from_header")
+{
+    const auto cpu_cf =
+        GENERATE(0.0, -1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN());
+    Core::CoreVCRMovieHeader header{};
+    header.extended_version = 4;
+    set_historical_timing(header, cpu_cf, 1.5);
+    const auto sync = Core::VCR::get_sync_data_from_header(header);
+    REQUIRE(sync.has_value());
+    REQUIRE(sync->cpu_cf == 1.0);
+    REQUIRE(sync->rcp_lag_factor == 0.0);
+}
+
 TEST_CASE_METHOD(VcrFixture, "decodes_the_mode_bit_without_historical_metadata", "vcr_get_sync_data_from_header")
 {
     const auto modern = GENERATE(false, true);
@@ -1792,8 +1801,8 @@ TEST_CASE_METHOD(VcrFixture, "reports_ceqs_differences_that_interpreters_cannot_
     movie.c_eq_s_nan_accurate = GENERATE(false, true);
     CAPTURE(chosen.core_type, chosen.c_eq_s_nan_accurate, movie.c_eq_s_nan_accurate);
 
-    REQUIRE(Core::VCR::has_sync_difference(Core::VCR::extract_sync_params(movie), chosen) ==
-            !movie.c_eq_s_nan_accurate);
+    REQUIRE(
+        Core::VCR::has_sync_difference(Core::VCR::extract_sync_params(movie), chosen) == !movie.c_eq_s_nan_accurate);
 }
 
 TEST_CASE_METHOD(VcrFixture, "returns_difference_when_double_values_mismatch", "vcr_has_sync_difference")

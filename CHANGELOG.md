@@ -48,6 +48,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed movie backups overwriting each other when created within the same second.
 - Fixed movies playing back with the cheats of the previous movie when started during its playback.
 - Fixed cheat changes being ignored after switching from movie playback to recording.
+- Fixed an input getting lost when continuing recording while a script handles the current frame.
 - Fixed TASInput randomly ignoring inputs while emulation was running.
 - Fixed various crashes related to the Lua painter API under wine.
 - Potentially fixed spurious swapchain initialization errors on ROM start.

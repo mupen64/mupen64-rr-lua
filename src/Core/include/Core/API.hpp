@@ -580,12 +580,13 @@ extern "C"
 
         /**
          * Gets whether movie synchronization settings differ from the user's chosen settings,
-         * even when automatic adjustment is disabled.
+         * even when automatic adjustment is disabled. The settings of a stopped movie count until the ROM restarts.
          */
         std::function<bool()> vcr_has_sync_override;
 
         /**
-         * Gets the synchronization parameters required by the current movie, or std::nullopt when idle.
+         * Gets the synchronization parameters required by the current movie. After it has been stopped, those that the
+         * ROM is still using are returned until it restarts. If there are none, returns std::nullopt.
          * \remarks This function is thread-safe.
          */
         std::function<std::optional<CoreVCRSyncParams>()> vcr_get_sync_params;

@@ -13,7 +13,9 @@
 #include <Core/R4300/Interpreter/PureInterp.hpp>
 #include <Core/R4300/Precomp.hpp>
 #include <Core/R4300/R4300.hpp>
+#include <Core/R4300/VCR.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/interfaces/catch_interfaces_test_invoker.hpp>
 #include <catch2/internal/catch_unique_ptr.hpp>
 
@@ -29,6 +31,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <optional>
@@ -36,6 +39,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -188,6 +192,40 @@ void write_be32(std::vector<uint8_t> &buf, size_t offset, uint32_t value)
     buf[offset + 1] = static_cast<uint8_t>(value >> 16);
     buf[offset + 2] = static_cast<uint8_t>(value >> 8);
     buf[offset + 3] = static_cast<uint8_t>(value);
+}
+
+// Physical addresses that the ROM below writes to.
+constexpr uint32_t kFrameCounter = 0x200100;
+constexpr uint32_t kNanEqualsItself = 0x200104;
+
+// Generates a ROM that polls the first controller once per VI. Before every poll, it increments a counter and stores
+// whether C.EQ.S says that a NaN equals itself, which only the legacy dynarec does.
+std::filesystem::path create_polling_rom(const std::filesystem::path &dir)
+{
+    // $s7 is the counter, $f4 is a NaN, and the PIF RAM gets copied from and to 0x200000 (at $s3) with SI DMAs.
+    constexpr uint32_t code[] = {
+        // clang-format off
+        0x3C082400, 0x40886000, 0x3C087FC0, 0x44882000, 0x3C11A480, 0x3C12A430, 0x3C13A020, 0x3C141FC0,
+        0x369407C0, 0x3C16A440, 0x24083202, 0xAEC80000, 0x24080002, 0xAEC8000C, 0x2408020D, 0xAEC80018,
+        0x24170000, 0x26F70001, 0xAE770100, 0x46042032, 0x00000000, 0x24090001, 0x45010002, 0x00000000,
+        0x24090000, 0xAE690104, 0x3C08FF01, 0x35080401, 0xAE680000, 0x2408FFFF, 0xAE680004, 0x3C08FE00,
+        0xAE680008, 0x2409000C, 0x02695021, 0xAD400000, 0x25290004, 0x240B003C, 0x152BFFFB, 0x00000000,
+        0x24080001, 0xAE68003C, 0x3C080020, 0xAE280000, 0xAE340010, 0x8E480008, 0x31080002, 0x1100FFFD,
+        0x00000000, 0xAE200018, 0x3C080020, 0xAE280000, 0xAE340004, 0x8E480008, 0x31080002, 0x1100FFFD,
+        0x00000000, 0xAE200018, 0x8E480008, 0x31080008, 0x1100FFFD, 0x00000000, 0xAEC00010, 0x1000FFD1,
+        0x00000000,
+        // clang-format on
+    };
+    std::vector<uint8_t> rom(0x10000, 0);
+    write_be32(rom, 0, 0x80371240);
+    constexpr const char kName[] = "CONTROLLER POLLS";
+    std::memcpy(rom.data() + 0x20, kName, sizeof(kName) - 1);
+    rom[0x3E] = 'E';
+    for (size_t i = 0; i < std::size(code); ++i) write_be32(rom, 0x40 + i * 4, code[i]);
+
+    const auto path = dir / "controller_polls.z64";
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char *>(rom.data()), rom.size());
+    return path;
 }
 
 // Generates a minimal big-endian .z64 ROM whose code runs directly from SP_DMEM at 0xA4000040.
@@ -763,6 +801,254 @@ TEST_CASE_METHOD(HeadlessCoreFixture, "ISViewer smoke test across all CPU cores"
             REQUIRE(result.output == "OKSHSW34SD5678!\n");
         }
     }
+}
+
+// Plays and records movies in a running ROM.
+struct MovieFixture : HeadlessCoreFixture
+{
+    std::mutex tasks_mutex;
+    std::vector<std::thread> tasks;
+    std::atomic_int starts{};
+    std::atomic_bool continue_during_poll{};
+    std::filesystem::path rom_path = create_polling_rom(temp_dir);
+
+    MovieFixture()
+    {
+        params.controls[0].present = 1;
+        params.submit_task = [this](const std::function<void()> &task) {
+            std::lock_guard lock(tasks_mutex);
+            tasks.emplace_back(task);
+        };
+        params.callbacks.reset = [this] { ++starts; };
+        // Slow enough for the movie not to end during the test.
+        params.callbacks.input = [this](Core::CoreButtons *, int32_t) {
+            if (continue_during_poll.exchange(false)) (void)ctx->vcr_continue_recording();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+        cfg.vcr_backups = 0;
+        cfg.seek_savestate_interval = 0;
+        ctx->vr_set_speed_mode(Core::CoreSpeedMode::UltraFastForward);
+    }
+
+    ~MovieFixture()
+    {
+        (void)ctx->vr_close_rom(true);
+        while (true)
+        {
+            std::vector<std::thread> running;
+            {
+                std::lock_guard lock(tasks_mutex);
+                running.swap(tasks);
+            }
+            if (running.empty()) break;
+            for (auto &task : running) task.join();
+        }
+    }
+
+    static bool wait_for(const std::function<bool()> &condition)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!condition())
+        {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+
+    static uint32_t read(uint32_t address) { return Core::R4300::g_state.rdram[address / 4]; }
+
+    bool wait_for_task(Core::CoreVCRTask task, uint32_t samples)
+    {
+        return wait_for([&] {
+            std::lock_guard lock(Core::VCR::g_mutex);
+            const auto &state = Core::VCR::g_state;
+            return state.task == task && !state.sync_restarting &&
+                   std::cmp_greater_equal(state.current_sample, samples);
+        });
+    }
+
+    bool wait_for_frames(uint32_t count)
+    {
+        const auto start = read(kFrameCounter);
+        return wait_for([&] { return read(kFrameCounter) >= start + count; });
+    }
+
+    void set_mode(bool modern)
+    {
+        cfg.c_eq_s_nan_accurate = modern;
+        cfg.accurate_rdp_completion = modern;
+    }
+
+    // Checks which mode the ROM is using, including its compiled code.
+    void check_mode(bool modern)
+    {
+        CHECK((Core::R4300::get_sync_config().accurate_rdp_completion != 0) == modern);
+        CHECK((Core::R4300::get_sync_config().c_eq_s_nan_accurate != 0) == modern);
+        REQUIRE(wait_for_frames(2));
+        CHECK(read(kNanEqualsItself) == (Core::R4300::uses_dynarec() && !modern ? 1 : 0));
+    }
+
+    // Records a movie with some input, and pads it so that it doesn't end during the test.
+    std::filesystem::path record(const char *name, bool modern)
+    {
+        set_mode(modern);
+        const auto path = temp_dir / name;
+        REQUIRE(ctx->vr_start_rom(rom_path) == Core::CoreResult::Res_Ok);
+        REQUIRE(wait_for_frames(20));
+        REQUIRE(ctx->vcr_start_record(path, Core::MOVIE_START_FROM_SNAPSHOT, "author", "description") ==
+                Core::CoreResult::Res_Ok);
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, 20));
+        check_mode(modern);
+        REQUIRE(ctx->vr_close_rom(true) == Core::CoreResult::Res_Ok);
+
+        std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+        Core::CoreVCRMovieHeader header;
+        file.read(reinterpret_cast<char *>(&header), sizeof(header));
+        header.length_samples = 5000;
+        file.seekp(0);
+        file.write(reinterpret_cast<const char *>(&header), sizeof(header));
+        file.close();
+        REQUIRE(file.good());
+        std::filesystem::resize_file(path, sizeof(header) + header.length_samples * sizeof(Core::CoreButtons));
+
+        starts = 0;
+        return path;
+    }
+};
+
+TEST_CASE_METHOD(MovieFixture, "Movies restart the ROM if they need other sync settings", "[system][vcr]")
+{
+    const auto &mode = GENERATE(from_range(std::begin(kCoreModes), std::end(kCoreModes)));
+    CAPTURE(mode.name);
+    cfg.core_type = mode.core_type;
+    const auto legacy_movie = record("legacy.m64", false);
+
+    set_mode(true);
+    REQUIRE(ctx->vr_start_rom(rom_path) == Core::CoreResult::Res_Ok);
+    check_mode(true);
+    REQUIRE(starts == 1);
+
+    REQUIRE(ctx->vcr_start_playback(legacy_movie) == Core::CoreResult::Res_Ok);
+    REQUIRE(wait_for_task(Core::CoreVCRTask::Playback, 5));
+    CHECK(starts == 2);
+    check_mode(false);
+
+    SECTION("Stopping keeps the movie's settings, and recording from there goes back to the user's")
+    {
+        const auto frame = read(kFrameCounter);
+        REQUIRE(ctx->vcr_stop_all() == Core::CoreResult::Res_Ok);
+        check_mode(false);
+        CHECK(ctx->vcr_has_sync_override());
+        CHECK(starts == 2);
+
+        REQUIRE(ctx->vcr_start_record(temp_dir / "modern.m64", Core::MOVIE_START_FROM_SNAPSHOT, "author", "") ==
+                Core::CoreResult::Res_Ok);
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, 5));
+        CHECK(starts == 3);
+        check_mode(true);
+        CHECK(read(kFrameCounter) > frame);
+        CHECK_FALSE(ctx->vcr_has_sync_override());
+        CHECK(Core::VCR::g_state.hdr.extended_flags.modern);
+        CHECK(Core::VCR::g_state.hdr.rerecord_count == 0);
+    }
+
+    SECTION("Resetting after stopping goes back to the user's settings")
+    {
+        REQUIRE(ctx->vcr_stop_all() == Core::CoreResult::Res_Ok);
+        REQUIRE(ctx->vr_reset_rom(false, true) == Core::CoreResult::Res_Ok);
+        check_mode(true);
+        CHECK_FALSE(ctx->vcr_has_sync_override());
+    }
+
+    SECTION("Playing the same movie again doesn't restart")
+    {
+        REQUIRE(ctx->vcr_start_playback(legacy_movie) == Core::CoreResult::Res_Ok);
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Playback, 5));
+        CHECK(starts == 2);
+        check_mode(false);
+    }
+
+    SECTION("Continuing recording restarts and stays at the same frame")
+    {
+        ctx->vr_pause_emu();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto sample = Core::VCR::g_state.current_sample;
+        const auto frame = read(kFrameCounter);
+        REQUIRE(ctx->vcr_continue_recording() == Core::CoreResult::Res_Ok);
+        REQUIRE(wait_for([&] { return starts == 3; }));
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, 0));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(ctx->vr_get_paused());
+        CHECK(Core::VCR::g_state.current_sample == sample);
+        CHECK(Core::VCR::g_state.inputs.size() == static_cast<size_t>(sample));
+        CHECK(Core::VCR::g_state.hdr.rerecord_count == 0);
+        CHECK(read(kFrameCounter) == frame);
+
+        ctx->vr_resume_emu();
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, sample + 5));
+        check_mode(true);
+        CHECK(starts == 3);
+        CHECK(Core::VCR::g_state.inputs.size() == static_cast<size_t>(Core::VCR::g_state.hdr.length_samples));
+    }
+
+    SECTION("Continuing recording during a poll keeps its input")
+    {
+        continue_during_poll = true;
+        REQUIRE(wait_for([&] { return starts == 3; }));
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, 10));
+        check_mode(true);
+        std::lock_guard lock(Core::VCR::g_mutex);
+        CHECK(Core::VCR::g_state.inputs.size() == static_cast<size_t>(Core::VCR::g_state.current_sample));
+        CHECK(Core::VCR::g_state.hdr.length_samples == Core::VCR::g_state.inputs.size());
+    }
+
+    SECTION("Loading a savestate in read-write mode restarts once")
+    {
+        std::mutex state_mutex;
+        std::vector<uint8_t> state;
+        ctx->st_do_memory(
+            {}, Core::CoreSTJob::Save,
+            [&](const Core::CoreSTCallbackInfo &, const std::vector<uint8_t> &buffer) {
+                std::lock_guard lock(state_mutex);
+                state = buffer;
+            },
+            true);
+        REQUIRE(wait_for([&] {
+            std::lock_guard lock(state_mutex);
+            return !state.empty();
+        }));
+        cfg.vcr_readonly = 0;
+        for (int i = 0; i < 2; ++i)
+        {
+            ctx->st_do_memory(state, Core::CoreSTJob::Load, {}, true);
+            REQUIRE(wait_for([&] { return starts == 3; }));
+            REQUIRE(wait_for_task(Core::CoreVCRTask::Recording, 5));
+            check_mode(true);
+        }
+        CHECK(starts == 3);
+        CHECK(Core::VCR::g_state.hdr.rerecord_count == 2);
+    }
+
+    SECTION("Closing the ROM during a restart doesn't affect the next one")
+    {
+        // Continuing to record replaces the movie.
+        const auto copy = temp_dir / "copy";
+        std::filesystem::copy_file(legacy_movie, copy);
+        REQUIRE(ctx->vcr_continue_recording() == Core::CoreResult::Res_Ok);
+        wait_for([&] { return Core::VCR::g_state.sync_restarting || starts == 3; });
+        (void)ctx->vr_close_rom(true);
+        REQUIRE(wait_for([&] { return !Core::R4300::g_state.emu_launched; }));
+        CHECK(Core::VCR::get_task() == Core::CoreVCRTask::Idle);
+        REQUIRE(ctx->vr_start_rom(rom_path) == Core::CoreResult::Res_Ok);
+        check_mode(true);
+        std::filesystem::copy_file(copy, legacy_movie, std::filesystem::copy_options::overwrite_existing);
+        REQUIRE(ctx->vcr_start_playback(legacy_movie) == Core::CoreResult::Res_Ok);
+        REQUIRE(wait_for_task(Core::CoreVCRTask::Playback, 5));
+        check_mode(false);
+    }
+
+    CHECK_FALSE(critical_error);
 }
 
 TEST_CASE_METHOD(HeadlessCoreFixture, "Boot code can overwrite itself", "[system]")

@@ -1129,8 +1129,8 @@ void update_SP()
             // release their queue slot before the chain reaches the task that arms the display.
             // The legacy timing stays the default because changing it desynchronizes existing movies.
             Interrupt::add_interrupt_event(Interrupt::SP_INT, sp_int_delay);
-            Interrupt::add_interrupt_event(
-                Interrupt::DP_INT, R4300::get_sync_config().accurate_rdp_completion ? dp_int_accurate_delay : sp_int_delay);
+            Interrupt::add_interrupt_event(Interrupt::DP_INT,
+                R4300::get_sync_config().accurate_rdp_completion ? dp_int_accurate_delay : sp_int_delay);
 
             g_params->callbacks.frame();
 

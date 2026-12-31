@@ -50,9 +50,15 @@ struct VCRState
     std::filesystem::path movie_path{};
     CoreVCRTask task = CoreVCRTask::Idle;
 
-    // Only sync-related fields of this snapshot are used by the core.
+    // The settings that the current movie needs. Only the sync-related fields are used.
     std::optional<CoreCfg> sync_config;
-    bool sync_config_changed = false;
+    // The movie settings that the running ROM has been started with, or nothing if it uses the user's settings.
+    // Compiled code depends on them, so they only change while the ROM is starting or stopping.
+    std::optional<CoreCfg> active_sync_config;
+    // Identifies the last requested restart, so that outdated ones can be told apart.
+    size_t sync_restart_id{};
+    // Whether the ROM is restarting to apply other sync settings, and hasn't returned to its previous state yet.
+    bool sync_restarting{};
     bool owns_cheat_layer = false;
 
     bool reset_pending{};
@@ -139,6 +145,12 @@ CoreResult stop_all();
 std::filesystem::path get_path();
 CoreVCRTask get_task();
 bool has_sync_override();
+/** Picks the sync settings for a ROM that's starting. They stay the same until it stops. */
+void apply_sync_config();
+/** Goes back to the user's sync settings after a ROM has stopped. */
+void clear_active_sync_config();
+/** Whether the running ROM uses other sync settings than the current movie, or the user if there is no movie, wants. */
+bool needs_sync_restart();
 std::optional<CoreVCRSyncParams> get_sync_params();
 uint32_t get_length_samples();
 uint32_t get_length_vis();

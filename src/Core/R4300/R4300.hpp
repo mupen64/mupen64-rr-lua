@@ -259,7 +259,10 @@ void set_gs_button(bool value);
 /** Whether the configured core type is the dynamic recompiler, and it exists in this build. */
 bool uses_dynarec();
 bool is_ceqs_effectively_accurate();
+/** Gets the settings that affect sync. Unlike the user's settings, those of a movie only apply once the ROM restarts.
+ */
 const CoreCfg &get_sync_config();
+
 inline void jump_to(uint32_t address)
 {
     g_state.jump_to_address = address;

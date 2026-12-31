@@ -889,9 +889,11 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Bool,
         .group_id = vcr_group.id,
         .name = "Adjust Settings for Sync",
-        .tooltip = "Automatically adjust emulation settings during playback to try to synchronize movies. "
+        .tooltip = "Automatically adjust emulation settings during playback to try to synchronize movies. The ROM is "
+                   "restarted if that's needed to apply them.\n"
                    "Turn this off to keep your chosen settings, which may cause movies to desynchronize.",
         GENPROPS(bool, core.vcr_adjust_settings_for_sync),
+        .get_readonly_reason = readonly_when_vcr_active,
     });
     vcr_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,

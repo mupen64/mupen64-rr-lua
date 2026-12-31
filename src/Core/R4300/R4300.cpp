@@ -44,7 +44,6 @@
 #include <R4300/Ops.hpp>
 #include <R4300/BlockCache.hpp>
 #include <R4300/VCR.hpp>
-#include <R4300/VCR.hpp>
 
 namespace Core::R4300
 {
@@ -100,8 +99,8 @@ static inline void check_memory()
 
 const CoreCfg &get_sync_config()
 {
-    return VCR::g_state.sync_config && g_params->cfg->vcr_adjust_settings_for_sync ? *VCR::g_state.sync_config
-                                                                                   : *g_params->cfg;
+    const auto &active = VCR::g_state.active_sync_config;
+    return active ? *active : *g_params->cfg;
 }
 
 bool uses_dynarec()
@@ -2243,6 +2242,8 @@ void emu_thread(std::stop_token stop_token)
         g_state.dynacore = core_type == 2 ? 2 : 0;
 #endif
 
+        VCR::apply_sync_config();
+
         g_params->callbacks.emu_launched_changed(true);
         g_params->callbacks.emu_starting_changed(false);
         g_params->callbacks.reset();
@@ -2259,6 +2260,7 @@ void emu_thread(std::stop_token stop_token)
 
         if (!g_r4300i.emu_resetting)
         {
+            VCR::clear_active_sync_config();
             g_params->callbacks.emu_launched_changed(false);
         }
         {

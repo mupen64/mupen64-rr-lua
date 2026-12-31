@@ -20,7 +20,7 @@ Config.ListPage {
     delegate: Config.ListPageItem {
         dataSource: root.settingsCore
         itemWidth: root.itemWidth
-        disabledKeys: root.movieActive ? ["wiiVCEmulation", "rcpLagEmulation", "cpuCF", "rcpLagFactor"] : []
+        disabledKeys: [...(root.emulationRunning ? ["wiiVCEmulation"] : []), ...(root.movieActive ? ["vcrAdjustSettingsForSync", "rcpLagEmulation", "cpuCF", "rcpLagFactor"] : [])]
     }
     header: Config.Row {
         name: qsTr("Accuracy Mode")
