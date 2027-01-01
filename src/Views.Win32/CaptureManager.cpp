@@ -211,8 +211,9 @@ static bool append_pending_video()
         if (!m_encoder->append_video(m_video_buf))
         {
             g_ctx.vis_since_last_input_poll = 0;
-            DialogService::show_dialog("Failed to append frame to video.\nPerhaps you ran out of memory?", "Capture",
-                Core::CoreMessageTone::Error);
+            DialogService::show_dialog(
+                "Failed to append frame to video.\nThe encoder may have failed, or you may have run out of memory.",
+                "Capture", Core::CoreMessageTone::Error);
             return false;
         }
         --g_ctx.vis_since_last_input_poll;
@@ -230,11 +231,15 @@ bool stop_capture_impl()
         return true;
     }
 
-    const bool video_ok = append_pending_video();
-    if (!m_encoder->stop())
+    // Don't append anything more to an encoder which has already failed.
+    const bool video_ok = !g_ctx.write_failed && append_pending_video();
+
+    // The capture is torn down even if this fails, as the encoder can't be used again.
+    const bool stop_ok = m_encoder->stop();
+    if (!stop_ok && video_ok)
     {
-        DialogService::show_dialog("Failed to stop capturing.", "Capture", Core::CoreMessageTone::Error);
-        return false;
+        DialogService::show_dialog(
+            "Failed to finish the recording.\nThe video may be incomplete.", "Capture", Core::CoreMessageTone::Error);
     }
 
     m_encoder.reset();
@@ -249,7 +254,7 @@ bool stop_capture_impl()
     Messenger::broadcast<Messenger::Message::CapturingChanged>(false);
 
     g_view_logger->info("[CaptureManager]: Capture finished.");
-    return video_ok;
+    return video_ok && stop_ok;
 }
 
 bool start_capture_sync(
@@ -264,12 +269,8 @@ bool start_capture_sync(
 
     if (is_capturing())
     {
-        if (!stop_capture_impl())
-        {
-            g_view_logger->info(
-                "[CaptureManager]: Couldn't start capture because the previous capture couldn't be stopped.");
-            return false;
-        }
+        // A failure has already been reported and doesn't prevent starting a new capture.
+        stop_capture_impl();
     }
 
     switch (encoder_type)
