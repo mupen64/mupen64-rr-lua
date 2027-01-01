@@ -170,13 +170,6 @@ bool WinVFWEncoder::stop()
     return this->stop_impl(false);
 }
 
-uint32_t shortHash(const uint8_t *d, size_t n)
-{
-    uint32_t h = 2166136261u;
-    while (n--) h = (h ^ *d++) * 16777619u;
-    return h;
-}
-
 bool WinVFWEncoder::append_audio(std::span<const int16_t> pcm, uint32_t source_rate)
 {
     if (!m_resampler.process(pcm, source_rate, m_sound_format.nSamplesPerSec)) return false;
@@ -205,9 +198,6 @@ bool WinVFWEncoder::append_audio(std::span<const int16_t> pcm, uint32_t source_r
 
 bool WinVFWEncoder::append_video(uint8_t *image)
 {
-    const auto hash = shortHash(image, m_params.width * m_params.height * 4);
-    g_view_logger->trace("video buffer hash {:08X}", hash);
-
     LONG written_len = 0;
     BOOL ret = AVIStreamWrite(
         m_compressed_video_stream, m_frame++, 1, image, m_info_hdr.biSizeImage, AVIIF_KEYFRAME, NULL, &written_len);
