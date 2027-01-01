@@ -492,7 +492,8 @@ extern "C"
 
         /**
          * \brief Blocks until the emulation thread is held by the wait counter, or isn't running.
-         * \remarks. This function is thread-safe, but must not be called from the emulation thread or a thread it is waiting for.
+         * \remarks. This function is thread-safe, but must not be called from the emulation thread or a thread it is
+         * waiting for.
          */
         std::function<void()> vr_wait_until_held;
 
