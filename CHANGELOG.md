@@ -66,6 +66,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed captures started too early or right after savestate loads having buggy audio.
 - Fixed emulation running on for a moment instead of waiting for operations like starting a capture to finish.
 - Fixed captures missing their first frame when started while the game is running.
+- Fixed the last frames of a capture being drawn while the game was still running.
 - Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.
 - Fixed Unicode text input and clipboard text in Lua scripts.

@@ -329,6 +329,7 @@ void start_capture(std::filesystem::path path, Config::EncoderType encoder_type,
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
+        g_main_ctx.core_ctx->vr_wait_until_held();
         const auto result = start_capture_sync(path, encoder_type, ask_for_capture_settings);
         if (callback)
         {
@@ -342,6 +343,8 @@ void stop_capture(const std::function<void(bool)> &callback)
 {
     g_main_ctx.core_ctx->vr_wait_increment();
     ThreadPool::submit_task([=] {
+        // Stopping captures the remaining frames, so the game mustn't run on while they're drawn.
+        g_main_ctx.core_ctx->vr_wait_until_held();
         const auto result = stop_capture_impl();
         if (callback)
         {

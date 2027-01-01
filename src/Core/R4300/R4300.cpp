@@ -140,6 +140,14 @@ void wait_decrement()
     --g_state.wait_counter;
 }
 
+void wait_until_held()
+{
+    // Only a report made from now on shows that the emulation thread has seen the raised counter.
+    g_state.held = false;
+    while (!g_state.held && g_state.emu_launched && !g_state.stop)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
 void resume_emu()
 {
     resume_emu_impl(false);
