@@ -237,31 +237,43 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
     else if (header.extended_version == 5)
         accuracyMode = header.extended_flags.modern ? u"Modern"_s : u"Legacy"_s;
 
-    appendBlock(
-        metadata, {
-                      // extended data
-                      {"Accuracy Mode", accuracyMode},
-                      {
-                          "Authorship",
-                          formatExtendedData(header, 1,
-                              [&] { return QString::fromLatin1((char *)header.extended_data.authorship_tag, 4); }),
-                      },
-                      // button press counts
-                      {"A Presses", QString::number(countButtonPresses(inputs, 7))},
-                      {"B Presses", QString::number(countButtonPresses(inputs, 6))},
-                      {"Z Presses", QString::number(countButtonPresses(inputs, 5))},
-                      {"S Presses", QString::number(countButtonPresses(inputs, 4))},
-                      {"R Presses", QString::number(countButtonPresses(inputs, 12))},
-                      {"C^ Presses", QString::number(countButtonPresses(inputs, 11))},
-                      {"Cv Presses", QString::number(countButtonPresses(inputs, 10))},
-                      {"C< Presses", QString::number(countButtonPresses(inputs, 9))},
-                      {"C> Presses", QString::number(countButtonPresses(inputs, 8))},
-                      // misc input stats
-                      {"Lag Frames (approximation)", QString::number(lagFrames)},
-                      {"Empty Frames", QString::number(countEmptyFrames(inputs))},
-                      {"Joystick Frames", QString::number(countJoystickFrames(inputs))},
-                      {"Input Changes", QString::number(countInputChanges(inputs))},
-                  });
+    appendBlock(metadata,
+        {
+            // extended data
+            {
+                "WiiVC",
+                formatExtendedData(header, 1, [&] { return header.extended_flags.wii_vc ? "Enabled" : "Disabled"; }),
+            },
+            {"Accuracy Mode", accuracyMode},
+            {
+                "CPU counter factor",
+                formatExtendedData(header, 4, [&] { return QString::number(header.extended_data.cpu_cf); }),
+            },
+            {
+                "RCP lag factor",
+                formatExtendedData(header, 4, [&] { return QString::number(header.extended_data.rcp_lag_factor); }),
+            },
+            {
+                "Authorship",
+                formatExtendedData(
+                    header, 1, [&] { return QString::fromLatin1((char *)header.extended_data.authorship_tag, 4); }),
+            },
+            // button press counts
+            {"A Presses", QString::number(countButtonPresses(inputs, 7))},
+            {"B Presses", QString::number(countButtonPresses(inputs, 6))},
+            {"Z Presses", QString::number(countButtonPresses(inputs, 5))},
+            {"S Presses", QString::number(countButtonPresses(inputs, 4))},
+            {"R Presses", QString::number(countButtonPresses(inputs, 12))},
+            {"C^ Presses", QString::number(countButtonPresses(inputs, 11))},
+            {"Cv Presses", QString::number(countButtonPresses(inputs, 10))},
+            {"C< Presses", QString::number(countButtonPresses(inputs, 9))},
+            {"C> Presses", QString::number(countButtonPresses(inputs, 8))},
+            // misc input stats
+            {"Lag Frames (approximation)", QString::number(lagFrames)},
+            {"Empty Frames", QString::number(countEmptyFrames(inputs))},
+            {"Joystick Frames", QString::number(countJoystickFrames(inputs))},
+            {"Input Changes", QString::number(countInputChanges(inputs))},
+        });
 
     return metadata;
 }

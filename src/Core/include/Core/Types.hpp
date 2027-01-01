@@ -603,10 +603,14 @@ union CoreVCRExtendedMovieFlags {
     struct
     {
         /**
-         * Emulation accuracy mode.
+         * Whether the movie was recorded with WiiVC mode enabled.
+         */
+        bool wii_vc : 1;
+        /**
+         * Whether the movie was recorded with the modern accuracy mode. Only valid if the extended version is at least
+         * 5. Older versions store the accuracy of `c.eq.s` in this bit.
          */
         bool modern : 1;
-        bool unused_1 : 1;
         bool unused_2 : 1;
         bool unused_3 : 1;
         bool unused_4 : 1;
@@ -636,7 +640,18 @@ struct CoreVCRExtendedMovieData
      */
     uint32_t rerecord_count;
 
-    uint8_t reserved[20]{};
+    /**
+     * The CPU counter factor the movie was recorded with. Only valid if the extended version is at least 4.
+     */
+    double cpu_cf;
+
+    /**
+     * The factor by which RCP lag was multiplied when the movie was recorded. Only valid if the extended version is
+     * at least 4.
+     */
+    double rcp_lag_factor;
+
+    uint32_t unused_3;
 };
 
 /**

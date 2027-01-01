@@ -226,6 +226,18 @@ static void request_sync_restart()
     });
 }
 
+// Writes the user's sync settings into the extended section of a movie.
+static void store_user_sync_settings(CoreVCRMovieHeader &hdr)
+{
+    const auto params = extract_sync_params(*g_params->cfg);
+    hdr.extended_flags.data = 0;
+    hdr.extended_flags.wii_vc = params.wii_vc_emulation;
+    hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
+    hdr.extended_data.cpu_cf = params.cpu_cf;
+    hdr.extended_data.rcp_lag_factor = params.rcp_lag_factor;
+    hdr.extended_data.unused_3 = 0;
+}
+
 // Marks a movie as recorded with the user's sync settings. Returns false if its format is from a newer version. The
 // settings have to be applied with apply_user_sync_settings() once the movie is the current one.
 static bool upgrade_accuracy_format(CoreVCRMovieHeader &hdr)
@@ -234,9 +246,7 @@ static bool upgrade_accuracy_format(CoreVCRMovieHeader &hdr)
     if (hdr.extended_version > current_version) return false;
 
     hdr.extended_version = current_version;
-    hdr.extended_flags.data = 0;
-    hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
-    std::fill(std::begin(hdr.extended_data.reserved), std::end(hdr.extended_data.reserved), 0);
+    store_user_sync_settings(hdr);
     return true;
 }
 
@@ -1260,9 +1270,9 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
     g_state.hdr.version = latest_movie_version;
 
     g_state.hdr.extended_version = default_hdr.extended_version;
-    // The ROM can still be using the settings of a previous movie, but will be restarted with the user's.
-    g_state.hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
     g_state.hdr.extended_data = default_hdr.extended_data;
+    // The ROM can still be using the settings of a previous movie, but will be restarted with the user's.
+    store_user_sync_settings(g_state.hdr);
 
     g_state.hdr.uid = (uint32_t)time(nullptr);
     g_state.hdr.length_vis = 0;
@@ -1806,28 +1816,24 @@ std::optional<SyncData> get_sync_data_from_header(const CoreVCRMovieHeader &head
             .cpu_cf = 1.0,
             .rcp_lag_factor = 0.0,
         };
-    case 4: {
-        // Version 4 stored doubles at absolute header offsets 0x030 and 0x038.
-        double cpu_cf;
-        double rcp_lag_factor;
-        std::memcpy(&cpu_cf, header.extended_data.reserved, sizeof(cpu_cf));
-        std::memcpy(&rcp_lag_factor, header.extended_data.reserved + sizeof(cpu_cf), sizeof(rcp_lag_factor));
+    case 4:
+    case 5: {
+        const double cpu_cf = header.extended_data.cpu_cf;
+        const double rcp_lag_factor = header.extended_data.rcp_lag_factor;
         // Factors that no recording can have would freeze the game.
         const bool valid =
             std::isfinite(cpu_cf) && cpu_cf > 0.0 && std::isfinite(rcp_lag_factor) && rcp_lag_factor >= 0.0;
+        // Version 5 replaced the two accuracy flags with the mode, which is stored where the c.eq.s flag was.
+        const bool modern = header.extended_flags.modern;
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.data & 0x02),
-            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.data & 0x04),
+            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
+            .c_eq_s_accurate = modern,
+            .accurate_rdp_completion =
+                header.extended_version == 4 ? static_cast<bool>(header.extended_flags.data & 0x04) : modern,
             .cpu_cf = valid ? cpu_cf : 1.0,
             .rcp_lag_factor = valid ? rcp_lag_factor : 0.0,
         };
     }
-    case 5:
-        return SyncData{
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.modern),
-            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.modern),
-        };
     default:
         return std::nullopt;
     }
