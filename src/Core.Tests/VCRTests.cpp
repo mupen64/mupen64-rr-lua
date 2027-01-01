@@ -1313,6 +1313,50 @@ TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr
     CHECK_FALSE(Core::VCR::g_state.seek_to_frame.has_value());
 }
 
+TEST_CASE_METHOD(VcrFixture, "zero_seek_interval_dialog_runs_without_vcr_lock", "vcr_begin_seek")
+{
+    bool dialog_called{};
+    g_core_params.show_dialog = [&](const Core::LocalizedText &, const Core::LocalizedText &, Core::CoreMessageTone) {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        CHECK_FALSE(g_core_ctx->vcr_is_seeking());
+    };
+
+    g_cfg.seek_savestate_interval = 0;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 3;
+
+    CHECK(g_core_ctx->vcr_begin_seek("1", false) == Core::CoreResult::VCR_SeekSavestateIntervalZero);
+    REQUIRE(dialog_called);
+}
+
+TEST_CASE_METHOD(VcrFixture, "rom_mismatch_dialog_runs_without_vcr_lock", "vcr_start_playback")
+{
+    Core::CoreVCRMovieHeader header{};
+    header.magic = 0x1a34364d;
+    header.version = 3;
+    std::strcpy(header.rom_name, "Another ROM");
+    std::ofstream("test.m64", std::ios::binary).write(reinterpret_cast<const char *>(&header), sizeof(header));
+
+    bool dialog_called{};
+    g_core_params.show_multiple_choice_dialog = [&](std::string_view, const auto &...) -> size_t {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        return 2;
+    };
+
+    const auto previous_core_executing = Core::R4300::g_state.core_executing;
+    Core::R4300::g_state.core_executing = true;
+    const auto result = Core::VCR::start_playback("test.m64");
+    Core::R4300::g_state.core_executing = previous_core_executing;
+    g_core_params.show_multiple_choice_dialog = [](const auto &...) -> size_t { return 0; };
+
+    CHECK(result == Core::CoreResult::Res_Cancelled);
+    REQUIRE(dialog_called);
+}
+
 struct VcrCheatFixture : VcrFixture
 {
     const std::filesystem::path test_directory = "vcr-cheat-test";

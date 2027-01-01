@@ -65,6 +65,9 @@ constexpr auto cht_extensions = {".cht"sv};
 VCRState g_state{};
 std::mutex g_mutex{};
 
+// Releases g_mutex for the duration of a scope.
+// Callbacks, dialogs and notifications must only run with the mutex released: they block until the UI thread has
+// handled them, and the UI thread locks the mutex too.
 class anti_lock
 {
   public:
@@ -602,6 +605,7 @@ void create_n_frame_savestate(size_t frame)
 
             if (result != CoreResult::Res_Ok)
             {
+                lock.unlock();
                 g_params->show_notification(NotificationId::vcr_seek_savestate_failed,
                     {TextKey::vcr_seek_save_failed, {std::to_string(frame)}}, {TextKey::title_vcr},
                     CoreMessageTone::Error);
@@ -633,11 +637,9 @@ static void reset_and_start(CoreVCRTask task, std::string_view failure_message_k
 
         if (result != CoreResult::Res_Ok)
         {
+            anti_lock bypass;
+            g_ctx.vcr_stop_all();
             g_params->show_dialog({failure_message_key}, {TextKey::title_vcr}, CoreMessageTone::Error);
-            {
-                anti_lock bypass;
-                g_ctx.vcr_stop_all();
-            }
             return;
         }
 
@@ -748,6 +750,7 @@ void handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
 
             if (result != CoreResult::Res_Ok)
             {
+                anti_lock bypass;
                 g_params->show_dialog({TextKey::vcr_user_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
             }
         });
@@ -824,12 +827,14 @@ void handle_playback(int32_t index, CoreButtons *input)
 
             if (result != CoreResult::Res_Ok)
             {
-                g_params->show_dialog({TextKey::vcr_movie_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
                 {
                     anti_lock bypass;
                     g_ctx.vcr_stop_all();
                 }
                 g_state.reset_pending = false;
+
+                anti_lock bypass;
+                g_params->show_dialog({TextKey::vcr_movie_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
                 return;
             }
 
@@ -1068,16 +1073,6 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
     }
     g_state.movie_path = path;
 
-    for (auto &[Present, RawData, Plugin] : g_params->controls)
-    {
-        if (Present && RawData)
-        {
-            g_params->show_notification(NotificationId::vcr_raw_input, {TextKey::vcr_raw_input_warning},
-                {TextKey::title_vcr}, CoreMessageTone::Warn);
-            break;
-        }
-    }
-
     // FIXME: Do we want to reset this every time?
     g_params->cfg->vcr_readonly = 0;
 
@@ -1104,40 +1099,8 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
     set_rerecord_count(0);
     g_state.hdr.start_flags = flags;
 
-    if (flags & MOVIE_START_FROM_SNAPSHOT)
-    {
-        // save state
-        g_params->log_info("[VCR] Saving state...");
-        g_state.task = CoreVCRTask::StartRecordingFromSnapshot;
-        g_ctx.st_do_file(
-            file_info.st_path, CoreSTJob::Save,
-            [](const CoreSTCallbackInfo &info, auto &&...) {
-                std::unique_lock lock(g_mutex);
-
-                if (info.result != CoreResult::Res_Ok)
-                {
-                    g_params->show_dialog(
-                        {TextKey::vcr_record_save_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-
-                    {
-                        anti_lock bypass;
-                        g_ctx.vcr_stop_all();
-                    }
-
-                    return;
-                }
-
-                g_params->log_info("[VCR] Starting recording from snapshot...");
-                g_state.task = CoreVCRTask::Recording;
-                // FIXME: Doesn't this need a message broadcast?
-                // TODO: Also, what about clearing the input on first frame
-            },
-            true);
-    }
-    else
-    {
-        g_state.task = CoreVCRTask::StartRecordingFromReset;
-    }
+    g_state.task = flags & MOVIE_START_FROM_SNAPSHOT ? CoreVCRTask::StartRecordingFromSnapshot
+                                                     : CoreVCRTask::StartRecordingFromReset;
 
     set_rom_info(&g_state.hdr);
 
@@ -1166,6 +1129,42 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
         g_params->callbacks.current_sample_changed(g_state.current_sample);
         g_params->callbacks.rerecords_changed(get_rerecord_count());
         g_params->callbacks.readonly_changed((bool)g_params->cfg->vcr_readonly);
+
+        for (auto &[Present, RawData, Plugin] : g_params->controls)
+        {
+            if (Present && RawData)
+            {
+                g_params->show_notification(NotificationId::vcr_raw_input, {TextKey::vcr_raw_input_warning},
+                    {TextKey::title_vcr}, CoreMessageTone::Warn);
+                break;
+            }
+        }
+
+        // This also has to happen without the lock, as the savestate system locks g_mutex from within its own lock.
+        if (flags & MOVIE_START_FROM_SNAPSHOT)
+        {
+            g_params->log_info("[VCR] Saving state...");
+            g_ctx.st_do_file(
+                file_info.st_path, CoreSTJob::Save,
+                [](const CoreSTCallbackInfo &info, auto &&...) {
+                    std::unique_lock lock(g_mutex);
+
+                    if (info.result != CoreResult::Res_Ok)
+                    {
+                        anti_lock bypass;
+                        g_ctx.vcr_stop_all();
+                        g_params->show_dialog(
+                            {TextKey::vcr_record_save_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+                        return;
+                    }
+
+                    g_params->log_info("[VCR] Starting recording from snapshot...");
+                    g_state.task = CoreVCRTask::Recording;
+                    // FIXME: Doesn't this need a message broadcast?
+                    // TODO: Also, what about clearing the input on first frame
+                },
+                true);
+        }
     }
 
     return CoreResult::Res_Ok;
@@ -1730,16 +1729,20 @@ CoreResult start_playback(std::filesystem::path path)
         memcpy(movie_inputs.data(), movie_buf.data() + sizeof(CoreVCRMovieHeader),
             sizeof(CoreButtons) * header.length_samples);
 
-    if (!check_controller_compatibility(header))
     {
-        return CoreResult::VCR_InvalidControllers;
+        anti_lock bypass;
+
+        if (!check_controller_compatibility(header))
+        {
+            return CoreResult::VCR_InvalidControllers;
+        }
+
+        g_params->log_info(std::format("[VCR] Movie has extended version {}", header.extended_version));
+        show_extended_format_warnings(header);
+
+        const auto rom_warnings_result = show_rom_warnings(header, path);
+        if (rom_warnings_result.has_value()) return rom_warnings_result.value();
     }
-
-    g_params->log_info(std::format("[VCR] Movie has extended version {}", header.extended_version));
-    show_extended_format_warnings(header);
-
-    const auto rom_warnings_result = show_rom_warnings(header, path);
-    if (rom_warnings_result.has_value()) return rom_warnings_result.value();
 
     // Check this before stopping the current movie, as nothing can fail afterwards.
     std::filesystem::path st_path;
@@ -1759,6 +1762,7 @@ CoreResult start_playback(std::filesystem::path path)
     }
 
     const auto cht_path = find_accompanying_file_for_movie(path, cht_extensions);
+    bool cheat_load_failed{};
 
     if (!cht_path.empty())
     {
@@ -1769,8 +1773,7 @@ CoreResult start_playback(std::filesystem::path path)
         }
         else
         {
-            g_params->show_notification(NotificationId::vcr_cheat_load_failed, {TextKey::vcr_cheat_load_warning},
-                {TextKey::title_vcr}, CoreMessageTone::Warn);
+            cheat_load_failed = true;
         }
     }
     else
@@ -1799,14 +1802,10 @@ CoreResult start_playback(std::filesystem::path path)
 
                     if (info.result != CoreResult::Res_Ok)
                     {
+                        anti_lock bypass;
+                        g_ctx.vcr_stop_all();
                         g_params->show_dialog(
                             {TextKey::vcr_playback_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-
-                        {
-                            anti_lock bypass;
-                            g_ctx.vcr_stop_all();
-                        }
-
                         return;
                     }
 
@@ -1834,6 +1833,12 @@ CoreResult start_playback(std::filesystem::path path)
         g_params->callbacks.current_sample_changed(g_state.current_sample);
         g_params->callbacks.rerecords_changed(get_rerecord_count());
         g_params->callbacks.play_movie();
+
+        if (cheat_load_failed)
+        {
+            g_params->show_notification(NotificationId::vcr_cheat_load_failed, {TextKey::vcr_cheat_load_warning},
+                {TextKey::title_vcr}, CoreMessageTone::Warn);
+        }
     }
 
     return CoreResult::Res_Ok;
@@ -1924,14 +1929,10 @@ static void load_seek_savestate(size_t frame)
             [=](const CoreSTCallbackInfo &info, auto &&...) {
                 if (info.result != CoreResult::Res_Ok)
                 {
+                    g_state.seek_savestate_loading = false;
+                    g_ctx.vcr_stop_seek();
                     g_params->show_dialog(
                         {TextKey::vcr_seek_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-                    g_state.seek_savestate_loading = false;
-
-                    {
-                        anti_lock bypass;
-                        g_ctx.vcr_stop_seek();
-                    }
                 }
                 else if (frame == 0)
                 {
@@ -1996,10 +1997,9 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
         return CoreResult::Res_Ok;
     }
 
-    if (resume)
-    {
-        g_ctx.vr_resume_emu();
-    }
+    // Resuming is left until the lock is released. A running core needs no resume, and resuming it then could undo the
+    // pause at the end of a seek which has already finished.
+    resume = resume && R4300::g_state.emu_paused;
 
     // Fast path: No backtracking required, just continue ahead
     if (g_state.current_sample <= frame)
@@ -2064,6 +2064,9 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
         {
             // TODO: We can't backtrack using savestates, so we'd have to restart into recording mode while restoring
             // the buffer, leave it for the next release...
+            g_state.seek_to_frame.reset();
+
+            anti_lock bypass;
             g_params->show_dialog({TextKey::vcr_zero_seek_interval}, {TextKey::title_vcr}, CoreMessageTone::Error);
             return CoreResult::VCR_SeekSavestateIntervalZero;
         }
@@ -2095,6 +2098,7 @@ finish:
         R4300::update_effective_speed_mode();
         g_params->callbacks.readonly_changed((bool)g_params->cfg->vcr_readonly);
         g_params->callbacks.seek_status_changed();
+        if (resume) g_ctx.vr_resume_emu();
     }
     return CoreResult::Res_Ok;
 }
@@ -2406,12 +2410,13 @@ CoreResult begin_warp_modify(const std::vector<CoreButtons> &inputs)
     g_state.inputs = inputs;
     g_state.hdr.length_samples = g_state.inputs.size();
     g_state.warp_modify_active = true;
-    g_ctx.vr_resume_emu();
+    const bool resume = R4300::g_state.emu_paused;
 
     {
         anti_lock bypass;
         g_params->callbacks.warp_modify_status_changed(g_state.warp_modify_active);
         g_params->callbacks.rerecords_changed(get_rerecord_count());
+        if (resume) g_ctx.vr_resume_emu();
     }
 
     return CoreResult::Res_Ok;
