@@ -29,8 +29,6 @@
 #include <Common.Views/WinFFmpegEncoder.hpp>
 #include <components/Dispatcher.hpp>
 #include <components/MGECompositor.hpp>
-#include <lua/LuaRendererManager.hpp>
-#include <lua/LuaThread.hpp>
 
 namespace CaptureManager
 {
@@ -50,10 +48,6 @@ static Encoder::Params m_encoder_params;
 std::atomic m_capturing = false;
 std::unique_ptr<Encoder> m_encoder;
 std::recursive_mutex m_mutex;
-
-HDC hy_dc = nullptr;
-HBITMAP hy_bmp = nullptr;
-void *hy_pixels = nullptr;
 
 struct CaptureContext
 {
@@ -146,66 +140,6 @@ void readscreen_desktop()
     });
 }
 
-void readscreen_hybrid()
-{
-    int32_t raw_video_width, raw_video_height;
-    readscreen_plugin(&raw_video_width, &raw_video_height);
-
-    LuaThread::invoke([&] {
-        // Since atupdatescreen might not have occured for a long time, we force it now.
-        // This avoids "outdated" visuals, which are otherwise acceptable during normal gameplay, being blitted to the
-        // video stream.
-        LuaRendererManager::instance().draw(true);
-
-        GdiFlush();
-
-        if (!hy_dc)
-        {
-            g_view_logger->trace("Creating hybrid capture resources...");
-            BITMAPINFO info{};
-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biWidth = m_video_width;
-            info.bmiHeader.biHeight = m_video_height;
-            info.bmiHeader.biCompression = BI_RGB;
-
-            hy_dc = CreateCompatibleDC(nullptr);
-            hy_bmp = CreateDIBSection(hy_dc, &info, DIB_RGB_COLORS, &hy_pixels, nullptr, 0);
-            if (!hy_dc || !hy_bmp)
-            {
-                DeleteDC(hy_dc);
-                DeleteObject(hy_bmp);
-                hy_dc = nullptr;
-                hy_bmp = nullptr;
-                hy_pixels = nullptr;
-                return;
-            }
-            SelectObject(hy_dc, hy_bmp);
-        }
-
-        {
-            BITMAPINFO bmp_info{};
-            bmp_info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-            bmp_info.bmiHeader.biPlanes = 1;
-            bmp_info.bmiHeader.biBitCount = 32;
-            bmp_info.bmiHeader.biWidth = raw_video_width;
-            bmp_info.bmiHeader.biHeight = raw_video_height;
-            bmp_info.bmiHeader.biCompression = BI_RGB;
-
-            // Copy the raw readscreen output
-            StretchDIBits(hy_dc, 0, 0, raw_video_width, raw_video_height, 0, 0, raw_video_width, raw_video_height,
-                m_video_buf, &bmp_info, DIB_RGB_COLORS, SRCCOPY);
-        }
-
-        LuaRendererManager::instance().blit_all(hy_dc);
-
-        GdiFlush();
-        if (hy_pixels) std::memcpy(m_video_buf, hy_pixels, static_cast<size_t>(m_video_width) * m_video_height * 4);
-        for (int i = 3; i < m_video_width * m_video_height * 4; i += 4) m_video_buf[i] = 0xFF;
-    });
-}
-
 void read_screen()
 {
     if (g_config.capture_mode == Config::CaptureMode::Plugin)
@@ -222,7 +156,7 @@ void read_screen()
     }
     else if (g_config.capture_mode == Config::CaptureMode::Hybrid)
     {
-        readscreen_hybrid();
+        MGECompositor::sync_and_read_back(m_video_buf, m_video_width, m_video_height);
     }
     else
     {
@@ -306,13 +240,7 @@ bool stop_capture_impl()
     m_encoder.reset();
     g_ctx = {};
 
-    LuaThread::invoke([] {
-        DeleteDC(hy_dc);
-        DeleteObject(hy_bmp);
-        hy_dc = nullptr;
-        hy_bmp = nullptr;
-        hy_pixels = nullptr;
-    });
+    MGECompositor::release_read_back_resources();
 
     m_capturing = false;
     g_config.core.allow_ultra_fast_forward = true;
@@ -364,7 +292,7 @@ bool start_capture_sync(
 
     free(m_video_buf);
     get_video_dimensions(&m_video_width, &m_video_height);
-    m_video_buf = (uint8_t *)malloc(m_video_width * m_video_height * 4);
+    m_video_buf = (uint8_t *)calloc(static_cast<size_t>(m_video_width) * m_video_height, 4);
 
     m_encoder_params = Encoder::Params{
         .path = m_current_path,

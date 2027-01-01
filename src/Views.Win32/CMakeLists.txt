@@ -188,7 +188,6 @@ target_link_libraries(Mupen64RR_Views_Win32 PRIVATE
     propsys
     comctl32
     uxtheme
-    msimg32
     gdiplus
     d2d1
     dwrite

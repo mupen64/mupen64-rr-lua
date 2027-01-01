@@ -96,6 +96,18 @@ std::vector<LuaLayer> LuaRendererManager::schedule(std::chrono::steady_clock::ti
     return layers;
 }
 
+std::vector<LuaLayer> LuaRendererManager::main_layers(const ID3D11Device *device)
+{
+    std::vector<LuaLayer> layers;
+    std::lock_guard lock(m_mutex);
+    for (const auto *renderer : m_renderers)
+    {
+        const auto &layer = renderer->m_layer;
+        if (!layer.window && renderer->m_device.Get() == device && (layer.d2d || layer.gdi)) layers.push_back(layer);
+    }
+    return layers;
+}
+
 bool LuaRenderer::begin_paint(bool force)
 {
     {
@@ -285,7 +297,6 @@ void LuaRenderer::sync_device()
     d2d_render_target_stack = {};
     m_dc.Reset();
     m_multithread.Reset();
-    m_surface.Reset();
     m_target.Reset();
     m_d2d_dirty = false;
     m_gdi_dirty = gdi_bmp != nullptr;
@@ -297,16 +308,16 @@ void LuaRenderer::sync_device()
 void LuaRenderer::create_target()
 {
     m_dc->SetTarget(nullptr);
-    auto desc = texture_desc(dc_size, D3D11_BIND_RENDER_TARGET);
-    desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+    const auto desc = texture_desc(dc_size, D3D11_BIND_RENDER_TARGET);
     need(m_device->CreateTexture2D(&desc, nullptr, &m_target), "Create Lua render target");
-    need(m_target.As(&m_surface), "Query Lua DXGI surface");
+    ComPtr<IDXGISurface> surface;
+    need(m_target.As(&surface), "Query Lua DXGI surface");
 
     const auto dpi = static_cast<float>(GetDpiForWindow(m_parent));
     const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
         D2D1::PixelFormat(desc.Format, D2D1_ALPHA_MODE_PREMULTIPLIED), dpi, dpi);
     ComPtr<ID2D1Bitmap1> bitmap;
-    need(m_dc->CreateBitmapFromDxgiSurface(m_surface.Get(), props, &bitmap), "Create Lua bitmap");
+    need(m_dc->CreateBitmapFromDxgiSurface(surface.Get(), props, &bitmap), "Create Lua bitmap");
     const DrawLock lock(*this);
     m_dc->SetTarget(bitmap.Get());
     m_dc->BeginDraw();
@@ -392,7 +403,6 @@ void LuaRenderer::shutdown()
     d2d_render_target_stack = {};
     m_dc.Reset();
     m_multithread.Reset();
-    m_surface.Reset();
     m_target.Reset();
     m_device.Reset();
     painter_text_layouts.reset();
@@ -445,22 +455,4 @@ void LuaRenderer::loadscreen_reset()
 {
     destroy_loadscreen();
     create_loadscreen();
-}
-
-void LuaRendererManager::blit_all(HDC hdc)
-{
-    need(LuaThread::is_current(), "not on Lua thread");
-    for (const auto &lua : LuaRealmManager::instance().realms())
-    {
-        auto &renderer = lua->renderer;
-        const auto [width, height] = renderer.dc_size;
-        if (renderer.gdi_bmp)
-            TransparentBlt(
-                hdc, 0, 0, width, height, renderer.gdi_back_dc, 0, 0, width, height, LuaRenderer::lua_gdi_color_mask);
-
-        HDC source{};
-        if (!renderer.m_surface || FAILED(renderer.m_surface->GetDC(false, &source))) continue;
-        AlphaBlend(hdc, 0, 0, width, height, source, 0, 0, width, height, {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA});
-        renderer.m_surface->ReleaseDC(nullptr);
-    }
 }

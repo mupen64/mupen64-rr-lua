@@ -99,6 +99,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Improved performance of the dynamic recompiler core in WiiVC mode.
 - Moved Lua to a dedicated thread.
 - Moved game and overlay rendering to a dedicated thread.
+- Improved video capture performance, most of all in the hybrid capture mode and with the VFW encoder.
 - Improved state save and load performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Slightly improved TASRSP performance.

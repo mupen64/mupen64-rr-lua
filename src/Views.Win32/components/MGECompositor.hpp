@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <mutex>
 #include <span>
 #include <wrl/client.h>
@@ -36,6 +37,20 @@ void update_screen();
 
 /** \brief Presents the latest frame. Called by the render thread. */
 void present(std::span<const LuaLayer> layers);
+
+/**
+ * \brief Redraws the Lua visuals, composes them over the latest game frame as on screen, and reads the result back.
+ * Script windows are left out.
+ * \param buffer Receives <c>width * height</c> bottom-up 32bpp BGRA pixels with opaque alpha. Left as is on failure.
+ * \param width The width of the area to read, starting at the top left corner.
+ * \param height The height of the area to read.
+ * \remarks Blocks until the Lua thread and the GPU are done. The game and Lua visuals only belong together if the
+ * emulation thread is blocked or held meanwhile.
+ */
+void sync_and_read_back(void *buffer, int32_t width, int32_t height);
+
+/** \brief Releases the resources kept by <c>sync_and_read_back</c>. */
+void release_read_back_resources();
 
 /** \brief The shared BGRA device for offscreen Lua rendering and composition. */
 Microsoft::WRL::ComPtr<ID3D11Device> device();
