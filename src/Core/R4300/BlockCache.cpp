@@ -483,15 +483,25 @@ static uint32_t block_physical_address(uint32_t addr)
     }
 }
 
+// Gets the memory that the code of a block at a physical address is read from. Readable past its page, as far as a
+// fragment and its delay slot can reach.
+static int32_t *block_source(uint32_t offset)
+{
+    if (offset < sizeof(g_state.rdram)) return (int32_t *)(g_state.rdram + (offset >> 2));
+    if (offset >= 0x10000000 && offset - 0x10000000 < g_state.rom.capacity)
+        return (int32_t *)g_state.rom.data + ((offset - 0x10000000) >> 2);
+    // There is nothing here, so games only find NOPs.
+    static int32_t nothing[max_block_slots + block_end_slots + 1]{};
+    return nothing;
+}
+
 int32_t *find_source(const precomp_block &block, uint32_t addr)
 {
     if (addr >> 16 == 0xa400) return (int32_t *)g_state.SP_DMEM;
 
     const uint32_t paddr = block_physical_address(addr);
     if (!paddr) return nullptr;
-    const uint32_t offset = (paddr - (addr - block.start)) & 0x1FFFFFFF;
-    if ((paddr & 0x1FFFFFFF) >= 0x10000000) return (int32_t *)g_state.rom.data + ((offset - 0x10000000) >> 2);
-    return (int32_t *)(g_state.rdram + (offset >> 2));
+    return block_source((paddr - (addr - block.start)) & 0x1FFFFFFF);
 }
 
 void recompile(uint32_t addr)

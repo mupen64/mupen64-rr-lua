@@ -15,6 +15,7 @@ set(MUPEN64RR_ACCU64_TEST_ROM "" CACHE FILEPATH "Optional path to an Accu64 ROM 
 add_executable(Mupen64RR_Core_Tests
     "Common.hpp"
     "DynarecTests.cpp"
+    "HardeningTests.cpp"
 
     "PluginAPITests.cpp"
     "IOUtilsTests.cpp"

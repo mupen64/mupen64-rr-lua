@@ -119,7 +119,8 @@ static void sd_read()
                 addr -= 0x1ffe0000;
                 ptr = R4300::g_state.summercart.buffer;
             }
-            if (addr >= 0x10000000 && addr + size <= 0x14000000)
+            if (addr >= 0x10000000 && addr + size <= 0x14000000 &&
+                addr - 0x10000000 + size <= R4300::g_state.rom.capacity)
             {
                 s ^= R4300::g_state.summercart.sd_byteswap;
                 addr -= 0x10000000;
@@ -161,7 +162,8 @@ static void sd_write()
                 addr -= 0x1ffe0000;
                 ptr = R4300::g_state.summercart.buffer;
             }
-            if (addr >= 0x10000000 && addr + size <= 0x14000000)
+            if (addr >= 0x10000000 && addr + size <= 0x14000000 &&
+                addr - 0x10000000 + size <= R4300::g_state.rom.capacity)
             {
                 addr -= 0x10000000;
                 ptr = (char *)R4300::g_state.rom.data;

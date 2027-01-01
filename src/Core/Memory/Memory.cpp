@@ -183,15 +183,15 @@ static void map_page(uint32_t page, const PageHandlers &handlers)
 }
 
 /**
- * Points a device's register offsets at its registers, in steps of 4 bytes. A null entry leaves its offset alone. All
- * offsets past the last register read as unmapped.
+ * Points a device's register offsets at its registers, in steps of 4 bytes. All offsets past the last register read as
+ * unmapped.
  */
 static void map_registers(uint32_t *(&table)[0x10000], std::initializer_list<uint32_t *> registers)
 {
     size_t offset = 0;
     for (uint32_t *reg : registers)
     {
-        if (reg) table[offset] = reg;
+        table[offset] = reg;
         offset += 4;
     }
     std::fill(table + offset, table + std::size(table), &R4300::g_state.memory.unmapped_value);
@@ -206,7 +206,9 @@ template <typename F> static void for_each_framebuffer(F &&function)
     {
         if (!buffer.addr) continue;
         const int32_t start = buffer.addr & 0x7FFFFF;
-        const int32_t end = start + buffer.width * buffer.height * buffer.size - 1;
+        // The dimensions come from the game, so the framebuffer may not fit into RDRAM.
+        const uint64_t bytes = static_cast<uint64_t>(buffer.width) * buffer.height * buffer.size;
+        const int32_t end = start + static_cast<int32_t>(std::min<uint64_t>(bytes, rdram_size - start)) - 1;
         function(start, end);
     }
 }
@@ -334,9 +336,8 @@ int32_t init()
 
     state.si_register = {};
     auto &si = state.si_register;
-    // Offset 0xc was never mapped.
     map_registers(memory.readsi,
-        {&si.si_dram_addr, &si.si_pif_addr_rd64b, unmapped, nullptr, &si.si_pif_addr_wr64b, unmapped, &si.si_status});
+        {&si.si_dram_addr, &si.si_pif_addr_rd64b, unmapped, unmapped, &si.si_pif_addr_wr64b, unmapped, &si.si_status});
 
     memory.rom_write_pending = false;
     state.flashram_state.use_flashram = 0;
@@ -1325,7 +1326,7 @@ template <typename T> static uint32_t ai_dma_delay()
     // delay option.
     if constexpr (sizeof(T) == 4)
     {
-        const uint32_t f = clock.frequency / (ai.ai_dacrate + 1);
+        const auto f = static_cast<uint32_t>(clock.frequency / (static_cast<uint64_t>(ai.ai_dacrate) + 1));
         if (!f || !g_params->cfg->is_audio_delay_enabled) return 0;
         return cycles * clock.refresh_rate / (f * 4);
     }
@@ -1736,34 +1737,47 @@ void write_romd()
     write_rom_word(R4300::g_state.dword >> 32);
 }
 
+static bool is_pif_rom_address()
+{
+    return (R4300::g_state.address & 0x7FF) < 0x7C0;
+}
+
+// The PIF ROM in front of PIF RAM can't be read after booting. Without this check, games could read the host's memory
+// in front of PIF RAM, including pointers.
+static bool read_pif_rom()
+{
+    if (!is_pif_rom_address()) return false;
+    *R4300::g_state.rdword = 0;
+    return true;
+}
+
 void read_pif()
 {
+    if (read_pif_rom()) return;
     *R4300::g_state.rdword =
         std::byteswap(*((uint32_t *)(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0)));
 }
 
 void read_pifb()
 {
+    if (read_pif_rom()) return;
     *R4300::g_state.rdword = *(R4300::g_state.PIF_RAMb + ((R4300::g_state.address & 0x7FF) - 0x7C0));
 }
 
 void read_pifh()
 {
+    if (read_pif_rom()) return;
     *R4300::g_state.rdword = (*(R4300::g_state.PIF_RAMb + ((R4300::g_state.address & 0x7FF) - 0x7C0)) << 8) |
                              *(R4300::g_state.PIF_RAMb + (((R4300::g_state.address + 1) & 0x7FF) - 0x7C0));
 }
 
 void read_pifd()
 {
+    if (read_pif_rom()) return;
     *R4300::g_state.rdword =
         ((uint64_t)std::byteswap(*((uint32_t *)(R4300::g_state.PIF_RAMb + (R4300::g_state.address & 0x7FF) - 0x7C0)))
             << 32) |
         std::byteswap(*((uint32_t *)(R4300::g_state.PIF_RAMb + ((R4300::g_state.address + 4) & 0x7FF) - 0x7C0)));
-}
-
-static bool is_pif_rom_address()
-{
-    return (R4300::g_state.address & 0x7FF) < 0x7C0;
 }
 
 static void write_pif_word(uint32_t value)

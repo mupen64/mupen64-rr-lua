@@ -131,6 +131,9 @@ struct R4300State
     {
         uint8_t *data{};
         size_t size{};
+        // The size of the cartridge memory that the game can access, which is larger than the ROM with the Summercart.
+        // At least Rom::padding zeroed bytes follow it.
+        size_t capacity{};
         char md5[33]{};
         CoreROMHeader header{};
     } rom;

@@ -7,6 +7,7 @@
 #include "Rom.hpp"
 #include "Core/Types.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -27,17 +28,44 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace Core::Rom
 {
 namespace
 {
+// The PI bus can't address more cartridge ROM than this.
+constexpr size_t max_rom_size = 0x0FC00000;
+// The cartridge memory that the Summercart lets games write to.
+constexpr size_t summercart_capacity = 0x04000000;
+
+struct CachedRom
+{
+    std::vector<uint8_t> data;
+    CoreROMHeader header{};
+    char md5[33]{};
+};
+
 struct RomInternal
 {
-    std::unordered_map<std::filesystem::path, std::pair<uint8_t *, size_t>> cache;
+    std::unordered_map<std::filesystem::path, CachedRom> cache;
 };
 
 RomInternal g_romi;
+
+// Replaces the ROM buffer with a zeroed one for a ROM of this size.
+bool allocate(size_t size)
+{
+    auto &rom = R4300::g_state.rom;
+    const size_t capacity = g_params->cfg->use_summercart ? std::max(size, summercart_capacity) : size;
+    free(rom.data);
+    // Code and unaligned accesses read past the end, which the padding covers.
+    g_ctx.rom = rom.data = static_cast<uint8_t *>(calloc(capacity + padding, 1));
+    rom.size = rom.data ? size : 0;
+    rom.capacity = rom.data ? capacity : 0;
+    if (!rom.data) g_params->log_error("[Core] Failed to allocate memory for the ROM");
+    return rom.data != nullptr;
+}
 } // namespace
 
 std::string country_code_to_country_name(uint16_t country_code)
@@ -152,33 +180,29 @@ void byteswap(uint8_t *rom)
 
 bool load(std::filesystem::path path)
 {
-    if (R4300::g_state.rom.data)
-    {
-        free(R4300::g_state.rom.data);
-        g_ctx.rom = R4300::g_state.rom.data = nullptr;
-    }
-
-    if (g_romi.cache.contains(path))
+    if (const auto it = g_romi.cache.find(path); it != g_romi.cache.end())
     {
         g_params->log_info("[Core] Loading cached ROM...");
-        g_ctx.rom = R4300::g_state.rom.data = (unsigned char *)malloc(g_romi.cache[path].second);
-        memcpy(R4300::g_state.rom.data, g_romi.cache[path].first, g_romi.cache[path].second);
+        const auto &cached = it->second;
+        if (!allocate(cached.data.size())) return false;
+        memcpy(R4300::g_state.rom.data, cached.data.data(), cached.data.size());
+        R4300::g_state.rom.header = cached.header;
+        memcpy(R4300::g_state.rom.md5, cached.md5, sizeof(cached.md5));
+        R4300::g_state.sys_type = system_type_for_country_code(cached.header.Country_code);
         return true;
     }
 
-    auto rom_buf = IOUtils::read_entire_file(path);
-    auto decompressed_rom = MiscHelpers::auto_decompress(rom_buf, 8000000);
+    const auto rom_buf = IOUtils::read_entire_file(path, max_rom_size);
+    std::vector<uint8_t> storage;
+    const auto &decompressed_rom = MiscHelpers::auto_decompress(rom_buf, 8000000, storage, max_rom_size);
 
-    if (decompressed_rom.empty())
+    // The format is recognized by the first 4 bytes.
+    if (decompressed_rom.size() < 4)
     {
         return false;
     }
 
-    R4300::g_state.rom.size = decompressed_rom.size();
-    uint32_t taille = R4300::g_state.rom.size;
-    if (g_params->cfg->use_summercart && taille < 0x4000000) taille = 0x4000000;
-
-    g_ctx.rom = R4300::g_state.rom.data = (unsigned char *)malloc(taille);
+    if (!allocate(decompressed_rom.size())) return false;
     memcpy(R4300::g_state.rom.data, decompressed_rom.data(), R4300::g_state.rom.size);
 
     uint8_t tmp;
@@ -250,9 +274,10 @@ bool load(std::filesystem::path path)
     {
         g_params->log_info(std::format(
             "[Core] Putting ROM in cache... ({}/{} full)\n", g_romi.cache.size(), g_params->cfg->rom_cache_size));
-        auto data = (uint8_t *)malloc(taille);
-        memcpy(data, R4300::g_state.rom.data, taille);
-        g_romi.cache[path] = std::make_pair(data, taille);
+        auto &cached = g_romi.cache[path];
+        cached.data.assign(R4300::g_state.rom.data, R4300::g_state.rom.data + R4300::g_state.rom.size);
+        cached.header = R4300::g_state.rom.header;
+        memcpy(cached.md5, R4300::g_state.rom.md5, sizeof(cached.md5));
     }
 
     return true;

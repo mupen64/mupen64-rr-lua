@@ -1110,6 +1110,7 @@ struct ScopedRom
         auto &rom = Core::R4300::g_state.rom;
         rom.data = reinterpret_cast<decltype(rom.data)>(words.data());
         rom.size = words.size() * 4;
+        rom.capacity = rom.size;
     }
     ~ScopedRom() { Core::R4300::g_state.rom = previous; }
 

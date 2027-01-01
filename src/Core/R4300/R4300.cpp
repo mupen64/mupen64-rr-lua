@@ -256,7 +256,7 @@ void NI()
             (int32_t)g_state.SP_DMEM[(g_state.PC->addr - 0xa4000000) / 4]));
     else
         g_params->log_info(std::format(
-            "{:#06x}:{:#06x}", (int32_t)g_state.PC->addr, (int32_t)g_state.rdram[(g_state.PC->addr - 0x80000000) / 4]));
+            "{:#06x}:{:#06x}", (int32_t)g_state.PC->addr, (int32_t)g_state.rdram[(g_state.PC->addr & 0x7FFFFF) / 4]));
     critical_stop({TextKey::error_executed_ni});
 }
 
@@ -295,30 +295,9 @@ void NOTCOMPILED()
         prepare_block((int32_t *)g_state.SP_DMEM, g_state.blocks[0xa4000000 >> 12], g_state.PC->addr);
     else
     {
-        uint32_t paddr = 0;
-        if (g_state.PC->addr >= 0x80000000 && g_state.PC->addr < 0xc0000000)
-            paddr = g_state.PC->addr;
-        else
-            paddr = TLB::virtual_to_physical_address(g_state.PC->addr, 2);
-        if (paddr)
-        {
-            if ((paddr & 0x1FFFFFFF) >= 0x10000000)
-            {
-                prepare_block(
-                    (int32_t *)g_state.rom.data +
-                        ((((paddr - (g_state.PC->addr - g_state.blocks[g_state.PC->addr >> 12]->start)) & 0x1FFFFFFF) -
-                             0x10000000) >>
-                            2),
-                    g_state.blocks[g_state.PC->addr >> 12], g_state.PC->addr);
-            }
-            else
-                prepare_block(
-                    (int32_t *)(g_state.rdram +
-                                (((paddr - (g_state.PC->addr - g_state.blocks[g_state.PC->addr >> 12]->start)) &
-                                     0x1FFFFFFF) >>
-                                    2)),
-                    g_state.blocks[g_state.PC->addr >> 12], g_state.PC->addr);
-        }
+        auto *block = g_state.blocks[g_state.PC->addr >> 12];
+        if (auto *source = find_source(*block, g_state.PC->addr))
+            prepare_block(source, block, g_state.PC->addr);
         else
             g_params->log_info("not compiled exception");
     }
