@@ -74,6 +74,7 @@ class anti_lock
 };
 
 bool is_task_recording(CoreVCRTask task);
+static CoreResult stop_all_impl(bool notify_task_change);
 
 bool write_movie_impl(const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, std::ofstream &out)
 {
@@ -465,6 +466,9 @@ CoreResult unfreeze(const freeze_info &freeze)
     const bool is_task_starting_playback =
         g_state.task == CoreVCRTask::StartPlaybackFromReset || g_state.task == CoreVCRTask::StartPlaybackFromSnapshot;
 
+    // Seeking backwards during playback only rewinds, so it keeps the movie even without read-only mode.
+    const bool is_seek_rewind = g_state.task == CoreVCRTask::Playback && g_state.seek_savestate_loading;
+
     // When unfreezing during a seek while recording, we don't want to overwrite the input buffer.
     // Instead, we'll just update the current sample.
     if (g_state.task == CoreVCRTask::Recording && g_state.seek_to_frame.has_value())
@@ -472,7 +476,7 @@ CoreResult unfreeze(const freeze_info &freeze)
         goto finish;
     }
 
-    if (!g_params->cfg->vcr_readonly && !is_task_starting_playback)
+    if (!g_params->cfg->vcr_readonly && !is_task_starting_playback && !is_seek_rewind)
     {
         // Back up the movie before changing the header or replacing inputs from the savestate.
         if (!g_state.warp_modify_active && g_params->cfg->vcr_backups)
@@ -554,7 +558,7 @@ void create_n_frame_savestate(size_t frame)
 
     // OPTIMIZATION: When seeking, we can skip creating seek savestates until near the end where we know they wont be
     // purged
-    if (g_state.seek_to_frame.has_value())
+    if (frame != 0 && g_state.seek_to_frame.has_value())
     {
         const auto frames_from_end_where_savestates_start_appearing =
             g_params->cfg->seek_savestate_interval * g_params->cfg->seek_savestate_max_count;
@@ -606,6 +610,8 @@ void create_n_frame_savestate(size_t frame)
 
             g_params->log_info(std::format("[VCR] Seek savestate at frame {} of size {} completed", frame, buf.size()));
             g_state.seek_savestates[frame] = std::move(buf);
+            // This runs on the emu thread, so the game can't write to the save files in between.
+            if (frame == 0) g_state.start_save_files = R4300::read_save_files();
 
             {
                 anti_lock bypass;
@@ -912,12 +918,19 @@ void request_reset()
 
 void create_seek_savestates()
 {
-    if (g_state.task == CoreVCRTask::Idle || g_params->cfg->seek_savestate_interval == 0)
+    if (g_state.task == CoreVCRTask::Idle)
     {
         return;
     }
 
-    if (g_state.current_sample % g_params->cfg->seek_savestate_interval == 0)
+    const auto interval = g_params->cfg->seek_savestate_interval;
+
+    // Playback can always seek backwards from the savestate at its start, so it doesn't need to restart the movie.
+    // Savestates can only be queued while the core is executing.
+    const bool is_playback_start = g_state.task == CoreVCRTask::Playback && g_state.current_sample == 0 &&
+                                   !g_state.seek_savestates.contains(0) && R4300::g_state.core_executing;
+
+    if (is_playback_start || (interval != 0 && g_state.current_sample % interval == 0))
     {
         create_n_frame_savestate(g_state.current_sample);
     }
@@ -1051,7 +1064,7 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
 
     {
         anti_lock bypass;
-        g_ctx.vcr_stop_all();
+        stop_all_impl(false);
     }
     g_state.movie_path = path;
 
@@ -1728,10 +1741,21 @@ CoreResult start_playback(std::filesystem::path path)
     const auto rom_warnings_result = show_rom_warnings(header, path);
     if (rom_warnings_result.has_value()) return rom_warnings_result.value();
 
+    // Check this before stopping the current movie, as nothing can fail afterwards.
+    std::filesystem::path st_path;
+    if (header.start_flags & MOVIE_START_FROM_SNAPSHOT)
+    {
+        st_path = find_accompanying_file_for_movie(path);
+        if (st_path.empty())
+        {
+            return CoreResult::VCR_InvalidSavestate;
+        }
+    }
+
     // This removes the cheats of the previous movie, so it has to happen before adding the new ones.
     {
         anti_lock bypass;
-        g_ctx.vcr_stop_all();
+        stop_all_impl(false);
     }
 
     const auto cht_path = find_accompanying_file_for_movie(path, cht_extensions);
@@ -1764,14 +1788,6 @@ CoreResult start_playback(std::filesystem::path path)
     if (header.start_flags & MOVIE_START_FROM_SNAPSHOT)
     {
         g_params->log_info("[VCR] Loading state...");
-
-        // Load appropriate state for movie
-        auto st_path = find_accompanying_file_for_movie(g_state.movie_path);
-
-        if (st_path.empty())
-        {
-            return CoreResult::VCR_InvalidSavestate;
-        }
 
         g_state.task = CoreVCRTask::StartPlaybackFromSnapshot;
 
@@ -1917,6 +1933,11 @@ static void load_seek_savestate(size_t frame)
                         g_ctx.vcr_stop_seek();
                     }
                 }
+                else if (frame == 0)
+                {
+                    // Without this, a reset later in the movie would boot with save data from after this point.
+                    R4300::write_save_files(g_state.start_save_files);
+                }
 
                 g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", frame));
                 g_state.seek_savestate_loading = false;
@@ -1989,16 +2010,16 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
 
     if (g_state.task == CoreVCRTask::Playback)
     {
+        const auto closest_key = find_closest_savestate_before_frame(frame);
+
         // Fast path: use seek savestates
-        if (g_params->cfg->seek_savestate_interval != 0)
+        if (g_state.seek_savestates.contains(closest_key))
         {
             g_params->log_trace("[VCR] vcr_begin_seek_impl: playback, fast path");
 
             // FIXME: Might be better to have read-only as an individual flag for each savestate, cause as it is now,
             // we're overwriting global state for  this...
-            g_params->cfg->vcr_readonly = true;
-
-            const auto closest_key = find_closest_savestate_before_frame(frame);
+            if (g_params->cfg->seek_savestate_interval != 0) g_params->cfg->vcr_readonly = true;
 
             g_state.seek_start_sample = closest_key;
 
@@ -2136,6 +2157,7 @@ static void clear_seek_savestates(std::queue<std::function<void()>> &post_unlock
     }
 
     g_state.seek_savestates.clear();
+    g_state.start_save_files = {};
 
     for (const auto frame : prev_seek_savestate_keys)
     {
@@ -2143,7 +2165,7 @@ static void clear_seek_savestates(std::queue<std::function<void()>> &post_unlock
     }
 }
 
-CoreResult stop_all()
+static CoreResult stop_all_impl(const bool notify_task_change)
 {
     std::unique_lock lock(g_mutex);
     std::queue<std::function<void()>> post_unlock_callbacks{};
@@ -2202,7 +2224,7 @@ CoreResult stop_all()
         {
             anti_lock bypass;
             execute_post_unlock_callbacks(post_unlock_callbacks);
-            g_params->callbacks.task_changed(g_state.task);
+            if (notify_task_change) g_params->callbacks.task_changed(g_state.task);
         }
 
         return CoreResult::Res_Ok;
@@ -2215,7 +2237,7 @@ CoreResult stop_all()
         {
             anti_lock bypass;
             execute_post_unlock_callbacks(post_unlock_callbacks);
-            g_params->callbacks.task_changed(g_state.task);
+            if (notify_task_change) g_params->callbacks.task_changed(g_state.task);
             g_params->callbacks.stop_movie();
         }
 
@@ -2223,6 +2245,11 @@ CoreResult stop_all()
     }
 
     return CoreResult::Res_Ok;
+}
+
+CoreResult stop_all()
+{
+    return stop_all_impl(true);
 }
 
 std::filesystem::path get_path()

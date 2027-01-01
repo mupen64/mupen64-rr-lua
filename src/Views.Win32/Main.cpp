@@ -267,7 +267,7 @@ void on_task_changed(Core::CoreVCRTask value)
 
         // Branching a movie while recording changes the path, but not the task.
         if ((vcr_is_task_recording(value) && (!vcr_is_task_recording(previous_value) || path != previous_path)) ||
-            task_is_playback(value) && !task_is_playback(previous_value) && !path.empty())
+            task_is_playback(value) && (!task_is_playback(previous_value) || path != previous_path) && !path.empty())
         {
             RecentMenu::add(
                 AppActions::RECENT_MOVIES, g_config.recent_movie_paths, path, g_config.is_recent_movie_paths_frozen);

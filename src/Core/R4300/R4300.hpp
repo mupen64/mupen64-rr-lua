@@ -12,6 +12,7 @@
 #include <R4300/Rom.hpp>
 #include <Core/Types.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace Core::R4300
 {
@@ -239,6 +241,11 @@ void critical_stop(const LocalizedText &message = {TextKey::error_unknown});
 
 CoreResult reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);
 std::filesystem::path get_rom_path();
+
+// The contents of the EEPROM, SRAM, FlashRAM and mempak save files.
+using SaveFiles = std::array<std::vector<uint8_t>, 4>;
+SaveFiles read_save_files();
+void write_save_files(const SaveFiles &contents);
 void update_effective_speed_mode();
 bool get_core_executing();
 bool get_launched();
