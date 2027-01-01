@@ -629,7 +629,8 @@ static void start_movie_playback()
         return;
     }
 
-    // The direct action treats empty values as "leave unchanged", so write the dialog's fields here, empty ones included.
+    // The direct action treats empty values as "leave unchanged", so write the dialog's fields here, empty ones
+    // included.
     g_main_ctx.core_ctx->vcr_replace_author_info(result.path, result.author, result.description);
 
     ActionManager::invoke(AppActions::START_MOVIE_PLAYBACK_DIRECT, false, true,
