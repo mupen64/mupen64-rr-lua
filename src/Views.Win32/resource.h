@@ -172,6 +172,8 @@
 #define IDR_REGION_SE 10208
 #define IDR_REGION_US 10209
 #define IDC_SETTINGS_MORE 10210
+#define IDC_MOVIE_MODIFIED_ICON 10211
+#define IDC_MOVIE_MODIFIED_TEXT 10212
 
 // Next default values for new objects
 //
