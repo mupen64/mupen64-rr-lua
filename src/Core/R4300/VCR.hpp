@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <mutex>
 #include <queue>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <Core/API.hpp>
+#include <R4300/R4300.hpp>
 
 namespace Core::VCR
 {
@@ -28,6 +30,8 @@ struct VCRState
     bool seek_pause_at_end{};
     bool seek_savestate_loading{};
     std::unordered_map<size_t, std::vector<uint8_t>> seek_savestates{};
+    // The save files as of the seek savestate at sample 0, as savestates don't include them.
+    R4300::SaveFiles start_save_files{};
 
     bool warp_modify_active{};
     size_t warp_modify_first_difference_frame{};

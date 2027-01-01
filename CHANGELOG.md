@@ -45,12 +45,14 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Removed the ability to change WiiVC mode while a ROM is running.
 - Changed the Accurate C.EQ.S setting to also apply to the Interpreter and Pure Interpreter cores, which used to always be accurate.
 - Removed the x86 dynamic recompiler.
+- Changed seeking backwards during playback with seek savestates disabled to rewind to the movie start instead of restarting the emulator.
 
 ## 🐞 Bugfixes
 
 - Fixed movie backups losing inputs when loading an earlier savestate in read-write mode.
 - Fixed movie backups overwriting each other when created within the same second.
 - Fixed movies playing back with the cheats of the previous movie when started during its playback.
+- Fixed the titlebar briefly losing the movie name when restarting or switching movies.
 - Fixed cheat changes being ignored after switching from movie playback to recording.
 - Fixed TASInput randomly ignoring inputs while emulation was running.
 - Fixed various crashes related to the Lua painter API under wine.

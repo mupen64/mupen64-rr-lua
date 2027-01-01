@@ -2105,4 +2105,76 @@ TEST_CASE_METHOD(VcrFixture, "missing_file_returns_bad_file", "vcr_replace_autho
     REQUIRE(result == Core::CoreResult::VCR_BadFile);
 }
 
+TEST_CASE_METHOD(VcrFixture, "rewinds_from_start_savestate_with_seek_savestates_disabled", "vcr_begin_seek")
+{
+    g_cfg.seek_savestate_interval = 0;
+    g_cfg.vcr_readonly = false;
+    g_core_params.submit_task = [](const std::function<void()> &) {};
+    g_core_params.callbacks.seek_status_changed = [] {};
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.current_sample = 4;
+    Core::VCR::g_state.seek_savestates = {{0, {0}}};
+
+    const auto result = Core::VCR::begin_seek("2", false);
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    CHECK(Core::VCR::g_state.seek_savestate_loading);
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Playback);
+    CHECK(Core::VCR::g_state.seek_start_sample == 0);
+    CHECK_FALSE(g_cfg.vcr_readonly);
+}
+
+TEST_CASE_METHOD(VcrFixture, "keeps_playing_back_when_rewinding_without_read_only_mode", "vcr_unfreeze")
+{
+    g_cfg.vcr_readonly = false;
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.seek_savestate_loading = true;
+    Core::VCR::g_state.hdr.uid = 0xDEAD;
+    Core::VCR::g_state.hdr.length_samples = 3;
+    Core::VCR::g_state.current_sample = 2;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}};
+
+    const Core::VCR::freeze_info freeze{
+        .size = 16 + sizeof(Core::CoreButtons) * 4,
+        .uid = 0xDEAD,
+        .current_sample = 1,
+        .length_samples = 3,
+        .input_buffer = {{1}, {2}, {3}, {0}},
+    };
+
+    REQUIRE(Core::VCR::unfreeze(freeze) == Core::CoreResult::Res_Ok);
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Playback);
+    CHECK(Core::VCR::g_state.hdr.length_samples == 3);
+    CHECK(Core::VCR::g_state.current_sample == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "doesnt_report_idle_when_replacing_a_movie", "vcr_start_playback")
+{
+    Core::CoreVCRMovieHeader header{.magic = 0x1a34364d, .version = 3};
+    header.controller_flags = Core::controller_present_mask(0);
+    {
+        std::ofstream file("test.m64", std::ios::binary);
+        file.write(reinterpret_cast<const char *>(&header), sizeof(header));
+    }
+
+    static std::vector<Core::CoreVCRTask> tasks;
+    tasks.clear();
+    g_core_params.controls[0].present = true;
+    g_core_params.callbacks.task_changed = [](Core::CoreVCRTask task) { tasks.push_back(task); };
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+
+    const bool previous_core_executing = Core::R4300::g_state.core_executing;
+    Core::R4300::g_state.core_executing = true;
+    const auto result = Core::VCR::start_playback("test.m64");
+    Core::R4300::g_state.core_executing = previous_core_executing;
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    CHECK(tasks == std::vector{Core::CoreVCRTask::StartPlaybackFromReset});
+    g_core_params.callbacks = {};
+}
+
 #pragma endregion
