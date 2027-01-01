@@ -79,6 +79,8 @@ struct R4300State
     volatile bool core_executing{};
     size_t total_frames{};
     std::atomic<int32_t> wait_counter{0};
+    // Set by the emulation thread on every iteration of a loop which it can't leave while wait_counter is raised.
+    std::atomic<bool> held{};
     CoreSystemType sys_type{};
 
     float *reg_cop1_simple[32]{};
@@ -247,6 +249,7 @@ bool get_paused();
 size_t get_frame_advance();
 void wait_increment();
 void wait_decrement();
+void wait_until_held();
 CoreResult start_rom(std::filesystem::path path);
 CoreResult close_rom(bool stop_vcr);
 CoreResult reset_rom(bool reset_save_data, bool stop_vcr);

@@ -27,7 +27,8 @@ class LuaRendererManager
     void init();
     void stop();
     void draw(bool force = false);
-    void blit_all(HDC hdc);
+    /** \brief Gets the main window's published layers which belong to the device, in drawing order. */
+    std::vector<LuaLayer> main_layers(const ID3D11Device *device);
 
     std::vector<LuaLayer> schedule(std::chrono::steady_clock::time_point now);
 

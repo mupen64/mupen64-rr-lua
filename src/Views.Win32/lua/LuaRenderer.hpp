@@ -104,7 +104,6 @@ class LuaRenderer
     Microsoft::WRL::ComPtr<ID3D10Multithread> m_multithread;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> m_dc;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_target;
-    Microsoft::WRL::ComPtr<IDXGISurface1> m_surface;
 
     friend class LuaRendererManager;
     LuaLayer m_layer;
