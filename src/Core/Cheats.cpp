@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <fstream>
 #include <ios>
 #include <iterator>
@@ -29,6 +30,7 @@
 #include <string_view>
 #include <system_error>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace Core::Cheats
@@ -47,6 +49,23 @@ static void update_active_cheat()
         std::ranges::any_of(cheats, [](const auto &cheat) { return cheat.active; }), std::memory_order_relaxed);
 }
 
+// An instruction that writes to RDRAM, optionally only while the GS button is pressed.
+template <typename T> static auto write_instruction(uint32_t address, uint32_t value, bool needs_gs_button = false)
+{
+    return std::make_tuple(false, [=] {
+        if (!needs_gs_button || g_ctx.vr_get_gs_button())
+            rdram_store<T>(R4300::g_state.rdramb, address, static_cast<T>(value));
+        return true;
+    });
+}
+
+// An instruction that skips the next one unless the comparison with RDRAM holds.
+template <typename T, typename Compare> static auto compare_instruction(uint32_t address, uint32_t value)
+{
+    return std::make_tuple(
+        true, [=] { return Compare{}(rdram_load<T>(R4300::g_state.rdramb, address), static_cast<T>(value)); });
+}
+
 bool compile(std::string_view code, CoreCheat &cheat)
 {
     CoreCheat compiled_cheat{};
@@ -55,6 +74,8 @@ bool compile(std::string_view code, CoreCheat &cheat)
     size_t serial_count = 0;
     size_t serial_offset = 0;
     size_t serial_diff = 0;
+
+    const auto add = [&](auto instruction) { compiled_cheat.instructions.emplace_back(std::move(instruction)); };
 
     for (auto line : StrUtils::split_string(code, "\n"))
     {
@@ -91,77 +112,28 @@ bool compile(std::string_view code, CoreCheat &cheat)
             {
                 // Madghostek: warning, assumes that serial codes are writing bytes, which seems to match pj64
                 // Madghostek: if not, change WB to WW
-                compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                    rdram_store<uint8_t>(R4300::g_state.rdramb, address + serial_offset * i, val + serial_diff * i);
-                    return true;
-                }));
+                add(write_instruction<uint8_t>(address + serial_offset * i, val + serial_diff * i));
             }
             serial = false;
             continue;
         }
 
         if (opcode == "80" || opcode == "A0")
-        {
-            // Write byte
-            compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                rdram_store<uint8_t>(R4300::g_state.rdramb, address, val & 0xFF);
-                return true;
-            }));
-        }
+            add(write_instruction<uint8_t>(address, val));
         else if (opcode == "81" || opcode == "A1")
-        {
-            // Write word
-            compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                rdram_store<uint16_t>(R4300::g_state.rdramb, address, val);
-                return true;
-            }));
-        }
-        else if (opcode == "88")
-        {
-            // Write byte if GS button pressed
-            compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                if (g_ctx.vr_get_gs_button())
-                {
-                    rdram_store<uint8_t>(R4300::g_state.rdramb, address, val & 0xFF);
-                }
-                return true;
-            }));
-        }
+            add(write_instruction<uint16_t>(address, val));
+        else if (opcode == "88") // Only while the GS button is pressed
+            add(write_instruction<uint8_t>(address, val, true));
         else if (opcode == "89")
-        {
-            // Write word if GS button pressed
-            compiled_cheat.instructions.emplace_back(std::make_tuple(false, [=] {
-                if (g_ctx.vr_get_gs_button())
-                {
-                    rdram_store<uint16_t>(R4300::g_state.rdramb, address, val);
-                }
-                return true;
-            }));
-        }
+            add(write_instruction<uint16_t>(address, val, true));
         else if (opcode == "D0")
-        {
-            // Byte equality comparison
-            compiled_cheat.instructions.emplace_back(std::make_tuple(
-                true, [=] { return rdram_load<uint8_t>(R4300::g_state.rdramb, address) == (val & 0xFF); }));
-        }
+            add(compare_instruction<uint8_t, std::equal_to<>>(address, val));
         else if (opcode == "D1")
-        {
-            // Word equality comparison
-            compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return rdram_load<uint16_t>(R4300::g_state.rdramb, address) == val; }));
-        }
+            add(compare_instruction<uint16_t, std::equal_to<>>(address, val));
         else if (opcode == "D2")
-        {
-            // Byte inequality comparison
-            compiled_cheat.instructions.emplace_back(std::make_tuple(
-                true, [=] { return rdram_load<uint8_t>(R4300::g_state.rdramb, address) != (val & 0xFF); }));
-        }
+            add(compare_instruction<uint8_t, std::not_equal_to<>>(address, val));
         else if (opcode == "D3")
-        {
-            // Word inequality comparison
-            compiled_cheat.instructions.emplace_back(
-                std::make_tuple(true, [=] { return rdram_load<uint16_t>(R4300::g_state.rdramb, address) != val; }));
-        }
+            add(compare_instruction<uint16_t, std::not_equal_to<>>(address, val));
         else if (opcode == "50")
         {
             // Enter serial mode, which writes multiple bytes for example

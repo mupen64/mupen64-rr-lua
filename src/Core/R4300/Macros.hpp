@@ -28,16 +28,6 @@ template <typename Integer> constexpr void sign_extended(Integer &value)
     value = static_cast<int64_t>(static_cast<int32_t>(value));
 }
 
-constexpr void sign_extendedb(int64_t &value)
-{
-    value = static_cast<char>(value);
-}
-
-constexpr void sign_extendedh(int64_t &value)
-{
-    value = static_cast<int16_t>(value);
-}
-
 constexpr auto &rrt(const R4300State &state = g_state)
 {
     return *state.PC->f.r.rt;
@@ -122,26 +112,6 @@ constexpr auto &irs(const R4300State &state = g_state)
     return *state.PC->f.i.rs;
 }
 
-constexpr auto &jinst_index(const R4300State &state = g_state)
-{
-    return state.PC->f.j.inst_index;
-}
-
-constexpr auto &lfbase(const R4300State &state = g_state)
-{
-    return state.PC->f.lf.base;
-}
-
-constexpr auto &lfft(const R4300State &state = g_state)
-{
-    return state.PC->f.lf.ft;
-}
-
-constexpr auto &lfoffset(const R4300State &state = g_state)
-{
-    return state.PC->f.lf.offset;
-}
-
 inline int64_t lslfaddr(const R4300State &state = g_state)
 {
     return translate64((state.PC - 1)->f.lf.offset + state.reg[(state.PC - 1)->f.lf.base]);
@@ -172,11 +142,6 @@ inline auto &rrt32()
     return *reinterpret_cast<int32_t *>(g_state.PC->f.r.rt);
 }
 
-inline auto &rrd32()
-{
-    return *reinterpret_cast<int32_t *>(g_state.PC->f.r.rd);
-}
-
 inline auto &rrs32()
 {
     return *reinterpret_cast<int32_t *>(g_state.PC->f.r.rs);
@@ -185,11 +150,6 @@ inline auto &rrs32()
 inline auto &irs32()
 {
     return *reinterpret_cast<int32_t *>(g_state.PC->f.i.rs);
-}
-
-inline auto &irt32()
-{
-    return *reinterpret_cast<int32_t *>(g_state.PC->f.i.rt);
 }
 
 // COP0 registers
