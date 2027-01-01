@@ -9,6 +9,7 @@
 #include <Core/Types.hpp>
 #include <Memory/Memory.hpp>
 #include <Memory/TLB.hpp>
+#include <R4300/Alu.hpp>
 #include <R4300/Cop1Helpers.hpp>
 #include <R4300/Debug.hpp>
 #include <R4300/Exception.hpp>
@@ -25,7 +26,6 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
-#include <limits>
 #include <type_traits>
 
 namespace Core::PureInterp
@@ -41,6 +41,8 @@ using Handler = void (*)(uint32_t op);
 extern const Handler interp_ops[64];
 
 constexpr auto &cpu = R4300::g_state;
+namespace Alu = R4300::Alu;
+using Alu::word;
 
 constexpr uint32_t rs(uint32_t op)
 {
@@ -80,12 +82,6 @@ constexpr uint32_t fd(uint32_t op)
 constexpr int64_t immediate(uint32_t op)
 {
     return static_cast<int16_t>(op);
-}
-
-/// Sign-extends the lower word of a value, like all instructions with word results do.
-constexpr int64_t word(uint64_t value)
-{
-    return static_cast<int32_t>(value);
 }
 
 void write_reg(uint32_t index, int64_t value)
@@ -158,9 +154,6 @@ template <auto Compute> void immediate_op(uint32_t op)
     g_state.address += 4;
 }
 
-constexpr auto add_overflows = [](auto a, auto b, int64_t &result) { return R4300::add_overflows(a, b, result); };
-constexpr auto sub_overflows = [](auto a, auto b, int64_t &result) { return R4300::sub_overflows(a, b, result); };
-
 /// Implements the additions and subtractions that raise an exception if they overflow.
 template <typename Integer, auto Overflows, bool Immediate = false> void overflow_op(uint32_t op)
 {
@@ -175,16 +168,10 @@ template <typename Integer, auto Overflows, bool Immediate = false> void overflo
     g_state.address += 4;
 }
 
-void raise_exception(uint32_t code)
-{
-    R4300::Cause() = (R4300::Cause() & 0x8000FF00u) | (code << 2);
-    Exception::exception_general();
-}
-
 void trap_if(bool condition)
 {
     if (condition)
-        raise_exception(13);
+        Exception::raise_code(13);
     else
         g_state.address += 4;
 }
@@ -199,78 +186,71 @@ template <auto Condition> void trap_immediate_op(uint32_t op)
     trap_if(Condition(cpu.reg[rs(op)], immediate(op)));
 }
 
-constexpr auto equal = [](int64_t a, int64_t b) { return a == b; };
-constexpr auto not_equal = [](int64_t a, int64_t b) { return a != b; };
-constexpr auto less = [](int64_t a, int64_t b) { return a < b; };
-constexpr auto less_unsigned = [](uint64_t a, uint64_t b) { return a < b; };
-constexpr auto greater_equal = [](int64_t a, int64_t b) { return a >= b; };
-constexpr auto greater_equal_unsigned = [](uint64_t a, uint64_t b) { return a >= b; };
+constexpr Handler SLL = shift_op<Alu::sll>;
+constexpr Handler SRL = shift_op<Alu::srl>;
+constexpr Handler SRA = shift_op<Alu::sra>;
+constexpr Handler DSLL = shift_op<Alu::dsll>;
+constexpr Handler DSRL = shift_op<Alu::dsrl>;
+constexpr Handler DSRA = shift_op<Alu::dsra>;
+constexpr Handler DSLL32 = shift_op<Alu::dsll32>;
+constexpr Handler DSRL32 = shift_op<Alu::dsrl32>;
+constexpr Handler DSRA32 = shift_op<Alu::dsra32>;
 
-constexpr Handler SLL = shift_op<[](uint32_t rt, uint32_t sa) { return word(rt << sa); }>;
-constexpr Handler SRL = shift_op<[](uint32_t rt, uint32_t sa) { return word(rt >> sa); }>;
-constexpr Handler SRA = shift_op<[](int64_t rt, uint32_t sa) { return word(rt >> sa); }>;
-constexpr Handler DSLL = shift_op<[](uint64_t rt, uint32_t sa) { return rt << sa; }>;
-constexpr Handler DSRL = shift_op<[](uint64_t rt, uint32_t sa) { return rt >> sa; }>;
-constexpr Handler DSRA = shift_op<[](int64_t rt, uint32_t sa) { return rt >> sa; }>;
-constexpr Handler DSLL32 = shift_op<[](uint64_t rt, uint32_t sa) { return rt << (32 + sa); }>;
-constexpr Handler DSRL32 = shift_op<[](uint64_t rt, uint32_t sa) { return rt >> (32 + sa); }>;
-constexpr Handler DSRA32 = shift_op<[](int64_t rt, uint32_t sa) { return rt >> (32 + sa); }>;
+constexpr Handler SLLV = register_op<Alu::sllv>;
+constexpr Handler SRLV = register_op<Alu::srlv>;
+constexpr Handler SRAV = register_op<Alu::srav>;
+constexpr Handler DSLLV = register_op<Alu::dsllv>;
+constexpr Handler DSRLV = register_op<Alu::dsrlv>;
+constexpr Handler DSRAV = register_op<Alu::dsrav>;
 
-constexpr Handler SLLV = register_op<[](uint32_t rs, uint32_t rt) { return word(rt << (rs & 0x1F)); }>;
-constexpr Handler SRLV = register_op<[](uint32_t rs, uint32_t rt) { return word(rt >> (rs & 0x1F)); }>;
-constexpr Handler SRAV = register_op<[](uint32_t rs, int64_t rt) { return word(rt >> (rs & 0x1F)); }>;
-constexpr Handler DSLLV = register_op<[](uint32_t rs, uint64_t rt) { return rt << (rs & 0x3F); }>;
-constexpr Handler DSRLV = register_op<[](uint32_t rs, uint64_t rt) { return rt >> (rs & 0x3F); }>;
-constexpr Handler DSRAV = register_op<[](uint32_t rs, int64_t rt) { return rt >> (rs & 0x3F); }>;
+constexpr Handler ADDU = register_op<Alu::addu>;
+constexpr Handler SUBU = register_op<Alu::subu>;
+constexpr Handler DADDU = register_op<Alu::daddu>;
+constexpr Handler DSUBU = register_op<Alu::dsubu>;
+constexpr Handler AND = register_op<Alu::and_>;
+constexpr Handler OR = register_op<Alu::or_>;
+constexpr Handler XOR = register_op<Alu::xor_>;
+constexpr Handler NOR = register_op<Alu::nor>;
+constexpr Handler SLT = register_op<Alu::less>;
+constexpr Handler SLTU = register_op<Alu::less_unsigned>;
 
-constexpr Handler ADDU = register_op<[](uint32_t rs, uint32_t rt) { return word(rs + rt); }>;
-constexpr Handler SUBU = register_op<[](uint32_t rs, uint32_t rt) { return word(rs - rt); }>;
-constexpr Handler DADDU = register_op<[](uint64_t rs, uint64_t rt) { return rs + rt; }>;
-constexpr Handler DSUBU = register_op<[](uint64_t rs, uint64_t rt) { return rs - rt; }>;
-constexpr Handler AND = register_op<[](int64_t rs, int64_t rt) { return rs & rt; }>;
-constexpr Handler OR = register_op<[](int64_t rs, int64_t rt) { return rs | rt; }>;
-constexpr Handler XOR = register_op<[](int64_t rs, int64_t rt) { return rs ^ rt; }>;
-constexpr Handler NOR = register_op<[](int64_t rs, int64_t rt) { return ~(rs | rt); }>;
-constexpr Handler SLT = register_op<less>;
-constexpr Handler SLTU = register_op<less_unsigned>;
+constexpr Handler ADDIU = immediate_op<Alu::addiu>;
+constexpr Handler DADDIU = immediate_op<Alu::daddiu>;
+constexpr Handler SLTI = immediate_op<Alu::less>;
+constexpr Handler SLTIU = immediate_op<Alu::less_unsigned>;
+constexpr Handler ANDI = immediate_op<Alu::andi>;
+constexpr Handler ORI = immediate_op<Alu::ori>;
+constexpr Handler XORI = immediate_op<Alu::xori>;
+constexpr Handler LUI = immediate_op<Alu::lui>;
 
-constexpr Handler ADDIU = immediate_op<[](uint32_t rs, uint32_t immediate) { return word(rs + immediate); }>;
-constexpr Handler DADDIU = immediate_op<[](uint64_t rs, uint64_t immediate) { return rs + immediate; }>;
-constexpr Handler SLTI = immediate_op<less>;
-constexpr Handler SLTIU = immediate_op<less_unsigned>;
-constexpr Handler ANDI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs & immediate; }>;
-constexpr Handler ORI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs | immediate; }>;
-constexpr Handler XORI = immediate_op<[](int64_t rs, uint16_t immediate) { return rs ^ immediate; }>;
-constexpr Handler LUI = immediate_op<[](int64_t, uint32_t immediate) { return word(immediate << 16); }>;
+constexpr Handler ADD = overflow_op<int32_t, Alu::add>;
+constexpr Handler SUB = overflow_op<int32_t, Alu::sub>;
+constexpr Handler ADDI = overflow_op<int32_t, Alu::add, true>;
+constexpr Handler DADD = overflow_op<int64_t, Alu::add>;
+constexpr Handler DSUB = overflow_op<int64_t, Alu::sub>;
+constexpr Handler DADDI = overflow_op<int64_t, Alu::add, true>;
 
-constexpr Handler ADD = overflow_op<int32_t, add_overflows>;
-constexpr Handler SUB = overflow_op<int32_t, sub_overflows>;
-constexpr Handler ADDI = overflow_op<int32_t, add_overflows, true>;
-constexpr Handler DADD = overflow_op<int64_t, add_overflows>;
-constexpr Handler DSUB = overflow_op<int64_t, sub_overflows>;
-constexpr Handler DADDI = overflow_op<int64_t, add_overflows, true>;
-
-constexpr Handler TGE = trap_op<greater_equal>;
-constexpr Handler TGEU = trap_op<greater_equal_unsigned>;
-constexpr Handler TLT = trap_op<less>;
-constexpr Handler TLTU = trap_op<less_unsigned>;
-constexpr Handler TEQ = trap_op<equal>;
-constexpr Handler TNE = trap_op<not_equal>;
-constexpr Handler TGEI = trap_immediate_op<greater_equal>;
-constexpr Handler TGEIU = trap_immediate_op<greater_equal_unsigned>;
-constexpr Handler TLTI = trap_immediate_op<less>;
-constexpr Handler TLTIU = trap_immediate_op<less_unsigned>;
-constexpr Handler TEQI = trap_immediate_op<equal>;
-constexpr Handler TNEI = trap_immediate_op<not_equal>;
+constexpr Handler TGE = trap_op<Alu::greater_equal>;
+constexpr Handler TGEU = trap_op<Alu::greater_equal_unsigned>;
+constexpr Handler TLT = trap_op<Alu::less>;
+constexpr Handler TLTU = trap_op<Alu::less_unsigned>;
+constexpr Handler TEQ = trap_op<Alu::equal>;
+constexpr Handler TNE = trap_op<Alu::not_equal>;
+constexpr Handler TGEI = trap_immediate_op<Alu::greater_equal>;
+constexpr Handler TGEIU = trap_immediate_op<Alu::greater_equal_unsigned>;
+constexpr Handler TLTI = trap_immediate_op<Alu::less>;
+constexpr Handler TLTIU = trap_immediate_op<Alu::less_unsigned>;
+constexpr Handler TEQI = trap_immediate_op<Alu::equal>;
+constexpr Handler TNEI = trap_immediate_op<Alu::not_equal>;
 
 void SYSCALL(uint32_t)
 {
-    raise_exception(8);
+    Exception::raise_code(8);
 }
 
 void BREAK(uint32_t)
 {
-    raise_exception(9);
+    Exception::raise_code(9);
 }
 
 void MFHI(uint32_t op)
@@ -297,87 +277,25 @@ void MTLO(uint32_t op)
     g_state.address += 4;
 }
 
-void write_hi_lo(int64_t hi, int64_t lo)
+// Implements the multiplications and divisions.
+template <auto Compute> void hi_lo_op(uint32_t op)
 {
-    cpu.hi = hi;
-    cpu.lo = lo;
+    const Alu::HiLo result = Compute(cpu.reg[rs(op)], cpu.reg[rt(op)]);
+    cpu.hi = result.hi;
+    cpu.lo = result.lo;
     g_state.address += 4;
 }
 
-void MULT(uint32_t op)
-{
-    const int64_t result = R4300::mult_word(cpu.reg[rs(op)], cpu.reg[rt(op)]);
-    write_hi_lo(result >> 32, word(result));
-}
+constexpr Handler MULT = hi_lo_op<Alu::mult>;
+constexpr Handler MULTU = hi_lo_op<Alu::multu>;
+constexpr Handler DIV = hi_lo_op<Alu::divide<int32_t>>;
+constexpr Handler DIVU = hi_lo_op<Alu::divide<uint32_t>>;
+constexpr Handler DDIV = hi_lo_op<Alu::divide<int64_t>>;
+constexpr Handler DDIVU = hi_lo_op<Alu::divide<uint64_t>>;
+constexpr Handler DMULT = hi_lo_op<Alu::dmult>;
+constexpr Handler DMULTU = hi_lo_op<Alu::dmultu>;
 
-void MULTU(uint32_t op)
-{
-    const uint64_t result =
-        static_cast<uint64_t>(static_cast<uint32_t>(cpu.reg[rs(op)])) * static_cast<uint32_t>(cpu.reg[rt(op)]);
-    write_hi_lo(word(result >> 32), word(result));
-}
-
-template <typename Integer> void divide_op(uint32_t op)
-{
-    // 32-bit results are always sign-extended.
-    using Result = std::make_signed_t<Integer>;
-    const auto a = static_cast<Integer>(cpu.reg[rs(op)]);
-    const auto b = static_cast<Integer>(cpu.reg[rt(op)]);
-    if (b == 0)
-    {
-        write_hi_lo(static_cast<Result>(a), std::is_signed_v<Integer> && a < 0 ? 1 : -1);
-        return;
-    }
-    if constexpr (std::is_signed_v<Integer>)
-    {
-        // The result doesn't fit, and the host would raise an exception.
-        if (a == std::numeric_limits<Integer>::min() && b == -1)
-        {
-            write_hi_lo(0, a);
-            return;
-        }
-    }
-    write_hi_lo(static_cast<Result>(a % b), static_cast<Result>(a / b));
-}
-
-constexpr Handler DIV = divide_op<int32_t>;
-constexpr Handler DIVU = divide_op<uint32_t>;
-constexpr Handler DDIV = divide_op<int64_t>;
-constexpr Handler DDIVU = divide_op<uint64_t>;
-
-uint64_t multiply_high(uint64_t a, uint64_t b)
-{
-    const uint64_t a_low = static_cast<uint32_t>(a), a_high = a >> 32;
-    const uint64_t b_low = static_cast<uint32_t>(b), b_high = b >> 32;
-    const uint64_t middle = ((a_low * b_low) >> 32) + a_low * b_high;
-    const uint64_t carry = middle + static_cast<uint64_t>(static_cast<uint32_t>(a_high * b_low));
-    return (carry >> 32) + ((a_high * b_low) >> 32) + a_high * b_high;
-}
-
-void DMULT(uint32_t op)
-{
-    const uint64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
-    // A negative operand is 2^64 lower than its unsigned value.
-    const uint64_t excess = (cpu.reg[rs(op)] < 0 ? b : 0) + (cpu.reg[rt(op)] < 0 ? a : 0);
-    write_hi_lo(multiply_high(a, b) - excess, a * b);
-}
-
-void DMULTU(uint32_t op)
-{
-    const uint64_t a = cpu.reg[rs(op)], b = cpu.reg[rt(op)];
-    write_hi_lo(multiply_high(a, b), a * b);
-}
-
-constexpr uint32_t cop1_condition = 1u << 23;
-
-/// Gets a floating point register. Its type determines which of the two register views gets used.
-template <typename T> T &fpr(uint32_t index)
-{
-    if constexpr (sizeof(T) == sizeof(float))
-        return *reinterpret_cast<T *>(cpu.reg_cop1_simple[index]);
-    else
-        return *reinterpret_cast<T *>(cpu.reg_cop1_double[index]);
-}
+using R4300::fpr;
 
 void handle_due_interrupt()
 {
@@ -458,8 +376,8 @@ constexpr auto rs_negative = [](uint32_t op) { return cpu.reg[rs(op)] < 0; };
 constexpr auto rs_not_negative = [](uint32_t op) { return cpu.reg[rs(op)] >= 0; };
 constexpr auto rs_positive = [](uint32_t op) { return cpu.reg[rs(op)] > 0; };
 constexpr auto rs_not_positive = [](uint32_t op) { return cpu.reg[rs(op)] <= 0; };
-constexpr auto cop1_true = [](uint32_t) { return (cpu.FCR31 & cop1_condition) != 0; };
-constexpr auto cop1_false = [](uint32_t) { return (cpu.FCR31 & cop1_condition) == 0; };
+constexpr auto cop1_true = [](uint32_t) { return (cpu.FCR31 & R4300::cop1_condition) != 0; };
+constexpr auto cop1_false = [](uint32_t) { return (cpu.FCR31 & R4300::cop1_condition) == 0; };
 
 constexpr Handler BEQ = branch<rs_equals_rt>;
 constexpr Handler BNE = branch<rs_differs_from_rt>;
@@ -724,33 +642,18 @@ void CVT_S_D(uint32_t op)
     g_state.address += 4;
 }
 
-/// Implements all comparisons. The lower bits of the instruction select the relations that they accept.
+/// Implements all comparisons.
 template <typename Float> void compare_op(uint32_t op)
 {
-    constexpr uint32_t accept_unordered = 1, accept_equal = 2, accept_less = 4, signaling = 8;
     const Float a = fpr<Float>(fs(op)), b = fpr<Float>(ft(op));
-    bool condition;
-    if (std::isnan(a) || std::isnan(b)) [[unlikely]]
-    {
-        if ((op & signaling) && g_params->cfg->float_exception_emulation)
-        {
-            R4300::fail_float_input();
-            return;
-        }
-        // COMPAT: On hardware, signaling comparisons of unordered operands raise an exception. They fail here instead.
-        condition = (op & accept_unordered) && !(op & signaling);
-        // COMPAT: The legacy dynarec treated C.EQ.S with a NaN as true, so movies recorded with it need the same here.
-        if constexpr (std::is_same_v<Float, float>)
-        {
-            constexpr uint32_t relation_mask = accept_unordered | accept_equal | accept_less | signaling;
-            if ((op & relation_mask) == accept_equal) condition = !R4300::is_ceqs_accurate();
-        }
-    }
-    else
-    {
-        condition = ((op & accept_less) && a < b) || ((op & accept_equal) && a == b);
-    }
-    cpu.FCR31 = condition ? cpu.FCR31 | cop1_condition : cpu.FCR31 & ~cop1_condition;
+    const uint32_t relations = op & 0xF;
+    auto condition = R4300::compare_floats(relations, a, b);
+    if (!condition) return;
+    // COMPAT: The legacy dynarec treated C.EQ.S with a NaN as true, so movies recorded with it need the same here.
+    if constexpr (std::is_same_v<Float, float>)
+        if (relations == R4300::compare_equal && (std::isnan(a) || std::isnan(b))) [[unlikely]]
+            condition = !R4300::is_ceqs_accurate();
+    R4300::set_cop1_condition(*condition);
     g_state.address += 4;
 }
 
@@ -838,10 +741,8 @@ void DMTC1(uint32_t op)
 
 void CTC1(uint32_t op)
 {
-    constexpr int32_t modes[] = {
-        R4300::MUP_ROUND_NEAREST, R4300::MUP_ROUND_TRUNC, R4300::MUP_ROUND_CEIL, R4300::MUP_ROUND_FLOOR};
     if (fs(op) == 31) cpu.FCR31 = cpu.reg[rt(op)] & R4300::fcr31_write_mask;
-    cpu.rounding_mode = modes[cpu.FCR31 & 3];
+    cpu.rounding_mode = R4300::fcr31_rounding_mode(cpu.FCR31);
     R4300::set_rounding();
     if (fs(op) == 31 && R4300::check_fcr31_exception()) return;
     g_state.address += 4;

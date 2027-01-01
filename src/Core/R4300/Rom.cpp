@@ -78,35 +78,12 @@ std::string country_code_to_country_name(uint16_t country_code)
     }
 }
 
-void print_rom_info()
-{
-    g_params->log_info("--- Rom Info ---");
-    g_params->log_info(std::format("{:#06x} {:#06x} {:#06x} {:#06x}",
-        R4300::g_state.rom.header.init_PI_BSB_DOM1_LAT_REG, R4300::g_state.rom.header.init_PI_BSB_DOM1_PGS_REG,
-        R4300::g_state.rom.header.init_PI_BSB_DOM1_PWD_REG, R4300::g_state.rom.header.init_PI_BSB_DOM1_PGS_REG2));
-    g_params->log_info(std::format("Clock rate: {:#06x}", std::byteswap(R4300::g_state.rom.header.ClockRate)));
-    g_params->log_info(std::format("Version: {:#06x}", std::byteswap(R4300::g_state.rom.header.Release)));
-    g_params->log_info(std::format("CRC: {:#06x} {:#06x}", std::byteswap(R4300::g_state.rom.header.CRC1),
-        std::byteswap(R4300::g_state.rom.header.CRC2)));
-    g_params->log_info(std::format("Name: {}", (char *)R4300::g_state.rom.header.nom));
-    if (std::byteswap(R4300::g_state.rom.header.Manufacturer_ID) == 'N')
-        g_params->log_info("Manufacturer: Nintendo");
-    else
-        g_params->log_info(std::format("Manufacturer: {:#06x}", R4300::g_state.rom.header.Manufacturer_ID));
-    g_params->log_info(std::format("Cartridge ID: {:#06x}", R4300::g_state.rom.header.Cartridge_ID));
-    g_params->log_info(std::format("Size: {}", R4300::g_state.rom.size));
-    g_params->log_info(std::format("PC: {:#06x}\n", std::byteswap(R4300::g_state.rom.header.PC)));
-    g_params->log_info(
-        std::format("Country: {}", country_code_to_country_name(R4300::g_state.rom.header.Country_code)));
-    g_params->log_info("----------------");
-}
-
 CoreROMHeader *get_rom_header()
 {
     return &R4300::g_state.rom.header;
 }
 
-uint32_t get_vis_per_second(uint16_t country_code)
+TvRegion tv_region(uint16_t country_code)
 {
     switch (country_code & 0xFF)
     {
@@ -118,29 +95,25 @@ uint32_t get_vis_per_second(uint16_t country_code)
     case 0x55:
     case 0x58:
     case 0x59:
-        return 50;
+        return TvRegion::PAL;
     case 0x37:
     case 0x41:
     case 0x45:
     case 0x4a:
-        return 60;
+        return TvRegion::NTSC;
     default:
-        return 60;
+        return TvRegion::Unknown;
     }
+}
+
+uint32_t get_vis_per_second(uint16_t country_code)
+{
+    return tv_region(country_code) == TvRegion::PAL ? 50 : 60;
 }
 
 CoreSystemType system_type_for_country_code(const uint16_t country_code)
 {
-    switch (country_code & 0xFF)
-    {
-    case 0x37:
-    case 0x41:
-    case 0x45:
-    case 0x4a:
-        return CoreSystemType::NTSC;
-    default:
-        return CoreSystemType::PAL;
-    }
+    return tv_region(country_code) == TvRegion::NTSC ? CoreSystemType::NTSC : CoreSystemType::PAL;
 }
 
 uint32_t get_audio_sample_rate()

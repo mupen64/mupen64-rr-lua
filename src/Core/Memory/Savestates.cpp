@@ -31,6 +31,8 @@
 #include <R4300/VCR.hpp>
 #include <algorithm>
 #include <span>
+#include <string_view>
+#include <utility>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -189,25 +191,32 @@ void get_paths_for_task(const SavestateTask &task, std::filesystem::path &st_pat
     sd_path.replace_extension(".vhd");
 }
 
+// Calls the function with each register block, in the order that savestates store them in.
+static void for_each_register_block(auto &&function)
+{
+    auto &state = R4300::g_state;
+    function(state.rdram_register);
+    function(state.MI_register);
+    function(state.pi_register);
+    function(state.sp_register);
+    function(state.rsp_register);
+    function(state.si_register);
+    function(state.vi_register);
+    function(state.ri_register);
+    function(state.ai_register);
+    function(state.dpc_register);
+    function(state.dps_register);
+}
+
 void load_memory_from_buffer(const uint8_t *p)
 {
     Memory::sync_rdram_framebuffers();
-    MiscHelpers::memread(&p, &R4300::g_state.rdram_register, sizeof(CoreRDRAMReg));
+    for_each_register_block([&](auto &block) { MiscHelpers::memread(&p, &block, sizeof(block)); });
     if (R4300::g_state.rdram_register.rdram_device_manuf & rdram_device_manuf_new_fix_bit)
     {
         R4300::g_state.rdram_register.rdram_device_manuf &= ~rdram_device_manuf_new_fix_bit; // remove the trick
         R4300::g_state.savestate_resume.skip_dma = true;                                     // tell dma.c to skip it
     }
-    MiscHelpers::memread(&p, &R4300::g_state.MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::memread(&p, &R4300::g_state.pi_register, sizeof(CorePIReg));
-    MiscHelpers::memread(&p, &R4300::g_state.sp_register, sizeof(CoreSPReg));
-    MiscHelpers::memread(&p, &R4300::g_state.rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::memread(&p, &R4300::g_state.si_register, sizeof(CoreSIReg));
-    MiscHelpers::memread(&p, &R4300::g_state.vi_register, sizeof(CoreVIReg));
-    MiscHelpers::memread(&p, &R4300::g_state.ri_register, sizeof(CoreRIReg));
-    MiscHelpers::memread(&p, &R4300::g_state.ai_register, sizeof(CoreAIReg));
-    MiscHelpers::memread(&p, &R4300::g_state.dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::memread(&p, &R4300::g_state.dps_register, sizeof(CoreDPSReg));
 #ifdef MUPEN64RR_ENABLE_DYNAREC
     Dynarec::unprotect_all_rdram();
 #endif
@@ -296,17 +305,7 @@ static std::vector<uint8_t> generate_savestate(
     FlashRAM::save_infos(g_flashram_buf);
 
     MiscHelpers::vecwrite(b, R4300::g_state.rom.md5, 32);
-    MiscHelpers::vecwrite(b, &R4300::g_state.rdram_register, sizeof(CoreRDRAMReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.MI_register, sizeof(CoreMIPSReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.pi_register, sizeof(CorePIReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.sp_register, sizeof(CoreSPReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.rsp_register, sizeof(CoreRSPReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.si_register, sizeof(CoreSIReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.vi_register, sizeof(CoreVIReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.ri_register, sizeof(CoreRIReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.ai_register, sizeof(CoreAIReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.dpc_register, sizeof(CoreDPCReg));
-    MiscHelpers::vecwrite(b, &R4300::g_state.dps_register, sizeof(CoreDPSReg));
+    for_each_register_block([&](auto &block) { MiscHelpers::vecwrite(b, &block, sizeof(block)); });
     MiscHelpers::vecwrite(b, R4300::g_state.rdram, 0x800000);
     MiscHelpers::vecwrite(b, R4300::g_state.SP_DMEM, 0x1000);
     MiscHelpers::vecwrite(b, R4300::g_state.SP_IMEM, 0x1000);
@@ -380,6 +379,12 @@ static std::vector<uint8_t> generate_savestate(
     return b;
 }
 
+static void finish_task(const SavestateTask &task, CoreResult result, const std::vector<uint8_t> &buffer = {})
+{
+    task.callback(
+        CoreSTCallbackInfo{.result = result, .job = task.job, .medium = task.medium, .params = task.params}, buffer);
+}
+
 void savestates_save_immediate_impl(SavestateTask &task)
 {
     // TODO: Reimplement timing
@@ -392,11 +397,7 @@ void savestates_save_immediate_impl(SavestateTask &task)
         else if (task.move_callback)
             task.move_callback(CoreResult::ST_FileWriteError, {});
         else
-            task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_FileWriteError,
-                              .job = task.job,
-                              .medium = task.medium,
-                              .params = task.params},
-                {});
+            finish_task(task, CoreResult::ST_FileWriteError);
         return;
     }
     if (task.undo_point)
@@ -426,29 +427,19 @@ void savestates_save_immediate_impl(SavestateTask &task)
 
         if (compressed.empty())
         {
-            task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_FileWriteError,
-                              .job = task.job,
-                              .medium = task.medium,
-                              .params = task.params},
-                st);
+            finish_task(task, CoreResult::ST_FileWriteError, st);
             return;
         }
 
         // write compressed st to disk
         if (!IOUtils::write_entire_file(new_st_path, compressed))
         {
-            task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_FileWriteError,
-                              .job = task.job,
-                              .medium = task.medium,
-                              .params = task.params},
-                st);
+            finish_task(task, CoreResult::ST_FileWriteError, st);
             return;
         }
     }
 
-    task.callback(
-        CoreSTCallbackInfo{.result = CoreResult::Res_Ok, .job = task.job, .medium = task.medium, .params = task.params},
-        st);
+    finish_task(task, CoreResult::Res_Ok, st);
     g_params->callbacks.save_state();
 }
 
@@ -460,10 +451,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
     if (st_buf.empty())
     {
-        task.callback(
-            CoreSTCallbackInfo{
-                .result = CoreResult::ST_NotFound, .job = task.job, .medium = task.medium, .params = task.params},
-            {});
+        finish_task(task, CoreResult::ST_NotFound);
         return;
     }
 
@@ -472,11 +460,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
     if (decompressed_buf.size() < 32 + first_block_size)
     {
-        task.callback(CoreSTCallbackInfo{.result = CoreResult::ST_DecompressionError,
-                          .job = task.job,
-                          .medium = task.medium,
-                          .params = task.params},
-            {});
+        finish_task(task, CoreResult::ST_DecompressionError);
         return;
     }
 
@@ -486,8 +470,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
                                                : CoreResult::ST_InvalidRegisters;
     if (status != CoreResult::Res_Ok)
     {
-        task.callback(
-            CoreSTCallbackInfo{.result = status, .job = task.job, .medium = task.medium, .params = task.params}, {});
+        finish_task(task, status);
         return;
     }
 
@@ -502,10 +485,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
 
         if (!result)
         {
-            task.callback(
-                CoreSTCallbackInfo{
-                    .result = CoreResult::Res_Cancelled, .job = task.job, .medium = task.medium, .params = task.params},
-                {});
+            finish_task(task, CoreResult::Res_Cancelled);
             return;
         }
     }
@@ -537,11 +517,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
                 {TextKey::savestate_movie_restore_warning, {LocalizedText{err_key}}}, {TextKey::title_savestate}, true);
             if (!result)
             {
-                task.callback(CoreSTCallbackInfo{.result = CoreResult::Res_Cancelled,
-                                  .job = task.job,
-                                  .medium = task.medium,
-                                  .params = task.params},
-                    {});
+                finish_task(task, CoreResult::Res_Cancelled);
                 return;
             }
         }
@@ -555,11 +531,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
                 {TextKey::savestate_not_from_movie_warning}, {TextKey::title_savestate}, true);
             if (!result)
             {
-                task.callback(CoreSTCallbackInfo{.result = CoreResult::Res_Cancelled,
-                                  .job = task.job,
-                                  .medium = task.medium,
-                                  .params = task.params},
-                    {});
+                finish_task(task, CoreResult::Res_Cancelled);
                 return;
             }
         }
@@ -589,9 +561,7 @@ void savestates_load_immediate_impl(const SavestateTask &task)
     }
 
     g_params->callbacks.load_state();
-    task.callback(
-        CoreSTCallbackInfo{.result = CoreResult::Res_Ok, .job = task.job, .medium = task.medium, .params = task.params},
-        decompressed_buf);
+    finish_task(task, CoreResult::Res_Ok, decompressed_buf);
 
     // legacy .st fix, makes BEQ instruction ignore jump, because .st writes new address explictly.
     // This should cause issues anyway but libultra seems to be flexible (this means there's a chance it fails).
@@ -780,20 +750,20 @@ bool can_push_work()
     return R4300::g_state.core_executing;
 }
 
-bool do_file(
-    const std::filesystem::path &path, const CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings)
+// Queues a savestate task for a caller outside the savestate system.
+static bool push_task(std::string_view function_name, CoreSTJob job, CoreSTMedium medium, CoreSTJobParams params,
+    const CoreSTCallback &callback, bool ignore_warnings)
 {
     std::scoped_lock lock(g_task_mutex);
 
     if (!can_push_work())
     {
-        g_params->log_trace("[ST] do_file: Can't enqueue work.");
+        g_params->log_trace(std::format("[ST] {}: Can't enqueue work.", function_name));
         if (callback)
         {
-            callback(CoreSTCallbackInfo{.result = CoreResult::ST_CoreNotLaunched,
-                         .job = job,
-                         .medium = CoreSTMedium::Path,
-                         .params = {.path = path}},
+            callback(
+                CoreSTCallbackInfo{
+                    .result = CoreResult::ST_CoreNotLaunched, .job = job, .medium = medium, .params = params},
                 {});
         }
         return false;
@@ -807,57 +777,29 @@ bool do_file(
         }
     };
 
-    const SavestateTask task = {
+    SavestateTask task = {
         .job = job,
-        .medium = CoreSTMedium::Path,
+        .medium = medium,
         .callback = internal_callback_wrapper,
-        .params = {.path = path},
+        .params = std::move(params),
         .ignore_warnings = ignore_warnings,
     };
 
     g_params->st_pending_changed(true);
-    g_tasks.insert(g_tasks.begin(), task);
+    g_tasks.insert(g_tasks.begin(), std::move(task));
     return true;
+}
+
+bool do_file(
+    const std::filesystem::path &path, const CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings)
+{
+    return push_task("do_file", job, CoreSTMedium::Path, {.path = path}, callback, ignore_warnings);
 }
 
 bool do_memory(
     const std::vector<uint8_t> &buffer, const CoreSTJob job, const CoreSTCallback &callback, bool ignore_warnings)
 {
-    std::scoped_lock lock(g_task_mutex);
-
-    if (!can_push_work())
-    {
-        g_params->log_trace("[ST] do_memory: Can't enqueue work.");
-        if (callback)
-        {
-            callback(CoreSTCallbackInfo{.result = CoreResult::ST_CoreNotLaunched,
-                         .job = job,
-                         .medium = CoreSTMedium::Memory,
-                         .params = {.buffer = buffer}},
-                {});
-        }
-        return false;
-    }
-
-    auto internal_callback_wrapper = [=](const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
-        g_params->st_pre_callback(info, buffer);
-        if (callback)
-        {
-            callback(info, buffer);
-        }
-    };
-
-    const SavestateTask task = {
-        .job = job,
-        .medium = CoreSTMedium::Memory,
-        .callback = internal_callback_wrapper,
-        .params = {.buffer = buffer},
-        .ignore_warnings = ignore_warnings,
-    };
-
-    g_params->st_pending_changed(true);
-    g_tasks.insert(g_tasks.begin(), task);
-    return true;
+    return push_task("do_memory", job, CoreSTMedium::Memory, {.buffer = buffer}, callback, ignore_warnings);
 }
 
 bool do_memory_save_move(std::vector<uint8_t> &&reusable_buffer, bool include_screenshot,

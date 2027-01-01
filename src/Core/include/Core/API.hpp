@@ -31,21 +31,16 @@ inline constexpr auto choice_cancel = "core.choice.cancel";
 inline constexpr auto choice_close_rom = "core.choice.close-rom";
 inline constexpr auto choice_continue = "core.choice.continue";
 
-inline constexpr auto error_coprocessor_unusable = "core.error.coprocessor-unusable";
 inline constexpr auto error_critical_emulation = "core.error.critical-emulation";
-inline constexpr auto error_delay_slot_tlb_refill = "core.error.delay-slot-tlb-refill";
 inline constexpr auto error_executed_ni = "core.error.executed-ni";
 inline constexpr auto error_interrupt_pool_exhausted = "core.error.interrupt-pool-exhausted";
 inline constexpr auto error_prefetch_unmapped_memory = "core.error.prefetch-unmapped-memory";
 inline constexpr auto error_read_sc_regd_not_supported = "core.error.read-sc-regd-not-supported";
-inline constexpr auto error_tlb_invalid = "core.error.tlb-invalid";
-inline constexpr auto error_tlb_mod = "core.error.tlb-mod";
 inline constexpr auto error_unknown = "core.error.unknown";
 inline constexpr auto error_unknown_flashram_dma_read = "core.error.unknown-flashram-dma-read";
 inline constexpr auto error_unknown_flashram_dma_write = "core.error.unknown-flashram-dma-write";
 inline constexpr auto error_unknown_flashram_mode = "core.error.unknown-flashram-mode";
 inline constexpr auto error_unknown_si_dma_pif_address = "core.error.unknown-si-dma-pif-address";
-inline constexpr auto error_xtlb_refill = "core.error.xtlb-refill";
 
 inline constexpr auto float_exception = "core.float.exception";
 inline constexpr auto float_operation_denormal = "core.float.operation-denormal";

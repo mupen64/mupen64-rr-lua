@@ -141,12 +141,6 @@ bool write_backup_impl()
     return false;
 }
 
-bool is_task_playback(const CoreVCRTask task)
-{
-    return task == CoreVCRTask::StartPlaybackFromReset || task == CoreVCRTask::StartPlaybackFromSnapshot ||
-           task == CoreVCRTask::Playback;
-}
-
 uint64_t get_rerecord_count()
 {
     return static_cast<uint64_t>(g_state.hdr.extended_data.rerecord_count) << 32 | g_state.hdr.rerecord_count;
@@ -620,73 +614,50 @@ void create_n_frame_savestate(size_t frame)
         });
 }
 
+// Resets the ROM and then switches to the task.
+static void reset_and_start(CoreVCRTask task, std::string_view failure_message_key)
+{
+    const bool clear_eeprom = !(g_state.hdr.start_flags & MOVIE_START_FROM_EEPROM);
+    g_state.reset_pending = true;
+    g_params->submit_task([clear_eeprom, task, failure_message_key] {
+        const auto result = R4300::reset_rom(clear_eeprom, false);
+
+        std::unique_lock lock(g_mutex);
+        g_state.reset_pending = false;
+
+        if (result != CoreResult::Res_Ok)
+        {
+            g_params->show_dialog({failure_message_key}, {TextKey::title_vcr}, CoreMessageTone::Error);
+            {
+                anti_lock bypass;
+                g_ctx.vcr_stop_all();
+            }
+            return;
+        }
+
+        g_state.current_sample = 0;
+        g_state.current_vi = 0;
+        g_state.task = task;
+
+        {
+            anti_lock bypass;
+            g_params->callbacks.task_changed(g_state.task);
+            g_params->callbacks.current_sample_changed(g_state.current_sample);
+            g_params->callbacks.rerecords_changed(get_rerecord_count());
+        }
+    });
+}
+
 void handle_starting_tasks(int32_t index, CoreButtons *input)
 {
     if (g_state.task == CoreVCRTask::StartRecordingFromReset)
     {
-        bool clear_eeprom = !(g_state.hdr.start_flags & MOVIE_START_FROM_EEPROM);
-        g_state.reset_pending = true;
-        g_params->submit_task([clear_eeprom] {
-            const auto result = R4300::reset_rom(clear_eeprom, false);
-
-            std::unique_lock lock(g_mutex);
-            g_state.reset_pending = false;
-
-            if (result != CoreResult::Res_Ok)
-            {
-                g_params->show_dialog({TextKey::vcr_record_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-                {
-                    anti_lock bypass;
-                    g_ctx.vcr_stop_all();
-                }
-                return;
-            }
-
-            g_state.current_sample = 0;
-            g_state.current_vi = 0;
-            g_state.task = CoreVCRTask::Recording;
-
-            {
-                anti_lock bypass;
-                g_params->callbacks.task_changed(g_state.task);
-                g_params->callbacks.current_sample_changed(g_state.current_sample);
-                g_params->callbacks.rerecords_changed(get_rerecord_count());
-            }
-        });
+        reset_and_start(CoreVCRTask::Recording, TextKey::vcr_record_reset_failed);
     }
 
     if (g_state.task == CoreVCRTask::StartPlaybackFromReset)
     {
-        bool clear_eeprom = !(g_state.hdr.start_flags & MOVIE_START_FROM_EEPROM);
-        g_state.reset_pending = true;
-        g_params->submit_task([clear_eeprom] {
-            const auto result = R4300::reset_rom(clear_eeprom, false);
-
-            std::unique_lock lock(g_mutex);
-            g_state.reset_pending = false;
-
-            if (result != CoreResult::Res_Ok)
-            {
-                g_params->show_dialog(
-                    {TextKey::vcr_playback_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-                {
-                    anti_lock bypass;
-                    g_ctx.vcr_stop_all();
-                }
-                return;
-            }
-
-            g_state.current_sample = 0;
-            g_state.current_vi = 0;
-            g_state.task = CoreVCRTask::Playback;
-
-            {
-                anti_lock bypass;
-                g_params->callbacks.task_changed(g_state.task);
-                g_params->callbacks.current_sample_changed(g_state.current_sample);
-                g_params->callbacks.rerecords_changed(get_rerecord_count());
-            }
-        });
+        reset_and_start(CoreVCRTask::Playback, TextKey::vcr_playback_reset_failed);
     }
 }
 
@@ -1924,6 +1895,36 @@ size_t find_closest_savestate_before_frame(size_t frame)
     return lowest_distance_frame;
 }
 
+// Starts loading the seek savestate at the frame.
+static void load_seek_savestate(size_t frame)
+{
+    g_state.seek_savestate_loading = true;
+
+    // NOTE: This needs to go through AsyncExecutor (despite us already being on a worker thread) or it will cause a
+    // deadlock.
+    g_params->submit_task([=] {
+        g_ctx.st_do_memory(
+            g_state.seek_savestates[frame], CoreSTJob::Load,
+            [=](const CoreSTCallbackInfo &info, auto &&...) {
+                if (info.result != CoreResult::Res_Ok)
+                {
+                    g_params->show_dialog(
+                        {TextKey::vcr_seek_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+                    g_state.seek_savestate_loading = false;
+
+                    {
+                        anti_lock bypass;
+                        g_ctx.vcr_stop_seek();
+                    }
+                }
+
+                g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", frame));
+                g_state.seek_savestate_loading = false;
+            },
+            false);
+    });
+}
+
 static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resume, bool warp_modify)
 {
     // Queue of functions to call at the end of the function after the lock is released
@@ -1989,7 +1990,6 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
     if (g_state.task == CoreVCRTask::Playback)
     {
         // Fast path: use seek savestates
-        // FIXME: Duplicated code, a bit ugly
         if (g_params->cfg->seek_savestate_interval != 0)
         {
             g_params->log_trace("[VCR] vcr_begin_seek_impl: playback, fast path");
@@ -2004,31 +2004,7 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
 
             g_params->log_info(std::format(
                 "[VCR] Seeking during playback to frame {}, loading closest savestate at {}...", frame, closest_key));
-            g_state.seek_savestate_loading = true;
-
-            // NOTE: This needs to go through AsyncExecutor (despite us already being on a worker thread) or it will
-            // cause a deadlock.
-            g_params->submit_task([=] {
-                g_ctx.st_do_memory(
-                    g_state.seek_savestates[closest_key], CoreSTJob::Load,
-                    [=](const CoreSTCallbackInfo &info, auto &&...) {
-                        if (info.result != CoreResult::Res_Ok)
-                        {
-                            g_params->show_dialog(
-                                {TextKey::vcr_seek_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-                            g_state.seek_savestate_loading = false;
-
-                            {
-                                anti_lock bypass;
-                                g_ctx.vcr_stop_seek();
-                            }
-                        }
-
-                        g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", closest_key));
-                        g_state.seek_savestate_loading = false;
-                    },
-                    false);
-            });
+            load_seek_savestate(closest_key);
 
             goto finish;
         }
@@ -2087,41 +2063,13 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
         g_params->log_info(
             std::format("[VCR] Seeking backwards during recording to frame {}, loading closest savestate at {}...",
                 target_sample, closest_key));
-        g_state.seek_savestate_loading = true;
-
-        // NOTE: This needs to go through AsyncExecutor (despite us already being on a worker thread) or it will cause a
-        // deadlock.
-        g_params->submit_task([=] {
-            g_ctx.st_do_memory(
-                g_state.seek_savestates[closest_key], CoreSTJob::Load,
-                [=](const CoreSTCallbackInfo &info, auto &&...) {
-                    if (info.result != CoreResult::Res_Ok)
-                    {
-                        g_params->show_dialog(
-                            {TextKey::vcr_seek_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-                        g_state.seek_savestate_loading = false;
-
-                        {
-                            anti_lock bypass;
-                            g_ctx.vcr_stop_seek();
-                        }
-                    }
-
-                    g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", closest_key));
-                    g_state.seek_savestate_loading = false;
-                },
-                false);
-        });
+        load_seek_savestate(closest_key);
     }
 
 finish:
     {
         anti_lock bypass;
-        while (!post_unlock_callbacks.empty())
-        {
-            post_unlock_callbacks.front()();
-            post_unlock_callbacks.pop();
-        }
+        execute_post_unlock_callbacks(post_unlock_callbacks);
 
         R4300::update_effective_speed_mode();
         g_params->callbacks.readonly_changed((bool)g_params->cfg->vcr_readonly);
@@ -2348,27 +2296,14 @@ int32_t controller_index_for_sample(size_t sample)
 /// Finds the first input difference between two input vectors. Returns SIZE_MAX if they are identical.
 size_t find_first_input_difference(const std::vector<CoreButtons> &first, const std::vector<CoreButtons> &second)
 {
-    if (first.size() != second.size())
-    {
-        const auto min_size = std::min(first.size(), second.size());
-        for (int32_t i = 0; i < min_size; ++i)
-        {
-            if (first[i].value != second[i].value)
-            {
-                return i;
-            }
-        }
-        return std::max(0, (int32_t)min_size - 1);
-    }
+    const auto min_size = std::min(first.size(), second.size());
+    const auto [difference, _] = std::mismatch(first.begin(), first.begin() + min_size, second.begin(),
+        [](const CoreButtons &a, const CoreButtons &b) { return a.value == b.value; });
+    const auto index = static_cast<size_t>(difference - first.begin());
 
-    for (int32_t i = 0; i < first.size(); ++i)
-    {
-        if (first[i].value != second[i].value)
-        {
-            return i;
-        }
-    }
-    return SIZE_MAX;
+    if (index < min_size) return index;
+    if (first.size() == second.size()) return SIZE_MAX;
+    return min_size ? min_size - 1 : 0;
 }
 
 CoreResult begin_warp_modify(const std::vector<CoreButtons> &inputs)

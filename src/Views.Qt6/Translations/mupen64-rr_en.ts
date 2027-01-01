@@ -848,31 +848,6 @@ Emulation will now stop.</translation>
         <source>Interrupt pool exhausted</source>
         <translation>Interrupt pool exhausted</translation>
     </message>
-    <message id="core.error.delay-slot-tlb-refill">
-        <location filename="../Core/CoreTexts.cpp" line="100"/>
-        <source>Delay slot TLB refill exception</source>
-        <translation>Delay slot TLB refill exception</translation>
-    </message>
-    <message id="core.error.tlb-invalid">
-        <location filename="../Core/CoreTexts.cpp" line="102"/>
-        <source>TLB invalid exception</source>
-        <translation>TLB invalid exception</translation>
-    </message>
-    <message id="core.error.xtlb-refill">
-        <location filename="../Core/CoreTexts.cpp" line="104"/>
-        <source>XTLB refill exception</source>
-        <translation>XTLB refill exception</translation>
-    </message>
-    <message id="core.error.tlb-mod">
-        <location filename="../Core/CoreTexts.cpp" line="106"/>
-        <source>TLB modification exception</source>
-        <translation>TLB modification exception</translation>
-    </message>
-    <message id="core.error.coprocessor-unusable">
-        <location filename="../Core/CoreTexts.cpp" line="108"/>
-        <source>Coprocessor unusable exception</source>
-        <translation>Coprocessor unusable exception</translation>
-    </message>
     <message id="core.error.prefetch-unmapped-memory">
         <location filename="../Core/CoreTexts.cpp" line="110"/>
         <source>Attempted to prefetch unmapped memory at {}</source>

@@ -50,7 +50,6 @@ struct R4300State
     int64_t hi{};
     int64_t lo{};
     int32_t local_rs32{};
-    int32_t local_rt32{};
     uint32_t jump_target{};
     uint32_t jump_to_address{};
     precomp_block *actual{};

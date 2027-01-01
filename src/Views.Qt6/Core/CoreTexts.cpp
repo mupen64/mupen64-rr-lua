@@ -96,16 +96,6 @@ namespace
     QT_TRID_NOOP("core.error.unknown-flashram-dma-write"),
     //% "Interrupt pool exhausted"
     QT_TRID_NOOP("core.error.interrupt-pool-exhausted"),
-    //% "Delay slot TLB refill exception"
-    QT_TRID_NOOP("core.error.delay-slot-tlb-refill"),
-    //% "TLB invalid exception"
-    QT_TRID_NOOP("core.error.tlb-invalid"),
-    //% "XTLB refill exception"
-    QT_TRID_NOOP("core.error.xtlb-refill"),
-    //% "TLB modification exception"
-    QT_TRID_NOOP("core.error.tlb-mod"),
-    //% "Coprocessor unusable exception"
-    QT_TRID_NOOP("core.error.coprocessor-unusable"),
     //% "Attempted to prefetch unmapped memory at {}"
     QT_TRID_NOOP("core.error.prefetch-unmapped-memory"),
     //% "The savestate was created on a ROM with hash {}, but is being loaded on another ROM.\nThe emulator may "

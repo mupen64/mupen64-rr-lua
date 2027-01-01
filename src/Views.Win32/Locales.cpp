@@ -160,11 +160,6 @@ void register_core()
     add_core(Core::TextKey::error_unknown_flashram_dma_read, "Unknown FlashRAM DMA read mode {}");
     add_core(Core::TextKey::error_unknown_flashram_dma_write, "Unknown FlashRAM DMA write mode {}");
     add_core(Core::TextKey::error_interrupt_pool_exhausted, "Interrupt pool exhausted");
-    add_core(Core::TextKey::error_delay_slot_tlb_refill, "Delay slot TLB refill exception");
-    add_core(Core::TextKey::error_tlb_invalid, "TLB invalid exception");
-    add_core(Core::TextKey::error_xtlb_refill, "XTLB refill exception");
-    add_core(Core::TextKey::error_tlb_mod, "TLB modification exception");
-    add_core(Core::TextKey::error_coprocessor_unusable, "Coprocessor unusable exception");
     add_core(Core::TextKey::error_prefetch_unmapped_memory, "Attempted to prefetch unmapped memory at {}");
 
     add_core(Core::TextKey::savestate_hash_mismatch,
