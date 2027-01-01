@@ -5,6 +5,7 @@
  */
 
 #include <R4300/x86_64/Assemble.hpp>
+#include <R4300/x86_64/Emitters.hpp>
 
 #include <asmjit/x86.h>
 
@@ -35,6 +36,8 @@ namespace Core::Dynarec
 {
 namespace x86 = asmjit::x86;
 namespace Inst = x86::Inst;
+
+CodegenInternal g_codegeni;
 
 static void patch_rel32(int32_t disp_pos, int32_t target);
 
@@ -75,9 +78,9 @@ static void emit_cop1_usable_test()
         static_cast<uint8_t>(R4300::cop1_usable_mask >> 24));
 }
 
-void emit_fin_block()
+void emit_fin_block(const R4300::precomp_instr &instr)
 {
-    emit_set_pc(static_cast<uint32_t>(g_recomp.dst->addr));
+    emit_set_pc(static_cast<uint32_t>(instr.addr));
     mov_reg64_imm64(x86::rax, reinterpret_cast<uintptr_t>(enter_next_block));
     call_reg64(x86::rax);
     assembler().ud2();

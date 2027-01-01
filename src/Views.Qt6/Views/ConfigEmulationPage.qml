@@ -23,14 +23,24 @@ Config.ListPage {
         disabledKeys: [...(root.emulationRunning ? ["wiiVCEmulation"] : []), ...(root.movieActive ? ["vcrAdjustSettingsForSync", "rcpLagEmulation", "cpuCF", "rcpLagFactor"] : [])]
     }
     header: Config.Row {
-        name: qsTr("Accuracy Mode")
+        //% "Accuracy Mode"
+        name: qsTrId("config.core.accuracy-mode")
         width: root.itemWidth
         height: implicitHeight + 10
         enabled: !root.emulationRunning
-        tooltip: qsTr("Legacy preserves emulation behavior for movies dating back to Mupen64 0.5. " + "Modern enables the latest accuracy improvements and may change between releases; " + "movies are not guaranteed to sync across versions. Playback automatically uses the " + "movie's recorded sync settings without changing your preferences.")
+        //% "Legacy preserves emulation behavior for movies dating back to Mupen64 0.5. "
+        //% "Modern enables the latest accuracy improvements and may change between releases; "
+        //% "movies are not guaranteed to sync across versions. Playback automatically uses the "
+        //% "movie's recorded sync settings without changing your preferences."
+        tooltip: qsTrId("config.core.accuracy-mode.tooltip")
 
         ComboBox {
-            model: [qsTr("Legacy"), qsTr("Modern")]
+            model: [
+                //% "Legacy"
+                qsTrId("config.core.accuracy-mode.legacy"),
+                //% "Modern"
+                qsTrId("config.core.accuracy-mode.modern")
+            ]
             currentIndex: root.settingsCore.accuracyMode
             onActivated: root.settingsCore.accuracyMode = currentIndex
         }

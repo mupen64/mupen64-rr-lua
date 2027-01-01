@@ -1475,11 +1475,29 @@ static void show_more_menu(const HWND sheet)
     }
 }
 
+static void position_prop_sheet_buttons(const HWND sheet)
+{
+    RECT ok_rect{};
+    GetWindowRect(GetDlgItem(sheet, IDOK), &ok_rect);
+    MapWindowPoints(HWND_DESKTOP, sheet, reinterpret_cast<LPPOINT>(&ok_rect), 2);
+
+    RECT tab_rect{};
+    GetWindowRect(PropSheet_GetTabControl(sheet), &tab_rect);
+    MapWindowPoints(HWND_DESKTOP, sheet, reinterpret_cast<LPPOINT>(&tab_rect), 2);
+
+    SetWindowPos(GetDlgItem(sheet, IDC_SETTINGS_MORE), nullptr, tab_rect.left, ok_rect.top,
+        ok_rect.right - ok_rect.left, ok_rect.bottom - ok_rect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static LRESULT CALLBACK prop_sheet_subclass_proc(
     HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR ref_data)
 {
     switch (msg)
     {
+    case WM_SHOWWINDOW:
+        // Windows only lays the sheet out after PSCB_INITIALIZED, so the buttons can't be placed any earlier.
+        if (wparam) position_prop_sheet_buttons(hwnd);
+        break;
     case WM_COMMAND:
         if (LOWORD(wparam) == IDC_SETTINGS_MORE)
         {
@@ -1508,17 +1526,8 @@ static LRESULT CALLBACK prop_sheet_subclass_proc(
 
 static void create_prop_sheet_buttons(const HWND sheet)
 {
-    RECT ok_rect{};
-    GetWindowRect(GetDlgItem(sheet, IDOK), &ok_rect);
-    MapWindowPoints(HWND_DESKTOP, sheet, reinterpret_cast<LPPOINT>(&ok_rect), 2);
-
-    RECT tab_rect{};
-    GetWindowRect(PropSheet_GetTabControl(sheet), &tab_rect);
-    MapWindowPoints(HWND_DESKTOP, sheet, reinterpret_cast<LPPOINT>(&tab_rect), 2);
-
-    const auto button = CreateWindowEx(0, WC_BUTTON, "More...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_SPLITBUTTON,
-        tab_rect.left, ok_rect.top, ok_rect.right - ok_rect.left, ok_rect.bottom - ok_rect.top, sheet,
-        reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SETTINGS_MORE)), g_main_ctx.hinst, nullptr);
+    const auto button = CreateWindowEx(0, WC_BUTTON, "More...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_SPLITBUTTON, 0,
+        0, 0, 0, sheet, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_SETTINGS_MORE)), g_main_ctx.hinst, nullptr);
     SendMessage(button, WM_SETFONT, SendMessage(GetDlgItem(sheet, IDOK), WM_GETFONT, 0, 0), FALSE);
 
     SetWindowSubclass(sheet, prop_sheet_subclass_proc, 0, 0);

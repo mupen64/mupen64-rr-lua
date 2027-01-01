@@ -13,13 +13,129 @@
 #include <Core/Types.hpp>
 #include <bit>
 #include <cstring>
+#include <initializer_list>
+#include <memory>
 #include <optional>
+#include <string>
 #include <span>
 #include <stack>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace Core
 {
+namespace TextKey
+{
+inline constexpr auto choice_cancel = "core.choice.cancel";
+inline constexpr auto choice_close_rom = "core.choice.close-rom";
+inline constexpr auto choice_continue = "core.choice.continue";
+
+inline constexpr auto error_critical_emulation = "core.error.critical-emulation";
+inline constexpr auto error_executed_ni = "core.error.executed-ni";
+inline constexpr auto error_interrupt_pool_exhausted = "core.error.interrupt-pool-exhausted";
+inline constexpr auto error_prefetch_unmapped_memory = "core.error.prefetch-unmapped-memory";
+inline constexpr auto error_read_sc_regd_not_supported = "core.error.read-sc-regd-not-supported";
+inline constexpr auto error_unknown = "core.error.unknown";
+inline constexpr auto error_unknown_flashram_dma_read = "core.error.unknown-flashram-dma-read";
+inline constexpr auto error_unknown_flashram_dma_write = "core.error.unknown-flashram-dma-write";
+inline constexpr auto error_unknown_flashram_mode = "core.error.unknown-flashram-mode";
+inline constexpr auto error_unknown_si_dma_pif_address = "core.error.unknown-si-dma-pif-address";
+
+inline constexpr auto float_exception = "core.float.exception";
+inline constexpr auto float_operation_denormal = "core.float.operation-denormal";
+inline constexpr auto float_operation_denormal_arg = "core.float.operation-denormal-arg";
+inline constexpr auto float_out_of_range_conversion = "core.float.out-of-range-conversion";
+inline constexpr auto float_result_nan = "core.float.result-nan";
+
+/**
+ * The name of the ROM country whose code is the only argument, as a decimal number. Views look the name up themselves,
+ * e.g. as "rom.country.69". The text of this key is for codes without a name.
+ */
+inline constexpr auto rom_country = "rom.country";
+
+inline constexpr auto savestate_hash_mismatch = "core.savestate.hash-mismatch";
+inline constexpr auto savestate_movie_restore_invalid_format = "core.savestate.movie-restore-invalid-format";
+inline constexpr auto savestate_movie_restore_invalid_frame = "core.savestate.movie-restore-invalid-frame";
+inline constexpr auto savestate_movie_restore_not_from_movie = "core.savestate.movie-restore-not-from-movie";
+inline constexpr auto savestate_movie_restore_unknown_error = "core.savestate.movie-restore-unknown-error";
+inline constexpr auto savestate_movie_restore_warning = "core.savestate.movie-restore-warning";
+inline constexpr auto savestate_not_from_movie_warning = "core.savestate.not-from-movie-warning";
+
+inline constexpr auto summercart_allocate_buffer_failed = "core.summercart.allocate-buffer-failed";
+inline constexpr auto summercart_invalid_vhd = "core.summercart.invalid-vhd";
+inline constexpr auto summercart_invalid_vhd_type = "core.summercart.invalid-vhd-type";
+inline constexpr auto summercart_load_title = "core.summercart.load-title";
+inline constexpr auto summercart_open_image_failed = "core.summercart.open-image-failed";
+inline constexpr auto summercart_open_state_failed = "core.summercart.open-state-failed";
+inline constexpr auto summercart_read_error = "core.summercart.read-error";
+inline constexpr auto summercart_read_title = "core.summercart.read-title";
+inline constexpr auto summercart_save_title = "core.summercart.save-title";
+inline constexpr auto summercart_seek_error_1 = "core.summercart.seek-error-1";
+inline constexpr auto summercart_seek_error_2 = "core.summercart.seek-error-2";
+inline constexpr auto summercart_write_title = "core.summercart.write-title";
+
+inline constexpr auto title_core = "core.title.core";
+inline constexpr auto title_critical_error = "core.title.critical-error";
+inline constexpr auto title_savestate = "core.title.savestate";
+inline constexpr auto title_vcr = "core.title.vcr";
+
+inline constexpr auto vcr_cheat_load_warning = "core.vcr.cheat-load-warning";
+inline constexpr auto vcr_choice_play_anyway = "core.vcr.choice.play-anyway";
+inline constexpr auto vcr_choice_switch_rom = "core.vcr.choice.switch-rom";
+inline constexpr auto vcr_controller_disabled_mismatch = "core.vcr.controller-disabled-mismatch";
+inline constexpr auto vcr_controller_extra = "core.vcr.controller-extra";
+inline constexpr auto vcr_controller_extra_pak = "core.vcr.controller-extra-pak";
+inline constexpr auto vcr_controller_missing_mempak = "core.vcr.controller-missing-mempak";
+inline constexpr auto vcr_controller_missing_rumblepak = "core.vcr.controller-missing-rumblepak";
+inline constexpr auto vcr_movie_reset_failed = "core.vcr.movie-reset-failed";
+inline constexpr auto vcr_newer_movie_format_warning = "core.vcr.newer-movie-format-warning";
+inline constexpr auto vcr_old_extended_data_warning = "core.vcr.old-extended-data-warning";
+inline constexpr auto vcr_playback_load_state_failed = "core.vcr.playback-load-state-failed";
+inline constexpr auto vcr_playback_reset_failed = "core.vcr.playback-reset-failed";
+inline constexpr auto vcr_raw_input_warning = "core.vcr.raw-input-warning";
+inline constexpr auto vcr_record_load_state_failed = "core.vcr.record-load-state-failed";
+inline constexpr auto vcr_record_reset_failed = "core.vcr.record-reset-failed";
+inline constexpr auto vcr_record_save_state_failed = "core.vcr.record-save-state-failed";
+inline constexpr auto vcr_rom_country_mismatch = "core.vcr.rom-country-mismatch";
+inline constexpr auto vcr_rom_crc_mismatch = "core.vcr.rom-crc-mismatch";
+inline constexpr auto vcr_rom_name_mismatch = "core.vcr.rom-name-mismatch";
+inline constexpr auto vcr_seek_exceeded = "core.vcr.seek-exceeded";
+inline constexpr auto vcr_seek_load_state_failed = "core.vcr.seek-load-state-failed";
+inline constexpr auto vcr_seek_save_failed = "core.vcr.seek-save-failed";
+inline constexpr auto vcr_sync_apply_failed = "core.vcr.sync-apply-failed";
+inline constexpr auto vcr_sync_restart_failed = "core.vcr.sync-restart-failed";
+inline constexpr auto vcr_user_reset_failed = "core.vcr.user-reset-failed";
+inline constexpr auto vcr_zero_seek_interval = "core.vcr.zero-seek-interval";
+} // namespace TextKey
+
+struct LocalizedText;
+
+struct LocalizedTextArg
+{
+    std::string value;
+    std::shared_ptr<LocalizedText> nested;
+
+    LocalizedTextArg(std::string value) : value(std::move(value)) {}
+    LocalizedTextArg(const char *value) : value(value) {}
+    LocalizedTextArg(LocalizedText text);
+};
+
+/** A translation key and values for its `{}` placeholders. */
+struct LocalizedText
+{
+    std::string key;
+    std::vector<LocalizedTextArg> args;
+
+    LocalizedText(std::string_view key) : key(key) {}
+    LocalizedText(std::string_view key, std::initializer_list<LocalizedTextArg> args) : key(key), args(args) {}
+    LocalizedText(std::string_view key, std::vector<LocalizedTextArg> args) : key(key), args(std::move(args)) {}
+};
+
+inline LocalizedTextArg::LocalizedTextArg(LocalizedText text) : nested(std::make_shared<LocalizedText>(std::move(text)))
+{
+}
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -166,8 +282,8 @@ extern "C"
          * the index specified by the user's preferences in the view. If the user has chosen to not show the dialog
          * again, this function will return the last choice.
          */
-        std::function<size_t(std::string_view id, const std::vector<std::string> &choices, const char *str,
-            const char *title, CoreMessageTone type)>
+        std::function<size_t(std::string_view id, const std::vector<LocalizedText> &choices, const LocalizedText &str,
+            const LocalizedText &title, CoreMessageTone type)>
             show_multiple_choice_dialog;
 
         /**
@@ -180,8 +296,8 @@ extern "C"
          * the value specified by the user's preferences in the view. If the user has chosen to not show the dialog
          * again, this function will return the last choice.
          */
-        std::function<bool(std::string_view id, const char *str, const char *title, bool warning)> show_ask_dialog =
-            [](const auto &...) { return true; };
+        std::function<bool(std::string_view id, const LocalizedText &str, const LocalizedText &title, bool warning)>
+            show_ask_dialog = [](const auto &...) { return true; };
 
         /**
          * \brief Shows the user a dialog.
@@ -189,7 +305,7 @@ extern "C"
          * \param title The dialog title.
          * \param type The dialog's tone.
          */
-        std::function<void(const char *str, const char *title, CoreMessageTone type)> show_dialog =
+        std::function<void(const LocalizedText &str, const LocalizedText &title, CoreMessageTone type)> show_dialog =
             [](const auto &...) {};
 
         /**
@@ -199,7 +315,8 @@ extern "C"
          * \param title The notification title.
          * \param tone The notification's tone.
          */
-        std::function<void(std::string_view id, const char *str, const char *title, CoreMessageTone tone)>
+        std::function<void(
+            std::string_view id, const LocalizedText &str, const LocalizedText &title, CoreMessageTone tone)>
             show_notification = [](const auto &...) {};
 
         /**
@@ -439,12 +556,6 @@ extern "C"
          * \breif Gets the rom header.
          */
         std::function<CoreROMHeader *()> vr_get_rom_header;
-
-        /**
-         * \param country_code A rom's country code.
-         * \return The rom's country name.
-         */
-        std::function<std::string(uint16_t country_code)> vr_country_code_to_country_name;
 
         /**
          * \brief Updates internal timings after the speed modifier changes.

@@ -12,6 +12,7 @@
 #include "FlashRAM.hpp"
 #include "Memory.hpp"
 #include "Pif.hpp"
+#include "SaveFile.hpp"
 #include "Savestates.hpp"
 #include "Summercart.hpp"
 #include <Core.hpp>
@@ -138,11 +139,19 @@ static bool validate_dma(uint32_t pif_addr)
     // https://github.com/mupen64plus/mupen64plus-core/blob/eb403312af/src/device/rcp/si/si_controller.c#L38)
     if ((pif_addr & 0x1FFFFFFF) != 0x1FC007C0)
     {
-        R4300::critical_stop(std::format("Unknown SI DMA PIF address {:#08x}", pif_addr));
+        R4300::critical_stop({TextKey::error_unknown_si_dma_pif_address, {std::format("{:#08x}", pif_addr)}});
         return false;
     }
 
     return true;
+}
+
+// Marks the PI as busy with the given status bits until the interrupt.
+static void schedule_pi_interrupt(uint32_t delay, uint32_t status_bits = 1)
+{
+    R4300::g_state.pi_register.read_pi_status_reg |= status_bits;
+    R4300::update_count();
+    Interrupt::add_interrupt_event(Interrupt::PI_INT, delay);
 }
 
 static void transfer_to_cart()
@@ -155,8 +164,7 @@ static void transfer_to_cart()
     {
         if (R4300::g_state.flashram_state.use_flashram != 1)
         {
-            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-            fread(R4300::g_state.sram, 1, 0x8000, R4300::g_state.sram_file);
+            Memory::read_save_file(R4300::g_state.sram_file, R4300::g_state.sram, 0x8000);
 
             const uint32_t sram_offset = R4300::g_state.pi_register.pi_cart_addr_reg - 0x08000000;
             uint32_t length = clamp_dma_length(
@@ -167,8 +175,7 @@ static void transfer_to_cart()
                 R4300::g_state.sram[(sram_offset + i) ^ Memory::S8] = ((unsigned char *)
                         R4300::g_state.rdram)[(R4300::g_state.pi_register.pi_dram_addr_reg + i) ^ Memory::S8];
 
-            fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-            fwrite(R4300::g_state.sram, 1, 0x8000, R4300::g_state.sram_file);
+            Memory::write_save_file(R4300::g_state.sram_file, R4300::g_state.sram, 0x8000);
             R4300::g_state.flashram_state.use_flashram = -1;
         }
         else
@@ -199,21 +206,17 @@ static void transfer_to_cart()
                 R4300::g_state.rom.data[cart ^ Memory::S8] = ((char *)R4300::g_state.rdram)[dram ^ Memory::S8];
             }
         }
-        R4300::g_state.pi_register.read_pi_status_reg |= 1;
-        R4300::update_count();
-        Interrupt::add_interrupt_event(Interrupt::PI_INT, longueur / 8);
+        schedule_pi_interrupt(longueur / 8);
         return;
     }
     else
         g_params->log_warn("unknown dma read");
 
-    R4300::g_state.pi_register.read_pi_status_reg |= 1;
-    R4300::update_count();
-    Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000 /*pi_register.pi_rd_len_reg*/);
+    schedule_pi_interrupt(0x1000 /*pi_register.pi_rd_len_reg*/);
 }
 
-// Returns the end of the transfer in RDRAM.
-static uint32_t transfer_from_cart()
+// Returns the end of the transfer in RDRAM. The ROM address is the cart address with its lowest bit.
+static uint32_t transfer_from_cart(uint32_t rom_address)
 {
     uint32_t longueur = (R4300::g_state.pi_register.pi_wr_len_reg & 0xFFFFFF) + 1;
     uint32_t dram_end = R4300::g_state.pi_register.pi_dram_addr_reg + longueur;
@@ -225,8 +228,7 @@ static uint32_t transfer_from_cart()
         {
             if (R4300::g_state.flashram_state.use_flashram != 1)
             {
-                fseek(R4300::g_state.sram_file, 0, SEEK_SET);
-                fread(R4300::g_state.sram, 1, 0x8000, R4300::g_state.sram_file);
+                Memory::read_save_file(R4300::g_state.sram_file, R4300::g_state.sram, 0x8000);
 
                 const uint32_t sram_offset = (R4300::g_state.pi_register.pi_cart_addr_reg - 0x08000000) & 0xFFFF;
                 uint32_t length = clamp_dma_length(sram_offset, sizeof(R4300::g_state.sram),
@@ -250,9 +252,7 @@ static uint32_t transfer_from_cart()
             g_params->log_warn(
                 std::format("unknown dma write:{:#06x}", (int32_t)R4300::g_state.pi_register.pi_cart_addr_reg));
 
-        R4300::g_state.pi_register.read_pi_status_reg |= 1;
-        R4300::update_count();
-        Interrupt::add_interrupt_event(Interrupt::PI_INT, /*pi_register.pi_wr_len_reg*/ 0x1000);
+        schedule_pi_interrupt(/*pi_register.pi_wr_len_reg*/ 0x1000);
 
         return dram_end;
     }
@@ -267,26 +267,20 @@ static uint32_t transfer_from_cart()
             if (dram > 0x7FFFFF || cart > 0x1FFF) break;
             ((char *)R4300::g_state.rdram)[dram ^ Memory::S8] = R4300::g_state.summercart.buffer[cart ^ Memory::S8];
         }
-        R4300::g_state.pi_register.read_pi_status_reg |= 1;
-        R4300::update_count();
-        Interrupt::add_interrupt_event(Interrupt::PI_INT, longueur / 8);
+        schedule_pi_interrupt(longueur / 8);
         return dram_end;
     }
 
     if (R4300::g_state.pi_register.pi_cart_addr_reg >= 0x1fc00000) // for paper mario
     {
-        R4300::g_state.pi_register.read_pi_status_reg |= 1;
-        R4300::update_count();
-        Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000);
+        schedule_pi_interrupt(0x1000);
         return dram_end;
     }
 
-    const uint32_t rom_offset = (R4300::g_state.pi_register.pi_cart_addr_reg - 0x10000000) & 0x7FFFFFF;
+    const uint32_t rom_offset = (rom_address - 0x10000000) & 0x7FFFFFF;
     if (rom_offset > R4300::g_state.rom.size || R4300::g_state.pi_register.pi_dram_addr_reg > 0x7FFFFF)
     {
-        R4300::g_state.pi_register.read_pi_status_reg |= 3;
-        R4300::update_count();
-        Interrupt::add_interrupt_event(Interrupt::PI_INT, 0x1000);
+        schedule_pi_interrupt(0x1000, 3);
         return dram_end;
     }
 
@@ -318,9 +312,7 @@ static uint32_t transfer_from_cart()
         }
     }
 
-    R4300::g_state.pi_register.read_pi_status_reg |= 3;
-    R4300::update_count();
-    Interrupt::add_interrupt_event(Interrupt::PI_INT, longueur / 8);
+    schedule_pi_interrupt(longueur / 8, 3);
     return dram_end;
 }
 
@@ -336,15 +328,21 @@ static void advance_pi_addresses(uint32_t length_reg, uint32_t dram_end)
 
 void pi_read()
 {
+    auto &pi = R4300::g_state.pi_register;
+    pi.pi_cart_addr_reg &= ~1u;
     transfer_to_cart();
-    const auto &pi = R4300::g_state.pi_register;
     advance_pi_addresses(pi.pi_rd_len_reg, pi.pi_dram_addr_reg + (pi.pi_rd_len_reg & 0xFFFFFF) + 1);
 }
 
+// COMPAT: Hardware ignores the lowest bit of the cart address. Some SM64 hacks, such as Super Mario Nightmare 64, store
+// compressed segments at odd ROM addresses and crash if these are loaded from the byte in front of them.
 void pi_write()
 {
-    const uint32_t dram_end = transfer_from_cart();
-    advance_pi_addresses(R4300::g_state.pi_register.pi_wr_len_reg, dram_end);
+    auto &pi = R4300::g_state.pi_register;
+    const uint32_t rom_address = pi.pi_cart_addr_reg;
+    pi.pi_cart_addr_reg &= ~1u;
+    const uint32_t dram_end = transfer_from_cart(rom_address);
+    advance_pi_addresses(pi.pi_wr_len_reg, dram_end);
 }
 
 // NOTE: Row count, skip, alignment, wrapping and the address registers after a DMA can't affect SM64 and its decomp

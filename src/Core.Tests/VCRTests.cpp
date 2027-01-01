@@ -561,11 +561,11 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     g_last_notification_id.clear();
     g_last_notification_message.clear();
     g_last_notification_title.clear();
-    g_core_params.show_notification = [](std::string_view id, const char *message, const char *title,
-                                          Core::CoreMessageTone tone) {
+    g_core_params.show_notification = [](std::string_view id, const Core::LocalizedText &message,
+                                          const Core::LocalizedText &title, Core::CoreMessageTone tone) {
         g_last_notification_id = id;
-        g_last_notification_message = message;
-        g_last_notification_title = title;
+        g_last_notification_message = message.key;
+        g_last_notification_title = title.key;
         g_last_notification_tone = tone;
     };
 
@@ -578,8 +578,8 @@ TEST_CASE_METHOD(VcrFixture, "plays_movies_with_future_extended_format_version",
     REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE_FALSE(Core::VCR::g_state.sync_config.has_value());
     REQUIRE(g_last_notification_id == "vcr_newer_movie_format");
-    REQUIRE(g_last_notification_message == Core::VCR::extended_format_from_future);
-    REQUIRE(g_last_notification_title == "VCR");
+    REQUIRE(g_last_notification_message == Core::TextKey::vcr_newer_movie_format_warning);
+    REQUIRE(g_last_notification_title == Core::TextKey::title_vcr);
     REQUIRE(g_last_notification_tone == Core::CoreMessageTone::Warn);
 }
 
@@ -620,9 +620,8 @@ TEST_CASE_METHOD(VcrFixture, "playback_uses_recorded_settings_without_changing_p
 
     static std::vector<std::string> notification_ids;
     notification_ids.clear();
-    g_core_params.show_notification = [](std::string_view id, const char *, const char *, Core::CoreMessageTone) {
-        notification_ids.emplace_back(id);
-    };
+    g_core_params.show_notification = [](std::string_view id, const Core::LocalizedText &, const Core::LocalizedText &,
+                                          Core::CoreMessageTone) { notification_ids.emplace_back(id); };
     const auto previous_core_executing = Core::R4300::g_state.core_executing;
     Core::R4300::g_state.core_executing = true;
     const auto result = Core::VCR::start_playback("test.m64");
@@ -1462,7 +1461,7 @@ TEST_CASE_METHOD(
 TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr_on_controller_poll")
 {
     bool dialog_called{};
-    g_core_params.show_dialog = [&](const char *, const char *, Core::CoreMessageTone) {
+    g_core_params.show_dialog = [&](const Core::LocalizedText &, const Core::LocalizedText &, Core::CoreMessageTone) {
         dialog_called = true;
         REQUIRE(!is_vcr_lock_held());
         CHECK(g_core_ctx->vcr_get_seek_info().seek_target_sample == SIZE_MAX);

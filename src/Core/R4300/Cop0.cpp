@@ -234,35 +234,36 @@ namespace Core::Dynarec
 {
 namespace Inst = R4300::Inst;
 
-void emit_mfc0()
+void emit_mfc0(const R4300::precomp_instr &instr)
 {
-    if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
-    if (R4300::is_cop0_computed_reg(g_recomp.dst->f.r.nrd))
+    if (instr.f.r.rt == R4300::g_state.reg) return;
+    if (R4300::is_cop0_computed_reg(instr.f.r.nrd))
     {
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::MFC0), 0);
+        emit_interpreter_call(instr, reinterpret_cast<uintptr_t>(R4300::MFC0), 0);
         return;
     }
-    const auto rt = result_register(g_recomp.dst->f.r.rt);
-    emit(Inst::kIdMovsxd, rt, state_mem(&R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd], 4));
+    const auto rt = result_register(instr.f.r.rt);
+    emit(Inst::kIdMovsxd, rt, state_mem(&R4300::g_state.reg_cop0[instr.f.r.nrd], 4));
 }
 
-void emit_dmfc0()
+void emit_dmfc0(const R4300::precomp_instr &instr)
 {
-    if (g_recomp.dst->f.r.rt == R4300::g_state.reg) return;
-    const uint32_t nrd = g_recomp.dst->f.r.nrd;
+    if (instr.f.r.rt == R4300::g_state.reg) return;
+    const uint32_t nrd = instr.f.r.nrd;
     if (R4300::is_cop0_64bit_reg(nrd) || R4300::is_cop0_computed_reg(nrd))
     {
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::DMFC0), 0);
+        emit_interpreter_call(instr, reinterpret_cast<uintptr_t>(R4300::DMFC0), 0);
         return;
     }
-    const auto rt = result_register(g_recomp.dst->f.r.rt);
+    const auto rt = result_register(instr.f.r.rt);
     emit(Inst::kIdMov, rt.r32(), state_mem(&R4300::g_state.reg_cop0[nrd], 4));
 }
 
-static void emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t preserve = 0)
+static void emit_masked_cop0_write(
+    const R4300::precomp_instr &instr, uint32_t *target, uint32_t mask, uint32_t preserve = 0)
 {
     const auto value = R4300::x86::r8;
-    mov_reg32_reg32(value, source_register(g_recomp.dst->f.r.rt));
+    mov_reg32_reg32(value, source_register(instr.f.r.rt));
     emit(Inst::kIdAnd, value.r32(), static_cast<int32_t>(mask));
     if (preserve)
     {
@@ -275,16 +276,16 @@ static void emit_masked_cop0_write(uint32_t *target, uint32_t mask, uint32_t pre
     }
 }
 
-void emit_mtc0()
+void emit_mtc0(const R4300::precomp_instr &instr)
 {
-    auto *const rt = g_recomp.dst->f.r.rt;
-    auto *const target = &R4300::g_state.reg_cop0[g_recomp.dst->f.r.nrd];
-    const auto addr = static_cast<uint32_t>(g_recomp.dst->addr);
+    auto *const rt = instr.f.r.rt;
+    auto *const target = &R4300::g_state.reg_cop0[instr.f.r.nrd];
+    const auto addr = static_cast<uint32_t>(instr.addr);
     emit(Inst::kIdMov, state_mem(&R4300::g_state.cop0_latch, 8), source_register(rt));
-    switch (g_recomp.dst->f.r.nrd)
+    switch (instr.f.r.nrd)
     {
     case 0: // Index
-        emit_masked_cop0_write(target, 0x8000003F);
+        emit_masked_cop0_write(instr, target, 0x8000003F);
         break;
     case 1:  // Random
     case 7:  // Unused COP0 registers
@@ -300,20 +301,20 @@ void emit_mtc0()
         break;
     case 2: // EntryLo0
     case 3: // EntryLo1
-        emit_masked_cop0_write(target, 0x3FFFFFFF);
+        emit_masked_cop0_write(instr, target, 0x3FFFFFFF);
         break;
     case 4:  // Context
     case 10: // EntryHi
     case 14: // EPC
     case 20: // XContext
     case 30: // ErrorEPC
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::MTC0), 0);
+        emit_interpreter_call(instr, reinterpret_cast<uintptr_t>(R4300::MTC0), 0);
         break;
     case 5: // PageMask
-        emit_masked_cop0_write(target, 0x01FFE000);
+        emit_masked_cop0_write(instr, target, 0x01FFE000);
         break;
     case 6: // Wired
-        emit_masked_cop0_write(target, R4300::cop0_wired_write_mask);
+        emit_masked_cop0_write(instr, target, R4300::cop0_wired_write_mask);
         emit(Inst::kIdMov, state_mem(&R4300::Random(), 4), 31);
         break;
     case 17: // LLAddr
@@ -325,10 +326,10 @@ void emit_mtc0()
         break;
     }
     case 16: // Config
-        emit_masked_cop0_write(target, R4300::cop0_config_write_mask, ~R4300::cop0_config_write_mask);
+        emit_masked_cop0_write(instr, target, R4300::cop0_config_write_mask, ~R4300::cop0_config_write_mask);
         break;
     case 26: // PErr
-        emit_masked_cop0_write(target, R4300::cop0_perr_write_mask);
+        emit_masked_cop0_write(instr, target, R4300::cop0_perr_write_mask);
         break;
     case 9: // Count
         flush_registers();
@@ -367,20 +368,20 @@ void emit_mtc0()
         break;
     }
     case 28: // TagLo
-        emit_masked_cop0_write(target, 0x0FFFFFC0);
+        emit_masked_cop0_write(instr, target, 0x0FFFFFC0);
         break;
     case 29: // TagHi
         emit(Inst::kIdMov, state_mem(target, 4), 0);
         break;
     default:
-        emit_interpreter_call(reinterpret_cast<uintptr_t>(R4300::MTC0), 0);
+        emit_interpreter_call(instr, reinterpret_cast<uintptr_t>(R4300::MTC0), 0);
         break;
     }
 }
 
-void emit_dmtc0()
+void emit_dmtc0(const R4300::precomp_instr &instr)
 {
-    emit_mtc0();
+    emit_mtc0(instr);
 }
 
 } // namespace Core::Dynarec

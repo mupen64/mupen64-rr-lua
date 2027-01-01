@@ -171,9 +171,7 @@ static void restart_rom_for_sync(std::function<void(const CoreSTCallback &callba
         {
             std::unique_lock lock(g_mutex);
             if (!end_sync_restart(id)) return;
-            g_params->show_dialog("Failed to restart the ROM with the sync settings of the movie.\nThe movie will be "
-                                  "stopped.",
-                "VCR", CoreMessageTone::Error);
+            g_params->show_dialog({TextKey::vcr_sync_restart_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
             anti_lock bypass;
             g_ctx.vcr_stop_all();
             return;
@@ -201,8 +199,7 @@ static void request_sync_restart()
 
     const auto id = ++g_state.sync_restart_id;
     const auto on_error = [] {
-        g_params->show_dialog("Failed to apply the sync settings of the movie.\nRecording will be stopped.", "VCR",
-            CoreMessageTone::Error);
+        g_params->show_dialog({TextKey::vcr_sync_apply_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
         g_ctx.vcr_stop_all();
     };
 
@@ -313,12 +310,6 @@ bool write_backup_impl()
 
     g_params->log_error("[VCR] Failed to back up movie");
     return false;
-}
-
-bool is_task_playback(const CoreVCRTask task)
-{
-    return task == CoreVCRTask::StartPlaybackFromReset || task == CoreVCRTask::StartPlaybackFromSnapshot ||
-           task == CoreVCRTask::Playback;
 }
 
 uint64_t get_rerecord_count()
@@ -782,7 +773,7 @@ void create_n_frame_savestate(size_t frame)
             if (result != CoreResult::Res_Ok)
             {
                 g_params->show_notification(NotificationId::vcr_seek_savestate_failed,
-                    std::format("Failed to save seek savestate at frame {}.", frame).c_str(), "VCR",
+                    {TextKey::vcr_seek_save_failed, {std::to_string(frame)}}, {TextKey::title_vcr},
                     CoreMessageTone::Error);
                 return;
             }
@@ -797,76 +788,50 @@ void create_n_frame_savestate(size_t frame)
         });
 }
 
+// Resets the ROM and then switches to the task.
+static void reset_and_start(CoreVCRTask task, std::string_view failure_message_key)
+{
+    const bool clear_eeprom = !(g_state.hdr.start_flags & MOVIE_START_FROM_EEPROM);
+    g_state.reset_pending = true;
+    g_params->submit_task([clear_eeprom, task, failure_message_key] {
+        const auto result = R4300::reset_rom(clear_eeprom, false);
+
+        std::unique_lock lock(g_mutex);
+        g_state.reset_pending = false;
+
+        if (result != CoreResult::Res_Ok)
+        {
+            g_params->show_dialog({failure_message_key}, {TextKey::title_vcr}, CoreMessageTone::Error);
+            {
+                anti_lock bypass;
+                g_ctx.vcr_stop_all();
+            }
+            return;
+        }
+
+        g_state.current_sample = 0;
+        g_state.current_vi = 0;
+        g_state.task = task;
+
+        {
+            anti_lock bypass;
+            g_params->callbacks.task_changed(g_state.task);
+            g_params->callbacks.current_sample_changed(g_state.current_sample);
+            g_params->callbacks.rerecords_changed(get_rerecord_count());
+        }
+    });
+}
+
 void handle_starting_tasks(int32_t index, CoreButtons *input)
 {
     if (g_state.task == CoreVCRTask::StartRecordingFromReset)
     {
-        bool clear_eeprom = !(g_state.hdr.start_flags & MOVIE_START_FROM_EEPROM);
-        g_state.reset_pending = true;
-        g_params->submit_task([clear_eeprom] {
-            const auto result = R4300::reset_rom(clear_eeprom, false);
-
-            std::unique_lock lock(g_mutex);
-            g_state.reset_pending = false;
-
-            if (result != CoreResult::Res_Ok)
-            {
-                g_params->show_dialog(
-                    "Failed to reset the rom when initiating a from-start recording.\nRecording will be stopped.",
-                    "VCR", CoreMessageTone::Error);
-                {
-                    anti_lock bypass;
-                    g_ctx.vcr_stop_all();
-                }
-                return;
-            }
-
-            g_state.current_sample = 0;
-            g_state.current_vi = 0;
-            g_state.task = CoreVCRTask::Recording;
-
-            {
-                anti_lock bypass;
-                g_params->callbacks.task_changed(g_state.task);
-                g_params->callbacks.current_sample_changed(g_state.current_sample);
-                g_params->callbacks.rerecords_changed(get_rerecord_count());
-            }
-        });
+        reset_and_start(CoreVCRTask::Recording, TextKey::vcr_record_reset_failed);
     }
 
     if (g_state.task == CoreVCRTask::StartPlaybackFromReset)
     {
-        bool clear_eeprom = !(g_state.hdr.start_flags & MOVIE_START_FROM_EEPROM);
-        g_state.reset_pending = true;
-        g_params->submit_task([clear_eeprom] {
-            const auto result = R4300::reset_rom(clear_eeprom, false);
-
-            std::unique_lock lock(g_mutex);
-            g_state.reset_pending = false;
-
-            if (result != CoreResult::Res_Ok)
-            {
-                g_params->show_dialog(
-                    "Failed to reset the rom when playing back a from-start movie.\nPlayback will be stopped.", "VCR",
-                    CoreMessageTone::Error);
-                {
-                    anti_lock bypass;
-                    g_ctx.vcr_stop_all();
-                }
-                return;
-            }
-
-            g_state.current_sample = 0;
-            g_state.current_vi = 0;
-            g_state.task = CoreVCRTask::Playback;
-
-            {
-                anti_lock bypass;
-                g_params->callbacks.task_changed(g_state.task);
-                g_params->callbacks.current_sample_changed(g_state.current_sample);
-                g_params->callbacks.rerecords_changed(get_rerecord_count());
-            }
-        });
+        reset_and_start(CoreVCRTask::Playback, TextKey::vcr_playback_reset_failed);
     }
 }
 
@@ -951,8 +916,7 @@ void handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
 
             if (result != CoreResult::Res_Ok)
             {
-                g_params->show_dialog(
-                    "Failed to reset the rom following a user-invoked reset.", "VCR", CoreMessageTone::Error);
+                g_params->show_dialog({TextKey::vcr_user_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
             }
         });
     }
@@ -1028,9 +992,7 @@ void handle_playback(int32_t index, CoreButtons *input)
 
             if (result != CoreResult::Res_Ok)
             {
-                g_params->show_dialog(
-                    "Failed to reset the rom following a movie-invoked reset.\nRecording will be stopped.", "VCR",
-                    CoreMessageTone::Error);
+                g_params->show_dialog({TextKey::vcr_movie_reset_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
                 {
                     anti_lock bypass;
                     g_ctx.vcr_stop_all();
@@ -1090,10 +1052,7 @@ void stop_seek_if_needed()
 
             if (current_sample > target)
             {
-                g_params->show_dialog(
-                    "Seek frame exceeded without seek having been stopped!\nThis incident has been logged, "
-                    "please report this issue along with the log file.",
-                    "VCR", CoreMessageTone::Error);
+                g_params->show_dialog({TextKey::vcr_seek_exceeded}, {TextKey::title_vcr}, CoreMessageTone::Error);
             }
         }
     }
@@ -1284,8 +1243,8 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
     {
         if (Present && RawData)
         {
-            g_params->show_notification(
-                NotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+            g_params->show_notification(NotificationId::vcr_raw_input, {TextKey::vcr_raw_input_warning},
+                {TextKey::title_vcr}, CoreMessageTone::Warn);
             break;
         }
     }
@@ -1328,8 +1287,7 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
                 if (info.result != CoreResult::Res_Ok)
                 {
                     g_params->show_dialog(
-                        "Failed to save savestate while starting recording.\nRecording will be stopped.", "VCR",
-                        CoreMessageTone::Error);
+                        {TextKey::vcr_record_save_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
 
                     {
                         anti_lock bypass;
@@ -1348,9 +1306,8 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
                         [](const CoreSTCallbackInfo &info, auto &&...) {
                             if (info.result != CoreResult::Res_Ok)
                             {
-                                g_params->show_dialog("Failed to load savestate while starting recording.\nRecording "
-                                                      "will be stopped.",
-                                    "VCR", CoreMessageTone::Error);
+                                g_params->show_dialog({TextKey::vcr_record_load_state_failed}, {TextKey::title_vcr},
+                                    CoreMessageTone::Error);
                                 g_ctx.vcr_stop_all();
                                 return;
                             }
@@ -1695,8 +1652,8 @@ static bool check_controller_compatibility(const CoreVCRMovieHeader &header)
     for (const auto &controller : g_params->controls)
     {
         if (!controller.present || !controller.raw) continue;
-        g_params->show_notification(
-            NotificationId::vcr_raw_input, rawdata_warning_message, "VCR", CoreMessageTone::Warn);
+        g_params->show_notification(NotificationId::vcr_raw_input, {TextKey::vcr_raw_input_warning},
+            {TextKey::title_vcr}, CoreMessageTone::Warn);
         break;
     }
 
@@ -1704,14 +1661,14 @@ static bool check_controller_compatibility(const CoreVCRMovieHeader &header)
     {
         if (!g_params->controls[i].present && header.controller_flags & controller_present_mask(i))
         {
-            g_params->show_dialog(
-                std::format(controller_off_on_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Error);
+            g_params->show_dialog({TextKey::vcr_controller_disabled_mismatch, {std::to_string(i + 1)}},
+                {TextKey::title_vcr}, CoreMessageTone::Error);
             return false;
         }
         if (g_params->controls[i].present && !(header.controller_flags & controller_present_mask(i)))
         {
             g_params->show_notification(NotificationId::vcr_extra_controller,
-                std::format(controller_on_off_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
+                {TextKey::vcr_controller_extra, {std::to_string(i + 1)}}, {TextKey::title_vcr}, CoreMessageTone::Warn);
         }
         else
         {
@@ -1719,19 +1676,22 @@ static bool check_controller_compatibility(const CoreVCRMovieHeader &header)
                 header.controller_flags & controller_mempak_mask(i))
             {
                 g_params->show_notification(NotificationId::vcr_missing_mempak,
-                    std::format(controller_mempak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
+                    {TextKey::vcr_controller_missing_mempak, {std::to_string(i + 1)}}, {TextKey::title_vcr},
+                    CoreMessageTone::Warn);
             }
             if (g_params->controls[i].present && (g_params->controls[i].plugin != CoreControllerExtension::Rumblepak) &&
                 header.controller_flags & controller_rumble_mask(i))
             {
                 g_params->show_notification(NotificationId::vcr_missing_rumblepak,
-                    std::format(controller_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
+                    {TextKey::vcr_controller_missing_rumblepak, {std::to_string(i + 1)}}, {TextKey::title_vcr},
+                    CoreMessageTone::Warn);
             }
             if (g_params->controls[i].present && (g_params->controls[i].plugin != CoreControllerExtension::None) &&
                 !(header.controller_flags & (controller_mempak_mask(i) | controller_rumble_mask(i))))
             {
                 g_params->show_notification(NotificationId::vcr_extra_controller_pak,
-                    std::format(controller_mempak_rumblepak_mismatch, i + 1).c_str(), "VCR", CoreMessageTone::Warn);
+                    {TextKey::vcr_controller_extra_pak, {std::to_string(i + 1)}}, {TextKey::title_vcr},
+                    CoreMessageTone::Warn);
             }
         }
     }
@@ -1743,8 +1703,8 @@ static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
     const auto sync_data = get_sync_data_from_header(header);
     if (!sync_data)
     {
-        g_params->show_notification(
-            NotificationId::vcr_newer_movie_format, extended_format_from_future, "VCR", CoreMessageTone::Warn);
+        g_params->show_notification(NotificationId::vcr_newer_movie_format, {TextKey::vcr_newer_movie_format_warning},
+            {TextKey::title_vcr}, CoreMessageTone::Warn);
         return;
     }
 
@@ -1752,16 +1712,17 @@ static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
     if (header.extended_version == 0 && header.extended_flags.data != 0)
     {
         g_params->show_notification(NotificationId::vcr_unexpected_extended_flags,
-            old_movie_extended_section_nonzero_message, "VCR", CoreMessageTone::Warn);
+            {TextKey::vcr_old_extended_data_warning}, {TextKey::title_vcr}, CoreMessageTone::Warn);
     }
 }
 
 static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &header, const std::filesystem::path &path)
 {
     const auto ask_user_rom_conflict = [&](std::string_view id,
-                                           const std::string &message) -> std::optional<CoreResult> {
-        const auto choice = g_params->show_multiple_choice_dialog(
-            id, {"Switch ROM", "Play Anyway", "Cancel"}, message.c_str(), "VCR", CoreMessageTone::Warn);
+                                           const LocalizedText &message) -> std::optional<CoreResult> {
+        const auto choice = g_params->show_multiple_choice_dialog(id,
+            {{TextKey::vcr_choice_switch_rom}, {TextKey::vcr_choice_play_anyway}, {TextKey::choice_cancel}}, message,
+            {TextKey::title_vcr}, CoreMessageTone::Warn);
 
         if (choice == 0)
         {
@@ -1783,20 +1744,23 @@ static std::optional<CoreResult> show_rom_warnings(const CoreVCRMovieHeader &hea
 
     if (StrUtils::c_icmp(header.rom_name, (const char *)R4300::g_state.rom.header.nom) != 0)
     {
-        const auto ask_message =
-            std::format(rom_name_warning_message, header.rom_name, (char *)R4300::g_state.rom.header.nom);
+        const LocalizedText ask_message{TextKey::vcr_rom_name_mismatch,
+            {std::string(header.rom_name), std::string((char *)R4300::g_state.rom.header.nom)}};
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_NAME_WARNING, ask_message);
     }
     if (header.rom_country != R4300::g_state.rom.header.Country_code)
     {
-        const auto source_country_name = g_ctx.vr_country_code_to_country_name(header.rom_country);
-        const auto current_country_name = g_ctx.vr_country_code_to_country_name(R4300::g_state.rom.header.Country_code);
-        const auto ask_message = std::format(rom_country_warning_message, source_country_name, current_country_name);
+        const auto country_text = [](uint16_t country_code) {
+            return LocalizedText{TextKey::rom_country, {std::to_string(country_code & 0xFF)}};
+        };
+        const LocalizedText ask_message{TextKey::vcr_rom_country_mismatch,
+            {country_text(header.rom_country), country_text(R4300::g_state.rom.header.Country_code)}};
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CCODE_WARNING, ask_message);
     }
     if (header.rom_crc1 != R4300::g_state.rom.header.CRC1)
     {
-        const auto ask_message = std::format(rom_crc_warning_message, header.rom_crc1, R4300::g_state.rom.header.CRC1);
+        const LocalizedText ask_message{TextKey::vcr_rom_crc_mismatch,
+            {std::format("0x{:08X}", header.rom_crc1), std::format("0x{:08X}", R4300::g_state.rom.header.CRC1)}};
         return ask_user_rom_conflict(CORE_DLG_VCR_ROM_CRC_WARNING, ask_message);
     }
 
@@ -1957,8 +1921,8 @@ CoreResult start_playback(std::filesystem::path path)
         }
         else
         {
-            g_params->show_notification(
-                NotificationId::vcr_cheat_load_failed, cheat_error_ask_message, "VCR", CoreMessageTone::Warn);
+            g_params->show_notification(NotificationId::vcr_cheat_load_failed, {TextKey::vcr_cheat_load_warning},
+                {TextKey::title_vcr}, CoreMessageTone::Warn);
         }
     }
     else
@@ -2000,8 +1964,8 @@ CoreResult start_playback(std::filesystem::path path)
 
             if (info.result != CoreResult::Res_Ok)
             {
-                g_params->show_dialog("Failed to load savestate while starting playback.\nRecording will be stopped.",
-                    "VCR", CoreMessageTone::Error);
+                g_params->show_dialog(
+                    {TextKey::vcr_playback_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
 
                 {
                     anti_lock bypass;
@@ -2116,6 +2080,36 @@ size_t find_closest_savestate_before_frame(size_t frame)
     return lowest_distance_frame;
 }
 
+// Starts loading the seek savestate at the frame.
+static void load_seek_savestate(size_t frame)
+{
+    g_state.seek_savestate_loading = true;
+
+    // NOTE: This needs to go through AsyncExecutor (despite us already being on a worker thread) or it will cause a
+    // deadlock.
+    g_params->submit_task([=] {
+        g_ctx.st_do_memory(
+            g_state.seek_savestates[frame], CoreSTJob::Load,
+            [=](const CoreSTCallbackInfo &info, auto &&...) {
+                if (info.result != CoreResult::Res_Ok)
+                {
+                    g_params->show_dialog(
+                        {TextKey::vcr_seek_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+                    g_state.seek_savestate_loading = false;
+
+                    {
+                        anti_lock bypass;
+                        g_ctx.vcr_stop_seek();
+                    }
+                }
+
+                g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", frame));
+                g_state.seek_savestate_loading = false;
+            },
+            false);
+    });
+}
+
 static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resume, bool warp_modify)
 {
     // Queue of functions to call at the end of the function after the lock is released
@@ -2181,7 +2175,6 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
     if (g_state.task == CoreVCRTask::Playback)
     {
         // Fast path: use seek savestates
-        // FIXME: Duplicated code, a bit ugly
         if (g_params->cfg->seek_savestate_interval != 0)
         {
             g_params->log_trace("[VCR] vcr_begin_seek_impl: playback, fast path");
@@ -2196,31 +2189,7 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
 
             g_params->log_info(std::format(
                 "[VCR] Seeking during playback to frame {}, loading closest savestate at {}...", frame, closest_key));
-            g_state.seek_savestate_loading = true;
-
-            // NOTE: This needs to go through AsyncExecutor (despite us already being on a worker thread) or it will
-            // cause a deadlock.
-            g_params->submit_task([=] {
-                g_ctx.st_do_memory(
-                    g_state.seek_savestates[closest_key], CoreSTJob::Load,
-                    [=](const CoreSTCallbackInfo &info, auto &&...) {
-                        if (info.result != CoreResult::Res_Ok)
-                        {
-                            g_params->show_dialog(
-                                "Failed to load seek savestate for seek operation.", "VCR", CoreMessageTone::Error);
-                            g_state.seek_savestate_loading = false;
-
-                            {
-                                anti_lock bypass;
-                                g_ctx.vcr_stop_seek();
-                            }
-                        }
-
-                        g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", closest_key));
-                        g_state.seek_savestate_loading = false;
-                    },
-                    false);
-            });
+            load_seek_savestate(closest_key);
 
             goto finish;
         }
@@ -2259,8 +2228,7 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
         {
             // TODO: We can't backtrack using savestates, so we'd have to restart into recording mode while restoring
             // the buffer, leave it for the next release...
-            g_params->show_dialog("The seek savestate interval can't be 0 when seeking backwards during recording.",
-                "VCR", CoreMessageTone::Error);
+            g_params->show_dialog({TextKey::vcr_zero_seek_interval}, {TextKey::title_vcr}, CoreMessageTone::Error);
             return CoreResult::VCR_SeekSavestateIntervalZero;
         }
 
@@ -2280,41 +2248,13 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
         g_params->log_info(
             std::format("[VCR] Seeking backwards during recording to frame {}, loading closest savestate at {}...",
                 target_sample, closest_key));
-        g_state.seek_savestate_loading = true;
-
-        // NOTE: This needs to go through AsyncExecutor (despite us already being on a worker thread) or it will cause a
-        // deadlock.
-        g_params->submit_task([=] {
-            g_ctx.st_do_memory(
-                g_state.seek_savestates[closest_key], CoreSTJob::Load,
-                [=](const CoreSTCallbackInfo &info, auto &&...) {
-                    if (info.result != CoreResult::Res_Ok)
-                    {
-                        g_params->show_dialog(
-                            "Failed to load seek savestate for seek operation.", "VCR", CoreMessageTone::Error);
-                        g_state.seek_savestate_loading = false;
-
-                        {
-                            anti_lock bypass;
-                            g_ctx.vcr_stop_seek();
-                        }
-                    }
-
-                    g_params->log_info(std::format("[VCR] Seek savestate at frame {} loaded!", closest_key));
-                    g_state.seek_savestate_loading = false;
-                },
-                false);
-        });
+        load_seek_savestate(closest_key);
     }
 
 finish:
     {
         anti_lock bypass;
-        while (!post_unlock_callbacks.empty())
-        {
-            post_unlock_callbacks.front()();
-            post_unlock_callbacks.pop();
-        }
+        execute_post_unlock_callbacks(post_unlock_callbacks);
 
         R4300::update_effective_speed_mode();
         g_params->callbacks.readonly_changed((bool)g_params->cfg->vcr_readonly);
@@ -2565,27 +2505,14 @@ int32_t controller_index_for_sample(size_t sample)
 /// Finds the first input difference between two input vectors. Returns SIZE_MAX if they are identical.
 size_t find_first_input_difference(const std::vector<CoreButtons> &first, const std::vector<CoreButtons> &second)
 {
-    if (first.size() != second.size())
-    {
-        const auto min_size = std::min(first.size(), second.size());
-        for (int32_t i = 0; i < min_size; ++i)
-        {
-            if (first[i].value != second[i].value)
-            {
-                return i;
-            }
-        }
-        return std::max(0, (int32_t)min_size - 1);
-    }
+    const auto min_size = std::min(first.size(), second.size());
+    const auto [difference, _] = std::mismatch(first.begin(), first.begin() + min_size, second.begin(),
+        [](const CoreButtons &a, const CoreButtons &b) { return a.value == b.value; });
+    const auto index = static_cast<size_t>(difference - first.begin());
 
-    for (int32_t i = 0; i < first.size(); ++i)
-    {
-        if (first[i].value != second[i].value)
-        {
-            return i;
-        }
-    }
-    return SIZE_MAX;
+    if (index < min_size) return index;
+    if (first.size() == second.size()) return SIZE_MAX;
+    return min_size ? min_size - 1 : 0;
 }
 
 CoreResult begin_warp_modify(const std::vector<CoreButtons> &inputs)

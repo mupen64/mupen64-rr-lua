@@ -50,7 +50,6 @@ struct R4300State
     int64_t hi{};
     int64_t lo{};
     int32_t local_rs32{};
-    int32_t local_rt32{};
     uint32_t jump_target{};
     uint32_t jump_to_address{};
     precomp_block *actual{};
@@ -234,7 +233,7 @@ void raise_cop1_unimplemented();
 /** Raises a floating point exception if FCR31 has a cause bit that is enabled. Returns whether it did. */
 bool check_fcr31_exception();
 void raise_reserved_instruction();
-void critical_stop(std::string_view message = "Unknown error");
+void critical_stop(const LocalizedText &message = {TextKey::error_unknown});
 
 CoreResult reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);
 std::filesystem::path get_rom_path();

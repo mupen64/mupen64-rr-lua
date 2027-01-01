@@ -22,7 +22,7 @@ const RegisterMap &current_registers();
 void set_current_registers(const RegisterMap &registers);
 
 /** Has to be called in front of the point where an instruction can be entered. */
-void enter_instruction(const InstructionPlan &plan);
+void enter_instruction(const R4300::precomp_instr &instr, const InstructionPlan &plan);
 /** Loads the inputs of an instruction, and frees the registers for its results. */
 void begin_operands(const InstructionPlan &plan);
 /** Has to be called after emitting an instruction that isn't a branch. */

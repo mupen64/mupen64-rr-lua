@@ -29,13 +29,19 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <optional>
+#include <mutex>
 #include <random>
 #include <span>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -774,8 +780,9 @@ struct CoreTestEnv
         params.log_error = [](std::string_view) {};
         params.input_get_keys = [](int32_t, Core::CoreButtons *) {};
         params.input_set_keys = [](int32_t, Core::CoreButtons) {};
-        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<std::string> &, const char *,
-                                                 const char *, Core::CoreMessageTone) -> size_t { return 1; };
+        params.show_multiple_choice_dialog = [](std::string_view, const std::vector<Core::LocalizedText> &,
+                                                 const Core::LocalizedText &, const Core::LocalizedText &,
+                                                 Core::CoreMessageTone) -> size_t { return 1; };
         params.callbacks.core_executing_changed = [](bool) {};
         Core::create(&params, &ctx);
     }
@@ -5396,6 +5403,41 @@ TEST_CASE("x64 dynarec notices when a mapped page moves to other code", "[dynare
     CHECK(env.log.reused > 0);
 }
 
+namespace
+{
+// Ends the tests if a random program gets stuck. Wrong code can make the guest jump around forever instead of failing,
+// so this names the program long before CTest's timeout would end the run without saying which one it was.
+class ProgramTimeLimit
+{
+  public:
+    explicit ProgramTimeLimit(uint32_t seed)
+        : m_thread([seed](const std::stop_token &stop) {
+              std::mutex mutex;
+              std::condition_variable_any condition;
+              std::unique_lock lock{mutex};
+              condition.wait_for(lock, stop, limit, [] { return false; });
+              if (stop.stop_requested()) return;
+
+              // The emulation thread is still running, so these values are only a hint of where it got stuck.
+              std::fprintf(stderr,
+                  "Random program with seed %u is stuck after %lld s in the %s (last_addr 0x%08X, Count 0x%08X)\n",
+                  seed, static_cast<long long>(limit.count()),
+                  Core::R4300::g_state.dynacore ? "dynarec" : "interpreter",
+                  static_cast<uint32_t>(Core::R4300::g_state.last_addr), static_cast<uint32_t>(Core::R4300::Count()));
+              std::fflush(stderr);
+              // abort() would open a dialog in Windows debug builds, which nothing would close.
+              std::_Exit(EXIT_FAILURE);
+          })
+    {
+    }
+
+  private:
+    // All the programs together take a few seconds in debug builds.
+    static constexpr std::chrono::seconds limit{60};
+    std::jthread m_thread;
+};
+} // namespace
+
 TEST_CASE("x64 dynarec never runs outdated code after random changes", "[dynarec][reuse][smc]")
 {
     CoreTestEnv env;
@@ -5404,6 +5446,7 @@ TEST_CASE("x64 dynarec never runs outdated code after random changes", "[dynarec
     {
         const ScopedCodeCache cache{seed % 3 == 2 ? size_t{160} * 1024 : Core::Dynarec::code_cache_size};
         CAPTURE(seed);
+        const ProgramTimeLimit time_limit{seed};
         constexpr uint32_t length = 24;
         ChangingProgram random{seed, length};
 

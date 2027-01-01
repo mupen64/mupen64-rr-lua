@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "MovieMetadata.hpp"
+#include "CoreTexts.hpp"
 
 #include <QPointer>
 #include <QThreadPool>
@@ -170,7 +171,7 @@ QHash<int, QByteArray> MovieMetadata::roleNames() const
 }
 
 MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
-    Core::CoreCtx *coreCtx, const Core::CoreVCRMovieHeader &header, std::span<Core::CoreButtons> inputs)
+    const Core::CoreVCRMovieHeader &header, std::span<Core::CoreButtons> inputs)
 {
     using namespace Qt::Literals;
     ExtraDataList metadata;
@@ -180,7 +181,7 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
             {
                 "ROM",
                 u"%1 (%2, %3)"_s.arg((char *)header.rom_name)
-                    .arg(coreCtx->vr_country_code_to_country_name(header.rom_country))
+                    .arg(countryName(header.rom_country))
                     .arg(header.rom_crc1, 8, 16, '0'),
             },
             {
@@ -285,7 +286,7 @@ void MovieMetadata::loadMovie(const QString &path)
             auto author = QString::fromUtf8(header.author);
             auto description = QString::fromUtf8(header.description);
             auto startFlags = (int)header.start_flags;
-            auto extraData = MovieMetadata::extractExtraData(coreCtx, header, inputs);
+            auto extraData = MovieMetadata::extractExtraData(header, inputs);
 
             QMetaObject::invokeMethod(self, &MovieMetadata::updateValues, author, description, startFlags, extraData);
         });

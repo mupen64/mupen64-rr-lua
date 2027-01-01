@@ -48,7 +48,7 @@ jobs:
 
       - name: CMake Test
         working-directory: ${{env.GITHUB_WORKSPACE}}
-        run: ctest --test-dir build
+        run: ctest --test-dir build --output-on-failure
 
       - name: clang-tidy check includes
         working-directory: ${{env.GITHUB_WORKSPACE}}
@@ -93,7 +93,7 @@ jobs:
       run: cmake --build build
 
     - name: CMake test
-      run: ctest --test-dir build
+      run: ctest --test-dir build --output-on-failure
 
     - name: clang-tidy check includes
       run: |

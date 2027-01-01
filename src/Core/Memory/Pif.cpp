@@ -19,6 +19,7 @@
 #include <Memory/Memory.hpp>
 #include <Memory/Pif.hpp>
 #include <Memory/PifLut.hpp>
+#include <Memory/SaveFile.hpp>
 #include <Memory/Savestates.hpp>
 #include <Cheats.hpp>
 #include <R4300/R4300.hpp>
@@ -56,6 +57,24 @@ static bool pif_packet_fits(const int32_t offset, const size_t minimum_length)
     return length >= minimum_length && length <= 0x40 - (size_t)offset;
 }
 
+// The shortest packet that the controller command can work with.
+static size_t controller_packet_length(uint8_t command)
+{
+    switch (command)
+    {
+    case 0x00:
+    case 0xFF:
+        return 6;
+    case 0x01:
+        return 7;
+    case 0x02:
+    case 0x03:
+        return 0x26;
+    default:
+        return 3;
+    }
+}
+
 void EepromCommand(uint8_t *Command)
 {
     switch (Command[2])
@@ -77,19 +96,16 @@ void EepromCommand(uint8_t *Command)
         break;
     case 4: // read
     {
-        fseek(R4300::g_state.eeprom_file, 0, SEEK_SET);
-        fread(R4300::g_state.eeprom, 1, 0x800, R4300::g_state.eeprom_file);
+        Memory::read_save_file(R4300::g_state.eeprom_file, R4300::g_state.eeprom, 0x800);
         memcpy(&Command[4], R4300::g_state.eeprom + Command[3] * 8, 8);
     }
     break;
     case 5: // write
     {
-        fseek(R4300::g_state.eeprom_file, 0, SEEK_SET);
-        fread(R4300::g_state.eeprom, 1, 0x800, R4300::g_state.eeprom_file);
+        Memory::read_save_file(R4300::g_state.eeprom_file, R4300::g_state.eeprom, 0x800);
         memcpy(R4300::g_state.eeprom + Command[3] * 8, &Command[4], 8);
 
-        fseek(R4300::g_state.eeprom_file, 0, SEEK_SET);
-        fwrite(R4300::g_state.eeprom, 1, 0x800, R4300::g_state.eeprom_file);
+        Memory::write_save_file(R4300::g_state.eeprom_file, R4300::g_state.eeprom, 0x800);
     }
     break;
     default:
@@ -220,11 +236,8 @@ void internal_ControllerCommand(int32_t Control, uint8_t *Command)
                     address &= 0xFFE0;
                     if (address <= 0x7FE0)
                     {
-                        fseek(R4300::g_state.mpak_file, 0, SEEK_SET);
-                        fread(R4300::g_state.mempack[0], 1, 0x8000, R4300::g_state.mpak_file);
-                        fread(R4300::g_state.mempack[1], 1, 0x8000, R4300::g_state.mpak_file);
-                        fread(R4300::g_state.mempack[2], 1, 0x8000, R4300::g_state.mpak_file);
-                        fread(R4300::g_state.mempack[3], 1, 0x8000, R4300::g_state.mpak_file);
+                        Memory::read_save_file(
+                            R4300::g_state.mpak_file, R4300::g_state.mempack, sizeof(R4300::g_state.mempack));
 
                         memcpy(&Command[5], &R4300::g_state.mempack[Control][address], 0x20);
                     }
@@ -261,19 +274,13 @@ void internal_ControllerCommand(int32_t Control, uint8_t *Command)
                     address &= 0xFFE0;
                     if (address <= 0x7FE0)
                     {
-                        fseek(R4300::g_state.mpak_file, 0, SEEK_SET);
-                        fread(R4300::g_state.mempack[0], 1, 0x8000, R4300::g_state.mpak_file);
-                        fread(R4300::g_state.mempack[1], 1, 0x8000, R4300::g_state.mpak_file);
-                        fread(R4300::g_state.mempack[2], 1, 0x8000, R4300::g_state.mpak_file);
-                        fread(R4300::g_state.mempack[3], 1, 0x8000, R4300::g_state.mpak_file);
+                        Memory::read_save_file(
+                            R4300::g_state.mpak_file, R4300::g_state.mempack, sizeof(R4300::g_state.mempack));
 
                         memcpy(&R4300::g_state.mempack[Control][address], &Command[5], 0x20);
 
-                        fseek(R4300::g_state.mpak_file, 0, SEEK_SET);
-                        fwrite(R4300::g_state.mempack[0], 1, 0x8000, R4300::g_state.mpak_file);
-                        fwrite(R4300::g_state.mempack[1], 1, 0x8000, R4300::g_state.mpak_file);
-                        fwrite(R4300::g_state.mempack[2], 1, 0x8000, R4300::g_state.mpak_file);
-                        fwrite(R4300::g_state.mempack[3], 1, 0x8000, R4300::g_state.mpak_file);
+                        Memory::write_save_file(
+                            R4300::g_state.mpak_file, R4300::g_state.mempack, sizeof(R4300::g_state.mempack));
                     }
                     Command[0x25] = mempack_crc(&Command[5]);
                 }
@@ -365,10 +372,7 @@ void update_write()
                 {
                     // send joybus command to controller
                     const uint8_t command = R4300::g_state.PIF_RAMb[i + 2];
-                    const size_t minimum_length = command == 2 || command == 3
-                                                      ? 0x26
-                                                      : (command == 1 ? 7 : (command == 0 || command == 0xFF ? 6 : 3));
-                    if (!pif_packet_fits(i, minimum_length))
+                    if (!pif_packet_fits(i, controller_packet_length(command)))
                     {
                         assert(false && "PIF controller write packet is shorter than its command requires");
                         i = 0x40;
@@ -458,10 +462,7 @@ void update_read()
                 if (channel < 4)
                 {
                     const uint8_t command = R4300::g_state.PIF_RAMb[i + 2];
-                    const size_t minimum_length = command == 2 || command == 3
-                                                      ? 0x26
-                                                      : (command == 1 ? 7 : (command == 0 || command == 0xFF ? 6 : 3));
-                    if (!pif_packet_fits(i, minimum_length))
+                    if (!pif_packet_fits(i, controller_packet_length(command)))
                     {
                         assert(false && "PIF controller read packet is shorter than its command requires");
                         i = 0x40;

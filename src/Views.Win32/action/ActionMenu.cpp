@@ -285,12 +285,17 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
             parts.erase(parts.begin(), std::next(parts.begin(), static_cast<std::ptrdiff_t>(root_parts.size())));
         }
 
-        std::string path_up_to_here;
-        path_up_to_here.reserve(parts.size() * 20);
-
         if (!is_visible_in_menu(path))
         {
             continue;
+        }
+
+        std::string path_up_to_here;
+        path_up_to_here.reserve((root_parts.size() + parts.size()) * 20);
+        for (const auto &part : root_parts)
+        {
+            path_up_to_here += part;
+            path_up_to_here += ActionManager::SEGMENT_SEPARATOR;
         }
 
         MenuItem *current = &ctx.menu;
