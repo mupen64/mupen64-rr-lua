@@ -30,7 +30,7 @@ struct VCRState
     bool seek_pause_at_end{};
     bool seek_savestate_loading{};
     std::unordered_map<size_t, std::vector<uint8_t>> seek_savestates{};
-    // The save files as of the seek savestate at sample 0, as savestates don't include them.
+    // The save files as of the seek savestate at sample 0
     R4300::SaveFiles start_save_files{};
 
     bool warp_modify_active{};

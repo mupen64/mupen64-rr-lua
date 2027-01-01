@@ -2165,8 +2165,6 @@ static void clear_seek_savestates(std::queue<std::function<void()>> &post_unlock
     }
 }
 
-// Stops the current movie. Callers which set another task right away don't notify about the idle task in between, as
-// that makes the UI flicker.
 static CoreResult stop_all_impl(const bool notify_task_change)
 {
     std::unique_lock lock(g_mutex);
