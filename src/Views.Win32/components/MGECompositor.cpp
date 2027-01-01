@@ -689,8 +689,6 @@ void MGECompositor::sync_and_read_back(void *buffer, int32_t width, int32_t heig
         for (int attempt = 0; attempt < 2; ++attempt)
         {
             const auto device = MGECompositor::device();
-            // atupdatescreen might not have occurred for a long time. Outdated visuals are fine on screen, but not
-            // here.
             LuaRendererManager::instance().draw(true);
             if (device != MGECompositor::device()) continue;
 

@@ -504,7 +504,6 @@ void update_read()
                         }
 
                         const bool was_paused = R4300::g_state.emu_paused;
-                        // Unpausing doesn't end the wait either, so a paused emulation counts as held.
                         while ((R4300::g_state.emu_paused || R4300::g_state.wait_counter) && !R4300::g_state.stop)
                         {
                             R4300::g_state.held = true;
