@@ -290,7 +290,6 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
             continue;
         }
 
-        // Display names and separators are looked up by full path, so the root's segments have to stay in it.
         std::string path_up_to_here;
         path_up_to_here.reserve((root_parts.size() + parts.size()) * 20);
         for (const auto &part : root_parts)
