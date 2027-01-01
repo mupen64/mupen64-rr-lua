@@ -102,14 +102,11 @@ static size_t count_input_changes(const std::vector<Core::CoreButtons> &buttons)
     return accumulator;
 }
 
-/**
- * \brief Gets the value of a movie info field as it will be written to the movie.
- */
 static std::string get_movie_info_field(HWND hwnd, int id, size_t size)
 {
     std::string value(size, '\0');
     value.resize(GetDlgItemText(hwnd, id, value.data(), static_cast<int>(size)));
-    return value.empty() ? "(unspecified)" : value;
+    return value;
 }
 
 static std::string get_author(HWND hwnd)
@@ -207,6 +204,13 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         case IDOK: {
             g_ctx.user_result.author = get_author(hwnd);
             g_ctx.user_result.description = get_description(hwnd);
+
+            // New movies get a placeholder for empty fields. Played movies keep their fields as shown.
+            if (!g_ctx.is_readonly)
+            {
+                if (g_ctx.user_result.author.empty()) g_ctx.user_result.author = "(unspecified)";
+                if (g_ctx.user_result.description.empty()) g_ctx.user_result.description = "(unspecified)";
+            }
 
             const bool should_close = g_ctx.on_confirm(g_ctx.user_result);
             if (!should_close)

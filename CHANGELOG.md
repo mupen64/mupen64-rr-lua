@@ -50,6 +50,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 
 ## 🐞 Bugfixes
 
+- Fixed playing a movie with an empty author or description from the playback dialog writing "(unspecified)" into it.
 - Fixed movie backups losing inputs when loading an earlier savestate in read-write mode.
 - Fixed movie backups overwriting each other when created within the same second.
 - Fixed movies playing back with the cheats of the previous movie when started during its playback.
