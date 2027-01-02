@@ -1,5 +1,5 @@
 #[===[
-Copyright (c) 2027, Mupen64 maintainers, contributors, and original authors (Hacktarux, ShadowPrince, linker).
+Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
 
 SPDX-License-Identifier: GPL-2.0-or-later
 ]===]

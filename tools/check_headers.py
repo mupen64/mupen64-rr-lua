@@ -1,5 +1,5 @@
 #
-#  Copyright (c) 2027, Mupen64 Organization (https://github.com/mupen64)
+#  Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
 #
 #  SPDX-License-Identifier: GPL-2.0-or-later
 #
@@ -9,28 +9,28 @@ from pathlib import Path
 
 HEADER_C = """\
 /*
- * Copyright (c) 2027, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 """
 HEADER_CMAKE = """\
 #[===[
-Copyright (c) 2027, Mupen64 Organization (https://github.com/mupen64)
+Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
 
 SPDX-License-Identifier: GPL-2.0-or-later
 ]===]
 """
 HEADER_PYTHON = """\
 #
-#  Copyright (c) 2027, Mupen64 Organization (https://github.com/mupen64)
+#  Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
 #
 #  SPDX-License-Identifier: GPL-2.0-or-later
 #
 """
 HEADER_LUA = """\
 --
--- Copyright (c) 2027, Mupen64 Organization (https://github.com/mupen64)
+-- Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
 --
 -- SPDX-License-Identifier: GPL-2.0-or-later
 --
