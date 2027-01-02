@@ -44,6 +44,7 @@ struct CachedTexture
     u32 lastDList;
 
     u32 frameBufferTexture;
+    bool background, iaPalette;
 };
 
 struct TextureCache
