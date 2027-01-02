@@ -495,6 +495,7 @@ void update_read()
 
                         while (R4300::g_state.wait_counter && !R4300::g_state.stop)
                         {
+                            R4300::g_state.held = true;
                             std::this_thread::sleep_for(std::chrono::milliseconds(1));
                             if (stAllowed)
                             {
@@ -503,8 +504,9 @@ void update_read()
                         }
 
                         const bool was_paused = R4300::g_state.emu_paused;
-                        while (R4300::g_state.emu_paused && !R4300::g_state.stop)
+                        while ((R4300::g_state.emu_paused || R4300::g_state.wait_counter) && !R4300::g_state.stop)
                         {
+                            R4300::g_state.held = true;
                             std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
                             g_params->callbacks.interval();
@@ -532,10 +534,20 @@ void update_read()
                     stAllowed = false;
                     R4300::g_state.previous_controller_channel = channel;
 
+                    // A savestate that was loaded above has replaced PIF RAM, so the command at this offset may no
+                    // longer fit into it.
+                    const size_t packet_length = controller_packet_length(R4300::g_state.PIF_RAMb[i + 2]);
+                    if (i + packet_length > 0x40)
+                    {
+                        i = 0x40;
+                        break;
+                    }
+
                     // we handle raw data-mode controllers here:
                     // this is incompatible with VCR!
+                    // The input that raw controllers read is passed on, which takes 7 bytes whatever the command is.
                     if (g_params->controls[channel].present && g_params->controls[channel].raw &&
-                        g_ctx.vcr_get_task() == CoreVCRTask::Idle)
+                        g_ctx.vcr_get_task() == CoreVCRTask::Idle && i + 7 <= 0x40)
                     {
                         g_params->input_read_controller(channel, &R4300::g_state.PIF_RAMb[i]);
                         CoreButtons input;

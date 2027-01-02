@@ -89,6 +89,7 @@ CoreResult create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vr_resume_emu = R4300::resume_emu;
     g_ctx.vr_wait_increment = R4300::wait_increment;
     g_ctx.vr_wait_decrement = R4300::wait_decrement;
+    g_ctx.vr_wait_until_held = R4300::wait_until_held;
     g_ctx.vr_start_rom = R4300::start_rom;
     g_ctx.vr_close_rom = R4300::close_rom;
     g_ctx.vr_reset_rom = R4300::reset_rom;

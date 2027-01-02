@@ -12,6 +12,7 @@
 #include <R4300/Rom.hpp>
 #include <Core/Types.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace Core::R4300
 {
@@ -79,6 +81,8 @@ struct R4300State
     volatile bool core_executing{};
     size_t total_frames{};
     std::atomic<int32_t> wait_counter{0};
+    // Set by the emulation thread on every iteration of a loop which it can't leave while wait_counter is raised.
+    std::atomic<bool> held{};
     CoreSystemType sys_type{};
 
     float *reg_cop1_simple[32]{};
@@ -127,6 +131,9 @@ struct R4300State
     {
         uint8_t *data{};
         size_t size{};
+        // The size of the cartridge memory that the game can access, which is larger than the ROM with the Summercart.
+        // At least Rom::padding zeroed bytes follow it.
+        size_t capacity{};
         char md5[33]{};
         CoreROMHeader header{};
     } rom;
@@ -237,6 +244,11 @@ void critical_stop(const LocalizedText &message = {TextKey::error_unknown});
 
 CoreResult reset_rom_impl(bool reset_save_data, bool stop_vcr, bool skip_reset_recording_check = false);
 std::filesystem::path get_rom_path();
+
+// The contents of the EEPROM, SRAM, FlashRAM and mempak save files.
+using SaveFiles = std::array<std::vector<uint8_t>, 4>;
+SaveFiles read_save_files();
+void write_save_files(const SaveFiles &contents);
 void update_effective_speed_mode();
 bool get_core_executing();
 bool get_launched();
@@ -247,6 +259,7 @@ bool get_paused();
 size_t get_frame_advance();
 void wait_increment();
 void wait_decrement();
+void wait_until_held();
 CoreResult start_rom(std::filesystem::path path);
 CoreResult close_rom(bool stop_vcr);
 CoreResult reset_rom(bool reset_save_data, bool stop_vcr);

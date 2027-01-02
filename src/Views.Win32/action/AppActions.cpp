@@ -629,11 +629,13 @@ static void start_movie_playback()
         return;
     }
 
+    g_main_ctx.core_ctx->vcr_replace_author_info(result.path, result.author, result.description);
+
     ActionManager::invoke(AppActions::START_MOVIE_PLAYBACK_DIRECT, false, true,
         {
             {"path", result.path.string()},
-            {"author", result.author},
-            {"description", result.description},
+            {"author", ""},
+            {"description", ""},
         });
 }
 

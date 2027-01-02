@@ -413,7 +413,10 @@ void gen_interrupt()
 
         // Work which the core has to wait for (e.g. starting a capture) must be done before the frontend sees this VI.
         while (R4300::g_state.wait_counter && !R4300::g_state.stop)
+        {
+            R4300::g_state.held = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
 
         g_params->callbacks.vi(vi_origin_changed);
         VCR::on_vi();

@@ -10,6 +10,9 @@
 
 namespace Core::Rom
 {
+/** The number of zeroed bytes that follow the cartridge memory. */
+inline constexpr size_t padding = 0x10000;
+
 /**
  * \brief Reads the specified rom and initializes the active ROM state
  * \param path The rom's path

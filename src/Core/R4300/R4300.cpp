@@ -12,6 +12,8 @@
 #include <R4300/Dynarec/Codegen.hpp>
 #endif
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -24,6 +26,7 @@
 #include <mutex>
 #include <stop_token>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #include <Common/IOUtils.hpp>
@@ -146,6 +149,13 @@ void wait_decrement()
     --g_state.wait_counter;
 }
 
+void wait_until_held()
+{
+    g_state.held = false;
+    while (!g_state.held && g_state.emu_launched && !g_state.stop)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
 void resume_emu()
 {
     resume_emu_impl(false);
@@ -252,7 +262,7 @@ void NI()
             (int32_t)g_state.SP_DMEM[(g_state.PC->addr - 0xa4000000) / 4]));
     else
         g_params->log_info(std::format(
-            "{:#06x}:{:#06x}", (int32_t)g_state.PC->addr, (int32_t)g_state.rdram[(g_state.PC->addr - 0x80000000) / 4]));
+            "{:#06x}:{:#06x}", (int32_t)g_state.PC->addr, (int32_t)g_state.rdram[(g_state.PC->addr & 0x7FFFFF) / 4]));
     critical_stop({TextKey::error_executed_ni});
 }
 
@@ -291,30 +301,9 @@ void NOTCOMPILED()
         prepare_block((int32_t *)g_state.SP_DMEM, g_state.blocks[0xa4000000 >> 12], g_state.PC->addr);
     else
     {
-        uint32_t paddr = 0;
-        if (g_state.PC->addr >= 0x80000000 && g_state.PC->addr < 0xc0000000)
-            paddr = g_state.PC->addr;
-        else
-            paddr = TLB::virtual_to_physical_address(g_state.PC->addr, 2);
-        if (paddr)
-        {
-            if ((paddr & 0x1FFFFFFF) >= 0x10000000)
-            {
-                prepare_block(
-                    (int32_t *)g_state.rom.data +
-                        ((((paddr - (g_state.PC->addr - g_state.blocks[g_state.PC->addr >> 12]->start)) & 0x1FFFFFFF) -
-                             0x10000000) >>
-                            2),
-                    g_state.blocks[g_state.PC->addr >> 12], g_state.PC->addr);
-            }
-            else
-                prepare_block(
-                    (int32_t *)(g_state.rdram +
-                                (((paddr - (g_state.PC->addr - g_state.blocks[g_state.PC->addr >> 12]->start)) &
-                                     0x1FFFFFFF) >>
-                                    2)),
-                    g_state.blocks[g_state.PC->addr >> 12], g_state.PC->addr);
-        }
+        auto *block = g_state.blocks[g_state.PC->addr >> 12];
+        if (auto *source = find_source(*block, g_state.PC->addr))
+            prepare_block(source, block, g_state.PC->addr);
         else
             g_params->log_info("not compiled exception");
     }
@@ -779,6 +768,36 @@ bool open_core_file_stream(const std::filesystem::path &path, FILE **file)
     }
     *file = IOUtils::path_fopen_shared(path, "rb+");
     return *file != nullptr;
+}
+
+SaveFiles read_save_files()
+{
+    const std::array files = {g_state.eeprom_file, g_state.sram_file, g_state.fram_file, g_state.mpak_file};
+    SaveFiles contents;
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        if (!files[i] || std::fseek(files[i], 0, SEEK_END) != 0) continue;
+        contents[i].resize(std::max(std::ftell(files[i]), 0L));
+        Memory::read_save_file(files[i], contents[i].data(), contents[i].size());
+    }
+    return contents;
+}
+
+void write_save_files(const SaveFiles &contents)
+{
+    const std::array files = {g_state.eeprom_file, g_state.sram_file, g_state.fram_file, g_state.mpak_file};
+    const std::array paths = {get_eeprom_path(), get_sram_path(), get_flashram_path(), get_mempak_path()};
+    for (size_t i = 0; i < files.size(); ++i)
+    {
+        if (!files[i]) continue;
+        Memory::write_save_file(files[i], contents[i].data(), contents[i].size());
+        std::fflush(files[i]);
+
+        // The file might have grown since it was read.
+        std::error_code error;
+        std::filesystem::resize_file(paths[i], contents[i].size(), error);
+        if (error) g_params->log_warn(std::format("[Core] Failed to resize {}", paths[i].string()));
+    }
 }
 
 void clear_save_data()

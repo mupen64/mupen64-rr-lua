@@ -54,6 +54,7 @@ struct VcrFixture
         Core::VCR::g_state = {};
         g_cfg = {};
         g_core_params.cfg = &g_cfg;
+        for (auto &control : g_core_params.controls) control = {};
         g_core_params.input_get_keys = [](int32_t, Core::CoreButtons *) {};
         g_core_params.input_set_keys = [](int32_t, Core::CoreButtons) {};
         g_core_params.callbacks = {};
@@ -1486,6 +1487,50 @@ TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr
     CHECK_FALSE(Core::VCR::g_state.seek_to_frame.has_value());
 }
 
+TEST_CASE_METHOD(VcrFixture, "zero_seek_interval_dialog_runs_without_vcr_lock", "vcr_begin_seek")
+{
+    bool dialog_called{};
+    g_core_params.show_dialog = [&](const Core::LocalizedText &, const Core::LocalizedText &, Core::CoreMessageTone) {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        CHECK_FALSE(g_core_ctx->vcr_is_seeking());
+    };
+
+    g_cfg.seek_savestate_interval = 0;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
+    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 3;
+
+    CHECK(g_core_ctx->vcr_begin_seek("1", false) == Core::CoreResult::VCR_SeekSavestateIntervalZero);
+    REQUIRE(dialog_called);
+}
+
+TEST_CASE_METHOD(VcrFixture, "rom_mismatch_dialog_runs_without_vcr_lock", "vcr_start_playback")
+{
+    Core::CoreVCRMovieHeader header{};
+    header.magic = 0x1a34364d;
+    header.version = 3;
+    std::strcpy(header.rom_name, "Another ROM");
+    std::ofstream("test.m64", std::ios::binary).write(reinterpret_cast<const char *>(&header), sizeof(header));
+
+    bool dialog_called{};
+    g_core_params.show_multiple_choice_dialog = [&](std::string_view, const auto &...) -> size_t {
+        dialog_called = true;
+        REQUIRE(!is_vcr_lock_held());
+        return 2;
+    };
+
+    const auto previous_core_executing = Core::R4300::g_state.core_executing;
+    Core::R4300::g_state.core_executing = true;
+    const auto result = Core::VCR::start_playback("test.m64");
+    Core::R4300::g_state.core_executing = previous_core_executing;
+    g_core_params.show_multiple_choice_dialog = [](const auto &...) -> size_t { return 0; };
+
+    CHECK(result == Core::CoreResult::Res_Cancelled);
+    REQUIRE(dialog_called);
+}
+
 struct VcrCheatFixture : VcrFixture
 {
     const std::filesystem::path test_directory = "vcr-cheat-test";
@@ -2297,6 +2342,78 @@ TEST_CASE_METHOD(VcrFixture, "missing_file_returns_bad_file", "vcr_replace_autho
     const auto result = Core::VCR::replace_author_info(replace_movie_path, std::string("new author"), std::nullopt);
 
     REQUIRE(result == Core::CoreResult::VCR_BadFile);
+}
+
+TEST_CASE_METHOD(VcrFixture, "rewinds_from_start_savestate_with_seek_savestates_disabled", "vcr_begin_seek")
+{
+    g_cfg.seek_savestate_interval = 0;
+    g_cfg.vcr_readonly = false;
+    g_core_params.submit_task = [](const std::function<void()> &) {};
+    g_core_params.callbacks.seek_status_changed = [] {};
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.current_sample = 4;
+    Core::VCR::g_state.seek_savestates = {{0, {0}}};
+
+    const auto result = Core::VCR::begin_seek("2", false);
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    CHECK(Core::VCR::g_state.seek_savestate_loading);
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Playback);
+    CHECK(Core::VCR::g_state.seek_start_sample == 0);
+    CHECK_FALSE(g_cfg.vcr_readonly);
+}
+
+TEST_CASE_METHOD(VcrFixture, "keeps_playing_back_when_rewinding_without_read_only_mode", "vcr_unfreeze")
+{
+    g_cfg.vcr_readonly = false;
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+    Core::VCR::g_state.seek_savestate_loading = true;
+    Core::VCR::g_state.hdr.uid = 0xDEAD;
+    Core::VCR::g_state.hdr.length_samples = 3;
+    Core::VCR::g_state.current_sample = 2;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}};
+
+    const Core::VCR::freeze_info freeze{
+        .size = 16 + sizeof(Core::CoreButtons) * 4,
+        .uid = 0xDEAD,
+        .current_sample = 1,
+        .length_samples = 3,
+        .input_buffer = {{1}, {2}, {3}, {0}},
+    };
+
+    REQUIRE(Core::VCR::unfreeze(freeze) == Core::CoreResult::Res_Ok);
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Playback);
+    CHECK(Core::VCR::g_state.hdr.length_samples == 3);
+    CHECK(Core::VCR::g_state.current_sample == 1);
+}
+
+TEST_CASE_METHOD(VcrFixture, "doesnt_report_idle_when_replacing_a_movie", "vcr_start_playback")
+{
+    Core::CoreVCRMovieHeader header{.magic = 0x1a34364d, .version = 3};
+    header.controller_flags = Core::controller_present_mask(0);
+    {
+        std::ofstream file("test.m64", std::ios::binary);
+        file.write(reinterpret_cast<const char *>(&header), sizeof(header));
+    }
+
+    static std::vector<Core::CoreVCRTask> tasks;
+    tasks.clear();
+    g_core_params.controls[0].present = true;
+    g_core_params.callbacks.task_changed = [](Core::CoreVCRTask task) { tasks.push_back(task); };
+    Core::VCR::g_state.task = Core::CoreVCRTask::Playback;
+
+    const bool previous_core_executing = Core::R4300::g_state.core_executing;
+    Core::R4300::g_state.core_executing = true;
+    const auto result = Core::VCR::start_playback("test.m64");
+    Core::R4300::g_state.core_executing = previous_core_executing;
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    CHECK(tasks == std::vector{Core::CoreVCRTask::StartPlaybackFromReset});
+    g_core_params.callbacks = {};
 }
 
 #pragma endregion

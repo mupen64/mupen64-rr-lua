@@ -23,6 +23,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added a "More..." button to the config dialog with "Open config folder" and "Reset all settings" options.
 - Removed the "Reset all to default" context menu option from the config dialog in favor of the "Reset all settings" option.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
+- Added a warning to the movie playback dialog when the movie's author or description will be modified.
 - Added seek string format help to the Seeker dialog.
 - Added a drag-and-drop overlay to inform about supported file types.
 - Added icons for trusted/running states to the Lua instance list.
@@ -47,12 +48,15 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Removed the ability to change WiiVC mode while a ROM is running.
 - Changed the Interpreter and Pure Interpreter cores to compare NaNs with C.EQ.S inaccurately in Legacy mode, like the dynamic recompiler. They used to always be accurate.
 - Removed the x86 dynamic recompiler.
+- Changed seeking backwards during playback with seek savestates disabled to rewind to the movie start instead of restarting the emulator.
 
 ## 🐞 Bugfixes
 
+- Fixed playing a movie with an empty author or description from the playback dialog writing "(unspecified)" into it.
 - Fixed movie backups losing inputs when loading an earlier savestate in read-write mode.
 - Fixed movie backups overwriting each other when created within the same second.
 - Fixed movies playing back with the cheats of the previous movie when started during its playback.
+- Fixed the titlebar briefly losing the movie name when restarting or switching movies.
 - Fixed cheat changes being ignored after switching from movie playback to recording.
 - Fixed an input getting lost when continuing recording while a script handles the current frame.
 - Fixed TASInput randomly ignoring inputs while emulation was running.
@@ -69,6 +73,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed captures started too early or right after savestate loads having buggy audio.
 - Fixed emulation running on for a moment instead of waiting for operations like starting a capture to finish.
 - Fixed captures missing their first frame when started while the game is running.
+- Fixed the last frames of a capture being drawn while the game was still running.
 - Fixed certain actions (e.g. fast forwarD) staying pressed when their modifier is released while another modifier is held.
 - Fixed the generated STROOP config line causing STROOP to fail to attach to x64 Mupen processes.
 - Fixed Unicode text input and clipboard text in Lua scripts.
@@ -94,6 +99,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed emulation running slightly below full speed when some frames take too long to emulate.
 - Fixed very low speed modifiers (below about 3%) causing emulation to run at unlimited speed.
 - Fixed incorrect SM64 texture environment mapping in TASVideo (BoB bubbles, Metal Mario, etc...). 
+- Fixed crafted ROMs, savestates and movies being able to corrupt the emulator's memory, read it from the game, or write save files outside the saves folder.
 
 ## ⚡ Performance
 
@@ -102,6 +108,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Improved performance of the dynamic recompiler core in WiiVC mode.
 - Moved Lua to a dedicated thread.
 - Moved game and overlay rendering to a dedicated thread.
+- Improved video capture performance, most of all in the hybrid capture mode and with the VFW encoder.
 - Improved state save and load performance.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Slightly improved TASRSP performance.

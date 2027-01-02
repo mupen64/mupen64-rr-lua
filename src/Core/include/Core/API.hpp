@@ -478,6 +478,13 @@ extern "C"
         std::function<void()> vr_wait_decrement;
 
         /**
+         * \brief Blocks until the emulation thread is held by the wait counter, or isn't running.
+         * \remarks. This function is thread-safe, but must not be called from the emulation thread or a thread it is
+         * waiting for.
+         */
+        std::function<void()> vr_wait_until_held;
+
+        /**
          * \brief Starts the emulator.
          * \param path Path to a rom or corresponding movie file.
          * \return The operation result.
