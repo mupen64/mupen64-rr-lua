@@ -216,3 +216,48 @@ TEST_CASE_METHOD(HardeningFixture, "savestate_loaded_during_a_controller_read_ca
     REQUIRE(state().PIF_RAMb == reinterpret_cast<unsigned char *>(state().PIF_RAM));
     state().core_executing = false;
 }
+
+TEST_CASE_METHOD(HardeningFixture, "savestate_with_a_misplaced_special_event_cannot_block_the_queue", "[hardening]")
+{
+    Core::Memory::init();
+    state().interpcore = true;
+    state().dynacore = 0;
+    state().core_executing = true;
+    state().emu_paused = false;
+    state().frame_advance_outstanding = 0;
+    state().wait_counter = 0;
+    Core::Interrupt::init();
+
+    std::vector<uint8_t> savestate;
+    Core::Savestates::do_memory(
+        {}, Core::CoreSTJob::Save,
+        [&](const Core::CoreSTCallbackInfo &, const std::vector<uint8_t> &buffer) { savestate = buffer; }, true);
+    Core::Savestates::do_work();
+    REQUIRE(!savestate.empty());
+
+    // The queue is a list of type and count pairs, which ends with UINT32_MAX.
+    size_t offset = 0xA02BB4;
+    uint32_t type{};
+    for (;; offset += 8)
+    {
+        REQUIRE(offset + 8 <= savestate.size());
+        std::memcpy(&type, savestate.data() + offset, sizeof(type));
+        REQUIRE(type != UINT32_MAX);
+        if (type == Core::Interrupt::SPECIAL_INT) break;
+    }
+    const uint32_t count = 0x20000000;
+    std::memcpy(savestate.data() + offset + 4, &count, sizeof(count));
+
+    Core::CoreResult result{};
+    Core::Savestates::do_memory(
+        savestate, Core::CoreSTJob::Load,
+        [&](const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &) { result = info.result; }, true);
+    Core::Savestates::do_work();
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    const auto *event = state().interrupts.queue;
+    while (event && event->type != Core::Interrupt::SPECIAL_INT) event = event->next;
+    REQUIRE(event != nullptr);
+    REQUIRE(event->count == 0);
+    state().core_executing = false;
+}
