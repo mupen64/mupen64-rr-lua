@@ -935,10 +935,9 @@ void create_seek_savestates()
 
     // A savestate at the start is always kept, so seeking backwards works even with seek savestates disabled.
     // Savestates can only be queued while the core is executing.
-    const bool is_movie_start =
-        g_state.current_sample == 0 && R4300::g_state.core_executing &&
-        (g_state.task == CoreVCRTask::Recording ||
-            (g_state.task == CoreVCRTask::Playback && !g_state.seek_savestates.contains(0)));
+    const bool is_movie_start = g_state.current_sample == 0 && R4300::g_state.core_executing &&
+                                (g_state.task == CoreVCRTask::Recording ||
+                                    (g_state.task == CoreVCRTask::Playback && !g_state.seek_savestates.contains(0)));
 
     if (is_movie_start || (interval != 0 && g_state.current_sample % interval == 0))
     {
