@@ -144,8 +144,7 @@ static void update_can_modify_inputs()
                            !g_main_ctx.core_ctx->vcr_get_warp_modify_status() && info.seek_target_sample == SIZE_MAX &&
                            g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording &&
                            !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
-                           g_config.selected_input_plugin.empty() &&
-                           g_main_ctx.core_ctx->vr_get_paused();
+                           g_config.selected_input_plugin.empty() && g_main_ctx.core_ctx->vr_get_paused();
     if (piano_roll.readwrite != readwrite)
     {
         piano_roll.readwrite = readwrite;
