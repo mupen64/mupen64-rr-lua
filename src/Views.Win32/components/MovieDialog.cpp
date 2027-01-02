@@ -360,9 +360,14 @@ refresh:
     metadata.emplace_back(std::make_pair(
         "WiiVC", header.extended_version == 0 ? "Unknown" : (header.extended_flags.wii_vc ? "Enabled" : "Disabled")));
 
-    metadata.emplace_back(std::make_pair("Accurate RDP completion",
-        header.extended_version < 3 ? "Unknown"
-                                    : (header.extended_flags.accurate_rdp_completion ? "Enabled" : "Disabled")));
+    const char *accuracy_mode = "Unknown";
+    if (header.extended_version == 0)
+        accuracy_mode = "Legacy";
+    else if (header.extended_version < 5)
+        accuracy_mode = "Historical";
+    else if (header.extended_version == 5)
+        accuracy_mode = header.extended_flags.modern ? "Modern" : "Legacy";
+    metadata.emplace_back(std::make_pair("Accuracy Mode", accuracy_mode));
 
     metadata.emplace_back(std::make_pair("CPU counter factor",
         header.extended_version < 4 ? std::string("Unknown") : std::format("{}", header.extended_data.cpu_cf)));

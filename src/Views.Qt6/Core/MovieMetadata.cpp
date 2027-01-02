@@ -229,6 +229,14 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
     // This is somewhat SM64-specific and generally isn't applicable to other games.
     const auto lagFrames = std::max((int64_t)0, (int64_t)header.length_vis - (2 * (int64_t)header.length_samples));
 
+    QString accuracyMode = u"Unknown"_s;
+    if (header.extended_version == 0)
+        accuracyMode = u"Legacy"_s;
+    else if (header.extended_version < 5)
+        accuracyMode = u"Historical"_s;
+    else if (header.extended_version == 5)
+        accuracyMode = header.extended_flags.modern ? u"Modern"_s : u"Legacy"_s;
+
     appendBlock(metadata,
         {
             // extended data
@@ -236,18 +244,14 @@ MovieMetadata::ExtraDataList MovieMetadata::extractExtraData(
                 "WiiVC",
                 formatExtendedData(header, 1, [&] { return header.extended_flags.wii_vc ? "Enabled" : "Disabled"; }),
             },
-            {
-                "Accurate RDP completion",
-                formatExtendedData(
-                    header, 3, [&] { return header.extended_flags.accurate_rdp_completion ? "Enabled" : "Disabled"; }),
-            },
+            {"Accuracy Mode", accuracyMode},
             {
                 "CPU counter factor",
                 formatExtendedData(header, 4, [&] { return QString::number(header.extended_data.cpu_cf); }),
             },
             {
                 "RCP lag factor",
-                formatExtendedData(header, 3, [&] { return QString::number(header.extended_data.rcp_lag_factor); }),
+                formatExtendedData(header, 4, [&] { return QString::number(header.extended_data.rcp_lag_factor); }),
             },
             {
                 "Authorship",

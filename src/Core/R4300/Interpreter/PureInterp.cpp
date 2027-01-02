@@ -639,7 +639,7 @@ void CVT_D_S(uint32_t op)
 void CVT_S_D(uint32_t op)
 {
     if (R4300::reject_float_input(fpr<double>(fs(op)))) return;
-    R4300::set_rounding(g_params->cfg->wii_vc_emulation ? R4300::MUP_ROUND_TRUNC : cpu.rounding_mode);
+    R4300::set_rounding(R4300::get_sync_config().wii_vc_emulation ? R4300::MUP_ROUND_TRUNC : cpu.rounding_mode);
     fpr<float>(fd(op)) = fpr<double>(fs(op));
     R4300::set_rounding();
     if (R4300::reject_float_output(fpr<float>(fd(op)))) return;

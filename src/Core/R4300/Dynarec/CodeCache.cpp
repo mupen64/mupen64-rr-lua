@@ -211,11 +211,13 @@ size_t make_room(size_t size)
 CompileSettings CompileSettings::current()
 {
     const auto &cfg = *g_params->cfg;
+    // A movie can have other settings than the user.
+    const auto sync = R4300::get_sync_config();
     return {
         .compiled_jumps = cfg.is_compiled_jump_enabled != 0,
         .float_exceptions = cfg.float_exception_emulation != 0,
-        .c_eq_s_nan_accurate = cfg.c_eq_s_nan_accurate != 0,
-        .wii_vc = cfg.wii_vc_emulation != 0,
+        .c_eq_s_nan_accurate = sync.c_eq_s_nan_accurate,
+        .wii_vc = sync.wii_vc_emulation,
         .fast_memory = R4300::g_state.fast_memory,
         .tracelog = g_ctx.tl_active && g_ctx.tl_active(),
         .interpcore = R4300::g_state.interpcore != 0,

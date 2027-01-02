@@ -156,7 +156,7 @@ bool is_loop_fast_safe_opcode(R4300::InstructionOpcode op)
     case C_NGT_D:
         return !g_params->cfg->float_exception_emulation;
     case CVT_S_D:
-        return !g_params->cfg->float_exception_emulation && !g_params->cfg->wii_vc_emulation;
+        return !g_params->cfg->float_exception_emulation && !R4300::get_sync_config().wii_vc_emulation;
     default:
         return false;
     }

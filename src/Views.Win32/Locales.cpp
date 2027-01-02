@@ -191,6 +191,12 @@ void register_core()
     add_core(Core::TextKey::vcr_seek_exceeded,
         "The seek passed its target frame without stopping. This incident was logged; "
         "please report it with the log file.");
+    add_core(Core::TextKey::vcr_record_load_state_failed,
+        "Failed to load a savestate while starting recording.\nRecording will be stopped.");
+    add_core(Core::TextKey::vcr_sync_apply_failed,
+        "Failed to apply the sync settings of the movie.\nRecording will be stopped.");
+    add_core(Core::TextKey::vcr_sync_restart_failed,
+        "Failed to restart the ROM with the sync settings of the movie.\nThe movie will be stopped.");
     add_core(Core::TextKey::vcr_record_save_state_failed,
         "Failed to save a savestate while starting recording.\nRecording will be stopped.");
     add_core(Core::TextKey::vcr_playback_load_state_failed,
@@ -224,31 +230,6 @@ void register_core()
     add_core(Core::TextKey::vcr_rom_crc_mismatch,
         "The movie was recorded with ROM CRC {}, but the current ROM has CRC {}. "
         "Playback might desynchronize. How do you want to continue?");
-    add_core(Core::TextKey::vcr_sync_settings_mismatch_1,
-        "The movie has different synchronization characteristics than expected:\n{}\nPlayback might desynchronize.");
-    add_core(Core::TextKey::vcr_sync_settings_mismatch_2,
-        "The movie has different synchronization characteristics than "
-        "expected:\n{}\n{}\nPlayback might desynchronize.");
-    add_core(Core::TextKey::vcr_sync_settings_mismatch_3,
-        "The movie has different synchronization characteristics than "
-        "expected:\n{}\n{}\n{}\nPlayback might desynchronize.");
-    add_core(Core::TextKey::vcr_sync_settings_mismatch_4,
-        "The movie has different synchronization characteristics than "
-        "expected:\n{}\n{}\n{}\n{}\nPlayback might desynchronize.");
-    add_core(Core::TextKey::vcr_sync_settings_mismatch_5,
-        "The movie has different synchronization characteristics than "
-        "expected:\n{}\n{}\n{}\n{}\n{}\nPlayback might desynchronize.");
-    add_core(Core::TextKey::vcr_sync_bool_not_specified, "{} was not specified in the movie.");
-    add_core(Core::TextKey::vcr_sync_bool_mismatch, "{} was {} in the movie, but {} in the emulator.");
-    add_core(Core::TextKey::vcr_sync_value_not_specified, "{} was not specified in the movie.");
-    add_core(Core::TextKey::vcr_sync_value_mismatch, "{} was {} in the movie, but {} in the emulator.");
-    add_core(Core::TextKey::vcr_sync_enabled, "enabled");
-    add_core(Core::TextKey::vcr_sync_disabled, "disabled");
-    add_core(Core::TextKey::vcr_sync_wii_vc_mode, "WiiVC mode");
-    add_core(Core::TextKey::vcr_sync_ceqs_correctness, "C.EQ.S correctness");
-    add_core(Core::TextKey::vcr_sync_rdp_completion_accuracy, "RDP completion accuracy");
-    add_core(Core::TextKey::vcr_sync_cpu_counter_factor, "CPU counter factor");
-    add_core(Core::TextKey::vcr_sync_rcp_lag_factor, "RCP lag factor");
 
     add_core(Core::TextKey::summercart_seek_error_1, "Seek operation 1 failed.");
     add_core(Core::TextKey::summercart_seek_error_2, "Seek operation 2 failed.");

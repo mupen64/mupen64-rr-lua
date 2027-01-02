@@ -25,6 +25,7 @@ DelegateChooser {
 
     required property QtObject dataSource
     property double itemWidth
+    property list<string> disabledKeys: []
 
     role: "type"
 
@@ -35,6 +36,7 @@ DelegateChooser {
             id: boolRow
             required property string setting
 
+            enabled: !root.disabledKeys.includes(boolRow.setting)
             width: root.itemWidth
 
             Switch {
@@ -50,6 +52,7 @@ DelegateChooser {
             required property string setting
             required property var choices
 
+            enabled: !root.disabledKeys.includes(choicesRow.setting)
             width: root.itemWidth
 
             ComboBox {
@@ -73,6 +76,7 @@ DelegateChooser {
             required property int to
             property int stepSize: 1
 
+            enabled: !root.disabledKeys.includes(intRow.setting)
             width: root.itemWidth
 
             SpinBox {
@@ -95,6 +99,7 @@ DelegateChooser {
             property double stepSize: 1.0
             property int decimals: 2
 
+            enabled: !root.disabledKeys.includes(doubleRow.setting)
             width: root.itemWidth
 
             FixedPointSpinBox {
@@ -120,6 +125,8 @@ DelegateChooser {
             property string rejectLabel
             readonly property Config.ListPage page: ListView.view as Config.ListPage
             readonly property bool collapsed: page?.isCollapsed(ListView.section) ?? false
+
+            enabled: !root.disabledKeys.includes(folderItem.setting)
 
             width: root.itemWidth
             visible: !collapsed

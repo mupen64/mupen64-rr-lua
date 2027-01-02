@@ -16,6 +16,8 @@ ApplicationWindow {
 
     required property EmuActionManager actions
     required property SettingsCore settingsCore
+    property bool emulationRunning: false
+    property bool movieActive: false
     required property SettingsPaths settingsPaths
 
     // ensure window fits content; the hotkeys page needs the most room
@@ -48,6 +50,8 @@ ApplicationWindow {
 
         ConfigEmulationPage {
             settingsCore: dialog.settingsCore
+            emulationRunning: dialog.emulationRunning
+            movieActive: dialog.movieActive
         }
         ConfigFoldersPage {
             settingsPaths: dialog.settingsPaths

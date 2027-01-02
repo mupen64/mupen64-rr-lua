@@ -22,6 +22,7 @@
 #include <Core/R4300/Macros.hpp>
 #include <Core/R4300/Precomp.hpp>
 #include <Core/R4300/R4300.hpp>
+#include <Core/R4300/VCR.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
@@ -35,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <optional>
 #include <mutex>
 #include <random>
 #include <span>
@@ -795,7 +797,7 @@ struct CoreTestEnv
         const std::vector<ProgramPlacement> &sections, const DynarecTestConfig &tcfg, ExecEngine engine)
     {
         cfg.float_exception_emulation = tcfg.float_exception_emulation ? 1 : 0;
-        cfg.c_eq_s_nan_accurate = tcfg.c_eq_s_nan_accurate ? 1 : 0;
+        cfg.accuracy_mode = tcfg.c_eq_s_nan_accurate ? 1 : 0;
         cfg.wii_vc_emulation = tcfg.wii_vc_emulation ? 1 : 0;
         cfg.is_compiled_jump_enabled = 1;
 
@@ -1037,8 +1039,16 @@ void check_code_settings(CoreTestEnv &env, const Core::Dynarec::CodeFragment &or
     };
     check(env.cfg.is_compiled_jump_enabled, 0);
     check(env.cfg.float_exception_emulation, 1);
-    check(env.cfg.c_eq_s_nan_accurate, 0);
+    check(env.cfg.accuracy_mode, 0);
     check(env.cfg.wii_vc_emulation, 1);
+
+    auto movie_settings = Core::VCR::extract_sync_params(env.cfg);
+    movie_settings.wii_vc_emulation = true;
+    check(Core::VCR::g_state.active_sync_config, std::optional(movie_settings));
+    movie_settings = Core::VCR::extract_sync_params(env.cfg);
+    movie_settings.c_eq_s_nan_accurate = false;
+    check(Core::VCR::g_state.active_sync_config, std::optional(movie_settings));
+
     check(Core::R4300::g_state.fast_memory, false);
 
     reset();

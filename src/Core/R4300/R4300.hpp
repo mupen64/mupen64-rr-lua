@@ -270,6 +270,9 @@ bool get_gs_button();
 void set_gs_button(bool value);
 /** Whether C.EQ.S treats NaN as unequal to everything, like on hardware. Applies to all cores. */
 bool is_ceqs_accurate();
+/** Gets the settings that affect sync. Unlike the user's settings, those of a movie only apply once the ROM restarts.
+ */
+CoreVCRSyncParams get_sync_config();
 
 inline void jump_to(uint32_t address)
 {

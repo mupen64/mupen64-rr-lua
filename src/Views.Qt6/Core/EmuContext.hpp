@@ -522,10 +522,10 @@ class EmuOptions : public QObject
     Q_PROPERTY(bool audioDelayEnabled READ audioDelayEnabled WRITE setAudioDelayEnabled NOTIFY audioDelayEnabledChanged)
     Q_PROPERTY(bool compiledJumpEnabled READ compiledJumpEnabled WRITE setCompiledJumpEnabled NOTIFY
             compiledJumpEnabledChanged)
-    Q_PROPERTY(bool ceqsNaNAccurate READ ceqsNaNAccurate WRITE setCeqsNaNAccurate NOTIFY ceqsNaNAccurateChanged)
-    Q_PROPERTY(bool accurateRDPCompletion READ accurateRDPCompletion WRITE setAccurateRdpCompletion NOTIFY
-            accurateRDPCompletionChanged)
+    Q_PROPERTY(int accuracyMode READ accuracyMode WRITE setAccuracyMode NOTIFY accuracyModeChanged)
     Q_PROPERTY(bool vcrBackups READ vcrBackups WRITE setVcrBackups NOTIFY vcrBackupsChanged)
+    Q_PROPERTY(bool vcrAdjustSettingsForSync READ vcrAdjustSettingsForSync WRITE setVcrAdjustSettingsForSync NOTIFY
+            vcrAdjustSettingsForSyncChanged)
     Q_PROPERTY(bool vcrWriteExtendedFormat READ vcrWriteExtendedFormat WRITE setVcrWriteExtendedFormat NOTIFY
             vcrWriteExtendedFormatChanged)
   public:
@@ -622,19 +622,12 @@ class EmuOptions : public QObject
         m_context->m_core_cfg->is_compiled_jump_enabled = value;
         compiledJumpEnabledChanged();
     }
-    bool ceqsNaNAccurate() { return m_context->m_core_cfg->c_eq_s_nan_accurate; }
-    void setCeqsNaNAccurate(bool value)
+    int accuracyMode() { return m_context->m_core_cfg->accuracy_mode; }
+    void setAccuracyMode(int value)
     {
-        if (value == m_context->m_core_cfg->c_eq_s_nan_accurate) return;
-        m_context->m_core_cfg->c_eq_s_nan_accurate = value;
-        ceqsNaNAccurateChanged();
-    }
-    bool accurateRDPCompletion() { return m_context->m_core_cfg->accurate_rdp_completion; }
-    void setAccurateRdpCompletion(bool value)
-    {
-        if (value == m_context->m_core_cfg->accurate_rdp_completion) return;
-        m_context->m_core_cfg->accurate_rdp_completion = value;
-        accurateRDPCompletionChanged();
+        if (value == m_context->m_core_cfg->accuracy_mode) return;
+        m_context->m_core_cfg->accuracy_mode = value;
+        accuracyModeChanged();
     }
     bool vcrBackups() { return m_context->m_core_cfg->vcr_backups; }
     void setVcrBackups(bool value)
@@ -642,6 +635,13 @@ class EmuOptions : public QObject
         if (value == m_context->m_core_cfg->vcr_backups) return;
         m_context->m_core_cfg->vcr_backups = value;
         vcrBackupsChanged();
+    }
+    bool vcrAdjustSettingsForSync() { return m_context->m_core_cfg->vcr_adjust_settings_for_sync; }
+    void setVcrAdjustSettingsForSync(bool value)
+    {
+        if (value == m_context->m_core_cfg->vcr_adjust_settings_for_sync) return;
+        m_context->m_core_cfg->vcr_adjust_settings_for_sync = value;
+        vcrAdjustSettingsForSyncChanged();
     }
     bool vcrWriteExtendedFormat() { return m_context->m_core_cfg->vcr_write_extended_format; }
     void setVcrWriteExtendedFormat(bool value)
@@ -664,9 +664,9 @@ class EmuOptions : public QObject
     bool stLZ4Changed();
     bool audioDelayEnabledChanged();
     bool compiledJumpEnabledChanged();
-    bool ceqsNaNAccurateChanged();
-    bool accurateRDPCompletionChanged();
+    int accuracyModeChanged();
     bool vcrBackupsChanged();
+    bool vcrAdjustSettingsForSyncChanged();
     bool vcrWriteExtendedFormatChanged();
     bool vcrResetRecordingEnabledChanged();
 

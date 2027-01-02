@@ -474,12 +474,12 @@ void CVT_S_D()
 {
     if (check_cop1_unusable()) return;
     if (reject_float_input(*g_state.reg_cop1_double[cffs()])) return;
-    if (g_params->cfg->wii_vc_emulation)
+    if (get_sync_config().wii_vc_emulation)
     {
         set_rounding(MUP_ROUND_TRUNC);
     }
     *g_state.reg_cop1_simple[cffd()] = *g_state.reg_cop1_double[cffs()];
-    if (g_params->cfg->wii_vc_emulation)
+    if (get_sync_config().wii_vc_emulation)
     {
         set_rounding();
     }

@@ -722,7 +722,7 @@ void emit_floor_w_d(const R4300::precomp_instr &instr)
 static void emit_narrow_d_to_s(const x86::Vec &dst_xmm, const x86::Vec &src_xmm)
 {
     auto &a = assembler();
-    if (!g_params->cfg->wii_vc_emulation)
+    if (!R4300::get_sync_config().wii_vc_emulation)
     {
         // Rounds per MXCSR = the game's FCR31 mode.
         a.cvtsd2ss(dst_xmm, src_xmm);

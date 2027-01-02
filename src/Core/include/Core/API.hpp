@@ -94,6 +94,7 @@ inline constexpr auto vcr_old_extended_data_warning = "core.vcr.old-extended-dat
 inline constexpr auto vcr_playback_load_state_failed = "core.vcr.playback-load-state-failed";
 inline constexpr auto vcr_playback_reset_failed = "core.vcr.playback-reset-failed";
 inline constexpr auto vcr_raw_input_warning = "core.vcr.raw-input-warning";
+inline constexpr auto vcr_record_load_state_failed = "core.vcr.record-load-state-failed";
 inline constexpr auto vcr_record_reset_failed = "core.vcr.record-reset-failed";
 inline constexpr auto vcr_record_save_state_failed = "core.vcr.record-save-state-failed";
 inline constexpr auto vcr_rom_country_mismatch = "core.vcr.rom-country-mismatch";
@@ -102,22 +103,8 @@ inline constexpr auto vcr_rom_name_mismatch = "core.vcr.rom-name-mismatch";
 inline constexpr auto vcr_seek_exceeded = "core.vcr.seek-exceeded";
 inline constexpr auto vcr_seek_load_state_failed = "core.vcr.seek-load-state-failed";
 inline constexpr auto vcr_seek_save_failed = "core.vcr.seek-save-failed";
-inline constexpr auto vcr_sync_settings_mismatch_1 = "core.vcr.sync-settings-mismatch.1";
-inline constexpr auto vcr_sync_settings_mismatch_2 = "core.vcr.sync-settings-mismatch.2";
-inline constexpr auto vcr_sync_settings_mismatch_3 = "core.vcr.sync-settings-mismatch.3";
-inline constexpr auto vcr_sync_settings_mismatch_4 = "core.vcr.sync-settings-mismatch.4";
-inline constexpr auto vcr_sync_settings_mismatch_5 = "core.vcr.sync-settings-mismatch.5";
-inline constexpr auto vcr_sync_bool_mismatch = "core.vcr.sync.bool-mismatch";
-inline constexpr auto vcr_sync_bool_not_specified = "core.vcr.sync.bool-not-specified";
-inline constexpr auto vcr_sync_ceqs_correctness = "core.vcr.sync.ceqs-correctness";
-inline constexpr auto vcr_sync_cpu_counter_factor = "core.vcr.sync.cpu-counter-factor";
-inline constexpr auto vcr_sync_disabled = "core.vcr.sync.disabled";
-inline constexpr auto vcr_sync_enabled = "core.vcr.sync.enabled";
-inline constexpr auto vcr_sync_rcp_lag_factor = "core.vcr.sync.rcp-lag-factor";
-inline constexpr auto vcr_sync_rdp_completion_accuracy = "core.vcr.sync.rdp-completion-accuracy";
-inline constexpr auto vcr_sync_value_mismatch = "core.vcr.sync.value-mismatch";
-inline constexpr auto vcr_sync_value_not_specified = "core.vcr.sync.value-not-specified";
-inline constexpr auto vcr_sync_wii_vc_mode = "core.vcr.sync.wii-vc-mode";
+inline constexpr auto vcr_sync_apply_failed = "core.vcr.sync-apply-failed";
+inline constexpr auto vcr_sync_restart_failed = "core.vcr.sync-restart-failed";
 inline constexpr auto vcr_user_reset_failed = "core.vcr.user-reset-failed";
 } // namespace TextKey
 
@@ -715,6 +702,19 @@ extern "C"
          * \brief Gets the current task
          */
         std::function<CoreVCRTask()> vcr_get_task;
+
+        /**
+         * Gets whether movie synchronization settings differ from the user's chosen settings,
+         * even when automatic adjustment is disabled. The settings of a stopped movie count until the ROM restarts.
+         */
+        std::function<bool()> vcr_has_sync_override;
+
+        /**
+         * Gets the synchronization parameters required by the current movie. After it has been stopped, those that the
+         * ROM is still using are returned until it restarts. If there are none, returns std::nullopt.
+         * \remarks This function is thread-safe.
+         */
+        std::function<std::optional<CoreVCRSyncParams>()> vcr_get_sync_params;
 
         /**
          * Gets the sample length of the current movie. If no movie is active, the function returns UINT32_MAX.

@@ -122,6 +122,8 @@ CoreResult create(CoreParams *params, CoreCtx **ctx)
     g_ctx.vcr_stop_all = VCR::stop_all;
     g_ctx.vcr_get_path = VCR::get_path;
     g_ctx.vcr_get_task = VCR::get_task;
+    g_ctx.vcr_has_sync_override = VCR::has_sync_override;
+    g_ctx.vcr_get_sync_params = VCR::get_sync_params;
     g_ctx.vcr_get_length_samples = VCR::get_length_samples;
     g_ctx.vcr_get_length_vis = VCR::get_length_vis;
     g_ctx.vcr_get_current_vi = VCR::get_current_vi;

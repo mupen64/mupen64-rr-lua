@@ -41,10 +41,12 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Improved the layout of the movie recording/playback dialog.
 - Replaced on/off option item text in the config dialog and command palette with checkboxes.
 - Changed readonly option items in the config dialog to be grayed out instead of accompanied by a "deny" icon.
+- Replaced individual accuracy options with Legacy and Modern modes.
+- Added a statusbar indicator for movie sync.
 - Removed the ability to try to continue from a crash (it worked in almost no cases anyway).
 - Removed Lua presenter and lazy renderer initialization settings from the config dialog.
 - Removed the ability to change WiiVC mode while a ROM is running.
-- Changed the Accurate C.EQ.S setting to also apply to the Interpreter and Pure Interpreter cores, which used to always be accurate.
+- Changed the Interpreter and Pure Interpreter cores to compare NaNs with C.EQ.S inaccurately in Legacy mode, like the dynamic recompiler. They used to always be accurate.
 - Removed the x86 dynamic recompiler.
 - Changed seeking backwards during playback with seek savestates disabled to rewind to the movie start instead of restarting the emulator.
 - Added support for seeking backwards during recording with seek savestates disabled.
@@ -58,6 +60,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Fixed movies playing back with the cheats of the previous movie when started during its playback.
 - Fixed the titlebar briefly losing the movie name when restarting or switching movies.
 - Fixed cheat changes being ignored after switching from movie playback to recording.
+- Fixed an input getting lost when continuing recording while a script handles the current frame.
 - Fixed TASInput randomly ignoring inputs while emulation was running.
 - Fixed various crashes related to the Lua painter API under wine.
 - Potentially fixed spurious swapchain initialization errors on ROM start.

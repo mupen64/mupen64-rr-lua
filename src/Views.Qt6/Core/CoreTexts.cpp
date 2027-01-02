@@ -131,6 +131,12 @@ namespace
     //% "The seek passed its target frame without stopping. This incident was logged; "
     //% "please report it with the log file."
     QT_TRID_NOOP("core.vcr.seek-exceeded"),
+    //% "Failed to load a savestate while starting recording.\nRecording will be stopped."
+    QT_TRID_NOOP("core.vcr.record-load-state-failed"),
+    //% "Failed to apply the sync settings of the movie.\nRecording will be stopped."
+    QT_TRID_NOOP("core.vcr.sync-apply-failed"),
+    //% "Failed to restart the ROM with the sync settings of the movie.\nThe movie will be stopped."
+    QT_TRID_NOOP("core.vcr.sync-restart-failed"),
     //% "Failed to save a savestate while starting recording.\nRecording will be stopped."
     QT_TRID_NOOP("core.vcr.record-save-state-failed"),
     //% "Failed to load a savestate while starting playback.\nPlayback will be stopped."
@@ -169,42 +175,6 @@ namespace
     //% "The movie was recorded with ROM CRC {}, but the current ROM has CRC {}. "
     //% "Playback might desynchronize. How do you want to continue?"
     QT_TRID_NOOP("core.vcr.rom-crc-mismatch"),
-    //% "The movie has different synchronization characteristics than expected:\n{}\nPlayback might desynchronize."
-    QT_TRID_NOOP("core.vcr.sync-settings-mismatch.1"),
-    //% "The movie has different synchronization characteristics than "
-    //% "expected:\n{}\n{}\nPlayback might desynchronize."
-    QT_TRID_NOOP("core.vcr.sync-settings-mismatch.2"),
-    //% "The movie has different synchronization characteristics than "
-    //% "expected:\n{}\n{}\n{}\nPlayback might desynchronize."
-    QT_TRID_NOOP("core.vcr.sync-settings-mismatch.3"),
-    //% "The movie has different synchronization characteristics than "
-    //% "expected:\n{}\n{}\n{}\n{}\nPlayback might desynchronize."
-    QT_TRID_NOOP("core.vcr.sync-settings-mismatch.4"),
-    //% "The movie has different synchronization characteristics than "
-    //% "expected:\n{}\n{}\n{}\n{}\n{}\nPlayback might desynchronize."
-    QT_TRID_NOOP("core.vcr.sync-settings-mismatch.5"),
-    //% "{} was not specified in the movie."
-    QT_TRID_NOOP("core.vcr.sync.bool-not-specified"),
-    //% "{} was {} in the movie, but {} in the emulator."
-    QT_TRID_NOOP("core.vcr.sync.bool-mismatch"),
-    //% "{} was not specified in the movie."
-    QT_TRID_NOOP("core.vcr.sync.value-not-specified"),
-    //% "{} was {} in the movie, but {} in the emulator."
-    QT_TRID_NOOP("core.vcr.sync.value-mismatch"),
-    //% "enabled"
-    QT_TRID_NOOP("core.vcr.sync.enabled"),
-    //% "disabled"
-    QT_TRID_NOOP("core.vcr.sync.disabled"),
-    //% "WiiVC mode"
-    QT_TRID_NOOP("core.vcr.sync.wii-vc-mode"),
-    //% "C.EQ.S correctness"
-    QT_TRID_NOOP("core.vcr.sync.ceqs-correctness"),
-    //% "RDP completion accuracy"
-    QT_TRID_NOOP("core.vcr.sync.rdp-completion-accuracy"),
-    //% "CPU counter factor"
-    QT_TRID_NOOP("core.vcr.sync.cpu-counter-factor"),
-    //% "RCP lag factor"
-    QT_TRID_NOOP("core.vcr.sync.rcp-lag-factor"),
     //% "Seek operation 1 failed."
     QT_TRID_NOOP("core.summercart.seek-error-1"),
     //% "Seek operation 2 failed."

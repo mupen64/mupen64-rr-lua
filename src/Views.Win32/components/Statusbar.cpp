@@ -37,6 +37,7 @@ HWND statusbar_hwnd;
 std::atomic_bool starting{}, state_pending{};
 std::atomic_uint64_t rerecords{};
 std::array<wil::unique_hicon, 18> icons{};
+wil::unique_hicon sync_warning_icon, sync_mismatch_icon;
 bool legacy_active{};
 
 std::string shortcut(const std::string &path, std::string_view label_key)
@@ -45,6 +46,34 @@ std::string shortcut(const std::string &path, std::string_view label_key)
     return std::format("{}: {}", I18n::get().get(label_key),
         it == g_config.hotkeys.end() || it->second.is_empty() ? I18n::get().get("statusbar.shortcut.unassigned")
                                                               : it->second.to_string());
+}
+
+std::string format_sync_differences(const Core::CoreVCRSyncParams &movie, const Core::CoreCfg &chosen)
+{
+    const auto &i18n = I18n::get();
+    std::string differences;
+    const auto append = [&](const std::string_view name_key, const auto &movie_value, const auto &chosen_value) {
+        if (movie_value == chosen_value) return;
+        if (!differences.empty()) differences += '\n';
+        differences += i18n.format("statusbar.sync_diff.entry", i18n.get(name_key), movie_value, chosen_value);
+    };
+    const auto bool_str = [&](const bool value) {
+        return i18n.get(value ? "statusbar.sync_diff.enabled" : "statusbar.sync_diff.disabled");
+    };
+    const auto mode_str = [&](const bool modern) {
+        return i18n.get(modern ? "statusbar.sync_diff.modern" : "statusbar.sync_diff.legacy");
+    };
+
+    // Older movies could be recorded with only some of the improvements, which doesn't match either mode.
+    append("statusbar.sync_diff.accuracy_mode",
+        movie.c_eq_s_nan_accurate == movie.accurate_rdp_completion ? mode_str(movie.c_eq_s_nan_accurate)
+                                                                   : i18n.get("statusbar.sync_diff.historical"),
+        mode_str(chosen.accuracy_mode != 0));
+    append("statusbar.sync_diff.wii_vc", bool_str(movie.wii_vc_emulation), bool_str(chosen.wii_vc_emulation != 0));
+    append("statusbar.sync_diff.cpu_cf", movie.cpu_cf, chosen.cpu_cf);
+    append("statusbar.sync_diff.rcp_lag_factor", movie.rcp_lag_factor,
+        chosen.rcp_lag_emulation ? chosen.rcp_lag_factor : 0.0);
+    return differences;
 }
 
 void refresh_icons()
@@ -73,6 +102,9 @@ void refresh_icons()
         const auto resource_id = i >= 13 ? 29000 + static_cast<int>(i) : 29001 + static_cast<int>(i);
         icons[i] = load_tinted_png_icon(g_main_ctx.hinst, resource_id, {width, height}, tint);
     }
+    sync_warning_icon =
+        load_tinted_png_icon(g_main_ctx.hinst, 29027, {width, height}, dark ? RGB(255, 205, 64) : RGB(165, 120, 0));
+    sync_mismatch_icon = load_tinted_png_icon(g_main_ctx.hinst, 29027, {width, height}, colors[2]);
     previous_background = background;
     previous_foreground = foreground;
     previous_width = width;
@@ -181,7 +213,7 @@ void refresh()
             g_config.statusbar_show_movie_vis ? "statusbar.movie.vis.tooltip" : "statusbar.movie.tooltip")),
         IOUtils::to_wide_string(I18n::get().get("statusbar.rerecords.tooltip"))};
 
-    std::array<BetterStatusbar::Part, 12> parts;
+    std::array<BetterStatusbar::Part, 13> parts;
     for (size_t i = 0; i < next.size(); ++i)
     {
         const auto part_index = i < 2 ? i : i + 5;
@@ -264,7 +296,31 @@ void refresh()
     cheats_tooltip += "\n\n" + shortcut(AppActions::CHEATS, "statusbar.shortcut.cheats");
     parts[5].tooltip = IOUtils::to_wide_string(cheats_tooltip);
     parts[5].on_click = [] { ActionManager::invoke(AppActions::CHEATS); };
-    BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), active ? 12 : 10),
+    size_t part_count = active ? 12 : 10;
+    if (core->vcr_has_sync_override())
+    {
+        if (const auto movie = core->vcr_get_sync_params())
+        {
+            const auto differences = format_sync_differences(*movie, g_config.core);
+            if (!differences.empty())
+            {
+                std::move_backward(parts.begin() + 1, parts.begin() + part_count, parts.begin() + part_count + 1);
+                const bool disabled = !g_config.core.vcr_adjust_settings_for_sync;
+                // The movie's settings stay in use until the ROM restarts.
+                const bool stopped = core->vcr_get_task() == Core::CoreVCRTask::Idle;
+                const auto tooltip_key = stopped    ? "statusbar.sync_leftover.tooltip"
+                                         : disabled ? "statusbar.sync_mismatch.tooltip"
+                                                    : "statusbar.sync_override.tooltip";
+                parts[1] = BetterStatusbar::Part{
+                    .tooltip = IOUtils::to_wide_string(I18n::get().format(tooltip_key, differences)),
+                    .icon = (!stopped && disabled) ? sync_mismatch_icon.get() : sync_warning_icon.get(),
+                    .reserve_icon = true,
+                    .padding = 5};
+                ++part_count;
+            }
+        }
+    }
+    BetterStatusbar::set_parts(statusbar_hwnd, std::span<const BetterStatusbar::Part>(parts.data(), part_count),
         g_config.statusbar_scale_down, g_config.statusbar_scale_up);
 }
 
@@ -323,6 +379,35 @@ void Statusbar::create()
     translations.add("statusbar.state.stopped", "Stopped", "en-us");
     translations.add("statusbar.state.stopped.tooltip", "The emulator is stopped.", "en-us");
     translations.add("statusbar.state.paused.tooltip", "Emulation is paused.", "en-us");
+    translations.add("statusbar.sync_override.tooltip",
+        "The emulator is operating with different settings to try to synchronize this movie.\n\n{}\n\n"
+        "After playback stops, it will return to your chosen settings the next time the ROM is reset or a movie is "
+        "started.\n\n"
+        "Continuing or branching the movie will assume the movie synchronizes and reset its sync flags to your "
+        "chosen settings. The ROM is restarted to apply them, and continues from the same frame.\n\n"
+        "You can configure this behavior in Settings > VCR > Adjust Settings for Sync.",
+        "en-us");
+    translations.add("statusbar.sync_leftover.tooltip",
+        "The emulator is still using the settings of the last movie.\n\n{}\n\n"
+        "Reset the ROM to return to your chosen settings.",
+        "en-us");
+    translations.add("statusbar.sync_mismatch.tooltip",
+        "Automatic settings adjustments are disabled. The movie needs different settings to synchronize, "
+        "so playback may desynchronize.\n\n{}\n\n"
+        "Continuing or branching the movie will assume the movie synchronizes and reset its sync flags to your "
+        "chosen settings.\n\n"
+        "To allow automatic adjustments, enable Settings > VCR > Adjust Settings for Sync.",
+        "en-us");
+    translations.add("statusbar.sync_diff.entry", "{}: {} in movie, {} in your settings.", "en-us");
+    translations.add("statusbar.sync_diff.enabled", "enabled", "en-us");
+    translations.add("statusbar.sync_diff.disabled", "disabled", "en-us");
+    translations.add("statusbar.sync_diff.accuracy_mode", "Accuracy mode", "en-us");
+    translations.add("statusbar.sync_diff.legacy", "Legacy", "en-us");
+    translations.add("statusbar.sync_diff.modern", "Modern", "en-us");
+    translations.add("statusbar.sync_diff.historical", "Historical", "en-us");
+    translations.add("statusbar.sync_diff.wii_vc", "WiiVC mode", "en-us");
+    translations.add("statusbar.sync_diff.cpu_cf", "CPU counter factor", "en-us");
+    translations.add("statusbar.sync_diff.rcp_lag_factor", "RCP lag factor", "en-us");
     translations.add("statusbar.shortcut.unassigned", "Unassigned", "en-us");
     translations.add("statusbar.shortcut.switch_mode", "Switch mode", "en-us");
     translations.add("statusbar.shortcut.save_slot", "Save slot", "en-us");

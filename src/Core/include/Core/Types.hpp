@@ -286,18 +286,12 @@ struct CoreCfg
     int32_t float_exception_emulation;
 
     /// <summary>
-    /// Whether the C_EQ_S instruction produces `(NaN == any) == false`.
-    /// The legacy behaviour is `(NaN == any) == true`, but this option is kept for backwards-compatibility.
+    /// The accuracy mode, which decides whether inaccuracies that older movies depend on are emulated.
+    /// <para/>
+    /// 0 - Legacy
+    /// 1 - Modern
     /// </summary>
-    int32_t c_eq_s_nan_accurate = 0;
-
-    /// <summary>
-    /// Whether RDP task completion is signalled after RSP task completion instead of at the same instant.
-    /// The RDP consumes the RSP's output, so on hardware it always finishes later. The legacy behaviour signals
-    /// both at once, which breaks games chaining several RSP tasks per frame, but it is kept as the default for
-    /// backwards-compatibility.
-    /// </summary>
-    int32_t accurate_rdp_completion = 0;
+    int32_t accuracy_mode = 0;
 
     /// <summary>
     /// Whether audio interrupts will be delayed
@@ -333,6 +327,9 @@ struct CoreCfg
     /// Whether VCR creates movie backups
     /// </summary>
     int32_t vcr_backups = 1;
+
+    /// Whether playback automatically adjusts settings to try to synchronize the movie.
+    int32_t vcr_adjust_settings_for_sync = 1;
 
     /// <summary>
     /// Whether movies are written using the new extended format.
@@ -603,15 +600,11 @@ union CoreVCRExtendedMovieFlags {
          */
         bool wii_vc : 1;
         /**
-         * Whether the movie was recorded with an accurate implementation of the `c.eq.s` instruction where `(NaN ==
-         * any) == false` instead of `(NaN == any) == true` (legacy behavior).
+         * Whether the movie was recorded with the modern accuracy mode. Only valid if the extended version is at least
+         * 5. Older versions store the accuracy of `c.eq.s` in this bit.
          */
-        bool c_eq_s_accurate : 1;
-        /**
-         * Whether the movie was recorded with RDP task completion signalled after RSP task completion, instead of
-         * both being signalled at the same instant (legacy behavior).
-         */
-        bool accurate_rdp_completion : 1;
+        bool modern : 1;
+        bool unused_2 : 1;
         bool unused_3 : 1;
         bool unused_4 : 1;
         bool unused_5 : 1;
@@ -702,7 +695,7 @@ typedef struct CoreVCRMovieHeader
     /**
      * The extended format version. Old movies have it set to <c>0</c>.
      */
-    uint8_t extended_version = 4;
+    uint8_t extended_version = 5;
 
     /**
      * The extended movie flags. Only valid if <c>extended_version != 0</c>.
@@ -852,6 +845,36 @@ struct CoreVCRGeneratedFileInfo
      * \brief The path of the generated cheat file. Can be empty.
      */
     std::filesystem::path cht_path;
+};
+
+/**
+ * \brief Represents the synchronization parameters for a movie.
+ */
+struct CoreVCRSyncParams
+{
+    bool wii_vc_emulation{};
+
+    /**
+     * \brief Whether the C_EQ_S instruction produces `(NaN == any) == false`.
+     * The legacy behaviour is `(NaN == any) == true`.
+     */
+    bool c_eq_s_nan_accurate{};
+
+    /**
+     * \brief Whether RDP task completion is signalled after RSP task completion instead of at the same instant.
+     * The RDP consumes the RSP's output, so on hardware it always finishes later. The legacy behaviour signals both at
+     * once, which breaks games chaining several RSP tasks per frame.
+     */
+    bool accurate_rdp_completion{};
+
+    double cpu_cf = 1.0;
+
+    /**
+     * \brief The factor by which RCP lag is multiplied, or 0 if it isn't emulated.
+     */
+    double rcp_lag_factor = 0.0;
+
+    bool operator==(const CoreVCRSyncParams &) const = default;
 };
 
 #pragma endregion

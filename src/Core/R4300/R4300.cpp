@@ -85,9 +85,15 @@ struct R4300Internal
 R4300Internal g_r4300i;
 } // namespace
 
+CoreVCRSyncParams get_sync_config()
+{
+    const auto &active = VCR::g_state.active_sync_config;
+    return active ? *active : VCR::extract_sync_params(*g_params->cfg);
+}
+
 bool is_ceqs_accurate()
 {
-    return g_params->cfg->c_eq_s_nan_accurate != 0;
+    return get_sync_config().c_eq_s_nan_accurate;
 }
 
 static std::filesystem::path get_save_path(const std::string_view extension)
@@ -852,6 +858,8 @@ void emu_thread(std::stop_token stop_token)
         g_state.dynacore = core_type == 2 ? 2 : 0;
 #endif
 
+        VCR::apply_sync_config();
+
         g_params->callbacks.emu_launched_changed(true);
         g_params->callbacks.emu_starting_changed(false);
         g_params->callbacks.reset();
@@ -868,6 +876,7 @@ void emu_thread(std::stop_token stop_token)
 
         if (!g_r4300i.emu_resetting)
         {
+            VCR::clear_active_sync_config();
             g_params->callbacks.emu_launched_changed(false);
         }
         {

@@ -7,7 +7,9 @@
 #include "VCR.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,6 +21,7 @@
 #include <initializer_list>
 #include <ios>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -29,6 +32,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <utility>
 
 #ifdef _WIN32
 #include <cstring>
@@ -64,6 +68,10 @@ constexpr auto cht_extensions = {".cht"sv};
 
 VCRState g_state{};
 std::mutex g_mutex{};
+static std::atomic_bool sync_override_needed{};
+static std::mutex sync_params_mtx{};
+static std::optional<CoreVCRSyncParams> cached_sync_params{};
+static std::optional<CoreVCRSyncParams> last_movie_sync_params{};
 
 class anti_lock
 {
@@ -75,6 +83,179 @@ class anti_lock
 
 bool is_task_recording(CoreVCRTask task);
 static CoreResult stop_all_impl(bool notify_task_change);
+
+static void publish_sync_params(const std::optional<CoreVCRSyncParams> &params)
+{
+    if (last_movie_sync_params == params) return;
+    last_movie_sync_params = params;
+    std::scoped_lock lock(sync_params_mtx);
+    cached_sync_params = params;
+}
+
+static void refresh_sync_override_status()
+{
+    // The settings of a movie stay active after it has been stopped, until the ROM restarts.
+    const auto &movie = g_state.sync_config ? g_state.sync_config : g_state.active_sync_config;
+    if (!movie)
+    {
+        sync_override_needed.store(false, std::memory_order_relaxed);
+        publish_sync_params(std::nullopt);
+        return;
+    }
+
+    publish_sync_params(movie);
+    sync_override_needed.store(has_sync_difference(*movie, *g_params->cfg), std::memory_order_relaxed);
+}
+
+static void set_sync_config(const CoreVCRSyncParams &params)
+{
+    g_state.sync_config = params;
+    refresh_sync_override_status();
+}
+
+void apply_sync_config()
+{
+    std::unique_lock lock(g_mutex);
+    if (g_params->cfg->vcr_adjust_settings_for_sync)
+        g_state.active_sync_config = g_state.sync_config;
+    else
+        g_state.active_sync_config.reset();
+    refresh_sync_override_status();
+}
+
+void clear_active_sync_config()
+{
+    std::unique_lock lock(g_mutex);
+    g_state.active_sync_config.reset();
+    refresh_sync_override_status();
+}
+
+bool needs_sync_restart()
+{
+    const bool adjust = g_state.sync_config && g_params->cfg->vcr_adjust_settings_for_sync;
+    const auto wanted = adjust ? *g_state.sync_config : extract_sync_params(*g_params->cfg);
+    return wanted != R4300::get_sync_config();
+}
+
+// Ends a restart unless a newer one has replaced it. Returns whether it was the current one.
+static bool end_sync_restart(size_t id)
+{
+    if (g_state.sync_restart_id != id) return false;
+    g_state.sync_restarting = false;
+    return true;
+}
+
+// Restarts the ROM with the sync settings that are wanted now, and then loads a savestate with the given function.
+// Polls are ignored until then, since they don't belong to the movie. Has to be called with the lock held, and only
+// while a savestate that the movie can continue from exists.
+static void restart_rom_for_sync(std::function<void(const CoreSTCallback &callback)> load, CoreSTCallback on_loaded)
+{
+    const auto id = ++g_state.sync_restart_id;
+    g_state.sync_restarting = true;
+    g_params->log_info("[VCR] Restarting the ROM to apply other sync settings...");
+
+    g_params->submit_task([=] {
+        CoreResult result;
+        {
+            std::lock_guard emu_lock(R4300::g_state.emu_mutex);
+            {
+                std::unique_lock lock(g_mutex);
+                if (g_state.sync_restart_id != id) return;
+            }
+            const bool was_paused = R4300::get_paused();
+            result = R4300::reset_rom_impl(false, false, true);
+            // Pauses at the first poll, where the savestate gets loaded.
+            if (result == CoreResult::Res_Ok && was_paused) R4300::pause_emu();
+        }
+
+        if (result != CoreResult::Res_Ok)
+        {
+            std::unique_lock lock(g_mutex);
+            if (!end_sync_restart(id)) return;
+            anti_lock bypass;
+            g_ctx.vcr_stop_all();
+            g_params->show_dialog({TextKey::vcr_sync_restart_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+            return;
+        }
+
+        {
+            std::unique_lock lock(g_mutex);
+            // The state still gets restored if the movie has been stopped, but not if another one has started since.
+            if (g_state.sync_restart_id != id && g_state.task != CoreVCRTask::Idle) return;
+        }
+        load([=](const CoreSTCallbackInfo &info, const std::vector<uint8_t> &buffer) {
+            {
+                std::unique_lock lock(g_mutex);
+                if (!end_sync_restart(id)) return;
+            }
+            on_loaded(info, buffer);
+        });
+    });
+}
+
+// Applies the wanted sync settings to a movie that's already running, and continues from the same point.
+static void request_sync_restart()
+{
+    if (!R4300::g_state.core_executing || !needs_sync_restart()) return;
+
+    const auto id = ++g_state.sync_restart_id;
+    const auto on_error = [] {
+        g_ctx.vcr_stop_all();
+        g_params->show_dialog({TextKey::vcr_sync_apply_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+    };
+
+    // NOTE: This can be called while a savestate is being loaded, so it has to happen on another thread.
+    g_params->submit_task([=] {
+        Savestates::do_memory_save_move({}, false, [=](const CoreResult result, std::vector<uint8_t> &&buffer) {
+            std::unique_lock lock(g_mutex);
+            if (g_state.sync_restart_id != id) return;
+            if (result != CoreResult::Res_Ok)
+            {
+                anti_lock bypass;
+                on_error();
+                return;
+            }
+
+            const auto state = std::make_shared<std::vector<uint8_t>>(std::move(buffer));
+            restart_rom_for_sync(
+                [state](
+                    const CoreSTCallback &callback) { g_ctx.st_do_memory(*state, CoreSTJob::Load, callback, true); },
+                [on_error](const CoreSTCallbackInfo &info, auto &&...) {
+                    if (info.result != CoreResult::Res_Ok) on_error();
+                });
+        });
+    });
+}
+
+// Writes the user's sync settings into the extended section of a movie.
+static void store_user_sync_settings(CoreVCRMovieHeader &hdr)
+{
+    const auto params = extract_sync_params(*g_params->cfg);
+    hdr.extended_flags.data = 0;
+    hdr.extended_flags.wii_vc = params.wii_vc_emulation;
+    hdr.extended_flags.modern = g_params->cfg->accuracy_mode != 0;
+    hdr.extended_data.cpu_cf = params.cpu_cf;
+    hdr.extended_data.rcp_lag_factor = params.rcp_lag_factor;
+    hdr.extended_data.unused_3 = 0;
+}
+
+// Marks a movie as recorded with the user's sync settings. Returns false if its format is from a newer version. The
+// settings have to be applied with apply_user_sync_settings() once the movie is the current one.
+static bool upgrade_accuracy_format(CoreVCRMovieHeader &hdr)
+{
+    const auto current_version = CoreVCRMovieHeader{}.extended_version;
+    if (hdr.extended_version > current_version) return false;
+
+    hdr.extended_version = current_version;
+    store_user_sync_settings(hdr);
+    return true;
+}
+
+static void apply_user_sync_settings()
+{
+    set_sync_config(extract_sync_params(*g_params->cfg));
+    request_sync_restart();
+}
 
 bool write_movie_impl(const CoreVCRMovieHeader *hdr, const std::vector<CoreButtons> &inputs, std::ofstream &out)
 {
@@ -475,7 +656,9 @@ CoreResult unfreeze(const freeze_info &freeze)
 
     // When unfreezing during a seek while recording, we don't want to overwrite the input buffer.
     // Instead, we'll just update the current sample.
-    if (g_state.task == CoreVCRTask::Recording && g_state.seek_to_frame.has_value())
+    // The same goes for returning to a recording after the ROM has been restarted, which isn't a rerecord either.
+    if ((g_state.task == CoreVCRTask::Recording && g_state.seek_to_frame.has_value()) ||
+        (g_state.sync_restarting && is_task_recording(g_state.task)))
     {
         goto finish;
     }
@@ -491,6 +674,7 @@ CoreResult unfreeze(const freeze_info &freeze)
         // here, we are going to take the input data from the savestate
         // and make it the input data for the current movie, then continue
         // writing new input data at the currentFrame pointer
+        if (upgrade_accuracy_format(g_state.hdr)) apply_user_sync_settings();
         g_state.task = CoreVCRTask::Recording;
 
         // update header with new ROM info
@@ -949,12 +1133,22 @@ void on_controller_poll(int32_t index, CoreButtons *input)
 {
     std::unique_lock lock(g_mutex);
 
+    // The user's settings can also change while a movie is running.
+    refresh_sync_override_status();
+
     // NOTE: When we call reset_rom from another thread, we only request a reset to happen in the future.
     // Until the reset, the emu thread keeps running and potentially generating many frames.
     // Those frames are invalid to us, because from the movie's perspective, it should be instantaneous.
     if (g_state.reset_pending)
     {
         g_params->log_info("[VCR] Skipping pre-reset frame");
+        return;
+    }
+
+    // The same goes for frames until the savestate gets loaded after restarting the ROM.
+    if (g_state.sync_restarting)
+    {
+        g_params->log_info("[VCR] Skipping frame before the restarted ROM returns to its previous state");
         return;
     }
 
@@ -1088,13 +1282,9 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
     g_state.hdr.version = latest_movie_version;
 
     g_state.hdr.extended_version = default_hdr.extended_version;
-    g_state.hdr.extended_flags.wii_vc = g_params->cfg->wii_vc_emulation;
-    g_state.hdr.extended_flags.c_eq_s_accurate = R4300::is_ceqs_accurate();
-    g_state.hdr.extended_flags.accurate_rdp_completion = g_params->cfg->accurate_rdp_completion;
-
     g_state.hdr.extended_data = default_hdr.extended_data;
-    g_state.hdr.extended_data.cpu_cf = g_params->cfg->cpu_cf;
-    g_state.hdr.extended_data.rcp_lag_factor = g_params->cfg->rcp_lag_emulation ? g_params->cfg->rcp_lag_factor : 0.0;
+    // The ROM can still be using the settings of a previous movie, but will be restarted with the user's.
+    store_user_sync_settings(g_state.hdr);
 
     g_state.hdr.uid = (uint32_t)time(nullptr);
     g_state.hdr.length_vis = 0;
@@ -1150,8 +1340,11 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
             g_params->log_info("[VCR] Saving state...");
             g_ctx.st_do_file(
                 file_info.st_path, CoreSTJob::Save,
-                [](const CoreSTCallbackInfo &info, auto &&...) {
+                [st_path = file_info.st_path](const CoreSTCallbackInfo &info, auto &&...) {
                     std::unique_lock lock(g_mutex);
+
+                    // The recording might have been stopped already.
+                    if (g_state.task != CoreVCRTask::StartRecordingFromSnapshot) return;
 
                     if (info.result != CoreResult::Res_Ok)
                     {
@@ -1159,6 +1352,31 @@ CoreResult start_record(std::filesystem::path path, uint16_t flags, std::string 
                         g_ctx.vcr_stop_all();
                         g_params->show_dialog(
                             {TextKey::vcr_record_save_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+                        return;
+                    }
+
+                    if (needs_sync_restart())
+                    {
+                        restart_rom_for_sync(
+                            [st_path](const CoreSTCallback &callback) {
+                                g_ctx.st_do_file(st_path, CoreSTJob::Load, callback, true);
+                            },
+                            [](const CoreSTCallbackInfo &info, auto &&...) {
+                                if (info.result != CoreResult::Res_Ok)
+                                {
+                                    g_ctx.vcr_stop_all();
+                                    g_params->show_dialog({TextKey::vcr_record_load_state_failed}, {TextKey::title_vcr},
+                                        CoreMessageTone::Error);
+                                    return;
+                                }
+
+                                {
+                                    std::unique_lock lock(g_mutex);
+                                    g_params->log_info("[VCR] Starting recording from snapshot...");
+                                    g_state.task = CoreVCRTask::Recording;
+                                }
+                                g_params->callbacks.task_changed(CoreVCRTask::Recording);
+                            });
                         return;
                     }
 
@@ -1184,11 +1402,15 @@ CoreResult continue_recording()
         return CoreResult::VCR_NeedsPlayback;
     }
 
+    // The ROM hasn't returned to the movie's state yet.
+    if (g_state.sync_restarting) return CoreResult::VCR_NeedsPlayback;
+
     if (g_params->cfg->vcr_backups)
     {
         write_backup_impl();
     }
 
+    if (upgrade_accuracy_format(g_state.hdr)) apply_user_sync_settings();
     g_state.task = CoreVCRTask::Recording;
     g_state.inputs.resize(g_state.current_sample);
     g_state.hdr.length_samples = g_state.inputs.size();
@@ -1304,10 +1526,11 @@ CoreResult branch_movie()
 {
     std::unique_lock lock(g_mutex);
 
-    // There's no current sample to branch from while a movie is starting or a seek savestate is being loaded.
+    // There's no current sample to branch from while a movie is starting, a seek savestate is being loaded, or the ROM
+    // is restarting to apply other sync settings.
     const auto can_branch = [] {
         return (g_state.task == CoreVCRTask::Playback || g_state.task == CoreVCRTask::Recording) &&
-               !g_state.seek_savestate_loading;
+               !g_state.seek_savestate_loading && !g_state.sync_restarting;
     };
 
     if (!can_branch()) return CoreResult::VCR_NeedsPlaybackOrRecording;
@@ -1329,7 +1552,12 @@ CoreResult branch_movie()
     auto header = g_state.hdr;
     header.length_samples = inputs.size();
     header.length_vis = g_state.current_vi;
-    if (!was_recording) set_rom_info(&header);
+    bool uses_user_settings = false;
+    if (!was_recording)
+    {
+        set_rom_info(&header);
+        uses_user_settings = upgrade_accuracy_format(header);
+    }
 
     // The original keeps everything that has been recorded so far.
     if (was_recording && !write_movie())
@@ -1351,6 +1579,7 @@ CoreResult branch_movie()
     g_state.inputs = std::move(inputs);
     g_state.hdr = header;
     g_state.task = CoreVCRTask::Recording;
+    if (uses_user_settings) apply_user_sync_settings();
 
     std::queue<std::function<void()>> post_unlock_callbacks{};
     invalidate_seek_savestates(static_cast<size_t>(g_state.current_sample) + 1, post_unlock_callbacks);
@@ -1505,46 +1734,11 @@ static void show_extended_format_warnings(const CoreVCRMovieHeader &header)
         return;
     }
 
-    const auto warnings = get_sync_warnings(*sync_data);
-
     // Suspicious! Someone shoved data where it didn't belong...
     if (header.extended_version == 0 && header.extended_flags.data != 0)
     {
         g_params->show_notification(NotificationId::vcr_unexpected_extended_flags,
             {TextKey::vcr_old_extended_data_warning}, {TextKey::title_vcr}, CoreMessageTone::Warn);
-    }
-
-    if (!warnings.empty())
-    {
-        std::vector<LocalizedTextArg> warning_args;
-        for (const auto &w : warnings)
-        {
-            warning_args.emplace_back(w);
-        }
-        std::string_view warning_key = TextKey::vcr_sync_settings_mismatch_1;
-        switch (warning_args.size())
-        {
-        case 1:
-            break;
-        case 2:
-            warning_key = TextKey::vcr_sync_settings_mismatch_2;
-            break;
-        case 3:
-            warning_key = TextKey::vcr_sync_settings_mismatch_3;
-            break;
-        case 4:
-            warning_key = TextKey::vcr_sync_settings_mismatch_4;
-            break;
-        case 5:
-            warning_key = TextKey::vcr_sync_settings_mismatch_5;
-            break;
-        default:
-            assert(false && "Unexpected number of VCR sync warnings");
-            break;
-        }
-        const auto warning = LocalizedText{warning_key, std::move(warning_args)};
-        g_params->show_notification(
-            NotificationId::vcr_sync_settings_mismatch, warning, {TextKey::title_vcr}, CoreMessageTone::Warn);
     }
 }
 
@@ -1616,7 +1810,7 @@ std::optional<SyncData> get_sync_data_from_header(const CoreVCRMovieHeader &head
         };
     case 1:
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
             .c_eq_s_accurate = false,
             .accurate_rdp_completion = false,
             .cpu_cf = 1.0,
@@ -1624,73 +1818,57 @@ std::optional<SyncData> get_sync_data_from_header(const CoreVCRMovieHeader &head
         };
     case 2:
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.c_eq_s_accurate),
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
+            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.data & 0x02),
             .accurate_rdp_completion = false,
             .cpu_cf = 1.0,
             .rcp_lag_factor = 0.0,
         };
     case 3:
         return SyncData{
-            .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.c_eq_s_accurate),
-            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.accurate_rdp_completion),
+            .wii_vc = static_cast<bool>(header.extended_flags.data & 0x01),
+            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.data & 0x02),
+            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.data & 0x04),
             .cpu_cf = 1.0,
             .rcp_lag_factor = 0.0,
         };
     case 4:
+    case 5: {
+        const double cpu_cf = header.extended_data.cpu_cf;
+        const double rcp_lag_factor = header.extended_data.rcp_lag_factor;
+        // Factors that no recording can have would freeze the game.
+        const bool valid =
+            std::isfinite(cpu_cf) && cpu_cf > 0.0 && std::isfinite(rcp_lag_factor) && rcp_lag_factor >= 0.0;
+        // Version 5 replaced the two accuracy flags with the mode, which is stored where the c.eq.s flag was.
+        const bool modern = header.extended_flags.modern;
         return SyncData{
             .wii_vc = static_cast<bool>(header.extended_flags.wii_vc),
-            .c_eq_s_accurate = static_cast<bool>(header.extended_flags.c_eq_s_accurate),
-            .accurate_rdp_completion = static_cast<bool>(header.extended_flags.accurate_rdp_completion),
-            .cpu_cf = header.extended_data.cpu_cf,
-            .rcp_lag_factor = header.extended_data.rcp_lag_factor,
+            .c_eq_s_accurate = modern,
+            .accurate_rdp_completion =
+                header.extended_version == 4 ? static_cast<bool>(header.extended_flags.data & 0x04) : modern,
+            .cpu_cf = valid ? cpu_cf : 1.0,
+            .rcp_lag_factor = valid ? rcp_lag_factor : 0.0,
         };
+    }
     default:
         return std::nullopt;
     }
 }
 
-std::vector<LocalizedText> get_sync_warnings(const SyncData &sync_data)
+CoreVCRSyncParams extract_sync_params(const CoreCfg &cfg)
 {
-    std::vector<LocalizedText> warnings;
-
-    const auto append_warning_bool = [&](std::string_view name_key, std::optional<bool> value, bool expected) {
-        if (!value.has_value())
-        {
-            warnings.push_back(LocalizedText{TextKey::vcr_sync_bool_not_specified, {LocalizedText{name_key}}});
-            return;
-        }
-
-        if (*value == expected) return;
-
-        warnings.push_back(LocalizedText{TextKey::vcr_sync_bool_mismatch,
-            {LocalizedText{name_key}, LocalizedText{*value ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled},
-                LocalizedText{expected ? TextKey::vcr_sync_enabled : TextKey::vcr_sync_disabled}}});
+    return {
+        .wii_vc_emulation = cfg.wii_vc_emulation != 0,
+        .c_eq_s_nan_accurate = cfg.accuracy_mode != 0,
+        .accurate_rdp_completion = cfg.accuracy_mode != 0,
+        .cpu_cf = cfg.cpu_cf,
+        .rcp_lag_factor = cfg.rcp_lag_emulation ? cfg.rcp_lag_factor : 0.0,
     };
+}
 
-    const auto append_warning_double = [&](std::string_view name_key, std::optional<double> value, double expected) {
-        if (!value.has_value())
-        {
-            warnings.push_back(LocalizedText{TextKey::vcr_sync_value_not_specified, {LocalizedText{name_key}}});
-            return;
-        }
-
-        if (*value == expected) return;
-
-        warnings.push_back(LocalizedText{TextKey::vcr_sync_value_mismatch,
-            {LocalizedText{name_key}, std::format("{}", *value), std::format("{}", expected)}});
-    };
-
-    append_warning_bool(TextKey::vcr_sync_wii_vc_mode, sync_data.wii_vc, g_params->cfg->wii_vc_emulation);
-    append_warning_bool(TextKey::vcr_sync_ceqs_correctness, sync_data.c_eq_s_accurate, R4300::is_ceqs_accurate());
-    append_warning_bool(TextKey::vcr_sync_rdp_completion_accuracy, sync_data.accurate_rdp_completion,
-        g_params->cfg->accurate_rdp_completion);
-    append_warning_double(TextKey::vcr_sync_cpu_counter_factor, sync_data.cpu_cf, g_params->cfg->cpu_cf);
-    append_warning_double(TextKey::vcr_sync_rcp_lag_factor, sync_data.rcp_lag_factor,
-        g_params->cfg->rcp_lag_emulation ? g_params->cfg->rcp_lag_factor : 0.0);
-
-    return warnings;
+bool has_sync_difference(const CoreVCRSyncParams &movie, const CoreCfg &chosen)
+{
+    return movie != extract_sync_params(chosen);
 }
 
 CoreResult start_playback(std::filesystem::path path)
@@ -1774,6 +1952,7 @@ CoreResult start_playback(std::filesystem::path path)
         if (Cheats::read_from_file(cht_path, cheats))
         {
             Cheats::layer_push(cheats);
+            g_state.owns_cheat_layer = true;
         }
         else
         {
@@ -1784,6 +1963,18 @@ CoreResult start_playback(std::filesystem::path path)
     {
         // Push a fake empty layer to ensure that the potentially active cheats are overriden by nothing
         Cheats::layer_push({});
+        g_state.owns_cheat_layer = true;
+    }
+
+    if (const auto sync = get_sync_data_from_header(header))
+    {
+        auto params = extract_sync_params(*g_params->cfg);
+        params.wii_vc_emulation = sync->wii_vc.value_or(params.wii_vc_emulation);
+        params.c_eq_s_nan_accurate = sync->c_eq_s_accurate.value_or(params.c_eq_s_nan_accurate);
+        params.accurate_rdp_completion = sync->accurate_rdp_completion.value_or(params.accurate_rdp_completion);
+        params.cpu_cf = sync->cpu_cf.value_or(params.cpu_cf);
+        params.rcp_lag_factor = sync->rcp_lag_factor.value_or(params.rcp_lag_factor);
+        set_sync_config(params);
     }
 
     g_state.current_sample = 0;
@@ -1798,33 +1989,37 @@ CoreResult start_playback(std::filesystem::path path)
 
         g_state.task = CoreVCRTask::StartPlaybackFromSnapshot;
 
-        g_params->submit_task([=] {
-            g_ctx.st_do_file(
-                st_path, CoreSTJob::Load,
-                [](const CoreSTCallbackInfo &info, auto &&...) {
-                    std::unique_lock lock(g_mutex);
+        const auto load = [st_path](const CoreSTCallback &callback) {
+            g_ctx.st_do_file(st_path, CoreSTJob::Load, callback, true);
+        };
+        const auto on_loaded = [](const CoreSTCallbackInfo &info, auto &&...) {
+            std::unique_lock lock(g_mutex);
 
-                    if (info.result != CoreResult::Res_Ok)
-                    {
-                        anti_lock bypass;
-                        g_ctx.vcr_stop_all();
-                        g_params->show_dialog(
-                            {TextKey::vcr_playback_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
-                        return;
-                    }
+            if (info.result != CoreResult::Res_Ok)
+            {
+                anti_lock bypass;
+                g_ctx.vcr_stop_all();
+                g_params->show_dialog(
+                    {TextKey::vcr_playback_load_state_failed}, {TextKey::title_vcr}, CoreMessageTone::Error);
+                return;
+            }
 
-                    g_params->log_info("[VCR] Starting playback from snapshot...");
-                    g_state.task = CoreVCRTask::Playback;
+            g_params->log_info("[VCR] Starting playback from snapshot...");
+            g_state.task = CoreVCRTask::Playback;
 
-                    {
-                        anti_lock bypass;
-                        g_params->callbacks.task_changed(g_state.task);
-                        g_params->callbacks.current_sample_changed(g_state.current_sample);
-                        g_params->callbacks.rerecords_changed(get_rerecord_count());
-                    }
-                },
-                true);
-        });
+            {
+                anti_lock bypass;
+                g_params->callbacks.task_changed(g_state.task);
+                g_params->callbacks.current_sample_changed(g_state.current_sample);
+                g_params->callbacks.rerecords_changed(get_rerecord_count());
+            }
+        };
+
+        // Starting from reset restarts the ROM anyway.
+        if (needs_sync_restart())
+            restart_rom_for_sync(load, on_loaded);
+        else
+            g_params->submit_task([=] { load(on_loaded); });
     }
     else
     {
@@ -2168,6 +2363,10 @@ static CoreResult stop_all_impl(const bool notify_task_change)
     std::unique_lock lock(g_mutex);
     std::queue<std::function<void()>> post_unlock_callbacks{};
 
+    // Closing the ROM drops its savestate jobs, so nothing else would end the restart.
+    ++g_state.sync_restart_id;
+    g_state.sync_restarting = false;
+
     const bool is_recording = g_state.task == CoreVCRTask::StartRecordingFromReset ||
                               g_state.task == CoreVCRTask::StartRecordingFromSnapshot ||
                               g_state.task == CoreVCRTask::Recording;
@@ -2180,10 +2379,16 @@ static CoreResult stop_all_impl(const bool notify_task_change)
         return CoreResult::Res_Ok;
     }
 
-    clear_seek_savestates(post_unlock_callbacks);
-
     // Recordings can have a cheat layer too if they were continued from playback.
-    Cheats::layer_pop();
+    if (std::exchange(g_state.owns_cheat_layer, false)) Cheats::layer_pop();
+
+    if (g_state.sync_config)
+    {
+        g_state.sync_config.reset();
+        refresh_sync_override_status();
+    }
+
+    clear_seek_savestates(post_unlock_callbacks);
 
     if (is_recording || is_playback)
     {
@@ -2208,6 +2413,9 @@ static CoreResult stop_all_impl(const bool notify_task_change)
             current_path.replace_extension(".st");
             std::filesystem::remove(current_path);
         }
+
+        // Nothing has been written besides the savestate.
+        if (g_state.task == CoreVCRTask::StartRecordingFromSnapshot) g_state.task = CoreVCRTask::Idle;
 
         if (g_state.task == CoreVCRTask::Recording)
         {
@@ -2259,6 +2467,17 @@ std::filesystem::path get_path()
 CoreVCRTask get_task()
 {
     return g_state.task;
+}
+
+bool has_sync_override()
+{
+    return sync_override_needed.load(std::memory_order_relaxed);
+}
+
+std::optional<CoreVCRSyncParams> get_sync_params()
+{
+    std::scoped_lock lock(sync_params_mtx);
+    return cached_sync_params;
 }
 
 uint32_t get_length_samples()

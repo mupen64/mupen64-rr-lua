@@ -5,6 +5,7 @@
  */
 
 import QtCore
+import QtQml
 
 Settings {
     category: "core"
@@ -25,11 +26,21 @@ Settings {
     // Win32 "debug" -> CoreCfg
     property bool audioDelayEnabled: true
     property bool compiledJumpEnabled: true
-    property bool ceqsNaNAccurate: true
-    property bool accurateRDPCompletion: true
+    // 0 - Legacy, 1 - Modern
+    property int accuracyMode: 1
+
+    // Older configs had separate options instead of the accuracy mode.
+    Component.onCompleted: {
+        if (value("accuracyMode") !== undefined)
+            return;
+        const isOff = key => String(value(key, true)) === "false";
+        if (isOff("ceqsNaNAccurate") && isOff("accurateRDPCompletion"))
+            accuracyMode = 0;
+    }
 
     // Win32 "vcr" -> CoreCfg
     property bool vcrBackups: true
+    property bool vcrAdjustSettingsForSync: true
     property bool vcrWriteExtendedFormat: true
 
     // Win32 "vcr" (frontend only)

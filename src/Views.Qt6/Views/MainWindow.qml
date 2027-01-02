@@ -139,9 +139,9 @@ ApplicationWindow {
         options.stLZ4: settingsCore.stLZ4
         options.audioDelayEnabled: settingsCore.audioDelayEnabled
         options.compiledJumpEnabled: settingsCore.compiledJumpEnabled
-        options.ceqsNaNAccurate: settingsCore.ceqsNaNAccurate
-        options.accurateRDPCompletion: settingsCore.accurateRDPCompletion
+        options.accuracyMode: settingsCore.accuracyMode
         options.vcrBackups: settingsCore.vcrBackups
+        options.vcrAdjustSettingsForSync: settingsCore.vcrAdjustSettingsForSync
         options.vcrWriteExtendedFormat: settingsCore.vcrWriteExtendedFormat
 
         // Config paths
@@ -215,6 +215,8 @@ ApplicationWindow {
 
     ConfigWindow {
         id: winConfig
+        emulationRunning: core.launched
+        movieActive: core.vcrTask !== VCRTask.Idle
         actions: appActions
         settingsCore: settingsCore
         settingsPaths: settingsPaths
