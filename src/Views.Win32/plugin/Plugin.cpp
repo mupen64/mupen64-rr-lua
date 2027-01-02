@@ -436,9 +436,18 @@ void PluginUtil::stop_plugins()
     g_plugin_funcs.rsp_close_dll();
 }
 
+bool PluginUtil::is_loaded(const std::filesystem::path &path)
+{
+    for (const auto &plugin : {video_plugin.get(), audio_plugin.get(), input_plugin.get(), rsp_plugin.get()})
+    {
+        if (plugin && plugin->path() == path) return true;
+    }
+    return false;
+}
+
 void PluginUtil::shutdown_plugins()
 {
-    for (const auto &plugin : {video_plugin, audio_plugin, input_plugin, rsp_plugin})
+    for (const auto &plugin : {video_plugin.get(), audio_plugin.get(), input_plugin.get(), rsp_plugin.get()})
     {
         if (plugin) plugin->shutdown();
     }

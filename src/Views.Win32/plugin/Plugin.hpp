@@ -214,6 +214,11 @@ void start_plugins();
 void stop_plugins();
 
 /**
+ * \brief Gets whether the plugin at the given path is currently loaded.
+ */
+bool is_loaded(const std::filesystem::path &path);
+
+/**
  * \brief Shuts down the currently loaded plugins before they get unloaded.
  */
 void shutdown_plugins();

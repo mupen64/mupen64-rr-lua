@@ -237,7 +237,9 @@ void M64RRPlugin::config(HWND hwnd)
             std::format("'{}' has no configuration.", this->name()), "Plugin", Core::CoreMessageTone::Error, hwnd);
     }
 
-    if (newly_initiated) shutdown();
+    // A loaded DLL shares its state with this instance, so shutting down here would shut the loaded plugin down too.
+    // Built-in plugins count their initiations instead.
+    if (newly_initiated && (m_builtin || !PluginUtil::is_loaded(m_path))) shutdown();
 }
 
 void M64RRPlugin::shutdown()
