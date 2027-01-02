@@ -19,6 +19,17 @@ extern "C"
 #include <Common.Views/Resampler.hpp>
 #include <windows.h>
 
+/**
+ * The named pipe which the NUT stream is sent to FFmpeg through.
+ */
+struct FFmpegPipe
+{
+    HANDLE pipe;
+    HANDLE event;
+    HANDLE process;
+    std::filesystem::path output;
+};
+
 class WinFFmpegEncoder : public Encoder
 {
   public:
@@ -29,16 +40,19 @@ class WinFFmpegEncoder : public Encoder
     std::string get_desired_extension() const override;
 
   private:
+    std::optional<std::string> add_streams(AVFormatContext *ctx);
+    std::optional<std::string> check_ffmpeg();
+    std::optional<std::string> write_probe_input(const std::filesystem::path &path);
+    std::optional<std::string> open_muxer();
+    void free_muxer();
+    void close_pipe();
+    bool wait_for_ffmpeg(DWORD stall_timeout_ms);
     bool write_av_packet(int stream_index, const uint8_t *data, int size, int64_t pts, int64_t duration);
 
     Params m_params{};
     Resampler m_resampler;
 
-    STARTUPINFO m_si{};
-    PROCESS_INFORMATION m_pi{};
-
-    HANDLE m_pipe{};
-    HANDLE m_pipe_write_event{};
+    FFmpegPipe m_io{};
 
     AVFormatContext *m_fmt_ctx{};
     AVIOContext *m_avio_ctx{};
