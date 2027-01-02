@@ -672,25 +672,6 @@ void TextureCache_ActivateTexture(u32 t, CachedTexture *texture)
     glActiveTexture(GL_TEXTURE0 + t);
     glBindTexture(GL_TEXTURE_2D, texture->glName);
 
-    GLint filter;
-    if (OGL.smoothing == 0)
-    {
-        if (render_dp.otherMode.textureFilter == G_TF_BILERP || render_dp.otherMode.textureFilter == G_TF_AVERAGE)
-            filter = GL_LINEAR;
-        else
-            filter = GL_NEAREST;
-    }
-    else if (OGL.smoothing == 1)
-        filter = GL_LINEAR;
-    else
-        filter = GL_NEAREST;
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texture->clampS ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, texture->clampT ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-
     texture->lastDList = renderer.list_number;
 
     TextureCache_MoveToTop(texture);
@@ -704,19 +685,17 @@ void TextureCache_ActivateDummy(u32 t)
 
     glBindTexture(GL_TEXTURE_2D, cache.dummy->glName);
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    cache.current[t] = cache.dummy;
 }
 
-void TextureCache_UpdateBackground()
+static void TextureCache_UpdateBackground(u32 t)
 {
     u32 numBytes = render_sp.bgImage.width * render_sp.bgImage.height << render_sp.bgImage.size >> 1;
     u32 crc;
 
     if (renderer.background.size() != numBytes || !numBytes)
     {
-        TextureCache_ActivateDummy(0);
-        cache.current[0] = cache.dummy;
+        TextureCache_ActivateDummy(t);
         return;
     }
     crc = CRC_Calculate(0xFFFFFFFF, renderer.background.data(), numBytes);
@@ -737,7 +716,7 @@ void TextureCache_UpdateBackground()
             (current->height == render_sp.bgImage.height) && (current->format == render_sp.bgImage.format) &&
             (current->size == render_sp.bgImage.size))
         {
-            TextureCache_ActivateTexture(0, current);
+            TextureCache_ActivateTexture(t, current);
 
             cache.hits++;
             return;
@@ -748,48 +727,48 @@ void TextureCache_UpdateBackground()
 
     cache.misses++;
 
-    glActiveTexture(GL_TEXTURE0);
+    glActiveTexture(GL_TEXTURE0 + t);
 
-    cache.current[0] = TextureCache_AddTop();
+    cache.current[t] = TextureCache_AddTop();
 
-    glBindTexture(GL_TEXTURE_2D, cache.current[0]->glName);
+    glBindTexture(GL_TEXTURE_2D, cache.current[t]->glName);
 
-    cache.current[0]->address = render_sp.bgImage.address;
-    cache.current[0]->crc = crc;
+    cache.current[t]->address = render_sp.bgImage.address;
+    cache.current[t]->crc = crc;
 
-    cache.current[0]->format = render_sp.bgImage.format;
-    cache.current[0]->size = render_sp.bgImage.size;
+    cache.current[t]->format = render_sp.bgImage.format;
+    cache.current[t]->size = render_sp.bgImage.size;
 
-    cache.current[0]->width = render_sp.bgImage.width;
-    cache.current[0]->height = render_sp.bgImage.height;
+    cache.current[t]->width = render_sp.bgImage.width;
+    cache.current[t]->height = render_sp.bgImage.height;
 
-    cache.current[0]->clampWidth = render_sp.bgImage.width;
-    cache.current[0]->clampHeight = render_sp.bgImage.height;
-    cache.current[0]->palette = render_sp.bgImage.palette;
-    cache.current[0]->maskS = 0;
-    cache.current[0]->maskT = 0;
-    cache.current[0]->mirrorS = 0;
-    cache.current[0]->mirrorT = 0;
-    cache.current[0]->clampS = 1;
-    cache.current[0]->clampT = 1;
-    cache.current[0]->line = 0;
-    cache.current[0]->tMem = 0;
-    cache.current[0]->lastDList = renderer.list_number;
-    cache.current[0]->frameBufferTexture = FALSE;
+    cache.current[t]->clampWidth = render_sp.bgImage.width;
+    cache.current[t]->clampHeight = render_sp.bgImage.height;
+    cache.current[t]->palette = render_sp.bgImage.palette;
+    cache.current[t]->maskS = 0;
+    cache.current[t]->maskT = 0;
+    cache.current[t]->mirrorS = 0;
+    cache.current[t]->mirrorT = 0;
+    cache.current[t]->clampS = 1;
+    cache.current[t]->clampT = 1;
+    cache.current[t]->line = 0;
+    cache.current[t]->tMem = 0;
+    cache.current[t]->lastDList = renderer.list_number;
+    cache.current[t]->frameBufferTexture = FALSE;
 
-    cache.current[0]->realWidth = pow2(render_sp.bgImage.width);
-    cache.current[0]->realHeight = pow2(render_sp.bgImage.height);
+    cache.current[t]->realWidth = pow2(render_sp.bgImage.width);
+    cache.current[t]->realHeight = pow2(render_sp.bgImage.height);
 
-    cache.current[0]->scaleS = 1.0f / (f32)(cache.current[0]->realWidth);
-    cache.current[0]->scaleT = 1.0f / (f32)(cache.current[0]->realHeight);
+    cache.current[t]->scaleS = 1.0f / (f32)(cache.current[t]->realWidth);
+    cache.current[t]->scaleT = 1.0f / (f32)(cache.current[t]->realHeight);
 
-    cache.current[0]->shiftScaleS = 1.0f;
-    cache.current[0]->shiftScaleT = 1.0f;
+    cache.current[t]->shiftScaleS = 1.0f;
+    cache.current[t]->shiftScaleT = 1.0f;
 
-    TextureCache_LoadBackground(cache.current[0]);
-    TextureCache_ActivateTexture(0, cache.current[0]);
+    TextureCache_LoadBackground(cache.current[t]);
+    TextureCache_ActivateTexture(t, cache.current[t]);
 
-    cache.cachedBytes += cache.current[0]->textureBytes;
+    cache.cachedBytes += cache.current[t]->textureBytes;
 }
 
 void TextureCache_Update(u32 t)
@@ -802,7 +781,7 @@ void TextureCache_Update(u32 t)
 
     if (render_dp.textureMode == TEXTUREMODE_BGIMAGE)
     {
-        TextureCache_UpdateBackground();
+        TextureCache_UpdateBackground(t);
         return;
     }
     maxTexels = imageFormat[render_sp.textureTile[t]->size][render_sp.textureTile[t]->format].maxTexels;

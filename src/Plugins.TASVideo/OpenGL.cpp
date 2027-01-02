@@ -37,6 +37,9 @@ static GLuint g_fbo = 0;
 static GLuint g_color_rbo = 0;
 static GLuint g_aux_rbo = 0;
 static GLenum g_read_format = GL_RGBA;
+// Sampler state belongs to the unit, even if both units share a cached image.
+static GLuint samplers[8];
+static GLuint bound_samplers[2];
 static GLuint g_vao = 0;
 static GLuint g_vbo = 0;
 
@@ -152,7 +155,10 @@ static bool OGL_InitExtensions(bool is_gles)
         TASVIDEO_GL_ENTRY(glScissor),
         TASVIDEO_GL_ENTRY(glShaderSource),
         TASVIDEO_GL_ENTRY(glTexImage2D),
-        TASVIDEO_GL_ENTRY(glTexParameteri),
+        TASVIDEO_GL_ENTRY(glGenSamplers),
+        TASVIDEO_GL_ENTRY(glDeleteSamplers),
+        TASVIDEO_GL_ENTRY(glSamplerParameteri),
+        TASVIDEO_GL_ENTRY(glBindSampler),
         TASVIDEO_GL_ENTRY(glUniform1f),
         TASVIDEO_GL_ENTRY(glUniform1i),
         TASVIDEO_GL_ENTRY(glUniform4f),
@@ -228,6 +234,17 @@ void OGL_InitStates()
     glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     stream_start = 0;
     glBufferData(GL_ARRAY_BUFFER, stream_capacity * sizeof(GLVertex), nullptr, GL_STREAM_DRAW);
+
+    glGenSamplers(8, samplers);
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        const GLint filter = i & 1 ? GL_LINEAR : GL_NEAREST;
+        glSamplerParameteri(samplers[i], GL_TEXTURE_MIN_FILTER, filter);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_MAG_FILTER, filter);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_S, i & 2 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_T, i & 4 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+    }
+    bound_samplers[0] = bound_samplers[1] = 0;
 
     // configure vertex attributes
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, x));
@@ -371,6 +388,7 @@ bool OGL_InitContext()
 
 static void OGL_ClearStates()
 {
+    glDeleteSamplers(8, samplers);
     if (g_vbo != 0)
     {
         glDeleteBuffers(1, &g_vbo);
@@ -488,7 +506,22 @@ void OGL_UpdateDepthUpdate()
         glDepthMask(FALSE);
 }
 
-void OGL_UpdateStates()
+static void bind_sampler(unsigned unit, bool clamp_s = false, bool clamp_t = false, bool point = false)
+{
+    const auto *texture = cache.current[unit];
+    const auto filter = render_dp.otherMode.textureFilter;
+    const bool linear =
+        !point && texture != cache.dummy &&
+        (OGL.smoothing == 1 || (OGL.smoothing == 0 && (filter == G_TF_BILERP || filter == G_TF_AVERAGE)));
+    const auto sampler = samplers[linear | ((clamp_s || texture->clampS) << 1) | ((clamp_t || texture->clampT) << 2)];
+    if (bound_samplers[unit] != sampler)
+    {
+        glBindSampler(unit, sampler);
+        bound_samplers[unit] = sampler;
+    }
+}
+
+static void OGL_UpdateStates(bool textured_rect = false)
 {
     if (render_sp.changed & CHANGED_GEOMETRYMODE)
     {
@@ -584,6 +617,13 @@ void OGL_UpdateStates()
             TextureCache_Update(1);
         else
             cache.current[1] = cache.dummy;
+
+        // Rectangles choose their final wrap modes after computing texture coordinates.
+        if (!textured_rect)
+        {
+            if (combiner.usesT0) bind_sampler(0);
+            if (combiner.usesT1) bind_sampler(1);
+        }
     }
 
     if ((render_dp.changed & CHANGED_RENDERMODE) || (render_dp.changed & CHANGED_CYCLETYPE))
@@ -848,7 +888,7 @@ void OGL_DrawTexturedRect(
             1.0f, {1.0f, 1.0f, 1.0f, 0.0f}, lrs, lrt, lrs, lrt, 0.0f},
     };
 
-    if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates(true);
 
     glDisable(GL_CULL_FACE);
     OGL_SetOrthoProjection(0.0f, render_vi.width, render_vi.height, 0.0f, 1.0f, -1.0f);
@@ -888,19 +928,8 @@ void OGL_DrawTexturedRect(
             rect[1].t0 = cache.current[0]->offsetT - rect[1].t0;
         }
 
-        glActiveTexture(GL_TEXTURE0);
-
-        if ((rect[0].s0 >= 0.0f) && (rect[1].s0 <= cache.current[0]->width))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        // glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT );
-        // glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT );
-
-        if ((rect[0].t0 >= 0.0f) && (rect[1].t0 <= cache.current[0]->height))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-        //		GLint height;
-
-        //		glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height );
+        bind_sampler(0, rect[0].s0 >= 0.0f && rect[1].s0 <= cache.current[0]->width,
+            rect[0].t0 >= 0.0f && rect[1].t0 <= cache.current[0]->height, render_dp.otherMode.cycleType == G_CYC_COPY);
 
         rect[0].s0 *= cache.current[0]->scaleS;
         rect[0].t0 *= cache.current[0]->scaleT;
@@ -937,26 +966,13 @@ void OGL_DrawTexturedRect(
             rect[1].t1 = cache.current[1]->offsetT - rect[1].t1;
         }
 
-        glActiveTexture(GL_TEXTURE1);
-
-        if ((rect[0].s1 == 0.0f) && (rect[1].s1 <= cache.current[1]->width))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-
-        if ((rect[0].t1 == 0.0f) && (rect[1].t1 <= cache.current[1]->height))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        bind_sampler(1, rect[0].s1 == 0.0f && rect[1].s1 <= cache.current[1]->width,
+            rect[0].t1 == 0.0f && rect[1].t1 <= cache.current[1]->height);
 
         rect[0].s1 *= cache.current[1]->scaleS;
         rect[0].t1 *= cache.current[1]->scaleT;
         rect[1].s1 *= cache.current[1]->scaleS;
         rect[1].t1 *= cache.current[1]->scaleT;
-    }
-
-    if (render_dp.otherMode.cycleType == G_CYC_COPY)
-    {
-        glActiveTexture(GL_TEXTURE0);
-
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
 
     OGL.vertices[0].s0 = rect[0].s0;
