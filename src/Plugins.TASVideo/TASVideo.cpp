@@ -83,7 +83,6 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         renderer.thread.reset();
         break;
     case M64RRSpec::Event::Type::RomOpened:
-        // The settings file can have changed since the last ROM.
         Config_LoadConfig();
         renderer.pending.clear();
         draw_sink = nullptr;
@@ -101,7 +100,6 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
     case M64RRSpec::Event::Type::RomClosed:
         draw_sink = nullptr;
         renderer.pending.clear();
-        // The thread and its OpenGL context are kept until Shutdown, as creating them takes long.
         if (renderer.thread) Render_SendMessage(RENDER_STOP);
         break;
     default:
