@@ -67,7 +67,7 @@ enum class CoreResult
     VCR_WarpModifyEmptyInputBuffer,
     // The seek operation could not be initiated due to a savestate not being loaded successfully
     VCR_SeekSavestateLoadFailed,
-    // The seek operation can't be initiated because the seek savestate interval is 0
+    // Unused, kept so the codes after it don't change
     VCR_SeekSavestateIntervalZero,
     // The seek string is malformed
     VCR_SeekStringMalformed,

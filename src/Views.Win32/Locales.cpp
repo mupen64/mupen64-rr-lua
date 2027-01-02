@@ -196,8 +196,6 @@ void register_core()
     add_core(Core::TextKey::vcr_playback_load_state_failed,
         "Failed to load a savestate while starting playback.\nPlayback will be stopped.");
     add_core(Core::TextKey::vcr_seek_load_state_failed, "Failed to load the seek savestate.");
-    add_core(Core::TextKey::vcr_zero_seek_interval,
-        "The seek savestate interval cannot be 0 when seeking backwards during recording.");
     add_core(Core::TextKey::vcr_controller_disabled_mismatch,
         "Controller {} is disabled by the input plugin but enabled in the movie. Playback cannot start.");
     add_core(Core::TextKey::vcr_controller_extra,

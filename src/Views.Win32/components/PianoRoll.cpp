@@ -144,8 +144,7 @@ static void update_can_modify_inputs()
                            !g_main_ctx.core_ctx->vcr_get_warp_modify_status() && info.seek_target_sample == SIZE_MAX &&
                            g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording &&
                            !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
-                           g_config.core.seek_savestate_interval > 0 && g_config.selected_input_plugin.empty() &&
-                           g_main_ctx.core_ctx->vr_get_paused();
+                           g_config.selected_input_plugin.empty() && g_main_ctx.core_ctx->vr_get_paused();
     if (piano_roll.readwrite != readwrite)
     {
         piano_roll.readwrite = readwrite;
@@ -180,14 +179,6 @@ static void request_playhead_seek(size_t sample)
     piano_roll.last_seek_sample = sample;
     piano_roll.pending_seek_sample = sample;
     start_pending_playhead_seek();
-}
-
-/**
- * Gets whether a seek operation can be initiated.
- */
-static bool can_seek()
-{
-    return g_config.core.seek_savestate_interval > 0;
 }
 
 static void update_joystick()
@@ -778,11 +769,6 @@ static void update_groupbox_status_text()
     const auto paused = g_main_ctx.core_ctx->vr_get_paused();
 
     auto set_title = [](std::string title) {
-        if (g_config.core.seek_savestate_interval == 0)
-        {
-            title += " (read-only: enable seek savestates)";
-        }
-
         if (!g_config.selected_input_plugin.empty())
         {
             title += " (read-only: use TAS Input plugin)";
@@ -1099,11 +1085,6 @@ handle_mouse_move:
     // Case for dragging the playhead: seek to the desired frame
     if (piano_roll.lv_drag_column == 0)
     {
-        if (!can_seek())
-        {
-            goto def;
-        }
-
         request_playhead_seek(static_cast<size_t>(lplvhtti.iItem));
         return 0;
     }

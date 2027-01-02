@@ -679,9 +679,9 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Number,
         .group_id = seek_group.id,
         .name = "Savestate Interval",
-        .tooltip = "The interval at which to create savestates for seeking. Piano Roll is exclusively read-only if "
-                   "this value is 0.\nHigher numbers will reduce the seek duration at cost of emulator performance, a "
-                   "value of 1 is not allowed.\n0 - Seek savestate generation disabled\nRecommended: 100",
+        .tooltip = "The interval at which to create savestates for seeking.\nHigher numbers will reduce the seek "
+                   "duration at cost of emulator performance, a value of 1 is not allowed.\n0 - Seek savestate "
+                   "generation disabled\nRecommended: 100",
         GENPROPS(int32_t, core.seek_savestate_interval),
         .get_readonly_reason = readonly_when_vcr_active,
     });

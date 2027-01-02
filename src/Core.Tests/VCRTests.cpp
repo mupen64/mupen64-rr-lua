@@ -1313,25 +1313,6 @@ TEST_CASE_METHOD(VcrFixture, "seek_overshoot_dialog_runs_without_vcr_lock", "vcr
     CHECK_FALSE(Core::VCR::g_state.seek_to_frame.has_value());
 }
 
-TEST_CASE_METHOD(VcrFixture, "zero_seek_interval_dialog_runs_without_vcr_lock", "vcr_begin_seek")
-{
-    bool dialog_called{};
-    g_core_params.show_dialog = [&](const Core::LocalizedText &, const Core::LocalizedText &, Core::CoreMessageTone) {
-        dialog_called = true;
-        REQUIRE(!is_vcr_lock_held());
-        CHECK_FALSE(g_core_ctx->vcr_is_seeking());
-    };
-
-    g_cfg.seek_savestate_interval = 0;
-    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}};
-    Core::VCR::g_state.hdr.length_samples = Core::VCR::g_state.inputs.size();
-    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
-    Core::VCR::g_state.current_sample = 3;
-
-    CHECK(g_core_ctx->vcr_begin_seek("1", false) == Core::CoreResult::VCR_SeekSavestateIntervalZero);
-    REQUIRE(dialog_called);
-}
-
 TEST_CASE_METHOD(VcrFixture, "rom_mismatch_dialog_runs_without_vcr_lock", "vcr_start_playback")
 {
     Core::CoreVCRMovieHeader header{};
@@ -2169,6 +2150,71 @@ TEST_CASE_METHOD(VcrFixture, "rewinds_from_start_savestate_with_seek_savestates_
     CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Playback);
     CHECK(Core::VCR::g_state.seek_start_sample == 0);
     CHECK_FALSE(g_cfg.vcr_readonly);
+}
+
+TEST_CASE_METHOD(VcrFixture, "rewinds_recording_from_start_savestate_with_seek_savestates_disabled", "vcr_begin_seek")
+{
+    g_cfg.seek_savestate_interval = 0;
+    g_cfg.vcr_readonly = GENERATE(false, true);
+    g_core_params.submit_task = [](const std::function<void()> &) {};
+    g_core_params.callbacks.seek_status_changed = [] {};
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.current_sample = 4;
+    Core::VCR::g_state.seek_savestates = {{0, {0}}};
+
+    const auto result = Core::VCR::begin_seek("2", false);
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    CHECK(Core::VCR::g_state.seek_savestate_loading);
+    CHECK(Core::VCR::g_state.task == Core::CoreVCRTask::Recording);
+    CHECK(Core::VCR::g_state.seek_start_sample == 0);
+    CHECK(Core::VCR::g_state.hdr.length_samples == 5);
+    CHECK(Core::VCR::g_state.seek_savestates.contains(0));
+}
+
+TEST_CASE_METHOD(VcrFixture, "keeps_the_start_savestate_when_the_first_sample_changes", "vcr_begin_warp_modify")
+{
+    g_cfg.vcr_backups = false;
+    g_cfg.vcr_readonly = false;
+    g_cfg.seek_savestate_interval = 0;
+    g_core_params.submit_task = [](const std::function<void()> &) {};
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.inputs = {{1}, {2}, {3}, {4}, {5}};
+    Core::VCR::g_state.hdr.length_samples = 5;
+    Core::VCR::g_state.current_sample = 4;
+    Core::VCR::g_state.seek_savestates = {{0, {0}}};
+
+    REQUIRE(Core::VCR::begin_warp_modify({{0}, {0}, {0}}) == Core::CoreResult::Res_Ok);
+    CHECK(Core::VCR::g_state.seek_savestate_loading);
+    CHECK(Core::VCR::g_state.seek_savestates.contains(0));
+}
+
+TEST_CASE_METHOD(VcrFixture, "recording_repeats_a_recorded_reset", "vcr_on_controller_poll")
+{
+    bool reset_submitted{};
+    const auto previous_submit_task = g_core_params.submit_task;
+    g_core_params.submit_task = [&](const std::function<void()> &) { reset_submitted = true; };
+
+    Core::VCR::g_state.task = Core::CoreVCRTask::Recording;
+    Core::VCR::g_state.current_sample = 1;
+    Core::VCR::g_state.inputs = {{1}, {0xC000}, {3}};
+    Core::VCR::g_state.hdr.length_samples = 3;
+    Core::VCR::g_state.hdr.controller_flags = Core::controller_present_mask(0);
+
+    Core::CoreButtons input{};
+    Core::VCR::on_controller_poll(0, &input);
+
+    // The fixture doesn't reset this one, and it mustn't keep referencing the local.
+    g_core_params.submit_task = previous_submit_task;
+
+    CHECK(reset_submitted);
+    CHECK(Core::VCR::g_state.reset_pending);
+    CHECK(Core::VCR::g_state.current_sample == 2);
+    CHECK(Core::VCR::g_state.inputs.size() == 3);
 }
 
 TEST_CASE_METHOD(VcrFixture, "keeps_playing_back_when_rewinding_without_read_only_mode", "vcr_unfreeze")

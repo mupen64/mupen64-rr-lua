@@ -119,7 +119,6 @@ inline constexpr auto vcr_sync_value_mismatch = "core.vcr.sync.value-mismatch";
 inline constexpr auto vcr_sync_value_not_specified = "core.vcr.sync.value-not-specified";
 inline constexpr auto vcr_sync_wii_vc_mode = "core.vcr.sync.wii-vc-mode";
 inline constexpr auto vcr_user_reset_failed = "core.vcr.user-reset-failed";
-inline constexpr auto vcr_zero_seek_interval = "core.vcr.zero-seek-interval";
 } // namespace TextKey
 
 struct LocalizedText;
