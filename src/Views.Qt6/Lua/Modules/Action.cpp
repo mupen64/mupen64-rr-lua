@@ -109,8 +109,8 @@ QString readActionPath(std::string_view path, LuaActionPlacement *placement = nu
         if (!legacy) throw std::runtime_error("Malformed action path");
         if (placement)
         {
-            placement->separator = legacy->menu.back().has_separator;
-            placement->hidden = legacy->hidden;
+            placement->presentation = {
+                .has_separator = legacy->menu.back().has_separator, .menu_hidden = legacy->hidden};
             placement->segments = std::move(legacy->menu);
         }
         return QString::fromStdString(legacy->id);
@@ -167,6 +167,15 @@ sol::table createParamTable(lua_State *L, const LuaActionParam &param)
     return table;
 }
 
+/** @brief Reads the presentation fields of a table, keeping the given values for missing ones. */
+ActionManager::PresentationParams readPresentation(
+    const sol::table &table, ActionManager::PresentationParams params = {})
+{
+    if (const auto separator = readFlag(table, "has_separator")) params.has_separator = *separator;
+    if (const auto hidden = readFlag(table, "menu_hidden")) params.menu_hidden = *hidden;
+    return params;
+}
+
 /**
  * @brief Reads an `ActionAddParams` table, without adding the action.
  * @param placement Receives where the action goes in menus.
@@ -182,8 +191,7 @@ std::shared_ptr<LuaAction> readAction(LuaRealm &realm, const sol::table &table, 
     if (isLegacyPath(path)) action->legacyPath = path;
 
     // these override the flags in a legacy path
-    if (const auto separator = readFlag(table, "has_separator")) placement.separator = *separator;
-    if (const auto hidden = readFlag(table, "menu_hidden")) placement.hidden = *hidden;
+    placement.presentation = readPresentation(table, placement.presentation);
 
     const auto params = table.get<sol::object>("params");
     if (params.get_type() != sol::type::lua_nil)
@@ -391,6 +399,19 @@ bool associateHotkey(std::string_view path, const sol::table &hotkey, LuaOptiona
     const auto *overwrite = std::get_if<bool>(&overwrite_existing);
     return onGui([&] { return associateShortcut(key, value, overwrite && *overwrite); });
 }
+void setPresentationParameters(sol::this_state L, std::string_view path, const sol::table &params)
+{
+    const QString key = readActionPath(path);
+    getRealm(L)->actions()->setPresentation(key, readPresentation(params));
+}
+sol::stack_table getPresentationParameters(sol::this_state L, std::string_view path)
+{
+    const auto params = getRealm(L)->actions()->presentation(readActionPath(path));
+    sol::stack_table table(L, sol::new_table{0, 2});
+    table.raw_set("has_separator", params.has_separator);
+    table.raw_set("menu_hidden", params.menu_hidden);
+    return table;
+}
 void beginBatchWork()
 {
 }
@@ -538,6 +559,8 @@ void registerActionAPIs(sol::state_view &lua)
         reg<"add", add>, 
         reg<"remove", remove>, 
         reg<"associate_hotkey", associateHotkey>, 
+        reg<"set_presentation_parameters", setPresentationParameters>, 
+        reg<"get_presentation_parameters", getPresentationParameters>, 
         reg<"begin_batch_work", beginBatchWork>, 
         reg<"end_batch_work", endBatchWork>, 
         reg<"notify_display_name_changed", notifyDisplayNameChanged>, 

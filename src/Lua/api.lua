@@ -2334,10 +2334,13 @@ function hotkey.prompt(caption) end
 ---@field get_hints fun(value: string): string[]? A function that returns hints for the parameter based on the current input. Can be null.
 ---Represents an action parameter.
 
----@class ActionAddParams
+---@class PresentationParams
+---@field has_separator boolean? Whether to display a separator after the action or menu. Defaults to `false`.
+---@field menu_hidden boolean? Whether to hide the action or menu from menus. Defaults to `false`.
+---Represents how an action or a menu is presented.
+
+---@class ActionAddParams: PresentationParams
 ---@field path ActionPath The action's ID.
----@field has_separator boolean? Whether to display a separator after the action.
----@field menu_hidden boolean? Whether to hide the action from menus.
 ---@field params ActionParam[]? The action parameters.
 ---@field on_press fun(params: ActionArgumentMap)? The callback to be invoked when the action is pressed. If this action has parameters, they will be supplied as an argument map.
 ---@field on_release fun()? The callback to be invoked when the action is released. Can be null.
@@ -2363,6 +2366,18 @@ function action.remove(filter) end
 ---@param overwrite_existing boolean? Whether the any existing hotkey association will be overwritten. If false, the hotkey will only be associated if the action has no hotkey associated with it already.
 ---@return boolean # Whether the operation succeeded.
 function action.associate_hotkey(path, hotkey, overwrite_existing) end
+
+---Sets how an action or a menu is presented. A menu is a path with actions below it, such as `mupen64.file.recent-roms`.
+---If the path has no action or menu yet, the parameters are kept for the menu that appears there. They are forgotten
+---once the menu is removed.
+---@param path ActionPath An action or menu path.
+---@param params PresentationParams The presentation parameters. Replaces all previous ones.
+function action.set_presentation_parameters(path, params) end
+
+---Gets how an action or a menu is presented.
+---@param path ActionPath An action or menu path.
+---@return PresentationParams # The presentation parameters.
+function action.get_presentation_parameters(path) end
 
 ---Begins a batch operation. Batches all updates caused by [action.add](lua://action.add), [action.remove](lua://action.remove), and [action.associate_hotkey](lua://action.associate_hotkey) into one at the succeeding call to [action.end_batch_work](lua://action.end_batch_work).
 function action.begin_batch_work() end

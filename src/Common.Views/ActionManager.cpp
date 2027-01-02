@@ -18,7 +18,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
-#include <set>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -54,7 +54,7 @@ struct ActionManagerContext
     bool work_happened{};
     bool lock_hotkeys{};
     std::vector<Hotkey> locked_hotkeys{};
-    std::set<action_path> separated_categories{};
+    std::map<action_path, ActionManager::PresentationParams> menu_presentations{};
     LRU::Cache<action_filter, std::vector<std::string>> segment_cache{256, [](const std::vector<std::string> &) {}};
     LRU::Cache<action_filter, std::vector<ActionPtr>> filter_result_cache{256, [](const std::vector<ActionPtr> &) {}};
 };
@@ -322,6 +322,19 @@ bool ActionManager::add(const ActionAddParams &params)
     return true;
 }
 
+/**
+ * \brief Forgets the presentation parameters of the menus that lost their last action.
+ */
+static void forget_removed_menus(const std::vector<action_path> &removed_paths)
+{
+    std::erase_if(g_mgr.menu_presentations, [&](const auto &entry) {
+        const auto prefix = entry.first + ActionManager::SEGMENT_SEPARATOR;
+        const auto is_below = [&](const action_path &path) { return path.starts_with(prefix); };
+        return std::ranges::any_of(removed_paths, is_below) &&
+               get_action_ptrs_matching_filter(entry.first + ".*").empty();
+    });
+}
+
 std::vector<action_path> ActionManager::remove(const action_filter &filter)
 {
     const auto actions = get_action_ptrs_matching_filter(filter);
@@ -340,6 +353,7 @@ std::vector<action_path> ActionManager::remove(const action_filter &filter)
     }
     std::erase_if(g_mgr.actions, [](const ActionPtr &action) { return !action->registered; });
     g_mgr.filter_result_cache.clear();
+    forget_removed_menus(removed_paths);
 
     for (const auto &action : actions)
     {
@@ -479,33 +493,33 @@ bool ActionManager::get_active(const action_path &path)
     return action->active.value();
 }
 
-void ActionManager::add_category_separator(const action_path &path)
+void ActionManager::set_presentation_parameters(const action_path &path, const PresentationParams &params)
 {
-    g_mgr.separated_categories.insert(path);
-}
-
-bool ActionManager::get_has_separator(const action_path &path)
-{
-    const auto action = get_single_action_ptr_matching_path(path);
-
-    if (action) return action->add_params.has_separator;
-    if (g_mgr.separated_categories.contains(path)) return true;
-
-    const auto *category = get_category(path);
-    return category && category->has_separator;
-}
-
-bool ActionManager::get_menu_hidden(const action_path &path)
-{
-    const auto action = get_single_action_ptr_matching_path(path);
-
-    if (!action)
+    if (const auto action = get_single_action_ptr_matching_path(path))
     {
-        g_view_logger->error("ActionManager::get_menu_hidden: '{}' didn't resolve to an action", path);
-        return false;
+        action->add_params.presentation = params;
+    }
+    else
+    {
+        g_mgr.menu_presentations[path] = params;
     }
 
-    return action->add_params.menu_hidden;
+    g_mgr.work_happened = true;
+    if (!g_mgr.batched_work)
+    {
+        notify_action_registry_changed();
+    }
+}
+
+ActionManager::PresentationParams ActionManager::get_presentation_parameters(const action_path &path)
+{
+    if (const auto action = get_single_action_ptr_matching_path(path)) return action->add_params.presentation;
+
+    if (const auto it = g_mgr.menu_presentations.find(path); it != g_mgr.menu_presentations.end()) return it->second;
+
+    // Legacy paths describe their menus in the actions below them.
+    const auto *category = get_category(path);
+    return {.has_separator = category && category->has_separator};
 }
 
 bool ActionManager::get_activatability(const action_path &path)

@@ -196,6 +196,8 @@ void LuaRealmManager::register_functions(lua_State *L)
     action.set_function("add", LuaCore::Action::add);
     action.set_function("remove", LuaCore::Action::matching_actions<ActionManager::remove>);
     action.set_function("associate_hotkey", LuaCore::Action::associate_hotkey);
+    action.set_function("set_presentation_parameters", LuaCore::Action::set_presentation_parameters);
+    action.set_function("get_presentation_parameters", LuaCore::Action::get_presentation_parameters);
     action.set_function("begin_batch_work", LuaCore::Action::begin_batch_work);
     action.set_function("end_batch_work", LuaCore::Action::end_batch_work);
     action.set_function(

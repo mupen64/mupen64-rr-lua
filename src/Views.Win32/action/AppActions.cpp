@@ -1008,8 +1008,7 @@ static void add_action_with_up(const std::string &path, const Hotkey &default_ho
         .get_display_name = get_display_name,
         .get_enabled = get_enabled,
         .get_active = get_active,
-        .has_separator = has_separator,
-        .menu_hidden = menu_hidden,
+        .presentation = {.has_separator = has_separator, .menu_hidden = menu_hidden},
     });
     need(success, std::format("Failed to add action for path '{}'.", path));
 
@@ -1037,8 +1036,7 @@ static void add_action(const std::string &path,
         .get_display_name = get_display_name,
         .get_enabled = get_enabled,
         .get_active = get_active,
-        .has_separator = has_separator,
-        .menu_hidden = menu_hidden,
+        .presentation = {.has_separator = has_separator, .menu_hidden = menu_hidden},
     });
     need(success, std::format("Failed to add action for path '{}'.", path));
 
@@ -1068,7 +1066,7 @@ static void generate_path_recent_menu(const std::string &base_path, const Hotkey
 
     const auto get_frozen = [=] { return *frozen; };
 
-    ActionManager::add_category_separator(base_path);
+    ActionManager::set_presentation_parameters(base_path, {.has_separator = true});
     add_action(reset_action, Hotkey::make_empty(), reset_list);
     add_action(freeze_action, Hotkey::make_empty(), toggle_frozen, always_enabled, get_frozen, {}, true);
 
@@ -1220,7 +1218,7 @@ void AppActions::add()
     add_action(AUDIO_SETTINGS, Hotkey::make_empty(), show_audio_plugin_settings);
     add_action(INPUT_SETTINGS, Hotkey::make_empty(), show_input_plugin_settings);
     add_action(RSP_SETTINGS, Hotkey::make_empty(), show_rsp_plugin_settings);
-    ActionManager::add_category_separator(APP + ".options.plugin-settings");
+    ActionManager::set_presentation_parameters(APP + ".options.plugin-settings", {.has_separator = true});
     add_action(
         STATUSBAR, Hotkey(*HotkeyUtils::vk_to_trigger('S'), false, false, true), toggle_statusbar,
         disable_when_emu_launched, [] { return g_config.is_statusbar_enabled; }, {}, true);
