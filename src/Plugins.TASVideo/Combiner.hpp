@@ -225,7 +225,7 @@ struct CachedCombiner
 
 extern struct CombinerInfo
 {
-    CachedCombiner *root, *current;
+    CachedCombiner *roots[2], *current;
 
     bool usesT0, usesT1, usesNoise;
 } combiner;

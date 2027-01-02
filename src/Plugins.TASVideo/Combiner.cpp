@@ -21,7 +21,7 @@ CombinerInfo combiner;
 void Combiner_Init()
 {
     GLSLCombiner_Init();
-    combiner.root = NULL;
+    combiner = {};
 }
 
 void Combiner_UpdateCombineColors()
@@ -258,11 +258,9 @@ void Combiner_DeleteCombiner(CachedCombiner *combiner)
 
 void Combiner_Destroy()
 {
-    if (combiner.root)
-    {
-        Combiner_DeleteCombiner(combiner.root);
-        combiner.root = NULL;
-    }
+    for (auto *root : combiner.roots)
+        if (root) Combiner_DeleteCombiner(root);
+    combiner = {};
 
     GLSLCombiner_Uninit();
 }
@@ -276,35 +274,12 @@ void Combiner_SelectCombine(u64 mux)
         mux = EncodeCombineMode(0, 0, 0, 0, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, 0, TEXEL0, 0, PRIMITIVE, 0);
     }
 
-    CachedCombiner *current = combiner.root;
-    CachedCombiner *parent = current;
+    // The same mux compiles differently when the second cycle is active.
+    auto **slot = &combiner.roots[render_dp.otherMode.cycleType == G_CYC_2CYCLE];
+    while (*slot && (*slot)->combine.mux != mux) slot = mux < (*slot)->combine.mux ? &(*slot)->left : &(*slot)->right;
 
-    while (current)
-    {
-        parent = current;
-
-        if (mux == current->combine.mux)
-            break;
-        else if (mux < current->combine.mux)
-            current = current->left;
-        else
-            current = current->right;
-    }
-
-    if (current == NULL)
-    {
-        current = Combiner_Compile(mux);
-
-        if (parent == NULL)
-            combiner.root = current;
-        else if (parent->combine.mux > current->combine.mux)
-            parent->left = current;
-        else
-            parent->right = current;
-    }
-
-    combiner.current = current;
-
+    if (!*slot) *slot = Combiner_Compile(mux);
+    combiner.current = *slot;
     render_dp.changed |= CHANGED_COMBINE_COLORS;
 }
 
