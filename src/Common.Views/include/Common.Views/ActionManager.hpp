@@ -236,9 +236,17 @@ bool get_enabled(const action_path &path);
 bool get_active(const action_path &path);
 
 /**
- * \brief Gets whether a separator should be displayed after an action.
+ * \brief Displays a separator after a category, which is a menu holding the actions below a path. Actions use
+ * ActionAddParams::has_separator instead.
+ * \param path The category's path.
+ * \threadsafety This function is not thread-safe.
+ */
+void add_category_separator(const action_path &path);
+
+/**
+ * \brief Gets whether a separator should be displayed after an action or category.
  * \param path A path.
- * \return Whether the action has a separator.
+ * \return Whether the action or category has a separator.
  */
 bool get_has_separator(const action_path &path);
 

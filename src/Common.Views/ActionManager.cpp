@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -53,6 +54,7 @@ struct ActionManagerContext
     bool work_happened{};
     bool lock_hotkeys{};
     std::vector<Hotkey> locked_hotkeys{};
+    std::set<action_path> separated_categories{};
     LRU::Cache<action_filter, std::vector<std::string>> segment_cache{256, [](const std::vector<std::string> &) {}};
     LRU::Cache<action_filter, std::vector<ActionPtr>> filter_result_cache{256, [](const std::vector<ActionPtr> &) {}};
 };
@@ -477,11 +479,17 @@ bool ActionManager::get_active(const action_path &path)
     return action->active.value();
 }
 
+void ActionManager::add_category_separator(const action_path &path)
+{
+    g_mgr.separated_categories.insert(path);
+}
+
 bool ActionManager::get_has_separator(const action_path &path)
 {
     const auto action = get_single_action_ptr_matching_path(path);
 
     if (action) return action->add_params.has_separator;
+    if (g_mgr.separated_categories.contains(path)) return true;
 
     const auto *category = get_category(path);
     return category && category->has_separator;
