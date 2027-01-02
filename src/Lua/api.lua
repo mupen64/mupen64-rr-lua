@@ -2335,9 +2335,9 @@ function hotkey.prompt(caption) end
 ---Represents an action parameter.
 
 ---@class PresentationParams
----@field has_separator boolean? Whether to display a separator after the action or menu. Defaults to `false`.
----@field menu_hidden boolean? Whether to hide the action or menu from menus. Defaults to `false`.
----Represents how an action or a menu is presented.
+---@field has_separator boolean? Whether to display a separator after the action. Defaults to `false`.
+---@field menu_hidden boolean? Whether to hide the action. Hidden actions can still be invoked. Defaults to `false`.
+---Represents how an action is presented.
 
 ---@class ActionAddParams: PresentationParams
 ---@field path ActionPath The action's ID.
@@ -2367,15 +2367,15 @@ function action.remove(filter) end
 ---@return boolean # Whether the operation succeeded.
 function action.associate_hotkey(path, hotkey, overwrite_existing) end
 
----Sets how an action or a menu is presented. A menu is a path with actions below it, such as `mupen64.file.recent-roms`.
----If the path has no action or menu yet, the parameters are kept for the menu that appears there. They are forgotten
----once the menu is removed.
----@param path ActionPath An action or menu path.
+---Sets how an action is presented, which may be an action with children, such as `mupen64.file.recent-roms`.
+---If there is no action at the path yet, the parameters are kept for when it gains children. An action with children
+---loses them once its last child is removed.
+---@param path ActionPath An action path.
 ---@param params PresentationParams The presentation parameters. Replaces all previous ones.
 function action.set_presentation_parameters(path, params) end
 
----Gets how an action or a menu is presented.
----@param path ActionPath An action or menu path.
+---Gets how an action is presented, which may be an action with children.
+---@param path ActionPath An action path.
 ---@return PresentationParams # The presentation parameters.
 function action.get_presentation_parameters(path) end
 

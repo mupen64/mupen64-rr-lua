@@ -13,7 +13,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added a Branch Movie action, which continues the current movie in a new numbered copy.
 - Added ten rows of savestate slots (total of 100 slots).
 - Added scoped hotkeys (with Lua API).
-- Added `action.set_presentation_parameters` and `action.get_presentation_parameters` to add separators to, or hide, actions and menus.
+- Added `action.set_presentation_parameters` and `action.get_presentation_parameters` to add separators to, or hide, actions, including ones with children.
 - Added holding Shift to keep the command palette open after invoking an action or changing an option.
 - Added Lua script-owned window API.
 - Added F3DEX3 microcode support to TASVideo.

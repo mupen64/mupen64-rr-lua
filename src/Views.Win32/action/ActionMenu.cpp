@@ -233,8 +233,8 @@ static bool handle_menu_interaction(ActionMenuContext &ctx, const size_t id)
 }
 
 /**
- * \brief Determines whether an action should be visible in the menu, which it isn't if it or a menu holding it is
- * hidden. The first root_size segments, which form the menu's root, are ignored.
+ * \brief Determines whether an action should be visible, which it isn't if it or an action above it is hidden. The
+ * first root_size segments, which form the root, are ignored.
  */
 static bool is_visible_in_menu(const std::vector<std::string> &segments, const size_t root_size)
 {

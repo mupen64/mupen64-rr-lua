@@ -115,12 +115,12 @@ class LuaActionRegistry : public QObject
     QStringList remove(const QString &filter);
 
     /**
-     * @brief Sets how an action or a menu is presented, replacing all previous parameters. If the key has no item yet,
-     * they are kept for the menu that a script creates there.
+     * @brief Sets how an action is presented, replacing all previous parameters. If the key has no item yet, they are
+     * kept for when a script adds a child there.
      */
     void setPresentation(const QString &key, const ActionManager::PresentationParams &params);
 
-    /** @brief How an action or a menu is presented; the defaults if there is none. */
+    /** @brief How an action is presented; the defaults if there is none. */
     ActionManager::PresentationParams presentation(const QString &key) const;
 
     /** @brief Removes a script's actions and frees their callbacks; doesn't wait for the GUI, and never throws. */
@@ -172,7 +172,7 @@ class LuaActionRegistry : public QObject
     /** @brief The script actions matching a filter, in the order they were added. */
     std::vector<std::shared_ptr<LuaAction>> matching(const QString &filter) const;
 
-    // For menus that don't exist yet. The GUI thread reads it, but only while the Lua thread waits for it.
+    // For keys without an item yet. The GUI thread reads it, but only while the Lua thread waits for it.
     QHash<QString, ActionManager::PresentationParams> m_pendingPresentations;
     // Shared, so that an action can be removed while one of its callbacks is running.
     QHash<QString, std::shared_ptr<LuaAction>> m_actions;

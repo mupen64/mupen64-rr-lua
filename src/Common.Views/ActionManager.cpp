@@ -54,7 +54,7 @@ struct ActionManagerContext
     bool work_happened{};
     bool lock_hotkeys{};
     std::vector<Hotkey> locked_hotkeys{};
-    std::map<action_path, ActionManager::PresentationParams> menu_presentations{};
+    std::map<action_path, ActionManager::PresentationParams> parent_presentations{};
     LRU::Cache<action_filter, std::vector<std::string>> segment_cache{256, [](const std::vector<std::string> &) {}};
     LRU::Cache<action_filter, std::vector<ActionPtr>> filter_result_cache{256, [](const std::vector<ActionPtr> &) {}};
 };
@@ -323,11 +323,11 @@ bool ActionManager::add(const ActionAddParams &params)
 }
 
 /**
- * \brief Forgets the presentation parameters of the menus that lost their last action.
+ * \brief Forgets the presentation parameters of the actions that lost their last child.
  */
-static void forget_removed_menus(const std::vector<action_path> &removed_paths)
+static void forget_removed_parents(const std::vector<action_path> &removed_paths)
 {
-    std::erase_if(g_mgr.menu_presentations, [&](const auto &entry) {
+    std::erase_if(g_mgr.parent_presentations, [&](const auto &entry) {
         const auto prefix = entry.first + ActionManager::SEGMENT_SEPARATOR;
         const auto is_below = [&](const action_path &path) { return path.starts_with(prefix); };
         return std::ranges::any_of(removed_paths, is_below) &&
@@ -353,7 +353,7 @@ std::vector<action_path> ActionManager::remove(const action_filter &filter)
     }
     std::erase_if(g_mgr.actions, [](const ActionPtr &action) { return !action->registered; });
     g_mgr.filter_result_cache.clear();
-    forget_removed_menus(removed_paths);
+    forget_removed_parents(removed_paths);
 
     for (const auto &action : actions)
     {
@@ -501,7 +501,7 @@ void ActionManager::set_presentation_parameters(const action_path &path, const P
     }
     else
     {
-        g_mgr.menu_presentations[path] = params;
+        g_mgr.parent_presentations[path] = params;
     }
 
     g_mgr.work_happened = true;
@@ -515,9 +515,10 @@ ActionManager::PresentationParams ActionManager::get_presentation_parameters(con
 {
     if (const auto action = get_single_action_ptr_matching_path(path)) return action->add_params.presentation;
 
-    if (const auto it = g_mgr.menu_presentations.find(path); it != g_mgr.menu_presentations.end()) return it->second;
+    if (const auto it = g_mgr.parent_presentations.find(path); it != g_mgr.parent_presentations.end())
+        return it->second;
 
-    // Legacy paths describe their menus in the actions below them.
+    // Legacy paths describe actions with children in the paths of those children.
     const auto *category = get_category(path);
     return {.has_separator = category && category->has_separator};
 }

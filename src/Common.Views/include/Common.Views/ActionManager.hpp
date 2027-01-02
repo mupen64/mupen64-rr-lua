@@ -87,17 +87,17 @@ struct MenuSegment
 };
 
 /**
- * \brief Represents how an action or a menu is presented.
+ * \brief Represents how an action is presented.
  */
 struct PresentationParams
 {
     /**
-     * \brief Whether a separator should be displayed after the item.
+     * \brief Whether a separator should be displayed after the action.
      */
     bool has_separator{};
 
     /**
-     * \brief Whether the item should be hidden from menus.
+     * \brief Whether the action should be hidden. Hidden actions can still be invoked.
      */
     bool menu_hidden{};
 };
@@ -247,18 +247,18 @@ bool get_enabled(const action_path &path);
 bool get_active(const action_path &path);
 
 /**
- * \brief Sets how an action or a menu is presented. A menu is a path with actions below it.
- * If the path has no action or menu yet, the parameters are kept for the menu that appears there. They are forgotten
- * once the menu is removed.
- * \param path An action or menu path.
+ * \brief Sets how an action is presented, which may be an action with children.
+ * If there is no action at the path yet, the parameters are kept for when it gains children. An action with children
+ * loses them once its last child is removed.
+ * \param path An action path.
  * \param params The presentation parameters. Replaces all previous ones.
  * \threadsafety This function is not thread-safe.
  */
 void set_presentation_parameters(const action_path &path, const PresentationParams &params);
 
 /**
- * \brief Gets how an action or a menu is presented.
- * \param path An action or menu path.
+ * \brief Gets how an action is presented, which may be an action with children.
+ * \param path An action path.
  * \return The presentation parameters.
  * \threadsafety This function is not thread-safe.
  */
