@@ -806,13 +806,9 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
     OGL.vertices[2].y = lry;
 
     OGL.vertices[3].x = lrxa;
-    OGL.vertices[3].y = uly;
-    OGL.vertices[4].x = lrxa;
-    OGL.vertices[4].y = lry;
-    OGL.vertices[5].x = ulxa;
-    OGL.vertices[5].y = lry;
+    OGL.vertices[3].y = lry;
 
-    for (int i = 0; i < 6; i++)
+    for (int i = 0; i < 4; i++)
     {
         OGL.vertices[i].z = rectZ;
         OGL.vertices[i].w = 1.0f;
@@ -823,8 +819,8 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
         OGL.vertices[i].fog = 0.0f;
     }
 
-    OGL_UploadVertices(6);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    OGL_UploadVertices(4);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
