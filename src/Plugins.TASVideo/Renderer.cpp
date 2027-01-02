@@ -988,8 +988,9 @@ void Render_VerticalInterrupt()
 
 void Render_ThreadProc()
 {
-    hqxInit();
     std::weak_ptr<const DrawFrame> rendered;
+    // Whether the textures and shaders exist, which RENDER_STOP destroys while keeping the context.
+    bool started = false;
 
     while (true)
     {
@@ -1002,20 +1003,41 @@ void Render_ThreadProc()
         }();
 
         const auto command = message.command;
+        if (command == RENDER_STOP)
+        {
+            rendered.reset();
+            renderer.latest.store(nullptr);
+            reset_depth_buffers();
+            if (started) OGL_Stop();
+            started = false;
+            // There's no video without a ROM.
+            OGL.width = 0;
+            OGL.height = 0;
+            message.completed.set_value(true);
+            continue;
+        }
         if (command == RENDER_CLOSE || command == RENDER_RESTART)
         {
+            const bool stopped = !started;
             rendered.reset();
             reset_depth_buffers();
             if (OGL.context_initialized)
             {
-                OGL_Stop();
+                if (started) OGL_Stop();
                 OGL_DestroyContext();
             }
+            started = false;
             if (command == RENDER_CLOSE)
             {
                 renderer.latest.store(nullptr);
                 message.completed.set_value(true);
                 return;
+            }
+            // The next RENDER_START creates a context with the new settings.
+            if (stopped)
+            {
+                message.completed.set_value(true);
+                continue;
             }
         }
 
@@ -1026,7 +1048,8 @@ void Render_ThreadProc()
         }
         if (command == RENDER_START || command == RENDER_RESTART)
         {
-            if (OGL_Start())
+            started = OGL_Start();
+            if (started)
             {
                 OGL_ResizeWindow();
                 ++renderer.sequence;
@@ -1034,7 +1057,7 @@ void Render_ThreadProc()
             message.completed.set_value(OGL.context_initialized);
             continue;
         }
-        if (!OGL.context_initialized)
+        if (!started)
         {
             message.completed.set_value(false);
             continue;

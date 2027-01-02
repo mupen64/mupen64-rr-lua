@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 
 TextureCache cache;
 
@@ -330,6 +331,10 @@ static void TextureCache_Scale(
 
     if (cache.textureFilter == TextureFilter::Hqx)
     {
+        // Filling the lookup table takes a while, so it only happens once the filter is used.
+        static std::once_flag hqx_initialized;
+        std::call_once(hqx_initialized, hqxInit);
+
         int bpp = 2;
         if (gl_internal_format == GL_RGBA8)
             bpp = 4;

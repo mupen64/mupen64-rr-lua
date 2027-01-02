@@ -29,14 +29,29 @@ static void log_shim(const wchar_t *str)
 M64RRSpec::PluginInit *g_plugin;
 const M64RRSpec::WindowingAPI *g_wsi;
 
+// See set_keep_renderer.
+static bool g_keep_renderer{};
+
+static void close_renderer()
+{
+    draw_sink = nullptr;
+    Render_SendMessage(RENDER_CLOSE);
+    renderer.thread->join();
+    renderer.thread.reset();
+}
+
+void set_keep_renderer(bool keep)
+{
+    g_keep_renderer = keep;
+    if (!keep && renderer.thread) close_renderer();
+}
+
 static bool start_renderer()
 {
     if (!renderer.thread) renderer.thread = std::make_unique<std::jthread>(Render_ThreadProc);
     if (Render_SendMessage(RENDER_START)) return true;
 
-    Render_SendMessage(RENDER_CLOSE);
-    renderer.thread->join();
-    renderer.thread.reset();
+    close_renderer();
     return false;
 }
 
@@ -77,10 +92,13 @@ EXPORT void CALL M64RRProcessEvent(M64RRSpec::Event event)
         if (init_count > 0) break;
 
         if (!renderer.thread) break;
-        draw_sink = nullptr;
-        Render_SendMessage(RENDER_CLOSE);
-        renderer.thread->join();
-        renderer.thread.reset();
+        if (g_keep_renderer)
+        {
+            draw_sink = nullptr;
+            Render_SendMessage(RENDER_STOP);
+        }
+        else
+            close_renderer();
         break;
     case M64RRSpec::Event::Type::RomOpened:
         renderer.pending.clear();
