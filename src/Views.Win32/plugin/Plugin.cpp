@@ -26,7 +26,6 @@
 #include <plugin/Plugin.hpp>
 
 #include <atomic>
-#include <latch>
 
 #include <Common.Views/Config.hpp>
 #include <Common.Views/IDialogService.hpp>
@@ -36,7 +35,7 @@
 
 #include <components/MGECompositor.hpp>
 
-#include <ThreadPool.hpp>
+#include <BS_thread_pool.hpp>
 #include <Common.Views/Messages.hpp>
 #include <ranges>
 #include <stop_token>
@@ -521,21 +520,16 @@ void PluginUtil::initiate_plugins()
 {
     ScopeTimer timer("PluginUtil::initiate_plugins", g_view_logger.get());
 
+    // NOTE: Not on main thread pool since it might deadlock when it's busy
+    static BS::thread_pool pool(3);
+
     // RSP plugin depends on some exported functions :P
-    std::latch latch(3);
-    ThreadPool::submit_task([&] {
-        video_plugin->initiate(g_plugin_funcs);
-        latch.count_down();
-    });
-    ThreadPool::submit_task([&] {
-        audio_plugin->initiate(g_plugin_funcs);
-        latch.count_down();
-    });
-    ThreadPool::submit_task([&] {
-        input_plugin->initiate(g_plugin_funcs);
-        latch.count_down();
-    });
-    latch.wait();
+    auto video = pool.submit_task([] { video_plugin->initiate(g_plugin_funcs); });
+    auto audio = pool.submit_task([] { audio_plugin->initiate(g_plugin_funcs); });
+    auto input = pool.submit_task([] { input_plugin->initiate(g_plugin_funcs); });
+    video.get();
+    audio.get();
+    input.get();
 
     rsp_plugin->initiate(g_plugin_funcs);
 }
