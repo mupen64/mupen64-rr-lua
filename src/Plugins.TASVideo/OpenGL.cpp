@@ -40,9 +40,21 @@ static GLenum g_read_format = GL_RGBA;
 static GLuint g_vao = 0;
 static GLuint g_vbo = 0;
 
-static void OGL_UploadVertices(GLsizei count)
+// Append draws to disjoint ranges so that uploading a small primitive does not overwrite
+// vertices still in flight. Orphan the storage on wrap, keeping the VAO and its offsets intact.
+static constexpr GLsizei stream_capacity = 4096;
+static GLint stream_start;
+
+static void draw_vertices(GLenum mode, GLsizei count)
 {
-    glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(GLVertex), OGL.vertices);
+    if (stream_start + count > stream_capacity)
+    {
+        glBufferData(GL_ARRAY_BUFFER, stream_capacity * sizeof(GLVertex), nullptr, GL_STREAM_DRAW);
+        stream_start = 0;
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, stream_start * sizeof(GLVertex), count * sizeof(GLVertex), OGL.vertices);
+    glDrawArrays(mode, stream_start, count);
+    stream_start += count;
 }
 
 void OGL_ReadPixels(void *buffer)
@@ -214,7 +226,8 @@ void OGL_InitStates()
     glBindVertexArray(g_vao);
     glGenBuffers(1, &g_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(OGL.vertices), nullptr, GL_STREAM_DRAW);
+    stream_start = 0;
+    glBufferData(GL_ARRAY_BUFFER, stream_capacity * sizeof(GLVertex), nullptr, GL_STREAM_DRAW);
 
     // configure vertex attributes
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, x));
@@ -752,8 +765,7 @@ void OGL_DrawTriangles()
         !(render_dp.otherMode.alphaCvgSel))
         Combiner_UpdateDither(render_dp.envColor.a);
 
-    OGL_UploadVertices(OGL.numVertices);
-    glDrawArrays(GL_TRIANGLES, 0, OGL.numVertices);
+    draw_vertices(GL_TRIANGLES, OGL.numVertices);
     OGL.numTriangles = OGL.numVertices = 0;
 }
 
@@ -778,8 +790,7 @@ void OGL_DrawLine(const DrawVertex *vertices, float width)
         OGL.vertices[i].w = vertices[v[i]].w;
         OGL.vertices[i].fog = 0.0f;
     }
-    OGL_UploadVertices(2);
-    glDrawArrays(GL_LINES, 0, 2);
+    draw_vertices(GL_LINES, 2);
 }
 
 void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
@@ -819,8 +830,7 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
         OGL.vertices[i].fog = 0.0f;
     }
 
-    OGL_UploadVertices(4);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    draw_vertices(GL_TRIANGLE_STRIP, 4);
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
@@ -987,8 +997,7 @@ void OGL_DrawTexturedRect(
         OGL.vertices[i].color = rect[0].color;
     }
 
-    OGL_UploadVertices(4);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    draw_vertices(GL_TRIANGLE_STRIP, 4);
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
