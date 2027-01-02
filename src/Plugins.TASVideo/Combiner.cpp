@@ -271,7 +271,7 @@ void Combiner_SelectCombine(u64 mux)
 {
     // Hack for the Banjo-Tooie shadow (framebuffer textures must be enabled too)
     if ((render_dp.otherMode.cycleType == G_CYC_1CYCLE) && (mux == 0x00ffe7ffffcf9fcf) &&
-        (cache.current[0]->frameBufferTexture))
+        (cache.current[0] && cache.current[0]->frameBufferTexture))
     {
         mux = EncodeCombineMode(0, 0, 0, 0, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, 0, TEXEL0, 0, PRIMITIVE, 0);
     }

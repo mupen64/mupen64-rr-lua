@@ -483,13 +483,11 @@ void OGL_UpdateStates()
 
         Combiner_SetFogEnabled((render_sp.geometryMode & G_FOG) && OGL.fog);
 
-        render_sp.changed &= ~CHANGED_GEOMETRYMODE;
+        if (render_sp.geometryMode & G_ZBUFFER)
+            glEnable(GL_DEPTH_TEST);
+        else
+            glDisable(GL_DEPTH_TEST);
     }
-
-    if (render_sp.geometryMode & G_ZBUFFER)
-        glEnable(GL_DEPTH_TEST);
-    else
-        glDisable(GL_DEPTH_TEST);
 
     if (render_dp.changed & CHANGED_RENDERMODE)
     {
@@ -541,12 +539,17 @@ void OGL_UpdateStates()
 
     if ((render_dp.changed & CHANGED_COMBINE) || (render_dp.changed & CHANGED_CYCLETYPE))
     {
+        const bool used_t0 = combiner.usesT0;
+        const bool used_t1 = combiner.usesT1;
         if (render_dp.otherMode.cycleType == G_CYC_COPY)
             Combiner_SetCombine(EncodeCombineMode(0, 0, 0, TEXEL0, 0, 0, 0, TEXEL0, 0, 0, 0, TEXEL0, 0, 0, 0, TEXEL0));
         else if (render_dp.otherMode.cycleType == G_CYC_FILL)
             Combiner_SetCombine(EncodeCombineMode(0, 0, 0, SHADE, 0, 0, 0, 1, 0, 0, 0, SHADE, 0, 0, 0, 1));
         else
             Combiner_SetCombine(render_dp.combine.mux);
+
+        // A newly sampled unit needs its tile even if no texture command accompanied the mux change.
+        if (used_t0 != combiner.usesT0 || used_t1 != combiner.usesT1) render_sp.changed |= CHANGED_TEXTURE;
     }
 
     if ((render_dp.changed & CHANGED_COMBINE_COLORS) || (render_dp.changed & CHANGED_FOGCOLOR))
@@ -559,30 +562,13 @@ void OGL_UpdateStates()
         (render_dp.changed & CHANGED_TMEM))
     {
         if (combiner.usesT0)
-        {
             TextureCache_Update(0);
-
-            render_sp.changed &= ~CHANGED_TEXTURE;
-            render_dp.changed &= ~CHANGED_TILE;
-            render_dp.changed &= ~CHANGED_TMEM;
-        }
         else
-        {
-            TextureCache_ActivateDummy(0);
-        }
-
+            cache.current[0] = cache.dummy;
         if (combiner.usesT1)
-        {
             TextureCache_Update(1);
-
-            render_sp.changed &= ~CHANGED_TEXTURE;
-            render_dp.changed &= ~CHANGED_TILE;
-            render_dp.changed &= ~CHANGED_TMEM;
-        }
         else
-        {
-            TextureCache_ActivateDummy(1);
-        }
+            cache.current[1] = cache.dummy;
     }
 
     if ((render_dp.changed & CHANGED_RENDERMODE) || (render_dp.changed & CHANGED_CYCLETYPE))
@@ -629,8 +615,8 @@ void OGL_UpdateStates()
         }
     }
 
-    render_dp.changed &= CHANGED_TILE | CHANGED_TMEM;
-    render_sp.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
+    // Matrix invalidation belongs to the geometry stage (geom.changed in Renderer.cpp).
+    render_dp.changed = render_sp.changed = 0;
 }
 
 void OGL_AddTriangle(const DrawVertex *vertices)
@@ -726,7 +712,7 @@ void OGL_AddTriangle(const DrawVertex *vertices)
 
         if (combiner.usesT1)
         {
-            if (cache.current[0]->frameBufferTexture)
+            if (cache.current[1]->frameBufferTexture)
             {
                 OGL.vertices[OGL.numVertices].s1 =
                     (cache.current[1]->offsetS +
@@ -796,7 +782,7 @@ void OGL_DrawLine(const DrawVertex *vertices, float width)
 
 void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
 {
-    OGL_UpdateStates();
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
 
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
@@ -854,7 +840,7 @@ void OGL_DrawTexturedRect(
             1.0f, {1.0f, 1.0f, 1.0f, 0.0f}, lrs, lrt, lrs, lrt, 0.0f},
     };
 
-    OGL_UpdateStates();
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
 
     glDisable(GL_CULL_FACE);
     OGL_SetOrthoProjection(0.0f, render_vi.width, render_vi.height, 0.0f, 1.0f, -1.0f);
@@ -1013,7 +999,7 @@ void OGL_DrawTexturedRect(
 
 void OGL_ClearDepthBuffer()
 {
-    OGL_UpdateStates();
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
     glDepthMask(TRUE);
     //	glEnable( GL_DEPTH_TEST );
     glClear(GL_DEPTH_BUFFER_BIT);
