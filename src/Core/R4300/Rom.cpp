@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <format>
 #include <md5.h>
+#include <xxh64.h>
 
 #include <Common/IOUtils.hpp>
 #include <Common/MiscHelpers.hpp>
@@ -49,6 +50,9 @@ struct CachedRom
 struct RomInternal
 {
     std::unordered_map<std::filesystem::path, CachedRom> cache;
+    // The MD5 of the last loaded ROM and a much faster hash of it, which tells whether the next one is the same.
+    uint64_t last_hash{};
+    char last_md5[33]{};
 };
 
 RomInternal g_romi;
@@ -247,6 +251,13 @@ bool load(std::filesystem::path path)
     // trim header
     MiscHelpers::strtrim((char *)R4300::g_state.rom.header.nom, sizeof(R4300::g_state.rom.header.nom));
 
+    // MD5 takes most of the loading time of large ROMs, so resets reuse it.
+    const uint64_t hash = xxh64::hash((const char *)R4300::g_state.rom.data, R4300::g_state.rom.size, 0);
+    if (hash == g_romi.last_hash && g_romi.last_md5[0])
+    {
+        memcpy(R4300::g_state.rom.md5, g_romi.last_md5, sizeof(g_romi.last_md5));
+    }
+    else
     {
         md5_state_t state;
         md5_byte_t digest[16];
@@ -263,6 +274,9 @@ bool load(std::filesystem::path path)
         }
         *sp = '\0';
         std::snprintf(R4300::g_state.rom.md5, sizeof(R4300::g_state.rom.md5), "%s", str_temp);
+
+        g_romi.last_hash = hash;
+        memcpy(g_romi.last_md5, R4300::g_state.rom.md5, sizeof(g_romi.last_md5));
     }
 
     auto roml = (uint32_t *)R4300::g_state.rom.data;
