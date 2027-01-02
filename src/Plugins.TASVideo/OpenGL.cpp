@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <iterator>
 
 #include "Config.hpp"
 #include "Core/Graphics.hpp"
@@ -833,8 +834,51 @@ void OGL_DrawLine(const DrawVertex *vertices, float width)
     draw_vertices(GL_LINES, 2);
 }
 
-void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
+void OGL_AddRect(int ulx, int uly, int lrx, int lry, const float *color)
 {
+    if (OGL.numRectVertices + 6 > std::size(OGL.vertices)) OGL_DrawRects();
+
+    // Join strips with degenerate triangles so each rectangle keeps its original diagonal.
+    auto *vertices = OGL.vertices + OGL.numRectVertices;
+    if (OGL.numRectVertices) vertices += 2;
+    const float rectZ = (render_dp.otherMode.depthSource == G_ZS_PRIM) ? render_dp.primDepth.z : 0.0f;
+
+    const float ulxa = OGL_AdjustRectX((float)ulx, (float)(lrx - ulx));
+    const float lrxa = OGL_AdjustRectX((float)lrx, (float)(lrx - ulx));
+
+    vertices[0].x = ulxa;
+    vertices[0].y = uly;
+    vertices[1].x = lrxa;
+    vertices[1].y = uly;
+    vertices[2].x = ulxa;
+    vertices[2].y = lry;
+
+    vertices[3].x = lrxa;
+    vertices[3].y = lry;
+
+    for (int i = 0; i < 4; i++)
+    {
+        vertices[i].z = rectZ;
+        vertices[i].w = 1.0f;
+        vertices[i].color.r = color[0];
+        vertices[i].color.g = color[1];
+        vertices[i].color.b = color[2];
+        vertices[i].color.a = color[3];
+        vertices[i].fog = 0.0f;
+    }
+
+    if (OGL.numRectVertices)
+    {
+        vertices[-2] = vertices[-3];
+        vertices[-1] = vertices[0];
+        OGL.numRectVertices += 2;
+    }
+    OGL.numRectVertices += 4;
+}
+
+void OGL_DrawRects()
+{
+    if (!OGL.numRectVertices) return;
     if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
 
     glDisable(GL_SCISSOR_TEST);
@@ -844,33 +888,8 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
     OGL_SetRectViewport();
     OGL_DepthRange(0.0f, 1.0f);
 
-    const float rectZ = (render_dp.otherMode.depthSource == G_ZS_PRIM) ? render_dp.primDepth.z : 0.0f;
-
-    const float ulxa = OGL_AdjustRectX((float)ulx, (float)(lrx - ulx));
-    const float lrxa = OGL_AdjustRectX((float)lrx, (float)(lrx - ulx));
-
-    OGL.vertices[0].x = ulxa;
-    OGL.vertices[0].y = uly;
-    OGL.vertices[1].x = lrxa;
-    OGL.vertices[1].y = uly;
-    OGL.vertices[2].x = ulxa;
-    OGL.vertices[2].y = lry;
-
-    OGL.vertices[3].x = lrxa;
-    OGL.vertices[3].y = lry;
-
-    for (int i = 0; i < 4; i++)
-    {
-        OGL.vertices[i].z = rectZ;
-        OGL.vertices[i].w = 1.0f;
-        OGL.vertices[i].color.r = color[0];
-        OGL.vertices[i].color.g = color[1];
-        OGL.vertices[i].color.b = color[2];
-        OGL.vertices[i].color.a = color[3];
-        OGL.vertices[i].fog = 0.0f;
-    }
-
-    draw_vertices(GL_TRIANGLE_STRIP, 4);
+    draw_vertices(GL_TRIANGLE_STRIP, OGL.numRectVertices);
+    OGL.numRectVertices = 0;
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();

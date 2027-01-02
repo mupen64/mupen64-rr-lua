@@ -81,6 +81,7 @@ Renderer::~Renderer()
 static void flush()
 {
     if (OGL.numTriangles) OGL_DrawTriangles();
+    if (OGL.numRectVertices) OGL_DrawRects();
 }
 
 static RenderDepthBuffer *current_depth()
@@ -487,6 +488,7 @@ static void process(const DrawModifyVertex &cmd)
 
 static void process(const DrawTask &task, const DrawTriRun &run)
 {
+    if (OGL.numRectVertices) OGL_DrawRects();
     const auto *tris = task.triangles.data() + run.first;
     for (u32 i = 0; i < run.count; ++i)
     {
@@ -497,6 +499,7 @@ static void process(const DrawTask &task, const DrawTriRun &run)
 
 static void process(const DrawTask &task, const DrawDMATriangles &cmd)
 {
+    if (OGL.numRectVertices) OGL_DrawRects();
     const auto *tris = reinterpret_cast<const DKRTriangle *>(task.bytes.data() + cmd.bytes_offset);
     const u32 cull_front = renderer.cull_both ^ renderer.cull_back;
     for (u16 i = 0; i < cmd.count; ++i)
@@ -553,7 +556,7 @@ static void process(const DrawTask &task, const DrawSpriteQuad &cmd)
 
 static void process(const DrawFillRect &cmd)
 {
-    flush();
+    if (OGL.numTriangles) OGL_DrawTriangles();
     s32 ulx = cmd.ulx, uly = cmd.uly, lrx = cmd.lrx, lry = cmd.lry;
     if (render_dp.otherMode.cycleType == G_CYC_FILL)
     {
@@ -570,6 +573,7 @@ static void process(const DrawFillRect &cmd)
     if (render_dp.depthImageAddress == render_dp.colorImageAddress ||
         (render_dp.otherMode.cycleType == G_CYC_FILL && fill_color == 0x01010100))
     {
+        flush();
         OGL_ClearDepthBuffer();
         if (auto *buf = find_depth_buffer(render_dp.colorImageAddress)) buf->cleared = true;
         return;
@@ -589,8 +593,9 @@ static void process(const DrawFillRect &cmd)
         }
     }
 
-    OGL_DrawRect(ulx, uly, lrx, lry,
+    OGL_AddRect(ulx, uly, lrx, lry,
         (render_dp.otherMode.cycleType == G_CYC_FILL) ? &render_dp.fillColor.r : &render_dp.blendColor.r);
+    if (render_dp.otherMode.cycleType != G_CYC_FILL) OGL_DrawRects();
     if (auto *depth = current_depth()) depth->cleared = false;
 }
 
