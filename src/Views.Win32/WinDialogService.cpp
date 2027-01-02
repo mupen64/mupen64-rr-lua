@@ -22,6 +22,7 @@
 
 #include <Common/IOUtils.hpp>
 #include <Common/Assert.hpp>
+#include <Core/API.hpp>
 #include <Core/Types.hpp>
 #include <WinDarkMode.h>
 
@@ -35,6 +36,27 @@ namespace
 const std::vector<std::string> ALWAYS_LOUD_IDS = {
     VIEW_DLG_RAMSTART, VIEW_DLG_CONFIRM_SETTINGS_DISCARD, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
 const std::vector<std::string> NO_DONT_ASK_AGAIN_IDS = {VIEW_DLG_RAMSTART, VIEW_DLG_RESET_ALL_SETTINGS, VIEW_DLG_ABOUT};
+
+// Holds emulation while a dialog is open, without changing the pause state.
+class EmulationHold
+{
+  public:
+    EmulationHold()
+    {
+        if (m_core) m_core->vr_wait_increment();
+    }
+
+    ~EmulationHold()
+    {
+        if (m_core) m_core->vr_wait_decrement();
+    }
+
+    EmulationHold(const EmulationHold &) = delete;
+    EmulationHold &operator=(const EmulationHold &) = delete;
+
+  private:
+    Core::CoreCtx *const m_core = g_main_ctx.core_ctx;
+};
 } // namespace
 
 namespace DialogService
@@ -118,6 +140,7 @@ size_t show_multiple_choice_dialog(std::string_view id, const std::vector<std::s
 
     int pressed_button = -1;
     BOOL dont_show_again = false;
+    const EmulationHold hold;
     const auto dialog_result =
         WinDarkMode::task_dialog_indirect(&task_dialog_config, &pressed_button, nullptr, &dont_show_again);
     const auto valid_choice =
@@ -166,6 +189,7 @@ void show_dialog(std::string_view str, std::optional<std::string_view> title, Co
 
     if (!g_config.silent_mode)
     {
+        const EmulationHold hold;
         MessageBox(static_cast<HWND>(hwnd ? hwnd : g_main_ctx.hwnd), std::string(str).c_str(),
             title ? std::string(*title).c_str() : nullptr, icon);
     }

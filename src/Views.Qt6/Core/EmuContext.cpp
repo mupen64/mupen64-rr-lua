@@ -50,6 +50,24 @@
 #include <utility>
 #include <vector>
 
+namespace
+{
+// Holds emulation while a dialog is open, without changing the pause state.
+class EmulationHold
+{
+  public:
+    explicit EmulationHold(Core::CoreCtx *core) : m_core(core) { m_core->vr_wait_increment(); }
+
+    ~EmulationHold() { m_core->vr_wait_decrement(); }
+
+    EmulationHold(const EmulationHold &) = delete;
+    EmulationHold &operator=(const EmulationHold &) = delete;
+
+  private:
+    Core::CoreCtx *const m_core;
+};
+} // namespace
+
 static std::atomic<EmuContext *> g_core_instance = nullptr;
 
 static Core::CoreCfg g_core_cfg{};
@@ -171,6 +189,7 @@ EmuContext::EmuContext(QQuickItem *parent)
         [this](std::string_view id, const std::vector<Core::LocalizedText> &choices, const Core::LocalizedText &str,
             const Core::LocalizedText &title, Core::CoreMessageTone type) -> size_t {
         auto qtChoices = choices | std::views::transform(resolveCoreText) | std::ranges::to<QList>();
+        const EmulationHold hold(m_core_ctx);
         return this
             ->startMultiDialog(
                 resolveCoreText(title), resolveCoreText(str), qtChoices, QmlCoreMessageTone::fromCore(type))
@@ -178,6 +197,7 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->show_ask_dialog = [this](std::string_view id, const Core::LocalizedText &str,
                                          const Core::LocalizedText &title, bool warning) -> bool {
+        const EmulationHold hold(m_core_ctx);
         return this
             ->startAskDialog(resolveCoreText(title), resolveCoreText(str),
                 warning ? QmlCoreMessageTone::Warn : QmlCoreMessageTone::Info)
@@ -185,6 +205,7 @@ EmuContext::EmuContext(QQuickItem *parent)
     };
     m_core_params->show_dialog = [this](const Core::LocalizedText &str, const Core::LocalizedText &title,
                                      Core::CoreMessageTone type) {
+        const EmulationHold hold(m_core_ctx);
         this->startInfoDialog(resolveCoreText(title), resolveCoreText(str), QmlCoreMessageTone::fromCore(type)).get();
     };
 #pragma endregion
