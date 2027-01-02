@@ -1010,7 +1010,6 @@ void Render_ThreadProc()
             reset_depth_buffers();
             if (started) OGL_Stop();
             started = false;
-            // There's no video without a ROM.
             OGL.width = 0;
             OGL.height = 0;
             message.completed.set_value(true);
