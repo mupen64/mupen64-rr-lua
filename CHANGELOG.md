@@ -23,6 +23,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Added a "More..." button to the config dialog with "Open config folder" and "Reset all settings" options.
 - Removed the "Reset all to default" context menu option from the config dialog in favor of the "Reset all settings" option.
 - Added a prompt to make Mupen64 the default app for .m64 movie files.
+- Added a warning to the movie playback dialog when the movie's author or description will be modified.
 - Added seek string format help to the Seeker dialog.
 - Added a drag-and-drop overlay to inform about supported file types.
 - Added icons for trusted/running states to the Lua instance list.
@@ -49,6 +50,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 
 ## 🐞 Bugfixes
 
+- Fixed playing a movie with an empty author or description from the playback dialog writing "(unspecified)" into it.
 - Fixed movie backups losing inputs when loading an earlier savestate in read-write mode.
 - Fixed movie backups overwriting each other when created within the same second.
 - Fixed movies playing back with the cheats of the previous movie when started during its playback.

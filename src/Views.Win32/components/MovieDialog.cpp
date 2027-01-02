@@ -21,6 +21,7 @@
 #include <format>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,9 @@ struct MovieDialogContext
     bool is_readonly{};
     HWND grid_hwnd{};
     bool is_closing{};
+    /// The author and description stored in the selected movie, if it could be read.
+    std::optional<std::pair<std::string, std::string>> movie_info{};
+    wil::unique_hicon warning_icon{};
 };
 
 static MovieDialogContext g_ctx{};
@@ -98,6 +102,35 @@ static size_t count_input_changes(const std::vector<Core::CoreButtons> &buttons)
     return accumulator;
 }
 
+static std::string get_movie_info_field(HWND hwnd, int id, size_t size)
+{
+    std::string value(size, '\0');
+    value.resize(GetDlgItemText(hwnd, id, value.data(), static_cast<int>(size)));
+    return value;
+}
+
+static std::string get_author(HWND hwnd)
+{
+    return get_movie_info_field(hwnd, IDC_INI_AUTHOR, sizeof(Core::CoreVCRMovieHeader::author));
+}
+
+static std::string get_description(HWND hwnd)
+{
+    return get_movie_info_field(hwnd, IDC_INI_DESCRIPTION, sizeof(Core::CoreVCRMovieHeader::description));
+}
+
+static void update_modification_warning(HWND hwnd)
+{
+    const bool visible =
+        g_ctx.is_readonly && g_ctx.movie_info &&
+        (get_author(hwnd) != g_ctx.movie_info->first || get_description(hwnd) != g_ctx.movie_info->second);
+
+    for (const auto id : {IDC_MOVIE_MODIFIED_ICON, IDC_MOVIE_MODIFIED_TEXT})
+    {
+        ShowWindow(GetDlgItem(hwnd, id), visible ? SW_SHOWNA : SW_HIDE);
+    }
+}
+
 static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     // List of dialog item IDs that shouldn't be interactable when in a specific mode
@@ -139,6 +172,13 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             GetDlgItem(hwnd, IDC_INI_DESCRIPTION), EM_SETLIMITTEXT, sizeof(Core::CoreVCRMovieHeader::description), 0);
         SendMessage(GetDlgItem(hwnd, IDC_INI_AUTHOR), EM_SETLIMITTEXT, sizeof(Core::CoreVCRMovieHeader::author), 0);
 
+        const int icon_size = MulDiv(14, GetDpiForWindow(hwnd), 96);
+        const auto icon_color =
+            WinDarkMode::effective_theme() == WinDarkMode::EffectiveTheme::Dark ? RGB(245, 185, 65) : RGB(145, 90, 0);
+        g_ctx.warning_icon = load_tinted_png_icon(g_main_ctx.hinst, 29027, {icon_size, icon_size}, icon_color);
+        SendDlgItemMessage(hwnd, IDC_MOVIE_MODIFIED_ICON, STM_SETIMAGE, IMAGE_ICON,
+            reinterpret_cast<LPARAM>(g_ctx.warning_icon.get()));
+
         SetDlgItemText(hwnd, IDC_INI_AUTHOR, g_config.last_movie_author.c_str());
         SetDlgItemText(hwnd, IDC_INI_DESCRIPTION, "");
 
@@ -162,17 +202,15 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         switch (LOWORD(wparam))
         {
         case IDOK: {
-            char author[sizeof(Core::CoreVCRMovieHeader::author)] = {0};
-            GetDlgItemText(hwnd, IDC_INI_AUTHOR, author, std::size(author));
+            g_ctx.user_result.author = get_author(hwnd);
+            g_ctx.user_result.description = get_description(hwnd);
 
-            g_ctx.user_result.author = author;
-            if (g_ctx.user_result.author.empty()) g_ctx.user_result.author = "(unspecified)";
-
-            char description[sizeof(Core::CoreVCRMovieHeader::description)] = {0};
-            GetDlgItemText(hwnd, IDC_INI_DESCRIPTION, description, std::size(description));
-
-            g_ctx.user_result.description = description;
-            if (g_ctx.user_result.description.empty()) g_ctx.user_result.description = "(unspecified)";
+            // New movies get a placeholder for empty fields. Played movies keep their fields as shown.
+            if (!g_ctx.is_readonly)
+            {
+                if (g_ctx.user_result.author.empty()) g_ctx.user_result.author = "(unspecified)";
+                if (g_ctx.user_result.description.empty()) g_ctx.user_result.description = "(unspecified)";
+            }
 
             const bool should_close = g_ctx.on_confirm(g_ctx.user_result);
             if (!should_close)
@@ -195,6 +233,13 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             g_ctx.user_result.path.clear();
             g_ctx.is_closing = true;
             EndDialog(hwnd, IDCANCEL);
+            break;
+        case IDC_INI_AUTHOR:
+        case IDC_INI_DESCRIPTION:
+            if (HIWORD(wparam) == EN_CHANGE)
+            {
+                update_modification_warning(hwnd);
+            }
             break;
         case IDC_INI_MOVIEFILE: {
             if (g_ctx.is_closing)
@@ -259,6 +304,9 @@ static LRESULT CALLBACK dlgproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
     return FALSE;
 
 refresh:
+    g_ctx.movie_info.reset();
+    update_modification_warning(hwnd);
+
     Core::CoreVCRMovieHeader header = {};
 
     if (g_main_ctx.core_ctx->vcr_parse_header(g_ctx.user_result.path, &header) != Core::CoreResult::Res_Ok)
@@ -266,10 +314,14 @@ refresh:
         return FALSE;
     }
 
+    g_ctx.movie_info.emplace(std::string(header.author, strnlen(header.author, sizeof(header.author))),
+        std::string(header.description, strnlen(header.description, sizeof(header.description))));
+
     std::vector<Core::CoreButtons> inputs = {};
 
     if (g_main_ctx.core_ctx->vcr_read_movie_inputs(g_ctx.user_result.path, inputs) != Core::CoreResult::Res_Ok)
     {
+        update_modification_warning(hwnd);
         return FALSE;
     }
 
@@ -342,6 +394,8 @@ refresh:
 
     SetDlgItemText(hwnd, IDC_INI_AUTHOR, header.author);
     SetDlgItemText(hwnd, IDC_INI_DESCRIPTION, header.description);
+    // Multiline edit controls don't send EN_CHANGE for SetDlgItemText
+    update_modification_warning(hwnd);
 
     CheckDlgButton(hwnd, IDC_RADIO_FROM_ST, header.start_flags == Core::MOVIE_START_FROM_SNAPSHOT);
     CheckDlgButton(hwnd, IDC_RADIO_FROM_START, header.start_flags == Core::MOVIE_START_FROM_NOTHING);
@@ -392,6 +446,7 @@ MovieDialog::Result MovieDialog::show(bool readonly, const std::function<bool(co
     g_ctx.user_result.author = g_config.last_movie_author;
     g_ctx.user_result.description = "";
     g_ctx.is_closing = false;
+    g_ctx.movie_info.reset();
 
     DialogBox(g_main_ctx.hinst, MAKEINTRESOURCE(IDD_MOVIE_DIALOG), g_main_ctx.hwnd, (DLGPROC)dlgproc);
 

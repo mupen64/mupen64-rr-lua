@@ -30,6 +30,7 @@
 29024 RCDATA "icons/symbols/stop_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29025 RCDATA "icons/symbols/download_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 29026 RCDATA "icons/symbols/upload_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
+29027 RCDATA "icons/symbols/warning_48dp_000000_FILL1_wght700_GRAD0_opsz48.png"
 
 // Microsoft Visual C++ generated resource script.
 //
@@ -195,6 +196,8 @@ BEGIN
     AUTORADIOBUTTON "Start",IDC_RADIO_FROM_START,14,243,45,8
     AUTORADIOBUTTON "Savestate",IDC_RADIO_FROM_ST,64,243,55,8
     AUTORADIOBUTTON "EEPROM",IDC_RADIO_FROM_EEPROM,124,243,55,8
+    CONTROL         "",IDC_MOVIE_MODIFIED_ICON,"Static",SS_ICON | SS_CENTERIMAGE | NOT WS_VISIBLE,7,261,10,14
+    LTEXT           "Author or description will be modified when continuing",IDC_MOVIE_MODIFIED_TEXT,20,261,205,14,SS_CENTERIMAGE | NOT WS_VISIBLE
     DEFPUSHBUTTON   "OK",IDOK,229,261,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,286,261,50,14
 END
