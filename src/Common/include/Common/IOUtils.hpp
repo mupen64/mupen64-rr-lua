@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <filesystem>
@@ -412,7 +413,12 @@ inline std::string rom_name_to_string(const char str[20])
  */
 inline std::filesystem::path rom_name_to_path_component(const char str[20])
 {
-    return {rom_name_to_string(str)};
+    auto name = rom_name_to_string(str);
+    // The ROM chooses its name, which must not lead out of the directory that it gets appended to.
+    std::ranges::replace(name, '/', '_');
+    std::ranges::replace(name, '\\', '_');
+    if (name.size() >= 2 && name[1] == ':') name[1] = '_'; // drive letter
+    return {name};
 }
 
 // PORTABLE EQUIVALENTS

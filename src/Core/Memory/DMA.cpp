@@ -202,7 +202,8 @@ static void transfer_to_cart()
             {
                 uint32_t dram = (R4300::g_state.pi_register.pi_dram_addr_reg + i);
                 uint32_t cart = (R4300::g_state.pi_register.pi_cart_addr_reg + i) - 0x10000000;
-                if (dram > 0x7FFFFF || cart > 0x3FFFFFF) break;
+                // The Summercart may have been enabled after loading the ROM, without room for it.
+                if (dram > 0x7FFFFF || cart > 0x3FFFFFF || cart >= R4300::g_state.rom.capacity) break;
                 R4300::g_state.rom.data[cart ^ Memory::S8] = ((char *)R4300::g_state.rdram)[dram ^ Memory::S8];
             }
         }

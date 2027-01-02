@@ -319,19 +319,23 @@ CoreResult read_movie_header(std::vector<uint8_t> buf, CoreVCRMovieHeader *heade
     {
         memcpy(new_header.author, buf.data() + 0x222, 222);
         memcpy(new_header.description, buf.data() + 0x300, 256);
-
-        // Some movies have a higher length_samples than the actual input buffer size, so we patch the length_samples up
-        // and emit a warning
-        const auto actual_sample_count = (buf.size() - sizeof(CoreVCRMovieHeader)) / sizeof(CoreButtons);
-
-        if (new_header.length_samples > actual_sample_count)
-        {
-            g_params->log_warn(std::format("[VCR] Header has length_samples of {}, but the actual input buffer size is "
-                                           "{}. Clamping length_samples...",
-                new_header.length_samples, actual_sample_count));
-            new_header.length_samples = actual_sample_count;
-        }
     }
+
+    // Some movies have a higher length_samples than the actual input buffer size, so we patch the length_samples up
+    // and emit a warning. The inputs of all versions are read based on this value.
+    const auto actual_sample_count =
+        buf.size() < sizeof(CoreVCRMovieHeader) ? 0 : (buf.size() - sizeof(CoreVCRMovieHeader)) / sizeof(CoreButtons);
+
+    if (new_header.length_samples > actual_sample_count)
+    {
+        g_params->log_warn(std::format("[VCR] Header has length_samples of {}, but the actual input buffer size is "
+                                       "{}. Clamping length_samples...",
+            new_header.length_samples, actual_sample_count));
+        new_header.length_samples = actual_sample_count;
+    }
+
+    // The description is the last field, so this ends all of the header's strings within it.
+    new_header.description[sizeof(new_header.description) - 1] = '\0';
 
     *header = new_header;
 

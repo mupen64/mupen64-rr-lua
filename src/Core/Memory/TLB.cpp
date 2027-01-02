@@ -116,6 +116,8 @@ int32_t probe_nop(uint32_t address)
 
 static void invalidate_tlb_range(uint32_t start, uint32_t end, bool dirty)
 {
+    // Only an entry from a crafted savestate can end before it starts, which would overrun the lookup tables.
+    if (start > end) return;
     if (R4300::g_state.interpcore) // doesn't have any code blocks
     {
         std::fill(R4300::g_state.tlb_lut_r + (start >> 12), R4300::g_state.tlb_lut_r + (end >> 12) + 1, 0);

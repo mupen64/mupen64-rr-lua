@@ -99,7 +99,7 @@ bool compile(std::string_view code, CoreCheat &cheat)
             if (line[8] == ' ')
                 result = std::from_chars(line.data() + 9, line.data() + 13, val, 16);
             else
-                result = std::from_chars(line.data() + 10, line.data() + 14, val, 16);
+                result = std::from_chars(line.data() + 10, line.data() + std::min<size_t>(line.size(), 14), val, 16);
 
             if (result.ec != std::errc{}) return false;
         }
