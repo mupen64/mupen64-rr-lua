@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <iterator>
 
 #include "Config.hpp"
 #include "Core/Graphics.hpp"
@@ -37,12 +38,27 @@ static GLuint g_fbo = 0;
 static GLuint g_color_rbo = 0;
 static GLuint g_aux_rbo = 0;
 static GLenum g_read_format = GL_RGBA;
+// Sampler state belongs to the unit, even if both units share a cached image.
+static GLuint samplers[8];
+static GLuint bound_samplers[2];
 static GLuint g_vao = 0;
 static GLuint g_vbo = 0;
 
-static void OGL_UploadVertices(GLsizei count)
+// Append draws to disjoint ranges so that uploading a small primitive does not overwrite
+// vertices still in flight. Orphan the storage on wrap, keeping the VAO and its offsets intact.
+static constexpr GLsizei stream_capacity = 4096;
+static GLint stream_start;
+
+static void draw_vertices(GLenum mode, GLsizei count)
 {
-    glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(GLVertex), OGL.vertices);
+    if (stream_start + count > stream_capacity)
+    {
+        glBufferData(GL_ARRAY_BUFFER, stream_capacity * sizeof(GLVertex), nullptr, GL_STREAM_DRAW);
+        stream_start = 0;
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, stream_start * sizeof(GLVertex), count * sizeof(GLVertex), OGL.vertices);
+    glDrawArrays(mode, stream_start, count);
+    stream_start += count;
 }
 
 void OGL_ReadPixels(void *buffer)
@@ -140,7 +156,10 @@ static bool OGL_InitExtensions(bool is_gles)
         TASVIDEO_GL_ENTRY(glScissor),
         TASVIDEO_GL_ENTRY(glShaderSource),
         TASVIDEO_GL_ENTRY(glTexImage2D),
-        TASVIDEO_GL_ENTRY(glTexParameteri),
+        TASVIDEO_GL_ENTRY(glGenSamplers),
+        TASVIDEO_GL_ENTRY(glDeleteSamplers),
+        TASVIDEO_GL_ENTRY(glSamplerParameteri),
+        TASVIDEO_GL_ENTRY(glBindSampler),
         TASVIDEO_GL_ENTRY(glUniform1f),
         TASVIDEO_GL_ENTRY(glUniform1i),
         TASVIDEO_GL_ENTRY(glUniform4f),
@@ -214,7 +233,19 @@ void OGL_InitStates()
     glBindVertexArray(g_vao);
     glGenBuffers(1, &g_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(OGL.vertices), nullptr, GL_STREAM_DRAW);
+    stream_start = 0;
+    glBufferData(GL_ARRAY_BUFFER, stream_capacity * sizeof(GLVertex), nullptr, GL_STREAM_DRAW);
+
+    glGenSamplers(8, samplers);
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        const GLint filter = i & 1 ? GL_LINEAR : GL_NEAREST;
+        glSamplerParameteri(samplers[i], GL_TEXTURE_MIN_FILTER, filter);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_MAG_FILTER, filter);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_S, i & 2 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+        glSamplerParameteri(samplers[i], GL_TEXTURE_WRAP_T, i & 4 ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+    }
+    bound_samplers[0] = bound_samplers[1] = 0;
 
     // configure vertex attributes
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GLVertex), (void *)offsetof(GLVertex, x));
@@ -358,6 +389,7 @@ bool OGL_InitContext()
 
 static void OGL_ClearStates()
 {
+    glDeleteSamplers(8, samplers);
     if (g_vbo != 0)
     {
         glDeleteBuffers(1, &g_vbo);
@@ -514,7 +546,22 @@ void OGL_UpdateDepthUpdate()
         glDepthMask(FALSE);
 }
 
-void OGL_UpdateStates()
+static void bind_sampler(unsigned unit, bool clamp_s = false, bool clamp_t = false, bool point = false)
+{
+    const auto *texture = cache.current[unit];
+    const auto filter = render_dp.otherMode.textureFilter;
+    const bool linear =
+        !point && texture != cache.dummy &&
+        (OGL.smoothing == 1 || (OGL.smoothing == 0 && (filter == G_TF_BILERP || filter == G_TF_AVERAGE)));
+    const auto sampler = samplers[linear | ((clamp_s || texture->clampS) << 1) | ((clamp_t || texture->clampT) << 2)];
+    if (bound_samplers[unit] != sampler)
+    {
+        glBindSampler(unit, sampler);
+        bound_samplers[unit] = sampler;
+    }
+}
+
+static void OGL_UpdateStates(bool textured_rect = false)
 {
     if (render_sp.changed & CHANGED_GEOMETRYMODE)
     {
@@ -522,13 +569,11 @@ void OGL_UpdateStates()
 
         Combiner_SetFogEnabled((render_sp.geometryMode & G_FOG) && OGL.fog);
 
-        render_sp.changed &= ~CHANGED_GEOMETRYMODE;
+        if (render_sp.geometryMode & G_ZBUFFER)
+            glEnable(GL_DEPTH_TEST);
+        else
+            glDisable(GL_DEPTH_TEST);
     }
-
-    if (render_sp.geometryMode & G_ZBUFFER)
-        glEnable(GL_DEPTH_TEST);
-    else
-        glDisable(GL_DEPTH_TEST);
 
     if (render_dp.changed & CHANGED_RENDERMODE)
     {
@@ -580,12 +625,17 @@ void OGL_UpdateStates()
 
     if ((render_dp.changed & CHANGED_COMBINE) || (render_dp.changed & CHANGED_CYCLETYPE))
     {
+        const bool used_t0 = combiner.usesT0;
+        const bool used_t1 = combiner.usesT1;
         if (render_dp.otherMode.cycleType == G_CYC_COPY)
             Combiner_SetCombine(EncodeCombineMode(0, 0, 0, TEXEL0, 0, 0, 0, TEXEL0, 0, 0, 0, TEXEL0, 0, 0, 0, TEXEL0));
         else if (render_dp.otherMode.cycleType == G_CYC_FILL)
             Combiner_SetCombine(EncodeCombineMode(0, 0, 0, SHADE, 0, 0, 0, 1, 0, 0, 0, SHADE, 0, 0, 0, 1));
         else
             Combiner_SetCombine(render_dp.combine.mux);
+
+        // A newly sampled unit needs its tile even if no texture command accompanied the mux change.
+        if (used_t0 != combiner.usesT0 || used_t1 != combiner.usesT1) render_sp.changed |= CHANGED_TEXTURE;
     }
 
     if ((render_dp.changed & CHANGED_COMBINE_COLORS) || (render_dp.changed & CHANGED_FOGCOLOR))
@@ -594,33 +644,25 @@ void OGL_UpdateStates()
         render_dp.changed &= ~CHANGED_FOGCOLOR;
     }
 
+    if (render_dp.changed & CHANGED_TMEM) TextureCache_InvalidateTmem();
+
     if ((render_sp.changed & CHANGED_TEXTURE) || (render_dp.changed & CHANGED_TILE) ||
         (render_dp.changed & CHANGED_TMEM))
     {
         if (combiner.usesT0)
-        {
             TextureCache_Update(0);
-
-            render_sp.changed &= ~CHANGED_TEXTURE;
-            render_dp.changed &= ~CHANGED_TILE;
-            render_dp.changed &= ~CHANGED_TMEM;
-        }
         else
-        {
-            TextureCache_ActivateDummy(0);
-        }
-
+            cache.current[0] = cache.dummy;
         if (combiner.usesT1)
-        {
             TextureCache_Update(1);
-
-            render_sp.changed &= ~CHANGED_TEXTURE;
-            render_dp.changed &= ~CHANGED_TILE;
-            render_dp.changed &= ~CHANGED_TMEM;
-        }
         else
+            cache.current[1] = cache.dummy;
+
+        // Rectangles choose their final wrap modes after computing texture coordinates.
+        if (!textured_rect)
         {
-            TextureCache_ActivateDummy(1);
+            if (combiner.usesT0) bind_sampler(0);
+            if (combiner.usesT1) bind_sampler(1);
         }
     }
 
@@ -668,8 +710,8 @@ void OGL_UpdateStates()
         }
     }
 
-    render_dp.changed &= CHANGED_TILE | CHANGED_TMEM;
-    render_sp.changed &= CHANGED_TEXTURE | CHANGED_MATRIX;
+    // Matrix invalidation belongs to the geometry stage (geom.changed in Renderer.cpp).
+    render_dp.changed = render_sp.changed = 0;
 }
 
 void OGL_AddTriangle(const DrawVertex *vertices)
@@ -765,7 +807,7 @@ void OGL_AddTriangle(const DrawVertex *vertices)
 
         if (combiner.usesT1)
         {
-            if (cache.current[0]->frameBufferTexture)
+            if (cache.current[1]->frameBufferTexture)
             {
                 OGL.vertices[OGL.numVertices].s1 =
                     (cache.current[1]->offsetS +
@@ -807,8 +849,7 @@ void OGL_DrawTriangles()
         !(render_dp.otherMode.alphaCvgSel))
         Combiner_UpdateDither(render_dp.envColor.a);
 
-    OGL_UploadVertices(OGL.numVertices);
-    glDrawArrays(GL_TRIANGLES, 0, OGL.numVertices);
+    draw_vertices(GL_TRIANGLES, OGL.numVertices);
     OGL.numTriangles = OGL.numVertices = 0;
 }
 
@@ -833,13 +874,55 @@ void OGL_DrawLine(const DrawVertex *vertices, float width)
         OGL.vertices[i].w = vertices[v[i]].w;
         OGL.vertices[i].fog = 0.0f;
     }
-    OGL_UploadVertices(2);
-    glDrawArrays(GL_LINES, 0, 2);
+    draw_vertices(GL_LINES, 2);
 }
 
-void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
+void OGL_AddRect(int ulx, int uly, int lrx, int lry, const float *color)
 {
-    OGL_UpdateStates();
+    if (OGL.numRectVertices + 6 > std::size(OGL.vertices)) OGL_DrawRects();
+
+    // Join strips with degenerate triangles so each rectangle keeps its original diagonal.
+    auto *vertices = OGL.vertices + OGL.numRectVertices;
+    if (OGL.numRectVertices) vertices += 2;
+    const float rectZ = (render_dp.otherMode.depthSource == G_ZS_PRIM) ? render_dp.primDepth.z : 0.0f;
+
+    const float ulxa = OGL_AdjustRectX((float)ulx, (float)(lrx - ulx));
+    const float lrxa = OGL_AdjustRectX((float)lrx, (float)(lrx - ulx));
+
+    vertices[0].x = ulxa;
+    vertices[0].y = uly;
+    vertices[1].x = lrxa;
+    vertices[1].y = uly;
+    vertices[2].x = ulxa;
+    vertices[2].y = lry;
+
+    vertices[3].x = lrxa;
+    vertices[3].y = lry;
+
+    for (int i = 0; i < 4; i++)
+    {
+        vertices[i].z = rectZ;
+        vertices[i].w = 1.0f;
+        vertices[i].color.r = color[0];
+        vertices[i].color.g = color[1];
+        vertices[i].color.b = color[2];
+        vertices[i].color.a = color[3];
+        vertices[i].fog = 0.0f;
+    }
+
+    if (OGL.numRectVertices)
+    {
+        vertices[-2] = vertices[-3];
+        vertices[-1] = vertices[0];
+        OGL.numRectVertices += 2;
+    }
+    OGL.numRectVertices += 4;
+}
+
+void OGL_DrawRects()
+{
+    if (!OGL.numRectVertices) return;
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
 
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
@@ -848,38 +931,8 @@ void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color)
     OGL_SetRectViewport();
     OGL_DepthRange(0.0f, 1.0f);
 
-    const float rectZ = (render_dp.otherMode.depthSource == G_ZS_PRIM) ? render_dp.primDepth.z : 0.0f;
-
-    const float ulxa = OGL_AdjustRectX((float)ulx, (float)(lrx - ulx));
-    const float lrxa = OGL_AdjustRectX((float)lrx, (float)(lrx - ulx));
-
-    OGL.vertices[0].x = ulxa;
-    OGL.vertices[0].y = uly;
-    OGL.vertices[1].x = lrxa;
-    OGL.vertices[1].y = uly;
-    OGL.vertices[2].x = ulxa;
-    OGL.vertices[2].y = lry;
-
-    OGL.vertices[3].x = lrxa;
-    OGL.vertices[3].y = uly;
-    OGL.vertices[4].x = lrxa;
-    OGL.vertices[4].y = lry;
-    OGL.vertices[5].x = ulxa;
-    OGL.vertices[5].y = lry;
-
-    for (int i = 0; i < 6; i++)
-    {
-        OGL.vertices[i].z = rectZ;
-        OGL.vertices[i].w = 1.0f;
-        OGL.vertices[i].color.r = color[0];
-        OGL.vertices[i].color.g = color[1];
-        OGL.vertices[i].color.b = color[2];
-        OGL.vertices[i].color.a = color[3];
-        OGL.vertices[i].fog = 0.0f;
-    }
-
-    OGL_UploadVertices(6);
-    glDrawArrays(GL_TRIANGLES, 0, 6);
+    draw_vertices(GL_TRIANGLE_STRIP, OGL.numRectVertices);
+    OGL.numRectVertices = 0;
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
@@ -897,7 +950,7 @@ void OGL_DrawTexturedRect(
             1.0f, {1.0f, 1.0f, 1.0f, 0.0f}, lrs, lrt, lrs, lrt, 0.0f},
     };
 
-    OGL_UpdateStates();
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates(true);
 
     glDisable(GL_CULL_FACE);
     OGL_SetOrthoProjection(0.0f, render_vi.width, render_vi.height, 0.0f, 1.0f, -1.0f);
@@ -937,19 +990,8 @@ void OGL_DrawTexturedRect(
             rect[1].t0 = cache.current[0]->offsetT - rect[1].t0;
         }
 
-        glActiveTexture(GL_TEXTURE0);
-
-        if ((rect[0].s0 >= 0.0f) && (rect[1].s0 <= cache.current[0]->width))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        // glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT );
-        // glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT );
-
-        if ((rect[0].t0 >= 0.0f) && (rect[1].t0 <= cache.current[0]->height))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-        //		GLint height;
-
-        //		glGetTexLevelParameteriv( GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height );
+        bind_sampler(0, rect[0].s0 >= 0.0f && rect[1].s0 <= cache.current[0]->width,
+            rect[0].t0 >= 0.0f && rect[1].t0 <= cache.current[0]->height, render_dp.otherMode.cycleType == G_CYC_COPY);
 
         rect[0].s0 *= cache.current[0]->scaleS;
         rect[0].t0 *= cache.current[0]->scaleT;
@@ -986,26 +1028,13 @@ void OGL_DrawTexturedRect(
             rect[1].t1 = cache.current[1]->offsetT - rect[1].t1;
         }
 
-        glActiveTexture(GL_TEXTURE1);
-
-        if ((rect[0].s1 == 0.0f) && (rect[1].s1 <= cache.current[1]->width))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-
-        if ((rect[0].t1 == 0.0f) && (rect[1].t1 <= cache.current[1]->height))
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        bind_sampler(1, rect[0].s1 == 0.0f && rect[1].s1 <= cache.current[1]->width,
+            rect[0].t1 == 0.0f && rect[1].t1 <= cache.current[1]->height);
 
         rect[0].s1 *= cache.current[1]->scaleS;
         rect[0].t1 *= cache.current[1]->scaleT;
         rect[1].s1 *= cache.current[1]->scaleS;
         rect[1].t1 *= cache.current[1]->scaleT;
-    }
-
-    if (render_dp.otherMode.cycleType == G_CYC_COPY)
-    {
-        glActiveTexture(GL_TEXTURE0);
-
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
 
     OGL.vertices[0].s0 = rect[0].s0;
@@ -1046,8 +1075,7 @@ void OGL_DrawTexturedRect(
         OGL.vertices[i].color = rect[0].color;
     }
 
-    OGL_UploadVertices(4);
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    draw_vertices(GL_TRIANGLE_STRIP, 4);
 
     OGL_SetIdentityProjection();
     OGL_UpdateCullFace();
@@ -1056,7 +1084,7 @@ void OGL_DrawTexturedRect(
 
 void OGL_ClearDepthBuffer()
 {
-    OGL_UpdateStates();
+    if (render_sp.changed || render_dp.changed) OGL_UpdateStates();
     glDepthMask(TRUE);
     //	glEnable( GL_DEPTH_TEST );
     glClear(GL_DEPTH_BUFFER_BIT);

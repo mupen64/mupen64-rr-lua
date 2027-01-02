@@ -20,10 +20,12 @@
 #include "hqx.h"
 #include "xbrz.h"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 
 TextureCache cache;
 
@@ -376,7 +378,7 @@ void TextureCache_RemoveBottom()
 
     if (cache.bottom == cache.top) cache.top = NULL;
 
-    free(cache.bottom);
+    delete cache.bottom;
 
     cache.bottom = newBottom;
 
@@ -412,22 +414,25 @@ void TextureCache_Remove(CachedTexture *texture)
 
     glDeleteTextures(1, &texture->glName);
     cache.cachedBytes -= texture->textureBytes;
-    free(texture);
+    delete texture;
 
     cache.numCached--;
 }
 
 CachedTexture *TextureCache_AddTop()
 {
+    // A small (even zero) budget must still accommodate the dummy and both sampled images.
     while (cache.cachedBytes > cache.maxBytes)
     {
-        if (cache.bottom != cache.dummy)
-            TextureCache_RemoveBottom();
-        else if (cache.dummy->higher)
-            TextureCache_Remove(cache.dummy->higher);
+        auto *victim = cache.bottom;
+        while (victim && (victim == cache.dummy || victim == cache.current[0] || victim == cache.current[1]))
+            victim = victim->higher;
+        if (!victim) break;
+        if (victim->frameBufferTexture) FrameBuffer_RemoveBuffer(victim->address);
+        TextureCache_Remove(victim);
     }
 
-    auto newtop = (CachedTexture *)malloc(sizeof(CachedTexture));
+    auto *newtop = new CachedTexture{};
 
     glGenTextures(1, &newtop->glName);
 
@@ -533,12 +538,32 @@ void TextureCache_LoadBackground(CachedTexture *texInfo)
     TextureCache_Scale(texInfo, dest, glInternalFormat, glType);
 }
 
+// Odd rows swap half-words within an interleave group. Include the last whole group
+// in the checksum even for a partial row (notably a single 4-bit texel).
+static u32 row_words(u32 width, u32 size)
+{
+    if (size == G_IM_SIZ_32b) return ((width + 3) / 4) * 2;
+    return ((width << size) + 15) / 16;
+}
+
+static u64 *tmem_row(u32 start, u32 words)
+{
+    start %= render_tmem.size();
+    const auto available = render_tmem.size() - start;
+    if (words <= available) return render_tmem.data() + start;
+
+    // TMEM addresses wrap at 4 KiB. Only a straddling row needs a contiguous copy.
+    static std::array<u64, 512> wrapped;
+    std::copy_n(render_tmem.data() + start, available, wrapped.data());
+    std::copy_n(render_tmem.data(), words - available, wrapped.data() + available);
+    return wrapped.data();
+}
+
 void TextureCache_Load(CachedTexture *texInfo)
 {
-    u32 *dest, *scaledDest;
-
-    u64 *src;
-    u16 x, y, i, j, tx, ty, line;
+    u32 *dest;
+    u32 j;
+    u16 x, y, i, tx, ty, line;
     u16 mirrorSBit, maskSMask, clampSClamp;
     u16 mirrorTBit, maskTMask, clampTClamp;
     GetTexelFunc GetTexel;
@@ -597,8 +622,7 @@ void TextureCache_Load(CachedTexture *texInfo)
         mirrorTBit = 0x0000;
     }
 
-    // Hack for Zelda warp texture
-    if (((texInfo->tMem << 3) + (texInfo->width * texInfo->height << texInfo->size >> 1)) > 4096) texInfo->tMem = 0;
+    const auto words = row_words(texInfo->width, texInfo->size);
 
     j = 0;
     for (y = 0; y < texInfo->realHeight; y++)
@@ -607,7 +631,7 @@ void TextureCache_Load(CachedTexture *texInfo)
 
         if (y & mirrorTBit) ty ^= maskTMask;
 
-        src = &render_tmem[texInfo->tMem] + line * ty;
+        auto *src = tmem_row(texInfo->tMem + line * ty, words);
 
         i = (ty & 1) << 1;
         for (x = 0; x < texInfo->realWidth; x++)
@@ -626,27 +650,33 @@ void TextureCache_Load(CachedTexture *texInfo)
     TextureCache_Scale(texInfo, dest, glInternalFormat, glType);
 }
 
-u32 TextureCache_CalculateCRC(u32 t, u32 width, u32 height)
+// A texture rectangle dirties the tile selection even if it reads exactly the same bytes.
+// Cache only the TMEM part of the checksum. The palette is selected independently below.
+struct TileRows
 {
-    u32 crc;
-    u32 y, i, bpl, lineBytes, line;
-    u64 *src;
+    u32 start, stride, words, height;
+    bool operator==(const TileRows &) const = default;
+};
 
-    src = &render_tmem[render_sp.textureTile[t]->tmem];
-    bpl = width << render_sp.textureTile[t]->size >> 1;
-    lineBytes = render_sp.textureTile[t]->line << 3;
+static std::optional<TileRows> last_rows[2];
+static u32 last_crc[2];
 
-    line = render_sp.textureTile[t]->line;
-    if (render_sp.textureTile[t]->size == G_IM_SIZ_32b) line <<= 1;
+void TextureCache_InvalidateTmem()
+{
+    for (auto &rows : last_rows) rows.reset();
+}
 
-    crc = 0xFFFFFFFF;
-    for (y = 0; y < height; y++)
+static u32 TextureCache_CalculateCRC(u32 t, const TileRows &rows)
+{
+    if (last_rows[t] != rows)
     {
-        crc = CRC_Calculate(crc, src, bpl);
-
-        src += line;
+        u32 crc = 0xFFFFFFFF;
+        for (u32 y = 0; y < rows.height; ++y)
+            crc = CRC_Calculate(crc, tmem_row(rows.start + y * rows.stride, rows.words), rows.words * sizeof(u64));
+        last_rows[t] = rows;
+        last_crc[t] = crc;
     }
-
+    u32 crc = last_crc[t];
     if (render_sp.textureTile[t]->format == G_IM_FMT_CI)
     {
         if (render_sp.textureTile[t]->size == G_IM_SIZ_4b)
@@ -662,25 +692,6 @@ void TextureCache_ActivateTexture(u32 t, CachedTexture *texture)
     glActiveTexture(GL_TEXTURE0 + t);
     glBindTexture(GL_TEXTURE_2D, texture->glName);
 
-    GLint filter;
-    if (OGL.smoothing == 0)
-    {
-        if (render_dp.otherMode.textureFilter == G_TF_BILERP || render_dp.otherMode.textureFilter == G_TF_AVERAGE)
-            filter = GL_LINEAR;
-        else
-            filter = GL_NEAREST;
-    }
-    else if (OGL.smoothing == 1)
-        filter = GL_LINEAR;
-    else
-        filter = GL_NEAREST;
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texture->clampS ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, texture->clampT ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-
     texture->lastDList = renderer.list_number;
 
     TextureCache_MoveToTop(texture);
@@ -694,19 +705,22 @@ void TextureCache_ActivateDummy(u32 t)
 
     glBindTexture(GL_TEXTURE_2D, cache.dummy->glName);
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    cache.current[t] = cache.dummy;
 }
 
-void TextureCache_UpdateBackground()
+static bool uses_ia_palette(u32 format)
+{
+    return format == G_IM_FMT_CI && render_dp.otherMode.textureLUT == G_TT_IA16;
+}
+
+static void TextureCache_UpdateBackground(u32 t)
 {
     u32 numBytes = render_sp.bgImage.width * render_sp.bgImage.height << render_sp.bgImage.size >> 1;
     u32 crc;
 
     if (renderer.background.size() != numBytes || !numBytes)
     {
-        TextureCache_ActivateDummy(0);
-        cache.current[0] = cache.dummy;
+        TextureCache_ActivateDummy(t);
         return;
     }
     crc = CRC_Calculate(0xFFFFFFFF, renderer.background.data(), numBytes);
@@ -723,11 +737,12 @@ void TextureCache_UpdateBackground()
 
     while (current)
     {
-        if ((current->crc == crc) && (current->width == render_sp.bgImage.width) &&
+        if (current->background && current->iaPalette == uses_ia_palette(render_sp.bgImage.format) &&
+            (current->crc == crc) && (current->width == render_sp.bgImage.width) &&
             (current->height == render_sp.bgImage.height) && (current->format == render_sp.bgImage.format) &&
             (current->size == render_sp.bgImage.size))
         {
-            TextureCache_ActivateTexture(0, current);
+            TextureCache_ActivateTexture(t, current);
 
             cache.hits++;
             return;
@@ -738,64 +753,76 @@ void TextureCache_UpdateBackground()
 
     cache.misses++;
 
-    glActiveTexture(GL_TEXTURE0);
+    glActiveTexture(GL_TEXTURE0 + t);
 
-    cache.current[0] = TextureCache_AddTop();
+    cache.current[t] = TextureCache_AddTop();
 
-    glBindTexture(GL_TEXTURE_2D, cache.current[0]->glName);
+    glBindTexture(GL_TEXTURE_2D, cache.current[t]->glName);
 
-    cache.current[0]->address = render_sp.bgImage.address;
-    cache.current[0]->crc = crc;
+    cache.current[t]->background = true;
+    cache.current[t]->iaPalette = uses_ia_palette(render_sp.bgImage.format);
+    cache.current[t]->address = render_sp.bgImage.address;
+    cache.current[t]->crc = crc;
 
-    cache.current[0]->format = render_sp.bgImage.format;
-    cache.current[0]->size = render_sp.bgImage.size;
+    cache.current[t]->format = render_sp.bgImage.format;
+    cache.current[t]->size = render_sp.bgImage.size;
 
-    cache.current[0]->width = render_sp.bgImage.width;
-    cache.current[0]->height = render_sp.bgImage.height;
+    cache.current[t]->width = render_sp.bgImage.width;
+    cache.current[t]->height = render_sp.bgImage.height;
 
-    cache.current[0]->clampWidth = render_sp.bgImage.width;
-    cache.current[0]->clampHeight = render_sp.bgImage.height;
-    cache.current[0]->palette = render_sp.bgImage.palette;
-    cache.current[0]->maskS = 0;
-    cache.current[0]->maskT = 0;
-    cache.current[0]->mirrorS = 0;
-    cache.current[0]->mirrorT = 0;
-    cache.current[0]->clampS = 1;
-    cache.current[0]->clampT = 1;
-    cache.current[0]->line = 0;
-    cache.current[0]->tMem = 0;
-    cache.current[0]->lastDList = renderer.list_number;
-    cache.current[0]->frameBufferTexture = FALSE;
+    cache.current[t]->clampWidth = render_sp.bgImage.width;
+    cache.current[t]->clampHeight = render_sp.bgImage.height;
+    cache.current[t]->palette = render_sp.bgImage.palette;
+    cache.current[t]->maskS = 0;
+    cache.current[t]->maskT = 0;
+    cache.current[t]->mirrorS = 0;
+    cache.current[t]->mirrorT = 0;
+    cache.current[t]->clampS = 1;
+    cache.current[t]->clampT = 1;
+    cache.current[t]->line = 0;
+    cache.current[t]->tMem = 0;
+    cache.current[t]->lastDList = renderer.list_number;
+    cache.current[t]->frameBufferTexture = FALSE;
 
-    cache.current[0]->realWidth = pow2(render_sp.bgImage.width);
-    cache.current[0]->realHeight = pow2(render_sp.bgImage.height);
+    cache.current[t]->realWidth = pow2(render_sp.bgImage.width);
+    cache.current[t]->realHeight = pow2(render_sp.bgImage.height);
 
-    cache.current[0]->scaleS = 1.0f / (f32)(cache.current[0]->realWidth);
-    cache.current[0]->scaleT = 1.0f / (f32)(cache.current[0]->realHeight);
+    cache.current[t]->scaleS = 1.0f / (f32)(cache.current[t]->realWidth);
+    cache.current[t]->scaleT = 1.0f / (f32)(cache.current[t]->realHeight);
 
-    cache.current[0]->shiftScaleS = 1.0f;
-    cache.current[0]->shiftScaleT = 1.0f;
+    cache.current[t]->shiftScaleS = 1.0f;
+    cache.current[t]->shiftScaleT = 1.0f;
 
-    TextureCache_LoadBackground(cache.current[0]);
-    TextureCache_ActivateTexture(0, cache.current[0]);
+    TextureCache_LoadBackground(cache.current[t]);
+    TextureCache_ActivateTexture(t, cache.current[t]);
 
-    cache.cachedBytes += cache.current[0]->textureBytes;
+    cache.cachedBytes += cache.current[t]->textureBytes;
+}
+
+static float shift_scale(u32 shift)
+{
+    return shift > 10 ? static_cast<float>(1 << (16 - shift)) : 1.0f / (1 << shift);
 }
 
 void TextureCache_Update(u32 t)
 {
     CachedTexture *current;
-    s32 i, j, k;
-    u32 crc, bpl, cacheNum, maxTexels;
+    u32 maxTexels;
     u32 tileWidth, maskWidth, loadWidth, lineWidth, clampWidth, height;
     u32 tileHeight, maskHeight, loadHeight, lineHeight, clampHeight, width;
 
     if (render_dp.textureMode == TEXTUREMODE_BGIMAGE)
     {
-        TextureCache_UpdateBackground();
+        TextureCache_UpdateBackground(t);
         return;
     }
-    maxTexels = imageFormat[render_sp.textureTile[t]->size][render_sp.textureTile[t]->format].maxTexels;
+    const auto &tile = *render_sp.textureTile[t];
+    if (tile.format > G_IM_FMT_I || tile.size > G_IM_SIZ_32b)
+    {
+        TextureCache_ActivateDummy(t);
+        return;
+    }
+    maxTexels = imageFormat[tile.size][tile.format].maxTexels;
 
     // Here comes a bunch of code that just calculates the texture size...I wish there was an easier way...
     tileWidth = render_sp.textureTile[t]->lrs - render_sp.textureTile[t]->uls + 1;
@@ -908,30 +935,29 @@ void TextureCache_Update(u32 t)
         maskHeight = 1 << render_sp.textureTile[t]->maskt;
     }
 
-    crc = TextureCache_CalculateCRC(t, width, height);
+    if (!width || !height || width > maxTexels || height > maxTexels)
+    {
+        TextureCache_ActivateDummy(t);
+        return;
+    }
 
-    //	if (!TextureCache_Verify())
-    //		current = cache.top;
-
+    // Preserve the Zelda warp texture workaround, including it in the lookup as well as the upload.
+    const auto texel_bytes = (static_cast<u64>(width) * height << tile.size) >> 1;
+    const auto start = tile.tmem * 8 + texel_bytes > 4096 ? 0u : tile.tmem;
+    const TileRows rows{start, tile.line << (tile.size == G_IM_SIZ_32b), row_words(width, tile.size), height};
+    const auto crc = TextureCache_CalculateCRC(t, rows);
+    const auto shift_s = shift_scale(tile.shifts);
+    const auto shift_t = shift_scale(tile.shiftt);
+    const bool ia_palette = uses_ia_palette(tile.format);
     current = cache.top;
     while (current)
     {
-        if ((current->crc == crc) &&
-            //			(current->address == render_dp.textureImage.address) &&
-            //			(current->palette == render_sp.textureTile[t]->palette) &&
-            (current->width == width) && (current->height == height) && (current->clampWidth == clampWidth) &&
-            (current->clampHeight == clampHeight) && (current->maskS == render_sp.textureTile[t]->masks) &&
-            (current->maskT == render_sp.textureTile[t]->maskt) &&
-            (current->mirrorS == render_sp.textureTile[t]->mirrors) &&
-            (current->mirrorT == render_sp.textureTile[t]->mirrort) &&
-            (current->clampS == render_sp.textureTile[t]->clamps) &&
-            (current->clampT == render_sp.textureTile[t]->clampt) &&
-            //			(current->tMem == render_sp.textureTile[t]->tMem) &&
-            /*			(current->ulS == render_sp.textureTile[t]->ulS) &&
-                        (current->ulT == render_sp.textureTile[t]->ulT) &&
-                        (current->lrS == render_sp.textureTile[t]->lrS) &&
-                        (current->lrT == render_sp.textureTile[t]->lrT) &&*/
-            (current->format == render_sp.textureTile[t]->format) && (current->size == render_sp.textureTile[t]->size))
+        if (current->crc == crc && current != cache.dummy && !current->background && !current->frameBufferTexture &&
+            current->width == width && current->height == height && current->clampWidth == clampWidth &&
+            current->clampHeight == clampHeight && current->maskS == tile.masks && current->maskT == tile.maskt &&
+            current->mirrorS == tile.mirrors && current->mirrorT == tile.mirrort && current->clampS == tile.clamps &&
+            current->clampT == tile.clampt && current->format == tile.format && current->size == tile.size &&
+            current->iaPalette == ia_palette && current->shiftScaleS == shift_s && current->shiftScaleT == shift_t)
         {
             TextureCache_ActivateTexture(t, current);
 
@@ -950,82 +976,52 @@ void TextureCache_Update(u32 t)
 
     glBindTexture(GL_TEXTURE_2D, cache.current[t]->glName);
 
-    cache.current[t]->address = render_dp.textureImage.address;
-    cache.current[t]->crc = crc;
+    auto &texture = *cache.current[t];
+    texture.iaPalette = ia_palette;
+    texture.address = render_dp.textureImage.address;
+    texture.crc = crc;
 
-    cache.current[t]->format = render_sp.textureTile[t]->format;
-    cache.current[t]->size = render_sp.textureTile[t]->size;
+    texture.format = tile.format;
+    texture.size = tile.size;
 
-    cache.current[t]->width = width;
-    cache.current[t]->height = height;
+    texture.width = width;
+    texture.height = height;
 
-    cache.current[t]->clampWidth = clampWidth;
-    cache.current[t]->clampHeight = clampHeight;
+    texture.clampWidth = clampWidth;
+    texture.clampHeight = clampHeight;
 
-    cache.current[t]->palette = render_sp.textureTile[t]->palette;
-    /*	cache.current[t]->fulS = render_sp.textureTile[t]->fulS;
-        cache.current[t]->fulT = render_sp.textureTile[t]->fulT;
-        cache.current[t]->ulS = render_sp.textureTile[t]->ulS;
-        cache.current[t]->ulT = render_sp.textureTile[t]->ulT;
-        cache.current[t]->lrS = render_sp.textureTile[t]->lrS;
-        cache.current[t]->lrT = render_sp.textureTile[t]->lrT;*/
-    cache.current[t]->maskS = render_sp.textureTile[t]->masks;
-    cache.current[t]->maskT = render_sp.textureTile[t]->maskt;
-    cache.current[t]->mirrorS = render_sp.textureTile[t]->mirrors;
-    cache.current[t]->mirrorT = render_sp.textureTile[t]->mirrort;
-    cache.current[t]->clampS = render_sp.textureTile[t]->clamps;
-    cache.current[t]->clampT = render_sp.textureTile[t]->clampt;
-    cache.current[t]->line = render_sp.textureTile[t]->line;
-    cache.current[t]->tMem = render_sp.textureTile[t]->tmem;
-    cache.current[t]->lastDList = renderer.list_number;
-    cache.current[t]->frameBufferTexture = FALSE;
+    texture.palette = tile.palette;
+    texture.maskS = tile.masks;
+    texture.maskT = tile.maskt;
+    texture.mirrorS = tile.mirrors;
+    texture.mirrorT = tile.mirrort;
+    texture.clampS = tile.clamps;
+    texture.clampT = tile.clampt;
+    texture.line = tile.line;
+    texture.tMem = rows.start;
+    texture.lastDList = renderer.list_number;
+    texture.frameBufferTexture = FALSE;
 
-    /*	if (cache.current[t]->clampS)
-            cache.current[t]->realWidth = pow2( clampWidth );
-        else if (cache.current[t]->mirrorS)
-            cache.current[t]->realWidth = maskWidth << 1;
-        else
-            cache.current[t]->realWidth = pow2( width );
-
-        if (cache.current[t]->clampT)
-            cache.current[t]->realHeight = pow2( clampHeight );
-        else if (cache.current[t]->mirrorT)
-            cache.current[t]->realHeight = maskHeight << 1;
-        else
-            cache.current[t]->realHeight = pow2( height );*/
-
-    if (cache.current[t]->clampS)
-        cache.current[t]->realWidth = pow2(clampWidth);
-    else if (cache.current[t]->mirrorS)
-        cache.current[t]->realWidth = maskWidth << 1;
+    if (texture.clampS)
+        texture.realWidth = pow2(clampWidth);
+    else if (texture.mirrorS)
+        texture.realWidth = maskWidth << 1;
     else
-        cache.current[t]->realWidth = pow2(width);
+        texture.realWidth = pow2(width);
 
-    if (cache.current[t]->clampT)
-        cache.current[t]->realHeight = pow2(clampHeight);
-    else if (cache.current[t]->mirrorT)
-        cache.current[t]->realHeight = maskHeight << 1;
+    if (texture.clampT)
+        texture.realHeight = pow2(clampHeight);
+    else if (texture.mirrorT)
+        texture.realHeight = maskHeight << 1;
     else
-        cache.current[t]->realHeight = pow2(height);
+        texture.realHeight = pow2(height);
 
-    cache.current[t]->scaleS = 1.0f / (f32)(cache.current[t]->realWidth);
-    cache.current[t]->scaleT = 1.0f / (f32)(cache.current[t]->realHeight);
+    texture.scaleS = 1.0f / (f32)(texture.realWidth);
+    texture.scaleT = 1.0f / (f32)(texture.realHeight);
 
-    cache.current[t]->shiftScaleS = 1.0f;
-    cache.current[t]->shiftScaleT = 1.0f;
-
-    cache.current[t]->offsetS = OGL.textureFilter == TextureFilter::SaI ? 0.25f : 0.5f; // this needs to change?
-    cache.current[t]->offsetT = OGL.textureFilter == TextureFilter::SaI ? 0.25f : 0.5f;
-
-    if (render_sp.textureTile[t]->shifts > 10)
-        cache.current[t]->shiftScaleS = (f32)(1 << (16 - render_sp.textureTile[t]->shifts));
-    else if (render_sp.textureTile[t]->shifts > 0)
-        cache.current[t]->shiftScaleS /= (f32)(1 << render_sp.textureTile[t]->shifts);
-
-    if (render_sp.textureTile[t]->shiftt > 10)
-        cache.current[t]->shiftScaleT = (f32)(1 << (16 - render_sp.textureTile[t]->shiftt));
-    else if (render_sp.textureTile[t]->shiftt > 0)
-        cache.current[t]->shiftScaleT /= (f32)(1 << render_sp.textureTile[t]->shiftt);
+    texture.shiftScaleS = shift_s;
+    texture.shiftScaleT = shift_t;
+    texture.offsetS = texture.offsetT = OGL.textureFilter == TextureFilter::SaI ? 0.25f : 0.5f;
 
     TextureCache_Load(cache.current[t]);
     TextureCache_ActivateTexture(t, cache.current[t]);

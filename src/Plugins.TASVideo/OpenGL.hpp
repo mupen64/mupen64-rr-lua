@@ -57,6 +57,7 @@ struct GLInfo
     uint8_t triangles[80][3];
     uint8_t numTriangles;
     uint8_t numVertices;
+    uint16_t numRectVertices;
 
     int32_t usePolygonStipple;
     GLubyte stipplePattern[32][8][128];
@@ -83,7 +84,8 @@ void OGL_Stop();
 void OGL_AddTriangle(const DrawVertex *vertices);
 void OGL_DrawTriangles();
 void OGL_DrawLine(const DrawVertex *vertices, float width);
-void OGL_DrawRect(int ulx, int uly, int lrx, int lry, float *color);
+void OGL_AddRect(int ulx, int uly, int lrx, int lry, const float *color);
+void OGL_DrawRects();
 void OGL_DrawTexturedRect(
     float ulx, float uly, float lrx, float lry, float uls, float ult, float lrs, float lrt, bool flip);
 void OGL_UpdateScale();
