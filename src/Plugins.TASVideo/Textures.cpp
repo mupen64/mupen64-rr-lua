@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 
 TextureCache cache;
 
@@ -626,27 +627,36 @@ void TextureCache_Load(CachedTexture *texInfo)
     TextureCache_Scale(texInfo, dest, glInternalFormat, glType);
 }
 
-u32 TextureCache_CalculateCRC(u32 t, u32 width, u32 height)
+// A texture rectangle dirties the tile selection even if it reads exactly the same bytes.
+// Cache only the TMEM part of the checksum. The palette is selected independently below.
+struct TileRows
 {
-    u32 crc;
-    u32 y, i, bpl, lineBytes, line;
-    u64 *src;
+    u32 start, stride, bytes, height;
+    bool operator==(const TileRows &) const = default;
+};
 
-    src = &render_tmem[render_sp.textureTile[t]->tmem];
-    bpl = width << render_sp.textureTile[t]->size >> 1;
-    lineBytes = render_sp.textureTile[t]->line << 3;
+static std::optional<TileRows> last_rows[2];
+static u32 last_crc[2];
 
-    line = render_sp.textureTile[t]->line;
-    if (render_sp.textureTile[t]->size == G_IM_SIZ_32b) line <<= 1;
+void TextureCache_InvalidateTmem()
+{
+    for (auto &rows : last_rows) rows.reset();
+}
 
-    crc = 0xFFFFFFFF;
-    for (y = 0; y < height; y++)
+static u32 TextureCache_CalculateCRC(u32 t, u32 width, u32 height)
+{
+    const auto &tile = *render_sp.textureTile[t];
+    const TileRows rows{
+        tile.tmem, static_cast<u32>(tile.line) << (tile.size == G_IM_SIZ_32b), (width << tile.size) >> 1, height};
+    if (last_rows[t] != rows)
     {
-        crc = CRC_Calculate(crc, src, bpl);
-
-        src += line;
+        u32 crc = 0xFFFFFFFF;
+        for (u32 y = 0; y < height; ++y)
+            crc = CRC_Calculate(crc, &render_tmem[rows.start + y * rows.stride], rows.bytes);
+        last_rows[t] = rows;
+        last_crc[t] = crc;
     }
-
+    u32 crc = last_crc[t];
     if (render_sp.textureTile[t]->format == G_IM_FMT_CI)
     {
         if (render_sp.textureTile[t]->size == G_IM_SIZ_4b)

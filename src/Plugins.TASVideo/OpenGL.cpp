@@ -558,6 +558,8 @@ void OGL_UpdateStates()
         render_dp.changed &= ~CHANGED_FOGCOLOR;
     }
 
+    if (render_dp.changed & CHANGED_TMEM) TextureCache_InvalidateTmem();
+
     if ((render_sp.changed & CHANGED_TEXTURE) || (render_dp.changed & CHANGED_TILE) ||
         (render_dp.changed & CHANGED_TMEM))
     {
