@@ -48,6 +48,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Removed the x86 dynamic recompiler.
 - Changed seeking backwards during playback with seek savestates disabled to rewind to the movie start instead of restarting the emulator.
 - Added support for seeking backwards during recording with seek savestates disabled.
+- Added support for editing inputs in the Piano Roll with seek savestates disabled.
 
 ## 🐞 Bugfixes
 

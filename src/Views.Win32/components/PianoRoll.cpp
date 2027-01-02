@@ -144,7 +144,7 @@ static void update_can_modify_inputs()
                            !g_main_ctx.core_ctx->vcr_get_warp_modify_status() && info.seek_target_sample == SIZE_MAX &&
                            g_main_ctx.core_ctx->vcr_get_task() == Core::CoreVCRTask::Recording &&
                            !g_main_ctx.core_ctx->vcr_is_seeking() && !g_config.core.vcr_readonly &&
-                           g_config.core.seek_savestate_interval > 0 && g_config.selected_input_plugin.empty() &&
+                           g_config.selected_input_plugin.empty() &&
                            g_main_ctx.core_ctx->vr_get_paused();
     if (piano_roll.readwrite != readwrite)
     {
@@ -770,11 +770,6 @@ static void update_groupbox_status_text()
     const auto paused = g_main_ctx.core_ctx->vr_get_paused();
 
     auto set_title = [](std::string title) {
-        if (g_config.core.seek_savestate_interval == 0)
-        {
-            title += " (read-only: enable seek savestates)";
-        }
-
         if (!g_config.selected_input_plugin.empty())
         {
             title += " (read-only: use TAS Input plugin)";
