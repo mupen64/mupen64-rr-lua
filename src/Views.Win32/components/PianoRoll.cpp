@@ -1349,13 +1349,13 @@ void PianoRoll::init()
     ActionManager::add({.path = PianoRoll::PASTE,
         .on_press = [](const auto &...) { paste_inputs(false); },
         .get_enabled = enabled_when_editable,
-        .has_separator = true});
+        .presentation = {.has_separator = true}});
     ActionManager::add(
         {.path = PianoRoll::UNDO, .on_press = [](const auto &...) { undo(); }, .get_enabled = enabled_when_editable});
     ActionManager::add({.path = PianoRoll::REDO,
         .on_press = [](const auto &...) { redo(); },
         .get_enabled = enabled_when_editable,
-        .has_separator = true});
+        .presentation = {.has_separator = true}});
     ActionManager::add({.path = PianoRoll::CLEAR,
         .on_press = [](const auto &...) { clear_inputs_in_selection(); },
         .get_enabled = enabled_when_editable});

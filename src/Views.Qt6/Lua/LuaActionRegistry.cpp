@@ -61,8 +61,15 @@ void removeEmptyMenus(EmuActionManager &manager, EmuMenu *menu)
     }
 }
 
+void applyPresentation(EmuMenu &item, const ActionManager::PresentationParams &params)
+{
+    item.setSep(params.has_separator);
+    item.setHidden(params.menu_hidden);
+}
+
 // Registers the menus missing above a key; returns false, leaving none of them behind, if one is refused.
-bool createMenus(EmuActionManager &manager, const QString &key, const LuaActionPlacement &placement)
+bool createMenus(EmuActionManager &manager, const QString &key, const LuaActionPlacement &placement,
+    QHash<QString, ActionManager::PresentationParams> &pending)
 {
     EmuMenu *parent = nullptr;
     size_t i = 0;
@@ -84,30 +91,31 @@ bool createMenus(EmuActionManager &manager, const QString &key, const LuaActionP
             menu->setText(QString::fromStdString(placement.segments[i].label));
             menu->setSep(placement.segments[i].has_separator);
         }
+        if (const auto it = pending.constFind(menuKey); it != pending.cend()) applyPresentation(*menu, *it);
         if (!manager.add(menu))
         {
             delete menu;
             removeEmptyMenus(manager, parent);
             return false;
         }
+        pending.remove(menuKey);
         parent = menu;
     }
     return true;
 }
 
 // Registers an action along with its menus; returns null, leaving nothing behind, if it is refused.
-EmuAction *createAction(
-    const LuaAction &source, const LuaActionPlacement &placement, const QString &text, bool enabled, bool active)
+EmuAction *createAction(const LuaAction &source, const LuaActionPlacement &placement,
+    QHash<QString, ActionManager::PresentationParams> &pending, const QString &text, bool enabled, bool active)
 {
     EmuActionManager *manager = EmuActionManager::instance();
-    if (!manager || !createMenus(*manager, source.key, placement)) return nullptr;
+    if (!manager || !createMenus(*manager, source.key, placement, pending)) return nullptr;
 
     // the parent also keeps QML from taking ownership
     auto *action = new EmuAction(manager);
     action->setKey(source.key);
     action->setText(text);
-    action->setSep(placement.separator);
-    action->setHidden(placement.hidden);
+    applyPresentation(*action, placement.presentation);
     action->setEnabled(enabled);
     action->setActive(active);
     // menus latch actions that need a release, as on Windows
@@ -122,7 +130,11 @@ EmuAction *createAction(
         params.append(&params, item);
     }
 
-    if (manager->add(action)) return action;
+    if (manager->add(action))
+    {
+        pending.remove(source.key);
+        return action;
+    }
 
     delete action;
     const qsizetype dot = source.key.lastIndexOf(u'.');
@@ -221,7 +233,7 @@ bool LuaActionRegistry::add(std::shared_ptr<LuaAction> action, const LuaActionPl
     const bool active = action->queryActive();
 
     const bool added = LuaInternal::onGui([&] {
-        action->action = createAction(*action, placement, text, enabled, active);
+        action->action = createAction(*action, placement, m_pendingPresentations, text, enabled, active);
         if (!action->action) return false;
         connectGui(action);
         return true;
@@ -245,6 +257,30 @@ QStringList LuaActionRegistry::remove(const QString &filter)
     }
     LuaInternal::onGui([&] { removeActions(removed); });
     return keys;
+}
+
+void LuaActionRegistry::setPresentation(const QString &key, const ActionManager::PresentationParams &params)
+{
+    const bool applied = LuaInternal::onGui([&] {
+        EmuActionManager *manager = EmuActionManager::instance();
+        EmuMenu *item = manager ? manager->find(key) : nullptr;
+        if (item) applyPresentation(*item, params);
+        return item != nullptr;
+    });
+    if (applied)
+        m_pendingPresentations.remove(key);
+    else
+        m_pendingPresentations.insert(key, params);
+}
+
+ActionManager::PresentationParams LuaActionRegistry::presentation(const QString &key) const
+{
+    return LuaInternal::onGui([&] {
+        const EmuActionManager *manager = EmuActionManager::instance();
+        if (const EmuMenu *item = manager ? manager->find(key) : nullptr)
+            return ActionManager::PresentationParams{.has_separator = item->hasSep(), .menu_hidden = item->isHidden()};
+        return m_pendingPresentations.value(key);
+    });
 }
 
 void LuaActionRegistry::removeOwnedBy(const LuaRealm *realm)

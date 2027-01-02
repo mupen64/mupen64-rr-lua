@@ -233,11 +233,19 @@ static bool handle_menu_interaction(ActionMenuContext &ctx, const size_t id)
 }
 
 /**
- * \brief Determines whether the action represented by the given path segments should be visible in the menu.
+ * \brief Determines whether an action should be visible, which it isn't if it or an action above it is hidden. The
+ * first root_size segments, which form the root, are ignored.
  */
-static bool is_visible_in_menu(const std::string &path)
+static bool is_visible_in_menu(const std::vector<std::string> &segments, const size_t root_size)
 {
-    return !ActionManager::get_menu_hidden(path);
+    std::string path;
+    for (size_t i = 0; i < segments.size(); ++i)
+    {
+        if (i > 0) path += ActionManager::SEGMENT_SEPARATOR;
+        path += segments[i];
+        if (i >= root_size && ActionManager::get_presentation_parameters(path).menu_hidden) return false;
+    }
+    return true;
 }
 
 /**
@@ -275,6 +283,10 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
         }
 
         std::vector<std::string> parts = ActionManager::get_segments(path);
+        if (!is_visible_in_menu(parts, root_parts.size()))
+        {
+            continue;
+        }
         if (!root_parts.empty())
         {
             if (parts.size() <= root_parts.size() ||
@@ -283,11 +295,6 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
                 continue;
             }
             parts.erase(parts.begin(), std::next(parts.begin(), static_cast<std::ptrdiff_t>(root_parts.size())));
-        }
-
-        if (!is_visible_in_menu(path))
-        {
-            continue;
         }
 
         std::string path_up_to_here;
@@ -313,7 +320,8 @@ static void build_initial_menu_tree(ActionMenuContext &ctx)
             }
             else
             {
-                current->children.emplace_back(path_up_to_here, ActionManager::get_has_separator(path_up_to_here));
+                current->children.emplace_back(
+                    path_up_to_here, ActionManager::get_presentation_parameters(path_up_to_here).has_separator);
                 current = &current->children.back();
             }
 

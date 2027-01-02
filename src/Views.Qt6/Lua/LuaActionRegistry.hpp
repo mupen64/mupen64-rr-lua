@@ -45,8 +45,7 @@ struct LuaActionPlacement
 {
     /** @brief For legacy paths, the label and separator of each segment, including the action's; otherwise empty. */
     std::vector<ActionManager::MenuSegment> segments;
-    bool separator{};
-    bool hidden{};
+    ActionManager::PresentationParams presentation{};
 };
 
 /**
@@ -115,6 +114,15 @@ class LuaActionRegistry : public QObject
      */
     QStringList remove(const QString &filter);
 
+    /**
+     * @brief Sets how an action is presented, replacing all previous parameters. If the key has no item yet, they are
+     * kept for when a script adds a child there.
+     */
+    void setPresentation(const QString &key, const ActionManager::PresentationParams &params);
+
+    /** @brief How an action is presented; the defaults if there is none. */
+    ActionManager::PresentationParams presentation(const QString &key) const;
+
     /** @brief Removes a script's actions and frees their callbacks; doesn't wait for the GUI, and never throws. */
     void removeOwnedBy(const LuaRealm *realm);
 
@@ -164,6 +172,8 @@ class LuaActionRegistry : public QObject
     /** @brief The script actions matching a filter, in the order they were added. */
     std::vector<std::shared_ptr<LuaAction>> matching(const QString &filter) const;
 
+    // For keys without an item yet. The GUI thread reads it, but only while the Lua thread waits for it.
+    QHash<QString, ActionManager::PresentationParams> m_pendingPresentations;
     // Shared, so that an action can be removed while one of its callbacks is running.
     QHash<QString, std::shared_ptr<LuaAction>> m_actions;
     // Kept as scripts passed them, as some can't be converted to shortcuts and back.

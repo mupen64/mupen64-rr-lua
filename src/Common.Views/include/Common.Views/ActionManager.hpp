@@ -87,6 +87,22 @@ struct MenuSegment
 };
 
 /**
+ * \brief Represents how an action is presented.
+ */
+struct PresentationParams
+{
+    /**
+     * \brief Whether a separator should be displayed after the action.
+     */
+    bool has_separator{};
+
+    /**
+     * \brief Whether the action should be hidden. Hidden actions can still be invoked.
+     */
+    bool menu_hidden{};
+};
+
+/**
  * \brief Represents action creation parameters.
  */
 struct ActionAddParams
@@ -136,14 +152,9 @@ struct ActionAddParams
     std::function<bool()> get_active;
 
     /**
-     * \brief Whether a separator should be displayed after this action.
+     * \brief How the action is presented.
      */
-    bool has_separator{};
-
-    /**
-     * \brief Whether this action should be hidden from menus.
-     */
-    bool menu_hidden{};
+    PresentationParams presentation{};
 
     // Optional presentation for each segment of the ID, including parent menus.
     std::vector<MenuSegment> menu_segments{};
@@ -236,18 +247,22 @@ bool get_enabled(const action_path &path);
 bool get_active(const action_path &path);
 
 /**
- * \brief Gets whether a separator should be displayed after an action.
- * \param path A path.
- * \return Whether the action has a separator.
+ * \brief Sets how an action is presented, which may be an action with children.
+ * If there is no action at the path yet, the parameters are kept for when it gains children. An action with children
+ * loses them once its last child is removed.
+ * \param path An action path.
+ * \param params The presentation parameters. Replaces all previous ones.
+ * \threadsafety This function is not thread-safe.
  */
-bool get_has_separator(const action_path &path);
+void set_presentation_parameters(const action_path &path, const PresentationParams &params);
 
 /**
- * \brief Gets whether an action should be hidden from menus.
- * \param path A path.
- * \return Whether the action is hidden from menus.
+ * \brief Gets how an action is presented, which may be an action with children.
+ * \param path An action path.
+ * \return The presentation parameters.
+ * \threadsafety This function is not thread-safe.
  */
-bool get_menu_hidden(const action_path &path);
+PresentationParams get_presentation_parameters(const action_path &path);
 
 /**
  * \brief Gets whether an action has been registered with an active state callback.

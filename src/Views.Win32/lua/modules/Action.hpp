@@ -35,8 +35,8 @@ static std::string check_action_id(
         {
             if (registration)
             {
-                registration->menu_hidden = path->hidden;
-                registration->has_separator = path->menu.back().has_separator;
+                registration->presentation = {
+                    .has_separator = path->menu.back().has_separator, .menu_hidden = path->hidden};
                 registration->menu_segments = std::move(path->menu);
             }
             return std::move(path->id);
@@ -49,6 +49,17 @@ static std::string check_action_id(
         return filter;
 
     throw sol::error(allow_filter ? "Expected a dot-separated action filter" : "Expected a dot-separated action ID");
+}
+
+/**
+ * \brief Reads the presentation fields of a table, keeping the given values for missing ones.
+ */
+static ActionManager::PresentationParams read_presentation(
+    const sol::table &table, ActionManager::PresentationParams params = {})
+{
+    params.has_separator = truthy(table["has_separator"], params.has_separator);
+    params.menu_hidden = truthy(table["menu_hidden"], params.menu_hidden);
+    return params;
 }
 
 template <typename R> static R read_result(const sol::protected_function_result &result)
@@ -114,8 +125,7 @@ static bool add(const sol::table &options)
     registration.original = options.get<std::string>("path");
     ActionManager::ActionAddParams params{};
     params.path = check_action_id(registration.original, false, &params);
-    params.has_separator = truthy(options["has_separator"], params.has_separator);
-    params.menu_hidden = truthy(options["menu_hidden"], params.menu_hidden);
+    params.presentation = read_presentation(options, params.presentation);
 
     const sol::object fields = options["params"];
     if (fields.valid())
@@ -190,6 +200,21 @@ static bool associate_hotkey(const std::string &path, const sol::table &options,
     const auto hotkey = Hotkey::check_hotkey(options);
     const bool replace = truthy(overwrite);
     return LuaThread::on_ui([&] { return ActionManager::associate_hotkey(id, hotkey, replace); });
+}
+
+static void set_presentation_parameters(const std::string &path, const sol::table &options)
+{
+    const auto id = check_action_id(path);
+    const auto params = read_presentation(options);
+    LuaThread::on_ui([&] { ActionManager::set_presentation_parameters(id, params); });
+}
+
+static sol::table get_presentation_parameters(sol::this_state state, const std::string &path)
+{
+    const auto id = check_action_id(path);
+    const auto params = LuaThread::on_ui([&] { return ActionManager::get_presentation_parameters(id); });
+    return sol::state_view(state).create_table_with(
+        "has_separator", params.has_separator, "menu_hidden", params.menu_hidden);
 }
 
 static void begin_batch_work()
