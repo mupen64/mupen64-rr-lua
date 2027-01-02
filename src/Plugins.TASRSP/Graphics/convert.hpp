@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstring>
 #include <tmmintrin.h>
 #include "Types.hpp"
@@ -116,15 +117,13 @@ inline void bswap_4_x32_sse2(__m128i &vec)
  */
 inline void unswap_copy(uint8_t *src, uint8_t *dst, u32 num_bytes)
 {
-    const uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
-    u32 leading_bytes = src_addr & 3;
-
-    if (leading_bytes != 0)
+    const u32 offset = reinterpret_cast<uintptr_t>(src) & 3u;
+    if (offset != 0)
     {
-        leading_bytes = 4 - leading_bytes;
-        leading_bytes = std::min(leading_bytes, num_bytes);
-
-        for (u32 i = 0; i < leading_bytes; ++i) dst[i] = src[3 - i];
+        // RDRAM is byte-swapped within aligned words, even when a tile starts mid-word.
+        const auto *word = src - offset;
+        const u32 leading_bytes = std::min(4u - offset, num_bytes);
+        for (u32 i = 0; i < leading_bytes; ++i) dst[i] = word[3 - offset - i];
 
         src += leading_bytes;
         dst += leading_bytes;

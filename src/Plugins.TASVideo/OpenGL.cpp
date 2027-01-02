@@ -467,6 +467,45 @@ void OGL_UpdateViewport()
     OGL_DepthRange(0.0f, 1.0f); // render_sp.viewport.nearz, render_sp.viewport.farz );
 }
 
+// Point-sampled glyphs are often drawn as two triangles covering an entire IA tile.
+// The usual half-texel bias can move the outer pixels into the next row or across
+// a wrap boundary. Interpolate between tile edges, as for a texture rectangle.
+static void align_glyph_uvs(GLVertex *v)
+{
+    const auto &tex = *cache.current[0];
+    if (tex.format != G_IM_FMT_IA || tex.size > G_IM_SIZ_8b || tex.frameBufferTexture || tex.mirrorS || tex.mirrorT ||
+        tex.width != tex.realWidth || tex.height != tex.realHeight || render_dp.textureMode != TEXTUREMODE_NORMAL)
+        return;
+
+    // Accept both the last texel and the far edge. The RSP unity scale can be 65535/65536.
+    const auto full_axis = [](float a, float b, float c, u32 extent) {
+        if (a != b && b != c && c != a) return false;
+        const auto [low, high] = std::minmax({a, b, c});
+        const float last = high * extent - 0.5f;
+        return extent > 1 && low * extent == 0.5f &&
+               (std::abs(last - extent) < 1.0f / 32 || std::abs(last - (extent - 1)) < 1.0f / 32);
+    };
+    if (!full_axis(v[0].s0, v[1].s0, v[2].s0, tex.width) || !full_axis(v[0].t0, v[1].t0, v[2].t0, tex.height)) return;
+
+    // Require a rectangular mapping, allowing the two axes to be transposed.
+    bool straight = true, rotated = true;
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto &a = v[i];
+        const auto &b = v[(i + 1) % 3];
+        if (a.w != 1.0f || a.z != b.z || (a.x == b.x && a.y == b.y)) return;
+        straight &= (a.x == b.x) == (a.s0 == b.s0) && (a.y == b.y) == (a.t0 == b.t0);
+        rotated &= (a.y == b.y) == (a.s0 == b.s0) && (a.x == b.x) == (a.t0 == b.t0);
+    }
+    if (!straight && !rotated) return;
+
+    for (int i = 0; i < 3; ++i)
+    {
+        v[i].s0 = std::round(v[i].s0);
+        v[i].t0 = std::round(v[i].t0);
+    }
+}
+
 void OGL_UpdateDepthUpdate()
 {
     if (render_dp.otherMode.depthUpdate)
@@ -753,6 +792,10 @@ void OGL_AddTriangle(const DrawVertex *vertices)
         }
         OGL.numVertices++;
     }
+    if (combiner.usesT0 && !combiner.usesT1 && !render_dp.otherMode.depthCompare && !render_dp.otherMode.depthUpdate &&
+        render_dp.otherMode.textureFilter == G_TF_POINT && OGL.smoothing != 1 &&
+        OGL.textureFilter == TextureFilter::None)
+        align_glyph_uvs(&OGL.vertices[OGL.numVertices - 3]);
     OGL.numTriangles++;
 
     if (OGL.numVertices >= 255) OGL_DrawTriangles();
