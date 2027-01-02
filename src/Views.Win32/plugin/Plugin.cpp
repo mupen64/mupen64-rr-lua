@@ -520,8 +520,7 @@ void PluginUtil::initiate_plugins()
 {
     ScopeTimer timer("PluginUtil::initiate_plugins", g_view_logger.get());
 
-    // Not ThreadPool: all of its threads can be busy waiting for the ROM to start, e.g. after repeated ROM loads, while
-    // the start waits for this function.
+    // NOTE: Not on main thread pool since it might deadlock when it's busy
     static BS::thread_pool pool(3);
 
     // RSP plugin depends on some exported functions :P
