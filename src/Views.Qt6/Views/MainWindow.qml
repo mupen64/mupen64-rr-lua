@@ -137,7 +137,6 @@ ApplicationWindow {
         options.useSummercart: settingsCore.useSummercart
         options.stScreenshot: settingsCore.stScreenshot
         options.stLZ4: settingsCore.stLZ4
-        options.romCacheSize: settingsCore.romCacheSize
         options.audioDelayEnabled: settingsCore.audioDelayEnabled
         options.compiledJumpEnabled: settingsCore.compiledJumpEnabled
         options.ceqsNaNAccurate: settingsCore.ceqsNaNAccurate
