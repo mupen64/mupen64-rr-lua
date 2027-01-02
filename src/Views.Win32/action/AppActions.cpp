@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://github.com/mupen64)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -881,7 +881,7 @@ static void show_about_dialog()
     const auto msg = "Mupen64 - Advanced N64 TASing emulator."
                      "\r\n"
                      "\r\n"
-                     "Copyright ©️ 2026"
+                     "Copyright ©️ 2027"
                      "\r\n"
                      "Mupen64 maintainers, contributors, and original authors (Hacktarux, ShadowPrince, linker).";
     const auto result = DialogService::show_multiple_choice_dialog(
