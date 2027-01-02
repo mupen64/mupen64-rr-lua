@@ -383,6 +383,12 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
             };
             funcs.video_read_video = [](void **buffer) { g_mupenrr_read_video_fn(*buffer, nullptr, nullptr); };
         }
+        else
+        {
+            // Left over from the previous plugin otherwise.
+            funcs.video_get_video_size = nullptr;
+            funcs.video_read_video = nullptr;
+        }
         funcs.video_get_video_sequence = g_mupenrr_get_video_sequence_fn;
         funcs.video_vertical_interrupt = g_mupenrr_vertical_interrupt_fn;
         funcs.video_reads_on_demand = true;
