@@ -377,7 +377,7 @@ void TextureCache_RemoveBottom()
 
     if (cache.bottom == cache.top) cache.top = NULL;
 
-    free(cache.bottom);
+    delete cache.bottom;
 
     cache.bottom = newBottom;
 
@@ -413,22 +413,25 @@ void TextureCache_Remove(CachedTexture *texture)
 
     glDeleteTextures(1, &texture->glName);
     cache.cachedBytes -= texture->textureBytes;
-    free(texture);
+    delete texture;
 
     cache.numCached--;
 }
 
 CachedTexture *TextureCache_AddTop()
 {
+    // A small (even zero) budget must still accommodate the dummy and both sampled images.
     while (cache.cachedBytes > cache.maxBytes)
     {
-        if (cache.bottom != cache.dummy)
-            TextureCache_RemoveBottom();
-        else if (cache.dummy->higher)
-            TextureCache_Remove(cache.dummy->higher);
+        auto *victim = cache.bottom;
+        while (victim && (victim == cache.dummy || victim == cache.current[0] || victim == cache.current[1]))
+            victim = victim->higher;
+        if (!victim) break;
+        if (victim->frameBufferTexture) FrameBuffer_RemoveBuffer(victim->address);
+        TextureCache_Remove(victim);
     }
 
-    auto newtop = (CachedTexture *)malloc(sizeof(CachedTexture));
+    auto *newtop = new CachedTexture{};
 
     glGenTextures(1, &newtop->glName);
 
