@@ -65,9 +65,6 @@ constexpr auto cht_extensions = {".cht"sv};
 VCRState g_state{};
 std::mutex g_mutex{};
 
-// Releases g_mutex for the duration of a scope.
-// Callbacks, dialogs and notifications must only run with the mutex released: they block until the UI thread has
-// handled them, and the UI thread locks the mutex too.
 class anti_lock
 {
   public:
