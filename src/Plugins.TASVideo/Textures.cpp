@@ -20,6 +20,7 @@
 #include "hqx.h"
 #include "xbrz.h"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -537,12 +538,32 @@ void TextureCache_LoadBackground(CachedTexture *texInfo)
     TextureCache_Scale(texInfo, dest, glInternalFormat, glType);
 }
 
+// Odd rows swap half-words within an interleave group. Include the last whole group
+// in the checksum even for a partial row (notably a single 4-bit texel).
+static u32 row_words(u32 width, u32 size)
+{
+    if (size == G_IM_SIZ_32b) return ((width + 3) / 4) * 2;
+    return ((width << size) + 15) / 16;
+}
+
+static u64 *tmem_row(u32 start, u32 words)
+{
+    start %= render_tmem.size();
+    const auto available = render_tmem.size() - start;
+    if (words <= available) return render_tmem.data() + start;
+
+    // TMEM addresses wrap at 4 KiB. Only a straddling row needs a contiguous copy.
+    static std::array<u64, 512> wrapped;
+    std::copy_n(render_tmem.data() + start, available, wrapped.data());
+    std::copy_n(render_tmem.data(), words - available, wrapped.data() + available);
+    return wrapped.data();
+}
+
 void TextureCache_Load(CachedTexture *texInfo)
 {
-    u32 *dest, *scaledDest;
-
-    u64 *src;
-    u16 x, y, i, j, tx, ty, line;
+    u32 *dest;
+    u32 j;
+    u16 x, y, i, tx, ty, line;
     u16 mirrorSBit, maskSMask, clampSClamp;
     u16 mirrorTBit, maskTMask, clampTClamp;
     GetTexelFunc GetTexel;
@@ -601,8 +622,7 @@ void TextureCache_Load(CachedTexture *texInfo)
         mirrorTBit = 0x0000;
     }
 
-    // Hack for Zelda warp texture
-    if (((texInfo->tMem << 3) + (texInfo->width * texInfo->height << texInfo->size >> 1)) > 4096) texInfo->tMem = 0;
+    const auto words = row_words(texInfo->width, texInfo->size);
 
     j = 0;
     for (y = 0; y < texInfo->realHeight; y++)
@@ -611,7 +631,7 @@ void TextureCache_Load(CachedTexture *texInfo)
 
         if (y & mirrorTBit) ty ^= maskTMask;
 
-        src = &render_tmem[texInfo->tMem] + line * ty;
+        auto *src = tmem_row(texInfo->tMem + line * ty, words);
 
         i = (ty & 1) << 1;
         for (x = 0; x < texInfo->realWidth; x++)
@@ -634,7 +654,7 @@ void TextureCache_Load(CachedTexture *texInfo)
 // Cache only the TMEM part of the checksum. The palette is selected independently below.
 struct TileRows
 {
-    u32 start, stride, bytes, height;
+    u32 start, stride, words, height;
     bool operator==(const TileRows &) const = default;
 };
 
@@ -646,16 +666,13 @@ void TextureCache_InvalidateTmem()
     for (auto &rows : last_rows) rows.reset();
 }
 
-static u32 TextureCache_CalculateCRC(u32 t, u32 width, u32 height)
+static u32 TextureCache_CalculateCRC(u32 t, const TileRows &rows)
 {
-    const auto &tile = *render_sp.textureTile[t];
-    const TileRows rows{
-        tile.tmem, static_cast<u32>(tile.line) << (tile.size == G_IM_SIZ_32b), (width << tile.size) >> 1, height};
     if (last_rows[t] != rows)
     {
         u32 crc = 0xFFFFFFFF;
-        for (u32 y = 0; y < height; ++y)
-            crc = CRC_Calculate(crc, &render_tmem[rows.start + y * rows.stride], rows.bytes);
+        for (u32 y = 0; y < rows.height; ++y)
+            crc = CRC_Calculate(crc, tmem_row(rows.start + y * rows.stride, rows.words), rows.words * sizeof(u64));
         last_rows[t] = rows;
         last_crc[t] = crc;
     }
@@ -790,8 +807,7 @@ static float shift_scale(u32 shift)
 void TextureCache_Update(u32 t)
 {
     CachedTexture *current;
-    s32 i, j, k;
-    u32 crc, bpl, cacheNum, maxTexels;
+    u32 maxTexels;
     u32 tileWidth, maskWidth, loadWidth, lineWidth, clampWidth, height;
     u32 tileHeight, maskHeight, loadHeight, lineHeight, clampHeight, width;
 
@@ -800,7 +816,13 @@ void TextureCache_Update(u32 t)
         TextureCache_UpdateBackground(t);
         return;
     }
-    maxTexels = imageFormat[render_sp.textureTile[t]->size][render_sp.textureTile[t]->format].maxTexels;
+    const auto &tile = *render_sp.textureTile[t];
+    if (tile.format > G_IM_FMT_I || tile.size > G_IM_SIZ_32b)
+    {
+        TextureCache_ActivateDummy(t);
+        return;
+    }
+    maxTexels = imageFormat[tile.size][tile.format].maxTexels;
 
     // Here comes a bunch of code that just calculates the texture size...I wish there was an easier way...
     tileWidth = render_sp.textureTile[t]->lrs - render_sp.textureTile[t]->uls + 1;
@@ -913,9 +935,17 @@ void TextureCache_Update(u32 t)
         maskHeight = 1 << render_sp.textureTile[t]->maskt;
     }
 
-    crc = TextureCache_CalculateCRC(t, width, height);
+    if (!width || !height || width > maxTexels || height > maxTexels)
+    {
+        TextureCache_ActivateDummy(t);
+        return;
+    }
 
-    const auto &tile = *render_sp.textureTile[t];
+    // Preserve the Zelda warp texture workaround, including it in the lookup as well as the upload.
+    const auto texel_bytes = (static_cast<u64>(width) * height << tile.size) >> 1;
+    const auto start = tile.tmem * 8 + texel_bytes > 4096 ? 0u : tile.tmem;
+    const TileRows rows{start, tile.line << (tile.size == G_IM_SIZ_32b), row_words(width, tile.size), height};
+    const auto crc = TextureCache_CalculateCRC(t, rows);
     const auto shift_s = shift_scale(tile.shifts);
     const auto shift_t = shift_scale(tile.shiftt);
     const bool ia_palette = uses_ia_palette(tile.format);
@@ -968,7 +998,7 @@ void TextureCache_Update(u32 t)
     texture.clampS = tile.clamps;
     texture.clampT = tile.clampt;
     texture.line = tile.line;
-    texture.tMem = tile.tmem;
+    texture.tMem = rows.start;
     texture.lastDList = renderer.list_number;
     texture.frameBufferTexture = FALSE;
 
