@@ -110,6 +110,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Slightly improved TASRSP performance.
 - Improved statusbar performance.
+- Improved performance of the Lua painter API.
 
 # 1.5.0-8
 
