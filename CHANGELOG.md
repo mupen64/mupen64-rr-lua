@@ -47,6 +47,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Changed the Accurate C.EQ.S setting to also apply to the Interpreter and Pure Interpreter cores, which used to always be accurate.
 - Removed the x86 dynamic recompiler.
 - Changed seeking backwards during playback with seek savestates disabled to rewind to the movie start instead of restarting the emulator.
+- Added support for seeking backwards during recording with seek savestates disabled.
 
 ## 🐞 Bugfixes
 

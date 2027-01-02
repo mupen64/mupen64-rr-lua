@@ -684,6 +684,8 @@ void handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
                            !g_params->cfg->vcr_readonly && !was_seeking && !g_state.seek_to_frame &&
                            !g_state.warp_modify_active;
     const bool append = !has_buffered_input && !g_state.warp_modify_active;
+    // A recorded reset which isn't being overwritten has to happen again, like during playback.
+    const bool replays_reset = has_buffered_input && !overwrite && g_state.inputs[sample].value == 0xC000;
 
     if (g_state.reset_requested)
     {
@@ -734,7 +736,7 @@ void handle_recording(int32_t index, CoreButtons *input, bool was_seeking)
 
     g_state.current_sample++;
 
-    if (g_state.reset_requested)
+    if (g_state.reset_requested || replays_reset)
     {
         g_state.reset_requested = false;
         g_state.reset_pending = true;
@@ -931,12 +933,14 @@ void create_seek_savestates()
 
     const auto interval = g_params->cfg->seek_savestate_interval;
 
-    // Playback can always seek backwards from the savestate at its start, so it doesn't need to restart the movie.
+    // A savestate at the start is always kept, so seeking backwards works even with seek savestates disabled.
     // Savestates can only be queued while the core is executing.
-    const bool is_playback_start = g_state.task == CoreVCRTask::Playback && g_state.current_sample == 0 &&
-                                   !g_state.seek_savestates.contains(0) && R4300::g_state.core_executing;
+    const bool is_movie_start =
+        g_state.current_sample == 0 && R4300::g_state.core_executing &&
+        (g_state.task == CoreVCRTask::Recording ||
+            (g_state.task == CoreVCRTask::Playback && !g_state.seek_savestates.contains(0)));
 
-    if (is_playback_start || (interval != 0 && g_state.current_sample % interval == 0))
+    if (is_movie_start || (interval != 0 && g_state.current_sample % interval == 0))
     {
         create_n_frame_savestate(g_state.current_sample);
     }
@@ -2061,24 +2065,14 @@ static CoreResult begin_seek_impl(std::string str, bool pause_at_end, bool resum
 
     if (g_state.task == CoreVCRTask::Recording)
     {
-        if (g_params->cfg->seek_savestate_interval == 0)
-        {
-            // TODO: We can't backtrack using savestates, so we'd have to restart into recording mode while restoring
-            // the buffer, leave it for the next release...
-            g_state.seek_to_frame.reset();
-
-            anti_lock bypass;
-            g_params->show_dialog({TextKey::vcr_zero_seek_interval}, {TextKey::title_vcr}, CoreMessageTone::Error);
-            return CoreResult::VCR_SeekSavestateIntervalZero;
-        }
-
         const auto target_sample = warp_modify ? g_state.warp_modify_first_difference_frame : frame;
 
         // All seek savestates after the target frame need to be purged, as the user will invalidate them by overwriting
         // inputs prior to them
         if (!g_params->cfg->vcr_readonly)
         {
-            invalidate_seek_savestates(target_sample, post_unlock_callbacks);
+            // The savestate at the start is kept, as there might be no other way back.
+            invalidate_seek_savestates(std::max<size_t>(target_sample, 1), post_unlock_callbacks);
         }
 
         const auto closest_key = find_closest_savestate_before_frame(target_sample);

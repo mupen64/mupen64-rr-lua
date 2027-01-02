@@ -182,14 +182,6 @@ static void request_playhead_seek(size_t sample)
     start_pending_playhead_seek();
 }
 
-/**
- * Gets whether a seek operation can be initiated.
- */
-static bool can_seek()
-{
-    return g_config.core.seek_savestate_interval > 0;
-}
-
 static void update_joystick()
 {
     if (!g_config.selected_input_plugin.empty() || piano_roll.current_state.selected_indicies.empty() ||
@@ -1099,11 +1091,6 @@ handle_mouse_move:
     // Case for dragging the playhead: seek to the desired frame
     if (piano_roll.lv_drag_column == 0)
     {
-        if (!can_seek())
-        {
-            goto def;
-        }
-
         request_playhead_seek(static_cast<size_t>(lplvhtti.iItem));
         return 0;
     }
