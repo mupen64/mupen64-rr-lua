@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <mutex>
 
 TextureCache cache;
 
@@ -330,6 +331,10 @@ static void TextureCache_Scale(
 
     if (cache.textureFilter == TextureFilter::Hqx)
     {
+        // Filling the lookup table takes a while, so it only happens once the filter is used.
+        static std::once_flag hqx_initialized;
+        std::call_once(hqx_initialized, hqxInit);
+
         int bpp = 2;
         if (gl_internal_format == GL_RGBA8)
             bpp = 4;

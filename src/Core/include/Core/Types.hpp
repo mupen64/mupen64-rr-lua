@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -67,7 +67,7 @@ enum class CoreResult
     VCR_WarpModifyEmptyInputBuffer,
     // The seek operation could not be initiated due to a savestate not being loaded successfully
     VCR_SeekSavestateLoadFailed,
-    // The seek operation can't be initiated because the seek savestate interval is 0
+    // Unused, kept so the codes after it don't change
     VCR_SeekSavestateIntervalZero,
     // The seek string is malformed
     VCR_SeekStringMalformed,
@@ -238,13 +238,6 @@ struct CoreCfg
     /// (100 = default)
     /// </summary>
     int32_t fps_modifier = 100;
-
-    /// <summary>
-    /// Maximum number of entries into the rom cache
-    /// <para/>
-    /// 0 = disabled
-    /// </summary>
-    int32_t rom_cache_size;
 
     /// <summary>
     /// Saves video buffer to savestates, slow!

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -238,7 +238,6 @@ void AppConfig::Legacy::handle_config_ini(mINI::INIStructure &ini)
     HANDLE_P_VALUE(core.core_type)
     HANDLE_P_VALUE(core.fps_modifier)
     HANDLE_P_VALUE(st_slot)
-    HANDLE_P_VALUE(core.rom_cache_size)
     HANDLE_P_VALUE(core.st_screenshot)
     HANDLE_P_VALUE(core.is_movie_loop_enabled)
     HANDLE_P_VALUE(is_unfocused_pause_enabled)

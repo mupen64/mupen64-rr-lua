@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -202,8 +202,6 @@ void register_core()
     add_core(Core::TextKey::vcr_playback_load_state_failed,
         "Failed to load a savestate while starting playback.\nPlayback will be stopped.");
     add_core(Core::TextKey::vcr_seek_load_state_failed, "Failed to load the seek savestate.");
-    add_core(Core::TextKey::vcr_zero_seek_interval,
-        "The seek savestate interval cannot be 0 when seeking backwards during recording.");
     add_core(Core::TextKey::vcr_controller_disabled_mismatch,
         "Controller {} is disabled by the input plugin but enabled in the movie. Playback cannot start.");
     add_core(Core::TextKey::vcr_controller_extra,

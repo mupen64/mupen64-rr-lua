@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -106,7 +106,6 @@ inline constexpr auto vcr_seek_save_failed = "core.vcr.seek-save-failed";
 inline constexpr auto vcr_sync_apply_failed = "core.vcr.sync-apply-failed";
 inline constexpr auto vcr_sync_restart_failed = "core.vcr.sync-restart-failed";
 inline constexpr auto vcr_user_reset_failed = "core.vcr.user-reset-failed";
-inline constexpr auto vcr_zero_seek_interval = "core.vcr.zero-seek-interval";
 } // namespace TextKey
 
 struct LocalizedText;

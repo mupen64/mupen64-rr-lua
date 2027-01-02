@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -21,6 +21,7 @@ class M64RRPlugin : public Plugin
     void test(HWND hwnd) override;
     void about(HWND hwnd) override;
     void initiate(ZESpecFuncs &funcs) override;
+    void shutdown() override;
 
   protected:
     FARPROC get_proc(const char *name) const;

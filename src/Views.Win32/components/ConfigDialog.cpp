@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -679,9 +679,9 @@ std::vector<OptionGroup> get_static_option_groups()
         .type = OptionItem::Type::Number,
         .group_id = seek_group.id,
         .name = "Savestate Interval",
-        .tooltip = "The interval at which to create savestates for seeking. Piano Roll is exclusively read-only if "
-                   "this value is 0.\nHigher numbers will reduce the seek duration at cost of emulator performance, a "
-                   "value of 1 is not allowed.\n0 - Seek savestate generation disabled\nRecommended: 100",
+        .tooltip = "The interval at which to create savestates for seeking.\nHigher numbers will reduce the seek "
+                   "duration at cost of emulator performance, a value of 1 is not allowed.\n0 - Seek savestate "
+                   "generation disabled\nRecommended: 100",
         GENPROPS(int32_t, core.seek_savestate_interval),
         .get_readonly_reason = readonly_when_vcr_active,
     });
@@ -865,14 +865,6 @@ std::vector<OptionGroup> get_static_option_groups()
         .tooltip = "Compress savestates using LZ4, faster than GZip.\nDisable to create savestates that are "
                    "compatible with older Mupen versions.",
         GENPROPS(bool, core.st_lz4),
-    });
-    core_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Number,
-        .group_id = core_group.id,
-        .name = "ROM Cache Size",
-        .tooltip = "Size of the ROM cache.\nImproves ROM loading performance at the cost of data staleness and high "
-                   "memory usage.\n0 - Disabled\nn - Maximum of n ROMs kept in cache",
-        GENPROPS(int32_t, core.rom_cache_size),
     });
 
     vcr_group.items.emplace_back(OptionItem{

@@ -49,6 +49,8 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Changed the Interpreter and Pure Interpreter cores to compare NaNs with C.EQ.S inaccurately in Legacy mode, like the dynamic recompiler. They used to always be accurate.
 - Removed the x86 dynamic recompiler.
 - Changed seeking backwards during playback with seek savestates disabled to rewind to the movie start instead of restarting the emulator.
+- Added support for seeking backwards during recording with seek savestates disabled.
+- Added support for editing inputs in the Piano Roll with seek savestates disabled.
 
 ## 🐞 Bugfixes
 
@@ -64,6 +66,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Potentially fixed spurious swapchain initialization errors on ROM start.
 - Fixed issues with framebuffer staleness related to savestates.
 - Fixed savestate actions sometimes taking effect a frame late while emulation is running.
+- Fixed savestates with an invalid interrupt queue, as written by some external tools, freezing emulation after loading.
 - Fixed a framebuffer emulation inaccuracy.
 - Fixed the crash handler not triggering in certain cases.
 - Fixed Mupen sometimes staying around as a zombie process after closing.
@@ -113,6 +116,7 @@ Mupen64 now requires an SSE 4.1-capable CPU to run.
 - Improved Pure Interpreter core performance when breakpoints are present.
 - Slightly improved TASRSP performance.
 - Improved statusbar performance.
+- Improved performance of the Lua painter API.
 
 # 1.5.0-8
 

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -87,9 +87,8 @@ TEST_CASE("rom_names_cannot_leave_their_directory", "[hardening]")
     REQUIRE(IOUtils::rom_name_to_path_component(colon) == std::filesystem::path("WCWvs.NWO:World Tour"));
 }
 
-TEST_CASE_METHOD(HardeningFixture, "short_and_cached_roms_keep_their_bounds", "[hardening]")
+TEST_CASE_METHOD(HardeningFixture, "short_roms_keep_their_bounds", "[hardening]")
 {
-    g_cfg.rom_cache_size = 16;
     write_file("hardening_small.z64", make_rom(8, 0));
     write_file("hardening_large.z64", make_rom(0x20000, 'L'));
 
@@ -100,10 +99,24 @@ TEST_CASE_METHOD(HardeningFixture, "short_and_cached_roms_keep_their_bounds", "[
 
     REQUIRE(Core::Rom::load("hardening_large.z64"));
     REQUIRE(Core::Rom::load("hardening_small.z64"));
-    // A cached ROM used to keep the size and header of the ROM that was loaded before it.
+    // Nothing of the ROM that was loaded before it may be left over.
     REQUIRE(state().rom.size == 8);
     REQUIRE(state().rom.capacity == 8);
     REQUIRE(state().rom.header.nom[0] == 0);
+}
+
+TEST_CASE_METHOD(HardeningFixture, "changed_roms_get_a_new_md5", "[hardening]")
+{
+    const auto load_md5 = [](uint8_t name) {
+        write_file("hardening_changed.z64", make_rom(0x2000, name));
+        REQUIRE(Core::Rom::load("hardening_changed.z64"));
+        return std::string(state().rom.md5);
+    };
+
+    const auto first = load_md5('A');
+    REQUIRE(load_md5('A') == first);
+    REQUIRE(load_md5('B') != first);
+    REQUIRE(load_md5('A') == first);
 }
 
 TEST_CASE_METHOD(HardeningFixture, "code_outside_of_memory_is_empty", "[hardening]")
@@ -214,5 +227,50 @@ TEST_CASE_METHOD(HardeningFixture, "savestate_loaded_during_a_controller_read_ca
     REQUIRE(result == Core::CoreResult::Res_Ok);
     REQUIRE(state().PIF_RAMb[0x3F] == 0x01);
     REQUIRE(state().PIF_RAMb == reinterpret_cast<unsigned char *>(state().PIF_RAM));
+    state().core_executing = false;
+}
+
+TEST_CASE_METHOD(HardeningFixture, "savestate_with_a_misplaced_special_event_cannot_block_the_queue", "[hardening]")
+{
+    Core::Memory::init();
+    state().interpcore = true;
+    state().dynacore = 0;
+    state().core_executing = true;
+    state().emu_paused = false;
+    state().frame_advance_outstanding = 0;
+    state().wait_counter = 0;
+    Core::Interrupt::init();
+
+    std::vector<uint8_t> savestate;
+    Core::Savestates::do_memory(
+        {}, Core::CoreSTJob::Save,
+        [&](const Core::CoreSTCallbackInfo &, const std::vector<uint8_t> &buffer) { savestate = buffer; }, true);
+    Core::Savestates::do_work();
+    REQUIRE(!savestate.empty());
+
+    // The queue is a list of type and count pairs, which ends with UINT32_MAX.
+    size_t offset = 0xA02BB4;
+    uint32_t type{};
+    for (;; offset += 8)
+    {
+        REQUIRE(offset + 8 <= savestate.size());
+        std::memcpy(&type, savestate.data() + offset, sizeof(type));
+        REQUIRE(type != UINT32_MAX);
+        if (type == Core::Interrupt::SPECIAL_INT) break;
+    }
+    const uint32_t count = 0x20000000;
+    std::memcpy(savestate.data() + offset + 4, &count, sizeof(count));
+
+    Core::CoreResult result{};
+    Core::Savestates::do_memory(
+        savestate, Core::CoreSTJob::Load,
+        [&](const Core::CoreSTCallbackInfo &info, const std::vector<uint8_t> &) { result = info.result; }, true);
+    Core::Savestates::do_work();
+
+    REQUIRE(result == Core::CoreResult::Res_Ok);
+    const auto *event = state().interrupts.queue;
+    while (event && event->type != Core::Interrupt::SPECIAL_INT) event = event->next;
+    REQUIRE(event != nullptr);
+    REQUIRE(event->count == 0);
     state().core_executing = false;
 }

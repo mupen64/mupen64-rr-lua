@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -142,15 +142,6 @@ Config.ListPage {
             name: qsTrId("config.core.st-lz4"),
             setting: "stLZ4",
             type: Config.ListPageItem.Bool,
-        },
-        {
-            //% "ROM Cache Size"
-            name: qsTrId("config.core.rom-cache-size"),
-            setting: "romCacheSize",
-            type: Config.ListPageItem.Int,
-            from: 0,
-            to: 10,
-            stepSize: 1
         }
     ]
 }

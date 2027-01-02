@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -376,6 +376,22 @@ void emit_local_branch(const R4300::precomp_instr &instr, LocalBranchKind kind, 
     const uint32_t taken = instr.addr + 4 + instr.f.i.immediate * 4;
     const uint32_t fallthrough = instr.addr + 8;
     const bool nop = delay_slot_opcode(instr) == R4300::InstructionOpcode::NOP;
+    const bool annul = likely && !nop;
+    const auto branch_index = g_fragment.index_of(instr);
+    const auto &slot_plan = g_fragment.plan(branch_index + 1);
+    // `b` is a BEQ that compares a register with itself, so there's no target to select.
+    if (kind == LocalBranchKind::Eq && instr.f.i.rs == instr.f.i.rt && !g_codegeni.active_run && !slot_plan.loop_linked)
+    {
+        const auto before_slot = current_registers();
+        emit_flagged_delay_slot(instr);
+        a.mov(x86::r8d, fallthrough);
+        emit_count_from(x86::r8d);
+        emit_branch_interrupt_check(taken, x86::r8d);
+        jmp_with_registers(taken, slot_plan.loop >= 0);
+        // The code behind a likely branch expects the registers of an annulled delay slot.
+        if (annul) set_current_registers(before_slot);
+        return;
+    }
     const auto taken_cond = emit_local_branch_flags(instr, kind);
     if (g_codegeni.active_run)
     {
@@ -393,9 +409,6 @@ void emit_local_branch(const R4300::precomp_instr &instr, LocalBranchKind kind, 
         return;
     }
 
-    const bool annul = likely && !nop;
-    const auto branch_index = g_fragment.index_of(instr);
-    const auto &slot_plan = g_fragment.plan(branch_index + 1);
     if (annul && !slot_plan.loop_linked)
     {
         const auto annulled = code_label();

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -387,15 +387,14 @@ void emit_div_s(const R4300::precomp_instr &instr)
 void emit_sqrt_s(const R4300::precomp_instr &instr)
 {
     auto &a = assembler();
-    // sqrt in DOUBLE then narrow: interpreter does (float)sqrt((double)fs), not sqrtf.
     emit_check_cop1_unusable(instr);
     const x86::Vec fs_xmm = source_fpr(instr.f.cf.fs, FprWidth::Single);
     if (g_params->cfg->float_exception_emulation) gencheck_input<float>(instr, fs_xmm);
-    a.cvtss2sd(x86::xmm0, fs_xmm);
-    a.sqrtsd(x86::xmm0, x86::xmm0);   // xmm0 = sqrt(xmm0)
-    a.cvtsd2ss(x86::xmm0, x86::xmm0); // xmm0 = (float)xmm0
     const x86::Vec dst_xmm = result_fpr(instr.f.cf.fd, FprWidth::Single);
-    a.movaps(dst_xmm, x86::xmm0);
+    if (dst_xmm != fs_xmm) a.movaps(dst_xmm, fs_xmm);
+    // NOTE: The interpreter computes (float)sqrt((double)fs). That gives the same bits for every input in all rounding
+    // modes, since a double has more than twice the precision of a float.
+    a.sqrtss(dst_xmm, dst_xmm);
     finish_checked_fp_store<float>(instr, dst_xmm);
 }
 
@@ -464,7 +463,10 @@ void emit_round_w_s(const R4300::precomp_instr &instr)
 void emit_trunc_w_s(const R4300::precomp_instr &instr)
 {
     if (emit_float_exception_fallback(instr, R4300::TRUNC_W_S)) return;
-    emit_convert_s_to_int(instr, Inst::kIdCvttss2si, true);
+    emit_check_cop1_unusable(instr);
+    const x86::Vec fs_xmm = source_fpr(instr.f.cf.fs, FprWidth::Single);
+    // The other lanes don't hold anything.
+    assembler().cvttps2dq(result_fpr(instr.f.cf.fd, FprWidth::Single), fs_xmm);
 }
 
 void emit_ceil_w_s(const R4300::precomp_instr &instr)
@@ -854,9 +856,8 @@ void emit_cvt_s_w(const R4300::precomp_instr &instr)
     auto &a = assembler();
     emit_check_cop1_unusable(instr);
     const x86::Vec fs_xmm = source_fpr(instr.f.cf.fs, FprWidth::Single);
-    a.movd(x86::r8d, fs_xmm);
-    const x86::Vec dst_xmm = result_fpr(instr.f.cf.fd, FprWidth::Single);
-    a.cvtsi2ss(dst_xmm, x86::r8d);
+    // The other lanes don't hold anything.
+    a.cvtdq2ps(result_fpr(instr.f.cf.fd, FprWidth::Single), fs_xmm);
 }
 
 void emit_cvt_d_w(const R4300::precomp_instr &instr)

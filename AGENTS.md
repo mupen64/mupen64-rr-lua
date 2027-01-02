@@ -43,6 +43,11 @@ If the user already has a CMake configuration loaded and hasn't specified otherw
   - `MUPEN64RR_NEMU64_TEST_TIMEOUT_SECONDS` and `MUPEN64RR_ACCU64_TEST_TIMEOUT_SECONDS` set the timeout of each run. Use a short one to find hangs (e.g. 10 for nemu64; Accu64 takes about a minute), and raise it if needed.
 - Make one commit per batch of related changes, with a lowercase Conventional Commits title, authored by the user. Don't push unless asked.
 
+## Making changes that affect Lua
+
+- When a change affects behavior exposed to Lua, update the affected bindings in `src/Views.Win32/lua` and `src/Views.Qt6/Lua` where supported. Check exported functions, callbacks, and enum or constant names and values.
+- Keep the API declarations and enum definitions in `src/Lua/api.lua` in sync with the bindings. Update any affected Lua tests, examples, and user documentation.
+
 ## Conventions
 
 - In C/C++ code, include the headers you use where possible. CI is built without precompiled headers to check this.

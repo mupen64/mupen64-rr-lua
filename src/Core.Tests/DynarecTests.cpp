@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -2185,6 +2185,87 @@ TEST_CASE("x64 dynarec matches interpreter on COP1 arithmetic, converts, compare
         tcfg.fast_memory = false;
         env.verify_equivalent({{kEntryAddr, code}}, tcfg);
     }
+}
+
+TEST_CASE("x64 dynarec matches interpreter on edge cases of SQRT.S, TRUNC.W.S and CVT.S.W", "[dynarec][fpu]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const uint16_t rounding_mode = GENERATE(0, 1, 2, 3);
+    CAPTURE(rounding_mode);
+    // Inputs of the square roots and truncations, followed by the ones of the conversions.
+    const std::vector<uint32_t> floats{0x40000000u /* 2 */, 0x40400000u /* 3 */, 0x80000000u /* -0 */,
+        0x7F800000u /* infinity */, 0x00000001u /* denormal */, 0xBFE00000u /* -1.75 */, 0x4F32D05Eu /* 3e9 */,
+        0xCF32D05Eu /* -3e9 */, 0x7FC00001u /* NaN */, 0x4EFFFFFFu /* just below 2^31 */};
+    const std::vector<uint32_t> words{0x01000001u, 0xFEFFFFFFu, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFF9u, 0u};
+    auto data = floats;
+    data.insert(data.end(), words.begin(), words.end());
+    tcfg.initial_data = {{0x80010000u, data}};
+
+    std::vector<uint32_t> code = {
+        LUI(16, 0x8001),
+        ORI(17, 16, 0x0100),
+        ORI(8, 0, rounding_mode),
+        CTC1(8, 31),
+    };
+    int16_t in = 0;
+    int16_t out = 0;
+    for (size_t i = 0; i < floats.size(); ++i, in += 4, out += 16)
+    {
+        code.insert(code.end(), {
+                                    LWC1(2, in, 16),
+                                    FP_SQRT(FMT_S, 4, 2),
+                                    FP_TRUNC_W(FMT_S, 6, 2),
+                                    SWC1(4, out, 17),
+                                    SWC1(6, static_cast<int16_t>(out + 4), 17),
+                                    FP_SQRT(FMT_S, 2, 2), // Overwrites its own input.
+                                    SWC1(2, static_cast<int16_t>(out + 8), 17),
+                                    FP_TRUNC_W(FMT_S, 4, 4),
+                                    SWC1(4, static_cast<int16_t>(out + 12), 17),
+                                });
+    }
+    for (size_t i = 0; i < words.size(); ++i, in += 4, out += 8)
+    {
+        code.insert(code.end(), {
+                                    LWC1(2, in, 16),
+                                    FP_CVT_S(FMT_W, 4, 2),
+                                    SWC1(4, out, 17),
+                                    FP_CVT_S(FMT_W, 2, 2), // Overwrites its own input.
+                                    SWC1(2, static_cast<int16_t>(out + 4), 17),
+                                });
+    }
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
+}
+
+TEST_CASE("x64 dynarec takes branches that compare a register with itself", "[dynarec][branch]")
+{
+    CoreTestEnv env;
+    DynarecTestConfig tcfg;
+    const bool likely = GENERATE(false, true);
+    const uint8_t reg = GENERATE(0, 8);
+    CAPTURE(likely, reg);
+    const auto branch = [&](int16_t offset) { return likely ? BEQL(reg, reg, offset) : BEQ(reg, reg, offset); };
+
+    std::vector<uint32_t> code = {
+        ADDIU(8, 0, 5),
+        ADDIU(9, 0, 1),
+        branch(3),
+        ADDIU(9, 9, 2),   // delay slot
+        ADDIU(9, 9, 100), // skipped
+        ADDIU(9, 9, 100), // skipped
+        ADDU(10, 9, 8),
+        // A loop that leaves once $t3 has counted down to zero.
+        ADDIU(11, 0, 3),
+        BEQ(11, 0, 4),
+        NOP(),
+        ADDIU(11, 11, -1),
+        branch(-4),
+        ADDIU(12, 12, 1), // delay slot
+        ADDU(13, 11, 12),
+    };
+    append_halt(code, kEntryAddr);
+    env.verify_equivalent({{kEntryAddr, code}}, tcfg);
 }
 
 TEST_CASE("TLB miss in a delay slot ignores an earlier pure interpreter session", "[dynarec][tlb]")

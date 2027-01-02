@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -519,7 +519,6 @@ class EmuOptions : public QObject
     Q_PROPERTY(bool useSummercart READ useSummercart WRITE setUseSummercart NOTIFY useSummercartChanged)
     Q_PROPERTY(bool stScreenshot READ stScreenshot WRITE setStScreenshot NOTIFY stScreenshotChanged)
     Q_PROPERTY(bool stLZ4 READ stLZ4 WRITE setStLz4 NOTIFY stLZ4Changed)
-    Q_PROPERTY(int romCacheSize READ romCacheSize WRITE setRomCacheSize NOTIFY romCacheSizeChanged)
     Q_PROPERTY(bool audioDelayEnabled READ audioDelayEnabled WRITE setAudioDelayEnabled NOTIFY audioDelayEnabledChanged)
     Q_PROPERTY(bool compiledJumpEnabled READ compiledJumpEnabled WRITE setCompiledJumpEnabled NOTIFY
             compiledJumpEnabledChanged)
@@ -609,13 +608,6 @@ class EmuOptions : public QObject
         m_context->m_core_cfg->st_lz4 = value;
         stLZ4Changed();
     }
-    int romCacheSize() { return m_context->m_core_cfg->rom_cache_size; }
-    void setRomCacheSize(int value)
-    {
-        if (value == m_context->m_core_cfg->rom_cache_size) return;
-        m_context->m_core_cfg->rom_cache_size = value;
-        romCacheSizeChanged();
-    }
     bool audioDelayEnabled() { return m_context->m_core_cfg->is_audio_delay_enabled; }
     void setAudioDelayEnabled(bool value)
     {
@@ -670,7 +662,6 @@ class EmuOptions : public QObject
     bool useSummercartChanged();
     bool stScreenshotChanged();
     bool stLZ4Changed();
-    int romCacheSizeChanged();
     bool audioDelayEnabledChanged();
     bool compiledJumpEnabledChanged();
     int accuracyModeChanged();

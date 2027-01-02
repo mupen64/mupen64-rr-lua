@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -1373,6 +1373,7 @@ quit:
 
     g_render_thread.request_stop();
     g_render_thread.join();
+    PluginUtil::shutdown_plugins();
     timeEndPeriod(1);
     Gdiplus::GdiplusShutdown(gdi_plus_token);
     OleUninitialize();

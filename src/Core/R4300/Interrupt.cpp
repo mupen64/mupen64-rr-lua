@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -326,7 +326,14 @@ void save_eventqueue_infos(std::vector<uint8_t> &buffer)
 void load_eventqueue_infos(std::span<const SavedInterrupt> events)
 {
     clear_queue();
-    for (const auto &event : events) add_interrupt_event_count(event.type, event.count);
+    for (const auto &event : events)
+    {
+        // NOTE: SPECIAL_INT waits for Count to wrap around, and is only ever queued at 0, so resetting it doesn't
+        // affect sync. Some tools write savestates with another value, which blocks the queue forever. Mupen64Plus
+        // doesn't trust the saved event either (cf.
+        // https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/r4300/interrupt.c#L324-L325).
+        add_interrupt_event_count(event.type, event.type == SPECIAL_INT ? 0 : event.count);
+    }
 }
 
 void init()

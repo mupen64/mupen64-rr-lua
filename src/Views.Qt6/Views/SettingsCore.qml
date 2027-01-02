@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -22,7 +22,6 @@ Settings {
     property bool useSummercart: false
     property bool stScreenshot: false
     property bool stLZ4: true
-    property int romCacheSize: 0
 
     // Win32 "debug" -> CoreCfg
     property bool audioDelayEnabled: true

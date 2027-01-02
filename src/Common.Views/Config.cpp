@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Mupen64 Organization (https://github.com/mupen64)
+ * Copyright (c) 2027, Mupen64 Organization (https://mupen64.com)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -158,7 +158,6 @@ static void json_read_file(json &j)
     CORE_VALUE(total_frames)
     CORE_VALUE(core_type)
     CORE_VALUE(fps_modifier)
-    CORE_VALUE(rom_cache_size)
     CORE_VALUE(st_screenshot)
     CORE_VALUE(st_lz4)
     CORE_VALUE(is_movie_loop_enabled)
@@ -269,7 +268,6 @@ static void json_write_file(json &j)
     CORE_VALUE(total_frames)
     CORE_VALUE(core_type)
     CORE_VALUE(fps_modifier)
-    CORE_VALUE(rom_cache_size)
     CORE_VALUE(st_screenshot)
     CORE_VALUE(st_lz4)
     CORE_VALUE(is_movie_loop_enabled)
