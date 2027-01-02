@@ -237,13 +237,16 @@ void M64RRPlugin::config(HWND hwnd)
             std::format("'{}' has no configuration.", this->name()), "Plugin", Core::CoreMessageTone::Error, hwnd);
     }
 
-    if (newly_initiated)
-    {
-        auto event_fn = (M64RRSpec::PtrProcessEvent)get_proc("M64RRProcessEvent");
-        if (!event_fn) event_fn = [](auto) {};
+    if (newly_initiated) shutdown();
+}
 
-        process_event_on_gui_thread(event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
-    }
+void M64RRPlugin::shutdown()
+{
+    if (!m_initialized) return;
+
+    process_event_on_gui_thread((M64RRSpec::PtrProcessEvent)get_proc("M64RRProcessEvent"),
+        M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
+    m_initialized = false;
 }
 
 void M64RRPlugin::test(HWND hwnd)
@@ -332,10 +335,14 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
         break;
     }
 
-    process_event_on_gui_thread(event_fn, M64RRSpec::Event{.initiate = {
-                                                               .type = M64RRSpec::Event::Type::Initiate,
-                                                               .init = init,
-                                                           }});
+    // The plugin stays initiated until shutdown(). It keeps the init pointer, so the changes to it above reach it.
+    if (!m_initialized)
+    {
+        process_event_on_gui_thread(event_fn, M64RRSpec::Event{.initiate = {
+                                                                   .type = M64RRSpec::Event::Type::Initiate,
+                                                                   .init = init,
+                                                               }});
+    }
 
     switch (m_type)
     {
@@ -361,10 +368,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
             process_event_on_gui_thread(
                 g_mupenrr_video_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed});
         };
-        funcs.video_close_dll = []() {
-            process_event_on_gui_thread(
-                g_mupenrr_video_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
-        };
+        funcs.video_close_dll = []() {};     // Shutdown is only sent before unloading, in shutdown().
         funcs.video_process_dlist = []() {}; // Zilmar RSP plugins require a callable ProcessDlistList.
         funcs.video_process_rdp_list = []() {
             if (g_mupenrr_process_rdplist_fn) g_mupenrr_process_rdplist_fn();
@@ -421,10 +425,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
             process_event_on_gui_thread(
                 g_mupenrr_audio_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed});
         };
-        funcs.audio_close_dll_audio = []() {
-            process_event_on_gui_thread(
-                g_mupenrr_audio_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
-        };
+        funcs.audio_close_dll_audio = []() {}; // Shutdown is only sent before unloading, in shutdown().
         funcs.audio_ai_dacrate_changed = [](Core::CoreSystemType system_type) {
             if (g_mupenrr_ai_dacrate_changed_fn) g_mupenrr_ai_dacrate_changed_fn(system_type);
         };
@@ -460,10 +461,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
             process_event_on_gui_thread(
                 g_mupenrr_input_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed});
         };
-        funcs.input_close_dll = []() {
-            process_event_on_gui_thread(
-                g_mupenrr_input_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
-        };
+        funcs.input_close_dll = []() {}; // Shutdown is only sent before unloading, in shutdown().
         funcs.input_controller_command = [](int32_t, uint8_t *) {};
         funcs.input_get_keys = [](int32_t controller, ZESpec::Buttons *keys) {
             Core::CoreButtons buttons{keys->value};
@@ -494,10 +492,7 @@ void M64RRPlugin::initiate(ZESpecFuncs &funcs)
             process_event_on_gui_thread(
                 g_mupenrr_rsp_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::RomClosed});
         };
-        funcs.rsp_close_dll = []() {
-            process_event_on_gui_thread(
-                g_mupenrr_rsp_event_fn, M64RRSpec::Event{.type = M64RRSpec::Event::Type::Shutdown});
-        };
+        funcs.rsp_close_dll = []() {}; // Shutdown is only sent before unloading, in shutdown().
         funcs.rsp_do_rsp_cycles = [](uint32_t cycles) {
             if (g_mupenrr_do_rsp_cycles_fn)
             {

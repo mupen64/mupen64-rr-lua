@@ -131,6 +131,12 @@ class Plugin
     virtual void initiate(ZESpecFuncs &funcs);
 
     /**
+     * \brief Shuts the plugin down before it gets unloaded. Does nothing for plugins that are shut down whenever a ROM
+     * is closed, which is what ZE plugins expect.
+     */
+    virtual void shutdown() {}
+
+    /**
      * \brief Gets the plugin's path
      */
     auto path() const { return m_path; }
@@ -206,6 +212,11 @@ void start_plugins();
  * \brief Stops and unloads the currently loaded plugins.
  */
 void stop_plugins();
+
+/**
+ * \brief Shuts down the currently loaded plugins before they get unloaded.
+ */
+void shutdown_plugins();
 
 /**
  * \brief Loads the plugins specified in the configuration, filling out the global plugin function registry.

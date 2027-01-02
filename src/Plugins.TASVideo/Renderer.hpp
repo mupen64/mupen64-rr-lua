@@ -21,8 +21,7 @@
 #define RENDER_INITTEXTURES 6
 #define RENDER_READPIXELS 7
 #define RENDER_RESTART 8
-#define RENDER_BLACKOUT 9
-#define RENDER_STOP 10
+#define RENDER_STOP 9
 
 struct RenderMessage
 {

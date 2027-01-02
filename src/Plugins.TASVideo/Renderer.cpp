@@ -1086,11 +1086,6 @@ void Render_ThreadProc()
             OGL_ReadPixels(message.pixels);
             break;
         }
-        case RENDER_BLACKOUT:
-            renderer.latest.store(nullptr);
-            reset_depth_buffers();
-            OGL_ClearFramebuffer(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            break;
         default:
             break;
         }

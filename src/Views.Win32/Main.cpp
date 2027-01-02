@@ -43,7 +43,6 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
-#include <plugin/BuiltinTAS.hpp>
 #include <plugin/Plugin.hpp>
 #include <ThreadPool.hpp>
 #include <CaptureManager.hpp>
@@ -1287,7 +1286,6 @@ int CALLBACK WinMain(const HINSTANCE hInstance, HINSTANCE, LPSTR, const int nSho
     CrashManager::init();
     MGECompositor::init();
     CaptureManager::init();
-    BuiltinTAS::TASVideo::set_keep_renderer(true);
     CLI::init();
     Seeker::init();
     AppActions::init();
@@ -1375,11 +1373,11 @@ quit:
 
     g_render_thread.request_stop();
     g_render_thread.join();
+    PluginUtil::shutdown_plugins();
     timeEndPeriod(1);
     Gdiplus::GdiplusShutdown(gdi_plus_token);
     OleUninitialize();
     CoUninitialize();
-    BuiltinTAS::TASVideo::set_keep_renderer(false);
     if (g_sdl_initialized) SDL_Quit();
 
     return (int)msg.wParam;

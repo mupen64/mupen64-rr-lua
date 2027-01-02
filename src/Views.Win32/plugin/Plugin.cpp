@@ -435,6 +435,15 @@ void PluginUtil::stop_plugins()
     g_plugin_funcs.input_close_dll();
     g_plugin_funcs.rsp_close_dll();
 }
+
+void PluginUtil::shutdown_plugins()
+{
+    for (const auto &plugin : {video_plugin, audio_plugin, input_plugin, rsp_plugin})
+    {
+        if (plugin) plugin->shutdown();
+    }
+}
+
 bool PluginUtil::load_plugins()
 {
     if (video_plugin.get() && audio_plugin.get() && input_plugin.get() && rsp_plugin.get() &&
@@ -446,6 +455,7 @@ bool PluginUtil::load_plugins()
     }
     else
     {
+        PluginUtil::shutdown_plugins();
         video_plugin.reset();
         audio_plugin.reset();
         input_plugin.reset();

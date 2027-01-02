@@ -33,9 +33,6 @@ void M64RRReadVideo(void *, int32_t *, int32_t *);
 uint64_t M64RRGetVideoSequence();
 void M64RRVerticalInterrupt();
 void M64RRShowConfig(M64RRSpec::WindowHandle);
-// Keeps the OpenGL context between ROMs, which is much faster than creating a new one for each. The caller has to turn
-// this off again before SDL_Quit.
-void set_keep_renderer(bool keep);
 } // namespace TASVideo
 
 namespace TASAudio
