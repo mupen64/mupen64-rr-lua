@@ -240,13 +240,6 @@ struct CoreCfg
     int32_t fps_modifier = 100;
 
     /// <summary>
-    /// Maximum number of entries into the rom cache
-    /// <para/>
-    /// 0 = disabled
-    /// </summary>
-    int32_t rom_cache_size;
-
-    /// <summary>
     /// Saves video buffer to savestates, slow!
     /// </summary>
     int32_t st_screenshot;

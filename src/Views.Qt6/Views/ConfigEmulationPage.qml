@@ -101,15 +101,6 @@ ListPage {
             name: qsTrId("config.core.st-lz4"),
             setting: "stLZ4",
             type: ListPageItem.Bool,
-        },
-        {
-            //% "ROM Cache Size"
-            name: qsTrId("config.core.rom-cache-size"),
-            setting: "romCacheSize",
-            type: ListPageItem.Int,
-            from: 0,
-            to: 10,
-            stepSize: 1,
         }
     ]
 }

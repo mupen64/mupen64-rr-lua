@@ -21,7 +21,6 @@ Settings {
     property bool useSummercart: false
     property bool stScreenshot: false
     property bool stLZ4: true
-    property int romCacheSize: 0
 
     // Win32 "debug" -> CoreCfg
     property bool audioDelayEnabled: true

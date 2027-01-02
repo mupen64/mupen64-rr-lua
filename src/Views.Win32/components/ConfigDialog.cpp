@@ -850,14 +850,6 @@ std::vector<OptionGroup> get_static_option_groups()
                    "compatible with older Mupen versions.",
         GENPROPS(bool, core.st_lz4),
     });
-    core_group.items.emplace_back(OptionItem{
-        .type = OptionItem::Type::Number,
-        .group_id = core_group.id,
-        .name = "ROM Cache Size",
-        .tooltip = "Size of the ROM cache.\nImproves ROM loading performance at the cost of data staleness and high "
-                   "memory usage.\n0 - Disabled\nn - Maximum of n ROMs kept in cache",
-        GENPROPS(int32_t, core.rom_cache_size),
-    });
 
     vcr_group.items.emplace_back(OptionItem{
         .type = OptionItem::Type::Bool,

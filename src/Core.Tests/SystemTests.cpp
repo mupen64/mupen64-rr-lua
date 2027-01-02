@@ -614,7 +614,6 @@ struct HeadlessCoreFixture
 
         cfg = {};
         cfg.cpu_cf = 1;
-        cfg.rom_cache_size = 0;
         cfg.allow_ultra_fast_forward = 1;
 
         params = {};

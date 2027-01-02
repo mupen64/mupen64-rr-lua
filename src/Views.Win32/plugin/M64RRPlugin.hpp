@@ -21,6 +21,7 @@ class M64RRPlugin : public Plugin
     void test(HWND hwnd) override;
     void about(HWND hwnd) override;
     void initiate(ZESpecFuncs &funcs) override;
+    void shutdown() override;
 
   protected:
     FARPROC get_proc(const char *name) const;

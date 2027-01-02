@@ -1373,6 +1373,7 @@ quit:
 
     g_render_thread.request_stop();
     g_render_thread.join();
+    PluginUtil::shutdown_plugins();
     timeEndPeriod(1);
     Gdiplus::GdiplusShutdown(gdi_plus_token);
     OleUninitialize();

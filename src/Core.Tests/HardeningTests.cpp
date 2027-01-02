@@ -87,9 +87,8 @@ TEST_CASE("rom_names_cannot_leave_their_directory", "[hardening]")
     REQUIRE(IOUtils::rom_name_to_path_component(colon) == std::filesystem::path("WCWvs.NWO:World Tour"));
 }
 
-TEST_CASE_METHOD(HardeningFixture, "short_and_cached_roms_keep_their_bounds", "[hardening]")
+TEST_CASE_METHOD(HardeningFixture, "short_roms_keep_their_bounds", "[hardening]")
 {
-    g_cfg.rom_cache_size = 16;
     write_file("hardening_small.z64", make_rom(8, 0));
     write_file("hardening_large.z64", make_rom(0x20000, 'L'));
 
@@ -100,10 +99,24 @@ TEST_CASE_METHOD(HardeningFixture, "short_and_cached_roms_keep_their_bounds", "[
 
     REQUIRE(Core::Rom::load("hardening_large.z64"));
     REQUIRE(Core::Rom::load("hardening_small.z64"));
-    // A cached ROM used to keep the size and header of the ROM that was loaded before it.
+    // Nothing of the ROM that was loaded before it may be left over.
     REQUIRE(state().rom.size == 8);
     REQUIRE(state().rom.capacity == 8);
     REQUIRE(state().rom.header.nom[0] == 0);
+}
+
+TEST_CASE_METHOD(HardeningFixture, "changed_roms_get_a_new_md5", "[hardening]")
+{
+    const auto load_md5 = [](uint8_t name) {
+        write_file("hardening_changed.z64", make_rom(0x2000, name));
+        REQUIRE(Core::Rom::load("hardening_changed.z64"));
+        return std::string(state().rom.md5);
+    };
+
+    const auto first = load_md5('A');
+    REQUIRE(load_md5('A') == first);
+    REQUIRE(load_md5('B') != first);
+    REQUIRE(load_md5('A') == first);
 }
 
 TEST_CASE_METHOD(HardeningFixture, "code_outside_of_memory_is_empty", "[hardening]")

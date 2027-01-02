@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <format>
 #include <md5.h>
+#include <xxh64.h>
 
 #include <Common/IOUtils.hpp>
 #include <Common/MiscHelpers.hpp>
@@ -26,7 +27,6 @@
 #include <R4300/R4300.hpp>
 #include <R4300/Rom.hpp>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -39,16 +39,11 @@ constexpr size_t max_rom_size = 0x0FC00000;
 // The cartridge memory that the Summercart lets games write to.
 constexpr size_t summercart_capacity = 0x04000000;
 
-struct CachedRom
-{
-    std::vector<uint8_t> data;
-    CoreROMHeader header{};
-    char md5[33]{};
-};
-
 struct RomInternal
 {
-    std::unordered_map<std::filesystem::path, CachedRom> cache;
+    // The MD5 of the last loaded ROM and a much faster hash of it, which tells whether the next one is the same.
+    uint64_t last_hash{};
+    char last_md5[33]{};
 };
 
 RomInternal g_romi;
@@ -65,6 +60,19 @@ bool allocate(size_t size)
     rom.capacity = rom.data ? capacity : 0;
     if (!rom.data) g_params->log_error("[Core] Failed to allocate memory for the ROM");
     return rom.data != nullptr;
+}
+
+uint64_t hash_rom(const uint8_t *data, size_t size)
+{
+    // Done in chunks, as xxh64::hash recurses once per 32 bytes unless the compiler turns that into a loop, which
+    // overflows the stack for whole ROMs.
+    constexpr size_t chunk = 0x1000;
+    uint64_t hash = 0;
+    for (size_t i = 0; i < size; i += chunk)
+    {
+        hash = xxh64::hash(reinterpret_cast<const char *>(data + i), std::min(chunk, size - i), hash);
+    }
+    return hash;
 }
 } // namespace
 
@@ -180,18 +188,6 @@ void byteswap(uint8_t *rom)
 
 bool load(std::filesystem::path path)
 {
-    if (const auto it = g_romi.cache.find(path); it != g_romi.cache.end())
-    {
-        g_params->log_info("[Core] Loading cached ROM...");
-        const auto &cached = it->second;
-        if (!allocate(cached.data.size())) return false;
-        memcpy(R4300::g_state.rom.data, cached.data.data(), cached.data.size());
-        R4300::g_state.rom.header = cached.header;
-        memcpy(R4300::g_state.rom.md5, cached.md5, sizeof(cached.md5));
-        R4300::g_state.sys_type = system_type_for_country_code(cached.header.Country_code);
-        return true;
-    }
-
     const auto rom_buf = IOUtils::read_entire_file(path, max_rom_size);
     std::vector<uint8_t> storage;
     const auto &decompressed_rom = MiscHelpers::auto_decompress(rom_buf, 8000000, storage, max_rom_size);
@@ -247,6 +243,13 @@ bool load(std::filesystem::path path)
     // trim header
     MiscHelpers::strtrim((char *)R4300::g_state.rom.header.nom, sizeof(R4300::g_state.rom.header.nom));
 
+    // MD5 takes most of the loading time of large ROMs, so resets reuse it.
+    const uint64_t hash = hash_rom(R4300::g_state.rom.data, R4300::g_state.rom.size);
+    if (hash == g_romi.last_hash && g_romi.last_md5[0])
+    {
+        memcpy(R4300::g_state.rom.md5, g_romi.last_md5, sizeof(g_romi.last_md5));
+    }
+    else
     {
         md5_state_t state;
         md5_byte_t digest[16];
@@ -263,22 +266,15 @@ bool load(std::filesystem::path path)
         }
         *sp = '\0';
         std::snprintf(R4300::g_state.rom.md5, sizeof(R4300::g_state.rom.md5), "%s", str_temp);
+
+        g_romi.last_hash = hash;
+        memcpy(g_romi.last_md5, R4300::g_state.rom.md5, sizeof(g_romi.last_md5));
     }
 
     auto roml = (uint32_t *)R4300::g_state.rom.data;
     for (size_t i = 0; i < (R4300::g_state.rom.size / 4); i++) roml[i] = std::byteswap(roml[i]);
 
     R4300::g_state.sys_type = system_type_for_country_code(R4300::g_state.rom.header.Country_code);
-
-    if (g_romi.cache.size() < g_params->cfg->rom_cache_size)
-    {
-        g_params->log_info(std::format(
-            "[Core] Putting ROM in cache... ({}/{} full)\n", g_romi.cache.size(), g_params->cfg->rom_cache_size));
-        auto &cached = g_romi.cache[path];
-        cached.data.assign(R4300::g_state.rom.data, R4300::g_state.rom.data + R4300::g_state.rom.size);
-        cached.header = R4300::g_state.rom.header;
-        memcpy(cached.md5, R4300::g_state.rom.md5, sizeof(cached.md5));
-    }
 
     return true;
 }

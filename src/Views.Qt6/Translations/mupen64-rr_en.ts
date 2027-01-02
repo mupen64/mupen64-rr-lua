@@ -516,11 +516,6 @@ Auto-filled by qt_translate_identity.py. DO NOT MODIFY.
         <source>Save using LZ4</source>
         <translation>Save using LZ4</translation>
     </message>
-    <message id="config.core.rom-cache-size">
-        <location filename="../Views/ConfigEmulationPage.qml" line="107"/>
-        <source>ROM Cache Size</source>
-        <translation>ROM Cache Size</translation>
-    </message>
     <message id="config.paths.rom-dir">
         <location filename="../Views/ConfigFoldersPage.qml" line="21"/>
         <source>ROM Directory</source>
